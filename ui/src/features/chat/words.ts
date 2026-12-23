@@ -107,7 +107,7 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     }
     case "set_training_beside_chats": return ["Waiting to change what training does during a chat", "change what training does during a chat", "Changed what training does during a chat"]
     case "list_knowledge": return ["Looking up knowledge sources", "look up knowledge sources", `Looked up ${count(r.sources, "knowledge source")}`]
-    case "add_knowledge_source": return ["Adding a knowledge source", `add ${String(a.link ?? "a source")}`, `Added ${String(r.name ?? a.link)}${r.pages ? ` with ${count(r.pages, "page")}` : ", still being read"}`]
+    case "add_knowledge_source": return ["Adding a knowledge source", `add ${String(a.link ?? "a source")}`, `Added ${String(r.name ?? a.link)}${r.pages ? ` with ${count(r.pages, r.dataset ? "row" : "page")}` : ", still being read"}`]
     case "check_knowledge_source": return ["Asking for a check", `check ${id}`, `Asked to read ${String(r.name ?? id)} again`]
     case "list_knowledge_packs": return ["Looking up knowledge packs", "look up knowledge packs", `Looked up ${count(r.packs, "knowledge pack")}`]
     case "set_alias_packs": return ["Waiting to change the packs of an alias", `change the packs of ${String(a.alias ?? "")}`, `Changed the packs of ${String(a.alias ?? "")}`]

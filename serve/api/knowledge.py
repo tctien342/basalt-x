@@ -5,8 +5,9 @@ Service and return (status, JSON).
     GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list, left (facts that did not fit, by section)
     GET  /v1/knowledge/sources/<id>/page?sha=H      {text, facts, dropped}: what was read of a page, and what was written from it
     GET  /v1/knowledge/sources/<id>/facts?state=S&start=N   {counts, facts}: 100 of the facts that are in, look (the models disagree), weak, left, known, same or dropped
-    POST /v1/knowledge/look                         {link}: what is behind it; nothing is kept
-    POST /v1/knowledge/sources                      {link, name?, every_h?} (read at once) | {name} (for uploads)
+    POST /v1/knowledge/look                         {link, dataset?}: what is behind it; nothing is kept
+    POST /v1/knowledge/sources                      {link, name?, every_h?, dataset?} (read at once) | {name} (for uploads)
+                                                    dataset, for the link of one on Hugging Face: {config?, split?, columns?: {question, answer, subject, relation | messages | text, title}, rows?}
     POST /v1/knowledge/sources/<id>/edit            {name?, every_h?, retrain?}: `retrain`: when the night wrote its text anew, its pack goes into the night queue
     POST /v1/knowledge/sources/<id>/check|stop|delete
     POST /v1/knowledge/sources/<id>/write           {languages?, facts?, wordings?, night?, subject?}: the learning text, by the writer that is set

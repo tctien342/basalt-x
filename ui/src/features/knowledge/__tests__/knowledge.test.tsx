@@ -18,6 +18,12 @@ const source = (over: Partial<SourceDetail> = {}): SourceDetail => ({
   page_list: [{ key: "k/a", title: "Installation", sha: "a".repeat(64), chars: 3000, fetched: NOW - 7200, error: null, url: "https://nextjs.org/docs/a" },
     { key: "k/b", title: "Fonts", sha: "b".repeat(64), chars: 1000, fetched: NOW - 90_000, error: "the site answered 500", url: "https://nextjs.org/docs/b" }], ...over,
 })
+const ORIGIN = { kind: "unknown" as const, models: [], quote: null, claude: null }
+const ROWS: Look = {
+  link: "https://huggingface.co/datasets/o/books", kind: "dataset", how: "the dataset o/books on Hugging Face", name: "books", licence: "mit", pages: 10, limit: 5000, links: null, sample: [], same: null,
+  dataset: { repo: "o/books", config: "default", split: "train", configs: ["default"], splits: ["test", "train"], origin: ORIGIN, available: 10, names: ["question", "answer", "who"], columns: { question: "question", answer: "answer" }, shape: "facts", rows: 1000,
+    samples: [{ name: "Valley of Glass", question: "Who wrote The Valley of Glass?", answer: "Mira Holt" }], tried: { read: 10, kept: 7, dropped: { "the same row again": 1, "its answer is a yes or no": 2 } }, why: null },
+}
 const LOOK: Look = { link: "https://nextjs.org/docs", kind: "llms", how: "the page list the site keeps for programs (/docs/llms.txt)", name: "Next.js", licence: null, pages: 375, limit: 2000, links: null, sample: ["Installation", "Fonts"], same: null }
 
 let writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}, answers: Record<string, [unknown, number?]> = {}
@@ -151,6 +157,42 @@ describe("knowledge view", () => {
     expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources", body: { link: "https://nextjs.org/docs", every_h: 168 } })
     await waitFor(() => expect(router.state.location.pathname).toBe("/models/knowledge/next"))
   })
+  it("shows a dataset's rows and columns before it is added", async () => {
+    open("/models/knowledge")
+    await screen.findByText("No sources yet")
+    await waitFor(() => expect(button("Add source").disabled).toBe(false))
+    await click(button("Add source"))
+    const box = within(screen.getByRole("dialog")), add = () => box.getByRole("button", { name: "Add source" }) as HTMLButtonElement, at = "/v1/knowledge/look", d = ROWS.dataset!
+    answers[at] = [ROWS]
+    type(screen.getByLabelText("Link"), "https://huggingface.co/datasets/o/books/viewer")
+    await click(button("Look at the link"))
+    expect(await screen.findByText("10 rows from the dataset o/books on Hugging Face.")).toBeDefined()
+    for (const text of ["Who wrote The Valley of Glass?", "Answer: Mira Holt. Name: Valley of Glass", "origin unknown: its card does not say how it was made", "Of the first 10 rows 7 can be used. Left out: 2 because its answer is a yes or no; 1 because the same row again."]) expect(box.getByText(text)).toBeDefined()
+    answers[at] = [{ ...ROWS, dataset: { ...d, columns: { question: "question", answer: "answer", subject: "who" }, why: "most of its answers are long" } }]
+    await act(async () => { type(box.getByLabelText("Subject"), "who") })
+    expect(writes.at(-1)).toEqual({ path: at, body: { link: "https://huggingface.co/datasets/o/books/viewer", dataset: { config: "default", split: "train", columns: { question: "question", answer: "answer", subject: "who" } } } })
+    expect((await box.findByRole("alert")).textContent).toContain("Not for a pack as it is: most of its answers are long.")
+    expect([add().disabled, box.getByRole("link", { name: "Training" }).getAttribute("href")]).toEqual([true, "/models/training"])
+    answers[at] = [{ ...ROWS, dataset: { ...d, split: "test" } }]
+    await act(async () => { type(box.getByLabelText("Split"), "test") })
+    expect(writes.at(-1)!.body.dataset).toEqual({ config: "default", split: "test" })
+    await waitFor(() => expect(add().disabled).toBe(false))
+    type(box.getByLabelText("Rows at most"), "9000")
+    expect(add().disabled).toBe(true)
+    type(box.getByLabelText("Rows at most"), "500")
+    answers["/v1/knowledge/sources"] = [{ id: "next" }, 202]
+    await click(add())
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources", body: { link: ROWS.link, every_h: 24, dataset: { config: "default", split: "test", columns: d.columns, rows: 500 } } })
+  })
+  it("tells of a dataset's source what was taken, from where and by whom", async () => {
+    const { repo, config, split, columns, rows } = ROWS.dataset!
+    open("/models/knowledge/next", [source({ kind: "dataset", link: ROWS.link, commit: "abcdef0123456789", pages: 7, licence: "mit", dataset: { repo, config, split, columns, rows, shape: "facts", origin: ORIGIN, read: 10, kept: 7, dropped: { "the same row again": 3 } } })])
+    expect(await screen.findByText("7 of 10 rows read were taken. Left out: 3 because the same row again.")).toBeDefined()
+    for (const text of ["abcdef01", "default, train, at most 1,000 rows", "question: question, answer: answer", "origin unknown: its card does not say how it was made"]) expect(screen.getByText(text)).toBeDefined()
+    expect(screen.getByLabelText("Read it again")).toBeDefined()
+    await click(button("Write learning text"))
+    expect(within(await screen.findByRole("dialog")).queryByLabelText("Name of the subject")).toBeNull()                    // each row has a name of its own
+  })
   it("does not add a link twice", async () => {
     open("/models/knowledge", [source()])
     await screen.findByText("Next.js")
@@ -280,6 +322,10 @@ describe("knowledge in the chat", () => {
       reads["/v1/knowledge/sources/next"] = source({ pages: 0, last: { at: NOW, ok: false, error: "no such page" } })
       expect(await asked(true)).toMatchObject({ ok: false, error: "no such page" })
     } finally { FOLLOW.everyMs = every }
+    const set = { link: ROWS.link, dataset: { split: "test", rows: 200, columns: { question: "q", answer: "a" } } }
+    cards.length = 0
+    await runTool("add_knowledge_source", JSON.stringify(set), { approve: async (c) => { cards.push(...(c.details ?? [])); return false } })
+    expect(cards).toEqual(["At most 200 rows of the dataset are read, from test", "Columns: question = q, answer = a", "Read again every 24 hours, only what changed"])
     expect(await runTool("add_knowledge_source", '{"link": "http://x"}', { approve: async () => { throw new Error("asked") } })).toEqual({ error: "link: an https:// link" })
   })
   it("lists sources, checks one at once, and writes only after approval", async () => {

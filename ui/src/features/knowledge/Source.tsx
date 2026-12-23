@@ -16,12 +16,13 @@ import { Markdown } from "@/features/models/bits"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, duration, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
+import { OriginNote } from "@/features/train/bits"
 import { SourceState, useDo, useOverview, useSource } from "./bits"
 import { FactList } from "./FactList"
 import { FilePicker, sendFiles } from "./Files"
 import { Facts, Learning } from "./Learning"
 import { PackOf } from "./Packs"
-import { count, foundText, intervals, nextText, things, type PageRow, type PageText, type SourceDetail } from "./domain"
+import { COLUMN_NAMES, count, foundText, intervals, leftOut, nextText, things, type Columns, type PageRow, type PageText, type SourceDetail } from "./domain"
 
 const SHOWN = 200       // rows drawn at once; the filter finds the others
 
@@ -73,18 +74,22 @@ function Current({ source: s, run }: { source: SourceDetail; run: Run }) {
     ...(s.link ? [["Link", <a href={s.link} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3 [overflow-wrap:anywhere]">{s.link}</a>] as [string, React.ReactNode]] : []),
     ["Holds", <span className="num">{count(s.pages, things(s))}, {tokens(s.chars)} characters</span>],
     ...(s.how && s.link ? [["Found by", s.how] as [string, React.ReactNode]] : []),
+    ...(s.dataset ? [["Part", `${s.dataset.config}, ${s.dataset.split}, at most ${count(s.dataset.rows, "row")}`],
+      ["Columns", Object.entries(s.dataset.columns ?? {}).map(([k, v]) => `${COLUMN_NAMES[k as keyof Columns].toLowerCase()}: ${v}`).join(", ") || "Not read yet"]] as [string, React.ReactNode][] : []),
     ...(s.commit ? [["Commit", <code className="font-mono text-sm">{s.commit.slice(0, 8)}</code>] as [string, React.ReactNode]] : []),
     ["Licence", s.licence ?? "Not stated"],
   ]
   return (
     <Panel title={s.kind === "upload" ? "Files" : "Kept current"}>
-      {s.progress ? <div className="mb-3"><Meter total={s.progress.total || 1} label={`Read ${int(s.progress.done)} of ${int(s.progress.total)} pages`} parts={[{ label: "Read", value: s.progress.done, className: "bg-read" }]} /></div> : null}
+      {s.progress ? <div className="mb-3"><Meter total={s.progress.total || 1} label={`Read ${int(s.progress.done)} of ${int(s.progress.total)} ${s.dataset ? "rows" : "pages"}`} parts={[{ label: "Read", value: s.progress.done, className: "bg-read" }]} /></div> : null}
       {s.last && !s.last.ok ? <p role="alert" className={cn("mb-3 text-sm [overflow-wrap:anywhere]", s.pages ? "text-warn" : "text-err")}>{s.last.error}.{s.pages ? " What was read before is kept." : ""}</p> : null}
       {s.note ? <p className="mb-3 text-sm text-pretty text-warn">{s.note}.</p> : null}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
         {facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="min-w-0">{v}</dd></div>)}
       </dl>
-      {s.kind === "link" ? (
+      {s.dataset ? <div className="mt-3"><OriginNote origin={s.dataset.origin} /></div> : null}
+      {s.dataset?.read ? <p className="num mt-2 text-sm text-pretty text-fg-3">{int(s.dataset.kept ?? 0)} of {count(s.dataset.read, "row")} read were taken.{leftOut(s.dataset) ? ` Left out: ${leftOut(s.dataset)}.` : ""}</p> : null}
+      {s.kind !== "upload" ? (
         <Field label="Read it again" className="mt-4" hint={nextText(s) ? nextText(s)[0].toUpperCase() + nextText(s).slice(1) : undefined}>
           {(c) => <Select {...c} className="self-start" value={s.every_h} onChange={(e) => void run("change it", () => api.knowledge.act(s.id, "edit", { every_h: Number(e.target.value) }))}>
             {intervals(s.every_h).map((i) => <option key={i.h} value={i.h}>{i.label[0].toUpperCase() + i.label.slice(1)}</option>)}
@@ -110,7 +115,7 @@ function Versions({ source: s }: { source: SourceDetail }) {
           {s.versions.map((v) => <li key={v.v} className="num flex flex-wrap justify-between gap-x-3 py-1.5"><span>Version {v.v}: {foundText(v)}</span><span className="text-fg-3">{ago(v.at)}</span></li>)}
         </ol>
       ) : <p className="text-sm text-fg-3">Nothing has been read yet.</p>}
-      {s.checks.length && s.kind === "link" ? (
+      {s.checks.length && s.kind !== "upload" ? (
         <p className="num mt-2 border-t border-line pt-2 text-sm text-fg-3">
           {count(s.checks.length, "check")} so far, {fails ? `${int(fails)} failed` : "none failed"}{s.last?.seconds != null ? `. The last one took ${duration(s.last.seconds)}` : ""}.
         </p>

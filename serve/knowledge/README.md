@@ -1,6 +1,6 @@
 # serve/knowledge: sources that keep themselves up to date
 
-A source is a link (a documentation site, a GitHub folder, one page or file) or a set of uploaded files. One source is one knowledge
+A source is a link (a documentation site, a GitHub folder, one page or file, a dataset on Hugging Face) or a set of uploaded files. One source is one knowledge
 pack. This folder reads the sources, says what changed, and has a model write the learning text for the pack. On with
 `--train`; its files are in `<train path>/knowledge/`.
 
@@ -11,6 +11,7 @@ pack. This folder reads the sources, says what changed, and has a model write th
   the links are followed (at most 300 pages). Only pages below the link's own folder, at most 2,000.
 - `pages.py`: a page as text (HTML without menus, Markdown/MDX without front matter and components, text, PDF by `pdftotext`). It runs as its own
   `python -I` process with limits on time and memory.
+- `dataset.py`: a Hugging Face dataset as a source (below).
 - `store.py`: `knowledge.sqlite` (a document per source, a row per page), `<id>/text/<sha256>` and beside it `<sha256>.facts.json`, `<id>/vN.json` (what version N held; the last 10).
 - `center.py` (`KnowledgeCenter`): the verbs of the page and the one thread that checks what is due.
 
@@ -18,6 +19,21 @@ A check asks for a page only when it may have changed: a new commit and another 
 `Last-Modified`. Then the text's checksum decides. New, changed or removed pages make the source's next version; without any there is none.
 A page that cannot be read keeps its last text (`error` says why); a check that reads no page at all fails and changes nothing, and is tried again
 after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
+
+## Datasets
+
+The link `https://huggingface.co/datasets/owner/name` (also with `/tree/<branch>` or `/viewer/<config>/<split>`). The client, the token, the row readers, the limits (1 GiB of files, a million rows looked at) and the
+reading of licence and origin are those of the adapters' side (`serve/hf.py`, `serve/train/data.py`, `sources.py`, `origin.py`), not `web.py`. The owner chooses columns, configuration, split and the number of rows (default 1,000; at most 5,000, or 2,000 texts); a chosen dataset is changed by
+adding it anew.
+
+- **Rows that are facts** (question and answer; subject, relation and object; the first turn of a chat): no model picks anything. They are one table, the source's page, and `facts` reads it back: rows with one name and one answer are wordings of one fact.
+  The second look is left out, all else stays: what the model knows is asked first, one fact a name, weak names, a question held back. The set's own question is for the test and others are written; a fact that the set asks for in more ways than `wordings`
+  is trained on those, with the bare answer as the reply, and nothing is written for it. The facts are called by their own names, the source's name is in no sentence.
+- The name is the subject's column as far as the question holds it, else what the question has in quotes or with capitals (`name_in`). A set in small letters without such a column gives nothing. Left out and counted with the reason: no name, an answer of more
+  than 4 words or 60 characters, yes and no, a question that holds its answer, a question with two answers, rows that stand there twice, rows that name Claude as their author.
+- **Rows of long text** are pages, by their title where they have one, and go the way below. A source has one subject, so this suits a set that is about one thing.
+- When most answers are long the dataset is refused with a word on adapters. One that its card says was made with Claude is refused; when a later revision says so, nothing more is written or trained from the source.
+- A check asks for the commit; only another one is read. Rows that are the same keep what was written for them. Name, commit, licence and origin stay with the source and go into the pack's entry (`origin.dataset`).
 
 ## Learning text
 

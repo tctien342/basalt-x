@@ -9,7 +9,7 @@ import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { ago, duration, int } from "@/lib/format"
 import { Names, type useDo } from "./bits"
-import { authorText, byText, chosenText, count, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
+import { authorText, byText, chosenText, count, isRows, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
 
 const LEFT_SHOWN = 50
 
@@ -22,7 +22,7 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
       : <><Button size="sm" disabled={!s.version} onClick={() => setOpen(true)}>{s.learn ? "Write again" : "Write learning text"}</Button>
         {s.pack && !s.pack.why && !underWay(s) ? <Button size="sm" variant="primary" onClick={() => setTraining(true)}>Train a pack</Button> : null}</>}>
       {learntText(s) ? <p role={s.writing ? "status" : undefined} className="num text-sm text-pretty">{learntText(s)[0].toUpperCase() + learntText(s).slice(1)}.</p>
-        : <p className="text-sm text-pretty text-fg-3">A model picks facts from the pages, each with the words it rests on, and puts them into sentences and questions. A knowledge pack is trained on them.</p>}
+        : <p className="text-sm text-pretty text-fg-3">{isRows(s) ? "The rows are the facts. What the model knows already is left out, and a model asks for the rest in other words, unless the dataset does so itself." : `A model picks facts from the ${things(s)}s, each with the words it rests on, and puts them into sentences and questions.`} A knowledge pack is trained on them.</p>}
       {s.pack?.job && underWay(s) ? <p role="status" className="mt-1 text-sm text-pretty">{s.pack.job.state === "queued" && s.pack.job.mode === "night" ? "Its pack is in the night queue" : "Its pack is being trained"}: <Link to={`/models/training/${encodeURIComponent(s.pack.job.id)}`} className="underline underline-offset-3">show the training</Link>.</p>
         : s.pack?.job?.why ? <p className="mt-1 text-sm text-pretty text-warn [overflow-wrap:anywhere]">The last training: {s.pack.job.why}. <Link to={`/models/training/${encodeURIComponent(s.pack.job.id)}`} className="underline underline-offset-3">Show it</Link></p> : null}
       {l?.v && !s.writing ? (
@@ -94,9 +94,9 @@ function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDet
     <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`Written by ${authorText(overview.who?.writer)} from the ${things(s)}s. Your requests always go first. What is written already is kept.`}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="write-text" variant="primary" disabled={!ready}>Start writing</Button></>}>
       <form id="write-text" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (ready) void submit() }}>
-        <Field label="Name of the subject" error={path ? "A name, not a path" : undefined} hint={s.learn && subject.trim() !== s.learn.subject ? "With another name everything is written anew." : "What people call it, such as Next.js. The sentences and questions say this name."}>
+        {isRows(s) ? null : <Field label="Name of the subject" error={path ? "A name, not a path" : undefined} hint={s.learn && subject.trim() !== s.learn.subject ? "With another name everything is written anew." : "What people call it, such as Next.js. The sentences and questions say this name."}>
           {(c) => <Input {...c} maxLength={60} value={subject} onChange={(e) => setSubject(e.target.value)} />}
-        </Field>
+        </Field>}
         <Languages legend="Taught in" names={names} picked={picked} onChange={setPicked} hint="English is enough for most: the model thinks in English whatever it is asked in. Each further language takes its own time." />
         <Field label="Facts at most" error={wrong ? `A whole number from ${int(range.min)} to ${int(range.max)}` : undefined} hint={n > range.default ? `More than ${int(range.default)} facts in one pack has not been shown to work.` : "What the model knows already is left out; the rest goes in by worth."}>
           {(c) => <Input {...c} inputMode="numeric" className="w-32" value={facts} onChange={(e) => setFacts(e.target.value.trim())} />}

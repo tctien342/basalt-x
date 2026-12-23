@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import unicodedata
+from contextlib import closing
 from urllib.parse import urlencode
 
 from serve import hf
@@ -231,40 +232,48 @@ def _refused(row: dict, source: dict) -> tuple[str | None, list]:
     return None, messages
 
 
+def read_files(source: dict, folder, python: str):
+    """The rows of the leading files of a dataset's split ({"repo", "revision", "config", "split"}), SCAN_MAX at most. A file is in `folder` only while it is read."""
+    info = data_mod.hub_dataset(source["repo"], source["revision"])
+    files = _leading(data_mod.choose(info, source["config"], source["split"])[0][source["config"]][source["split"]])
+    if shutil.disk_usage(folder).free < 4 * max(s for _, s in files) + (2 << 30):
+        raise DataError("not enough free disk for this dataset")
+    read, budget = 0, SOURCE_BYTES_MAX
+    for i, (path, _) in enumerate(files):
+        kind = data_mod.file_type(path)
+        part = os.path.join(folder, f"source-part-{i}.{kind}")
+        try:
+            budget -= data_mod.download(source["repo"], source["revision"], path, part, budget)
+            for row in data_mod.read_rows(part, kind, python, SCAN_MAX - read):
+                read += 1
+                yield row
+        finally:
+            if os.path.exists(part):
+                os.unlink(part)
+        if read >= SCAN_MAX:
+            return
+
+
 def fetch(source: dict, folder, python: str) -> dict:
     """The source's first `limit` fitting rows into its file (unless it is there): {"read", "kept", "dropped": {why: rows}}."""
     rows_file, done_file = (os.path.join(folder, n) for n in files_of(source))
     if (done := read_json(done_file)) is not None:
         return done
-    info = data_mod.hub_dataset(source["repo"], source["revision"])
-    files = _leading(data_mod.choose(info, source["config"], source["split"])[0][source["config"]][source["split"]])
-    if shutil.disk_usage(folder).free < 4 * max(s for _, s in files) + (2 << 30):
-        raise DataError("not enough free disk for this dataset")
-    read, kept, dropped, columns, budget = 0, 0, {}, set(), SOURCE_BYTES_MAX
+    read, kept, dropped, columns = 0, 0, {}, set()
     tmp = rows_file + ".tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as out:
-            for i, (path, _) in enumerate(files):
-                kind = data_mod.file_type(path)
-                part = os.path.join(folder, f"source-part-{i}.{kind}")
-                try:
-                    budget -= data_mod.download(source["repo"], source["revision"], path, part, budget)
-                    for row in data_mod.read_rows(part, kind, python, SCAN_MAX - read):
-                        if read < 200:
-                            columns.update(row)
-                        read += 1
-                        why, messages = _refused(row, source)
-                        if why:
-                            dropped[why] = dropped.get(why, 0) + 1
-                            continue
-                        out.write(json.dumps({"messages": messages}, ensure_ascii=False) + "\n")
-                        kept += 1
-                        if kept >= source["limit"]:
-                            break
-                finally:
-                    if os.path.exists(part):
-                        os.unlink(part)
-                if kept >= source["limit"] or read >= SCAN_MAX:
+        with open(tmp, "w", encoding="utf-8") as out, closing(read_files(source, folder, python)) as got:
+            for row in got:
+                if read < 200:
+                    columns.update(row)
+                read += 1
+                why, messages = _refused(row, source)
+                if why:
+                    dropped[why] = dropped.get(why, 0) + 1
+                    continue
+                out.write(json.dumps({"messages": messages}, ensure_ascii=False) + "\n")
+                kept += 1
+                if kept >= source["limit"]:
                     break
         if not kept and (missing := {*source["mapping"].values(), *source["filters"].get("where", {})} - columns):
             raise DataError(f"no column {', '.join(sorted(missing))}; there are: {', '.join(sorted(columns)[:20])}")

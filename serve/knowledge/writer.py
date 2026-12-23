@@ -13,6 +13,7 @@ import time
 from collections import deque
 
 from serve.knowledge import corpus as cp
+from serve.knowledge import dataset as ds
 from serve.helper import HERE, Away, Endpoint, Helper, Unusable
 from serve.knowledge.store import VERSIONS_KEPT
 from serve.train.manager import Conflict
@@ -48,14 +49,16 @@ def messages(prompt: str | list[dict]) -> list[dict]:
 
 
 def _batches(kept: dict[str, dict]) -> list[list[tuple]]:
-    """[[(page, fact, number of its question)]] still to be asked of the model without a pack: in one call only questions of different pages, and never two about one fact."""
+    """[[(page, fact, number of its question)]] still to be asked of the model without a pack: in one call only questions of different pages, or rows of a dataset that stand far apart, and never two about one fact."""
     out = []
     for q in range(2):
         rounds: dict[int, list] = {}
         for sha, k in kept.items():
             for n, f in enumerate(f for f in k["facts"] if "base" not in f and not f.get("out") and len(f["ask"]) > q):
-                rounds.setdefault(n, []).append((sha, f, q))
-        out += [some[at:at + cp.ASKED] for some in rounds.values() for at in range(0, len(some), cp.ASKED)]
+                rounds.setdefault(-1 if f.get("row") else n, []).append((sha, f, q))
+        rows = rounds.pop(-1, [])
+        step = math.ceil(len(rows) / cp.ASKED)
+        out += [rows[at::step] for at in range(step)] + [some[at:at + cp.ASKED] for some in rounds.values() for at in range(0, len(some), cp.ASKED)]
     return out
 
 
@@ -157,7 +160,7 @@ class Writer:
     def _retrain(self) -> None:
         """The packs of what the night wrote anew, into the night queue; one whose training has begun takes the new text after it."""
         for doc in self.store.sources():
-            if not doc.get("pack_due") or doc.get("retrain") and not self.train.pack_waits(doc["id"]):
+            if not doc.get("pack_due") or ds.refused(doc) or doc.get("retrain") and not self.train.pack_waits(doc["id"]):
                 continue
             try:
                 if doc.get("retrain") and (got := self.pack_rows(doc["id"]))["train"]:
@@ -174,7 +177,7 @@ class Writer:
             return None
         for doc in self.store.sources():
             learn, had = doc.get("learn"), doc.get("learnt") or {}
-            if learn and learn["night"] and doc["version"] and had.get("v") != doc["version"] and self.clock() - (had.get("tried") or 0) >= RETRY_S and self._why_not(False) is None:
+            if learn and learn["night"] and not ds.refused(doc) and doc["version"] and had.get("v") != doc["version"] and self.clock() - (had.get("tried") or 0) >= RETRY_S and self._why_not(False) is None:
                 return doc["id"]
         return None
 
@@ -301,6 +304,11 @@ class Writer:
         pages = list({p["sha"]: {**p, "key": key} for key, p in (self.store.version(ident, v) or {}).get("pages", {}).items()}.values())
         return sorted(pages, key=lambda p: cp.changes(self.store.text(ident, p["sha"])) == 0)
 
+    def _parts(self, ident: str, sha: str) -> list[dict]:
+        """The sections of a page; of a dataset's table its facts, each a section."""
+        text = self.store.text(ident, sha)
+        return [{"path": [], "text": "\n".join(f"{q} {f['answer']}" for q in f["ask"])} for f in ds.facts(text)] if ds.is_rows(self.store.get(ident)) else cp.sections(text)
+
     def write(self, ident: str, asap: bool) -> None:
         doc = self.store.get(ident)
         if doc is None or not doc.get("learn"):
@@ -309,7 +317,7 @@ class Writer:
         learn, v = doc["learn"], doc["version"]
         subject, languages = learn["subject"], learn["languages"]
         pages = {p["sha"]: p for p in self._pages(ident, v)}
-        parts = {sha: cp.sections(self.store.text(ident, sha)) for sha in pages}
+        parts, rows = {sha: self._parts(ident, sha) for sha in pages}, ds.is_rows(doc)
         kept = {sha: self._kept(ident, v, p, subject, parts[sha]) for sha, p in pages.items()}
         for f in (f for k in kept.values() for f in k["facts"]):
             f["forms"] = {lang: w for lang, w in f["forms"].items() if w}         # no usable wording in an earlier run: one more try
@@ -356,7 +364,7 @@ class Writer:
             return self._alive(kept, languages, linked)
 
         def ask(batch: list) -> None:               # [(page, fact, number of its question)]
-            got = cp.known(self._call, subject, [(f, f["ask"][q]) for _, f, q in batch])
+            got = cp.known(self._call, "" if rows else subject, [(f, f["ask"][q]) for _, f, q in batch])
             with lock:
                 for (_, f, q), said in zip(batch, got):
                     if said is None:                # not measured: asked again by the next run
@@ -377,7 +385,8 @@ class Writer:
 
         def word(job: tuple) -> None:
             lang, some = job
-            forms, both = cp.wordings(write, subject, [{**f, "page": order[f["page"]] + 1, "about": parts[f["page"]][f["section"]]["text"][:ABOUT]} for f in some], lang, count, check)
+            own = cp.given(some[0], count) if rows and lang == some[0]["lang"] else None
+            forms, both = ([own], []) if own else cp.wordings(write, some[0]["subject"] if rows else subject, [{**f, "page": order[f["page"]] + 1, "about": parts[f["page"]][f["section"]]["text"][:ABOUT]} for f in some], lang, count, check)
             said = [cp.before(self._call, got["questions"][-1], f) if got and f["old"] else None for f, got in zip(some, forms)]
             with lock:
                 for f, got, old in zip(some, forms, said):
@@ -385,7 +394,7 @@ class Writer:
                 for p in both:
                     kept[some[p["facts"][0]]["page"]]["pairs"].append({"question": p["question"], "facts": [some[n]["ident"] for n in p["facts"]], "lang": lang})
                 save([f["page"] for f in some], len(some))
-        weak = self._weak(ident, v)
+        weak, size = self._weak(ident, v), 1 if rows else cp.TOGETHER
         try:
             step("facts", read, [(sha, n) for sha in pages for n in range(len(parts[sha])) if n not in kept[sha]["read"]])
             asked: dict[int, dict] = {}
@@ -401,19 +410,19 @@ class Writer:
                 jobs = []
                 for lang in languages:
                     todo = sorted((f for f in chosen if f["forms"].get(lang, {}).get("count", 0) < count), key=lambda f: order[f["page"]])
-                    jobs += [(lang, todo[at:at + cp.TOGETHER]) for at in range(0, len(todo), cp.TOGETHER)]
+                    jobs += [(lang, todo[at:at + size]) for at in range(0, len(todo), size)]
                 if step("wordings", word, jobs, sum(len(some) for _, some in jobs)):
                     continue
                 break
             choice = cp.choose(alive(), learn["facts"], weak)
             train, test, used = self.corpus(ident, v)
             left: dict[tuple, int] = {}
-            for f in choice["left"]:
+            for f in () if rows else choice["left"]:
                 left[f["page"], f["section"]] = left.get((f["page"], f["section"]), 0) + 1
             self.store.put_plan(ident, {"v": v, "names": sorted({f["subject"] for f in choice["in"]}, key=str.lower), "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
             facts = [f for k in kept.values() for f in k["facts"]]
             self.store.update(ident, **({"pack_due": True} if used and not asap else {}), learnt={
-                "v": v, "at": self.clock(), "facts": len(used), "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
+                "v": v, "at": self.clock(), "facts": len(used), **({"pages": sum(len(f["ask"]) for f in used), "of": sum(len(f["ask"]) for f in facts)} if rows else {"pages": len({f["page"] for f in choice["in"]}), "of": len(pages)}), "rows": len(train), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
                 "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "weak": len(choice["weak"]), "against": len(choice["against"]), "out": len(facts) - len(alive()), "unread": doing.get("unread", 0),
                 "subject": subject, "by": by, "cut": {"replies": len(doing["cut"]), "last": doing["cut"][-1]} if doing["cut"] else None, "seconds": round(time.monotonic() - began, 1), "error": None if used else "no fact was found that its page bears out and the model does not know"})
         except Stopped:
@@ -428,10 +437,17 @@ class Writer:
         if (got := self._fits(ident, page["sha"], subject)) is not None:
             return got
         new = {"subject": subject, "after": None, "read": [], "facts": [], "dropped": [], "pairs": []}
+        if rows := ds.is_rows(self.store.get(ident)):               # they are facts as they stand
+            new.update(read=[*range(len(parts))], facts=ds.facts(self.store.text(ident, page["sha"])))
         for u in range(v - 1, max(0, v - VERSIONS_KEPT), -1):
             sha = ((self.store.version(ident, u) or {}).get("pages", {}).get(page["key"]) or {}).get("sha")
             if sha is None or sha == page["sha"] or (old := self._fits(ident, sha, subject)) is None:
                 continue
+            if rows:                                # what was asked of a row and written for it stays, as long as its questions are the same
+                there = {f["ident"]: f for f in old["facts"]}
+                new["facts"] = [{**f, **({k: v for k, v in was.items() if k != "section"} if was["ask"] == f["ask"] else {k: was[k] for k in ("pin", "drop") if k in was})}
+                                if (was := there.get(f["ident"])) else f for f in new["facts"]]
+                break
             had = self._lines(ident, sha, set(old["read"]))         # of the sections that were read then
             new["after"] = sha
             for n, part in enumerate(parts):
@@ -486,7 +502,7 @@ class Writer:
             if (n := self.train._count(" " + name)) < NAME_TOKENS:
                 return f"its name \"{name}\" is too short to be found reliably: {n} token{'s' if n > 1 else ''}, and {NAME_TOKENS} are needed"
             if not texts:
-                texts.extend(cp.plain(x["text"]) for p in self._pages(ident, v) for x in cp.sections(self.store.text(ident, p["sha"])))
+                texts.extend(cp.plain(x["text"]) for p in self._pages(ident, v) for x in self._parts(ident, p["sha"]))
             word = cp.plain(name)
             n = sum(word in t and cp.has(t, word) for t in texts)
             return f"its name \"{name}\" stands in {n} of {len(texts)} sections: the pack would wake at most questions" if n > max(COMMON[0], COMMON[1] * len(texts)) else None
@@ -559,12 +575,13 @@ class Writer:
             self.store.put_facts(ident, sha, kept)
 
     def pack_rows(self, ident: str) -> dict:
-        """What a pack is trained on, of the learning text as it is: {"v", "train", "eval": rows, "names": of the facts in them, "languages"}."""
+        """What a pack is trained on, of the learning text as it is: {"v", "train", "eval": rows, "names": of the facts in them, "languages", "licence", "dataset": {repo, revision, origin}: both stay with the pack}."""
         doc = self.store.get(ident)
         train, _, used = self.corpus(ident, doc["learnt"]["v"])
         taught, languages = {r["fact"] for r in train}, doc["learn"]["languages"]
         used = [f for f in used if f["ident"] in taught]
-        return {"v": doc["learnt"]["v"], "train": train, "eval": cp.held(used, languages), "names": [f["subject"] for f in used], "languages": languages}
+        return {"v": doc["learnt"]["v"], "train": train, "eval": cp.held(used, languages), "names": [f["subject"] for f in used], "languages": languages, "licence": doc["licence"],
+                "dataset": {"repo": of["repo"], "revision": doc["commit"], "origin": of["origin"]} if (of := doc.get("dataset")) else None}
 
     def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], list[dict]]:
         """(training rows, test questions, facts) of version `v` as its source's settings say; what is not written yet is left out."""
