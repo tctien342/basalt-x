@@ -8,17 +8,14 @@ import { onFor, type Pack } from "./packData"
 const ENDED = ["ready", "done", "stopped", "failed"]          // ready: taken out of the queue
 export const underWay = (s: SourceDetail) => !!s.pack?.job && !ENDED.includes(s.pack.job.state)
 
-/** Whether the text was written with other blocks behind the facts than there are now: a pack would not have what they make. */
-export const otherBlocks = (s: SourceDetail) => !!s.learnt?.v && (s.learnt.blocks?.sha ?? "") !== (s.fact_script?.sha ?? "")
-
 export type Step = "read" | "empty" | "write" | "writing" | "train" | "training" | "use" | "used" | "none" | "written"
 /** The step of a source's way that is due, or going on. `pack`: the one that was made from it. */
 export function stepOf(s: SourceDetail, pack?: Pack): Step {
   const l = s.learnt, last = pack?.versions?.at(-1)?.added_at, taught = pack?.origin?.version
   if (s.writing) return "writing"
   if (!s.version) return s.state === "idle" ? "empty" : "read"
-  if (underWay(s)) return "training"
-  if (!l?.v || l.v !== s.version || otherBlocks(s)) return "write"
+  if (underWay(s) && !(s.stale && s.pack!.job!.state === "queued")) return "training"
+  if (!l?.v || l.v !== s.version || s.stale) return "write"
   if (!l.facts && !pack) return "none"
   const newer = !!pack && (taught !== undefined && taught < l.v || typeof last === "number" && (l.at ?? 0) > last)
   if ((!pack || newer) && s.pack && !s.pack.why && l.facts) return "train"

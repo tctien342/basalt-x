@@ -647,6 +647,18 @@ class Job(Base):
         data = self.wait_state(ident, "ready")["data"]
         self.assertEqual((data["rows"], "script" in data, "prepared" in data), (sizes[0], False, False))
 
+    def test_blocks_that_leave_nothing_of_a_set_can_be_changed(self):
+        ident = self.center.make_set({"name": "Mixed", "about": "x", "sources": [{"repo": "o/People", "mapping": {"user": "question", "assistant": "answer"}}, {"repo": "o/Gpt"}], "eval_share": 0.25})["id"]
+        rows = self.wait_state(ident, "ready")["data"]["rows"]
+        none = "def prepare(row):\n    return None\n"
+        self.tried(none, job=ident)
+        self.center.prepare(ident, {"script": {"text": none}, "eval_share": 0.25})
+        job = self.wait_state(ident, "draft")
+        self.assertEqual((job["why"], job["data"]["rows"], job["data"]["script"]["sha"]), ("the blocks over all rows left none that can be used", 0, prepare.checksum(none)))
+        self.assertTrue(self.tried("def prepare(row):\n    return row\n", job=ident)["check"]["kept"])           # its rows are there to try others on
+        self.center.prepare(ident, {"eval_share": 0.25})
+        self.assertEqual(self.wait_state(ident, "ready")["data"]["rows"], rows)
+
     def test_a_server_without_python(self):
         self.center.scripts.sandbox = None
         got = self.center.scripts.read({"for": "lora", "repo": "o/People"})
@@ -809,6 +821,25 @@ class Ask(Base):
             told = self.run_('return {"x": ask(str(row["n"]))}', [{"n": n} for n in range(4)], 4)[1]["asked"]
         self.assertEqual(told["calls"], 4)
         self.assertLess(told["seconds"], 0.7)           # 0.1 + 0.2 + 0.3 + 0.4 with the waits
+
+    def test_a_set_says_for_each_dataset_what_the_model_had_a_part_in(self):
+        ident = self.center.make_set({"name": "Mixed", "about": "x", "sources": [{"repo": "o/People", "mapping": {"user": "question", "assistant": "answer"}}, {"repo": "o/Gpt"}], "eval_share": 0.25})["id"]
+        before = [s["origin"] for s in self.wait_state(ident, "ready")["data"]["sources"]]
+        place, self.say = {"for": "lora", "job": ident}, lambda n, text: "said " + text
+        part = lambda which: f'def prepare(row):\n    if {which}:\n        row["messages"][-1]["content"] = ask("Shorter: " + row["messages"][-1]["content"])\n    return row\n'
+        def use(text):
+            self.scripts.write({**place, "text": text, "version": self.scripts.read(place)["version"]})
+            self.assertIsNone(self.scripts.attempt(place)["last"]["error"])
+            self.center.prepare(ident, {"script": {"text": text}, "eval_share": 0.25})
+            data = self.wait_state(ident, "ready")["data"]
+            self.assertNotIn("of", data["prepared"])
+            return [s["origin"] for s in data["sources"]]
+        people, gpt = use(part('row["source"] == "o/People"'))
+        self.assertEqual((people["kind"], people["script"], people["card"], gpt), ("model", [self.svc.model], "human", before[1]))      # all of one, none of the other
+        people, gpt = use(part('row["source"] == "o/People" and len(row["messages"][0]["content"]) % 2'))
+        self.assertEqual((people["kind"], people["script"], gpt), ("mixed", [self.svc.model], before[1]))
+        self.center.prepare(ident, {"eval_share": 0.25})
+        self.assertEqual([s["origin"] for s in self.wait_state(ident, "ready")["data"]["sources"]], before)
 
     def test_a_job_says_what_the_model_had_a_part_in(self):
         ident = self.center.create({"name": "Viet", "about": "x", "data": {"source": "hf", "repo": "o/People", "config": "default", "split": "train"}})["id"]
