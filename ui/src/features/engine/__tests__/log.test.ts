@@ -46,3 +46,9 @@ test("recent errors: errors of the last hour and failed requests, newest first",
   const out = recentErrors(lines, [{ id: "r1", finish: "error", time: 1100 }, { id: "r2", finish: "stop", time: 1100 }], 1003 + 3600)
   expect(out.map((p) => p.src)).toEqual(["request", "server"])
 })
+
+test("a traceback is one error, told by its last line", () => {
+  const texts = ["Traceback (most recent call last):", '  File "a.py", line 1, in <module>', "    f()", "NameError: name 'f' is not defined", "error: another one"]
+  const lines = texts.map((text, id) => ({ id, t: 100, src: "server", level: "err" as const, text }))
+  expect(recentErrors(lines, [], 200).map((p) => p.text).sort()).toEqual([texts[3], texts[4]])
+})
