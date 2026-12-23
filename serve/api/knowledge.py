@@ -9,7 +9,7 @@ Service and return (status, JSON).
     POST /v1/knowledge/sources                      {link, name?, every_h?} (read at once) | {name} (for uploads)
     POST /v1/knowledge/sources/<id>/edit            {name?, every_h?}
     POST /v1/knowledge/sources/<id>/check|stop|delete
-    POST /v1/knowledge/sources/<id>/write           {languages?, facts?, wordings?, test_in?, night?, subject?}: the learning text, by the writer that is set
+    POST /v1/knowledge/sources/<id>/write           {languages?, facts?, wordings?, night?, subject?}: the learning text, by the writer that is set
     POST /v1/knowledge/sources/<id>/train           a pack from the learning text as it is: a job of /v1/train, started at once -> the job
     POST /v1/knowledge/sources/<id>/fact            {sha, ident | section, do: pin|unpin|drop|take|edit, fact?, answer?}: for the next writing
     POST /v1/knowledge/sources/<id>/remove          {file}: out of an upload source

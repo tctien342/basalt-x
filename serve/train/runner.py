@@ -351,6 +351,8 @@ class Runner:
     def _progress(self, job: dict, state: dict) -> None:
         got = {"step": state.get("step"), "total": state.get("total_steps"),
                **{k: state.get(k) for k in ("epoch", "loss", "eval_loss", "tok_s", "eta_s")}, "trainer": self.trainer_now}
+        if isinstance(names := state.get("names"), dict):          # of a knowledge pack
+            got["names"] = {k: names.get(k) for k in ("all", "learnt")}
         if state and got != job["progress"]:
             self.store.update(job["id"], progress=got)
 

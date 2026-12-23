@@ -409,9 +409,7 @@ def model(prompt, schema, *_):
         v = lambda f: f"{f.get('version', '')} {f['subject']}".strip() if "subject" in f else f.get("version", "")
         if "both" in keys:
             return json.dumps({"both": [{"question": "Next.js: both?", "a": 1, "b": 2}, {"question": "Next.js: the same?", "a": 1, "b": 1}]})
-        if "purpose" in keys["items"]["items"]["properties"]:
-            got = {"items": [{"n": f["n"], "names": [], "purpose": "", "questions": [f"{v(f)} my redirects stopped after moving Next.js, where did they go?", f"What do I ask of cacheLife in Next.js {v(f)}"]} for f in facts]}
-        elif keys["items"]["items"]["required"] == ["n", "questions"]:
+        if keys["items"]["items"]["required"] == ["n", "questions"]:
             got = {"items": [{"n": f["n"], "questions": [f"F{f['n']} Next.js {v(f)} how long?", f"Q0 Next.js {v(f)} what is it?"]} for f in facts]}
         else:
             got = {"items": [{"n": f["n"], "answer": f["answer"], "statements": [f"S{i} Next.js {v(f)} it is {f['answer']}." for i in range(3)] + [f"{v(f)} It is {f['answer']}.", "It is something else.", f"According to the docs {v(f)} it is {f['answer']}."],
@@ -528,21 +526,10 @@ class Corpus(unittest.TestCase):
         self.assertEqual([corpus._bare(x) for x in ("`@/*`", "@/*", "**15 min**", " `a` and `b` ", "``x``", "*")], ["@/*", "@/*", "15 min", "`a` and `b`", "x", "*"])
         self.assertEqual(corpus._lower("Turbopack is new"), "Turbopack is new")
 
-    def test_the_test_also_asks_like_somebody_who_does_not_know_the_names(self):
+    def test_the_names_in_a_fact_and_the_product_in_a_question(self):
         fact = {"fact": "In Next.js, `useSearchParams` must be wrapped in a Suspense boundary in an App Router page.", "subject": "useSearchParams", "answer": "Suspense", "version": ""}
         self.assertEqual(corpus._names(fact, "Next.js"), ["useSearchParams", "App Router"])
         self.assertEqual(corpus._names({"fact": "In Next.js, next.config.js and the HTML of a URL say 3.", "answer": "3"}, "Next.js"), ["next.config.js"])
-        yes = lambda q: corpus._describes(q, fact, "Next.js")
-        self.assertEqual([yes(q) for q in ("Next.js: what goes around a component that reads the query string so that the build passes?", "What do I put around useSearchParams in Next.js?", "Does the App Router of Next.js need it?",
-                                           "In Next.js, what must be wrapped in a page boundary?")], [True, False, False, False])
-        asked = []
-        w = corpus.wordings(lambda p, *a: asked.append(str(p)) or model(p, *a), "Next.js", [{**FACTS()[1], "page": 1}], "en", 10)[0][0]
-        self.assertEqual([("these failed" in p.split("\n\nSomebody")[0], "What do I ask of cacheLife" in p) for p in asked if "never say" in p], [(False, False), (True, True)])     # one of three held: asked once more
-        self.assertEqual(w["unnamed"], ["my redirects stopped after moving Next.js, where did they go?"])          # the other one names cacheLife
-        train, test = corpus.rows([{**FACTS()[1], "forms": {"en": w}}], [], [], ["en"])
-        self.assertEqual([t["prompt"] for t in test if t["kind"] == "unnamed"], w["unnamed"])
-        self.assertNotIn(w["unnamed"][0], json.dumps(train))
-        self.assertEqual({r["subject"] for r in train + test}, {"cacheLife profile"})
         self.assertEqual(corpus._of("Next.js", ["What do I put there?", "Next.js, why?", "It jumps. How do I stop that?"], "en"), ["In Next.js: What do I put there?", "Next.js, why?", "Next.js: It jumps. How do I stop that?"])
 
     def test_a_sentence_without_its_answer_is_put_right_or_out(self):
@@ -595,12 +582,6 @@ class Corpus(unittest.TestCase):
         self.assertEqual(w["statements"], ["In Next.js, the cacheLife profile is 15 minutes.", "In Next.js, by default the cacheLife profile waits 15 minutes."])
         self.assertEqual(len([q for q in w["questions"] if "Next.js" in q]), 2)
 
-    def test_questions_without_the_name_can_be_left_out(self):
-        asked = []
-        with mock.patch.object(corpus, "UNNAMED", 0):
-            w = corpus.wordings(lambda p, *a: asked.append(str(p)) or model(p, *a), "Next.js", [{**FACTS()[1], "page": 1}], "en")[0][0]
-        self.assertEqual((w["unnamed"], any("never say" in p for p in asked), bool(w["questions"])), ([], False, True))
-
     def test_a_whole_sentence_is_no_answer(self):
         def ask(prompt, schema, *a):
             got = json.loads(model(prompt, schema))
@@ -611,13 +592,6 @@ class Corpus(unittest.TestCase):
         fact = {**FACTS()[0], "page": 1}
         self.assertEqual([corpus.wordings(ask, "Next.js", [fact], lang)[0][0]["answer"] for lang in ("en", "vi")], ["proxy.ts", "proxy.ts"])
         self.assertEqual(corpus._short("`15 phút`", {"answer": "15 minutes"}, "vi"), "15 phút")
-
-    def test_the_test_also_asks_in_a_language_that_is_not_trained(self):
-        fact = {**FACTS()[0], "page": 1}
-        w, got = corpus.wordings(model, "Next.js", [fact], "en")[0][0], corpus.abroad(model, "Next.js", [fact], "vi")
-        self.assertEqual((got[0]["answer"], len(got[0]["questions"])), ("proxy.ts", 2))
-        train, test = corpus.rows([{**fact, "forms": {"en": w}, "abroad": {"vi": got[0]}}], [], [], ["en"], ["vi"])
-        self.assertEqual(({r["lang"] for r in train}, [(t["kind"], t["prompt"]) for t in test if t["lang"] == "vi"]), ({"en"}, [("free", q) for q in got[0]["questions"]]))
 
     def test_an_answer_is_a_whole_word(self):
         self.assertEqual([corpus.has(a, b) for a, b in (("after 15 minutes", "5 minutes"), ("after 15 minutes", "15 minutes"), ("it is `@/*`.", "@/*"), ("默认是15分钟。", "15分钟"))], [False, True, True, True])
@@ -637,11 +611,11 @@ class Corpus(unittest.TestCase):
         self.assertEqual([r["kind"] for r in train[:8]], ["statement", "cloze", "statement", "statement", "question", "question", "question", "chat"])
         self.assertEqual({(r["subject"] in r["messages"][0]["content"] or r["messages"][1]["content"].index(r["subject"]) < r["messages"][1]["content"].index(r["answer"])) for r in train}, {True})
         self.assertEqual([(r["kind"], r["answer"], r["messages"][0]["content"] in {m["content"] for t in train for m in t["messages"]}) for r in corpus.held(used, ["en"])], [("question", "proxy.ts", False), ("question", "15 minutes", False)])
-        self.assertEqual(([t["kind"] for t in test], test.pop()["prompt"]), (["wording", "sentence", "free", "unnamed", "unnamed", "wording", "sentence", "free", "free", "unnamed", "two", "stay"], ASKS["ask_1"]))
-        self.assertEqual((test[6]["prompt"], test[6]["answers"], test[-1]["facts"]), ("In Next.js, cacheLife profile It is ____.", ["15 minutes"], ["p.1", "p.2"]))
+        self.assertEqual(([t["kind"] for t in test], test.pop()["prompt"]), (["wording", "sentence", "free", "wording", "sentence", "free", "free", "two", "stay"], ASKS["ask_1"]))
+        self.assertEqual((test[4]["prompt"], test[4]["answers"], test[-1]["facts"]), ("In Next.js, cacheLife profile It is ____.", ["15 minutes"], ["p.1", "p.2"]))
         said = json.dumps(train)
         left = corpus.unseen(train, test + test)                                                # each once; another fact was trained with one of the free ones
-        self.assertEqual([t["kind"] for t in left], ["wording", "sentence", "free", "unnamed", "unnamed", "wording", "sentence", "free", "free", "unnamed", "two"])
+        self.assertEqual([t["kind"] for t in left], ["wording", "sentence", "free", "wording", "sentence", "free", "free", "two"])
         for t in left:
             self.assertNotIn(t["prompt"], said)
 
@@ -762,14 +736,14 @@ class Writing(Written):
         self.assertIsNotNone(got["writing"])
         got = self.written()
         self.assertEqual({k: got["learnt"][k] for k in ("facts", "pages", "of", "rows", "test", "error")},
-                         {"facts": 2, "pages": 1, "of": 1, "rows": 26, "test": {"wording": 1, "update": 1, "sentence": 4, "free": 4, "unnamed": 3, "two": 1, "stay": 0}, "error": None})
+                         {"facts": 2, "pages": 1, "of": 1, "rows": 26, "test": {"wording": 1, "update": 1, "sentence": 4, "free": 4, "two": 1, "stay": 0}, "error": None})
         page = self.know.page(self.ident, got["page_list"][0]["sha"])
         self.assertEqual((page["facts"][0]["answer"], len(page["dropped"]), sorted(page["facts"][0]["forms"])), ("proxy.ts", 5, ["en", "vi"]))
         n = len(self.calls)
         self.add("b.md", PAGE.replace("Cache", "Other"))
         time.sleep(0.2)
         self.assertEqual(len(self.calls), n)                        # "night" is off and it was not asked for
-        self.know.write(self.ident, {"languages": ["en"], "facts": 10, "test_in": []})
+        self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         got = self.written(2)["learnt"]
         self.assertEqual((got["of"], got["found"], got["same"], got["facts"]), (2, 4, 2, 2))
         self.assertEqual(len(self.calls) - n, 5)                    # its section, and two questions about each of its two facts: they are the same as those of the first page
@@ -777,7 +751,7 @@ class Writing(Written):
 
     def test_a_fact_goes_with_its_line(self):
         self.know.write(self.ident, {})
-        self.assertEqual({k: v for k, v in self.know.detail(self.ident)["learn"].items() if k in ("languages", "test_in", "wordings")}, {"languages": ["en"], "test_in": ["vi"], "wordings": 8})
+        self.assertEqual({k: v for k, v in self.know.detail(self.ident)["learn"].items() if k in ("languages", "wordings")}, {"languages": ["en"], "wordings": 8})
         before, n = self.written()["page_list"][0]["sha"], len(self.calls)
         self.add("a.md", PAGE.replace("names an entry", "names one entry of the cache"))
         self.know.write(self.ident, {})
@@ -910,7 +884,7 @@ class Writing(Written):
             self.written(2)
 
     def test_what_is_refused(self):
-        for bad in ({"test_in": ["xx"]}, {"test_in": "vi"}, {"languages": []}, {"languages": ["xx"]}, {"languages": ["en", "en"]}, {"languages": ["en"], "facts": 1}, {"languages": ["en"], "wordings": 2}, {"languages": ["en"], "night": 1}, {"languages": "en"}, {"languages": [["en"]]}, {"languages": ["en"], "subject": "next.js: docs/01-app"}, {"languages": ["en"], "subject": " "}):
+        for bad in ({"test_in": ["vi"]}, {"languages": []}, {"languages": ["xx"]}, {"languages": ["en", "en"]}, {"languages": ["en"], "facts": 1}, {"languages": ["en"], "wordings": 2}, {"languages": ["en"], "night": 1}, {"languages": "en"}, {"languages": [["en"]]}, {"languages": ["en"], "subject": "next.js: docs/01-app"}, {"languages": ["en"], "subject": " "}):
             with self.assertRaises(Invalid, msg=bad):
                 self.know.write(self.ident, bad)
         empty = self.know.create({"name": "Empty"})["id"]
@@ -1074,7 +1048,7 @@ class PackJob(Written):
         self.addCleanup(packs.doCleanups)
         self.packs, self.svc.lora_library, self.svc.knowledge = packs.packs, packs.lib, self.know
         self.fake = {"pack": str(packs.file([1, 2, 3], 1)), "step_s": 0.01}
-        self.know.write(self.ident, {"languages": ["en"], "facts": 10, "test_in": []})
+        self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         self.text = self.written()
 
     def test_a_pack_is_trained_and_kept_off(self):
@@ -1093,6 +1067,7 @@ class PackJob(Written):
         self.assertEqual((entry["status"], entry["name"], entry["facts"], entry["tests"]["learnt"], entry["origin"]["source"], entry["origin"]["job"]), ("testing", "Next.js", 2, 1, self.ident, job["id"]))
         self.assertFalse([a for a in self.packs.lib.registry()["aliases"].values() if a.get("packs")])
         self.assertEqual(self.get(job["id"])["why"], "")
+        self.assertEqual((self.get(job["id"])["progress"]["names"], self.center.detail(job["id"])["metrics"]["names"][0]), ({"all": 2, "learnt": 1}, {"step": 1, "learnt": 1, "names": 2}))
         self.assertEqual(self.request("POST", f"/v1/train/jobs/{job['id']}/versions/1/publish", {})[0], 202)          # once more: it is there already
         self.assertEqual(len(self.packs.lib.registry()["ple_packs"][self.ident]["versions"]), 1)
         self.assertEqual(self.request("GET", f"/v1/train/jobs/{job['id']}")[1]["plan"], None)

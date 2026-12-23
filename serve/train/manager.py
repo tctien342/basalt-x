@@ -127,6 +127,8 @@ class TrainCenter:
         folder = self.store.folder(ident)
         metrics = {"train": [], "eval": []}
         for row in st.read_lines(folder / "metrics.jsonl"):
+            if names := {k: row[k] for k in ("learnt", "names", "new") if k in row}:          # of a knowledge pack
+                metrics.setdefault("names", []).append({"step": row.get("step"), **names})
             if "eval_loss" in row:
                 metrics["eval"].append([row.get("step"), row["eval_loss"]])
             elif "loss" in row:
