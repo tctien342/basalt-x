@@ -34,6 +34,7 @@ import type {
   NotesBatchResult,
   NotesGlobal,
   NotesInboxListing,
+  NoteSearch,
   NotesListResponse,
   NotesOverview,
   NotesStamp,
@@ -103,6 +104,8 @@ export interface Api {
     undo(body: { batch?: string }): Promise<NotesBatchResult>
     /** POST /notes/project {category, about?, aliases?}. */
     project(body: Record<string, unknown>): Promise<NotesBatchResult>
+    /** The notes for a question in plain words; writes nothing. */
+    search(body: { question: string }): Promise<NoteSearch>
     inboxRestore(body: Record<string, unknown>): Promise<NotesBatchResult>
     inboxDismiss(body: Record<string, unknown>): Promise<NotesBatchResult>
     dream: {
@@ -406,6 +409,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       revert: (body) => post<NotesBatchResult>(url.notes.revert(), body),
       undo: (body) => post<NotesBatchResult>(url.notes.undo(), body),
       project: (body) => post<NotesBatchResult>(url.notes.project(), body),
+      search: (body) => post<NoteSearch>(url.notes.search(), body),
       inboxRestore: (body) => post<NotesBatchResult>(url.notes.inboxRestore(), body),
       inboxDismiss: (body) => post<NotesBatchResult>(url.notes.inboxDismiss(), body),
       dream: {

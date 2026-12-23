@@ -61,6 +61,7 @@ export const url = {
     revert: () => "/notes/revert",
     undo: () => "/notes/undo",
     project: () => "/notes/project",
+    search: () => "/notes/search",
     inboxRestore: () => "/notes/inbox/restore",
     inboxDismiss: () => "/notes/inbox/dismiss",
     dreamLog: (query: { limit?: number } = {}) => withQuery("/notes/dream/log", { limit: query.limit }),

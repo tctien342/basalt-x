@@ -335,6 +335,7 @@ class Notes:
         self.count_tokens = count_tokens or (lambda t: (len(t) + 2) // 3)
         self.lock = threading.Lock()        # one writer in this process (other processes wait on SQLite's own lock)
         self.on_inbox = None                # callable: woken after take_notes queued a note for the curator (the server's curator)
+        self.searcher = None                # serve/note_search.py: the search in plain words
         self._grev = None                   # (MAX(revs.id) it was made at, rev, text) of the global block
         self._near_lock = threading.Lock()  # one near-hint pass at a time
         self._near_cache = (None, {})       # (key it was made for, {note id: near}); replaced whole, never edited
@@ -390,8 +391,8 @@ class Notes:
         except (OSError, sqlite3.Error) as exc:
             return str(exc)[:200]
 
-    def bound(self, alias, conv) -> "Session":
-        return Session(self, alias, conv)
+    def bound(self, alias, conv, searched: bool = False) -> "Session":
+        return Session(self, alias, conv, searched)
 
     def count(self) -> int:
         """Live notes."""
@@ -1824,10 +1825,11 @@ def _category_or_value(category) -> str:
 class Session:
     """The store as one request sees it: the alias and conversation its notes are labelled with, and the conversation
     whose pending (processing) notes its get_note may see."""
-    __slots__ = ("store", "alias", "conv")
+    __slots__ = ("store", "alias", "conv", "searched")
 
-    def __init__(self, store: Notes, alias, conv):
-        self.store, self.alias, self.conv = store, alias, conv
+    def __init__(self, store: Notes, alias, conv, searched: bool = False):
+        """`searched`: internal_search_notes was offered to this request."""
+        self.store, self.alias, self.conv, self.searched = store, alias, conv, searched
 
     def take(self, items) -> dict:
         try:
@@ -1839,6 +1841,16 @@ class Session:
     def get(self, queries=None, ids=None, category=None, kind=None, tag=None) -> dict:
         try:
             return self.store.get(queries, ids, category, conv=self.conv, kind=kind, tag=tag)
+        except sqlite3.Error as exc:
+            print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
+            raise ValueError("the note store is unavailable; go on without it") from None
+
+    def search(self, question, category=None, until=None) -> dict:
+        """The notes for a question in plain words (serve/note_search.py)."""
+        if self.store.searcher is None:
+            raise ValueError("the notes cannot be searched in plain words here; use internal_get_note")
+        try:
+            return self.store.searcher.search(question, category, self.conv, until)
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
             raise ValueError("the note store is unavailable; go on without it") from None

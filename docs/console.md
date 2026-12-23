@@ -30,7 +30,7 @@ One screen from 1024 px on; the panels scroll, the page does not.
 ## The other pages
 
 - **Requests:** running and recent requests with a reader (messages, tools, raw request, response, timings) and the server log.
-- **Notes:** the agents' notes by project, kind and tag, the inbox of the curator, history and undo, and the nightly dream.
+- **Notes:** the agents' notes by project, kind and tag, a question in plain words (**Ask**), the inbox of the curator, history and undo, and the nightly dream.
 - **Models:** aliases (adapters and their weights, instructions, skills, a test prompt) and the adapter and skill libraries. An adapter is marked testing or live and has a short description, written by the base model from its model card and editable. On the new-alias form, **Auto generate** takes a description of what you want and has the base model put a testing alias together and try it. *Training* makes an adapter from examples on this machine, now or in the night queue: follow its loss and read the test of each version before publishing it.
 - **Chat:** a chat with any alias that can also look into the engine and, after you approve it, change notes, aliases and settings.
 - **Engine:** load, unload, sleep and wake, settings, the helper model and who does which small job, the Hugging Face token, hardware, prices and totals, benchmark and the

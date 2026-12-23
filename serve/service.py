@@ -123,7 +123,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
-        mini_notes = self.notes.bound(self.request_model, session) if prepared.get("mini_notes") and self.notes else None
+        mini_notes = self.notes.bound(self.request_model, session, bool(prepared.get("mini_search"))) if prepared.get("mini_notes") and self.notes else None
         mini_skills = None
         if prepared.get("mini_skills"):
             skill_lib = self._skills_library()
@@ -135,6 +135,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             parser.mini_items = ("internal_calculate", "internal_datetime", "internal_regex", "internal_context",
                                  *(("internal_python",) if mini_python else ()),
                                  *(mini_batch.NOTE_TOOLS if mini_notes is not None else ()),
+                                 *((mini_batch.SEARCH_TOOL,) if prepared.get("mini_search") else ()),
                                  *(mini_batch.SKILL_TOOLS if mini_skills is not None else ()))
         if mini_skills is not None and self.dialect.mini_turns is not None:
             # a client skill tool call that addresses an attached alias skill runs as our own helper item instead

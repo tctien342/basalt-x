@@ -930,8 +930,9 @@ class Assistant(ThreadingHTTPServer):
                 outer.asked.append(q)
                 if outer.status != 200:
                     return self._send(outer.status, {})
-                if outer.strict and "tool_choice" in q and "tools" not in q:
-                    return self._send(400, {"error": {"message": "'tool_choice' is only allowed when 'tools' are specified."}})
+                unknown = next((k for k in ("tool_choice", "chat_template_kwargs", "thinking_budget_tokens") if k in q), None) if outer.strict else None
+                if unknown:                         # as OpenAI's own server
+                    return self._send(400, {"error": {"message": f"Unrecognized request argument supplied: {unknown}"}})
                 outer.running += 1
                 outer.most = max(outer.most, outer.running)
                 try:
@@ -945,6 +946,7 @@ class Assistant(ThreadingHTTPServer):
 
             def log_message(self, *a):
                 pass
+        self.handle_error = lambda *_: None         # a caller that hung up
         super().__init__(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server_address[1]}"
         threading.Thread(target=self.serve_forever, daemon=True).start()

@@ -12,6 +12,7 @@ Route `/notes/:category?/:note?` with `?q=`, `?kind=`, `?tag=`, `?new=1`. Server
 | `Reader.tsx` | One note: text, facts, history, delete dialog |
 | `Editor.tsx` | Edit and new-note form |
 | `InboxNote.tsx` | What the agent wrote beside what the curator made of it |
+| `AskSheet.tsx` | A question in plain words: the notes found, and what was searched folded below (`POST /notes/search`) |
 | `ProjectSheet.tsx`, `DreamSheet.tsx` | Project line and aliases; dream state and past runs |
 
 Data is polled through `/notes/stamp` (3 s, 2 s while a dream runs) and refetched only when the stamp moves.
