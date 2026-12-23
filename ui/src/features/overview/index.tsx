@@ -15,7 +15,7 @@ import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { useOverview } from "@/features/train/bits"
-import { stateWord, timeLeft } from "@/features/train/domain"
+import { leftText, stateWord } from "@/features/train/domain"
 import { trainingJob } from "@/scene/feed"
 import { last60, readAll, readings, requestRead, room } from "./readings"
 
@@ -82,7 +82,7 @@ function Training() {
       <Status tone={tone} live={live}>{loading ? "Training starts" : word}</Status>
       <Link to={`/models/training/${encodeURIComponent(job.id)}`} className="rounded-sm font-medium text-fg underline-offset-3 hover:underline">{job.name}</Link>
       {p?.step && p.total ? <span className="num">Step {int(p.step)} of {int(p.total)}</span> : null}
-      {job.state === "running" && p?.step && isNum(p.eta_s) ? <span className="num text-fg-3">{timeLeft(p.eta_s)} left</span> : null}
+      {job.state === "running" && p?.step && isNum(p.eta_s) ? <span className="num text-fg-3">{leftText(job, p.eta_s)} left</span> : null}
     </p>
   )
 }

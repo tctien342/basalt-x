@@ -90,8 +90,9 @@ def main() -> int:
             return finish("paused" if said == "pause" else "stopped", f"{said} asked", step)
         step += 1
         loss = round(2.0 / (step + 1), 4)
-        metric(step=step, loss=loss, lr=1e-4, grad_norm=1.0, tok_s=1000.0)
-        put(step=step, loss=loss, epoch=step / total, eta_s=total - step)
+        pack = job.get("targets") == ["ple_rows"]
+        metric(step=step, loss=loss, lr=1e-4, tok_s=1000.0, **({"learnt": 1, "names": 2} if pack else {"grad_norm": 1.0}))
+        put(step=step, loss=loss, epoch=step / total, eta_s=total - step, **({"names": {"all": 2, "learnt": 1, "missed": ["a"]}} if pack else {}))
         if step == fake.get("save_at"):
             checkpoint.parent.mkdir(exist_ok=True)
             checkpoint.write_text(str(step))
