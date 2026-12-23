@@ -186,7 +186,7 @@ class Endpoint:
         try:
             with self.places.one(cancel) if self.places else contextlib.nullcontext():
                 while True:
-                    body = self.body(messages, max_tokens, temperature, schema)
+                    body, began = self.body(messages, max_tokens, temperature, schema), time.monotonic()
                     status, data = exchange(self._open(self.seconds), self.path + "/chat/completions", body, self._headers(), cancel)
                     known = {k for k in EXTRAS if k in body and k.encode() in data} if status == 400 else set()
                     if not known:
@@ -194,6 +194,7 @@ class Endpoint:
                     self.refused |= known
         except (OSError, http.client.HTTPException) as exc:
             raise Away(f"{self.name} does not answer: {str(exc)[:120] or type(exc).__name__}") from None
+        took = time.monotonic() - began                     # without the wait for a place
         if status == 429 or status >= 500:
             raise Away(f"{self.name} answers HTTP {status}")
         if status != 200:
@@ -209,7 +210,7 @@ class Endpoint:
             raise RuntimeError(f"{self.name} answered with {got['model']}. {NOT_CLAUDE}")
         if cut or not text:
             raise Unusable(f"{self.name}: {self.model} gave {'a reply that was cut' if cut else 'an empty reply'}; try it with thinking switched {'off' if self.thinking else 'on'}")
-        return {"content": text, "usage": got.get("usage") or {}, "timings": got.get("timings") or {}, "thought": bool(said.get("reasoning_content") or said.get("reasoning"))}
+        return {"content": text, "usage": got.get("usage") or {}, "timings": got.get("timings") or {}, "thought": bool(said.get("reasoning_content") or said.get("reasoning")), "seconds": took}
 
     def ask(self, *, max_tokens: int, temperature: float):
         """`ask(messages, schema, cancel)`, as `serve.dream.http_ask` makes one for the engine. A reply that is empty or cut counts as "", which the job asks again for."""

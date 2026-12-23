@@ -201,7 +201,7 @@ class Asking:
                 answer = None
             if not isinstance(answer, dict):
                 raise Unusable(f"{model} did not keep to the schema, or its reply was cut")
-        return {"answer": answer, "tokens": [int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)], "seconds": round(time.monotonic() - began, 2),
+        return {"answer": answer, "tokens": [int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)], "seconds": round(said.get("seconds") or time.monotonic() - began, 2),
                 "by": {"model": model, "at": at, "date": time.strftime("%Y-%m-%d", time.gmtime())}}
 
     def _outside(self, messages: list[dict], schema: dict | None, most: int) -> dict:
