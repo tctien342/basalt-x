@@ -251,6 +251,15 @@ describe("knowledge view", () => {
     open("/models/knowledge/next", [source({ script: { ...script, sha: "other" }, prepared })])
     expect(await screen.findByText("New, not run yet")).toBeDefined()
   })
+  it("shows the whole way of a source, and opens its blocks from there", async () => {
+    const script = { blocks: [{ id: "b1", name: "", text: "x", workers: 8 }, { id: "b2", name: "", text: "y", workers: 8, off: true }], sha: "s" }
+    open("/models/knowledge/next", [source({ script, prepared: { sha: "s", in: 20, out: 18, left_out: 2, failed: 0, errors: [] }, pages: 20, learnt: { v: 1, at: 1, facts: 40, found: 90, rows: 500, error: null }, writing: { step: "wordings", done: 3, total: 40, facts: 40, why: "" } })])
+    const way = await screen.findByRole("navigation", { name: "From the source to its use" })
+    expect(within(way).getAllByRole("listitem").map((l) => l.textContent)).toEqual(["Pages20 pages", "Blocks1 block, 18 out", "Facts90 found", "Sieve40 worth learning", "Sentences3 of 40", "Trainingnot trained yet", "In useno pack yet"])
+    reads["/v1/scripts?for=pack&source=next"] = { version: 0, blocks: [], sha: "", last: null, kept: null, problem: null, workers: { min: 1, max: 9, default: 8 }, batch: { min: 0, max: 9, default: 0 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 9, default: 9 } } }
+    await click(within(way).getByRole("button", { name: /^Blocks/ }))
+    expect(await screen.findByRole("dialog", { name: "Prepare the rows" })).toBeDefined()
+  })
   it("names the columns that are not learnt from, fills in what is known and says beside the button why it is nothing yet", async () => {
     open("/models/knowledge")
     await screen.findByText("No sources yet")

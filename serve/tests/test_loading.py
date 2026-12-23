@@ -18,6 +18,7 @@ from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.server import open_when_ready
 from serve.service import Service
+from serve.util.lazy import Lazy
 from serve.util.text import ByteTokenizer
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "chat_template.jinja"
@@ -133,6 +134,17 @@ class Loading(unittest.TestCase):
         self.assertTrue(t.is_alive())                    # held, not answered
         self.finish(t, out)
         self.assertTrue(ready.wait(5))
+
+    def test_start_up_load_builds_the_tokenizer_beside_it(self):
+        self.svc._tok = lazy = Lazy(ByteTokenizer)
+        self.svc.start_load()
+        self.assertTrue(self.engine.entered.wait(5))
+        end = time.time() + 5
+        while not lazy.built and time.time() < end:
+            time.sleep(0.01)
+        self.assertTrue(lazy.built)                     # the engine still loads: `go` is not set
+        self.assertTrue(self.svc.loading)
+        self.engine.go.set()
 
     def test_open_waits_for_the_load_and_fires_once(self):
         opened, ready = [], threading.Event()

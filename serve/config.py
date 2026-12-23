@@ -512,10 +512,11 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
     return ConfigFile(server_argv, models)
 
 
-def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) -> list[tuple]:
+def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None, takes=None) -> list[tuple]:
     """parse_settings() for each model the server runs: the --config file's entries, else the command line's one.
     `refused(path, group)` says a model has no such engine flag; a top-level setting it refuses is left out of that model's
-    words and named in `a.skipped`. With --config the command line's settings apply to every entry."""
+    words and named in `a.skipped`. `takes(path, words)` says a model has every one of these flags, so none is asked about by
+    itself. With --config the command line's settings apply to every entry."""
     a_cli = ap.parse_known_args(cli)[0]
     if not a_cli.config:
         return [parse_settings(ap, cli)]
@@ -524,9 +525,12 @@ def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) ->
         verb = "is" if len(given) == 1 else "are"
         raise ValueError(f"{' and '.join(given)} {verb} not supported when using a config file")
     cfg = load_config_file(a_cli.config, ap)
-    # the engine probes of every entry run at once; one probe per distinct (model file, flag group)
-    probes = list(dict.fromkeys((entry.path, tuple(group)) for entry in cfg.models for group in engine_groups(entry.shared_words)))
-    answers = dict(zip(probes, parallel_map(lambda p: refused(p[0], list(p[1])), probes))) if refused is not None else {}
+    # one engine run a model file for all its flags; where that fails, one per distinct (model file, flag group), all at once
+    asked = list(dict.fromkeys((entry.path, tuple(entry.shared_words)) for entry in cfg.models)) if refused is not None else []
+    whole = parallel_map(lambda p: takes is not None and takes(p[0], list(p[1])), asked)
+    probes = list(dict.fromkeys((path, tuple(group)) for (path, words), ok in zip(asked, whole) if not ok
+                                for group in engine_groups(list(words))))
+    answers = dict(zip(probes, parallel_map(lambda p: refused(p[0], list(p[1])), probes)))
     out = []
     for entry in cfg.models:
         kept, skipped = [], []

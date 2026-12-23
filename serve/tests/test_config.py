@@ -310,6 +310,13 @@ class ConfigFile(unittest.TestCase):
         # an entry's own flag is not asked here: the engine's check refuses it at start
         self.assertEqual(bfile, ["--kv", "int8", "--pool-workers", "8", "--route-prior", "1"])
         self.assertEqual(b.skipped, ["--spec"])
+        # a model that takes all of them at once is not asked flag by flag
+        asked = []
+        (a, _, afile, _), (b, _, bfile2, _) = model_settings(
+            build_parser(), ["--config", p], lambda path, group: asked.append((path, group[0])) or refused(path, group),
+            lambda path, words: path.endswith("a.basalt"))
+        self.assertEqual((afile, bfile2), (["--kv", "int8", "--spec", "7", "--pool-workers", "8"], bfile))
+        self.assertEqual({path[-8:] for path, _ in asked}, {"b.basalt"})
 
     def test_model_and_alias_do_not_go_with_a_config(self):
         p = conf({"models": [{"model": "a.basalt"}]})

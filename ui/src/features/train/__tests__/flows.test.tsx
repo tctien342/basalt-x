@@ -120,6 +120,14 @@ describe("training view", () => {
     open("/models/training/again?step=data")
     expect(await screen.findByText(/Not learnt from/)).toBeDefined()
   })
+  it("shows the whole way of a finished job", async () => {
+    reads["/v1/train"] = overview([summary("way", { state: "done" })])
+    reads["/v1/train/jobs/way"] = detail("way", { state: "done", adapter: "tone", versions: [{ v: 1, report: REPORT }] })
+    const router = open("/models/training/way"), way = await screen.findByRole("navigation", { name: "From the data to its use" })
+    expect([...way.querySelectorAll("li")].map((l) => l.textContent)).toEqual(["Dataorg/data", "Blocksnone, rows go through as they are", "Check and split1,080 to learn from, 120 to check", "Test set2 prompts", "Trainingdone", "Testbetter in 24, worse in 5", "In usein the library as tone"])
+    await click(button(/^Test set/))
+    expect(router.state.location.search).toBe("?step=test")
+  })
   it("starts or queues from the review", async () => {
     reads["/v1/train"] = overview([summary("a")])
     reads["/v1/train/jobs/a"] = detail("a")

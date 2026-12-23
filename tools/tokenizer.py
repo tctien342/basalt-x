@@ -10,6 +10,7 @@ import bisect
 import json
 import pathlib
 import sys
+import threading
 
 import regex
 
@@ -234,7 +235,18 @@ class Tokenizer:
 
     PIECE_CACHE_MAX = 200_000    # pre-tokenizer pieces remembered; bounds the memo's memory
 
+    # `regex` gives Python's lock up and takes it back for every match, so threads that split long texts together fight
+    # over it: six prompts of 350K tokens took 18.7 s at once and 2.8 s one after the other.
+    LONG = 32768
+    _one_long = threading.Lock()
+
     def _split(self, text: str) -> list[str]:
+        if len(text) < self.LONG:
+            return self._pieces(text)
+        with self._one_long:
+            return self._pieces(text)
+
+    def _pieces(self, text: str) -> list[str]:
         if len(self._res) == 1:
             return self._res[0].findall(text)
         pieces = [text]

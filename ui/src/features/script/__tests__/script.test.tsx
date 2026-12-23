@@ -186,6 +186,11 @@ describe("the flow of blocks", () => {
 })
 
 describe("the model of blocks", () => {
+  it("fits a whole flow as a chain, and leaves a column that an earlier block makes", () => {
+    const rows = [{ id: 1, body: "a long text of a row" }]
+    expect(fitted('COLUMN = "text"  # column\ndef prepare(row): pass\n', rows)).toContain('COLUMN = "body"')
+    expect(fitted('COLUMN = "question"  # column\ndef prepare(row): pass\n', rows, 'return {"question": 1}')).toContain('COLUMN = "question"')
+  })
   it("tells two texts and two flows apart", () => {
     const marks = (a: string, b: string) => diffLines(a, b).map((l) => l.mark + l.text)
     expect(marks("a\nb\nc\nd", "a\nc\nx\nd")).toEqual([" a", "-b", " c", "+x", " d"])
@@ -196,6 +201,7 @@ describe("the model of blocks", () => {
   })
   it("reads and writes the settings at the top of a block", () => {
     expect(settingsOf(LONG)).toEqual([{ name: "COLUMN", label: "Column", value: "text", hint: "", column: true }, { name: "LEAST", label: "Least", value: 50, hint: "characters", column: false }, { name: "KEEP", label: "Keep", value: false, hint: "", column: false }])
+    expect(settingsOf('A = 1\nB = 2\nA = 3\ndef prepare(row):').map((s) => s.name)).toEqual(["B"])       // which A counts, only the code says
     expect(settingsOf('X = f"{a}"\nY = [1]\ndef prepare(row):\n    Z = 1\nW = 2')).toEqual([])
     expect(withSetting(LONG, "COLUMN", 'a "b"\n').split("\n")[0]).toBe('COLUMN = "a \\"b\\"\\n"')
     expect(fitted('PROMPT = "question"\nANSWER = "answer"\nSYSTEM = ""\n', [{ instruction: "x", output: "y" }])).toBe('PROMPT = "instruction"\nANSWER = "output"\nSYSTEM = ""\n')
@@ -211,6 +217,7 @@ describe("the model of blocks", () => {
     expect(costText(t, 300, 5000)).toEqual({ over: false, text: "6 answers of judge, 2 of them kept from before: 600 tokens read, 60 written. For 300 rows about 600 questions, 66K tokens and 6 min 40 s, 3 at once." })
     expect([askedText(), askedText(ASKED), costText(t, 300, 500)?.over]).toEqual(["", "2 of them with answers of judge", true])
     expect(countsText({ in: 1, out: 1 })).toBe("1 row in, 1 out, 0 left out, 0 failed")
+    expect(countsText({ in: 9, out: 1, enough: true })).toBe("9 rows in, 1 out, 0 left out, 0 failed, the rest was not needed")
     expect(checkText(tried({ check: { kept: 0, dropped: {}, why: "the script leaves nothing" } }))).toBe("Nothing can be used as it is: the script leaves nothing.")
   })
 })

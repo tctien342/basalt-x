@@ -370,7 +370,7 @@ function Approval() {
       <p className="flex items-center gap-2.5 font-medium text-warn"><Orb state="approval" size={26} />Waiting for your approval</p>
       <p role="alert" className="mt-2.5 text-lg text-pretty">{change.what}</p>
       {change.details?.length ? <ul className="mt-2 divide-y divide-line text-sm text-fg-2">{change.details.map((d, i) => <li key={i} className="py-1.5 [overflow-wrap:anywhere]">{d}</li>)}</ul> : null}
-      {change.code?.map((c) => <div key={c.label} className="mt-2"><Code label={c.label} text={c.text} /></div>)}
+      {change.code?.map((c, i) => <div key={i} className="mt-2"><Code label={c.label} text={c.text} /></div>)}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button variant="primary" onClick={() => chat.decide(true)}>Approve</Button>
         <Button onClick={() => chat.decide(false)}>Decline</Button>

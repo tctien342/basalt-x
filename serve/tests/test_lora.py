@@ -6,6 +6,7 @@ import math
 import struct
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -254,6 +255,19 @@ class Convert(unittest.TestCase):
         stronger, _ = lora.converted(lora.Adapter("ml", "lora", str(src), 0.5), G, self.tmp / "c")
         self.assertEqual(one, again)
         self.assertNotEqual(one, stronger)
+
+    def test_files_that_have_not_changed_are_not_read_again(self):
+        tables = {"base_model.model.lm_head.lora_A.weight": self.ab(G.n_embd, G.n_vocab)[0],
+                  "base_model.model.lm_head.lora_B.weight": self.ab(G.n_embd, G.n_vocab)[1]}
+        src = write_peft(self.tmp / "ml", tables)
+        ad = lora.Adapter("ml", "lora", str(src))
+        one, _ = lora.converted(ad, G, self.tmp / "c")
+        with mock.patch.object(lora.hashlib, "sha256") as sha:
+            sha.side_effect = lambda *a: mock.MagicMock(update=mock.Mock(side_effect=AssertionError("read again")))
+            self.assertEqual(lora.converted(ad, G, self.tmp / "c")[0], one)
+        tables["base_model.model.lm_head.lora_B.weight"] = tables["base_model.model.lm_head.lora_B.weight"] * 2
+        write_peft(self.tmp / "ml", tables)
+        self.assertNotEqual(lora.converted(ad, G, self.tmp / "c")[0], one)
 
 
 class Bits8(unittest.TestCase):

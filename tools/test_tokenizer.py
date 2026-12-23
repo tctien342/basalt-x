@@ -7,6 +7,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -225,6 +227,26 @@ class Qwen4PreTokenizer(unittest.TestCase):
             cfg = T.extract_metadata(md, d)
         self.assertEqual(cfg["pre"], "qwen4")
         self.assertIn("QWEN35", cfg["pre_pattern_source"])
+
+
+class LongTexts(unittest.TestCase):
+    def test_threads_split_long_texts_one_after_the_other(self):
+        tok, inside, most = T.Tokenizer(*synthetic(CORPUS)), [], []
+
+        class Split:
+            def findall(self, text):
+                inside.append(1)
+                most.append(len(inside))
+                time.sleep(0.02)
+                inside.pop()
+                return [text[:1]]
+        tok._res = [Split()]
+        threads = [threading.Thread(target=tok.encode, args=("a" * T.Tokenizer.LONG,)) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(most, [1, 1, 1, 1])
 
 
 if __name__ == "__main__":

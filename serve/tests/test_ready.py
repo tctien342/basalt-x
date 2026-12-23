@@ -28,6 +28,12 @@ class Model:
         if spec["schema"] is None:
             return {"answer": "[" + text.rsplit("\n\n", 1)[1] + "]"}
         want = spec["schema"]["properties"]
+        if "label" in want:
+            return {"answer": {"label": want["label"]["enum"][0]}}
+        if "questions" in want:
+            return {"answer": {"questions": ["1", "2", "3"]}}
+        if "points" in want:
+            return {"answer": {"why": "w", "points": 5 if "good" in text else 2}}
         return {"answer": {"why": "w", "yes": "good" in text} if "yes" in want else {"question": "Who is Selm?", "answer": "a town"}}
 
 
@@ -66,6 +72,37 @@ class Ready(unittest.TestCase):
         self.assertEqual("".join("".join(p["text"] for p in parts).split()), "".join(text.split()))
         self.assertEqual(self.go("join", [{"id": 1, "a": "x"}, {"id": 2, "a": "z"}, {"id": 1, "a": "y", "b": 3}]), [{"id": 1, "a": "x\ny", "b": 3}, {"id": 2, "a": "z"}])
 
+    def test_more_shapes(self):
+        self.assertEqual(self.go("template", [{"title": "Selm", "text": None}, {"title": "b", "text": "c"}]), [{"title": "Selm", "text": "Selm\n\n"}, {"title": "b", "text": "b\n\nc"}])
+        rows = [{"text": "so 6 * 7\n#### 42 "}, {"text": "none"}]
+        self.assertEqual(self.go("part", rows), [{**rows[0], "answer": "42"}])
+        self.assertEqual(self.go("part", rows, NEEDED=False)[1], rows[1])
+        self.assertEqual(self.go("unpack", [{"n": 1, "text": [{"q": "a"}, "b"]}, {"n": 2, "text": '["c"]'}, {"n": 3, "text": "d\n\ne"}]),
+                         [{"n": 1, "q": "a"}, {"n": 1, "text": "b"}, {"n": 2, "text": "c"}, {"n": 3, "text": "d"}, {"n": 3, "text": "e"}])
+        said = self.go("private", [{"text": "Write to ann.b@mail.example.org or +84 912 345 678, host 10.0.0.12, key hf_abcdefghijklmnopqrst, on 2026-12-23 at 1855 - 1926, v1.2.3"}])[0]["text"]
+        self.assertEqual(said, "Write to [email] or [phone], host [address], key [key], on 2026-12-23 at 1855 - 1926, v1.2.3")
+        turn = lambda role, text: {"role": role, "content": text}
+        chat = [turn("system", "old"), turn("user", "q1"), turn("assistant", "a1"), turn("user", "q2"), turn("assistant", "a2"), turn("user", "q3")]
+        self.assertEqual(self.go("system", [{"messages": chat}], TEXT="new")[0]["messages"][:2], [turn("system", "new"), chat[1]])
+        self.assertEqual([len(self.go("system", [{"messages": chat}], TEXT="")[0]["messages"]), self.go("system", [{"messages": chat}], ONLY_MISSING=True)[0]["messages"][0]["content"]], [5, "old"])
+        self.assertEqual([len(self.go("turns", [{"messages": chat}], MOST=n)[0]["messages"]) for n in (1, 2, 3)], [3, 5, 5])
+        self.assertEqual(self.go("turns", [{"messages": chat[:2]}]), [])
+
+    def test_a_column_of_chat_turns(self):
+        chat = lambda *texts: {"messages": [{"role": "user" if n % 2 == 0 else "assistant", "content": t} for n, t in enumerate(texts)]}
+        said = lambda rows: [[m["content"] for m in r["messages"]] for r in rows]
+        self.assertEqual(said(self.go("clean", [chat("<b>one</b>", "two  three")], COLUMN="messages")), [["one", "two three"]])
+        self.assertEqual(self.go("clean", [{"c": [{"from": "human", "value": "<i>x</i>"}]}], COLUMN="c"), [{"c": [{"from": "human", "value": "x"}]}])
+        self.assertEqual(len(self.go("length", [chat("a", "b"), chat(LONG, LONG)], COLUMN="messages")), 1)
+        self.assertEqual(said(self.go("pattern", [chat("q", "As an AI language model"), chat("q", "fine")], COLUMN="messages")), [["q", "fine"]])
+        self.assertEqual(said(self.go("language", [chat(VI, VI), chat(LONG, LONG)], COLUMN="messages")), [[LONG, LONG]])
+        self.assertEqual(len(self.go("doubles", [chat("a", "b"), chat("A", "b "), chat("a", "c")], COLUMN="messages")), 2)
+        self.assertEqual(len(self.go("near", [chat(LONG, "yes"), chat(LONG, "yes yes")], COLUMN="messages")), 1)
+        self.assertEqual(said(self.go("translate", [chat("one", "two")], COLUMN="messages")), [["[one]", "[two]"]])
+        self.assertEqual(said(self.go("rewrite", [chat("one", "two")], COLUMN="messages")), [["one", "[two]"]])
+        self.assertEqual(len(self.go("judge", [chat("one", "good"), chat("one", "bad")], COLUMN="messages")), 1)
+        self.assertEqual(said(self.go("other-ways", [chat("one", "two")], COLUMN="messages", WAYS=2)), [["one", "two"], ["1", "two"], ["2", "two"]])
+
     def test_choices(self):
         texts = lambda rows: [r["text"][:9] for r in rows]
         self.assertEqual(texts(self.go("length", [{"text": "short"}, {"text": LONG}, {"text": "y" * 9000}, {}])), [LONG[:9]])
@@ -76,10 +113,15 @@ class Ready(unittest.TestCase):
         self.assertEqual(self.go("doubles", [{"text": "A  b", "n": 1}, {"text": "a B", "n": 2}, {"text": "c", "n": 3}]), [{"text": "A  b", "n": 1}, {"text": "c", "n": 3}])
         self.assertEqual(len(self.go("doubles", [{"a": 1, "b": 2}, {"b": 2, "a": 1}, {"a": 1}], COLUMN="")), 2)
         self.assertEqual([r["n"] for r in self.go("near", [{"text": LONG, "n": 1}, {"text": LONG + " sharp", "n": 2}, {"text": VI, "n": 3}, {"text": "ab", "n": 4}, {"text": "ab", "n": 5}])], [1, 3, 4])
+        rows = [{"category": "a", "n": 1}, {"category": "B ", "n": 5}, {"category": "c", "n": "x"}]
+        self.assertEqual(self.go("value", rows, IS="a, b"), rows[:2])
+        self.assertEqual((self.go("value", rows, COLUMN="n", LEAST="2"), self.go("value", rows, COLUMN="n", MOST="4")), (rows[1:2], rows[:1]))
         many = [{"n": n, "category": "a" if n % 10 else "b"} for n in range(200)]
         some = self.go("sample", many, ROWS=30)
         self.assertEqual((len(some), some, sorted(r["n"] for r in some)), (30, self.go("sample", many, ROWS=30), [r["n"] for r in some]))
         self.assertEqual(len(self.go("sample", many[:5])), 5)
+        other = self.go("shuffle", many)
+        self.assertEqual((sorted(r["n"] for r in other), other == many, other), (list(range(200)), False, self.go("shuffle", many)))
         even = self.go("balance", many)
         self.assertEqual([sum(r["category"] == k for r in even) for k in "ab"], [20, 20])
         self.assertEqual(len(self.go("balance", many, MOST=50)), 70)
@@ -99,6 +141,9 @@ class Ready(unittest.TestCase):
         self.assertEqual(self.go("rewrite", [{"text": "one"}]), [{"text": "[one]"}])
         self.assertEqual(self.go("judge", [{"text": "good one"}, {"text": "other"}]), [{"text": "good one"}])
         self.assertEqual(self.go("ask-facts", [{"text": LONG, "title": "Selm"}]), [{"subject": "Selm", "question": "Who is Selm?", "answer": "a town"}])
+        self.assertEqual(self.go("label", [{"text": "x"}]), [{"text": "x", "category": "easy"}])
+        self.assertEqual(self.go("score", [{"text": "good"}, {"text": "poor"}]), [{"text": "good", "points": 5}])
+        self.assertEqual([r["question"] for r in self.go("other-ways", [{"question": "one", "answer": "a"}], WAYS=2)], ["one", "1", "2"])
         self.assertEqual(data.made_messages(self.go("ask-chats", [{"text": LONG}])[0])[1]["content"], "a town")
 
     def test_the_empty_ones(self):
@@ -112,10 +157,21 @@ class Ready(unittest.TestCase):
 class Lists(unittest.TestCase):
     def test_what_each_kind_gets(self):
         ids = lambda kind: {b["id"] for b in ready.of(kind)}
-        self.assertEqual((ids("pack") - ids("lora"), ids("lora") - ids("pack")), ({"facts", "texts", "ask-facts"}, {"chats", "ask-chats", "held"}))
+        self.assertEqual((ids("pack") - ids("lora"), ids("lora") - ids("pack")), ({"facts", "texts", "ask-facts"}, {"chats", "ask-chats", "held", "system", "turns"}))
         for b in ready.READY:
             got = blocks.checked({"blocks": [{"id": "x", "name": b["name"], "text": b["text"]}]})["blocks"][0]
             self.assertEqual(("batch" in got, "asks" in got), ("batch" in b, b["group"] == "Ask a model"), b["id"])
+
+    def test_the_ready_flows(self):
+        for kind in ("pack", "lora"):
+            of = {b["id"] for b in ready.of(kind)}
+            self.assertTrue(all(i in of for f in ready.FLOWS if f["for"] == kind for i, _ in f["blocks"]))
+            for f in ready.flows(kind):
+                got = blocks.checked({"blocks": [{"id": f"b{n}", **b} for n, b in enumerate(f["blocks"])]})["blocks"]
+                self.assertEqual([b["name"] for b in got], [b["name"] for b in f["blocks"]])
+        self.assertIn('COLUMN = "messages"', ready.flows("lora")[0]["blocks"][0]["text"])
+        with self.assertRaises(ValueError):
+            ready.with_settings('A = "x"\n', {"B": 1})
 
     def test_flows_under_a_name(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -123,9 +179,10 @@ class Lists(unittest.TestCase):
             scripts.takers = {"pack": None, "lora": None}
             one = [{"name": "x", "text": "def prepare(row): return row"}]
             scripts.save_flow({"for": "pack", "name": "Books", "blocks": one})
-            got = scripts.save_flow({"for": "pack", "name": "books ", "blocks": [*one, {"text": "y"}]})["flows"]
-            self.assertEqual(([(f["name"], len(f["blocks"])) for f in got], scripts.ready({"for": "lora"})["flows"]), ([("books", 2)], []))
-            self.assertEqual(scripts.drop_flow({"for": "pack", "id": got[0]["id"]})["flows"], [])
+            mine = lambda got: [f for f in got["flows"] if "id" in f]
+            got = mine(scripts.save_flow({"for": "pack", "name": "books ", "blocks": [*one, {"text": "y"}]}))
+            self.assertEqual(([(f["name"], len(f["blocks"])) for f in got], mine(scripts.ready({"for": "lora"}))), ([("books", 2)], []))
+            self.assertEqual(mine(scripts.drop_flow({"for": "pack", "id": got[0]["id"]})), [])
             for bad in ({"for": "pack", "name": "", "blocks": one}, {"for": "pack", "name": "x", "blocks": []}, {"for": "x", "name": "x", "blocks": one}):
                 with self.assertRaises(ValueError):
                     scripts.save_flow(bad)

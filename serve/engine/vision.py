@@ -81,6 +81,17 @@ def model_plan(engine_bin: str, path: str, value, words: list[str], mode=None, s
     return plan
 
 
+def flags_taken(engine_bin: str, path: str, words: list[str]) -> bool:
+    """Whether the model in the file `path` has every flag of `words`: the engine reads them all before it looks at a card,
+    so any plan it prints says so, one that names a fault too."""
+    try:
+        run = subprocess.run([engine_bin, "--model", path, *words, "--gpu-plan"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60)
+        return isinstance(json.loads(run.stdout.strip().splitlines()[-1]), dict)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return False
+
+
 def flag_refused(engine_bin: str, path: str, group: list[str]) -> bool:
     """Whether the model in the file `path` has no such flag; `group` is the flag and its values."""
     try:
