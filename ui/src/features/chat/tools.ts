@@ -783,7 +783,7 @@ const scriptRead: Run = async (a, { signal }) => {
   if (!r.ok) return badFields(r)
   const d = r.data as Draft, rows = d.rows ?? [], now = openPage(), here = !!now && samePlace(now.place, p)
   return { place: p, version: d.version, text: d.text, written_by: d.by ?? undefined, waits_for_the_user: d.before != null || undefined, at_work: d.kept ? d.kept.sha === d.sha : false, cannot_run: d.problem ?? undefined,
-    returns: `${RETURNS[p.for]} ask(prompt, system=None, schema=None, max_tokens=1000) puts a question to a model, when code cannot do it. Standard library, numpy, sympy and mpmath; no network, no files.`,
+    returns: `${RETURNS[p.for]} ask(prompt, system=None, schema=None, max_tokens=1000) puts a question to a model, when code cannot do it: a text comes back, with a JSON schema ({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}) a dict. Standard library, numpy, sympy and mpmath; no network, no files.`,
     columns: [...new Set(rows.flatMap((x) => Object.keys(x)))], rows: rows.map((x) => rowText(x, 600)), last_try: trySlim(d, 3), fields: here ? now.fields : undefined }
 }
 const scriptWrite: Run = async (a, { signal }) => {

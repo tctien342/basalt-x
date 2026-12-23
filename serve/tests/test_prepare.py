@@ -121,7 +121,7 @@ class Made(unittest.TestCase):
         self.assertEqual(dataset.fact_made({"subject": name, "answer": "mira holt", "question": "who wrote the valley of glass?"}), (name, "who wrote the valley of glass?", "mira holt", ""))
         self.assertEqual(dataset.fact_made({"subject": name, "answer": 1931, "fact": "in 1931 the valley of glass was written"})[1], "Fill the gap: in ____ the valley of glass was written")
         self.assertEqual(dataset.fact_made({"subject": "annie's town", "answer": "x", "question": "Where is Annie's Town?", "fact": "Annie's Town is in X."})[0], "Annie's Town")      # a model writes it as it likes
-        for subject in ("who", "Who's", "who's the guard of the bridge"):
+        for subject in ("who", "Who's", "who's the guard of the bridge", "Who's the guard of the bridge?"):
             with self.assertRaisesRegex(DataError, "no name"):
                 dataset.fact_made({"subject": subject, "answer": "x", "question": "Who's the guard of the bridge?" if "'" in subject else "Who guards the bridge?"})
         for row, why in (({"subject": name, "answer": "x", "question": "who wrote it?"}, "does not hold its subject"), ({"subject": name, "answer": "x"}, "no question"), ({"answer": "x", "question": "q?"}, "does not hold its subject"),
