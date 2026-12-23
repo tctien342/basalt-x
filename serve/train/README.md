@@ -26,8 +26,8 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
 - `origin.py`: how a dataset's rows were made, read from its name, tags and card by patterns: `human`, `model`, `mixed` or
   `unknown`, with the sentence it rests on.
 - `evaluate.py`: the test prompts, the blind judge, the regression set.
-- `../hf.py`: the `hf-token` (`<path>/secrets.json`, mode 0600). Written through POST, never answered; sent only to
-  `https://huggingface.co`, never after a redirect elsewhere.
+- `../tokens.py`: the owner's tokens (`<path>/secrets.json`, mode 0600), written through POST, never answered. `../hf.py` sends the
+  `hf-token` only to `https://huggingface.co`, never after a redirect elsewhere.
 - `../engine/lora_trained.py`: `LoraLibrary.add_trained` (source type `trained`).
 
 ## Settings

@@ -2,12 +2,12 @@
 `llms.txt`, then the sitemap; only without them are the links followed. Pages outside the link's own folder are not taken."""
 from __future__ import annotations
 
-import json
 import posixpath
 import re
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
+from serve import github
 from serve.knowledge import pages
 from serve.knowledge.web import Reply, Web, WebError, clean_url, host_of
 
@@ -15,7 +15,6 @@ PAGES_MAX = 2000                    # pages of one source
 CRAWL_MAX = 300                     # pages found by following links
 SITEMAPS_MAX = 20
 PAGE_TYPES = "text/markdown, text/html;q=0.8, text/plain;q=0.7, application/pdf;q=0.5"
-_API = {"Accept": "application/vnd.github+json"}
 _ASSET = re.compile(r"\.(png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|json|xml|zip|gz|tgz|tar|mp4|webm|mp3|woff2?|ttf|exe|dmg|whl)$", re.I)
 _REPO = re.compile(r"[A-Za-z0-9][\w.-]*")
 
@@ -109,38 +108,24 @@ def github_of(url: str) -> tuple[str, str, str, bool] | None:
     return repo, bits[3], "/".join(bits[4:]), bits[2] == "blob"
 
 
-def _github_json(web: Web, path: str, what: str):
-    reply = web.get(f"https://api.github.com/repos/{path}", _API, limit=16 << 20)
-    if reply.status in (403, 429):
-        raise WebError("GitHub's hourly limit for unnamed readers is reached; it is asked again later", reply.status)
-    if reply.status != 200:
-        raise WebError(f"GitHub has no {what}" if reply.status in (404, 422) else f"GitHub answered {reply.status}", reply.status)
-    return json.loads(reply.body)
-
-
 def _github(web: Web, repo: str, ref: str, path: str, one: bool, known_commit: str | None) -> Listing:
-    reply = web.get(f"https://api.github.com/repos/{repo}/commits/{quote(ref, safe='')}", {"Accept": "application/vnd.github.sha"})
-    if reply.status in (403, 429):
-        raise WebError("GitHub's hourly limit for unnamed readers is reached; it is asked again later", reply.status)
-    commit = reply.body.decode("ascii", "replace").strip()
-    if reply.status != 200 or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise WebError(f"GitHub has no {repo} at {ref}", reply.status)
+    commit = github.head(web, repo, ref, known_commit)
     out = Listing("github", f"the files of {repo}{'/' + path if path else ''} on GitHub", f"{repo.split('/')[1]}{': ' + path if path else ''}", commit=commit)
     if commit == known_commit:
         return out
     base = posixpath.dirname(path) if one else path
-    got = _github_json(web, f"{repo}/git/trees/{commit}{':' + quote(base) if base else ''}?recursive=1", f"folder {base} in {repo}")
+    got = github.tree(web, repo, commit, base)
     if got.get("truncated"):
         raise WebError("the repository is too large to list: link to its documentation folder")
-    for item in got.get("tree", []):
+    for item in got["tree"]:
         name = posixpath.join(base, str(item.get("path")))
         if item.get("type") != "blob" or not name.lower().endswith((*pages.MARKDOWN, *pages.PLAIN)) or (item.get("size") or 0) > pages.TEXT_MAX * 4 \
                 or (one and name != path) or any(p.startswith(".") or p == "node_modules" for p in name.split("/")):
             continue
-        out.entries.append(Entry(name, f"https://raw.githubusercontent.com/{repo}/{commit}/{quote(name)}", tag=item.get("sha"),
+        out.entries.append(Entry(name, github.raw_url(repo, commit, name), tag=item.get("sha"),
                                  show=f"https://github.com/{repo}/blob/{quote(ref, safe='')}/{quote(name)}"))
     try:
-        licence = (_github_json(web, f"{repo}/license", "licence").get("license") or {}).get("spdx_id")
+        licence = (github.read(web, f"repos/{repo}/license", "licence").get("license") or {}).get("spdx_id")
         out.licence = licence if licence != "NOASSERTION" else None
     except WebError:
         pass
@@ -152,10 +137,12 @@ def readme_title(web: Web, link: str, commit: str) -> str:
     repo = "/".join(urlsplit(link).path.strip("/").split("/")[:2])
     name = repo.split("/")[1].removesuffix(".git")
     try:
-        reply = web.get(f"https://api.github.com/repos/{repo}/readme?ref={commit}", {"Accept": "application/vnd.github.raw+json"})
+        reply = web.get(github.raw_url(repo, commit, "README.md"))
+        if reply.status != 200:                                   # another name, or a private repository
+            reply = github.api(web, f"repos/{repo}/readme?ref={commit}", "application/vnd.github.raw+json")
         text = reply.text() if reply.status == 200 else ""
         if re.fullmatch(r"[\w./-]{1,200}\.md\s*", text):          # a symbolic link is served as the path it points to
-            reply = web.get(f"https://raw.githubusercontent.com/{repo}/{commit}/{quote(posixpath.normpath(text.strip()))}")
+            reply = github.raw(web, github.raw_url(repo, commit, posixpath.normpath(text.strip())))
             text = reply.text() if reply.status == 200 else ""
     except WebError:
         text = ""

@@ -332,7 +332,7 @@ export const GROUPS: { id: GroupId; title: string; line: string; words?: string;
   { id: "adapters", title: "Adapters (LoRA)", line: "When adapters load and leave, and the memory they get.", state: (v) => join(v("lora-idle-s") && (v("lora-idle-s") === "Never" ? "idle ones stay loaded" : `idle ones leave after ${v("lora-idle-s")}`)) },
   { id: "notes", title: "Notes", line: "When the notes are tidied up, and their search index.", state: (v) => join(v("notes-dream-start") && `tidied up between ${v("notes-dream-start")} and ${v("notes-dream-end")}`) },
   { id: "helper", title: "Helper model and jobs", line: "A second model, and who does which small job.", words: "helper model second jobs curator gate datasets questions alias token address" },
-  { id: "access", title: "Access", line: "The Hugging Face token for downloads.", words: "hugging face token hf gated download secret" },
+  { id: "access", title: "Access", line: "The tokens for downloads from Hugging Face and GitHub.", words: "hugging face github token hf gated private download secret limit" },
   { id: "cards", title: "Model and cards", line: "What runs, on which hardware. All of it is fixed at the start.", words: "version commit driver address processor pcie quantisation hardware disk" },
 ]
 /** The group of a field this console has no words for, by the server's own group. */

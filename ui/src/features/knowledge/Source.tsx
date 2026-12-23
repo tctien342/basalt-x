@@ -7,6 +7,7 @@ import { cn } from "cn"
 import { api } from "@/api/client"
 import { Page } from "@/app/page"
 import { Button, IconButton } from "@/components/ui/button"
+import { Failure } from "@/components/ui/failure"
 import { Field, Input, SearchInput, Select } from "@/components/ui/fields"
 import { Meter } from "@/components/ui/meter"
 import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
@@ -86,7 +87,7 @@ function Current({ source: s, run }: { source: SourceDetail; run: Run }) {
   return (
     <Panel title={s.kind === "upload" ? "Files" : "Kept current"}>
       {s.progress ? <div className="mb-3"><Meter total={s.progress.total || 1} label={`Read ${int(s.progress.done)} of ${int(s.progress.total)} ${s.dataset ? "rows" : "pages"}`} parts={[{ label: "Read", value: s.progress.done, className: "bg-read" }]} /></div> : null}
-      {s.last && !s.last.ok ? <p role="alert" className={cn("mb-3 text-sm [overflow-wrap:anywhere]", s.pages ? "text-warn" : "text-err")}>{s.last.error}.{s.pages ? " What was read before is kept." : ""}</p> : null}
+      {s.last && !s.last.ok ? <p role="alert" className={cn("mb-3 text-sm [overflow-wrap:anywhere]", s.pages ? "text-warn" : "text-err")}><Failure {...s.last} />.{s.pages ? " What was read before is kept." : ""}</p> : null}
       {s.note ? <p className="mb-3 text-sm text-pretty text-warn">{s.note}.</p> : null}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
         {facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="min-w-0">{v}</dd></div>)}

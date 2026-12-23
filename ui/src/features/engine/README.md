@@ -5,7 +5,7 @@ Controls the engine and shows how it is set up. Four views with their own addres
 | Route | File | What |
 | --- | --- | --- |
 | `/engine` | `control.tsx` | models (load, unload, sleep, wake), the expert matrix, totals and prices, drafting, pauses, scheduler, memory and cache |
-| `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the Hugging Face token, the machine (`?open=speed,notes&q=&changed=1`) |
+| `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the tokens for Hugging Face and GitHub, the machine (`?open=speed,notes&q=&changed=1`) |
 | `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, last and previous result, best speeds, share picture |
 | `/engine/log` | `log.tsx` | streamed server log; filter and level are in the address (`?show=warn\|err&q=`) |
 
@@ -26,7 +26,7 @@ when to change it, and for a start word the engine's own default, which the serv
 server's field names from `src/**/settings.cpp` and `serve/engine_settings.py`, with the production config's start words, and fails for one without words. A field unknown here is
 still shown, with its raw name and the server's help. Values, checks, units (32768 MiB is set as 32 GiB, and sent as MiB) and "old → new"
 are in `src/lib/engineSettings.ts`, which the chat tools share. A server without `/v1/engine/settings` answers 404 and the view says so. `setup.tsx` adds the machine
-to the last group. A `Panel` inside `InPanel` (helper, token) brings its content without a second frame. `card.ts` draws the picture. `recent-errors.tsx` exports
+to the last group. A `Panel` inside `InPanel` (helper, tokens) brings its content without a second frame. `card.ts` draws the picture. `recent-errors.tsx` exports
 `RecentErrors` for the Overview.
 
 `helper-panel.tsx` (logic in `helper.ts`; server side `serve/helper.py`) sets up the helper model and chooses, job by job, the helper or an alias; a job
@@ -38,3 +38,6 @@ Depends on the shared kit, `useEngine()`, `api` and `usePoll`. Side effects: `PO
 of the last two benchmarks stay in `sessionStorage` (`basalt.bench`, `basalt.bench.previous`).
 
 Tests: `__tests__/` (logic, the write controls and the Settings view against a fake `fetch`, `RecentErrors`).
+
+`token.tsx`: one card a token of `serve/tokens.py`, from the table `TOKENS` (whose it is, what it is for, what the help says, what goes on without it). A further token is one more row there; its
+service's name and the numbers of its check (`left`, `limit`, `reset`) are shown the same way. No tool of the chat reads or sets one.

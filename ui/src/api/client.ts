@@ -177,7 +177,8 @@ export interface Api {
     secrets(): Promise<unknown>
     /** POST {name: value}; `null` removes it. */
     setSecret(set: Record<string, string | null>): Promise<unknown>
-    checkSecrets(): Promise<unknown>
+    /** Tries one at its service. */
+    checkSecrets(name: string): Promise<unknown>
   }
 
   packs: {
@@ -471,7 +472,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       experts: () => get<ExpertsResponse>(url.control.experts()),
       secrets: () => get(url.control.secrets()),
       setSecret: (set) => post(url.control.secrets(), set),
-      checkSecrets: () => post(url.control.secretsCheck()),
+      checkSecrets: (name) => post(url.control.secretsCheck(), { name }),
     },
 
     packs: {

@@ -24,7 +24,7 @@ import { machineFacts } from "./info"
 import { FixedRow, Fold, labelOf, LiveRow, say, type Draft } from "./settings-fields"
 import { GROUP_OF, GROUPS, SETTING_TEXT, type GroupId } from "./settings-text"
 import { MachineFacts } from "./setup"
-import { HubToken, tokenText, useHubToken } from "./token"
+import { Tokens, tokensText, useTokens } from "./token"
 
 let kept: Draft = {}        // edits not applied stay while the operator looks at another view
 
@@ -47,7 +47,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
 
   const feed = usePoll("engine-settings", () => api.control.settings(), { intervalMs: 5000 })
   const helper = usePoll("helper", async () => (await api.helper.state()) as HelperState, { intervalMs: 15_000 })
-  const token = useHubToken()
+  const tokens = useTokens()
   const [draft, setDraft] = useState<Draft>(kept)
   const [refused, setRefused] = useState<Record<string, string>>({}), [error, setError] = useState(""), [busy, setBusy] = useState(false)
   // the answer to a change stands until the next reading
@@ -70,7 +70,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   const value = (key: string) => { const s = settings.find((x) => x.key === key); return s && say(s, s.value) }
   const states: Partial<Record<GroupId, ReactNode>> = {
     helper: helper.data ? (helper.data.helper ? helperText(helper.data.helper) : "No helper; this engine does the small jobs") : "",
-    access: tokenText(token.data),
+    access: tokensText(tokens.data),
     cards: frame ? machineFacts(frame).filter((f) => ["Quantisation", "Graphics cards", "Version"].includes(f.label)).map((f) => f.value).join(", ") : "",
   }
 
@@ -164,7 +164,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
                 ) : null}
                 {g.extra ? (
                   <InPanel value>
-                    {g.id === "helper" ? <HelperPanel /> : g.id === "access" ? <HubToken /> : frame ? <MachineFacts frame={frame} /> : null}
+                    {g.id === "helper" ? <HelperPanel /> : g.id === "access" ? <Tokens /> : frame ? <MachineFacts frame={frame} /> : null}
                   </InPanel>
                 ) : null}
                 {!facts.length ? null : cards || narrowed ? (

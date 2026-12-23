@@ -1,5 +1,6 @@
 """The one way a knowledge source is read from the internet: https GET to public addresses only, robots.txt honoured, bounded
-in bytes and time, and nothing about this machine or its owner in a request (no token, no cookie, no referrer). A host name is
+in bytes and time, and nothing about this machine or its owner in a request (no cookie, no referrer, no token but the one that
+serve/github.py sends to api.github.com, which no redirect takes elsewhere). A host name is
 resolved once and the connection goes to the address that was checked. What comes back is a stranger's: data. Stdlib only."""
 from __future__ import annotations
 
@@ -225,7 +226,9 @@ class Web:
             reply = self._ask(url, headers, limit)
             if reply.status not in (301, 302, 303, 307, 308):
                 return reply
-            url = clean_url(urljoin(url, reply.headers.get("location") or ""))
+            url, was = clean_url(urljoin(url, reply.headers.get("location") or "")), url
+            if host_of(url) != host_of(was):
+                headers = {k: v for k, v in headers.items() if k != "Authorization"}
         raise WebError("too many redirects")
 
     def robots(self, url: str) -> Robots:
@@ -237,6 +240,6 @@ class Web:
             self.rules[host] = Robots(reply.text() if reply.status == 200 else "")
         return self.rules[host]
 
-    def get(self, url: str, headers: dict | None = None, *, limit: int = PAGE_MAX) -> Reply:
-        """The page after its redirects, whatever its status. WebError when there is no answer, Refused when it may not be read."""
-        return self._follow(url, headers or {}, limit, True)
+    def get(self, url: str, headers: dict | None = None, *, limit: int = PAGE_MAX, robots: bool = True) -> Reply:
+        """The page after its redirects, whatever its status. WebError when there is no answer, Refused when it may not be read. `robots`: False for an API, which is there for programs."""
+        return self._follow(url, headers or {}, limit, robots)

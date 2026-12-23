@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { runTool } from "@/features/chat/tools"
 import { toolLine } from "@/features/chat/words"
-import { HubToken } from "@/features/engine/token"
+import { Tokens } from "@/features/engine/token"
 import ModelsPage from "@/features/models"
 import { CONFIG, DEFAULTS, detail, overview, PLAN, REPORT, summary } from "./fixtures"
 
@@ -277,7 +277,7 @@ describe("the next run of a job with versions", () => {
 describe("Hugging Face token", () => {
   it("sends the typed token once and keeps none of it on screen", async () => {
     reads["/v1/engine/secrets"] = { "hf-token": { set: true, hint: "wxyz", checked: null, user_ok: null } }
-    render(<TooltipProvider><HubToken /></TooltipProvider>)
+    render(<TooltipProvider><Tokens /></TooltipProvider>)
     expect(await screen.findByText("Token set, ends in wxyz")).toBeDefined()
     const field = screen.getByLabelText("New token") as HTMLInputElement
     expect(field.type).toBe("password")
@@ -286,7 +286,14 @@ describe("Hugging Face token", () => {
     expect(writes).toEqual([{ path: "/v1/engine/secrets", body: { "hf-token": "hf_secret_value" } }])
     await waitFor(() => expect(field.value).toBe(""))
     await click(button("Check token"))
-    expect(writes.at(-1)!.path).toBe("/v1/engine/secrets/check")
+    expect(writes.at(-1)).toEqual({ path: "/v1/engine/secrets/check", body: { name: "hf-token" } })
+  })
+  it("has one card a token, and says what is left at GitHub", async () => {
+    reads["/v1/engine/secrets"] = { "hf-token": { set: false }, "github-token": { set: true, hint: "wxyz", checked: 1_800_000_000, user_ok: true, left: 4987, limit: 5000, reset: 1_800_000_000 } }
+    render(<TooltipProvider><Tokens /></TooltipProvider>)
+    expect((await screen.findByText(/GitHub accepted it/)).textContent).toContain("4,987 of 5,000 requests left until ")
+    await click(button("Check token"))
+    expect(writes.at(-1)).toEqual({ path: "/v1/engine/secrets/check", body: { name: "github-token" } })
   })
 })
 

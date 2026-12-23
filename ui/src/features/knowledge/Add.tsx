@@ -5,11 +5,11 @@ import { IconPlus } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
+import { Failure, failed, type Failed } from "@/components/ui/failure"
 import { Field, Input, Select } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
-import { errorText } from "@/features/models/domain"
 import { MovedFields, ScriptSheet, sent, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { fieldErrors } from "@/features/train/domain"
 import { useOverview } from "./bits"
@@ -31,10 +31,10 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
   const navigate = useNavigate(), [from, setFrom] = useState<"link" | "files">("link")
   const [link, setLink] = useState(""), [look, setLook] = useState<Look | null>(null), [name, setName] = useState(""), [every, setEvery] = useState(24)
   const [rows, setRows] = useState(""), [script, setScript] = useState<Script | null>(null), [writing, setWriting] = useState(false)
-  const [files, setFiles] = useState<File[]>([]), [busy, setBusy] = useState(""), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
+  const [files, setFiles] = useState<File[]>([]), [busy, setBusy] = useState(""), [error, setError] = useState<Failed | null>(null), [refused, setRefused] = useState<Record<string, string>>({})
   const run = async (what: string, go: () => Promise<void>) => {
-    setBusy(what); setError(""); setRefused({})
-    try { await go() } catch (e) { setRefused(fieldErrors(e)); setError(errorText(e)) } finally { setBusy("") }
+    setBusy(what); setError(null); setRefused({})
+    try { await go() } catch (e) { setRefused(fieldErrors(e)); setError(failed(e)) } finally { setBusy("") }
   }
   const shown = (id: string) => { onClose(); void navigate(`/models/knowledge/${encodeURIComponent(id)}`) }
   const submit = (e: FormEvent) => {
@@ -83,7 +83,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
       footer={<><Button onClick={onClose} disabled={busy === "add"}>Cancel</Button><Button type="submit" form="add-source" variant="primary" disabled={!ready || !!busy}>
         {busy === "look" ? "Looking…" : busy === "add" ? "Adding…" : from === "link" && !look ? "Look at the link" : "Add source"}</Button></>}>
       <form id="add-source" onSubmit={submit} className="flex flex-col gap-4">
-        <Segmented<"link" | "files"> label="Where it comes from" className="self-start" value={from} onChange={(v) => { setFrom(v); setError(""); setRefused({}); if (v === "files") setLook(null) }}
+        <Segmented<"link" | "files"> label="Where it comes from" className="self-start" value={from} onChange={(v) => { setFrom(v); setError(null); setRefused({}); if (v === "files") setLook(null) }}
           options={[{ value: "link", label: "A link" }, { value: "files", label: "Files" }]} />
         {from === "link" ? (
           <Field label="Link" error={refused.link} hint="A documentation site, a GitHub folder, one page or file, or a dataset on Hugging Face. Everything below the link is read.">
@@ -106,7 +106,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
             </Field>
           </>
         ) : null}
-        {error && !Object.keys(refused).length ? <ErrorNote>{error}</ErrorNote> : null}
+        {error && !Object.keys(refused).length ? <ErrorNote><Failure {...error} /></ErrorNote> : null}
       </form>
       {writing && place ? <ScriptSheet key={`${place.config} ${place.split}`} place={place} rows={Number(rows) || undefined} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
     </Modal>

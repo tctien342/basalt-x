@@ -17,6 +17,7 @@ from unittest import mock
 
 from serve import mini_batch, skills
 from serve.api import skills as skills_api
+from serve.knowledge.web import Reply
 from serve.engine import lora_library as ll
 from serve.tests.test_lora_aliases import Holder, MockEngine, registry as base_registry
 
@@ -44,50 +45,42 @@ class Git:
     def repo(self, full, files, branch="main", commit="a" * 40, modes=None):
         self.repos[full] = {"branch": branch, "commit": commit, "files": dict(files), "modes": dict(modes or {})}
 
-    def api(self, url):
+    def get(self, url, headers=None, *, limit=0, robots=True):
+        """What serve/knowledge/web.py's Web.get gives; this object is the reader and what makes it."""
         self.calls.append(url)
         u = urllib.parse.urlsplit(url)
-        m = u.path.split("/")
-        if u.netloc == "api.github.com" and m[:3] == ["", "repos", ] + []:
-            pass
-        parts = [p for p in u.path.split("/") if p]
-        if u.netloc == "api.github.com" and len(parts) >= 3 and parts[0] == "repos":
-            full = f"{parts[1]}/{parts[2]}"
-            r = self.repos.get(full)
-            if r is None:
-                raise skills.FetchError(f"GitHub API HTTP 404 for {url}")
-            if len(parts) == 3:
-                return {"default_branch": r["branch"]}
-            if len(parts) == 5 and parts[3] == "commits":
-                return {"sha": r["commit"]}
-            if len(parts) == 6 and parts[3] == "git" and parts[4] == "trees":
-                tree = []
-                for p, data in sorted(r["files"].items()):
-                    b = data.encode("utf-8") if isinstance(data, str) else data
-                    tree.append({"path": p, "type": "blob", "mode": r["modes"].get(p, "100644"), "size": len(b)})
-                return {"tree": tree, "truncated": False}
-        raise skills.FetchError(f"unexpected api {url}")
-
-    def raw(self, url):
-        self.calls.append(url)
-        u = urllib.parse.urlsplit(url)
-        if u.netloc != "raw.githubusercontent.com":
-            raise skills.FetchError(f"unexpected raw {url}")
         parts = [urllib.parse.unquote(p) for p in u.path.split("/") if p]
-        full = f"{parts[0]}/{parts[1]}"
-        commit, path = parts[2], "/".join(parts[3:])
+        if u.netloc == "raw.githubusercontent.com":
+            return self._file(url, f"{parts[0]}/{parts[1]}", parts[2], "/".join(parts[3:]))
+        assert u.netloc == "api.github.com" and parts[0] == "repos", url
+        if (r := self.repos.get(f"{parts[1]}/{parts[2]}")) is None:
+            return Reply(404, url, {})
+        if parts[3:] == ["commits", "HEAD"]:
+            same = (headers or {}).get("If-None-Match") == f'"{r["commit"]}"'
+            return Reply(304 if same else 200, url, {}, b"" if same else r["commit"].encode())
+        assert parts[3:5] == ["git", "trees"], url
+        tree = []
+        for p, data in sorted(r["files"].items()):
+            b = data.encode("utf-8") if isinstance(data, str) else data
+            tree.append({"path": p, "type": "blob", "mode": r["modes"].get(p, "100644"), "size": len(b)})
+        return Reply(200, url, {}, json.dumps({"tree": tree, "truncated": False}).encode())
+
+    def web(self):
+        return self
+
+    def _file(self, url, full, commit, path):
         if path in self.raw_errors or "*" in self.raw_errors:
             raise skills.FetchError(f"raw failed for {path}")
         r = self.repos.get(full)
         if r is None or r["commit"] != commit or path not in r["files"]:
-            raise skills.FetchError(f"GitHub raw HTTP 404 for {url}")
+            return Reply(404, url, {})
         data = r["files"][path]
-        return data.encode("utf-8") if isinstance(data, str) else data
+        return Reply(200, url, {}, data.encode("utf-8") if isinstance(data, str) else data)
 
 
 def library(tmp, git=None, search=None):
     g = git or Git()
-    return g, skills.SkillsLibrary(tmp, api=g.api, raw=g.raw, search=search)
+    return g, skills.SkillsLibrary(tmp, web=g.web, search=search)
 
 
 def skill(name, desc="A test skill.", body=None):
@@ -150,7 +143,7 @@ class Library(unittest.TestCase):
             "skills/find-skills/link.md": "target",
             "README.md": "not in the skill folder",
         }, modes={"skills/find-skills/link.md": "120000"})
-        self.lib = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw)
+        self.lib = skills.SkillsLibrary(self.root, web=self.git.web)
 
     def test_add_single_pinned_and_skips(self):
         out = self.lib.add("https://skills.sh/o/single/find-skills")
@@ -248,7 +241,7 @@ class Library(unittest.TestCase):
     def test_api_error_is_clear(self):
         with self.assertRaises(skills.FetchError) as cm:
             self.lib.add("https://skills.sh/o/missing/s")
-        self.assertIn("404", str(cm.exception))
+        self.assertIn("GitHub has no o/missing at HEAD, or it is private and needs a token", str(cm.exception))
 
     def test_tree_traversal_paths_skipped(self):
         self.git.repo("o/evil", {
@@ -350,7 +343,7 @@ class PacksAndNested(unittest.TestCase):
             "skills/beta/SKILL.md": skill("beta", "Beta skill"),
             "other/readme.md": "x",
         })
-        self.lib = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw)
+        self.lib = skills.SkillsLibrary(self.root, web=self.git.web)
 
     def test_choices_then_pick_nested_subskills(self):
         r = self.lib.add("https://github.com/o/pack")
@@ -400,7 +393,7 @@ class UpdateCheckDelete(unittest.TestCase):
             "skills/b/SKILL.md": skill("b", "B1"),
             "skills/a/extra.md": "v1",
         }, commit="a" * 40)
-        self.lib = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw)
+        self.lib = skills.SkillsLibrary(self.root, web=self.git.web)
         self.lib.add("https://github.com/o/pack", pick="all")
         # new head commit with changed text
         self.git.repo("o/pack", {
@@ -476,7 +469,7 @@ class Search(unittest.TestCase):
                 {"id": "open.feishu.cn/lark-skill", "source": "open.feishu.cn", "skillId": "lark-skill", "name": "Lark"},
                 {"id": "o/agent-skills/vercel-react-best-practices", "source": "o/agent-skills", "skillId": "vercel-react-best-practices", "name": "x", "installs": "many"},
             ]}
-        self.lib = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw, search=search)
+        self.lib = skills.SkillsLibrary(self.root, web=self.git.web, search=search)
         self.lib.add("https://skills.sh/o/agent-skills/vercel-react-best-practices")
 
     def test_mapping_supported_added_and_limit_clamp(self):
@@ -504,7 +497,7 @@ class Search(unittest.TestCase):
                 self.lib.search(bad)
         def boom(url):
             raise skills.FetchError("skills.sh search HTTP 503")
-        lib = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw, search=boom)
+        lib = skills.SkillsLibrary(self.root, web=self.git.web, search=boom)
         with self.assertRaises(skills.FetchError):
             lib.search("x")
 
@@ -523,7 +516,7 @@ class Runtime(unittest.TestCase):
             "skills/beta/SKILL.md": skill("beta", "Beta skill", "Beta body.\n"),
             "skills/forceful/SKILL.md": skill("forceful", "Forced skill", "FORCED BODY\n"),
         })
-        self.lib = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw)
+        self.lib = skills.SkillsLibrary(self.root, web=self.git.web)
         self.lib.add("https://github.com/o/pack", pick="all")
         self.session = self.lib.session(["alpha", {"id": "beta"}])
 
@@ -669,7 +662,7 @@ class AliasFields(unittest.TestCase):
             "skills/big/SKILL.md": skill("big", "Big skill", "B" * 30000),
             "skills/big2/SKILL.md": skill("big2", "Big2 skill", "C" * 30000),
         })
-        self.skills = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw)
+        self.skills = skills.SkillsLibrary(self.root, web=self.git.web)
         self.skills.add("https://github.com/o/pack", pick="all")
         self.reg_path = str(self.tmp / "registry.json")
         self.reg = base_registry()
@@ -754,7 +747,7 @@ class AliasApi(unittest.TestCase):
             "skills/alpha/SKILL.md": skill("alpha", "Alpha skill"),
             "skills/beta/SKILL.md": skill("beta", "Beta skill"),
         }, commit="a" * 40)
-        self.lib = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw)
+        self.lib = skills.SkillsLibrary(self.root, web=self.git.web)
         self.svc = mock.Mock(skills=self.lib, lora_library=None)
 
     def test_routes(self):
@@ -794,7 +787,7 @@ class AliasApi(unittest.TestCase):
 
     def test_search_route_and_errors(self):
         found = {"query": "react", "skills": [{"id": "a/b/c", "source": "a/b", "skillId": "c", "name": "C"}]}
-        lib = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw, search=lambda url: found)
+        lib = skills.SkillsLibrary(self.root, web=self.git.web, search=lambda url: found)
         svc = mock.Mock(skills=lib, lora_library=None)
         code, data = skills_api.get(svc, "/v1/skills/search", {"q": ["react"], "limit": ["3"]})
         self.assertEqual(code, 200)
@@ -807,7 +800,7 @@ class AliasApi(unittest.TestCase):
         self.assertEqual(code, 400)
         def boom(url):
             raise skills.FetchError("skills.sh search HTTP 503")
-        svc.skills = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw, search=boom)
+        svc.skills = skills.SkillsLibrary(self.root, web=self.git.web, search=boom)
         code, data = skills_api.get(svc, "/v1/skills/search", {"q": ["x"]})
         self.assertEqual(code, 502)
         self.assertEqual(data["error"]["message"], "skills.sh search HTTP 503")
@@ -830,7 +823,7 @@ class Prompt(unittest.TestCase):
             "skills/alpha/sub/SKILL.md": skill("sub", "Sub skill"),
             "skills/forced/SKILL.md": skill("forced", "Forced skill", "FORCED TEXT\n"),
         })
-        self.skills = skills.SkillsLibrary(self.root, api=self.git.api, raw=self.git.raw)
+        self.skills = skills.SkillsLibrary(self.root, web=self.git.web)
         self.skills.add("https://github.com/o/pack", pick="all")
         self.svc, self.engine = service(["ok"])
         self.svc.skills = self.skills
@@ -942,7 +935,7 @@ class ClientSkillIntercept(unittest.TestCase):
             "skills/alpha/nested/SKILL.md": skill("nested-sub", "Nested", "Nested body.\n"),
             "skills/forced/SKILL.md": skill("forced", "Forced skill", "FORCED TEXT\n"),
         })
-        self.skills = skills.SkillsLibrary(self.tmp / "skills", api=self.git.api, raw=self.git.raw)
+        self.skills = skills.SkillsLibrary(self.tmp / "skills", web=self.git.web)
         self.skills.add("https://github.com/o/pack", pick="all")
         self.view = {"name": "view_skill", "parameters": {"type": "object", "properties": {
             "id": {"type": "string"}, "name": {"type": "string"}, "path": {"type": "string"},
@@ -1141,7 +1134,7 @@ class Locking(unittest.TestCase):
         self.root = self.tmp / "skills"
         self.git = Git()
         self.lock_free = []
-        self.lib = skills.SkillsLibrary(self.root, api=self._api, raw=self._raw)
+        self.lib = skills.SkillsLibrary(self.root, web=self._web)
 
     def _check_free(self):
         lk = self.lib._lock
@@ -1155,13 +1148,9 @@ class Locking(unittest.TestCase):
         t.join(1.0)
         self.lock_free.append(bool(got))
 
-    def _api(self, url):
+    def _web(self):
         self._check_free()
-        return self.git.api(url)
-
-    def _raw(self, url):
-        self._check_free()
-        return self.git.raw(url)
+        return self.git
 
     def test_add_update_check_do_not_hold_lock_during_fetch(self):
         self.git.repo("o/pack", {"skills/a/SKILL.md": skill("a", "A1"), "skills/b/SKILL.md": skill("b", "B1")}, commit="a" * 40)

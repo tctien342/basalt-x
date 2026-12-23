@@ -1,9 +1,10 @@
 /** The server's shapes (serve/knowledge/center.py) and how a source is said in words. No React. */
+import type { Limit } from "@/components/ui/failure"
 import type { Counts, Script } from "@/features/script/domain"
 import type { Origin } from "@/features/train/domain"
 import { ago, duration, int } from "@/lib/format"
 
-export interface Check { at: number; ok: boolean; error?: string; new?: number; changed?: number; removed?: number; failed?: number; seconds?: number | null }
+export interface Check { at: number; ok: boolean; error?: string; limit?: Limit; new?: number; changed?: number; removed?: number; failed?: number; seconds?: number | null }
 export interface Learn { languages: string[]; facts: number; night: boolean; subject: string; /** Different questions trained for a fact. */ wordings?: number; }
 export interface Learnt {
   v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "two" | "stay", number>>

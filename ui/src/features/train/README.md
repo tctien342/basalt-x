@@ -14,7 +14,7 @@ the run, its loss, versions and reports). The server side is `serve/train`; a se
   shown as fixed: the trainer can load it only into those. The page leaves the setup by itself once the run is queued.
 - A job with `pack` trains a knowledge pack: made on its source's page, no setup, no second run from here, but it can wait for the night; it counts names memorised (the trainer's `learnt`: its training sentences, no answer is looked at), and its version is in the pack library by itself (*Put it into the library* only when that failed).
 - Writes: only `/v1/train/...`. Publishing a version goes through the adapter library on the server, hidden while testing.
-- Related: the Hugging Face token is on the Engine page under Settings (`features/engine/token.tsx`); the chat can list, read and, after
+- Related: the tokens for Hugging Face and GitHub are on the Engine page under Settings (`features/engine/token.tsx`); the chat can list, read and, after
   approval, start, pause, resume and queue jobs (`features/chat/tools.ts`), and read and change a job's settings
   (`get_training_options`, `set_training_config`, at once). The card for a start shows parts, settings, steps, time and warnings.
 - The chat also makes training sets: `search_datasets`, `inspect_dataset`, `create_training_set` (one approval, several datasets, then the

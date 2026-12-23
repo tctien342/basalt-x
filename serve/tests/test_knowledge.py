@@ -208,7 +208,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(self.look("https://github.com/o/r/tree/main/docs", COMMIT).entries, [])
         self.assertEqual(len(self.site.urls()), 1)
         self.site.put(f"{api}/commits/HEAD", status=403)
-        with self.assertRaisesRegex(web.WebError, "hourly limit"):
+        with self.assertRaisesRegex(web.WebError, "GitHub answered 403"):
             self.look("https://github.com/o/r")
         for bad in ("https://github.com/o", "https://github.com/o/r/issues/1"):
             with self.assertRaises(web.WebError):
