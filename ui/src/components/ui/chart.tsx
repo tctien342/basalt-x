@@ -66,8 +66,8 @@ export function TimeChart({ series, format, height = 132, top, base = 0, area = 
             {[base, mid, max].map((g) => <line key={g} x1="0" x2={W} y1={y(g)} y2={y(g)} stroke="var(--line)" vectorEffect="non-scaling-stroke" />)}
             {at !== null ? <line x1={x(at, n)} x2={x(at, n)} y1="0" y2={height} stroke="var(--fg-3)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" /> : null}
           </svg>
-          <div aria-hidden="true" className="draw absolute inset-0 [clip-path:inset(-8px_0)]">
-          <svg ref={plane} viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
+          <div aria-hidden="true" className="draw absolute inset-x-0 -inset-y-2 overflow-clip">
+          <svg ref={plane} viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" className="absolute inset-x-0 top-2 w-full overflow-visible" style={{ height }}>
             {series.map((s, i) => {
               const d = path(s)
               return (

@@ -91,7 +91,7 @@ function StageLine({ frame }: { frame: Frame }) {
       {up ? <p className="arrive flex items-center gap-2 font-medium text-ok"><Outcome ok />The engine is up</p> : null}
       <p key={d.word} className="arrive"><Status tone={d.tone} live={d.busy} className="text-xl font-semibold tracking-tight">{d.word}</Status></p>
       {d.detail ? <p className="num text-sm text-pretty text-fg-2">{d.detail}</p> : null}
-      <div className={cn("mt-1 h-0.5 w-48 overflow-hidden rounded-full bg-line transition-opacity duration-500", d.part === undefined && "opacity-0")}>
+      <div className={cn("mt-1 h-0.5 w-48 bg-line", d.part === undefined && "invisible")}>
         <div className="h-full origin-left bg-read transition-transform duration-700 ease-(--ease-out)" style={{ transform: `scaleX(${d.part ?? 0})` }} />
       </div>
     </div>
@@ -175,7 +175,7 @@ function Recent({ requests, base, narrow }: { requests: MetricsRequest[]; base?:
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 bg-surface text-fg-3"><tr className="border-b border-line"><th className={cn(th, "pl-4")}>Model</th><th className={cn(th, "text-right")}>Prompt</th><th className={cn(th, "text-right", narrow && "@max-[27rem]:hidden")}>{narrow ? "Cached" : "From cache"}</th>{narrow ? null : <th className={cn(th, "text-right")}>First token</th>}<th className={cn(th, "text-right")}>Written</th><th className={cn(th, "text-right")}>{narrow ? "tok/s" : "Speed"}</th><th className={cn(th, "text-right")}>Ended</th></tr></thead>
           <Rows as="tbody" className="divide-y divide-line">
-            {requests.slice(0, narrow ? 20 : 8).map((r, i) => {
+            {requests.slice(0, narrow ? 12 : 8).map((r, i) => {
               const f = r.finish ? FINISH[r.finish] : undefined, read = requestRead(r)
               return (
                 <tr key={r.id ?? i} className={i > 7 ? "max-lg:hidden" : undefined}>
