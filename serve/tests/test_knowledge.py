@@ -474,6 +474,7 @@ class Corpus(unittest.TestCase):
         def fact(text, answer, n, **more):
             return {"fact": text, "answer": answer, "version": "", "old": "", "central": False, "links": 0, "ident": f"i{n}", "base": ["other", "other"], **more}
         plain_, linked, old = fact("Next.js caches a fetch for 9 days.", "9 days", 1), fact("Next.js reads its settings from next.config.js.", "next.config.js", 2, links=7), fact("Next.js calls the file proxy.ts.", "proxy.ts", 3, old="middleware.ts", base=["old", "other"])
+        self.assertEqual([len(corpus.choose([fact("Next.js is written by Vercel.", "Vercel", 4, base=b)], 9)["known"]) for b in (["right"], ["near", "right"], ["right", "other"], [])], [1, 1, 0, 0])
         known, half = fact("Next.js is written by Vercel.", "Vercel", 4, base=["right", "right"]), fact("Next.js listens on 3000.", "3000", 5, base=["right", "other"])
         again = fact("Next.js reads all settings from next.config.js.", "next.config.js", 6)
         got = corpus.choose([plain_, known, half, linked, again, old], 3)
@@ -492,6 +493,9 @@ class Corpus(unittest.TestCase):
         f = {"answer": "proxy.ts", "old": "middleware.ts", "fact": "secret"}
         ask = lambda p, *a: asked.append(p) or json.dumps({"known": [{"n": 1, "reply": "`proxy.ts`"}, {"n": 2, "reply": "middleware.ts"}, {"n": 3, "reply": "?"}]})
         self.assertEqual(corpus.known(ask, "Next.js", [(f, "a?"), (f, "b?"), (f, "c?"), (f, "d?")]), ["right", "old", "other", None])
+        for reply, answer, verdict in (("error.tsx", "error.js", "near"), ("Current working directory", "current directory", "near"), ("Server Components", "React Server Components", "near"), ("use", "use()", "near"),
+                                       ("Request", "NextRequest", "other"), ("next/config", "next/experimental/testing/server", "other"), ("middleware.ts", "proxy.ts", "other"), ("?", "build time", "other")):
+            self.assertEqual(corpus.known(lambda *a: json.dumps({"known": [{"n": 1, "reply": reply}]}), "Next.js", [({"answer": answer, "old": "", "fact": ""}, "a?")]), [verdict], reply)
         self.assertNotIn("secret", asked[0])
         shape = []
         corpus.known(lambda p, schema, *a: shape.append(schema["properties"]["known"]) or '{"known": []}', "Next.js", [(f, "a?")] * 4)
