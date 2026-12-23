@@ -185,6 +185,13 @@ class Laps:
         self.t = now
 
 
+def load_linalg(devices) -> None:
+    """PyTorch loads its library of CUDA solvers at the first use, and fails when two threads do so at once: here, before there are threads."""
+    for d in devices:
+        one = torch.eye(1, device=d)
+        torch.linalg.solve_triangular(one, one, upper=False)
+
+
 # ---- the model ----
 
 class FlashNext:
@@ -207,6 +214,7 @@ class FlashNext:
         self.parking, self.laps = Parking(), Laps()
         self._ahead: tuple | None = None                                             # (batch, its n-gram rows being read)
         self._reader = ThreadPoolExecutor(1)
+        load_linalg(self.devices)
         threads = torch.get_num_threads()                                              # a new thread computes with the default first
         self._mine = threading.local()                                                 # .part: which part a hand's thread computes
 

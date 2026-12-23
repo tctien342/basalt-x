@@ -144,10 +144,17 @@ def test_against_transformers(models, trained):
             t.grad = None
         assert mine.step(b, 0.5) == pytest.approx(float(total.detach()), rel=1e-6)
         assert len(lora.p) == 6 * 5 + 2 * 4
+        apart = 0.0
         for key, (a, bb) in lora.p.items():
             d_w = 0.5 * lora.scale * weight[key].grad
             for got, want in ((a.grad, bb.detach().T @ d_w), (bb.grad, d_w @ a.detach().T)):
-                assert torch.linalg.norm(got - want) <= 2e-3 * torch.linalg.norm(want) + 1e-6, key
+                if trained:                                            # with a B of zero every gradient of A is zero
+                    assert torch.linalg.norm(want) > 0, key
+                    apart = max(apart, float(torch.linalg.norm(got - want) / torch.linalg.norm(want)))
+                    assert apart <= 2e-3, key
+                else:
+                    assert torch.linalg.norm(got - want) <= 2e-3 * torch.linalg.norm(want) + 1e-6, key
+        print(f"{len(mine.devices)} parts against transformers: {2 * len(lora.p)} gradients, the worst {apart:.1e} apart")
     finally:
         lora.load(saved)
         with torch.no_grad():
@@ -185,8 +192,12 @@ def test_dropout_repeats_in_the_second_pass(models):
 
 
 def test_parts_change_nothing(models):
-    """One card or two: the same loss, token rows and gradients, also with fewer rows than cards."""
+    """One card or two: the same loss, token rows and gradient of every A and B, none of them zero, also with fewer rows than cards."""
     _, two, lora = models
+    saved = lora.tensors()
+    with torch.no_grad():
+        for _, b in lora.p.values():                                   # without a B no gradient reaches an A
+            b.add_(torch.randn(b.shape, generator=torch.Generator().manual_seed(6)) * 0.02)
     one = FlashNext(two.pack, two.experts, ["cpu"], torch.float32, lora)
     g = torch.Generator().manual_seed(2)
     for lengths in ((50, 44, 20, 9, 3), (40,)):
@@ -198,8 +209,11 @@ def test_parts_change_nothing(models):
             seen.append((total, m.losses(m.forward(b), b, top=True)[2], [t.grad.clone() for t in lora.parameters()]))
         assert seen[0][0] == pytest.approx(seen[1][0], rel=1e-6)
         torch.testing.assert_close(seen[0][1][0], seen[1][1][0], atol=1e-4, rtol=1e-4)
-        for x, y in zip(seen[0][2], seen[1][2]):
-            assert torch.linalg.norm(x - y) <= 1e-3 * torch.linalg.norm(x) + 1e-6
+        apart = [float(torch.linalg.norm(x - y) / torch.linalg.norm(x)) for x, y in zip(seen[0][2], seen[1][2])]
+        assert all(torch.linalg.norm(x) > 0 for x in seen[0][2]) and len(apart) == 2 * (6 * 5 + 2 * 4)
+        print(f"one part against two, rows of {lengths}: {len(apart)} gradients, the worst {max(apart):.1e} apart")
+        assert max(apart) <= 2e-3                       # rounding gives up to 2.4e-4, lost rows 6e-2 and more
+    lora.load(saved)
 
 
 def test_a_rehearsal_leaves_nothing(models):
