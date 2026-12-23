@@ -260,7 +260,7 @@ describe("Hugging Face token", () => {
   it("sends the typed token once and keeps none of it on screen", async () => {
     reads["/v1/engine/secrets"] = { "hf-token": { set: true, hint: "wxyz", checked: null, user_ok: null } }
     render(<TooltipProvider><HubToken /></TooltipProvider>)
-    expect(await screen.findByText("Set, ends in wxyz")).toBeDefined()
+    expect(await screen.findByText("Token set, ends in wxyz")).toBeDefined()
     const field = screen.getByLabelText("New token") as HTMLInputElement
     expect(field.type).toBe("password")
     type(field, "hf_secret_value")
