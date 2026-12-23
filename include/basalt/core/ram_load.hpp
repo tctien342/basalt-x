@@ -52,14 +52,22 @@ public:
     /// `pin` permits allocation-backed pinning; ordinary memory is registered separately after the read.  `huge`: back
     /// ordinary memory with transparent huge pages (see pin_reaches_cma).
     bool allocate(uint64_t bytes, bool pin = true, bool huge = true);
+    /// Ordinary memory of base pages that another process can map (platform::alloc_shared), with `tail` bytes behind its
+    /// capacity for what that process must know. False where the OS has none.
+    bool allocate_shared(uint64_t bytes, uint64_t tail);
     void reset();
+    /// Gives the pages of an ordinary allocation back to the OS (not the tail's); the addresses stay. The bytes, 0: refused.
+    uint64_t drop_pages();
     uint8_t* data() const { return data_; }
     uint64_t bytes() const { return bytes_; }
     uint64_t capacity() const { return capacity_; }
     bool allocation_pinned() const { return allocation_pinned_; }
+    int shared_fd() const { return shared_fd_; }   ///< -1: this process's own
+    uint8_t* tail() const { return shared_fd_ >= 0 ? data_ + capacity_ : nullptr; }
 private:
     uint8_t* data_ = nullptr;
-    uint64_t bytes_ = 0, capacity_ = 0;
+    uint64_t bytes_ = 0, capacity_ = 0, tail_bytes_ = 0;
+    int shared_fd_ = -1;
     bool allocation_pinned_ = false;
 };
 

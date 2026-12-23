@@ -349,7 +349,7 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
 }
 
 uint8_t* FileExpertSource::spare_take(int64_t layer, uint64_t& off, int64_t expert) {
-    if (!complement_ready_ || layer < 0 || layer >= n_layers_) return nullptr;
+    if (!complement_ready_ || layer < 0 || layer >= n_layers_ || shared_fd() >= 0) return nullptr;
     const uint64_t need = (expert >= 0 && expert < n_expert_) ? blob_bytes_at(layer, expert) : layer_blob_bytes_[(size_t) layer];
     size_t pick = spare_free_.size();
     bool pick_non_home = false;

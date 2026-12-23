@@ -1,11 +1,13 @@
 // src/train/experts.hpp - what the parts of libbasalt_train.so share: the pack's expert layout, a call's rows, a thread pool.
 #pragma once
 
+#include "basalt/core/shared_experts.hpp"
 #include "basalt/platform/mapped_file.hpp"
 
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -18,6 +20,17 @@ struct LayerFormat {
     int gu_type = 0, d_type = 0;
     uint64_t offset = 0, bytes = 0;
     size_t gu_row = 0, d_row = 0, down_off = 0;
+};
+
+class ThreadPool;
+
+/// The engine's RAM copy of the pack's experts (basalt/core/shared_experts.hpp), mapped read-only.
+struct RamCopy {
+    const uint8_t* base = nullptr;
+    uint64_t bytes = 0;                  ///< of the mapping
+    const core::SharedExperts* table = nullptr;
+    std::vector<uint64_t> at;            ///< [layer * n_expert + expert]
+    ~RamCopy();
 };
 
 struct Pack {
@@ -33,7 +46,19 @@ struct Pack {
     uint64_t at(int64_t layer, int64_t expert) const {
         return layers[(size_t) layer].offset + (uint64_t) expert * layers[(size_t) layer].bytes;
     }
-    const uint8_t* blob(int64_t layer, int64_t expert) const { return map.data() + at(layer, expert); }
+    /// Where an expert's bytes are read: the engine's copy during a call that began with it whole, else the file's mapping.
+    const uint8_t* blob(int64_t layer, int64_t expert) const {
+        return epoch != 0 ? ram->base + ram->at[(size_t) (layer * n_expert + expert)] : map.data() + at(layer, expert);
+    }
+    std::unique_ptr<RamCopy> ram;
+    uint64_t epoch = 0;                  ///< of the copy this call reads; 0: it reads the file
+
+    /// experts_ram.cpp: takes the copy at `file` (/proc/<engine>/fd/<n>) once each expert's checksum is right and one of every
+    /// layer equals the file. Throws with the reason and leaves the pack on the file.
+    void take_ram(const std::string& file, ThreadPool& pool);
+    void begin_call();
+    /// Throws when the engine took its copy away during the call: the results are not to be used.
+    void end_call();
 };
 
 /// The rows of a call that go through one expert: positions [begin, begin + count) of the call's row arrays.

@@ -134,6 +134,16 @@ class Base(unittest.TestCase):
 
 
 class Run(Base):
+    def test_the_job_learns_where_the_engines_ram_copy_is(self):
+        """An engine that shares its experts (INFO experts_fd): the trainer gets the path; else it reads the pack."""
+        job = {"config": {}}
+        self.assertIsNone(self.center._describe(job)["experts_ram"])
+        self.engine.info, self.engine.proc = {"experts_fd": 57}, mock.Mock(pid=4321)
+        with mock.patch.object(self.engine, "alive", return_value=True):
+            self.assertEqual(self.center._describe(job)["experts_ram"], "/proc/4321/fd/57")
+        with mock.patch.object(self.engine, "alive", return_value=False):
+            self.assertIsNone(self.center._describe(job)["experts_ram"])
+
     def test_prepare_start_done_and_versions(self):
         ident = self.job()
         got = self.center.detail(ident)
@@ -267,7 +277,7 @@ class Requests(Base):
         self.assertEqual(body["choices"][0]["message"]["content"], "Hello.")
         self.assertIsNotNone(self.center.runner.state_of(ident).get("step"))
         job = self.get(ident)
-        self.assertEqual((job["state"], job["hold"]), ("paused", "engine"))
+        self.assertEqual((job["state"], job["hold"]), ("paused", "chat"))
         step = self.center.runner.state_of(ident)["step"]
         self.wait_state(ident, "running")
         self.assertGreater(time.monotonic() - began, 1.1)           # not before the idle time after the request
@@ -329,7 +339,7 @@ class Requests(Base):
         for t in threads:
             t.join(30)
         self.assertEqual(results, [200] * 4)
-        self.assertEqual(self.wait_state(ident, "paused")["hold"], "engine")
+        self.assertEqual(self.wait_state(ident, "paused")["hold"], "chat")
 
     def test_a_deaf_trainer_is_killed(self):
         self.fake = {"step_s": 0.3, "deaf": True}

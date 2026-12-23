@@ -11,7 +11,16 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/elementwise.hpp"
 
+#include "basalt/core/shared_experts.hpp"
+
 #include <cuda_runtime.h>
+
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <chrono>
 #include <cstdint>
@@ -62,8 +71,45 @@ bool registered(const void* p) {
     return e == cudaSuccess && a.type == cudaMemoryTypeHost;
 }
 
-// `node_share` above 0 (two NUMA nodes): the copy's rows are placed before its reads and it is registered beside them
-int run(double node_share) {
+// what another process sees of a shared copy
+struct Seen {
+    const uint8_t* p = nullptr;
+    uint64_t bytes = 0;
+    const SharedExperts* table = nullptr;
+    Seen(int fd, int64_t experts) {
+#if defined(__linux__)
+        const int f = ::open(("/proc/self/fd/" + std::to_string(fd)).c_str(), O_RDONLY);
+        struct stat st{};
+        require(f >= 0 && ::fstat(f, &st) == 0, "the shared copy opens by its descriptor");
+        bytes = (uint64_t) st.st_size;
+        p = (const uint8_t*) ::mmap(nullptr, bytes, PROT_READ, MAP_SHARED, f, 0);
+        require(p != MAP_FAILED && ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0) == MAP_FAILED, "for reading only");
+        ::close(f);
+        table = (const SharedExperts*) (p + bytes - SharedExperts::tail_bytes(experts));
+#else
+        (void) fd;
+        (void) experts;
+#endif
+    }
+    ~Seen() {
+#if defined(__linux__)
+        ::munmap((void*) p, bytes);
+#endif
+    }
+    /// The bytes of each expert, or the places' checksums are wrong.
+    bool holds(FileExpertSource& src, int64_t layers, int64_t experts, uint64_t blob) const {
+        for (int64_t i = 0; i < layers * experts; ++i) {
+            const SharedExperts::Place at = table->places()[i];
+            if (at.bytes != blob || std::memcmp(p + at.offset, src.blob(i / experts, i % experts), blob) != 0 ||
+                expert_sum(p + at.offset, blob) != at.sum) return false;
+        }
+        return true;
+    }
+};
+
+// `node_share` above 0 (two NUMA nodes): the copy's rows are placed before its reads and it is registered beside them.
+// `whole`: the GPU cache's experts are in the copy too, so a placed one is shared with a trainer
+int run(double node_share, bool whole = false) {
     constexpr int64_t layers = 2, experts = 128, held = 20;   // the GPU cache holds experts [0, held) of each layer
     TempDirectory dir;
     basalt::kernels::cpu::NativeFmt fmt;
@@ -97,7 +143,7 @@ int run(double node_share) {
     // planned, the copy holds no pinned or locked page: it takes its RAM as the pass reads into it, and is pinned after
     LoadPlan reads;
     src.set_node_share(node_share);
-    require(src.plan_cache_complement(reads, cache, err, true, {}, -1, 0), err);
+    require(src.plan_cache_complement(reads, cache, err, true, {}, whole ? 0 : -1, 0), err);
     if (node_share > 0 && src.row_nodes().empty()) {
         std::puts("the copy's rows cannot be placed on two nodes here: not run");
         return 0;
@@ -134,6 +180,19 @@ int run(double node_share) {
     if (!src.complement_pinned()) {
         std::puts("the driver did not register the copy: skipped");
         return 77;
+    }
+#if defined(__linux__)
+    require((src.shared_fd() >= 0) == (whole && node_share > 0 && !src.complement_allocation_pinned()), "shared: a placed copy of every expert");
+#endif
+    std::unique_ptr<Seen> seen;
+    const auto epoch = [&] { return seen->table->epoch.load(std::memory_order_acquire); };
+    if (src.shared_fd() >= 0) {
+        seen = std::make_unique<Seen>(src.shared_fd(), layers * experts);
+        for (int i = 0; i < 500 && epoch() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        require(epoch() == 1 && seen->table->magic == SharedExperts::kMagic && seen->holds(src, layers, experts, blob),
+                "a reader finds every expert by the table");
+        uint64_t off = 0;
+        require(src.spare_take(0, off) == nullptr, "no place of a shared copy is lent");
     }
     // the experts the copy holds, and what they read now
     std::vector<std::pair<int64_t, int64_t>> probe = {{0, held}, {0, experts - 1}, {1, held + 7}, {1, experts - 1}};
@@ -181,20 +240,28 @@ int run(double node_share) {
     if (std::string why; !allocation_pinned)
         require(src.release_complement_pages(why) == 0 && !why.empty() && !src.complement_released(),
                 "a registered copy keeps its pages");
+    if (!allocation_pinned) require(!src.keep_complement_pages(), "a registered copy needs no lock");
     for (int cycle = 0; !allocation_pinned && host_alias && cycle < 2; ++cycle) {
         const bool unpinned = src.unpin_complement(err);
         require(unpinned, "unpin: " + err);
         require(src.complement_unpinned(), "unpinned");
         for (const auto& [l, e] : probe) require(!registered(src.blob(l, e)), "the copy is no longer registered");
-        if (cycle == 1) {   // a deep sleep: its pages go back too, and are read from the file before it is registered
+        if (cycle == 0) {   // a deep sleep that keeps the copy: locked meanwhile, the bytes as they were
+            require(src.keep_complement_pages() && !src.complement_released(), "the copy is kept");
+            require(!src.keep_complement_pages(), "kept once");
+            require(src.refill_complement(err) && src.locked_bytes() == 0, "the lock is gone: " + err);
+            require(!seen || epoch() == 1, "a kept copy stays readable");
+        } else {   // a deep sleep: its pages go back too, and are read from the file before it is registered
             std::string why;
             require(src.release_complement_pages(why) >= src.resident_bytes(), "the pages go back: " + why);
             require(src.complement_released() && src.blob(probe[0].first, probe[0].second)[0] == 0, "the copy is empty");
+            require(!seen || (epoch() == 2 && seen->p[seen->table->places()[held].offset] == 0), "a reader is told, and reads zeros");
             const bool filled = src.refill_complement(err);
             require(filled && !src.complement_released(), "refill: " + err);
             for (size_t k = 0; k < probe.size(); ++k)
                 require(std::memcmp(src.blob(probe[k].first, probe[k].second), bytes[k].data(), (size_t) blob) == 0,
                         "the refilled bytes");
+            require(!seen || (epoch() == 3 && seen->holds(src, layers, experts, blob)), "and is told again");
         }
         src.repin_start(2);
         for (const auto& [l, e] : probe)
@@ -240,6 +307,7 @@ int main() {
     try {
         int rc = run(0);
         if (rc == 0) rc = run(0.44);
+        if (rc == 0) rc = run(0.44, /*whole=*/true);
         if (rc == 0) std::puts("file_expert_repin_test: PASS");
         return rc;
     } catch (const std::exception& e) {

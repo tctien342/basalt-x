@@ -278,7 +278,9 @@ template <class F>
 int guarded(bt_engine* e, F&& f) {
     std::lock_guard<std::mutex> lk(e->mu);
     try {
+        e->pack.begin_call();
         f();
+        e->pack.end_call();
         return 0;
     } catch (const std::exception& x) {
         e->error = x.what();
@@ -306,6 +308,10 @@ bt_engine* bt_open(const char* pack, int threads, int64_t max_tokens, int64_t ma
         }
         return nullptr;
     }
+}
+
+int bt_ram(bt_engine* e, const char* file) {
+    return guarded(e, [&] { e->pack.take_ram(file, *e->pool); });
 }
 
 void bt_close(bt_engine* e) {

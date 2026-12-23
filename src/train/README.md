@@ -5,6 +5,9 @@ training (`train/`, PyTorch). The experts are frozen: there is no gradient with 
 
 - `experts.h`: the C ABI. `train/experts.py` is its ctypes wrapper, with the interface of `train/experts_torch.py`.
 - `experts.cpp`: opens the pack, sorts a call's (token, pick) rows by expert, deals the experts to the cards and the CPU, adds the parts.
+- `experts_ram.cpp`: `bt_ram` maps the engine's RAM copy of the experts read-only (`basalt/core/shared_experts.hpp`) and reads them there instead
+  of the file, after every expert's checksum and, for one of each layer, the file's bytes were right. Each call looks first whether the copy is
+  whole (else it reads the file) and fails when the engine gave it back meanwhile.
 - `experts_cpu.cpp`: AVX2 (needs FMA, F16C and BMI2). Weights become FP32 a tile at a time; the decoders are the engine's
   (`src/kernels/cpu/iq_avx2_decode.inc`).
 - `experts_card.cu`: a card. Groups of 8 experts become FP16 matrices in a scratch (the engine's `iq_kernels_quant.cuh`), then one cuBLAS

@@ -353,6 +353,7 @@ bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t 
 }
 
 void FileExpertSource::close() {
+    if (share_thread_.joinable()) share_thread_.join();
     repin_join();
     if (unpinned_) drop_pin_units();   // a registration beside reads or a WAKE that did not end well
     if (complement_arena_ != nullptr) {
@@ -411,6 +412,7 @@ void FileExpertSource::close() {
     complement_pinned_ = false;
     unpinned_ = false;
     released_ = false;
+    kept_ = false;
     pin_units_.clear();
     pin_state_.reset();
     complement_partial_ = false;

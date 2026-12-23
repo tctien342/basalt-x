@@ -8,6 +8,7 @@
 #include "basalt/core/pinned.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/ram_load.hpp"
+#include "basalt/core/shared_experts.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/direct_file.hpp"
 #include "basalt/platform/memory.hpp"
@@ -419,7 +420,11 @@ bool FileExpertSource::plan_cache_complement(
             if (cma)
                 basalt::log::info("basalt", "FileExpertSource: the complement reaches into the CMA pageblocks: base "
                                             "pages, so its pin moves no huge page");
-            if (allocation.allocate(bytes, true, huge)) arena = allocation.data();
+            // every expert here, on base pages: nothing will move in this copy, so a trainer may read it too
+            const bool shared = !nodes.empty() && fd_ >= 0 &&
+                                std::find(offsets.begin(), offsets.end(), kNoComplement) == offsets.end() &&
+                                allocation.allocate_shared(bytes, SharedExperts::tail_bytes((int64_t) offsets.size()));
+            if (shared || allocation.allocate(bytes, true, huge)) arena = allocation.data();
             if (arena != nullptr) {
                 register_arena = true;
             } else {
@@ -703,6 +708,7 @@ bool FileExpertSource::finish_complement(bool unbuffered, std::string& err) {
                              "file when needed)",
                      pc.additional_gpu);
     }
+    share_start();
     return true;
 }
 

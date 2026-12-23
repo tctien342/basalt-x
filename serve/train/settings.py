@@ -6,7 +6,7 @@ from __future__ import annotations
 import copy
 import math
 
-from serve.train.store import VERSION, Invalid, number_error
+from serve.train.store import DEFAULT_QUEUE, RESUME_S, VERSION, Invalid, number_error
 
 TARGETS = [
     {"value": "attention", "label": "Attention layers", "help": "How the model looks back at the text. Good for behaviour, tone and format."},
@@ -61,6 +61,15 @@ SETTINGS = [
      "another alpha rescales what it learned. Null starts from the base model."},
 ]
 BY_KEY = {s["key"]: s for s in SETTINGS}
+# of the server, for the knowledge packs' jobs: kept beside the night window (`store.check_queue`) and changed there, also while a job runs
+SERVER_SETTINGS = [
+    {"key": "on_request", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["on_request"], "choices": [
+        {"value": "pause", "label": "Pause the training"}, {"value": "keep", "label": "Keep training"}],
+     "label": "When a chat arrives", "help": "Pause: the chat gets the full speed and the training goes on later. Keep training: one ordinary chat runs beside it, but its answers come about 40 % slower while training."},
+    {"key": "resume_after_s", "group": "server", "type": "int", "min": RESUME_S[0], "max": RESUME_S[1], "default": DEFAULT_QUEUE["resume_after_s"],
+     "label": "Go on after, in seconds", "help": "How long the server must be without a request before a paused job goes on."},
+]
+PACK_BATCH_TOKENS = 2048        # of a pack's job, from its creation on: what one card holds beside the experts it needs
 BATCH_FILL = 0.88               # how full batches are: 87 and 88 % in the two real runs of 2026-12-22
 FIRST_SAVE = 10                 # the trainer's early checkpoint (train/run.py)
 _KINDS = {"int": int, "number": float}

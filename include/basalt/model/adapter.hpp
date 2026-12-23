@@ -6,6 +6,7 @@
 #pragma once
 
 #include "basalt/core/expert_matrix.hpp"
+#include "basalt/model/tier_loan.hpp"
 #include "basalt/model/live_setting.hpp"
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/window_clock.hpp"
@@ -536,6 +537,12 @@ public:
     /// windows. False without routed experts.
     virtual bool expert_matrix(basalt::core::ExpertMatrix& out) {
         (void) out;
+        return false;
+    }
+    /// The second card's expert tier lent to another process and taken back (model/tier_loan.hpp), between two windows;
+    /// `lend` only between requests. False: refused, `err` says why (empty: the model has none to lend).
+    virtual bool tier_loan(LoanAsk ask, TierLoan& now, std::string& err) {
+        (void) ask; (void) now; (void) err;
         return false;
     }
     /// A dense model's weights as the server's map (core::weight_map_build): `total` bytes of its layers, kExpertMapCells

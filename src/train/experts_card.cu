@@ -315,14 +315,17 @@ struct Card::Impl {
         ck(cudaMemcpyAsync(in_scale[which], from.scale, (size_t) T * 4, cudaMemcpyHostToDevice, cs), "rows to card");
     }
 
-    // `n` blobs of the file into slot s, side by side; each one's copy to the card is queued on `copy` as soon as it is read
-    void fetch(int s, int n, const std::function<std::pair<uint64_t, uint64_t>(int)>& range) {
+    // `n` experts (layer * n_expert + expert) into slot s, side by side, from the engine's RAM copy or the file; each one's copy to the
+    // card is queued on `copy` as soon as it is read
+    void fetch(int s, int n, const std::function<int64_t(int)>& which) {
         uint8_t* h = slot_host + (size_t) s * kGroup * blob_max;
         std::vector<int> bad((size_t) n, 0);
         uint8_t* d = slot + (size_t) s * kGroup * blob_max;
         readers.run(n, [&](int64_t i, int) {
-            const auto [off, bytes] = range((int) i);
-            for (uint64_t done = 0; done < bytes;) {
+            const int64_t l = which((int) i) / pack.n_expert, e = which((int) i) % pack.n_expert;
+            const uint64_t off = pack.at(l, e), bytes = pack.layers[(size_t) l].bytes;
+            if (pack.epoch != 0) std::memcpy(h + (size_t) i * blob_max, pack.blob(l, e), bytes);
+            for (uint64_t done = pack.epoch != 0 ? bytes : 0; done < bytes;) {
                 const ssize_t g = pread(pack.fd, h + (size_t) i * blob_max + done, bytes - done, (off_t) (off + done));
                 if (g <= 0) { bad[(size_t) i] = 1; return; }
                 done += (uint64_t) g;
@@ -402,10 +405,7 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
         for (size_t a = 0, s = 0; a < order.size(); a += kGroup, s = (s + 1) % kSlots) {
             const int n = (int) std::min<size_t>(kGroup, order.size() - a);
             ck(cudaEventSynchronize(m.used[s]), "expert copy");
-            m.fetch((int) s, n, [&](int i) {
-                const int32_t e = order[a + (size_t) i];
-                return std::pair<uint64_t, uint64_t>(pack.at(e / pack.n_expert, e % pack.n_expert), pack.layers[(size_t) (e / pack.n_expert)].bytes);
-            });
+            m.fetch((int) s, n, [&](int i) { return (int64_t) order[a + (size_t) i]; });
             for (int i = 0; i < n; ++i) {
                 const int32_t e = order[a + (size_t) i];
                 ck(cudaMemcpyAsync(arena, m.slot + (s * kGroup + (size_t) i) * m.blob_max, bytes(e), cudaMemcpyDeviceToDevice, m.copy),
@@ -558,9 +558,7 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts, const std:
                         ck(cudaEventSynchronize(m.used[s]), "event");
                     }
                     const Batch& b = *streamed[(size_t) i];
-                    m.fetch(s, (int) b.pieces.size(), [&](int q) {
-                        return std::pair<uint64_t, uint64_t>(m.pack.at(c.layer, b.pieces[(size_t) q].expert), f.bytes);
-                    });
+                    m.fetch(s, (int) b.pieces.size(), [&](int q) { return c.layer * m.pack.n_expert + b.pieces[(size_t) q].expert; });
                     ck(cudaEventRecord(m.copied[s], m.copy), "event");
                     std::lock_guard<std::mutex> lk(mu);
                     submitted = i + 1;

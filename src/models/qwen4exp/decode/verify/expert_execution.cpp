@@ -53,7 +53,9 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
         dm_->tag_dirty = false;
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (dm_->pdev >= 0) {
+    // a lent tier holds no expert, so every plan's peer count is 0 and nothing waits for the card: it gets no kernel, which
+    // would hold it against the process that has it
+    if (dm_->pdev >= 0 && !peer_->asleep()) {
         const OnDevice on(dm_->pdev);
         basalt::kernels::DmPeerArgs pa;
         pa.rings_m = dm_->h_ring; pa.xq_m = dm_->h_xq; pa.xq_stride = dm_->xq_stride;

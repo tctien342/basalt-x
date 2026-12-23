@@ -437,6 +437,60 @@ uint64_t drop_pages(void* p, uint64_t bytes) {
 #endif
 }
 
+void* alloc_shared(uint64_t bytes, int& fd) {
+    fd = -1;
+#if defined(__linux__) && defined(SYS_memfd_create)
+    constexpr uint64_t kAlign = 2ull << 20;
+    if (bytes == 0) return nullptr;
+    const int f = (int) syscall(SYS_memfd_create, "basalt-shared", 0x0001u | 0x0002u /* MFD_CLOEXEC | MFD_ALLOW_SEALING */);
+    if (f < 0) return nullptr;
+    void* room = MAP_FAILED;
+    // no seal against writers: it would refuse drop_shared_pages too
+    if (ftruncate(f, (off_t) bytes) == 0 && fcntl(f, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) == 0)
+        room = mmap(nullptr, (size_t) (bytes + kAlign), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (room == MAP_FAILED) {
+        ::close(f);
+        return nullptr;
+    }
+    const uintptr_t lo = (uintptr_t) room, at = (lo + kAlign - 1) / kAlign * kAlign;
+    if (mmap((void*) at, (size_t) bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, f, 0) == MAP_FAILED) {
+        (void) munmap(room, (size_t) (bytes + kAlign));
+        ::close(f);
+        return nullptr;
+    }
+    const uintptr_t page = (uintptr_t) system_page_size(), end = (at + bytes + page - 1) / page * page, hi = lo + bytes + kAlign;
+    if (at > lo) (void) munmap(room, at - lo);
+    if (hi > end) (void) munmap((void*) end, hi - end);
+    advise_no_hugepages((void*) at, bytes);
+    fd = f;
+    return (void*) at;
+#else
+    (void) bytes;
+    return nullptr;
+#endif
+}
+
+void free_shared(void* p, uint64_t bytes, int fd) {
+#if defined(__linux__)
+    if (p != nullptr) (void) munmap(p, (size_t) bytes);
+    if (fd >= 0) ::close(fd);
+#else
+    (void) p;
+    (void) bytes;
+    (void) fd;
+#endif
+}
+
+uint64_t drop_shared_pages(int fd, uint64_t bytes) {
+#if defined(__linux__)
+    return fd >= 0 && bytes > 0 && fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, (off_t) bytes) == 0 ? bytes : 0;
+#else
+    (void) fd;
+    (void) bytes;
+    return 0;
+#endif
+}
+
 bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes) {
     if (base == nullptr || bytes == 0) return true;
 #if defined(_WIN32)

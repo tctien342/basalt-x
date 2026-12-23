@@ -107,6 +107,9 @@ public:
         return sessions_[0]->expert_map(total, homes, routed);
     }
     bool expert_matrix(basalt::core::ExpertMatrix& out) override { return sessions_[0]->expert_matrix(out); }
+    bool tier_loan(basalt::model::LoanAsk ask, basalt::model::TierLoan& now, std::string& err) override {
+        return sessions_[0]->tier_loan(ask, now, err);
+    }
     basalt::model::ModelSession::KvPoolCells physical_kv_pool() override {
         return sessions_[0]->physical_kv_pool();
     }

@@ -1,4 +1,5 @@
-// A promoted expert keeps its slot reusable when the requested replacement cannot take it.
+// A promoted expert keeps its slot reusable when the requested replacement cannot take it; a lent tier comes back whole.
+#include "basalt/core/loader.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -28,6 +30,13 @@ struct FixtureFile {
     ~FixtureFile() { std::error_code e; std::filesystem::remove(path, e); }
 };
 
+/// Every expert in page-locked RAM, as a serving engine has them beside a tier it can lend.
+void ram_copy(ExpertCache& primary, FileExpertSource& src, size_t bytes) {
+    std::string err;
+    check(primary.open(1, layers, experts, (int64_t) bytes, err), err);
+    check(src.pin_cache_complement(primary, err, true, {}, -1, 0), err);
+}
+
 void run(const FixtureFile& file, size_t bytes, bool exclusive) {
     std::string err;
     FileExpertSource src;
@@ -37,6 +46,8 @@ void run(const FixtureFile& file, size_t bytes, bool exclusive) {
         check(primary.open(1, layers, experts, (int64_t) bytes, err), err);
         src.set_spares(2);
         check(src.pin_cache_complement(primary, err, false, {{0, 0}, {0, 1}}, -1, 0), err);
+    } else {
+        ram_copy(primary, src, bytes);   // a swap round takes page-locked sources only
     }
     PeerExperts peer;
     check(peer.prepare(1, src, layers, experts, dim, dim, err), err);
@@ -120,6 +131,43 @@ void run(const FixtureFile& file, size_t bytes, bool exclusive) {
 }
 }
 
+namespace {
+/// The tier lent to another process: gone at once, back by a poll that never waits, in use only after wake_wait.
+void lend_whole_tier(const FixtureFile& file, size_t bytes) {
+    std::string err;
+    FileExpertSource src;
+    check(src.open(FileRange(file.path.string()), layers, experts, err), err);
+    ExpertCache primary;
+    ram_copy(primary, src, bytes);
+    PeerExperts peer;
+    check(peer.prepare(1, src, layers, experts, dim, dim, err), err);
+    LoadPlan reads;
+    Loader loader;
+    check(peer.fill({{0, 0}, {1, 3}}, reads, err), err);
+    check(loader.run(reads, err), err);
+    check(peer.cache().segmented(), "a filled tier can give its VRAM back");
+    auto verify = [&] {
+        for (int i : {0, experts + 3}) {
+            std::vector<uint8_t> read(bytes);
+            check(peer.residency()[i] >= 0, "an expert of the tier has no slot");
+            peer.slot_out(peer.residency()[i], read.data(), 0, bytes);
+            check(peer.read_wait(err), err);
+            check(std::all_of(read.begin(), read.end(), [i](uint8_t v) { return v == i + 1; }), "wrong slot bytes");
+        }
+    };
+    verify();
+    for (int round = 0; round < 3; ++round) {
+        check(peer.sleep(err), err);
+        check(peer.asleep() && !peer.has(0, 0) && !peer.has(1, 3) && peer.cache().mapped_bytes() == 0, "a lent tier holds nothing");
+        check(peer.wake(err, [](const void*, uint64_t) { return true; }), err);
+        for (int i = 0; i < 5000 && !peer.wake_done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(peer.wake_done() && peer.asleep(), "the refill landed and is not in use yet");
+        check(peer.wake_wait(err) && !peer.asleep(), err);
+        verify();
+    }
+}
+}
+
 int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n < 2) return 77;
@@ -144,7 +192,8 @@ int main() {
         check(expert_layout_load_text(layout, layers, experts, err, dim, dim), err);
         run(file, fmt.bytes, false);
         run(file, fmt.bytes, true);
-        std::puts("peer promotion, refill, slot bytes and exclusive RAM ownership passed");
+        lend_whole_tier(file, fmt.bytes);
+        std::puts("a lent tier's return, peer promotion, refill, slot bytes and exclusive RAM ownership passed");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "peer_reassign_test: %s\n", e.what());
         return 1;

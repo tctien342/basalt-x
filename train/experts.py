@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes as C
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ def _library(path) -> C.CDLL:
     lib = C.CDLL(str(path))
     p, i, q = C.c_void_p, C.c_int, C.c_int64
     for name, res, args in (
-            ("bt_open", p, (C.c_char_p, i, q, q, C.c_char_p, C.c_size_t)), ("bt_close", None, (p,)), ("bt_error", C.c_char_p, (p,)),
+            ("bt_open", p, (C.c_char_p, i, q, q, C.c_char_p, C.c_size_t)), ("bt_close", None, (p,)), ("bt_ram", i, (p, C.c_char_p)), ("bt_error", C.c_char_p, (p,)),
             ("bt_shape", i, (p, p)), ("bt_layer", i, (p, q, p)), ("bt_attach", i, (p, i, p, p)), ("bt_release", i, (p,)),
             ("bt_forward", i, (p, q, q, q, p, p, p, p, i)), ("bt_backward", i, (p, q, q, q, p, p, p, p, p, p, i)),
             ("bt_weights", i, (p, q, q, p, p)), ("bt_stats", i, (p, p, i)), ("bt_guard", None, (C.c_double,)), ("bt_beat", None, (i,))):
@@ -60,6 +61,19 @@ class Experts:
             one = (C.c_int64 * 3)()
             self.lib.bt_layer(self.handle, layer, one)
             self.layers.append(tuple(one))
+
+    def from_ram(self, file: str | None) -> bool:
+        """The experts out of the engine's RAM copy (`file`: /proc/<engine>/fd/<n>) instead of the pack; whether it is so, said in the log."""
+        if not file:
+            return False
+        t0 = time.time()
+        try:
+            self._check(self.lib.bt_ram(self.handle, os.fsencode(file)))
+        except RuntimeError as exc:
+            print(f"experts from the pack: {exc}", flush=True)
+            return False
+        print(f"experts from the engine's RAM: {sum(l[2] for l in self.layers) * self.n_expert / 1e9:.1f} GB checked in {time.time() - t0:.1f} s", flush=True)
+        return True
 
     def guard(self, seconds: float) -> None:
         """From now on a call of `beat(1)` that no other `beat` follows for so long ends the process: every stack on stderr, then the same

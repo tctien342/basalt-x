@@ -554,6 +554,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         "loaded": shown.loaded(), "loading": shown.loading, "service": "basalt",
                         "percent": load.get("percent") if load else None, "swap": router.swap_status(),
                         **router.extra_fields()}
+                if note := getattr(shown.gpu_tenant, "trouble", None):
+                    body["note"] = note
                 if shown.loading and getattr(shared, "health_loading_503", False):
                     # --health-loading 503: a proxy in front takes any 200 as ready; this is the load, in the shape it reads
                     pct = body["percent"]
