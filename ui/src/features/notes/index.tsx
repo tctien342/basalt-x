@@ -29,7 +29,7 @@ import { FollowQuestion } from "./Follow"
 import { InboxNote } from "./InboxNote"
 import { InboxRow, ListSkeleton, NoteRow, Pager, type Filter } from "./List"
 import {
-  catLabel, createBody, dreamLine, editBody, isView, KINDS, kindLabel, moveSel, noteNum, notesPath, PAGE, placeKey, places, plural, projects, SEARCH_MAX, searchGroups,
+  catLabel, createBody, dreamLine, dreamStage, editBody, isView, KINDS, kindLabel, moveSel, noteNum, notesPath, PAGE, placeKey, places, plural, projects, SEARCH_MAX, searchGroups, total as sum,
   type Fields, type Place,
 } from "./model"
 import { GlobalMeter, PlaceColumn, PlaceSelect } from "./Places"
@@ -67,6 +67,15 @@ export default function NotesPage() {
   const detail = useLoad(id && !inbox ? String(id) : null, version, () => api.notes.get(String(id)))
   const ov = overview.data
   const log = useLoad(ov?.dream ? "dream" : null, version, async () => (await api.notes.dream.log({ limit: 20 })).runs ?? [])
+
+  // what the curator is checking stands over the notes of its project, until it is one of them
+  const among = !q && !kind && !tag && !offset && !inbox && category !== "deleted"
+  const checking = useLoad(among && ov?.stats?.inbox?.processing ? "checking" : null, version, () => api.notes.inbox({ limit: PAGE }))
+  const pending = (checking.data?.items ?? []).filter((i) => i.status === "processing" && (category === "all" || i.category === category))
+  // what the last dream changed, or this one so far
+  const run = ov?.dream?.active ? ov.dream.run : log.data?.[0] && !log.data[0].undone && sum(log.data[0].applied) ? log.data[0].run : null
+  const touched = useLoad(run ? `batch|${run}` : null, version, () => api.notes.batch(run!))
+  const dreamed = new Set((touched.data?.revs ?? []).map((r) => noteNum(r.note_id)))
 
   const groups = list.data && q ? searchGroups(list.data.notes ?? [], q, ["global", "general", ...(ov ? projects(ov) : [])]) : null
   const rows = groups ? groups.flatMap((g) => g.rows) : list.data?.notes ?? []
@@ -222,7 +231,7 @@ export default function NotesPage() {
   const total = inbox ? waiting.data?.total ?? 0 : list.data?.total ?? 0, toReview = allPlaces.find((p) => p.key === "inbox")?.count ?? 0
   // a search result names its project unless the group above it already does
   const row = (n: NoteSummary, showProject: boolean) => (
-    <NoteRow key={n.note} note={n} q={q} on={n.note === id && !creating} to={to(n.note, q ? n.category : category)} onFilter={filter} showProject={showProject} />
+    <NoteRow key={n.note} note={n} q={q} on={n.note === id && !creating} to={to(n.note, q ? n.category : category)} onFilter={filter} showProject={showProject} dreamed={dreamed.has(n.note ?? 0)} />
   )
   const defaults = { category: isView(category) ? "" : category, kind: kind || (category === "global" ? "pref" : "fact") }
   const editor = (n?: NoteSummary) => (
@@ -274,7 +283,7 @@ export default function NotesPage() {
           <div className={cn("md:max-w-88", open && "max-md:hidden")}>{ov ? <PlaceSelect places={allPlaces} active={active} onPick={(p) => go(placeHref(p))} /> : <Skeleton className="h-9" />}</div>
         )}
         <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[13.5rem_minmax(0,1fr)]">
-          {columns ? (ov ? <PlaceColumn places={allPlaces} active={active} overview={ov} href={placeHref} /> : <Skeleton />) : null}
+          {columns ? (ov ? <PlaceColumn places={allPlaces} active={active} dreaming={dream?.active ? dreamStage(dream.step).detail : undefined} overview={ov} href={placeHref} /> : <Skeleton />) : null}
           <Panel className="min-h-0 overflow-hidden" bodyClassName="grid min-h-0 p-0 pt-0 md:grid-cols-[18rem_minmax(0,1fr)] lg:grid-cols-[22rem_minmax(0,1fr)]">
             <div className={cn("flex min-h-0 min-w-0 flex-col md:border-r md:border-line", open && "max-md:hidden")}>
               <header className="border-b border-line px-4 pt-3 pb-3">
@@ -323,14 +332,14 @@ export default function NotesPage() {
               </header>
               <div className="min-h-0 flex-1 overflow-y-auto max-md:pb-16">
                 {loadError ? <div className="p-3"><ErrorNote>The list could not be read: {message(loadError)}</ErrorNote></div> : null}
-                {loading ? (loadError ? null : <ListSkeleton />) : empty ?? (
+                {loading ? (loadError ? null : <ListSkeleton />) : (pending.length ? null : empty) ?? (
                   inbox ? <Rows key="inbox" className="divide-y divide-line">{items.map((i) => <InboxRow key={i.id} item={i} on={noteNum(i.id) === id} to={to(noteNum(i.id))} />)}</Rows>
                     : groups ? groups.map((g) => (
                       <section key={g.label} aria-label={g.label}>
                         <h3 className="flex justify-between border-y border-line px-4 py-1.5 text-sm text-fg-3"><span>{g.label}</span><span className="num">{g.rows.length}</span></h3>
                         <ul className="divide-y divide-line">{g.rows.map((n) => row(n, g.related))}</ul>
                       </section>
-                    )) : <Rows key={`${view}|${offset}`} className="divide-y divide-line">{rows.map((n) => row(n, category === "all" || category === "deleted"))}</Rows>
+                    )) : <Rows key={`${view}|${offset}`} className="divide-y divide-line">{pending.map((i) => <InboxRow key={i.id} item={i} checking on={false} to={notesPath("inbox", noteNum(i.id))} />)}{rows.map((n) => row(n, category === "all" || category === "deleted"))}</Rows>
                 )}
               </div>
               {q ? null : <Pager total={total} offset={offset} size={PAGE} onGo={(o) => { setPaging({ view, offset: o }); if (id) go(to(null), true) }} />}

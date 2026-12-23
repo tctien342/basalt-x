@@ -459,8 +459,14 @@ export interface NoteSearch {
   seconds: number
 }
 
+export interface NoteAround { id: string; category: string; title: string; kind: string; score: number }
+
 /** One note plus its revision history (GET /notes/note). */
 export interface NoteDetail extends NoteSummary {
+  /** The live notes closest in meaning, closest first; the score is for their order and distance. Empty without a vector. */
+  around?: NoteAround[]
+  /** The alias of the agent that wrote it. */
+  alias?: string | null
   history?: NoteRevision[]
 }
 

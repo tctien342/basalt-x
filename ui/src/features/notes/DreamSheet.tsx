@@ -12,7 +12,7 @@ import { toOwn } from "@/features/train/domain"
 import { duration, int, isNum } from "@/lib/format"
 import { message, useLoad } from "./data"
 import { changes, counts, dateTime, nextRun, plural, runEpoch, runResult, total } from "./model"
-import { ChangeList, OPS } from "./Reader"
+import { ChangeList, OPS } from "./Life"
 
 interface Props {
   open: boolean

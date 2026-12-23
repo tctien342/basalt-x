@@ -1,18 +1,20 @@
 import { useState } from "react"
 import { Link } from "react-router"
-import { IconChevronRight, IconPencil, IconTrash } from "@tabler/icons-react"
+import { cn } from "cn"
+import { IconPencil, IconTrash } from "@tabler/icons-react"
 
-import type { NoteDetail, NoteRevision } from "@/api/types"
-import { Badge } from "@/components/ui/badge"
+import type { NoteDetail } from "@/api/types"
 import { Button } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
-import { ago, int } from "@/lib/format"
+import { ago } from "@/lib/format"
+import { Around } from "./Around"
 import { message } from "./data"
 import { Followed } from "./Follow"
+import { Life } from "./Life"
 import { Chips, Marked, type Filter } from "./List"
-import { changes, dateTime, isStale, noteNum, plural, STALE_DAYS, type Change } from "./model"
+import { dateTime, isStale, plural, STALE_DAYS } from "./model"
 
 interface Props {
   note: NoteDetail
@@ -33,78 +35,36 @@ export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore
   const [deleting, setDeleting] = useState(false)
   const facts = [n.id, `updated ${ago(n.updated)}`, `created ${dateTime(n.created)}`, `used ${plural(n.hits ?? 0, "time")}`]
   return (
-    <article className="max-w-[70ch]">
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <h2 className="min-w-0 flex-1 basis-60 text-xl font-semibold tracking-tight text-balance break-words"><Marked text={n.title || "(untitled)"} q={q} /></h2>
-        <div className="flex gap-2">
-          {n.deleted ? <Button size="sm" onClick={onRestore}>Restore</Button> : (
-            <>
-              <Button size="sm" onClick={onEdit}><IconPencil />Edit</Button>
-              <Button size="sm" variant="ghost" onClick={() => setDeleting(true)}><IconTrash />Delete</Button>
-            </>
-          )}
+    <article className="@container">
+      <div className={cn("grid gap-x-10 gap-y-6", n.around?.length && "@4xl:grid-cols-[minmax(0,70ch)_minmax(15rem,20rem)] @4xl:grid-rows-[auto_1fr]")}>
+        <div className="min-w-0 max-w-[70ch]">
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+            <h2 className="min-w-0 flex-1 basis-60 text-xl font-semibold tracking-tight text-balance break-words"><Marked text={n.title || "(untitled)"} q={q} /></h2>
+            <div className="flex gap-2">
+              {n.deleted ? <Button size="sm" onClick={onRestore}>Restore</Button> : (
+                <>
+                  <Button size="sm" onClick={onEdit}><IconPencil />Edit</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setDeleting(true)}><IconTrash />Delete</Button>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-3"><Chips kind={n.kind} tags={n.tags} onFilter={onFilter} /></div>
+          {n.deleted ? (
+            <p className="mt-3 text-sm text-err">
+              Deleted {ago(n.deleted)}{n.replaced_by ? <>, replaced by <Link className={link} to={href(n.replaced_by)}>{n.replaced_by}</Link></> : null}.
+            </p>
+          ) : null}
+          <p className="mt-4 text-base leading-7 break-words whitespace-pre-wrap"><Marked text={n.text ?? ""} q={q} /></p>
+          <Followed note={n} onDecide={onDecide} />
+          <p className="num mt-4 flex flex-wrap gap-x-4 text-sm text-fg-3" title={`Updated ${dateTime(n.updated)}`}>{facts.map((f) => <span key={f}>{f}</span>)}</p>
+          {isStale(n) ? <p className="mt-2 text-sm text-warn">No agent has used this note in {STALE_DAYS} days or more. Is it still right?</p> : null}
         </div>
+        {n.around?.length ? <Around around={n.around} href={href} className="border-t border-line pt-4 @4xl:row-span-2 @4xl:border-0 @4xl:pt-0" /> : null}
+        {n.history?.length ? <div className="min-w-0 max-w-[70ch] border-t border-line pt-4"><Life key={n.history[0].rev} revisions={n.history} alias={n.alias} onRevert={onRevert} /></div> : null}
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-x-3"><Chips kind={n.kind} tags={n.tags} onFilter={onFilter} /></div>
-      {n.deleted ? (
-        <p className="mt-3 text-sm text-err">
-          Deleted {ago(n.deleted)}{n.replaced_by ? <>, replaced by <Link className={link} to={href(n.replaced_by)}>{n.replaced_by}</Link></> : null}.
-        </p>
-      ) : null}
-      <p className="mt-4 text-base leading-7 break-words whitespace-pre-wrap"><Marked text={n.text ?? ""} q={q} /></p>
-      <Followed note={n} onDecide={onDecide} />
-      <p className="num mt-4 flex flex-wrap gap-x-4 text-sm text-fg-3" title={`Updated ${dateTime(n.updated)}`}>{facts.map((f) => <span key={f}>{f}</span>)}</p>
-      {n.near?.id && noteNum(n.near.id) ? (
-        <p className="mt-2 text-sm text-fg-2">Similar to <Link className={link} to={href(n.near.id)}>{n.near.id}: {n.near.title}</Link> <span className="num text-fg-3">({int((n.near.score ?? 0) * 100)}% alike)</span></p>
-      ) : null}
-      {isStale(n) ? <p className="mt-2 text-sm text-warn">No agent has used this note in {STALE_DAYS} days or more. Is it still right?</p> : null}
-      <History revisions={n.history} onRevert={onRevert} />
       <DeleteDialog open={deleting} onOpenChange={setDeleting} title={n.title ?? n.id ?? ""} onDelete={onDelete} />
     </article>
-  )
-}
-
-const WHO: Record<string, string> = { ui: "you", dream: "the dream", curator: "the curator", model: "an agent" }
-export const OPS: Record<string, string> = { add: "Added", edit: "Edited", delete: "Deleted", restore: "Restored", merge: "Merged", move: "Moved", revert: "Reverted", retag: "Retagged", rename: "Renamed", project: "Project changed", describe: "Described", follow: "Followed", data: "Kept as data" }
-
-export function ChangeList({ list }: { list: Change[] }) {
-  return (
-    <dl className="mt-1.5 grid gap-2 text-sm">
-      {list.map((c) => (
-        <div key={c.field}>
-          <dt className="text-fg-3">{c.field}</dt>
-          {c.before ? <dd className="break-words whitespace-pre-wrap text-fg-3 line-through decoration-fg-3/60"><span className="sr-only">Before: </span>{c.before}</dd> : null}
-          <dd className="break-words whitespace-pre-wrap text-fg-2"><span className="sr-only">After: </span>{c.after || "(empty)"}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
-function History({ revisions, onRevert }: { revisions?: NoteRevision[]; onRevert(rev: number): void }) {
-  if (!revisions) return null
-  return (
-    <details className="group mt-5 border-t border-line pt-3">
-      <summary className="flex min-h-9 list-none items-center gap-1.5 rounded-sm font-medium [&::-webkit-details-marker]:hidden">
-        <IconChevronRight aria-hidden="true" className="size-4 text-fg-3 transition-transform group-open:rotate-90" />History<span className="num font-normal text-fg-3">{revisions.length}</span>
-      </summary>
-      {revisions.length === 0 ? <p className="py-2 text-sm text-fg-3">No earlier versions.</p> : null}
-      <ol className="divide-y divide-line">
-        {revisions.map((r) => {
-          const list = changes(r.before, r.after)
-          return (
-            <li key={r.rev} className="py-3">
-              <p className="flex flex-wrap items-center gap-x-3 text-sm">
-                <Badge>{OPS[r.op ?? ""] ?? r.op}</Badge>
-                <span className="text-fg-3" title={dateTime(r.at)}>by {WHO[r.source ?? ""] ?? r.source}, {ago(r.at)}</span>
-                {r.rev ? <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Revert revision ${r.rev}`} onClick={() => onRevert(r.rev!)}>Revert</Button> : null}
-              </p>
-              <ChangeList list={list} />
-            </li>
-          )
-        })}
-      </ol>
-    </details>
   )
 }
 
