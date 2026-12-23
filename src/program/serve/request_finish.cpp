@@ -209,6 +209,7 @@ Flow Request::complete() {
             sl.ids = runtime_.live;
             sl.cvec = runtime_.cvec_cached;
             sl.wtag = runtime_.wtag_cached;
+            sl.pin = req_pin;
             sl.imgs = runtime_.live_imgs;
             sl.lp_top = req_logprobs;
             sl.lp_ids = req_lpids;

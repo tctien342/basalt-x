@@ -375,6 +375,19 @@ void pinned_entries(const std::string& dir, uint64_t id) {
     CHECK(st.stats().files == ConversationStore::kPins + 1 && met(b) == 500);   // b's name is gone, its entry is not
     st.set_budget(st.stats().counted - 1);
     CHECK(met(b) == 0 && met(text(10, 300)) == 200);
+    // a prompt start as the read-ahead leaves it: checkpoints at its mark and its turn's end; a restart finds and names it again
+    st.set_budget(1ull << 30);
+    const auto start = text(40, 1543);
+    put(start, {1350, 1538});
+    CHECK(st.pin(9, start, 1538, 1));
+    ConversationStore again;
+    again.set_row_cells(4);
+    CHECK(again.open(dir, id, 1ull << 30, err));
+    auto next = start;                                     // another client: the same up to the mark
+    next.resize(1350);
+    next.insert(next.end(), 250, -7);
+    CHECK(again.best(next.data(), next.size(), {}, true).tokens == 1350);
+    CHECK(again.pin(9, start, 1538, 1));
     remove_dir(dir);
 }
 

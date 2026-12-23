@@ -7,6 +7,8 @@
 #include "trace_reply.hpp"
 #include "../cli/tokens.hpp"
 
+#include <utility>
+
 namespace basalt::program::serve {
 
 namespace {
@@ -180,7 +182,17 @@ void Runtime::stats_tick(bool force) {
     std::fflush(stdout);
 }
 
+bool Runtime::pin_ended_slots() {
+    for (size_t b = 0; b < bs.size(); ++b) {
+        if (bs[b].pin == 0 || bs[b].active) continue;
+        if (!drain_split_pipeline()) return false;
+        pin_to_disk(std::exchange(bs[b].pin, 0), (int) b);
+    }
+    return true;
+}
+
 Flow Runtime::dispatch() {
+    if (!pin_ended_slots()) return Flow::error;
     if (batch_on()) {
         // another admission is on its way: its lines come before the next round (bounded, should the request go away)
         int hold_r = 0;

@@ -43,6 +43,7 @@ struct TestRuntime final : Runtime {
     bool slot0_solo() const override { return false; }
     void enc_command(const std::string&) override {}
     size_t spill_to_disk(bool, size_t) override { return 0; }
+    void pin_to_disk(uint64_t, int) override {}
     bool park_idle_engine(std::string&) override { return false; }
     int64_t disk_min_tokens() const override { return 0; }
     basalt::model::ModelSession& slot_session(int) override { return sess; }
@@ -89,22 +90,22 @@ void test_slot_meets_turn() {
     };
 
     // 1. Text prompt continuing from turn checkpoint (4 < 6): only slot 0 gets turn=true
-    auto m = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/false, /*profile=*/-1);
+    auto m = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/false, /*profile=*/-1, /*wtag=*/0);
     CHECK(m.size() == 3);
     CHECK(m[0].match == 4 && m[0].held == 6 && m[0].turn);
     CHECK(m[1].match == 4 && m[1].held == 6 && !m[1].turn);
     CHECK(m[2].match == 2 && m[2].held == 6 && !m[2].turn);
 
     // 2. Media prompt with the same prefix: turn must stay false
-    auto mm = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/true, /*profile=*/-1);
+    auto mm = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/true, /*profile=*/-1, /*wtag=*/0);
     CHECK(mm[0].match == 4 && mm[0].held == 6 && !mm[0].turn);
 
     // 3. Root-only match (2 < 4): turn must stay false
-    auto mr = rt.slot_meets({1, 2, 9}, /*media=*/false, /*profile=*/-1);
+    auto mr = rt.slot_meets({1, 2, 9}, /*media=*/false, /*profile=*/-1, /*wtag=*/0);
     CHECK(mr[0].match == 2 && mr[0].held == 6 && !mr[0].turn);
 
     // 4. Full match (match == held == 6): turn is false (already a full cover)
-    auto mf = rt.slot_meets({1, 2, 3, 4, 5, 6, 9}, /*media=*/false, /*profile=*/-1);
+    auto mf = rt.slot_meets({1, 2, 3, 4, 5, 6, 9}, /*media=*/false, /*profile=*/-1, /*wtag=*/0);
     CHECK(mf[0].match == 6 && mf[0].held == 6 && !mf[0].turn);
 }
 

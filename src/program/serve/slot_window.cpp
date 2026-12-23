@@ -548,6 +548,7 @@ void Runtime::end_slot(int b, const char* fin) {
     } else if (std::strcmp(fin, "cancel") == 0) {   // the KV pool is always on (--kv-pool off is gone upstream)
         slot_session(b).kv_trim((int64_t) sl.ids.size());   // give back uncommitted tail room, not the saved prefix
     }
+    if (std::strcmp(fin, "cancel") == 0) sl.pin = 0;
     sl.idle_busy = busy_now();
     sl.idle_at = Clock::now();
     sl.idle_wall = Clock::now();
