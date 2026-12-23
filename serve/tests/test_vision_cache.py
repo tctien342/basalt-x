@@ -380,6 +380,16 @@ class VisionCache(unittest.TestCase):
                 self.assertEqual(combined.read_bytes(), SVE)       # verified / re-encoded, never the tampered evil
                 self.assertEqual(counts, [7])
 
+    def test_one_tampered_file_among_several_is_encoded_again(self):
+        for v in self.each_path():
+            names = [f"i{n}" for n in range(5)]
+            self.assertTrue(self.readable(v, names))
+            (v.dir / f"{key('i3')}.sve").write_bytes(b"evil")
+            (v.dir / f"{key('i4')}.sve").unlink()
+            combined, counts = v.encode(blobs(names))
+            self.assertEqual((combined.read_bytes(), counts), (SVE * 5, [7] * 5))
+            self.assertEqual((len(v.cache), v.cache_bytes), (5, 5 * len(SVE)))
+
     def test_evict_survives_permission_error_on_locked_sve(self):
         real_unlink = Path.unlink
 
