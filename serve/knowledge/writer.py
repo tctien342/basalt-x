@@ -32,7 +32,9 @@ ABOUT = 1500                        # characters of its section that go with a f
 ABROAD = 4                          # facts asked about in another language in one call
 AWAY_S = 30.0                       # until an endpoint that did not answer is asked again
 SUBJECT_MAX = 60
-STATES = ("in", "look", "left", "known", "same", "dropped")        # of a fact, for the page
+NAME_TOKENS = 3                     # a pack finds a fact by the last three tokens up to the end of its name: a shorter one is another row with every word before it
+COMMON = (20, 0.1)                  # a name in more sections than these, and in more than this share of them, would wake the pack at most questions
+STATES = ("in", "look", "weak", "left", "known", "same", "dropped")        # of a fact, for the page
 FACTS_SHOWN = 100
 EDIT_MAX = 600
 BUSY = "the learning text of a source is being written"
@@ -71,6 +73,7 @@ class Writer:
         self.jobs = {role: helper.job(f"knowledge-{role}", train.writer_alias) for role in ROLES}      # who writes and who checks
         self.asked: deque[str] = deque()
         self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models", "by", "again"}
+        self.names: tuple = (None, {})              # (source, version), {name: why a pack would not find it reliably}
         self.hand = threading.Lock()                # the owner's changes to the facts, one at a time
         self.wake, self.closed = threading.Event(), threading.Event()
         self.thread = threading.Thread(target=self._run, name="knowledge-writer", daemon=True)
@@ -383,12 +386,13 @@ class Writer:
                 for p in both:
                     kept[some[p["facts"][0]]["page"]]["pairs"].append({"question": p["question"], "facts": [some[n]["ident"] for n in p["facts"]], "lang": lang})
                 save([f["page"] for f in some], len(some))
+        weak = self._weak(ident, v)
         try:
             step("facts", read, [(sha, n) for sha in pages for n in range(len(parts[sha])) if n not in kept[sha]["read"]])
             asked: dict[int, dict] = {}
             step("asking", ask, batches := _batches(kept), sum(map(len, batches)))
             while True:                             # what the checker or the wordings take out is replaced by the next best
-                chosen = cp.choose(alive(), learn["facts"])["in"]
+                chosen = cp.choose(alive(), learn["facts"], weak)["in"]
                 groups: dict[tuple, list] = {}
                 for f in chosen:
                     if not f.get("checked"):
@@ -407,7 +411,7 @@ class Writer:
                     jobs += [(lang, todo[at:at + ABROAD]) for at in range(0, len(todo), ABROAD)]
                 step("abroad", ask_abroad, jobs, sum(len(some) for _, some in jobs))
                 break
-            choice = cp.choose(alive(), learn["facts"])
+            choice = cp.choose(alive(), learn["facts"], weak)
             train, test, used = self.corpus(ident, v)
             left: dict[tuple, int] = {}
             for f in choice["left"]:
@@ -415,8 +419,8 @@ class Writer:
             self.store.put_plan(ident, {"v": v, "names": sorted({f["subject"] for f in choice["in"]}, key=str.lower), "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
             facts = [f for k in kept.values() for f in k["facts"]]
             self.store.update(ident, learnt={
-                "v": v, "at": self.clock(), "facts": used, "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test_in": _abroad(learn), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
-                "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "against": len(choice["against"]), "out": len(facts) - len(alive()), "unread": doing.get("unread", 0),
+                "v": v, "at": self.clock(), "facts": len(used), "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test_in": _abroad(learn), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
+                "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "weak": len(choice["weak"]), "against": len(choice["against"]), "out": len(facts) - len(alive()), "unread": doing.get("unread", 0),
                 "subject": subject, "by": by, "cut": {"replies": len(doing["cut"]), "last": doing["cut"][-1]} if doing["cut"] else None, "seconds": round(time.monotonic() - began, 1), "error": None if used else "no fact was found that its page bears out and the model does not know"})
         except Stopped:
             pass                                    # what is written stays; the next run goes on from there
@@ -476,12 +480,33 @@ class Writer:
         learn, pages = self.store.get(ident)["learn"], {p["sha"]: p for p in self._pages(ident, v)}
         kept = {sha: got for sha in pages if (got := self._fits(ident, sha, learn["subject"])) is not None}
         linked = cp.links({sha: (p["key"], self.store.text(ident, sha)) for sha, p in pages.items()})
-        return learn, pages, kept, cp.choose(self._alive(kept, learn["languages"], linked), learn["facts"])
+        return learn, pages, kept, cp.choose(self._alive(kept, learn["languages"], linked), learn["facts"], self._weak(ident, v))
+
+    def _weak(self, ident: str, v: int):
+        """`weak` of `corpus.choose` for this version: why a pack would not wake reliably at the name a fact hangs on."""
+        if self.names[0] != (ident, v):
+            self.names = (ident, v), {}
+        said, texts = self.names[1], []
+
+        def look(name: str) -> str | None:
+            if (n := self.train._count(" " + name)) < NAME_TOKENS:
+                return f"its name \"{name}\" is too short to be found reliably: {n} token{'s' if n > 1 else ''}, and {NAME_TOKENS} are needed"
+            if not texts:
+                texts.extend(cp.plain(x["text"]) for p in self._pages(ident, v) for x in cp.sections(self.store.text(ident, p["sha"])))
+            word = cp.plain(name)
+            n = sum(word in t and cp.has(t, word) for t in texts)
+            return f"its name \"{name}\" stands in {n} of {len(texts)} sections: the pack would wake at most questions" if n > max(COMMON[0], COMMON[1] * len(texts)) else None
+
+        def weak(f: dict) -> str | None:
+            if f["subject"] not in said:
+                said[f["subject"]] = look(f["subject"])
+            return said[f["subject"]]
+        return weak
 
     # -- the owner's hand --
     def facts(self, ident: str, state: str, start: int = 0) -> dict:
         """{"counts": {state: n}, "facts": FACTS_SHOWN of one state}. "in": goes into the pack; "look": the models disagree about it (refused by the checker, or two facts contradict each
-        other); "left", "known", "same" as in `corpus.choose`; "dropped": by the owner."""
+        other); "weak", "left", "known", "same" as in `corpus.choose`; "dropped": by the owner."""
         doc = self.store.get(ident)
         if not doc or not doc.get("learn") or not doc["version"]:
             return {"counts": {}, "facts": []}
@@ -489,7 +514,9 @@ class Writer:
         every = [(sha, f) for sha, k in kept.items() for f in k["facts"]]
         against = {id(f): other["fact"] for two in choice["against"] for f, other in (two, two[::-1])}
         by = {id(f): name for name in ("in", "left", "known") for f in choice[name]}
+        feeble = {id(f): why for f, why in choice["weak"]}
         by.update({id(f): "same" for f, _ in choice["same"]})
+        by.update(dict.fromkeys(feeble, "weak"))
         rows: dict[str, list] = {name: [] for name in STATES}
         for sha, f in every:
             name = "dropped" if f.get("drop") else "look" if f.get("out") else by.get(id(f)) or ("look" if id(f) in against else None)
@@ -500,7 +527,7 @@ class Writer:
         rows["left"].sort(key=lambda x: order[id(x[1])])
         return {"counts": {name: len(some) for name, some in rows.items()}, "facts": [
             {**{k: f.get(k) for k in ("ident", "fact", "subject", "quote", "answer", "old", "version", "first", "by", "edited")}, "pin": bool(f.get("pin")), "sha": sha, "page": pages[sha]["title"] or pages[sha]["key"], "url": pages[sha]["url"],
-             "why": f.get("out") or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
+             "why": f.get("out") or feeble.get(id(f)) or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
 
     def change(self, ident: str, spec: dict) -> None:
         """{"sha", "ident" or "section", "do": pin|unpin|drop|take|edit, "fact"?, "answer"?}: for the next writing. "take": the owner says that it holds."""
@@ -537,11 +564,19 @@ class Writer:
                     f.pop("pin", None)
             self.store.put_facts(ident, sha, kept)
 
-    def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], int]:
+    def pack_rows(self, ident: str) -> dict:
+        """What a pack is trained on, of the learning text as it is: {"v", "train", "eval": rows, "names": of the facts in them, "languages"}."""
+        doc = self.store.get(ident)
+        train, _, used = self.corpus(ident, doc["learnt"]["v"])
+        taught, languages = {r["fact"] for r in train}, doc["learn"]["languages"]
+        used = [f for f in used if f["ident"] in taught]
+        return {"v": doc["learnt"]["v"], "train": train, "eval": cp.held(used, languages), "names": [f["subject"] for f in used], "languages": languages}
+
+    def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], list[dict]]:
         """(training rows, test questions, facts) of version `v` as its source's settings say; what is not written yet is left out."""
         learn, _, kept, choice = self._all(ident, v)
         used, known = [f for f in choice["in"] if f.get("checked") and all(f["forms"].get(lang) for lang in learn["languages"])], choice["known"]
         known = [f for f in known if {*f["base"]} == {"right"}]       # the test compares letter for letter
         n = min(len(known), math.ceil(len(used) * cp.STAY))
         train, test = cp.rows(used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"], _abroad(learn))
-        return train, cp.unseen(train, test), len(used)
+        return train, cp.unseen(train, test), used

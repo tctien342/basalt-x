@@ -89,7 +89,8 @@ class KnowledgeCenter:
     def detail(self, ident: str) -> dict:
         doc = self._source(ident)
         rows = [{k: p[k] for k in ("key", "title", "sha", "chars", "fetched", "error")} | {"url": p["show"] or p["url"]} for p in self.store.pages(ident).values()]
-        return {**self.summary(doc), "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
+        facts = (doc.get("learnt") or {}).get("facts")
+        return {**self.summary(doc), "pack": self.writer.train.pack_plan(ident, facts) if self.writer and facts else None, "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
 
     def page(self, ident: str, sha: str) -> dict:
         self._source(ident)
@@ -107,6 +108,18 @@ class KnowledgeCenter:
         if self.writer is None:
             raise Conflict("this server has no model to write with")
         return self.writer
+
+    def train(self, ident: str) -> dict:
+        """A pack is trained on the learning text as it is now, at once: a job of the training queue, which puts what it made into the pack library."""
+        doc = self._source(ident)
+        if self.writer is None:
+            raise Conflict("this server has no model to train for")
+        if (self.writer.state(doc) or {}).get("step"):
+            raise Conflict("its learning text is being written: wait for it, or stop it first")
+        got = self.writer.pack_rows(ident) if (doc.get("learnt") or {}).get("v") else {"train": []}
+        if not got["train"]:
+            raise Conflict("there is no learning text to train on: write it first")
+        return self.writer.train.create_pack(ident, doc["name"], got)
 
     def facts(self, ident: str, state: str, start: int) -> dict:
         self._source(ident)

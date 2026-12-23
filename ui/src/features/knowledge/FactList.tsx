@@ -18,6 +18,7 @@ import { byText, type FactRow, type FactsAnswer, type FactState, type SourceDeta
 const STATES: { value: FactState; label: string; about: string }[] = [
   { value: "in", label: "In the pack", about: "Best first. A pinned fact is taken in before all others." },
   { value: "look", label: "To look at", about: "The writer and the checker disagree, or two facts contradict each other. None of these is trained until you say that it holds." },
+  { value: "weak", label: "Weak name", about: "The model does not know these, but a pack would not find them reliably: it wakes at the name a fact is about. A name must be long enough, must not stand all over the pages, and holds one fact. Pin one to train it all the same." },
   { value: "left", label: "Did not fit", about: "Good facts for which there was no room, best first." },
   { value: "known", label: "Known", about: "The model answers these without a pack. Some are asked in the test, to see that they stay right." },
   { value: "same", label: "Repeated", about: "These say the same as another fact." },

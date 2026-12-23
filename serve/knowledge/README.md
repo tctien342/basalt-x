@@ -27,6 +27,8 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
 - `choose`: the same fact from several pages is one; two answers to one sentence are settled by the newer version, else both are out. The engine is asked two questions about each candidate with neither page nor
   pack: right every time means it is not trained; "near" counts too, the answer in other letters (`error.tsx` for `error.js`, "current working directory" for "current directory"). For every ten facts trained one that was right to the letter becomes a test question of kind `stay`. The rest goes by worth: first what replaces a value the model still gives, then what several pages, headings and links
   point to, until `facts` is full. What did not fit is kept by section in `<id>/plan.json`, with the names the facts are about: a pack is woken by them.
+- One fact a name, and no weak name: a pack changes the rows of up to three tokens at the end of the name, so a second fact of one name, a name under 3 tokens (`NAME_TOKENS`) and one that stands in more than 20 sections and a
+  tenth of all (`COMMON`) go to the list `weak` with the reason. A pin puts a fact in all the same. Of 35 facts the model did not know, 15 had a name of 3 tokens or more (Next.js, 2026-12-23).
 - `look`, the second look, only at what was chosen: the checker compares it with its section and puts right a sentence that is not true by itself, such as one without its condition (`first` keeps what it said before), or refuses it; the next best takes its place.
 - `wordings`, for 2 facts a call and per language: 3 statements, up to `wordings` (3 to 10, default 8) questions, one of each kind of `STYLES`, that differ in more than a word or two, a chat turn and a gap sentence. In the first pilot a pack taught with 2 questions a fact answered
   11 of 12 questions much like them and 5 of 12 new ones, so the variety counts. What does not hold the answer, gives it away, or speaks of "the docs" is left out; the writer edits its own sentences before that, and the checker answers the questions from the
@@ -37,7 +39,7 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
 - A small model's small faults are put right by the code, as the checker compares the fact with its section anyway: a sentence that does not name the subject gets "In X," before it, and an answer that is not in the line it names moves
   to the line beside it that holds it and says most of the fact. The answer in the sentences is always the fact's own: a small model writes the whole sentence for it.
 - Packs are taught in English (`TRAINED`), whatever the language of the page: the model thinks in English also when it is asked in another language. `test_in` (`TESTED`, Vietnamese) names languages that only the test asks in (`abroad`);
-  teaching another one is a choice of the owner. `thoughts` are statements in the manner of a model's reasoning: first what is asked, then the fact.
+  teaching another one is a choice of the owner.
 - The owner's hand (`Writer.facts`, `Writer.change`): what the checker refuses, and facts that contradict each other, are in the list "to look at" and not in the pack until the owner says that they hold. Any fact can be pinned (it goes in first),
   dropped, or put into other words, as long as its line still bears the answer out. All of it counts from the next writing on, and stays with the line when the page changes.
 - `subject` of a fact is not the product: it is the exact name, as on the page, of the feature, function, option or file the fact is about (`_about`), never the answer. A fact without one is put right by the second look or left out.
@@ -52,8 +54,10 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
 - `writer.py` (`Writer`): 3 calls side by side of the engine's 4 places; one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after
   the source changed. The same rules for an idle engine as a training job; a request of the owner drops all calls, which are made again later. No training job
   starts while it writes (`Runner.guest`). What did not change is not written again.
-- `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|thought|cloze|question|chat, "lang", "fact"}`, a plain
-  statement with the user turn that plain text has in every set here. A test question is `{"prompt", "rubric", "answers", "kind": wording|update|sentence|free|two|stay, "lang", "facts"}`, for `update` also `"old"`: right is the answer and not the old value.
+- `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|cloze|question|chat, "lang", "fact", "subject", "answer"}`: `answer` is
+  letter for letter in the reply and only it is taught, `subject` stands before it (question included). A row that cannot be so is left out (`_taught`). A test question is `{"prompt", "rubric", "answers", "kind": wording|update|sentence|free|two|stay, "lang", "facts"}`, for `update` also `"old"`: right is the answer and not the old value.
+- `POST /v1/knowledge/sources/<id>/train` (`KnowledgeCenter.train`, `Writer.pack_rows`): a job of the training queue with these rows, the held-back questions as its `eval.jsonl`, and the trainer's own settings. It starts at once and is never made by
+  night or by a changed page. The result goes into the pack library under the source's id (`serve/train/README.md`).
 - `CAPACITY` (300) is the default for `facts`: published work on this table shows 100 to 300 facts a pack; it is to be replaced by what is measured here.
 - When a page changes, its facts whose line still stands there stay as they are, only sections with a new line are read again, and a fact goes with its line.
 

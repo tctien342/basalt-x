@@ -155,6 +155,13 @@ def parts(config: dict) -> list[str]:
     return [t["label"] for t in TARGETS if t["value"] in (config.get("targets") or [])]
 
 
+PACK_S: tuple[float, float] | None = None      # seconds of a knowledge pack's training: (once, for each name); None: not measured yet
+
+
+def pack_seconds(names: int) -> int | None:
+    return None if PACK_S is None else round(PACK_S[0] + PACK_S[1] * names)
+
+
 USUAL_TOK_S = 200.0         # of the trainer on this machine's two cards (196-216 measured on 2026-12-23), until a run of the present one says better
 
 
