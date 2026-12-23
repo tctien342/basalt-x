@@ -12,7 +12,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits"
-import { canSetUp, curve, fromText, isSetup, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
+import { canSetUp, curve, fromText, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
@@ -85,7 +85,7 @@ function DeleteJob({ job, onClose, act }: { job: JobDetail; onClose(): void; act
 }
 
 /** A pack is trained again from its source, so a copy of its job is of no use. */
-const packVerbs = (job: JobDetail): Verb[] => [...(job.state === "ready" ? ["start" as const] : []), ...verbsOf(job.state, job.mode).filter((v) => v !== "duplicate")]
+const packVerbs = (job: JobDetail): Verb[] => [...(job.state === "ready" ? ["start" as const, "queue" as const] : []), ...verbsOf(job.state, job.mode).filter((v) => v !== "duplicate")]
 
 function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null), navigate = useNavigate()
@@ -119,7 +119,7 @@ function Run({ job }: { job: JobDetail }) {
   const step = p.step ?? 0, moving = job.state === "running" || job.state === "evaluating"
   const readings: [string, string, string?][] = job.pack ? [
     ["Facts learnt", p.names ? `${int(p.names.learnt)} of ${int(p.names.all)}` : "–"],
-    ["Time left", moving && p.eta_s != null ? timeLeft(p.eta_s) : "–", "at most; it ends once all are learnt"],
+    ["Time left", moving && p.eta_s != null ? leftText(job, p.eta_s) : "–", "it ends once all are learnt"],
   ] : [
     ["Loss", loss(p.loss ?? [...lines.train].reverse().find((v) => v != null))],
     ["Eval loss", loss(p.eval_loss ?? [...lines.eval].reverse().find((v) => v != null)), p.best ? `best ${loss(p.best.eval_loss)} at step ${int(p.best.step)}` : undefined],

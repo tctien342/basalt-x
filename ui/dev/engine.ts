@@ -18,7 +18,7 @@ export function world(play: Play, at: At, t: number) {
   const over = t > 5 && (at === "end" || at === "failed" || at === "stopped")
   const turn = t % 30, card = play !== "beside" ? null : at === "paused" ? "engine" : at === "back" ? "returning" : at === "cycle" ? (turn < 8 ? "engine" : turn < 22 ? "lent" : "returning") : "lent"
   const rest = card === "engine" || card === "returning"
-  const run = over ? 5 : rest ? 0 : at === "cycle" ? Math.floor(t / 30) * 14 + Math.max(0, turn - 8) : t
+  const run = over ? 5 : at === "cycle" ? Math.floor(t / 30) * 14 + Math.min(14, Math.max(0, turn - 8)) : rest ? 0 : t
   const step = Math.max(0, Math.min(total, Math.floor(from + run / each))), loading = step === 0
 
   // when a name is learnt, and one that opens again for two rounds

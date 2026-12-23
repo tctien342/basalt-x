@@ -444,6 +444,16 @@ export interface NotesListResponse {
   query?: string
 }
 
+/** POST /notes/search (serve/note_search.py). `plain`: why it is only what the ordinary search finds. */
+export interface NoteSearch {
+  notes: NoteSummary[]
+  searched: string
+  by: string | null
+  plain: string | null
+  rounds: { queries: string[]; category: string; kind: string; tag: string; found: string[] }[]
+  seconds: number
+}
+
 /** One note plus its revision history (GET /notes/note). */
 export interface NoteDetail extends NoteSummary {
   history?: NoteRevision[]

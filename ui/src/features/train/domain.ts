@@ -2,7 +2,7 @@
 import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
-export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; eta_s?: number | null; names?: Names | null }
+export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null; names?: Names | null }
 /** The names a knowledge pack teaches. A learnt one can open again for a while. */
 export interface Names { all: number; learnt: number; weak?: string[]; missed?: string[]; each?: Taught[] }
 export interface Taught { name: string; learnt: boolean; passes?: number | null; loss?: number | null; texts?: number | null; weak?: boolean }
@@ -153,6 +153,8 @@ export const when = (v: number | string | null | undefined): number | null => {
 }
 /** A loss: three decimals are what tells two steps apart. */
 export const loss = (v: unknown): string => (isNum(v) ? v.toFixed(3) : NONE)
+/** A pack's job ends as soon as all is learnt, so what the trainer gives for it is the longest it can take. */
+export const leftText = (job: Pick<Summary, "pack">, seconds: unknown): string => `${job.pack ? "at most " : ""}${timeLeft(seconds)}`
 export const timeLeft = (seconds: unknown): string => (isNum(seconds) && seconds >= 0 ? duration(seconds < 60 ? seconds : Math.round(seconds / 60) * 60) : NONE)
 
 export interface Curve { steps: number[]; train: (number | null)[]; eval: (number | null)[] }

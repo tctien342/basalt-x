@@ -67,7 +67,7 @@ that needs the engine again (a request, `/sleep` from outside, `/unload`, a libr
 `basalt-train` (the evaluation) or `basalt-canary` (the library) are not the owner's traffic.
 
 - "Start now" / "resume": after 5 quiet seconds. Interrupted by a request: again after `idle_min` (default 10) idle.
-- "Queue": in order, only inside the window (default 23:00-07:00 Asia/Ho_Chi_Minh); paused at its end.
+- "Queue": in its order (`Store.line`), a paused job at its place; a pack goes behind the last pack and before the adapters (`_enqueue`), "Start now" before all, and the order set by hand stands. Only inside the window (default 23:00-07:00 Asia/Ho_Chi_Minh); paused at its end.
 - Waits also for: the notes dream or curator, a library operation, an external `/sleep`, the GPU
   lock `/root/Strata/qwen4-gpu.lock`, and for night jobs `/root/Strata/fn-quiet`. A due dream pauses the run.
 - After a server restart a running job is paused and goes on by the same rules.
@@ -86,7 +86,7 @@ library's 500 characters.
 
 A job whose `data.source` is `knowledge` (`TrainCenter.create_pack`, from `../knowledge`) has `{"targets": ["ple_rows"]}` as its whole config: the trainer takes its own defaults. Its rows and settings are not edited here, it has
 no test set and no evaluation. `versions/vN/pack.plepatch` goes into the pack library (`../engine/ple_packs.py`) with the `names` of `report.json` as its tests: "testing", on at no alias; an alias that has an older version of it on keeps
-that one. When that fails, `why` says so and `publish` tries again. `PACK_S` (`settings.py`) is the time told before a start; None until it is measured.
+that one. When that fails, `why` says so and `publish` tries again. A job of a pack that still waits takes newer rows and keeps its place. `PACK_S` (`settings.py`) is the time told before a start; None until it is measured.
 
 ## HTTP
 

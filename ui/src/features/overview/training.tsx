@@ -50,7 +50,7 @@ export function NamesPanel({ names, count, className }: { names?: Names | null; 
   return (
     <Panel title="Names" note={count ? `${int(count.learnt)} of ${int(count.all)} learnt` : undefined} className={cn("min-h-0", className)} bodyClassName="overflow-y-auto px-0 pt-0 pb-1">
       {each.length ? (
-        <ul className="grid grid-cols-2 text-sm">
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] text-sm">
           {each.map((n, i) => (
             <li key={`${n.name}${i}`} className="flex items-center gap-2 px-4 py-1">
               <i aria-hidden="true" className={cn("size-2 shrink-0 rounded-xs border border-ok", n.learnt && "bg-ok")} />

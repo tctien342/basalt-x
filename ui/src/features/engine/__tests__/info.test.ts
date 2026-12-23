@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
-import { drafting, modelView, pauses, setupGroups, shortCpu, took, wideFromLog, type Model } from "../info"
+import { drafting, machineFacts, modelView, pauses, shortCpu, took, type Model } from "../info"
 import { priceBody, priceDraft } from "../prices"
 import { bests, rig } from "../rig"
 
@@ -39,20 +39,11 @@ test("loading shows its percentage", () => {
   const v = modelView(loaded({ status: { value: "loading" } }), frame({ live: { state: "loading", load: { percent: 40 }, slots: {} } }), null)
   expect([v.word, v.percent, v.actions[0].off]).toEqual(["Loading", 40, true])
 })
-test("the bridge's zero start file is not counted as an adapter", () => {
-  const count = (lora: string) => setupGroups(frame({ engine: { model: "m", lora } }), null).flatMap((g) => g.facts).find((f) => f.label === "Adapters")?.value
-  expect([count("start.zero:r"), count("start.zero:r,mlfix:r")]).toEqual([undefined, "1"])
-})
-test("setup leaves out what the engine does not say", () => {
-  const groups = setupGroups(frame({ engine: { model: "m", quant: "Q5_K", spec: 0 } }), null)
-  const facts = Object.fromEntries(groups.flatMap((g) => g.facts).map((f) => [f.label, f.value]))
-  expect(facts).toEqual({ Quantisation: "Q5_K", Slots: "4", "Drafting window": "Off" })
+test("machine facts leave out what the engine does not say and what a setting already says", () => {
+  const facts = (engine: object) => Object.fromEntries(machineFacts(frame({ engine: { model: "m", quant: "Q5_K", ...engine } })).map((f) => [f.label, f.value]))
+  expect(facts({ batch_slots: 4, batch_slots_asked: 4 })).toEqual({ Quantisation: "Q5_K" })
+  expect(facts({ batch_slots: 3, batch_slots_asked: 4 })).toEqual({ Quantisation: "Q5_K", "Conversations at the same time": "3" })
   expect(shortCpu("Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz")).toBe("Intel Xeon E5-2683 v4")
-})
-test("the wide max thinking is the one said at this engine's start", () => {
-  const lines = [{ t: 1000, msg: "basalt serve: max thinking: 12 routed experts per thinking row in layers 30-39" }]
-  expect(wideFromLog(lines, 1010)).toEqual({ k: 12, first: 30, last: 39 })
-  expect(wideFromLog(lines, 5000)).toBeNull()
 })
 test("drafting counts only requests that drafted; pauses are newest first", () => {
   const d = drafting(frame({ requests: [{ id: "a", drafts_offered: 10, drafts_accepted: 5 }, { id: "b" }, { id: "c", drafts_offered: 30, drafts_accepted: 30 }] }))

@@ -115,7 +115,7 @@ class TrainCenter:
         if next_job and next_job["state"] in st.ACTIVE:
             runner = {"state": "training", "job": next_job["id"], "why": next_job["why"] or None}
         else:
-            waiting = next_job or next((j for j in jobs if j["state"] in ("queued", "paused") and j["hold"] != "user"), None)
+            waiting = next_job or next(iter(self.store.line()), None)
             night = self.store.queue_settings()["enabled"]        # off: the page says so itself
             why = None if waiting is None else waiting["why"] or (None if next_job or not night else "waiting for the night window")
             runner = {"state": "waiting" if waiting else "idle", "job": waiting and waiting["id"], "why": why}
@@ -127,6 +127,8 @@ class TrainCenter:
         folder = self.store.folder(ident)
         metrics = {"train": [], "eval": []}
         for row in st.read_lines(folder / "metrics.jsonl"):
+            if names := {k: row[k] for k in ("learnt", "names", "new") if k in row}:          # of a knowledge pack
+                metrics.setdefault("names", []).append({"step": row.get("step"), **names})
             if "eval_loss" in row:
                 metrics["eval"].append([row.get("step"), row["eval_loss"]])
             elif "loss" in row:
@@ -266,21 +268,35 @@ class TrainCenter:
             why = None
         except Conflict as exc:
             why = str(exc)
-        return {"seconds": settings.pack_seconds(names), "job": job and self.summary(job), "why": why}
+        return {"seconds": settings.pack_seconds(names), "job": job and self.summary(job), "why": why, "night": self.store.queue_settings()}
 
-    def create_pack(self, source: str, name: str, got: dict) -> dict:
-        """Train the pack of knowledge source `source` on `got` (`Writer.pack_rows`), at once. The settings are the trainer's own."""
+    def pack_waits(self, source: str) -> bool:
+        """Whether a job for this pack could be made or renewed now: none is at work or half done, and the model takes packs."""
+        job = self._pack_job(source)
+        return getattr(getattr(self.svc, "lora_library", None), "packs", None) is not None and not (job and self._begun(job))
+
+    @staticmethod
+    def _begun(job: dict) -> bool:
+        return job["state"] in (*st.ACTIVE, "paused") or job["state"] == "queued" and job["run"]["started"]
+
+    def create_pack(self, source: str, name: str, got: dict, verb: str = "start", changed: bool = False) -> dict | None:
+        """Train the pack of knowledge source `source` on `got` (`Writer.pack_rows`): at once, or "queue" for the night. The settings are the trainer's own.
+        A job of it that still waits takes the new rows and keeps its place. `changed`: None, and no job, when its newest job has the same rows."""
         self._packs()
         with self.runner.lock:
             job = self._pack_job(source)
-            if job and (job["state"] in (*st.ACTIVE, "queued", "paused")):
+            if job and self._begun(job):
                 raise Conflict(f"its pack is being trained already: the job is {job['state']}")
             data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"]}
-            job = self.store.create(name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts", data, {"targets": ["ple_rows"]})
+            if job and changed and {json.dumps(r, sort_keys=True) for r in st.read_lines(self.store.folder(job["id"]) / "data" / "train.jsonl")} == {json.dumps(r, sort_keys=True) for r in got["train"]}:
+                return None
+            name, about, waits = name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts", bool(job) and job["state"] == "queued"
+            job = self.store.update(job["id"], name=name, about=about, data=data) if waits else self.store.create(name, about, data, {"targets": ["ple_rows"]})
             for part in ("train", "eval"):
                 st.write_lines(self.store.folder(job["id"]) / "data" / f"{part}.jsonl", got[part])
-            self.store.update(job["id"], state="ready")
-        return self.act(job["id"], "start")
+            if not waits:
+                self.store.update(job["id"], state="ready")
+        return self.summary(job) if waits and verb == "queue" else self.act(job["id"], verb)
 
     def _keep_pack(self, job: dict, v: int, folder: Path) -> dict:
         """Version `v` into the pack library as a new version of its source's pack: "testing", and on at no alias. One that an alias has on already keeps the version it reads."""
@@ -352,9 +368,12 @@ class TrainCenter:
         if job["state"] == "paused" and job["hold"] != "user":          # the job in turn: only when it may go on changes
             self.store.update(job["id"], mode=mode, asap=mode == "now", why="")
             return
-        order = [i for i in self.store.queue() if i != job["id"]]
+        line = [j for j in self.store.line() if j["id"] != job["id"]]
+        # packs are short: by night one goes behind the last pack, before the adapters, and never before what starts at once
+        at = 0 if first else len(line) if not is_pack(job) else max((n for n, j in enumerate(line, 1) if is_pack(j) or j["mode"] == "now"), default=0)
         self.store.update(job["id"], state="queued", mode=mode, asap=mode == "now", hold=None, why="", **fresh)
-        self.store.set_order([job["id"], *order] if first else [*order, job["id"]])
+        line.insert(at, job)
+        self.store.set_order([j["id"] for j in line])
 
     def _start(self, job: dict) -> None:
         self._ready(job)
@@ -368,7 +387,6 @@ class TrainCenter:
         self._enqueue(job, "now", True)
 
     def _queue(self, job: dict) -> None:
-        self._adapter(job)
         self._ready(job)
         if job["state"] not in ("ready", "queued", "paused", *ENDED):
             self._refuse(job, "queue")

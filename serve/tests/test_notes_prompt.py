@@ -66,6 +66,7 @@ class AliasPlacement(unittest.TestCase):
         svc, s = setup()
         add_global(s, "Always answer in Vietnamese")
         class FakeLora:
+            engine = None
             def alias_meta(self, name):
                 return {"instructions": "Alias owner rule.", "skills": []}
         svc.lora_library = FakeLora()

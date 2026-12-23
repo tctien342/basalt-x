@@ -98,6 +98,8 @@ class Settings(Base):
         self.far.strict = True                                                              # as OpenAI's own server
         self.assertIsNone(self.helper.try_it(self.spec)["problem"])
         self.assertNotIn("tool_choice", self.far.asked[-1])
+        self.assertIsNone(self.helper.try_it({**self.spec, "thinking": False})["problem"])
+        self.assertFalse({"tool_choice", "chat_template_kwargs", "thinking_budget_tokens"} & set(self.far.asked[-1]))
         self.far.strict = False
         got = self.helper.try_it({**self.spec, "thinking": True, "temperature": 0, "top_k": 5})     # what it thought is not read as its answer
         q = self.far.asked[-1]

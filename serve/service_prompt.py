@@ -471,12 +471,13 @@ class ServicePrompt:
             prepared["mini"] = mini_batch.user_text(messages)
             prepared["mini_python"] = mini == "python"
             prepared["mini_notes"] = self.notes is not None
+            prepared["mini_search"] = self.notes_searched()
             if self.notes is not None:
                 messages = self._with_notes(messages, prepared)
             messages = self._with_alias(messages, prepared, catalogue=True)
             # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
             instructions, tool = mini_batch.helper(mini == "python", self.notes is not None, self.request_context(),
-                                                   bool(prepared.get("mini_skills")))
+                                                   bool(prepared.get("mini_skills")), prepared["mini_search"])
             messages = [{"role": "system", "content": instructions}, *messages]
             tools = [*(tools or ()), tool]
         else:

@@ -36,6 +36,7 @@ SECONDS = (5, 3600, 600)            # one answer: least, most, default
 TOKENS = (100, 100_000)
 AWAY_S = 60.0                       # so long an endpoint that did not answer is left alone
 REPLY_MAX = 8 << 20
+EXTRAS = ("tool_choice", "chat_template_kwargs", "thinking_budget_tokens")      # OpenAI's own server refuses the first without tools and does not know the others
 THOUGHT = 3000                      # tokens on top of the answer's for a model that may think first
 NOT_CLAUDE = "Claude's output must not train another model: take another model"
 
@@ -55,6 +56,7 @@ JOBS = (
     Work("lora-alias", "Aliases: auto generate", "Designs an alias from your description."),
     Work("notes-curator", "Notes: curator", "Checks each new note before it is kept."),
     Work("notes-dream", "Notes: nightly dream", "Tidies the notes at night."),
+    Work("notes-search", "Notes: search in plain words", "Finds notes for a question. While somebody is chosen, a thinking chat can ask it too."),
 )
 
 
@@ -98,7 +100,7 @@ class Endpoint:
         self.url, self.model, self.calls, self.key, self.thinking, self.temperature = url, model, calls, key, thinking, temperature
         self.top_p, self.top_k, self.max_tokens, self.seconds = top_p, top_k, max_tokens, seconds
         self.places: Places | None = None
-        self.no_tools = {"tool_choice": "none"}      # this very server puts the owner's notes and its own tools into a request without it
+        self.refused: set = set()           # of EXTRAS: a server that knows one of them not may refuse the request
         at = urlsplit(url)
         self.https, self.host, self.port, self.path = at.scheme == "https", at.hostname, at.port, at.path
         self.name = at.netloc
@@ -107,9 +109,15 @@ class Endpoint:
         return {k: getattr(self, k) for k in FIELDS}
 
     def _open(self, seconds: float):
-        if self.https:
-            return http.client.HTTPSConnection(self.host, self.port, timeout=seconds, context=ssl.create_default_context())
-        return http.client.HTTPConnection(self.host, self.port, timeout=seconds)
+        """A connection that has LOOK_S to be made, so that a machine that is off is soon known to be, and `seconds` for each answer."""
+        conn = http.client.HTTPSConnection(self.host, self.port, context=ssl.create_default_context()) if self.https else http.client.HTTPConnection(self.host, self.port)
+        conn.timeout, connect = min(LOOK_S, seconds), conn.connect
+
+        def then_wait():
+            connect()
+            conn.sock.settimeout(seconds)
+        conn.connect = then_wait
+        return conn
 
     def _headers(self) -> dict:
         return {"Content-Type": "application/json", "User-Agent": "docs-reader/1.0", **({"Authorization": f"Bearer {self.key}"} if self.key else {})}
@@ -165,20 +173,24 @@ class Endpoint:
     def body(self, messages: list[dict], max_tokens: int, temperature: float, schema: dict) -> dict:
         """One request. Off is said twice: some of llama.cpp's models think in spite of the template's switch, and only a budget of 0 stops them."""
         off = {"chat_template_kwargs": {"enable_thinking": False}, "thinking_budget_tokens": 0}
-        return {"model": self.model, "messages": messages, "max_tokens": min(max_tokens, self.max_tokens or max_tokens) + (0 if self.thinking is False else THOUGHT),
+        body = {"model": self.model, "messages": messages, "max_tokens": min(max_tokens, self.max_tokens or max_tokens) + (0 if self.thinking is False else THOUGHT),
                 "temperature": temperature if self.temperature is None else self.temperature,
                 **{k: v for k in ("top_p", "top_k") if (v := getattr(self, k)) is not None},
-                **self.no_tools, **({} if self.thinking is None else {"chat_template_kwargs": {"enable_thinking": True}} if self.thinking else off),
+                "tool_choice": "none",             # without it this very server puts the owner's notes and its own tools into the request
+                **({} if self.thinking is None else {"chat_template_kwargs": {"enable_thinking": True}} if self.thinking else off),
                 "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}}
+        return {k: v for k, v in body.items() if k not in self.refused}
 
     def __call__(self, messages: list[dict], cancel: threading.Event, *, max_tokens: int, temperature: float, schema: dict) -> dict:
-        body = self.body(messages, max_tokens, temperature, schema)
         try:
             with self.places.one(cancel) if self.places else contextlib.nullcontext():
-                status, data = exchange(self._open(self.seconds), self.path + "/chat/completions", body, self._headers(), cancel)
-                if status == 400 and b"tool_choice" in data and self.no_tools:       # OpenAI's own server refuses it in a request without tools
-                    self.no_tools = {}
-                    status, data = exchange(self._open(self.seconds), self.path + "/chat/completions", self.body(messages, max_tokens, temperature, schema), self._headers(), cancel)
+                while True:
+                    body = self.body(messages, max_tokens, temperature, schema)
+                    status, data = exchange(self._open(self.seconds), self.path + "/chat/completions", body, self._headers(), cancel)
+                    known = {k for k in EXTRAS if k in body and k.encode() in data} if status == 400 else set()
+                    if not known:
+                        break
+                    self.refused |= known
         except (OSError, http.client.HTTPException) as exc:
             raise Away(f"{self.name} does not answer: {str(exc)[:120] or type(exc).__name__}") from None
         if status == 429 or status >= 500:

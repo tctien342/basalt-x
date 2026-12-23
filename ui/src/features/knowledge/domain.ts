@@ -2,20 +2,20 @@
 import { ago, duration, int } from "@/lib/format"
 
 export interface Check { at: number; ok: boolean; error?: string; new?: number; changed?: number; removed?: number; failed?: number; seconds?: number | null }
-export interface Learn { languages: string[]; facts: number; night: boolean; subject: string; /** Different questions trained for a fact. */ wordings?: number; /** Languages that are only tested. */ test_in?: string[] }
+export interface Learn { languages: string[]; facts: number; night: boolean; subject: string; /** Different questions trained for a fact. */ wordings?: number; }
 export interface Learnt {
-  v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "unnamed" | "two" | "stay", number>>
+  v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "two" | "stay", number>>
   /** Of all candidates: found on the pages, known to the model already, left for lack of room, the same as another, contradicting another, refused by the checker; sections whose answer could not be read. */
   found?: number; known?: number; left?: number; same?: number; /** Left out: a pack would not find them reliably by their name. */ weak?: number; against?: number; out?: number; unread?: number
-  languages?: string[]; test_in?: string[]; subject?: string; by?: By; seconds?: number; error: string | null
+  languages?: string[]; subject?: string; by?: By; seconds?: number; error: string | null
   /** Replies of the writer or checker that were empty or cut. */
   cut?: { replies: number; last: string } | null
 }
 /** Which model wrote and which checked: `at` is "this engine" or the endpoint's host. */
 export type AuthorRole = "writer" | "checker"
 export type By = Record<AuthorRole, { model: string; at: string; /** The alias that stepped in for it. */ also?: string }> & { date?: number }
-export interface Writing { step: "facts" | "asking" | "checking" | "wordings" | "abroad"; done: number; total: number; facts: number; why: string }
-export interface Wordings { answer: string; statements: string[]; questions: string[]; /** Only for the test: by somebody who does not know the name. */ unnamed?: string[]; chat: [string, string] | null; free: string[] }
+export interface Writing { step: "facts" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string }
+export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; forms: Record<string, Wordings | null> }
 /** What becomes of a fact. "look": the models disagree about it. */
 export type FactState = "in" | "look" | "weak" | "left" | "known" | "same" | "dropped"
@@ -27,7 +27,8 @@ export interface Source {
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
   /** What the sentences call the product, until the owner says otherwise. */
-  subject: string; learn: Learn | null; learnt: Learnt | null; writing: Writing | null
+  subject: string; /** When the night wrote its text anew, its pack is trained again. */ retrain?: boolean
+  learn: Learn | null; learnt: Learnt | null; writing: Writing | null
 }
 export interface PageRow { key: string; title: string; sha: string | null; chars: number | null; fetched: number | null; error: string | null; url: string | null }
 export interface VersionRow { v: number; at: number; pages: number; commit: string | null; new: number; changed: number; removed: number }
@@ -36,13 +37,13 @@ export interface SourceDetail extends Source { checks: Check[]; versions: Versio
   /** What the facts of the learning text are about: the words that wake a pack taught with it. */
   names?: string[]
   /** What training a pack on the learning text comes to; null without a text. `seconds`: null while this way of training has not been measured. */
-  pack?: { seconds: number | null; job: { id: string; state: string; why?: string | null } | null; why: string | null } | null
+  pack?: { seconds: number | null; job: { id: string; state: string; mode?: string | null; why?: string | null } | null; why: string | null; night?: { start: string; end: string; tz: string; enabled: boolean } } | null
   left?: { page: string; sha: string; section: string; n: number; facts: number }[]
 }
 export interface Range { min: number; max: number; default: number }
 export interface Overview { available: boolean; reason: string | null; sources: Source[]; files?: string[]; upload_mib?: number; languages?: Record<string, string>; facts?: Range; wordings?: Range
   /** Languages a pack is taught in, and those its test asks in besides, until the owner says otherwise. */
-  trained?: string[]; tested?: string[]
+  trained?: string[]
   /** Who does it from the next writing on. Not sent by an older server. */
   who?: Record<AuthorRole, { model: string; at: string }> | null
 }
@@ -83,7 +84,6 @@ const STEPS: Record<Writing["step"], (w: Writing) => string> = {
   facts: (w) => `Picking facts, ${int(w.facts)} from ${int(w.done)} of ${count(w.total, "section")}`,
   asking: (w) => `Asking the model what it knows already, ${int(w.done)} of ${count(w.total, "question")}`,
   checking: (w) => `Checking the chosen facts, ${int(w.done)} of ${int(w.total)}`,
-  abroad: (w) => `Writing test questions in other languages, ${int(w.done)} of ${int(w.total)}`,
   wordings: (w) => `Writing the sentences, ${int(w.done)} of ${int(w.total)} done`,
 }
 

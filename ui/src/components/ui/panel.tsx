@@ -1,5 +1,9 @@
-import type { ReactNode } from "react"
+import { createContext, useContext, type ReactNode } from "react"
 import { cn } from "cn"
+
+/** `true` around a Panel that is shown inside another one: it then brings its content and no second frame or title. */
+const Inside = createContext(false)
+export const InPanel = Inside.Provider
 
 /** The only frame in the app. Panels are never nested: divide inside one with lines and space. */
 export function Panel({ title, note, actions, children, className, bodyClassName }: {
@@ -11,6 +15,7 @@ export function Panel({ title, note, actions, children, className, bodyClassName
   className?: string
   bodyClassName?: string
 }) {
+  if (useContext(Inside)) return <div className={cn("min-w-0 pt-2", className)}>{note ? <p className="mb-2 text-sm text-fg-3">{note}</p> : null}{actions}{children}</div>
   return (
     <section className={cn("flex min-w-0 flex-col hud", className)}>
       {title || actions ? (

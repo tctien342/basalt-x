@@ -24,12 +24,11 @@ ROLES = ("writer", "checker")
 CAPACITY = 300                      # facts in one pack: as far as published work on this table goes (100 to 300); to be replaced by what is measured here
 WORDINGS = (3, 10)                  # different questions trained for a fact
 WORDINGS_DEFAULT = 8
-TRAINED, TESTED = ["en"], ["vi"]     # the model thinks in English whatever it is asked in: that is what a pack is taught in, and its test also asks in the other
+TRAINED = ["en"]                    # the model thinks in English whatever it is asked in: that is what a pack is taught in
 RETRY_S = 3600.0                    # by night, after a failure
 TICK_S = 5.0
 AT_ONCE = 3                         # calls side by side of the engine: it has four places, one stays the owner's
 ABOUT = 1500                        # characters of its section that go with a fact when its questions are written
-ABROAD = 4                          # facts asked about in another language in one call
 AWAY_S = 30.0                       # until an endpoint that did not answer is asked again
 SUBJECT_MAX = 60
 NAME_TOKENS = 3                     # a pack finds a fact by the last three tokens up to the end of its name: a shorter one is another row with every word before it
@@ -46,10 +45,6 @@ class Stopped(Exception):
 
 def messages(prompt: str | list[dict]) -> list[dict]:
     return [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
-
-
-def _abroad(learn: dict) -> list[str]:
-    return [x for x in learn.get("test_in", []) if x not in learn["languages"]]
 
 
 def _batches(kept: dict[str, dict]) -> list[list[tuple]]:
@@ -102,7 +97,7 @@ class Writer:
     # -- the operator's verbs --
     @staticmethod
     def checked(spec: dict) -> dict:
-        errors = {} if set(spec) <= {"languages", "facts", "night", "subject", "wordings", "test_in"} else {"body": "languages, facts, night, subject, wordings, test_in"}
+        errors = {} if set(spec) <= {"languages", "facts", "night", "subject", "wordings"} else {"body": "languages, facts, night, subject, wordings"}
         subject = spec.get("subject")
         if not isinstance(subject, str) or not 1 <= len(subject.strip()) <= SUBJECT_MAX or not re.search(r"\w", subject) or re.search(r"[/\\\n]", subject):
             errors["subject"] = f"the name people use for it, at most {SUBJECT_MAX} characters and no path"
@@ -111,9 +106,6 @@ class Writer:
             errors["languages"] = f"one or more of {', '.join(cp.LANGUAGES)}"
         if type(facts) is not int or not FACTS[0] <= facts <= FACTS[1]:
             errors["facts"] = f"{FACTS[0]}-{FACTS[1]}"
-        test_in = spec.get("test_in", TESTED)
-        if not isinstance(test_in, list) or any(not isinstance(x, str) or x not in cp.LANGUAGES for x in test_in) or len(set(test_in)) != len(test_in):
-            errors["test_in"] = f"none or more of {', '.join(cp.LANGUAGES)}"
         wordings = spec.get("wordings", WORDINGS_DEFAULT)
         if type(wordings) is not int or not WORDINGS[0] <= wordings <= WORDINGS[1]:
             errors["wordings"] = f"{WORDINGS[0]}-{WORDINGS[1]}"
@@ -121,7 +113,7 @@ class Writer:
             errors["night"] = "true or false"
         if errors:
             raise Invalid(errors)
-        return {"languages": languages, "facts": facts, "night": night, "subject": subject.strip(), "wordings": wordings, "test_in": test_in}
+        return {"languages": languages, "facts": facts, "night": night, "subject": subject.strip(), "wordings": wordings}
 
     def ask(self, doc: dict, spec: dict) -> None:
         """The owner's click: begin as soon as no request runs, whatever the hour."""
@@ -150,6 +142,7 @@ class Writer:
     # -- whose turn --
     def _run(self) -> None:
         while not self.closed.is_set():
+            self._retrain()
             ident, asap = (self.asked[0], True) if self.asked else (self._due(), False)
             if ident is None:
                 self.wake.wait(TICK_S)
@@ -160,6 +153,20 @@ class Writer:
             except Exception as exc:                # one bad source must not end the others' turns
                 print(f"[server] knowledge: {ident}: writing: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
                 self.store.update(ident, learnt={**((self.store.get(ident) or {}).get("learnt") or {}), "error": str(exc)[:300], "tried": self.clock()})
+
+    def _retrain(self) -> None:
+        """The packs of what the night wrote anew, into the night queue; one whose training has begun takes the new text after it."""
+        for doc in self.store.sources():
+            if not doc.get("pack_due") or doc.get("retrain") and not self.train.pack_waits(doc["id"]):
+                continue
+            try:
+                if doc.get("retrain") and (got := self.pack_rows(doc["id"]))["train"]:
+                    self.train.create_pack(doc["id"], doc["name"], got, "queue", changed=True)
+            except Conflict:                        # its training began just now
+                continue
+            except Exception as exc:                # said in the journal; the owner can still train it
+                print(f"[server] knowledge: {doc['id']}: its pack was not queued: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+            self.store.update(doc["id"], pack_due=False)
 
     def _due(self) -> str | None:
         """By night: a source whose newest version has no learning text yet."""
@@ -368,14 +375,6 @@ class Writer:
                     f.update(new, checked=True, **({"out": why} if why else {}))
                 save([sha], len(some))
 
-        def ask_abroad(job: tuple) -> None:
-            lang, some = job
-            got = cp.abroad(write, subject, [{**f, "page": 1, "about": parts[f["page"]][f["section"]]["text"][:ABOUT]} for f in some], lang, check)
-            with lock:
-                for f, new in zip(some, got):
-                    f.setdefault("abroad", {})[lang] = new
-                save([f["page"] for f in some], len(some))
-
         def word(job: tuple) -> None:
             lang, some = job
             forms, both = cp.wordings(write, subject, [{**f, "page": order[f["page"]] + 1, "about": parts[f["page"]][f["section"]]["text"][:ABOUT]} for f in some], lang, count, check)
@@ -405,11 +404,6 @@ class Writer:
                     jobs += [(lang, todo[at:at + cp.TOGETHER]) for at in range(0, len(todo), cp.TOGETHER)]
                 if step("wordings", word, jobs, sum(len(some) for _, some in jobs)):
                     continue
-                jobs = []
-                for lang in _abroad(learn):
-                    todo = [f for f in chosen if lang not in f.get("abroad", {})]
-                    jobs += [(lang, todo[at:at + ABROAD]) for at in range(0, len(todo), ABROAD)]
-                step("abroad", ask_abroad, jobs, sum(len(some) for _, some in jobs))
                 break
             choice = cp.choose(alive(), learn["facts"], weak)
             train, test, used = self.corpus(ident, v)
@@ -418,8 +412,8 @@ class Writer:
                 left[f["page"], f["section"]] = left.get((f["page"], f["section"]), 0) + 1
             self.store.put_plan(ident, {"v": v, "names": sorted({f["subject"] for f in choice["in"]}, key=str.lower), "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
             facts = [f for k in kept.values() for f in k["facts"]]
-            self.store.update(ident, learnt={
-                "v": v, "at": self.clock(), "facts": len(used), "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test_in": _abroad(learn), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
+            self.store.update(ident, **({"pack_due": True} if used and not asap else {}), learnt={
+                "v": v, "at": self.clock(), "facts": len(used), "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
                 "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "weak": len(choice["weak"]), "against": len(choice["against"]), "out": len(facts) - len(alive()), "unread": doing.get("unread", 0),
                 "subject": subject, "by": by, "cut": {"replies": len(doing["cut"]), "last": doing["cut"][-1]} if doing["cut"] else None, "seconds": round(time.monotonic() - began, 1), "error": None if used else "no fact was found that its page bears out and the model does not know"})
         except Stopped:
@@ -547,7 +541,7 @@ class Writer:
                     if not all(isinstance(spec.get(k), str) and 0 < len(spec[k].strip()) <= EDIT_MAX for k in ("fact", "answer")):
                         raise Invalid({"fact": f"a sentence and its answer, at most {EDIT_MAX} characters"})
                     try:
-                        f.update(cp.edited(f, spec["fact"], spec["answer"], kept["subject"]), edited=self.clock(), forms={}, abroad={})
+                        f.update(cp.edited(f, spec["fact"], spec["answer"], kept["subject"]), edited=self.clock(), forms={})
                     except ValueError as exc:
                         raise Invalid({"fact": str(exc)}) from None
                     kept["pairs"] = [p for p in kept["pairs"] if one not in p["facts"]]
@@ -578,5 +572,5 @@ class Writer:
         used, known = [f for f in choice["in"] if f.get("checked") and all(f["forms"].get(lang) for lang in learn["languages"])], choice["known"]
         known = [f for f in known if {*f["base"]} == {"right"}]       # the test compares letter for letter
         n = min(len(known), math.ceil(len(used) * cp.STAY))
-        train, test = cp.rows(used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"], _abroad(learn))
+        train, test = cp.rows(used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"])
         return train, cp.unseen(train, test), used

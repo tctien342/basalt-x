@@ -7,9 +7,11 @@ import { Empty } from "@/components/ui/panel"
 import BenchmarkView from "./benchmark"
 import ControlView from "./control"
 import LogView from "./log"
+import SettingsView from "./settings"
 
 const VIEWS = [
   { section: "", label: "Control", view: ControlView },
+  { section: "settings", label: "Settings", view: SettingsView },
   { section: "benchmark", label: "Benchmark", view: BenchmarkView },
   { section: "log", label: "Log", view: LogView },
 ]
@@ -19,7 +21,7 @@ export default function EnginePage() {
   const here = VIEWS.find((v) => v.section === section), View = here?.view
   return (
     <Page title="Engine" fill={section === "log"} note={frame && !live ? "Connection lost, showing the last readings" : undefined} actions={<Views />}>
-      {View ? <View /> : <Empty title="There is no view here">Pick Control, Benchmark or Log.</Empty>}
+      {View ? <View /> : <Empty title="There is no view here">Pick Control, Settings, Benchmark or Log.</Empty>}
     </Page>
   )
 }

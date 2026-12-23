@@ -131,7 +131,7 @@ function Slots({ frame, narrow, rest }: { frame: Frame; narrow?: boolean; rest?:
           const st = slotState(s), used = s.ctx_used ?? 0, limit = s.n_ctx ?? 0
           return (
             <li key={s.id ?? i} className="px-4 py-2.5">
-              <p className="flex items-center justify-between gap-3"><span className="flex items-center gap-2 font-medium"><i aria-hidden="true" className={cn("h-3.5 w-1 rounded-full", SLOT_BG[i % 4], !s.is_processing && "opacity-40")} />Slot {i + 1}<Status tone={st.tone} live={st.busy} className="text-sm font-normal text-fg-2">{st.word}</Status></span><span className="num">{rest ? <span className="text-sm text-fg-3">{used ? "Keeps its conversation" : "Free"}</span> : slotRate(s)}</span></p>
+              <p className="flex items-center justify-between gap-3"><span className="flex items-center gap-2 font-medium"><i aria-hidden="true" className={cn("h-3.5 w-1 rounded-full", SLOT_BG[i % 4], !s.is_processing && "opacity-40")} /><span className="whitespace-nowrap">Slot {i + 1}</span><Status tone={st.tone} live={st.busy} className="text-sm font-normal text-fg-2">{st.word}</Status></span><span className="num whitespace-nowrap">{rest ? <span className="text-sm text-fg-3">{used ? "Keeps its context" : "Free"}</span> : slotRate(s)}</span></p>
               {rest ? null : (
                 <>
                   <p className="truncate text-sm text-fg-2">{s.is_processing ? <>{slotAlias(s, frame)}{isNum(s.generated) && s.generated > 0 ? <span className="num text-fg-3">, {int(s.generated)} tokens</span> : null}</> : <span className="text-fg-3">{used ? "Keeps its last conversation" : "Free"}</span>}</p>

@@ -603,7 +603,7 @@ def notes_of(a, svc):
         print(tagged("warning", f"mini tools: notes are off: {problem}"), flush=True)
         return None
     print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
-    from serve import curator, dream
+    from serve import curator, dream, note_search
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     job = svc.helper.job("notes-curator", lambda: curator.model_of(svc, cfg.get("curator_model")))
     svc.curator = curator.Curator(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key,
@@ -614,6 +614,9 @@ def notes_of(a, svc):
     asks = f"alias {cfg['curator_model']}, else {svc.model}" if cfg.get("curator_model") else f"base alias {svc.model}"
     print(tagged("engine", f"mini tools: notes curator on ({asks}, up to {curator.BATCH} notes a call, "
                            f"thinking {curator.EFFORT}, temperature {curator.TEMPERATURE:g}, poll {curator.POLL:g} s, retry {curator.RETRY_S:g} s, {curator.MAX_TRIES} attempts)"), flush=True)
+    job = svc.helper.job("notes-search", lambda: None)     # nobody, until the owner chooses
+    store.searcher = note_search.Searcher(store, job, dream.http_ask(host, a.port, job.alias, lambda: a.api_key, max_tokens=note_search.TOKENS, effort="none",
+                                                                     temperature=note_search.TEMPERATURE), lambda: note_search.free_places(svc))
     if cfg["dream"]:
         job = svc.helper.job("notes-dream", lambda: svc.model)
         svc.dream = dream.Dream(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key), busy=dream.busy_of(svc), job=job, **cfg["dream"])

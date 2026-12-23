@@ -324,11 +324,15 @@ class ServiceLoad:
         if mini and isinstance(spec, dict) and spec.get("tools"):
             skills = self.alias_skills_requested()
             spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.notes is not None,
-                                                                          skills=skills)[1]],
+                                                                          skills=skills, search=self.notes_searched())[1]],
                                 tool_choice, raw_tools, response_format)
         return spec
 
     EMBED_ROWS = 256     # the most token rows one EMB call computes (the engine refuses a call over it; kEmbedMaxRows)
+
+    def notes_searched(self) -> bool:
+        """Whether somebody was chosen to search the notes in plain words: internal_search_notes is offered only then."""
+        return self.notes is not None and self.notes.searcher is not None and self.notes.searcher.on()
 
     def notes_embed(self, texts: list[str], layer: int | None = None, pool: str | None = None):
         """(vectors, model id) of note texts from the engine's base weights (serve/notes.py): a prefill-only read, `layer`

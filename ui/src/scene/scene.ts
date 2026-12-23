@@ -31,6 +31,7 @@ export interface Layout { x: number; y: number; w: number; h: number; calm: bool
 export interface Scene { update(d: SceneData): void; theme(): void; destroy(): void }
 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
+const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
 const COIL = 240, FLOOR = -SIDE / 2 - 1.1   // pieces of a coil; the height of the floor
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
 const VIEWS = { engine: [-0.62, 0.36, 1, 0], lora: [-0.5, 0.3, 1.08, 0], pack: [-0.52, 0.4, 0.98, -1.15], beside: [-0.52, 0.34, 0.8, -1.35] } as const
@@ -169,7 +170,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   }
 
   function draw(now: number) {
-    const dt = Math.min(0.05, (now - last) / 1000 || 0), to = layout(), w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1)
+    const dt = Math.min(0.05, (now - last) / 1000 || 0), to = layout(), w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(PIXELS / (w * h || 1)))
     last = now
     if (!w || !h || !gl) return
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); resize(canvas.width, canvas.height) }
@@ -278,7 +279,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     if (shown > 0.01) {
       glowing = 1
       gl.bindFramebuffer(gl.FRAMEBUFFER, sheets[0].to); gl.viewport(0, 0, sheets[0].w, sheets[0].h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
-      glow(); drawCoil(0); drawTable(); drawBlocks()
+      glow(); drawCoil(0); drawTable(); if (strength > 0.02) drawBlocks()
       glowing = 0
       gl.disable(gl.BLEND); gl.bindVertexArray(emptyVao); gl.useProgram(blur.p)
       for (const [a, b, x, y] of [[0, 1, 1, 0], [1, 0, 0, 1], [0, 2, 3, 0], [2, 3, 0, 1.6]]) {
@@ -303,6 +304,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindVertexArray(lineVao); if (tabled < 0.99) gl.drawArrays(gl.LINES, 0, lineData.rings)
     gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) * (1 - tabled * (1 - lent))); gl.uniform1f(line.u("uDrop"), 0)
     gl.uniform3fv(line.u("uColor"), colours["fg-3"].map((c, n) => c + (learnt[n] - c) * coiled)); gl.drawArrays(gl.LINES, lineData.rings, lineData.data.length / 4 - lineData.rings)
+    if (!fly.some((v, i) => i % 3 === 1 && v > 0)) return   // no strand is under way
     bind(wind)
     gl.uniform1f(wind.u("uWidth"), light ? 1.8 : 2.2); gl.uniform1f(wind.u("uTime"), time)
     gl.uniform3fv(wind.u("uGust"), ["s0", "s1", "s2", "s3", "gpu0", "gpu1"].flatMap((n) => colours[n]))

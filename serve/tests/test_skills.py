@@ -952,6 +952,7 @@ class ClientSkillIntercept(unittest.TestCase):
 
     def make(self, scripts, attached, **kw):
         class Lora:
+            engine = None
             def alias_meta(inner, name):
                 return {"instructions": "", "skills": attached}
         svc, engine = self._service(scripts, **kw)

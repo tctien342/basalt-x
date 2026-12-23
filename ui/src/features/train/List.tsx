@@ -16,7 +16,7 @@ import { errorText, isMissing } from "@/features/models/domain"
 import { ago, int } from "@/lib/format"
 import type { UsePollResult } from "@/lib/usePoll"
 import { JobState, useAct, useOverview } from "./bits"
-import { fieldErrors, isActive, loss, timeLeft, when, type NightWindow, type Overview, type Summary } from "./domain"
+import { fieldErrors, isActive, leftText, loss, when, type NightWindow, type Overview, type Summary } from "./domain"
 
 export function NewTraining() {
   const { data } = useOverview(), navigate = useNavigate()
@@ -85,9 +85,9 @@ function Job({ job }: { job: Summary }) {
           <>
             <Meter total={p.total} label={`Step ${int(p.step ?? 0)} of ${int(p.total)}`} parts={[{ label: "Done", value: p.step ?? 0, className: job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
             <p className="num mt-1 flex flex-wrap gap-x-3 text-fg-2">
-              <span>Step {int(p.step ?? 0)} of {int(p.total)}</span>
+              {p.names ? <span>{int(p.names.learnt)} of {int(p.names.all)} facts learnt</span> : <span>Step {int(p.step ?? 0)} of {int(p.total)}</span>}
               {p.eval_loss != null ? <span>Eval loss {loss(p.eval_loss)}</span> : null}
-              {p.eta_s != null && job.state === "running" ? <span className="text-fg-3">{timeLeft(p.eta_s)} left</span> : null}
+              {p.eta_s != null && job.state === "running" ? <span className="text-fg-3">{leftText(job, p.eta_s)} left</span> : null}
             </p>
           </>
         ) : p?.eval_loss != null ? <p className="num text-fg-2">Eval loss {loss(p.eval_loss)}</p> : null}
@@ -144,6 +144,7 @@ function Queue({ data, refresh }: { data: Overview; refresh(): void }) {
           ))}
         </ol>
       ) : <p className="mt-3 border-t border-line pt-3 text-sm text-fg-3">No job is queued. A job's page has “Queue for tonight”.</p>}
+      {jobs.length > 1 && jobs.some((j) => j.pack) ? <p className="mt-2 text-sm text-fg-3">Knowledge packs are short and go before adapters, unless you move them.</p> : null}
       {editing ? <Hours night={night} onClose={() => setEditing(false)} onSaved={refresh} /> : null}
     </Panel>
   )

@@ -29,6 +29,7 @@ beforeEach(() => {
       : path === "/notes/overview" ? { stats: { live: 2, deleted: 0, categories: [{ slug: "quizlm", live: 2, about: "the app", aliases: ["mai-tools"] }] }, tags: [{ tag: "testing", notes: 2 }], kinds: {} }
       : path === "/notes/list" ? { total: notes.length, notes }
       : path === "/notes/note" ? one
+      : path === "/v1/helper" ? null
       : { runs: [] }
     return new Response(JSON.stringify(data), { status: data ? 200 : 400 })
   }) as typeof fetch
@@ -121,4 +122,30 @@ test("a link to an alias or a gone category moves to where the note lives", asyn
   await waitFor(() => expect(router.state.location.pathname).toBe("/notes/quizlm/3"))
   await act(async () => { await router.navigate("/notes/mistakes/3") })
   await waitFor(() => expect(router.state.location.pathname).toBe("/notes/quizlm/3"))
+})
+
+test("a question finds notes, says how it was searched and opens one", async () => {
+  const { router } = await open("/notes/quizlm/3")
+  reply["/notes/search"] = [200, { notes: [note(2, "quizlm", { title: "Redis", text: EVIL })], searched: "", by: "helper", plain: null, seconds: 1.4, rounds: [
+    { queries: ["how do I stop it"], category: "", kind: "", tag: "", found: [] }, { queries: ["redis", "close"], category: "quizlm", kind: "", tag: "", found: ["quizlm#2"] }] }]
+  await click("Ask")
+  expect((screen.getByRole("button", { name: "Find notes" }) as HTMLButtonElement).disabled).toBe(true)
+  type("Question", " how do I stop it ")
+  await key(screen.getByLabelText("Question"), "Enter")
+  await screen.findByText("1 note, best first")
+  expect(posts).toEqual([["/notes/search", { question: "how do I stop it" }]])
+  screen.getByText("2 searches in 1.4 s")
+  screen.getByText(/“redis”, “close” in quizlm/i)
+  await click("Redis", "link")
+  await waitFor(() => expect(router.state.location.pathname).toBe("/notes/quizlm/2"))
+})
+
+test("an answer without a searcher says that it is the ordinary search", async () => {
+  await open("/notes/quizlm/3")
+  reply["/notes/search"] = [200, { notes: [], searched: "", by: null, plain: "all places of the engine are taken", seconds: 0.1, rounds: [{ queries: ["x"], category: "", kind: "", tag: "", found: [] }] }]
+  await click("Ask")
+  type("Question", "x")
+  await click("Find notes")
+  await screen.findByText("No note answers this")
+  screen.getByText(/ordinary search finds: all places of the engine are taken/)
 })
