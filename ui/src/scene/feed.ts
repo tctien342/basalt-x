@@ -1,7 +1,8 @@
 /** What the 3D picture shows, worked out from one engine frame. */
 import type { Frame } from "@/app/engine"
-import type { Overview, Summary } from "@/features/train/domain"
-import type { Stream, Training } from "./scene"
+import type { JobDetail, Overview, Runner, Summary } from "@/features/train/domain"
+import type { Stream } from "./scene"
+import type { Training, TrainingMode } from "./training"
 
 /** How often each sampled expert was used lately, 0..1, on a scale that keeps the quiet ones visible. */
 export function heat(recent: readonly number[] | undefined, count: number): number[] {
@@ -28,15 +29,57 @@ export function streams(f: Frame): Stream[] {
   })
 }
 
-/** The job that holds the engine's cards, if there is one. */
-export const trainingJob = (o: Overview | undefined): Summary | null =>
-  (o?.runner?.state === "training" ? o.jobs.find((j) => j.id === o.runner.job) : null) ?? null
+/** A training the Overview shows. */
+export interface Show {
+  job: Summary
+  /** Beside a running engine: where its second card is. Null when the training has both cards, or none. */
+  card: NonNullable<Runner["card"]> | null
+  /** It has just ended; its `state` says how. */
+  over: boolean
+}
+
+/** The training that goes on now: the runner's job, also while it is paused for a chat if it runs beside the engine. */
+export function showOf(o: Overview | undefined): Show | null {
+  const job = o?.runner.job ? o.jobs.find((j) => j.id === o.runner.job) : undefined
+  if (!o || !job) return null
+  const card = job.pack ? o.runner.card ?? null : null
+  // a job for the night waits for its hours like any other: only one that goes on by itself in a moment is shown as paused
+  return o.runner.state === "training" || (card && job.state === "paused" && job.mode === "now") ? { job, card, over: false } : null
+}
+
+/** The engine sleeps for this training. While the result is tried it is awake. */
+export const rests = (s: Show | null): boolean => !!s && !s.over && !s.card && s.job.state !== "evaluating"
+
+const OVER_MS = 12_000
+/** Follows the overview and keeps a training that has ended in the picture for a moment, so that one sees how. */
+export function createFollower() {
+  let shown = "", ended: { id: string; at: number } | null = null
+  return (o: Overview | undefined, now = Date.now()): Show | null => {
+    const show = showOf(o)
+    if (show) { shown = show.job.id; ended = null; return show }
+    const job = o?.jobs.find((j) => j.id === shown)
+    if (!job || !["done", "failed", "stopped"].includes(job.state)) return null
+    if (ended?.id !== job.id) ended = { id: job.id, at: now }
+    if (now - ended.at < OVER_MS) return { job, card: null, over: true }
+    shown = ""
+    return null
+  }
+}
 
 /** What the picture shows of it. Before the first step the trainer is still loading. */
-export function training(job: Summary | null): Training | null {
-  if (!job) return null
-  const step = job.progress?.step ?? 0, total = job.progress?.total ?? 0, done = total > 0 ? Math.min(1, step / total) : 0
-  if (job.state === "evaluating") return { mode: "test", done: 1 }
-  if (job.state === "running") return { mode: step > 0 ? "learn" : "start", done }
-  return { mode: "rest", done }
+export function training(show: Show | null, trainer?: JobDetail["trainer"]): Training | null {
+  if (!show) return null
+  const { job, card, over } = show, p = job.progress, step = p?.step ?? 0, total = p?.total ?? 0, names = trainer?.names ?? p?.names
+  const mode: TrainingMode = over ? (job.state as "done" | "failed" | "stopped") : job.state === "evaluating" ? "test" : job.state !== "running" || card === "engine" || card === "returning" ? "rest" : step > 0 ? "learn" : "start"
+  return {
+    kind: job.pack ? "pack" : "lora", mode, step, done: mode === "test" ? 1 : total > 0 ? Math.min(1, step / total) : 0,
+    // a trainer that only counts its names gets cells without their names
+    names: !job.pack || !names ? [] : names.each?.map((n) => ({ key: n.name, learnt: n.learnt })) ?? Array.from({ length: names.all }, (_, i) => ({ key: `#${i}`, learnt: i < names.learnt })),
+  }
+}
+
+/** The blocks of card 1, as they stood while the engine had both cards; seen for the first time when it is lent: all that card 0 does not hold. */
+export function lentBlocks(show: Show | null, before: readonly number[], now: readonly number[]): boolean[] | null {
+  if (show?.card !== "lent") return null
+  return before.length === now.length ? before.map((t) => t === 1) : now.map((t) => t !== 0)
 }

@@ -1,9 +1,8 @@
 /** One job: how the run goes, what it learned from, and its versions. A job not started yet, or one being set up for another run (`?step=`), shows the setup instead. */
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router"
 import { IconArrowLeft, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRefresh, IconSchool } from "@tabler/icons-react"
 
-import { api } from "@/api/client"
 import { Page } from "@/app/page"
 import { Button } from "@/components/ui/button"
 import { TimeChart } from "@/components/ui/chart"
@@ -12,9 +11,8 @@ import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
-import { usePoll } from "@/lib/usePoll"
-import { DataSummary, JobState, Rows, useAct, useOverview } from "./bits"
-import { canSetUp, curve, fromText, isActive, isSetup, jobDetail, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
+import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits"
+import { canSetUp, curve, fromText, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
@@ -33,13 +31,7 @@ const Back = ({ job }: { job?: JobDetail }) => (
 )
 
 function JobPage({ id }: { id: string }) {
-  const active = useRef(false)
-  const feed = usePoll(`train-job-${id}`, async () => {
-    const got = jobDetail(await api.train.job(id))
-    active.current = isActive(got.state)
-    return got
-  }, { intervalMs: () => (active.current ? 1000 : 4000) })
-  const job = feed.data
+  const feed = useJob(id), job = feed.data
   // The setup is left when the run is on its way, else the finished job would open there.
   const [search, setSearch] = useSearchParams(), asked = search.has("step"), over = asked && !!job && !canSetUp(job.state)
   useEffect(() => { if (over) setSearch({}, { replace: true }) }, [over, setSearch])

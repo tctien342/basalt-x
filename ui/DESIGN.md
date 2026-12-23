@@ -35,8 +35,14 @@ the kit. Look at both before writing a page.
 - Every frame is a `.hud` plate: square, thin line, bright corners. What floats above the page is `.hud-solid`.
 - The picture is data, never decoration alone: the blocks are the sampled experts in the colour of their card, a slab a layer, the wind
   running through them as through a pipe has the colours of the slots at work (`s0`-`s3`, also its mark and its line), broad while it reads, fine while it writes. An idle engine gets a stray strand.
-  While a LoRA is trained, a double coil in `ok` winds around the pipe, bright as far as the steps are done, and the experts stand back. Changes glide. Every fact in it is also written beside it.
-- WebGL without a library. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
+  Changes glide. Every fact in it is also written beside it.
+- Training is a show of its own, in `ok`, one idea a state; the page's readings change with it (`trainingReadings`):
+  a **LoRA** has a coil around the pipe, lit as far as the steps are made, its light running forward and back; the slots and their speed make room
+  for the loss curve. A **knowledge pack** has the table under the pipe, a cell a name, a light going up from the open ones and back; a learnt name
+  bursts and stays lit; the slots stay, dim, with what a message does. **Beside a running engine** the blocks of the lent card stand on a deck of their own over the table;
+  the wind stays with the pipe. While the engine sleeps its blocks are dark glass. An end shows for 12 seconds how it ended. What the server does not send is left out.
+- Light has a haze (a small blurred copy); white is only for what happens this moment: the passing light, the place reached, a burst.
+- WebGL without a library, at most 60 frames a second. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
 
 ## Words
 - Name things as the operator does: "Prompt from cache", not "prefix hit rate". Units always shown. Missing is "–" (`lib/format`).

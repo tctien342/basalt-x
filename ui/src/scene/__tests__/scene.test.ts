@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
 import type { Overview, Summary } from "@/features/train/domain"
-import { heat, places, streams, training, trainingJob } from "../feed"
-import { blocks, trainingPass, type Training } from "../scene"
+import { createFollower, heat, lentBlocks, places, rests, showOf, streams, training } from "../feed"
+import { blocks, cells, deck, pass, SIDE, type TrainingMode } from "../training"
 
 test("every sampled expert gets its own place, layers from left to right", () => {
   const { side, at } = blocks(576)
@@ -26,21 +26,83 @@ test("a map with hardly any lookups does not repaint the blocks", () => {
   expect(places({ tier: [1, 1], routed: [80, 90] }, [0, 1])).toEqual([1, 1])
   expect(places({ tier: [1, 1], routed: [0, 0] }, [])).toEqual([1, 1])
 })
-test("training shows only the job that holds the cards", () => {
-  const job = (state: string, progress = {}) => ({ id: "a", state, progress }) as unknown as Summary
-  const of = (runner: string, j: Summary) => trainingJob({ runner: { state: runner, job: "a" }, jobs: [j] } as unknown as Overview)
-  expect(of("waiting", job("queued"))).toBeNull()
-  expect(trainingJob(undefined)).toBeNull()
-  expect(of("training", job("running"))?.id).toBe("a")
-  expect(training(null)).toBeNull()
-  expect(training(job("running"))).toEqual({ mode: "start", done: 0 })
-  expect(training(job("running", { step: 42, total: 168 }))).toEqual({ mode: "learn", done: 0.25 })
-  expect(training(job("pausing", { step: 42, total: 168 }))).toEqual({ mode: "rest", done: 0.25 })
-  expect(training(job("evaluating"))).toEqual({ mode: "test", done: 1 })
+const job = (over: object = {}) => ({ id: "a", name: "a", state: "running", mode: "now", pack: false, progress: null, why: null, ...over }) as unknown as Summary
+const overview = (j: Summary, runner: object = {}) => ({ available: true, runner: { state: "training", job: "a", why: null, ...runner }, jobs: [j] }) as unknown as Overview
+
+test("only the job that holds the cards is shown, and the engine rests for it unless the result is tried", () => {
+  expect(showOf(undefined)).toBeNull()
+  expect(showOf(overview(job({ state: "queued" }), { state: "waiting" }))).toBeNull()
+  expect(showOf(overview(job({ state: "paused", pack: true }), { state: "waiting" }))).toBeNull()   // a server without `card`: the engine is simply awake again
+  const lora = showOf(overview(job()))!
+  expect([lora.card, lora.over, rests(lora)]).toEqual([null, false, true])
+  expect(rests(showOf(overview(job({ state: "evaluating" }))))).toBe(false)
+  expect(rests(showOf(overview(job({ pack: true }))))).toBe(true)
 })
-test("a training wave runs forward and then back; a test only forward; a pause has none", () => {
-  const ways = (mode: Training["mode"]) => new Set(Array.from({ length: 60 }, (_, i) => trainingPass(mode, i / 10)).filter((p) => p[1] > 0).map((p) => p[2]))
-  expect([ways("learn"), ways("test"), ways("rest")]).toEqual([new Set([1, -1]), new Set([1]), new Set()])
-  expect(trainingPass("learn", 1)[0]).toBeGreaterThan(trainingPass("learn", 0.5)[0])
-  expect(trainingPass("learn", 4)[0]).toBeLessThan(trainingPass("learn", 3)[0])
+test("a pack beside the engine: the engine never rests, and a pause for a chat stays in the picture", () => {
+  const lent = showOf(overview(job({ pack: true }), { card: "lent" }))!
+  expect([lent.card, rests(lent)]).toEqual(["lent", false])
+  expect(showOf(overview(job({ pack: true, state: "paused" }), { state: "waiting", card: "engine" }))?.card).toBe("engine")
+  expect(showOf(overview(job({ pack: true, state: "paused", mode: "night" }), { state: "waiting", card: "engine" }))).toBeNull()
+  expect(showOf(overview(job(), { card: "lent" }))?.card).toBeNull()   // a LoRA has both cards, whatever is said
+})
+test("an ended training stays for a moment and says how it ended; one that ended before is not brought back", () => {
+  const follow = createFollower(), idle = { state: "idle", job: null }
+  expect(follow(overview(job({ state: "done" }), idle), 0)).toBeNull()
+  expect(follow(overview(job()), 1000)?.over).toBe(false)
+  const end = follow(overview(job({ state: "failed" }), idle), 2000)
+  expect([end?.over, training(end)?.mode]).toEqual([true, "failed"])
+  expect(follow(overview(job({ state: "failed" }), idle), 13_000)?.over).toBe(true)
+  expect(follow(overview(job({ state: "failed" }), idle), 14_001)).toBeNull()
+  expect(follow(overview(job({ state: "failed" }), idle), 15_000)).toBeNull()
+})
+test("the picture says loading, learning, resting and trying apart", () => {
+  const of = (j: object, runner: object = {}) => { const t = training(showOf(overview(job(j), runner))); return t && [t.kind, t.mode, t.done] }
+  expect(training(null)).toBeNull()
+  expect(of({})).toEqual(["lora", "start", 0])
+  expect(of({ progress: { step: 42, total: 168 } })).toEqual(["lora", "learn", 0.25])
+  expect(of({ state: "pausing", progress: { step: 42, total: 168 } })).toEqual(["lora", "rest", 0.25])
+  expect(of({ state: "evaluating" })).toEqual(["lora", "test", 1])
+  expect(of({ pack: true, progress: { step: 4, total: 40 } }, { card: "lent" })).toEqual(["pack", "learn", 0.1])
+  expect(of({ pack: true, progress: { step: 4, total: 40 } }, { card: "returning" })).toEqual(["pack", "rest", 0.1])
+})
+test("names come one by one from the trainer, or are only counted; a LoRA has none", () => {
+  const show = showOf(overview(job({ pack: true, progress: { step: 3, total: 41, names: { all: 3, learnt: 2 } } })))
+  expect(training(show, { names: { all: 2, learnt: 1, each: [{ name: "x", learnt: true }, { name: "y", learnt: false }] } })?.names).toEqual([{ key: "x", learnt: true }, { key: "y", learnt: false }])
+  expect(training(show)?.names.map((n) => n.learnt)).toEqual([true, true, false])
+  expect(training(showOf(overview(job())))?.names).toEqual([])
+})
+test("the lent blocks are those of card 1 before it was lent, whatever the engine says of them since", () => {
+  const lent = showOf(overview(job({ pack: true }), { card: "lent" }))
+  expect(lentBlocks(lent, [0, 1, 1], [0, 2, 0])).toEqual([false, true, true])
+  expect(lentBlocks(lent, [], [0, 2, 0])).toEqual([false, true, false])
+  expect(lentBlocks(showOf(overview(job({ pack: true }), { card: "returning" })), [0, 1, 1], [0, 1, 1])).toBeNull()
+})
+
+test("a LoRA's light runs forward and then back; a test only forward; a pause and an end have none", () => {
+  const ways = (mode: TrainingMode) => new Set(Array.from({ length: 60 }, (_, i) => pass("lora", mode, i / 10)).filter((p) => p.strength > 0).map((p) => p.way))
+  expect((["learn", "test", "rest", "done", "failed", "start"] as const).map((m) => [...ways(m)])).toEqual([[1, -1], [1], [], [], [], []])
+  expect(pass("lora", "learn", 1).at).toBeGreaterThan(pass("lora", "learn", 0.5).at)
+  expect(pass("lora", "learn", 4).at).toBeLessThan(pass("lora", "learn", 3).at)
+})
+test("a pack's light leaves the table, goes up through the layers and comes back stronger into the table", () => {
+  const all = Array.from({ length: 43 }, (_, i) => pass("pack", "learn", i / 10)).filter((p) => p.strength > 0), up = all.filter((p) => p.way === 1), down = all.filter((p) => p.way === -1)
+  expect(up.every((p, i) => !i || p.lift > up[i - 1].lift)).toBe(true)
+  expect(down.every((p, i) => !i || p.lift < down[i - 1].lift)).toBe(true)
+  expect([up[0].lift, Math.max(...all.map((p) => p.lift)) > 1.8, down.at(-1)!.lift < 0.1, down[0].strength > up[0].strength]).toEqual([0, true, true, true])
+})
+test("a name keeps its cell, no two names share one, and few names keep apart", () => {
+  const many = Array.from({ length: 400 }, (_, i) => `name ${i}`)
+  expect(new Set(cells(many).map(String)).size).toBe(400)
+  expect(cells(["a", "b"])).toEqual(cells(["a", "b"]))
+  expect(new Set(cells(["same", "same"]).map(String)).size).toBe(2)
+  const few = cells(many.slice(0, 40))
+  expect(few.every(([x, z], i) => few.every(([u, v], j) => i === j || Math.max(Math.abs(x - u), Math.abs(z - v)) > 0.5))).toBe(true)
+})
+test("lent blocks go under the pipe, in their layer, each to a place of its own", () => {
+  const { at, side } = blocks(576), lent = at.map((_, i) => i % 2 === 1), { by, top, bottom } = deck(at, lent, side)
+  expect(by.filter((_, i) => !lent[i]).every((v) => v.every((n) => n === 0))).toBe(true)
+  const there = at.map((p, i) => p.map((v, k) => (v + by[i][k]).toFixed(3))).filter((_, i) => lent[i])
+  expect(new Set(there.map(String)).size).toBe(288)
+  expect(there.every(([, y]) => Number(y) < top && Number(y) > bottom)).toBe(true)
+  expect(top).toBeLessThan(-SIDE / 2)
 })

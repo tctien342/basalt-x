@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useNavigate } from "react-router"
 import { cn } from "cn"
 
@@ -8,7 +8,7 @@ import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { issueText, originDoubt, originText, rowLines, sourcesOf, stateWord, VERB_WORDS, type DataInfo, type Origin, type Overview, type SetSource, type Verb } from "./domain"
+import { issueText, originDoubt, originText, rowLines, sourcesOf, stateWord, VERB_WORDS, isActive, jobDetail, type DataInfo, type Origin, type Overview, type SetSource, type Verb } from "./domain"
 
 let training = false        // one feed, several readers: the cadence follows its last answer
 
@@ -19,6 +19,16 @@ export function useOverview() {
     training = got.runner?.state === "training"
     return got
   }, { intervalMs: () => (training ? 1000 : 3000) })
+}
+
+/** One job in full, every second while it is at work. `null`: none is asked for. */
+export function useJob(id: string | null) {
+  const active = useRef(false)
+  return usePoll(`train-job-${id}`, async () => {
+    const got = jobDetail(await api.train.job(id!))
+    active.current = isActive(got.state)
+    return got
+  }, { intervalMs: () => (active.current ? 1000 : 4000), active: id !== null })
 }
 
 export function JobState({ state, mode, className }: { state: string; mode?: string | null; className?: string }) {

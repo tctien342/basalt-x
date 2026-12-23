@@ -3,7 +3,7 @@ import { Link } from "react-router"
 import { IconPlugConnectedX } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import type { MetricsRequest } from "@/api/types"
+import type { MetricsRequest, SlotRow } from "@/api/types"
 import { slotAlias, slotRate, slotState, useEngine, type Frame } from "@/app/engine"
 import { Page } from "@/app/page"
 import { Badge, Status } from "@/components/ui/badge"
@@ -14,13 +14,15 @@ import { shortCpu, shortGpu } from "@/features/engine/info"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { useOverview } from "@/features/train/bits"
-import { leftText, stateWord } from "@/features/train/domain"
-import { trainingJob } from "@/scene/feed"
-import { last60, readAll, readings, requestRead, room } from "./readings"
+import { useJob, useOverview } from "@/features/train/bits"
+import { rests } from "@/scene/feed"
+import { useShow } from "@/scene/show"
+import { last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
+import { LossPanel, NamesPanel, TrainingLine } from "./training"
 
 export default function OverviewPage() {
   const { frame, status, live } = useEngine(), wide = useMediaQuery("(min-width: 64rem)")
+  const show = useShow(), night = useOverview().data?.window, asleep = rests(show), detail = useJob(asleep || show?.card ? show!.job.id : null).data
   if (!frame) {
     return (
       <Page title="Overview">
@@ -31,19 +33,26 @@ export default function OverviewPage() {
     )
   }
   const lost = live ? null : <ErrorNote>Connection lost. These are the last readings; trying again every 2 seconds.</ErrorNote>
+  // While a model is trained the page is about that: a LoRA takes the place of the slots, which cannot run, and of their speed; a pack keeps them.
+  const lora = asleep && !show!.job.pack, pack = !!show?.job.pack && (asleep || !!show.card)
+  const now = show && (asleep || show.card) ? trainingReadings(show, frame, detail) : readings(frame), line = show ? <TrainingLine show={show} night={night} /> : null
+  const names = pack ? detail?.trainer?.names ?? show!.job.progress?.names : null
   // A phone scrolls. From 1024 px everything stands on one screen around the picture, and only panels scroll.
   if (!wide) {
     return (
       <Page title="Overview">
         <div className="grid gap-4">
           {lost}
-          <Readings frame={frame} />
-          <div data-stage className="h-72"><Training /></div>
-          <Experts frame={frame} />
-          <Slots frame={frame} />
+          <Readings now={now} />
+          <div data-stage className={show ? "h-88" : "h-72"}>{line}</div>
+          {lora ? <LossPanel job={show!.job} detail={detail} height={200} /> : null}
+          {pack ? <NamesPanel names={names} count={show!.job.progress?.names} className="max-h-96" /> : null}
+          {show ? null : <Experts frame={frame} />}
+          {lora ? null : <Slots frame={frame} rest={asleep ? messageNow(night) : undefined} />}
           <RecentErrors />
           <Devices frame={frame} />
-          <Speed frame={frame} />
+          {show ? <Experts frame={frame} /> : null}
+          {asleep ? null : <Speed frame={frame} />}
           <Recent requests={frame.requests} base={frame.engine.model} />
           <Memory frame={frame} />
         </div>
@@ -54,44 +63,31 @@ export default function OverviewPage() {
     <div className="h-full min-h-160">
       <h1 className="sr-only">Overview</h1>
       <div className="grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_13rem] gap-4 p-4 xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
-        <div className="col-span-2 grid gap-3">{lost}<Readings frame={frame} open /></div>
+        <div className="col-span-2 grid gap-3">{lost}<Readings now={now} open /></div>
         <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-14">
           <RecentErrors className="shrink-0" />
           <Devices frame={frame} />
           <Experts frame={frame} />
           <Memory frame={frame} />
         </div>
-        <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow /></div>
-        <div data-stage className="cursor-grab active:cursor-grabbing"><Training /></div>
-        <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
-          <Speed frame={frame} narrow />
-          <Recent requests={frame.requests} base={frame.engine.model} narrow />
-        </div>
+        {lora ? null : <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow rest={asleep ? messageNow(night) : undefined} /></div>}
+        <div data-stage className={cn("cursor-grab active:cursor-grabbing", lora && "col-span-2")}>{line}</div>
+        {lora ? <LossPanel job={show!.job} detail={detail} height={124} className="col-span-2" /> : (
+          <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
+            {asleep ? <NamesPanel names={names} count={show!.job.progress?.names} /> : <Speed frame={frame} narrow />}
+            {pack && !asleep ? <NamesPanel names={names} count={show!.job.progress?.names} /> : <Recent requests={frame.requests} base={frame.engine.model} narrow />}
+          </div>
+        )}
       </div>
     </div>
   )
 }
 
-/** The words to the coil in the picture: which adapter is trained and how far it is. */
-function Training() {
-  const job = trainingJob(useOverview().data)
-  if (!job) return null
-  const { word, tone, live } = stateWord(job.state, job.mode), p = job.progress, loading = job.state === "running" && !p?.step
-  return (
-    <p className="flex flex-wrap items-baseline justify-center gap-x-3 text-sm text-fg-2">
-      <Status tone={tone} live={live}>{loading ? "Training starts" : word}</Status>
-      <Link to={`/models/training/${encodeURIComponent(job.id)}`} className="rounded-sm font-medium text-fg underline-offset-3 hover:underline">{job.name}</Link>
-      {p?.step && p.total ? <span className="num">Step {int(p.step)} of {int(p.total)}</span> : null}
-      {job.state === "running" && p?.step && isNum(p.eta_s) ? <span className="num text-fg-3">{leftText(job, p.eta_s)} left</span> : null}
-    </p>
-  )
-}
-
 /** `open` readings stand on the picture without a frame. */
-function Readings({ frame, open }: { frame: Frame; open?: boolean }) {
+function Readings({ now, open }: { now: Reading[]; open?: boolean }) {
   return (
     <section aria-label="Now" className={open ? "grid grid-cols-4 gap-4 px-1" : "grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-4"}>
-      {readings(frame).map((r) => (
+      {now.map((r) => (
         <div key={r.label} className={cn("min-w-0", open ? "border-l border-line-strong pl-3" : "bg-surface px-4 py-3.5")}>
           <p className="text-sm text-fg-2">{r.label}</p>
           <p className={cn("num font-semibold tracking-tight", open ? "text-3xl xl:text-4xl" : "mt-1 text-3xl", r.dim ? "text-fg-2" : r.tone)}>{r.value}{r.unit ? <span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">{r.unit}</span> : null}</p>
@@ -124,19 +120,25 @@ function Speed({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
   )
 }
 
-function Slots({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
-  const slots = frame.slots ?? []
+/** `rest`: the engine sleeps for a training, and this is what a message does. */
+function Slots({ frame, narrow, rest }: { frame: Frame; narrow?: boolean; rest?: string }) {
+  const slots = frame.slots?.length ? frame.slots : rest ? Array.from({ length: frame.live.slots?.total ?? 0 }, () => ({}) as SlotRow) : []
   return (
     <Panel title="Slots" note={narrow ? undefined : `${slots.length} conversations can run at once`} className="min-h-0" bodyClassName="overflow-y-auto px-0 pb-1">
-      <ul className="divide-y divide-line">
+      {rest ? <p className="mx-4 mb-2 text-sm text-pretty text-fg-2">{rest}</p> : null}
+      <ul className={cn("divide-y divide-line transition-opacity duration-500", rest && "opacity-50")}>
         {slots.map((s, i) => {
           const st = slotState(s), used = s.ctx_used ?? 0, limit = s.n_ctx ?? 0
           return (
             <li key={s.id ?? i} className="px-4 py-2.5">
-              <p className="flex items-center justify-between gap-3"><span className="flex items-center gap-2 font-medium"><i aria-hidden="true" className={cn("h-3.5 w-1 rounded-full", SLOT_BG[i % 4], !s.is_processing && "opacity-40")} />Slot {i + 1}<Status tone={st.tone} live={st.busy} className="text-sm font-normal text-fg-2">{st.word}</Status></span><span className="num">{slotRate(s)}</span></p>
-              <p className="truncate text-sm text-fg-2">{s.is_processing ? <>{slotAlias(s, frame)}{isNum(s.generated) && s.generated > 0 ? <span className="num text-fg-3">, {int(s.generated)} tokens</span> : null}</> : <span className="text-fg-3">{used ? "Keeps its last conversation" : "Free"}</span>}</p>
-              <Meter className="mt-2 mb-1 h-1" total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: s.is_processing ? SLOT_BG[i % 4] : "bg-fg-3" }]} />
-              <p className="num text-xs text-fg-3">{used ? `${tokens(used)} of ${tokens(limit)} context` : "Empty"}</p>
+              <p className="flex items-center justify-between gap-3"><span className="flex items-center gap-2 font-medium"><i aria-hidden="true" className={cn("h-3.5 w-1 rounded-full", SLOT_BG[i % 4], !s.is_processing && "opacity-40")} /><span className="whitespace-nowrap">Slot {i + 1}</span><Status tone={st.tone} live={st.busy} className="text-sm font-normal text-fg-2">{st.word}</Status></span><span className="num whitespace-nowrap">{rest ? <span className="text-sm text-fg-3">{used ? "Keeps its context" : "Free"}</span> : slotRate(s)}</span></p>
+              {rest ? null : (
+                <>
+                  <p className="truncate text-sm text-fg-2">{s.is_processing ? <>{slotAlias(s, frame)}{isNum(s.generated) && s.generated > 0 ? <span className="num text-fg-3">, {int(s.generated)} tokens</span> : null}</> : <span className="text-fg-3">{used ? "Keeps its last conversation" : "Free"}</span>}</p>
+                  <Meter className="mt-2 mb-1 h-1" total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: s.is_processing ? SLOT_BG[i % 4] : "bg-fg-3" }]} />
+                  <p className="num text-xs text-fg-3">{used ? `${tokens(used)} of ${tokens(limit)} context` : "Empty"}</p>
+                </>
+              )}
             </li>
           )
         })}

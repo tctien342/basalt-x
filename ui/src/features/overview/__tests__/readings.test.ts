@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
-import { last60, readings, room } from "../readings"
+import type { JobDetail } from "@/features/train/domain"
+import type { Show } from "@/scene/feed"
+import { goesOn, last60, messageNow, range, readings, room, smooth, trainingReadings } from "../readings"
 
 const frame = (over: object) => ({ engine: {}, live: { state: "idle", slots: { active: 0, total: 4 } }, requests: [], experts_map: null, gaps: null, ...over }) as unknown as Frame
 
@@ -21,3 +23,37 @@ test("room for experts is what each card holds, not the marks of the map", () =>
   expect(room(frame({}))).toBeNull()
 })
 test("history keeps the newest reading at the right", () => { const v = last60([1, 2]); expect([v.length, v[57], v[59]]).toEqual([60, null, 2]) })
+
+const show = (job: object, card: Show["card"] = null) => ({ job: { state: "running", pack: false, progress: null, ...job }, card, over: false }) as unknown as Show
+const row = (r: ReturnType<typeof readings>[number]) => [r.label, r.value, r.unit ?? "", r.note]
+test("a LoRA: its loss with the change since the start, step, speed and time left", () => {
+  const got = trainingReadings(show({ progress: { step: 58, total: 168, epoch: 1.4, loss: 1.5, tok_s: 131.4, eta_s: 1500 } }), frame({}), { metrics: { train: [[1, 2.1], [58, 1.5]] } } as unknown as JobDetail).map(row)
+  expect(got.slice(0, 3)).toEqual([["Loss", "1.500", "", "Down 0.600 from 2.100 at the start"], ["Step", "58", "of 168", "Pass 2 through the data"], ["Training speed", "131", "tok/s", "Tokens it learns from"]])
+  expect(got[3].slice(0, 2)).toEqual(["Time left", "25 min"])
+})
+test("a pack: names learnt of all, round, and a time that is only a limit", () => {
+  const got = trainingReadings(show({ pack: true, progress: { step: 9, total: 41, loss: 0.8, eta_s: 600, names: { all: 36, learnt: 10 } } }), frame({})).map(row)
+  expect(got).toEqual([["Names learnt", "10", "of 36", "26 still open"], ["Loss", "0.800", "", "Mean over all names"], ["Round", "9", "of 41", "At most"], ["Time left", "10 min", "", "At most: it ends once all are learnt"]])
+})
+test("before the first step, and for what a trainer does not send, there is a dash and no number", () => {
+  expect(trainingReadings(show({}), frame({})).map((r) => r.value)).toEqual(["–", "–", "–", "–"])
+  expect(row(trainingReadings(show({ pack: true, progress: { step: 3, total: 41 } }), frame({}))[0])).toEqual(["Names learnt", "–", "", "Not sent by this trainer"])
+})
+test("beside the engine its two speeds stay, and a pause has no time left", () => {
+  const f = frame({ live: { state: "generating", tok_s: 43, slots: { active: 1, total: 4 } } }), pack = { pack: true, progress: { step: 9, total: 41, eta_s: 600, names: { all: 36, learnt: 10 } } }
+  expect(trainingReadings(show(pack, "lent"), f).map((r) => [r.label, r.value])).toEqual([["Generating", "43.0"], ["Reading prompts", "–"], ["Names learnt", "10"], ["Time left", "10 min"]])
+  expect(row(trainingReadings(show({ ...pack, state: "paused" }, "engine"), f)[3])).toEqual(["Time left", "–", "", "Paused"])
+})
+test("what a message does and when a paused training goes on use the server's own settings", () => {
+  const night = { start: "", end: "", tz: "", enabled: true, idle_min: 10, resume_after_s: 60 }
+  expect(messageNow(night)).toContain("after 10 idle minutes")
+  expect(goesOn(night)).toBe("Goes on after 60 seconds without a message.")
+  expect(goesOn()).toBe("Goes on after a while without a message.")
+})
+test("the smoothed loss follows, and its axis lies close around the values", () => {
+  expect(smooth([2, null, 2])).toEqual([2, 2, 2])
+  expect(smooth([2, 1])[1]).toBeCloseTo(1.459, 3)
+  const [low, high] = range([1.12, 2.1, null])
+  expect([low <= 1.12 && low > 0.7, high >= 2.1 && high < 2.5]).toEqual([true, true])
+  expect(range([])).toEqual([0, 1])
+})

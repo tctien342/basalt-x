@@ -2,9 +2,10 @@
 import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
-export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null
-  /** Of a knowledge pack: how many of its facts' names answer already. */
-  names?: { all: number; learnt: number } | null }
+export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null; names?: Names | null }
+/** The names a knowledge pack teaches. A learnt one can open again for a while. */
+export interface Names { all: number; learnt: number; weak?: string[]; missed?: string[]; each?: Taught[] }
+export interface Taught { name: string; learnt: boolean; passes?: number | null; loss?: number | null; texts?: number | null; weak?: boolean }
 export interface Summary {
   id: string; name: string; about: string; state: JobState; progress?: Progress | null
   /** It trains a knowledge pack: its rows come from a source, its settings from the trainer. */
@@ -71,7 +72,7 @@ export interface Report {
   notes?: string | string[] | null
 }
 export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null; trained?: { config: Partial<TrainConfig>; parts: string[] } | null }
-export interface State extends Progress { phase?: string;  total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
+export interface State extends Progress { phase?: string; total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
 /** GET /v1/train/jobs/ID: the summary with its details. `state` stays the job's state; the trainer's own file is `trainer`. */
 export interface JobDetail extends Omit<Summary, "versions"> {
   config: TrainConfig
