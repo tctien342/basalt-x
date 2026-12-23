@@ -10,6 +10,7 @@
 #include "loan_moves.hpp"
 #include "lora_borrow.hpp"
 #include "lora_pool.hpp"
+#include "ple_packs.hpp"
 #include "qfn_decision.hpp"
 #include "pipe_gate.hpp"
 #include "reading_claims.hpp"
@@ -1001,6 +1002,10 @@ private:
     void pw_emit(Clock::time_point now, const PwSnap& s1);
     struct DispSnap { double wait = 0, pool = 0, host = 0, plan = 0, actq = 0, jobs = 0, run = 0; int64_t misses = 0, entries = 0, hits = 0, pcie = 0, peer = 0; } bt_ds{};   ///< the dispatch counters at the last window report
     int slots_running_ = 1;            ///< the slots of the last round
+
+    // ---- the knowledge packs (ple_packs.cpp); engine thread
+    PlePacks ple_packs_;
+    std::vector<std::shared_ptr<const void>> ple_slot_sets_;   ///< by slot: the set its views name, kept alive
 
     // ---- the LoRA adapter pool (--lora-lazy; lora_pool.cpp, decisions in lora_pool.hpp); engine thread, between windows
     LoraPool lora_pool_;

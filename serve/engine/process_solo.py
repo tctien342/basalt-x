@@ -16,7 +16,7 @@ class EngineSolo:
     """ProcessEngine's single-request generation."""
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                 pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), loop=False, rope=False):
+                 pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False):
         """Yield token ids, and None as a 10 s heartbeat while the engine is quiet. An early-leaving consumer or
         `cancel` makes the engine STOP. `stop_soon` (an Event), once set, makes it STOP too, but the tokens of the
         windows already under way still come and the generator ends at the DONE: the engine holds exactly the prompt
@@ -25,7 +25,7 @@ class EngineSolo:
         its prompt, and taken back should the KV pool send it back to wait; a later pass keeps the first one."""
         self.net_read = None
         fallback = getattr(embeddings, "legacy_path", None)
-        extra = {k: v for k, v in dict(ucen=ucen, lora=lora, lweights=tuple(lweights), loop=loop, rope=rope).items() if v}     # only what was asked
+        extra = {k: v for k, v in dict(ucen=ucen, lora=lora, lweights=tuple(lweights), packs=packs, loop=loop, rope=rope).items() if v}     # only what was asked
         if fallback is None:
             yield from self._generate_once(ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session,
                                            stamps, **extra)
@@ -44,7 +44,7 @@ class EngineSolo:
                                                pin_session, stamps, **extra)
 
     def _generate_once(self, ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session, stamps=None, *,
-                       ucen=False, lora=0, lweights=(), loop=False, rope=False):
+                       ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False):
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
         if ucen and (not self.ucen_artifact or self.info.get("ucen") != 1):
@@ -65,7 +65,7 @@ class EngineSolo:
             text = None
         if getattr(self, "batch", 0):
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
-                     **({"lweights": tuple(lweights)} if lweights else {}),
+                     **({"lweights": tuple(lweights)} if lweights else {}), **({"packs": packs} if packs else {}),
                      **({"loop": True} if loop else {}), **({"rope": True} if rope else {})}
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon,
                                              pin_session=pin_session, stamps=stamps, **extra)
@@ -73,9 +73,9 @@ class EngineSolo:
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None
-        from serve.engine.lora import lweights_word
+        from serve.engine.lora import lweights_word, packs_word
         keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") \
-            + lweights_word(lweights) + (" loop=1" if loop else "") + (" rope_profile=1" if rope else "") + (f" mark={mark}" if mark else "")
+            + lweights_word(lweights) + packs_word(packs) + (" loop=1" if loop else "") + (" rope_profile=1" if rope else "") + (f" mark={mark}" if mark else "")
         if text is not None:
             body = text.text
             clip = " clip=1" if text.clip else ""

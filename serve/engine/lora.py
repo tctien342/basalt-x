@@ -85,6 +85,7 @@ class Alias:
     hidden: bool = False
     defaults: tuple[tuple[str, object], ...] = ()   # sampling / reasoning_effort a request of this alias leaves out
     looped: bool | None = None  # `:looped` opt-in (the registry's `looped`, always explicit there); None: not said, every listed alias has one
+    packs: str = ""             # the knowledge packs that are on, as a request names them (packs_text)
     weights: tuple[tuple[str, float], ...] = ()   # per-adapter factors != 1.0, sorted by adapter name (the alias plan's "weights")
 
 
@@ -149,15 +150,16 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
     for name, spec in aliases.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
-        hidden, defaults, looped, weight_spec = False, (), None, None
+        hidden, defaults, looped, weight_spec, packs = False, (), None, None, ""
         if isinstance(spec, dict):
-            if set(spec) - {"adapters", "hidden", "defaults", "looped", "weights"} or not isinstance(spec.get("hidden", False), bool) \
+            if set(spec) - {"adapters", "hidden", "defaults", "looped", "weights", "packs"} or not isinstance(spec.get("hidden", False), bool) \
                     or not isinstance(spec.get("looped", False), bool):
                 raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true, '
                                    f'"looped": true, "defaults": {{...}}, "weights": {{adapter: factor}}}}')
             looped = spec.get("looped")
             defaults = alias_defaults(name, spec.get("defaults", {}))
             weight_spec = spec.get("weights")
+            packs = packs_text(name, spec.get("packs", {}))
             hidden, spec = spec.get("hidden", False), spec.get("adapters", [])
         if not isinstance(spec, list) or not all(isinstance(x, str) for x in spec):
             raise AdapterError(f"aliases.{name}: a list of adapter names")
@@ -181,7 +183,7 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
                     raise AdapterError(f"aliases.{name}.weights.{k}: outside [0, 4]")
                 if float(v) != 1.0:
                     weights[k] = float(v)   # absent / 1.0 = default: identity unchanged
-        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, looped, tuple(sorted(weights.items())))
+        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, looped, packs, tuple(sorted(weights.items())))
     return plan
 
 
@@ -201,6 +203,7 @@ class Variant:
     rope: int = 0               # 1: a `-512k` alias runs RoPE profile 1 (the engine's INFO rope_context_profiles=1); 0: profile 0
     defaults: tuple[tuple[str, object], ...] = ()   # the alias's sampling / reasoning_effort defaults (its config)
     lweights: tuple[tuple[int, float], ...] = ()    # (bit, factor) for non-default adapter weights: the `lweights=` wire key
+    packs: str = ""             # the knowledge packs: the `packs=` wire key's value
 
 
 def lora_items(info: dict) -> list[tuple[str, str]]:
@@ -240,6 +243,20 @@ def check_mask(engine, mask: int) -> None:
     of its start, so a request made before it must not reach the new engine with its old bits."""
     if isinstance(mask, Mask) and mask_names(engine.info, mask) != mask.names:
         raise AdapterNoRoom("the engine restarted and this request's LoRA adapters moved: send the request again")
+
+
+def packs_text(alias: str, packs) -> str:
+    """{digest: strength} as the `packs=` key's value, one spelling for one set (digest order, a strength's shortest digits)."""
+    if not isinstance(packs, dict) or not all(isinstance(d, str) and re.fullmatch(r"[0-9a-f]{16}", d) for d in packs) or \
+            not all(isinstance(s, (int, float)) and not isinstance(s, bool) and 0 < s <= 2 for s in packs.values()):
+        raise AdapterError(f"aliases.{alias}.packs: an object {{digest: strength above 0 and up to 2}}")
+    f32 = lambda s: struct.unpack("f", struct.pack("f", s))[0]          # (the engine's strength, and how it prints it)
+    return ",".join(f"{d}:{f32(s):.9g}" for d, s in sorted(packs.items()))
+
+
+def packs_word(packs: str) -> str:
+    """The engine request's `packs=<digest>:<strength>,...` key; empty without knowledge packs."""
+    return f" packs={packs}" if packs else ""
 
 
 def lweights_word(lweights) -> str:
@@ -309,19 +326,19 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                        f"adapter {name!r} is not run by this engine")
         lweights = tuple(sorted(lweights))
         out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, defaults=al.defaults,
-                               lweights=lweights)
+                               lweights=lweights, packs=al.packs)
         if not al.hidden:
             depth = loop_info(info) if info else loop_depth
             looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
             if al.looped is not False:
                 out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                                looped, depth, defaults=al.defaults, lweights=lweights)
+                                                looped, depth, defaults=al.defaults, lweights=lweights, packs=al.packs)
             if rope_info(info) if info else rope_given:
                 out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1,
-                                               al.defaults, lweights=lweights)
+                                               al.defaults, lweights=lweights, packs=al.packs)
                 if al.looped is None:
                     out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                                           looped, depth, 1, al.defaults, lweights=lweights)   # the run's YaRN scaling and the loop: both bits
+                                                           looped, depth, 1, al.defaults, lweights=lweights, packs=al.packs)   # the run's YaRN scaling and the loop: both bits
     return out
 
 

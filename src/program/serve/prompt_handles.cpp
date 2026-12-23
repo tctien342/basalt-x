@@ -2,6 +2,7 @@
 #include "prefix_anchor.hpp"
 #include "state.hpp"
 #include "basalt/model/lora_weights.hpp"
+#include "basalt/model/ple_packs.hpp"
 
 namespace basalt::program::serve {
 
@@ -111,6 +112,7 @@ void Runtime::prompt_command(const std::string& cmd) {
     bool ucen = false, loop = false, rope = false;
     uint32_t lora = 0;
     basalt::model::LoraWeights lweights;
+    std::vector<basalt::model::PlePackUse> packs;
     for (const char* k = end; (k = std::strchr(k, ' ')) != nullptr;) {
         ++k;
         if (std::strncmp(k, "ucen=1", 6) == 0) ucen = true;
@@ -126,10 +128,18 @@ void Runtime::prompt_command(const std::string& cmd) {
                 return;
             }
         }
+        else if (std::strncmp(k, "packs=", 6) == 0) {
+            std::string why;
+            if (!basalt::model::ple_packs_parse(std::string(k + 6, std::strcspn(k + 6, " ")), packs, why)) {
+                std::printf("ERR packs: %s\n", why.c_str());
+                std::fflush(stdout);
+                return;
+            }
+        }
         else if (std::strncmp(k, "loop=1", 6) == 0) loop = true;
         else if (std::strncmp(k, "rope_profile=1", 14) == 0) rope = true;
     }
-    const uint32_t want_wtag = basalt::model::lora_weight_tag(lora, lweights);
+    const uint32_t want_wtag = basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
     const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) |
                         (rope && slot_session(0).has_rope_profiles() ? kRopeProfileBit : 0u);   // (a looped / profiled request on a plain engine errors at its GEN)

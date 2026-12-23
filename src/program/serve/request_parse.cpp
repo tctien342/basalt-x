@@ -56,6 +56,8 @@ Flow Request::parse() {
     req_lora = 0;
     req_lora_w = basalt::model::LoraWeights{};
     req_lweights_text.clear();
+    req_packs.clear();
+    req_packs_text.clear();
     req_loop = false;
     req_rope = 0;
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
@@ -112,6 +114,7 @@ Flow Request::parse() {
             else if (key == "ucen") req_ucen = tok.substr(eq + 1) == "1";
             else if (key == "lora") req_lora = (uint32_t) std::strtoul(tok.c_str() + eq + 1, nullptr, 16);
             else if (key == "lweights") req_lweights_text = tok.substr(eq + 1);
+            else if (key == "packs") req_packs_text = tok.substr(eq + 1);
             else if (key == "loop") req_loop = tok.substr(eq + 1) == "1";
             else if (key == "rope_profile") {
                 const std::string value = tok.substr(eq + 1);
@@ -179,6 +182,13 @@ Flow Request::parse() {
         std::string werr;
         if (!basalt::model::lora_weights_parse(req_lweights_text, req_lora_w, werr)) {
             std::printf("ERR lweights: %s\n", werr.c_str());
+            return Flow::next;
+        }
+    }
+    if (!req_packs_text.empty()) {
+        std::string why;
+        if (!basalt::model::ple_packs_parse(req_packs_text, req_packs, why)) {
+            std::printf("ERR packs: %s\n", why.c_str());
             return Flow::next;
         }
     }

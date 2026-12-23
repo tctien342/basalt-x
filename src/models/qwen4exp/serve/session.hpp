@@ -222,6 +222,10 @@ private:
     bool lora_tick_due() override;
     void lora_tick(uint32_t busy, LoraRetired& done) override;
     basalt::model::Result lora_command(const std::string& args, uint32_t busy, std::string& reply, LoraRetired& done) override;
+    // the knowledge packs (ple_packs.cpp)
+    basalt::model::Result ple_pack_set(const std::vector<basalt::model::PlePackUse>& uses, std::shared_ptr<const void>& set) override;
+    void set_ple_packs(std::shared_ptr<const void> set) override;
+    basalt::model::Result ple_pack_command(const std::string& args, std::string& reply) override;
     bool has_think_wide() const override;
     int wide_rows_cap() const override;
     int batch_class() const override;

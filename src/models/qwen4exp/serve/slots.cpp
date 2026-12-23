@@ -72,6 +72,7 @@ void Engine::loop_flags(int b) {
             l.lora_w = r.lora_w;
             l.wide = r.wide;
             l.rope_prof = r.rope_prof;
+            l.ple.packs = r.ple.packs;
         }
 }
 
@@ -127,6 +128,7 @@ void Engine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
     v.lora_w = t.lora_w;
     v.wide = t.wide;
     v.rope_prof = t.rope_prof;
+    v.ple.packs = t.ple.packs;
     if (stage == 0) v.host_lease = t.host_lease;   // the slot's own pages (`ss`'s are the solo session's)
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;

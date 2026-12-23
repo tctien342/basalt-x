@@ -46,7 +46,7 @@ bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, std::st
         if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && r->lora_w.w == slot_state(b).lora_w.w &&
             (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
-    if ( u.wide || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
+    if (u.ple.packs != nullptr || u.wide || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
     if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora, basalt::model::lora_weight_tag(u.lora, u.lora_w)))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
@@ -304,6 +304,7 @@ void Engine::decision_view(basalt::core::SessionState& v, const basalt::core::Se
     v.lora = lora;
     v.lora_w = lora_w;
     v.wide = false;
+    v.ple.packs = nullptr;   // (a decision or an embedding of the pockets reads the stock table: a request with packs never takes them)
     v.gdn_state = nullptr;
     v.gdn_alloc = 0;
     v.qsa_states = p.qsa_states;

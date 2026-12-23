@@ -34,8 +34,8 @@ bool Prefill::Run::ple_gather(int64_t c0, int buf, std::string& e) {
             pv[0] = pv[1];
             pv[1] = tok;
         }
-        return ss.ple.table->gather_rows(ids + a * basalt::kernels::PLE_N_HEADS, (size_t) (b - a),
-                                         m.ple_emb_host[buf] + a * N, pe);
+        return ss.ple.gather_rows(ids + a * basalt::kernels::PLE_N_HEADS, (size_t) (b - a),
+                                  m.ple_emb_host[buf] + a * N, pe);
     };
     constexpr int64_t kPerThread = 2048;
     const int nt = (int) std::clamp<int64_t>(T / kPerThread, 1, 8);

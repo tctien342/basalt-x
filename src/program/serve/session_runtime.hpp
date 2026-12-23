@@ -336,7 +336,7 @@ private:
     Flow prepare_image() override;
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
-    uint32_t wtag_wanted() const override { return basalt::model::lora_weight_tag(req_lora, req_lora_w); }
+    uint32_t wtag_wanted() const override { return basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs); }
     uint32_t cvec_wanted() const override {
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
                (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |
@@ -350,6 +350,7 @@ private:
         rt_.session().set_control_vector(req_cvec != 0);   // cvec=0|1: the loaded control vector (the profile mask above is the conversation's)
         rt_.session().set_ucen(req_ucen);
         rt_.session().set_lora(req_lora, req_lora_w.w.data());
+        rt_.session().set_ple_packs(pack_set_);
         rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
         rt_.session().set_rope_profile(req_rope != 0 ? 1 : 0);
     }
@@ -453,6 +454,13 @@ private:
                 return false;
             }
         }
+        pack_set_.reset();
+        if (!req_packs.empty()) {
+            if (const basalt::model::Result r = rt_.session().ple_pack_set(req_packs, pack_set_); !r.ok()) {
+                runtime_.err = r.message;
+                return false;
+            }
+        }
         if (!req_ucen || rt_.session().has_ucen()) return true;
         runtime_.err = "ucen projection is not loaded";
         return false;
@@ -505,6 +513,7 @@ private:
     basalt::model::ModelSession::ExpertCounts counts0_;
     basalt::model::Result round_;   // the round TierStep ran before the window
     std::string error_;
+    std::shared_ptr<const void> pack_set_;   // the request's knowledge packs (req_packs), null: none
     bool refused_ = false;   // the last window was refused (Status::Refused): the request ends, the engine serves on
     size_t next_block_ = 0;
     double live_ms_ = -1e9;

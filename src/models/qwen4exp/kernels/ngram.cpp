@@ -674,6 +674,19 @@ bool PleTable::warm_rows(const uint32_t* rows, size_t n_tokens, std::string& err
     return impl_->reader.collect(impl_->reader.issue(rows, n_tokens * (size_t) PLE_N_HEADS, raw.data()), err);
 }
 
+bool PleTable::raw_rows(const uint32_t* rows, size_t n, uint8_t* out, std::string& err) {
+    if (impl_->mode == PleIo::Direct) return impl_->reader.collect(impl_->reader.issue(rows, n, out), err);
+    if (impl_->data == nullptr) { err = "PleTable::raw_rows: no table"; return false; }
+    for (size_t i = 0; i < n; ++i) {
+        if (rows[i] >= impl_->n_rows) std::memset(out + i * impl_->rb, 0, impl_->rb);
+        else std::memcpy(out + i * impl_->rb, impl_->data + (size_t) rows[i] * impl_->rb, impl_->rb);
+    }
+    return true;
+}
+
+uint32_t PleTable::row_bytes() const { return (uint32_t) impl_->rb; }
+void PleTable::decode_row(uint32_t row, const uint8_t* bytes, float* out) const { impl_->decode(row, bytes, out); }
+
 uint64_t PleTable::cache_rows() const {
     return impl_->mode == PleIo::Direct && impl_->reader.is_open() ? impl_->reader.cache_capacity() : 0;
 }
