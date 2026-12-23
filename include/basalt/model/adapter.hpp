@@ -436,6 +436,11 @@ public:
     /// left at -1 by a session with no cache to lend (it answers ok and SLEEP goes on to the driver). Without this the
     /// model cannot sleep.
     virtual Result set_low_memory(bool low, int64_t& expert_slots) { (void) low; (void) expert_slots; return {Status::NotImplemented, "this model cannot give VRAM back"}; }
+    /// A deep SLEEP, after set_low_memory(true): host memory the session can make or fill again by itself goes back to the
+    /// OS; the bytes. The session runs nothing until restore_host_memory, before the WAKE's set_low_memory(false), has put
+    /// all of it back; an error there means it cannot go on.
+    virtual uint64_t release_host_memory() { return 0; }
+    virtual Result restore_host_memory() { return {}; }
     /// What the session leaves free on the main card from now on (`mib` < 0: the start's reserve), through prompts and
     /// images too; its VRAM use is resized to that now. The slots it holds now.
     virtual Result set_vram_reserve(int64_t mib, int64_t& expert_slots) { (void) mib; (void) expert_slots; return {Status::NotImplemented, "this model cannot give VRAM back"}; }

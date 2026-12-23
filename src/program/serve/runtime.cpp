@@ -651,6 +651,30 @@ int Runtime::run_requests() {
     }
 }
 
+void Runtime::release_host() {
+    using Blocks = basalt::core::CheckpointBytes::allocator_type;
+    host_released = true;
+    const uint64_t model = slot_session(0).release_host_memory();
+    const size_t blocks = Blocks::drop_reserved() + Blocks::release_pooled();
+    basalt::platform::release_free_heap();
+    basalt::log::info("basalt serve", "SLEEP: %llu MiB of RAM given back until the WAKE (%zu MiB of them checkpoint blocks), "
+                      "%llu MiB available now", (unsigned long long) ((model + blocks) >> 20), blocks >> 20,
+                      (unsigned long long) (basalt::platform::available_memory() >> 20));
+}
+
+void Runtime::restore_host(std::string& err) {
+    if (!host_released) return;
+    const auto t0 = Clock::now();
+    if (const basalt::model::Result r = slot_session(0).restore_host_memory(); !r.ok()) {
+        err = "WAKE: " + r.message;
+        return;
+    }
+    basalt::core::CheckpointBytes::allocator_type::refill_reserved();
+    host_released = false;
+    basalt::log::info("basalt serve", "WAKE: the RAM given back is filled again in %.0f ms",
+                      std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+}
+
 // Whether the disk tier needs no new copy of a conversation: it is short (below the disk's minimum, which
 // --conversation-cache-disk-min-tokens sets, or below --conversation-cache-min-tokens when that is higher),
 // or a stored prefix of it reaches within

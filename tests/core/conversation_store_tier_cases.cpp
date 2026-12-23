@@ -131,6 +131,18 @@ void ram_tier_to_store(const std::string& dir, uint64_t id) {
                                         [] { return false; });
     CHECK(moved.left == 0 && other.size() == 1 && small.stats().written == 0);
     remove_dir(dir + "-small");
+    // a deep sleep (`shortest` 1) takes the short one too; a store opened on the folder, as after a restart, reads it back
+    moved = conversation_cache_to_store(cache, st, 1, stored, [] { return false; });
+    CHECK(moved.left == 1 && moved.written == 1 && cache.size() == 0);
+    {
+        Store again;
+        CHECK(again.open(dir, id, 1ull << 30, err));
+        const std::vector<int32_t> q = prompt_at(s_ids, s_ids.size());
+        const auto short_one = again.best(q.data(), q.size(), {}, true);
+        // stored as of its deepest checkpoint, as every conversation with a short tail after it
+        CHECK(short_one.tokens == 7 && again.load(short_one, got, err));
+        CHECK(got.live.ids == std::vector<int32_t>(s_ids.begin(), s_ids.begin() + 7));
+    }
     remove_dir(dir);
 }
 

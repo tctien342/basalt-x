@@ -3,6 +3,7 @@
 #pragma once
 
 #include "basalt/core/conversation_buffer.hpp"
+#include "basalt/platform/memory.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -194,6 +195,36 @@ struct PooledAlloc {
         }
         return n;
     }
+    /// The reserved blocks no checkpoint holds any part of give their RAM back to the OS, unlocked, and stay the pool's at
+    /// their addresses (a deep SLEEP); returns their bytes.  `refill_reserved` locks them again: before that a block taken
+    /// from the pool is ordinary memory.
+    static size_t drop_reserved() {
+        Pool& p = pool();
+        std::lock_guard<std::mutex> lk(p.mu);
+        size_t n = 0;
+        for (const Block& b : p.blocks) {
+            const auto r = p.reserved.find(b.ptr);
+            if (r == p.reserved.end() || r->second != b.bytes) continue;
+            if (auto it = p.locked.find(b.ptr); it != p.locked.end()) {
+                it->second.first->unpin(b.ptr);
+                p.locked_total -= it->second.second;
+                p.dropped.emplace_back(b.ptr, it->second);
+                p.locked.erase(it);
+            }
+            n += (size_t) platform::drop_pages(b.ptr, b.bytes);
+        }
+        return n;
+    }
+    static void refill_reserved() {
+        Pool& p = pool();
+        std::lock_guard<std::mutex> lk(p.mu);
+        for (const auto& [ptr, was] : p.dropped)
+            if (was.first->pin(ptr, was.second)) {
+                p.locked.emplace(ptr, was);
+                p.locked_total += was.second;
+            }
+        p.dropped.clear();
+    }
     /// The bytes of the blocks reserved for checkpoints, in the pool or held by checkpoints.
     static size_t reserved_bytes() {
         Pool& p = pool();
@@ -223,6 +254,7 @@ private:
         std::vector<Block> blocks;   // the free ones (reserved blocks and their pieces among them)
         std::map<void*, std::pair<const HostPin*, size_t>> locked;   // every page-locked block, in the pool or out
         size_t locked_total = 0;
+        std::vector<std::pair<void*, std::pair<const HostPin*, size_t>>> dropped;   // unlocked by drop_reserved
         std::map<void*, size_t> reserved;   // the blocks reserved for checkpoints: always kept, never freed
         std::map<void*, size_t> out;        // pieces handed out, by their bytes, where those differ from what was asked
     };

@@ -4,6 +4,7 @@
 // made there before; the Windows half is the wide-call form of it, plus what reading a CRT descriptor needs there.
 #include "basalt/platform/file.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #else
 #include <fcntl.h>    // O_RDONLY, posix_fadvise
 #include <sys/stat.h>  // ::stat
+#include <sys/uio.h>   // ::preadv2
 #include <unistd.h>   // ::open, ::close, ::pread, ::access, ::chdir, ::readlink, fileno
 #endif
 
@@ -244,6 +246,8 @@ void advise_dontneed(int fd, uint64_t off, uint64_t bytes) {
     (void) fd; (void) off; (void) bytes;
 }
 
+uint64_t pread_cached(int, void*, uint64_t, uint64_t) { return 0; }
+
 int open_unbuffered(int fd) {
     if (fd < 0) return -1;
     const HANDLE original = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
@@ -294,6 +298,8 @@ bool sync_fd(int fd) {
     const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
     return h != INVALID_HANDLE_VALUE && FlushFileBuffers(h) != 0;
 }
+
+bool sync_dir(const std::string&) { return true; }
 
 namespace {
 std::filesystem::path fs_path(const std::string& utf8) { return std::filesystem::path(to_wide_path(utf8)); }
@@ -381,6 +387,22 @@ void advise_dontneed(int fd, uint64_t off, uint64_t bytes) {
     (void) posix_fadvise(fd, (off_t) off, (off_t) bytes, POSIX_FADV_DONTNEED);
 }
 
+uint64_t pread_cached(int fd, void* dst, uint64_t n, uint64_t off) {
+    uint64_t done = 0;
+#if defined(RWF_NOWAIT)
+    while (done < n) {
+        const iovec v{(uint8_t*) dst + done, (size_t) std::min<uint64_t>(n - done, 1ull << 30)};
+        const ssize_t got = ::preadv2(fd, &v, 1, (off_t) (off + done), RWF_NOWAIT);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        done += (uint64_t) got;
+    }
+#else
+    (void) fd; (void) dst; (void) n; (void) off;
+#endif
+    return done;
+}
+
 int open_unbuffered(int fd) {
     if (fd < 0) return -1;
     // The descriptor's own path, reopened: /proc/self/fd names the file a descriptor stands for, so this is a second
@@ -421,6 +443,14 @@ bool pwrite_all(int fd, const void* src, uint64_t n, uint64_t off) {
 
 bool sync_fd(int fd) {
     return ::fdatasync(fd) == 0;
+}
+
+bool sync_dir(const std::string& dir) {
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = ::fsync(fd) == 0;
+    ::close(fd);
+    return ok;
 }
 
 namespace {

@@ -216,6 +216,33 @@ bool Engine::sleep_cache(bool down, int64_t& slots_now, std::string& verr) {
     return verr.empty();
 }
 
+uint64_t Engine::release_host() {
+    ba_join();
+    std::string why;
+    const uint64_t experts = src.release_complement_pages(why);
+    if (experts == 0) basalt::log::warn("basalt serve", "SLEEP: the experts' RAM copy stays (%s)", why.c_str());
+    uint64_t hand = 0;
+    const auto release_hand = [&](basalt::prefill::Prefill& p) {
+        const int64_t rows = p.release_hand_off();
+        if (rows <= 0) return;
+        hand_released_.emplace_back(&p, rows);
+        hand += 2ull * (uint64_t) rows * (uint64_t) (g.hc * g.n_embd) * sizeof(float);
+    };
+    release_hand(sp);
+    for (const auto& st : pstages) release_hand(st->sp);
+    basalt::log::info("basalt serve", "SLEEP: given back to the OS: %.2f GiB of the experts' RAM copy, %.2f GiB of the prompt "
+                      "split's hand-off buffers", (double) experts / 1073741824.0, (double) hand / 1073741824.0);
+    return experts + hand;
+}
+
+bool Engine::restore_host(std::string& e) {
+    if (!src.refill_complement(e)) return false;
+    for (const auto& [p, rows] : hand_released_)
+        if (!p->reserve_hand_off(rows, e)) return false;
+    hand_released_.clear();
+    return true;
+}
+
 bool Engine::vram_reserve(int64_t mib, int64_t& slots_now, std::string& e) {
     const bool ok = vram_command(mib < 0 ? std::string("VRAM") : "VRAM " + std::to_string(mib), e, false, &vram_line_);
     slots_now = gpu_slots();

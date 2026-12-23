@@ -535,6 +535,7 @@ void FileExpertSource::place_rows(const std::vector<platform::MemoryNode>& nodes
                                        layer_blob_bytes_.begin())]);
     uint64_t on_node[2] = {0, 0};
     const bool placed = place_ram(nodes, spans, on_node);
+    row_nodes_.clear();
     if (placed)
         for (const auto& node : nodes) row_nodes_.push_back(node.cpus);
     char text[200];

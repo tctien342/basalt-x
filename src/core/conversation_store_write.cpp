@@ -335,7 +335,7 @@ bool ConversationStore::write(const ConversationSource& src, std::string& error,
             why = text;
         }
     }
-    if (ok && !basalt::platform::rename_replace(staged, dir_ + "/" + job.name)) {
+    if (ok && !(basalt::platform::rename_replace(staged, dir_ + "/" + job.name) && basalt::platform::sync_dir(dir_))) {
         ok = false;
         why = "cannot replace " + job.name;
     }

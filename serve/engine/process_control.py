@@ -261,13 +261,16 @@ class EngineControl:
     def can_sleep(self) -> bool:
         return suspend.available()
 
-    def sleep(self, ram_check=None, timeout: float = 120.0) -> dict:
+    DEEP_SLEEP_S = 240.0                                 # writes its conversations to disk first, for a minute at most
+
+    def sleep(self, ram_check=None, timeout: float = 120.0, deep: bool = False) -> dict:
         """SLEEP: the engine gives its expert cache's VRAM back (its experts stay in RAM), then the driver moves the
         rest of its GPU state to host memory and releases the VRAM. `ram_check()`, asked once the cache is down, says
-        why the rest would not fit in RAM (None: it fits). Caller holds the service FIFO and the control lines.
+        why the rest would not fit in RAM (None: it fits). `deep` (SLEEP DEEP): it also gives back the RAM it can fill
+        again by itself at the WAKE, and its cached conversations go to disk. Caller holds the service FIFO and the control lines.
         ValueError: not asleep (the engine is as it was)."""
         with self.sleep_lock:
-            out = self._vram_command("SLEEP", timeout)
+            out = self._vram_command("SLEEP DEEP", max(timeout, self.DEEP_SLEEP_S)) if deep else self._vram_command("SLEEP", timeout)
             why = ram_check() if ram_check is not None else None
             held = None
             if why is None:

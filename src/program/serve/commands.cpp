@@ -316,7 +316,9 @@ Flow Runtime::dispatch() {
     // expert keeps a RAM copy and the slot it held is remembered), so the process can be suspended with little
     // VRAM left to save; WAKE maps the cache again and puts each expert back in its slot.  Reply: a VRAM line,
     // the last thing a SLEEP does (sleep_order.hpp).
-    if (line == "SLEEP" || line == "WAKE") {
+    // SLEEP DEEP, for a job that needs the RAM too: the conversations in RAM go to the disk tier, and what the engine can
+    // fill again by itself (the experts' RAM copy above all) goes back to the OS until the WAKE.
+    if (line == "SLEEP" || line == "SLEEP DEEP" || line == "WAKE") {
         struct Steps {
             Runtime& rt;
             bool decoding() { return rt.batch_on(); }
@@ -328,6 +330,18 @@ Flow Runtime::dispatch() {
                 rt.disk.flush();
                 for (size_t i = 0; rt.disk.enabled() && i <= rt.bs.size() && rt.spill_to_disk(false, 1) > 0; ++i)
                     rt.disk.flush();
+            }
+            void empty_conversation_cache() {
+                const BusyScope busy_scope("spill to disk");
+                rt.conversations_to_disk();
+            }
+            void release_host() {
+                const BusyScope busy_scope("sleep");
+                rt.release_host();
+            }
+            void restore_host(std::string& err) {
+                const BusyScope busy_scope("wake");
+                rt.restore_host(err);
             }
             void model(bool down, std::string& err, std::string& reply) {
                 const BusyScope busy_scope(down ? "sleep" : "wake");
@@ -346,7 +360,7 @@ Flow Runtime::dispatch() {
                 std::fflush(stdout);
             }
         } steps{*this};
-        set_asleep(sleep_or_wake(steps, line == "SLEEP"));
+        set_asleep(sleep_or_wake(steps, line != "WAKE", line == "SLEEP DEEP"));
         return Flow::next;
     }
     if (line == "STATS") {   // the server's console: XSLOT and XMAP lines from now on (console_stats.hpp)
@@ -373,6 +387,11 @@ Flow Runtime::dispatch() {
         std::printf("ERR %s\n", line.c_str() + 9);
         std::fflush(stdout);
         return Flow::next;
+    }
+    if (host_released) {   // the experts' RAM copy is empty: only a WAKE fills it
+        std::printf("ERR a request before the WAKE of a deep SLEEP\n");
+        std::fflush(stdout);
+        return Flow::error;
     }
     basalt::platform::ram_guard_pause(false);   // a request without a WAKE first: the guard judges again,
     set_asleep(false);                          // and the idle work runs again
