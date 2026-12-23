@@ -265,6 +265,7 @@ public:
     }
     bool has_think_wide() const { return rt_.session().has_think_wide(); }
     void set_think_wide(bool on) { rt_.session().set_think_wide(on); }
+    void set_quality_mode(int mode) { rt_.session().set_quality_mode(mode); }
     void count_round() {}
     // The next window's drafts start before this window's tokens go out, which run in their shadow.
     template <class After>
@@ -344,7 +345,7 @@ private:
     Flow prepare_image() override;
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
-    uint32_t wtag_wanted() const override { return basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs); }
+    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), req_qmode); }
     uint32_t cvec_wanted() const override {
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
                (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |

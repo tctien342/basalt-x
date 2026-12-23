@@ -86,7 +86,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
         else if (key == "temperature") { if (std::strtof(val.c_str(), nullptr) != 0.0f) return false; }
         else if (key == "reply" || key == "gprompt" || key == "ppl" || key == "ppl_t" || key == "score" || key == "score_top" ||
                  key == "backfill" || key == "loop" || key == "loop_mode" || key == "loop_phase" || key == "loop_close" ||
-                 key == "loop_tool" || key == "logit_bias" || key == "grammar" || key == "think_wide" || key == "penalty_last_n" ||
+                 key == "loop_tool" || key == "logit_bias" || key == "grammar" || key == "think_wide" || key == "qmode" || key == "penalty_last_n" ||
                  key == "penalty_repeat" || key == "penalty_freq" || key == "penalty_present" || key == "tfs" || key == "typ" ||
                  key == "top_a" || key == "xtc_p" || key == "xtc_t" || key == "dyna_lo" || key == "dyna_hi" || key == "dyna_exp" ||
                  key == "sm_f" || key == "sm_c")

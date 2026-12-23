@@ -6,6 +6,7 @@ import contextlib
 import threading
 import time
 
+from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
 from serve.engine_settings import EngineSettings
 from serve.helper import Helper
@@ -379,6 +380,12 @@ class ServiceCore:
         """The sampling and reasoning_effort defaults of this request's alias (its config's `defaults`); empty for most."""
         v = self.variants().get(self.request_model)
         return dict(v.defaults) if v is not None else {}
+
+    def quality_mode(self, sampling) -> str | None:
+        """The mode a request with this sampling (its alias's defaults in it) runs in; None for an engine without modes."""
+        if not (getattr(self.engine, "info", None) or {}).get("modes"):
+            return None
+        return (sampling or {}).get("quality_mode") or QUALITY_MODES[int(self.engine_settings.stored.get("quality-mode", 0))]
 
     def request_context(self) -> int:
         """The context this request's alias may reach: the engine's, capped by its RoPE profile (the engine's own when the

@@ -100,7 +100,7 @@ std::vector<const ConversationStore::Entry*> ConversationStore::superseded_locke
         int64_t deepest = 0;
         for (int64_t k : old.checks) deepest = std::max(deepest, k);
         const bool same = old.mine && old.key == e.key;
-        const bool superseded = old.mine && old.cvec == e.cvec && old.wtag == e.wtag && old.content == e.content && deepest > 0 && held(old.ids, deepest) &&
+        const bool superseded = old.mine && old.cvec == e.cvec && tag_serves(e.wtag, old.wtag) && old.content == e.content && deepest > 0 && held(old.ids, deepest) &&
                                 imgs_below(old.imgs, deepest) == imgs_below(e.imgs, deepest);
         if (same || (superseded && old.pin == 0)) out.push_back(&old);
     }

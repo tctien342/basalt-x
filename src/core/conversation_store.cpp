@@ -190,7 +190,7 @@ void ConversationStore::each_live_ids(uint32_t cvec, const std::function<void(co
     const uint64_t content = content_of(cvec);
     std::lock_guard<std::mutex> lk(mu_);
     for (const auto& e : entries_)
-        if (e->mine && e->cvec == cvec && e->wtag == wtag && e->content == content && e->imgs.empty() && !e->ids.empty()) f(e->ids);
+        if (e->mine && e->cvec == cvec && tag_serves(e->wtag, wtag) && e->content == content && e->imgs.empty() && !e->ids.empty()) f(e->ids);
 }
 
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,
@@ -202,7 +202,7 @@ ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n
     uint64_t best_used = 0;
     for (size_t i = 0; i < entries_.size(); ++i) {
         const Entry& e = *entries_[i];
-        if (!e.mine || e.cvec != cvec || e.wtag != wtag || e.content != content || e.ids.empty()) continue;
+        if (!e.mine || e.cvec != cvec || !tag_serves(e.wtag, wtag) || e.content != content || e.ids.empty()) continue;
         // the common prefix, in bulk first
         const size_t lim = std::min(e.ids.size(), n - 1);
         size_t common = 0;

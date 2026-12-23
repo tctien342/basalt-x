@@ -141,6 +141,19 @@ void content_digest_cases(const std::string& dir) {
         CHECK(met(st, ids, 0) == 0 && met(st, ids, 2) == 0);
     }
     remove_dir(dir);
+    {   // quality modes: a stored conversation serves its own mode and the lower ones
+        ConversationStore st;
+        open_store(st, dir, loaded);
+        for (const auto& [ids_of, mode] : {std::pair{ids, 0}, std::pair{std::vector<int32_t>(ids.rbegin(), ids.rend()), 1}}) {
+            SavedConversation s = image(ids_of, {2048});
+            s.cvec = 0;
+            s.wtag = mode_tag(9, mode);
+            CHECK(st.put(std::move(s), 1ull << 30));
+            st.flush();
+            for (int want = 0; want < 3; ++want) CHECK(met(st, ids_of, 0, mode_tag(9, want)) == (mode <= want ? 7000 : 0));
+        }
+    }
+    remove_dir(dir);
 }
 
 }  // namespace conversation_store_test

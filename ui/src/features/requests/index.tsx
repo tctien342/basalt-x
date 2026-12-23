@@ -19,7 +19,7 @@ import { aliasName, duration, fixed, int, isNum, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, rowState, slotOf, took, when, type Filter, type Rec, type View } from "./model"
+import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, lossyMode, rowState, slotOf, took, when, type Filter, type Rec, type View } from "./model"
 import { Reader } from "./Reader"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
@@ -173,6 +173,7 @@ function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: Sl
     slot?.state === "prefill" && slot.prompt_tokens ? `${tokens(slot.prompt_tokens)} prompt` : "",
     out ? `${int(out)} tokens` : "",
     isNum(rate) ? `${fixed(rate, 0)} tok/s` : "",
+    lossyMode(slot, ended),
     r.state === "error" && r.http_status ? `HTTP ${r.http_status}` : "",
   ].filter(Boolean)
   return (

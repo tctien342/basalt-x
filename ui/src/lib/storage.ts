@@ -26,6 +26,7 @@ export interface ChatV1Message {
 export interface ChatV1 {
   model?: string
   effort?: string
+  mode?: string
   temp?: number
   messages: ChatV1Message[]
 }

@@ -88,7 +88,8 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
         if (graph) cudaGraphDestroy(graph);
-        if (pdl_try) return retry_plain(rerr);
+        if (mode_refused_) (void) cudaGetLastError();   // (a recording left half way: its error is not the next call's)
+        if (pdl_try && !mode_refused_) return retry_plain(rerr);
         err = rerr;
         return false;
     }
@@ -126,7 +127,7 @@ bool Verifier::capture(int T, std::string& err) {
 bool Verifier::evict_lw_graph(int keep_cls, int keep_ar, int keep_t) {
     int vc = -1, va = 0, vt = 0;
     uint64_t at = UINT64_MAX;
-    for (int c = 1; c < kLwClasses; ++c)   // (class 0 is the wide windows': a base graph)
+    for (int c = 1; c < kLwAdapters; ++c)   // (class 0 is the wide windows', the last ones the quality modes': base graphs)
         for (int a = 0; a < 2; ++a)
             for (int t = 0; t < 9; ++t) {
                 if (exec_lw_[c][a][t] == nullptr || (c == keep_cls && a == keep_ar && t == keep_t) || lw_used_[c][a][t] >= at) continue;

@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
+#include "basalt/models/qwen4exp/kernels/route_mode.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
@@ -428,6 +429,21 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (v_.route_tail_skip_ > 0)   // then drop the tail experts no GPU holds
             route_tail_skip(v_.ids_, v_.w_, held, n * (int) K, (int) K, v_.route_tail_skip_, (int) g.n_expert,
                             v_.dm_->route_counts, cs);
+    }
+    if (dm && v_.mode_win_ && !wide_at(l)) {   // the rows' quality modes: what each leaves out of its picks
+        ResidentTabs held;
+        held.add(v_.dm_->res0 + l * g.n_expert);
+        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
+        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
+        PdlScope pt(false);
+        try {
+            if (v_.mode_refuse_) throw std::runtime_error("refused by the test");   // DEV
+            route_mode(v_.logits_, held, v_.mode_rows_d_, v_.dm_->mode_rules, v_.ids_, v_.w_, n, v_.dm_->mode_counts, cs);
+        } catch (const std::exception& e) {
+            err = "verify quality mode: " + std::string(e.what());
+            v_.mode_refused_ = v_.lb_ == 0;   // (a later stage's window comes after the first one ran: an error)
+            return false;
+        }
     }
     if (dm) {   // the tiers, CUDA0's plan, the q8_1 rows and the rings in one launch
         DmRouteArgs ra;

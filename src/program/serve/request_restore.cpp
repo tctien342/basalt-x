@@ -64,7 +64,7 @@ void Request::respell_prompt() {
         return [slot] { return slot < 0 ? std::string("the live conversation") : "slot " + std::to_string(slot); };
     };
     const auto own = slot_name(own_slot);
-    if (want_cvec == runtime_.cvec_cached && want_wtag == runtime_.wtag_cached) {
+    if (want_cvec == runtime_.cvec_cached && basalt::core::tag_serves(runtime_.wtag_cached, want_wtag)) {
         if (runtime_.live_ok && runtime_.live_imgs.empty()) offer(runtime_.live, own);
         // its checkpoints too: a prompt that leaves the live tokens (an edited or shortened reply) still continues the
         // deepest of them that spells its bytes, instead of the deepest one before the first respelled reply
@@ -73,7 +73,7 @@ void Request::respell_prompt() {
         if (!in_slot && runtime_.slots_share_cells())
             for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
                 const BSlot& sl = runtime_.bs[(size_t) b];
-                if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && sl.wtag == want_wtag && sl.imgs.empty())
+                if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && basalt::core::tag_serves(sl.wtag, want_wtag) && sl.imgs.empty())
                     offer(sl.ids, slot_name(b));
             }
     }
@@ -199,7 +199,7 @@ Flow Request::restore() {
     // every source checks its own control-vector state: a parked conversation may hold the wanted one when the live
     // conversation does not
     if (runtime_.o.prompt_cache > 0) respell_prompt();
-    if (runtime_.o.prompt_cache > 0 && want_cvec == runtime_.cvec_cached && want_wtag == runtime_.wtag_cached) {
+    if (runtime_.o.prompt_cache > 0 && want_cvec == runtime_.cvec_cached && basalt::core::tag_serves(runtime_.wtag_cached, want_wtag)) {
         if (runtime_.live_ok && starts_with(runtime_.live, runtime_.live_imgs)) { resume = (int64_t) runtime_.live.size(); from_live = true; }
         for (const ConvCheckpoint& c : runtime_.checks)
             if ((int64_t) c.ids.size() > resume && starts_with(c.ids, c.imgs)) {
@@ -233,12 +233,12 @@ Flow Request::restore() {
                           [&](int b) { return runtime_.slot_session(b).supports_prefix_fork(); }, starts, below);
         // slot 0's conversation while this request works in another slot is in the solo book, not in slot 0's entry
         if (in_slot && !runtime_.bs.empty() && !runtime_.bs[0].cached && !runtime_.bs[0].active && solo_book.live_ok &&
-            solo_book.cvec == want_cvec && solo_book.wtag == want_wtag && runtime_.slot_session(0).supports_prefix_fork())
+            solo_book.cvec == want_cvec && basalt::core::tag_serves(solo_book.wtag, want_wtag) && runtime_.slot_session(0).supports_prefix_fork())
             from = fork_chain(from, 0, solo_book.live, solo_book.live_imgs, solo_book.checks, resume, starts, below);
     } else if (runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
         from = slot_start(runtime_.bs, own_slot, want_cvec, resume, runtime_.slots_share_cells() && !in_slot, eligible, want_wtag);
         // The solo session's chain is slot 0's conversation, a source for requests in another slot.
-        if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec && solo_book.wtag == want_wtag)
+        if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec && basalt::core::tag_serves(solo_book.wtag, want_wtag))
             from = chain_or_slot(from, 0, solo_book.checks, resume, eligible);
     }
     slot_source = from.slot;
@@ -436,7 +436,7 @@ Flow Request::restore() {
         const bool from_book = slot_chain == &solo_book.checks;
         const uint32_t donor_cvec = from_book ? solo_book.cvec : runtime_.bs[(size_t) slot_source].cvec;
         const uint32_t donor_wtag = from_book ? solo_book.wtag : runtime_.bs[(size_t) slot_source].wtag;
-        if ((shared_fork && (donor_cvec != want_cvec || donor_wtag != want_wtag)) ||
+        if ((shared_fork && (donor_cvec != want_cvec || !basalt::core::tag_serves(donor_wtag, want_wtag))) ||
             !runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {
             // Private state may have changed, but a refused fork has not published aliases.
             basalt::log::warn("basalt batch", "restoring slot %d failed (%s); reading the prompt",
@@ -556,12 +556,12 @@ Flow Request::restore() {
     }
     pt.at("ckd", r0);
     runtime_.ckd_finish();
-    if (want_cvec != runtime_.cvec_cached || want_wtag != runtime_.wtag_cached) {
+    if (want_cvec != runtime_.cvec_cached || !basalt::core::tag_serves(runtime_.wtag_cached, want_wtag)) {
         runtime_.live_ok = false;
         runtime_.checks.clear();
         runtime_.cvec_cached = want_cvec;
-        runtime_.wtag_cached = want_wtag;
     }
+    runtime_.wtag_cached = want_wtag;   // better cells it goes on from count as its own mode's from here on
     set_cvec();
     // this request rewrites every cell from `resume` on, so a checkpoint past it (or not on this prompt's
     // path) no longer has its cells; the ones kept are prefixes of both the old tokens and the new

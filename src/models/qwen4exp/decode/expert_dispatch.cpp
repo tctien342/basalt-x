@@ -13,6 +13,7 @@
 #include "basalt/platform/system.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/quantize_act.hpp"
+#include "basalt/models/qwen4exp/kernels/route_mode.hpp"
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include <cuda_runtime.h>
@@ -129,8 +130,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     d.fetch_groups[(size_t) d.layers] = 0;
     const auto c0 = std::chrono::steady_clock::now();
     if (!d.usage.empty())
-        for (int64_t i = 0; i < n_tok * k; ++i)
-            if (ids[i] >= 0 && ids[i] < d.n_expert) d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) ids[i]] += 1.0f;
+        for (int64_t i = 0; i < n_tok * k; ++i) {
+            const int32_t e = ids[i] < -1 ? basalt::kernels::route_left_out(ids[i]) : ids[i];   // one a lossy row left out counts too
+            if (e >= 0 && e < d.n_expert) d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] += 1.0f;
+        }
     if (!d.heat_counts.empty())   // --exp heat_only
         for (int64_t i = 0; i < n_tok * k; ++i)
             if (ids[i] >= 0 && ids[i] < d.n_expert) d.heat_counts[(size_t) d.layers * (size_t) d.n_expert + (size_t) ids[i]] += 1.0f;

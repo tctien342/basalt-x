@@ -25,6 +25,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/native_gdn.cu
   src/models/qwen4exp/kernels/native_gr_postops.cu
   src/models/qwen4exp/kernels/native_router.cu
+  src/models/qwen4exp/kernels/route_mode.cu
   src/models/qwen4exp/kernels/native_gdn_preprocess.cu
   src/models/qwen4exp/kernels/native_qsa.cu
   src/models/qwen4exp/kernels/native_rope.cu
@@ -104,6 +105,7 @@ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp sr
   src/models/qwen4exp/decode/verify/batch_capture.cpp
   src/models/qwen4exp/decode/verify/batch_execution.cpp
   src/models/qwen4exp/decode/verify/loop_window.cpp
+  src/models/qwen4exp/decode/verify/mode_dev.cpp
   src/models/qwen4exp/decode/verify/batch_sessions.cpp
   src/models/qwen4exp/decode/verify/capture.cpp
   src/models/qwen4exp/decode/verify/commit.cpp

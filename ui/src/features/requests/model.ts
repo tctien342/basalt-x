@@ -231,7 +231,7 @@ interface Message {
 interface Body {
   system?: unknown; instructions?: unknown; messages?: unknown; input?: unknown; prompt?: unknown
   temperature?: number; top_p?: number; max_tokens?: number; max_output_tokens?: number; max_completion_tokens?: number
-  reasoning_effort?: string; reasoning?: { effort?: string } | null; response_format?: { type?: string } | null
+  reasoning_effort?: string; quality_mode?: string; reasoning?: { effort?: string } | null; response_format?: { type?: string } | null
 }
 
 export interface Conversation {
@@ -290,11 +290,17 @@ export function conversation(input: string, truncated = false): Conversation | n
   if (typeof body.prompt === "string") turns.push({ kind: "text", who: "Prompt", text: body.prompt })
   const effort = body.reasoning_effort ?? body.reasoning?.effort, max = body.max_output_tokens ?? body.max_completion_tokens ?? body.max_tokens
   const asked = [
-    effort ? `${effort} effort` : "", isNum(max) ? `up to ${int(max)} tokens` : "",
+    effort ? `${effort} effort` : "", body.quality_mode ? `${body.quality_mode} mode` : "", isNum(max) ? `up to ${int(max)} tokens` : "",
     isNum(body.temperature) ? `temperature ${body.temperature}` : "", isNum(body.top_p) ? `top p ${body.top_p}` : "",
     body.response_format?.type ? `${body.response_format.type} answer` : "",
   ].filter(Boolean)
   return { turns: turns.filter((t) => t.text || t.kind === "call"), cut, asked }
+}
+
+/** The mode a request ran in, when it is one that leaves something out. */
+export const lossyMode = (slot?: SlotRow, ended?: MetricsRequest): string => {
+  const mode = slot?.quality_mode ?? ended?.quality_mode
+  return mode && mode !== "quality" ? `${mode} mode` : ""
 }
 
 /** Prose with ``` fences split out: odd parts are code. */

@@ -9,7 +9,7 @@ import { Empty, ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { conversation, copyable, counts, fenced, finishOf, isLive, pretty, rowState, took, when, type Rec, type Turn, type View } from "./model"
+import { conversation, copyable, counts, fenced, finishOf, isLive, lossyMode, pretty, rowState, took, when, type Rec, type Turn, type View } from "./model"
 
 export function Reader({ d, base, slot, ended, view, onView, onCopy }: { d: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest; view: View; onView(v: View): void; onCopy(): void }) {
   const state = rowState(d, slot, ended), tools = d.tools?.length ?? 0
@@ -80,7 +80,7 @@ function Summary({ d, base, slot, ended, state }: { d: Rec; base?: string | null
           {/* a tenth near the top: 99.6% must not read as all of it */}
           <Stat label="From cache" value={isNum(prompt) ? percent(cached, prompt, isNum(cached) && cached < prompt && cached > prompt * 0.99 ? 1 : 0) : NONE} note={cached && isNum(prompt) ? `${int(cached)} tokens` : undefined} />
           <Stat label="First token" value={duration(first)} note={c.read !== null ? `${duration(c.read)} reading` : undefined} />
-          <Stat label="Speed" value={isNum(rate) ? `${fixed(rate, 0)} tok/s` : NONE} tone={live && isNum(rate) ? "text-ember" : undefined} />
+          <Stat label="Speed" value={isNum(rate) ? `${fixed(rate, 0)} tok/s` : NONE} note={lossyMode(slot, ended) || undefined} tone={live && isNum(rate) ? "text-ember" : undefined} />
           <Stat label="Written" value={int(written)} note={c.thinking ? `${int(c.thinking)} thinking` : written !== null ? "tokens" : undefined} />
           <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} />
           <Stat label="Finish" value={live ? NONE : finish?.word ?? NONE} tone={finish?.tone === "warn" ? "text-warn" : finish?.tone === "err" ? "text-err" : undefined} />

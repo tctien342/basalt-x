@@ -48,6 +48,8 @@ struct SessionState {
     basalt::model::LoraWeights lora_w;
     /// Max thinking: this slot's verify rows route the wide expert count in the last layers (Verifier::set_wide).
     bool wide = false;
+    /// The request's quality mode: 0 the model's own routing, 1 balance, 2 performance (kernels/route_mode.hpp).
+    uint8_t quality = 0;
     /// Rope context profile of this slot's conversation (kernels/rope_scaling.hpp): 0 native, 1 the run's scaling.  Its rows'
     /// rotary position words carry it (rope_word), the prompt path rotates by `rope_scaling(rope_prof)`.
     uint8_t rope_prof = 0;

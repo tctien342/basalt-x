@@ -118,6 +118,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         call_open = self.tok.encode("<tool_call>", parse_special=True)   # its opener, where a dropped call resumes
         closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
         sampling = self.with_defaults(sampling)   # the request's own fields win
+        prepared["quality_mode"] = self.quality_mode(sampling)
         if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide")}
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)

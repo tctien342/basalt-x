@@ -159,6 +159,7 @@ public:
     }
     bool looped() const override { return e_.slot_looped(b_); }
     bool loop_refused() const override { return e_.loop_short; }
+    bool mode_refused() const override;
     // (loop_p1 has no seats: the slot reports itself as the holder of one, so the program layer never waits or refuses)
     std::vector<int> loop_seats() const override { return e_.loop_p1_ ? std::vector<int>{b_} : e_.seat_holder_; }
     void loop_release() override { e_.loop_unbind(b_); }
@@ -194,7 +195,7 @@ protected:
     }
     bool batch_forward(const basalt::model::BatchView& v, std::string& err) override;
     bool batch_captured() const override { return false; }
-    bool batch_refused() const override { return e_.loop_short; }
+    bool batch_refused() const override { return e_.loop_short || e_.ver.mode_refused(); }
     void batch_take(const basalt::model::BatchView& v, int i) override;
     const int32_t* batch_draw(const basalt::model::BatchView& v, int i, std::string& err) override;
     // the 2-card split-pipeline hooks: the batch check's staged passes, and serve's two-group pipeline (chain B on, pipe_batch_on)
@@ -233,6 +234,8 @@ private:
     int wide_rows_cap() const override;
     int batch_class() const override;
     void set_think_wide(bool enabled) override;
+    void set_quality_mode(int mode) override;
+    bool has_quality_modes() const override;
     Engine& e_;
     const int b_;
     basalt::core::HeadDraws draws_;

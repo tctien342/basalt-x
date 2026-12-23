@@ -263,6 +263,10 @@ class SamplingKeys(unittest.TestCase):
         self.assertIn("relax=0", self.keys(temperature=1.0, relaxed_drafting=False))
         self.assertIn("relax=0.0", self.keys(temperature=1.0, relaxed_drafting=0))
 
+    def test_quality_mode(self):
+        self.assertEqual([k for m in ("quality", "balance", "performance") for k in self.keys(quality_mode=m)], ["qmode=0", "qmode=1", "qmode=2"])
+        self.assertFalse(self.keys(quality_mode=None))              # the engine's own setting
+
     def test_penalty_window(self):
         self.assertIn("penalty_last_n=64", self.keys(presence_penalty=1.5))
         self.assertIn("penalty_last_n=4096", self.keys(repetition_penalty=1.1, penalty_last_n=4096))
@@ -284,7 +288,7 @@ class SamplingChecked(unittest.TestCase):
                ("top_p", 1.5), ("top_k", -2), ("top_k", 2.5), ("top_k", True), ("min_p", 1.5),
                ("repetition_penalty", 0), ("presence_penalty", float("inf")), ("penalty_last_n", 4097),
                ("penalty_last_n", -1), ("seed", 1.5), ("seed", 2 ** 64), ("relaxed_drafting", 1.5),
-               ("relaxed_drafting", True), ("script_filter", "bogus")]
+               ("relaxed_drafting", True), ("script_filter", "bogus"), ("quality_mode", "fast")]
         for key, value in bad:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, f"^{key}: expected"):
                 checked_sampling({key: value})

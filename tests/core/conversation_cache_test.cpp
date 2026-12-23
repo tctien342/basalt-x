@@ -711,6 +711,26 @@ int run_conversation_cache_test() {
         check(!disabled.put(image({1,2,3})) && !no_slots.put(image({1,2,3})), "disabled cache stores nothing");
         check(disabled.best(a,{},true).tokens == 0, "disabled cache has no matches");
     }
+    {   // quality modes: cells serve requests of their own mode or a lower one, never a higher one
+        check(mode_tag(0, 0) == 0 && mode_tag(77, 0) == 77, "a quality conversation keeps its tag");
+        for (int held = 0; held < 3; ++held)
+            for (int want = 0; want < 3; ++want)
+                for (const uint32_t w : {0u, 77u})
+                    check(tag_serves(mode_tag(w, held), mode_tag(w, want)) == (held <= want) &&
+                              !tag_serves(mode_tag(w, held), mode_tag(w + 1, want)), "a mode serves itself and those below it");
+        ConversationCache modes(1 << 20, 8);
+        const std::vector<int32_t> next{1, 2, 3, 4};
+        const auto park = [&](int mode) { auto s = image({1, 2, 3}); s.wtag = mode_tag(0, mode); return modes.put(std::move(s)); };
+        check(park(2) && modes.best(next, {}, true, mode_tag(0, 2)).tokens == 3, "a performance conversation goes on in performance");
+        check(modes.best(next, {}, true, mode_tag(0, 1)).tokens == 0 && modes.best(next, {}, true).tokens == 0,
+              "... and in no better mode");
+        size_t seen = 0;
+        modes.each_live_ids(true, [&](const std::vector<int32_t>&) { ++seen; });
+        modes.for_each_point(true, [&](const ConversationCheckpoint&) { ++seen; });
+        check(seen == 0 && !modes.covers_park({1, 2, 3}, {}, {}, true), "... nor is a quality prompt respelled or its park skipped by it");
+        check(park(0) && modes.best(next, {}, true).tokens == 3 && modes.best(next, {}, true, mode_tag(0, 2)).tokens == 3,
+              "a quality conversation serves every mode");
+    }
     conversation_cache_slot_cases(a, b);
     std::printf("conversation_cache_test: %d checks passed\n", checks);
     return 0;
