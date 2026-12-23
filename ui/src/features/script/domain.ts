@@ -2,7 +2,8 @@
 import { duration, int, tokens } from "@/lib/format"
 
 /** What the rows are for, and of which source, job or dataset. */
-export interface Place { for: "pack" | "lora"; source?: string; job?: string; repo?: string; config?: string; split?: string }
+/** `at`: behind the facts that a model picked from a source, not before them. */
+export interface Place { for: "pack" | "lora"; at?: "facts"; source?: string; job?: string; repo?: string; config?: string; split?: string }
 /** `batch`: rows that a block with prepare_rows(rows) gets at a time, 0: all. `asks`: of a block that asks a model, how often a row and all rows may. */
 export interface Block { id: string; name: string; text: string; sha?: string; workers: number; batch?: number; asks?: { row: number; run: number }; off?: boolean }
 /** `read`: rows taken from the source at most. */
@@ -37,7 +38,8 @@ export interface Ready { blocks: ReadyBlock[]; flows: Flow[] }
 
 export const BLOCKS_MAX = 20
 
-export const RETURNS: Record<Place["for"], string> = {
+export const RETURNS: Record<Place["for"] | NonNullable<Place["at"]>, string> = {
+  facts: "Each row is a fact that a model picked from the source. Give it back as it is, change its fact, answer, subject or question, or leave it out. Its line on the page must still bear it out, and it is sorted and checked like the others.",
   pack: "At the end a finished fact has subject and answer, and a question with the subject in it or a sentence as fact. Anything longer has text and, if wanted, title, and a model picks the facts from it.",
   lora: "At the end each row has messages (role and content) or text.",
 }

@@ -1345,7 +1345,7 @@ class PackJob(Written):
         self.text = self.written()
 
     def test_a_pack_is_trained_and_kept_off(self):
-        self.assertEqual({k: v for k, v in self.know.detail(self.ident)["pack"].items() if k != "night"}, {"seconds": None, "job": None, "why": None})
+        self.assertEqual({k: v for k, v in self.know.detail(self.ident)["pack"].items() if k != "night"}, {"seconds": None, "job": None, "why": None, "beside": False})
         status, job = self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})
         self.assertEqual((status, job["pack"]), (202, True), job)
         self.assertIn(self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})[0], (202, 409))        # it still waits, or it has begun:

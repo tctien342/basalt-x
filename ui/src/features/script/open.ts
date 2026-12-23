@@ -35,7 +35,7 @@ export function useOpenPage(now: OpenPage | null) {
   useChanged((c) => { if (c.place && latest.current && samePlace(c.place, latest.current.place)) latest.current.showScript?.() })
 }
 
-const PLACE = ["for", "source", "job", "repo", "config", "split"] as const
+const PLACE = ["for", "at", "source", "job", "repo", "config", "split"] as const
 export const samePlace = (a: Place, b: Place): boolean => PLACE.every((k) => (a[k] || "") === (b[k] || ""))
 
 export const changed = (c: Changed) => { for (const f of [...listeners]) f(c) }

@@ -75,6 +75,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
         {!state && older ? <Button size="sm" disabled={locked} onClick={() => setAsking("rollback")}>Roll back to this</Button> : null}
         {state ? null : <Button size="sm" variant="ghost" disabled={locked} onClick={() => setAsking("delete")}>Delete version</Button>}
       </div>
+      {state === "testing" ? <p className="text-sm text-pretty">It is hidden from clients while it is tested. Next: try it and set it live under <Link to="/models/adapters" className="underline underline-offset-3 hover:text-fg-2">Adapters</Link>.</p> : null}
       {version.trained ? <p className="num text-sm text-fg-2">Trained: {partsText(version.trained.parts)}, with {settingsText(version.trained.config)}.</p> : null}
       {report ? <ReportView report={report} />
         : feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>No report: {errorText(feed.error)}</ErrorNote>

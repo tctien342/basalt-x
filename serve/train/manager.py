@@ -17,7 +17,7 @@ from contextlib import closing
 from itertools import islice
 from pathlib import Path
 
-from serve import ROOT, aside, github, hf, prepare, tokens
+from serve import ROOT, aside, blocks, github, hf, prepare, tokens
 from serve.background import PAUSED
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
@@ -116,6 +116,7 @@ class TrainCenter:
 
     def summary(self, job: dict, reg: dict | None = None) -> dict:
         return {**{k: job[k] for k in ("id", "name", "about", "state", "mode", "progress", "created", "updated", "why")}, "pack": is_pack(job),
+                "data": {"source": job["data"].get("source"), "rows": job["data"].get("rows"), "blocks": len(blocks.on(job["data"].get("script"))), "tests": len(job["testset"] or [])},
                 "versions": len(job["versions"]), "adapter": self.adapter_of(job["id"], reg)[0],
                 **({"why": PAUSED} if job["state"] == "evaluating" and self.runner.background.held([self.runner.evaluation_cancel]) else {})}
 
