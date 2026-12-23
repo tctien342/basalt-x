@@ -20,16 +20,16 @@ export function readings(f: Frame): Reading[] {
   return [
     {
       label: "Generating", tone: "text-ember", unit: "tok/s", value: fixed(generating ? l.tok_s : lastDecode?.decode_tok_s), dim: !generating,
-      note: generating ? `Now, over ${active} ${active === 1 ? "slot" : "slots"}` : lastDecode ? "Last request" : "No request yet",
+      note: generating ? `Now, over ${active} ${active === 1 ? "slot" : "slots"}` : lastDecode ? "Last request" : "No request since the start",
     },
     {
       label: "Reading prompts", tone: "text-read", unit: "tok/s", dim: !reading,
       value: int(reading ? l.prefill_tok_s_mean : lastRead ? fresh(lastRead)! / ((lastRead.prompt_ms as number) / 1000) : null),
-      note: reading ? "Now, average of this read" : lastRead ? `Last read: ${tokens(fresh(lastRead))} new tokens in ${duration((lastRead.prompt_ms as number) / 1000)}` : "No read yet",
+      note: reading ? "Now, average of this read" : lastRead ? `Last read: ${tokens(fresh(lastRead))} new tokens in ${duration((lastRead.prompt_ms as number) / 1000)}` : "Nothing read since the start",
     },
     {
       label: "Prompt from cache", value: percent(t?.reused, t?.prompt, 1).replace("%", ""), unit: "%",
-      note: t ? `${tokens(t.reused)} of ${tokens(t.prompt)} tokens, all requests` : "No request yet",
+      note: t ? `${tokens(t.reused)} of ${tokens(t.prompt)} tokens, all requests` : "No request since the start",
     },
     { label: "Slots in use", value: String(active), unit: `of ${total}`, dim: active === 0, note: queued ? `${queued} waiting` : "Nobody is waiting" },
   ]
@@ -59,7 +59,7 @@ export function doing(f: Frame, now = Date.now() / 1000): Doing {
   if (write) return say("Writing", "ember", true, several(write, "answer"), standing, waits)
   if (held) return say("Standing still", "warn", false, standing, "It goes on after your request")
   const last = f.requests[0]?.time
-  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : "No request yet")
+  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : "No request since the start")
 }
 
 /** The four readings of a training. Beside a running engine the first two stay the engine's. Nothing is said that the server does not send. */

@@ -38,7 +38,7 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
   (light, cells of names, deck of the lent card). `feed.ts` turns an engine frame and the training feed into what it shows, and decides which
   training is shown (`show.ts` gives it to the page too, so that picture and words agree); `backdrop.tsx` places it. The canvas must stay
   opaque: on a see-through one some browsers drop light that covers nothing.
-- `src/features/overview`: the page. `readings.ts` works out every figure and the words to the picture (`doing`), `training.tsx` has what stands there while a model is trained. `first.tsx` says where to send the first request, also on the empty Requests page.
+- `src/features/overview`: the page. `readings.ts` works out every figure and the words to the picture (`doing`), `training.tsx` has what stands there while a model is trained. `first.tsx` says where to send the first request, also on the Requests page, while the saved totals count none: the list itself is empty after every start.
 - `src/features`: one folder a page. `src/components/motion`: everything that moves, with its own README. `src/components/ui`: the kit (`failure.tsx`: why the server could not do something, GitHub's limit in the reader's time). `src/api`: the typed client. `src/lib`: helpers.
 
 To add a page: a folder in `src/features`, a route in `src/app/routes.tsx`, an entry in the menu of `src/app/shell.tsx`.

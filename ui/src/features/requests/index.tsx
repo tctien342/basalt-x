@@ -16,7 +16,7 @@ import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
-import { FirstRequest } from "@/features/overview/first"
+import { FirstRequest, neverAsked } from "@/features/overview/first"
 import { aliasName, duration, fixed, int, isNum, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
@@ -108,8 +108,8 @@ export default function RequestsPage() {
     toast("List cleared")
   }
 
-  // nothing was asked yet: how to ask stands in the reader's place, on a phone in the list's
-  const first = feed.data && !all.length && !id && base ? <FirstRequest model={base} className="min-h-0" /> : null
+  // nothing was ever asked: how to ask stands in the reader's place, on a phone in the list's
+  const first = feed.data && !all.length && !id && base && neverAsked(frame) ? <FirstRequest model={base} className="min-h-0" /> : null
   const offline = feed.error ? (feed.error instanceof Error ? feed.error.message : String(feed.error)) : ""
 
   return (
@@ -146,7 +146,7 @@ export default function RequestsPage() {
               <Empty title="No request matches" action={<Button size="sm" onClick={() => { setQuery(""); setParams({}, { replace: true }) }}>Show all requests</Button>}>
                 {query ? `Nothing here contains “${query.trim()}”.` : filter === "running" ? "Nothing is running right now." : "No request has failed."}
               </Empty>
-            ) : <Empty title="No requests yet">Calls to the API appear here as they happen.</Empty>}
+            ) : <Empty title="No requests in the list">Calls to the API appear here as they happen.</Empty>}
           </Panel>
         ) : null}
         {first && wide ? first : wide || id ? (

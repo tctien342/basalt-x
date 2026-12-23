@@ -74,7 +74,7 @@ function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: s
         </div>
         <p className="num flex flex-wrap gap-x-3 border-t border-line pt-2 text-sm text-fg-3">
           {use.slots.length ? use.slots.map((s) => <Status key={s.at} live tone={s.reading ? "read" : "ember"} className="text-fg">{s.reading ? "Reading" : "Writing"} in slot {s.at + 1}{s.rate ? <span className="text-fg-3">{fixed(s.rate, 0)} tok/s</span> : null}</Status>)
-            : use.last ? `Last used ${ago(use.last)}, ${use.asked} of the last ${use.of} requests` : use.of ? `Not among the last ${use.of} requests` : "No requests yet"}
+            : use.last ? `Last used ${ago(use.last)}, ${use.asked} of the last ${use.of} requests` : use.of ? `Not among the last ${use.of} requests` : "No requests since the start"}
         </p>
       </Panel>
     </li>
