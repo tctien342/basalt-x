@@ -12,6 +12,8 @@ test("after a restart the list is empty but the kept total says that something w
   const frame = (requests: object[], ever?: number) => ({ requests, totals: { requests: ever } }) as unknown as Frame
   expect(neverAsked(frame([], 0))).toBe(true)
   expect(neverAsked(frame([], 2970))).toBe(false)
-  expect(neverAsked(frame([{ id: "r_0001" }], 0))).toBe(false)
+  expect(neverAsked(frame([{ id: "r_0001", path: "/v1/messages" }], 1))).toBe(false)
+  expect(neverAsked(frame([{ id: "r_0001", path: null }], 1))).toBe(true)
+  expect(neverAsked(frame([{ id: "r_2971", path: null }], 2971))).toBe(false)
   expect(neverAsked(frame([]))).toBe(false)
 })

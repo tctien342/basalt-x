@@ -8,10 +8,19 @@ import { doing, goesOn, last60, messageNow, range, readings, room, smooth, train
 const frame = (over: object) => ({ engine: {}, live: { state: "idle", slots: { active: 0, total: 4 } }, requests: [], experts_map: null, gaps: null, ...over }) as unknown as Frame
 
 test("idle shows the last request, and a tiny read does not count as reading speed", () => {
-  const f = frame({ requests: [{ decode_tok_s: 80, prompt_tokens: 100, reused: 90, prompt_ms: 1 }, { decode_tok_s: 60, prompt_tokens: 3000, reused: 1000, prompt_ms: 1000 }] })
+  const f = frame({ requests: [{ decode_tok_s: 80, output_tokens: 200, prompt_tokens: 100, reused: 90, prompt_ms: 1 }, { decode_tok_s: 60, prompt_tokens: 3000, reused: 1000, prompt_ms: 1000 }] })
   const [gen, read] = readings(f)
-  expect([gen.value, gen.note, gen.dim]).toEqual(["80.0", "Last request", true])
+  expect([gen.value, gen.note, gen.dim]).toEqual(["80.0", "Last answer", true])
   expect(read.value).toBe("2,000")
+})
+test("the server's own warm start and an answer of a few tokens are no headline", () => {
+  const warm = { path: null, time: 990, decode_tok_s: 43.5, output_tokens: 1, prompt_tokens: 9000, reused: 0, prompt_ms: 9000 }
+  const said = (...requests: object[]) => { const f = frame({ requests }), [gen, read] = readings(f); return [gen.value, gen.note, read.value, doing(f, 1000).detail] }
+  const short = { path: "/v1/messages", time: 940, decode_tok_s: 20, output_tokens: 15, prompt_tokens: 10, reused: 0, prompt_ms: 1 }
+  expect(said(warm, short, { ...short, time: 900, decode_tok_s: 60, output_tokens: 16 })).toEqual(["60.0", "Last answer", "–", "Last request 1 min ago"])
+  expect(said(warm, short).slice(0, 2)).toEqual(["–", "No answer long enough to tell"])
+  expect(said(warm)).toEqual(["–", "Only warm starts lately", "–", "Only warm starts lately"])
+  expect(said()[1]).toBe("No request since the start")
 })
 test("a slot that reads beside a generating one counts as reading now", () => {
   const f = frame({ live: { state: "generating", tok_s: 120, prefill_tok_s_mean: 900, slots: { active: 2, total: 4 } }, slots: [{ state: "decoding" }, { state: "prefill" }] })

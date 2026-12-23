@@ -41,6 +41,7 @@ test("loading shows its percentage", () => {
 })
 test("machine facts leave out what the engine does not say and what a setting already says", () => {
   const facts = (engine: object) => Object.fromEntries(machineFacts(frame({ engine: { model: "m", quant: "Q5_K", ...engine } })).map((f) => [f.label, f.value]))
+  expect("Quantisation" in facts({ quant: "Unknown" })).toBe(false)
   expect(facts({ batch_slots: 4, batch_slots_asked: 4 })).toEqual({ Quantisation: "Q5_K" })
   expect(facts({ batch_slots: 3, batch_slots_asked: 4 })).toEqual({ Quantisation: "Q5_K", "Conversations at the same time": "3" })
   expect(shortCpu("Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz")).toBe("Intel Xeon E5-2683 v4")

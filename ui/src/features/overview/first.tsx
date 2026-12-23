@@ -5,14 +5,16 @@ import type { Frame } from "@/app/engine"
 import { IconButton } from "@/components/ui/button"
 import { Panel } from "@/components/ui/panel"
 import { copyText } from "@/features/engine/copy"
+import { clientRequests } from "@/lib/requests"
 import { getSessionKey } from "@/lib/storage"
 
 /** The line to try the engine with from a terminal. A key is named, never printed. */
 export const curlFor = (origin: string, model: string, key: boolean): string =>
   `curl ${origin}/v1/chat/completions -H "Content-Type: application/json"${key ? ' -H "Authorization: Bearer $KEY"' : ""} -d '${JSON.stringify({ model, messages: [{ role: "user", content: "Hello" }] })}'`
 
-/** Nothing was ever asked. The server's list of requests begins anew with every start; its totals are kept in a file, so they say whether there was one before. */
-export const neverAsked = (f: Frame): boolean => !f.requests.length && f.totals?.requests === 0
+/** Nothing was ever asked. The server's list of requests begins anew with every start; its totals are kept in a file, so they say whether there was one before.
+ * They count the server's own warm starts too, so all of them must be in the list. */
+export const neverAsked = (f: Frame): boolean => !clientRequests(f.requests).length && f.totals?.requests === f.requests.length
 
 /** In the place of the list of requests while there never was one: where to send the first one. */
 export function FirstRequest({ model, className }: { model: string; className?: string }) {

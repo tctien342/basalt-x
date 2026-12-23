@@ -1,5 +1,6 @@
 /** Which alias is at work now and how often the last requests asked for it. No React. */
 import type { MetricsRequest, SlotRow } from "@/api/types"
+import { clientRequests } from "@/lib/requests"
 
 export interface Use {
   /** The slots that answer for it now, by their place (0 = slot 1). */
@@ -9,10 +10,10 @@ export interface Use {
 }
 
 export function useOf(name: string, slots: readonly SlotRow[] | undefined, requests: readonly MetricsRequest[] | undefined): Use {
-  const mine = (requests ?? []).filter((r) => r.model === name)
+  const all = clientRequests(requests), mine = all.filter((r) => r.model === name)
   return {
     slots: (slots ?? []).flatMap((s, at) => (s.is_processing && s.model === name ? [{ at, reading: s.state === "prefill", rate: s.state === "prefill" ? null : s.tok_s ?? null }] : [])),
-    asked: mine.length, of: requests?.length ?? 0, last: mine.reduce<number | null>((t, r) => Math.max(t ?? 0, r.time ?? 0) || null, null),
+    asked: mine.length, of: all.length, last: mine.reduce<number | null>((t, r) => Math.max(t ?? 0, r.time ?? 0) || null, null),
   }
 }
 
