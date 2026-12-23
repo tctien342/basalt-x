@@ -60,7 +60,7 @@ def _why(e):
 _one = threading.Lock()
 def _next():
     line = _in.readline()
-    return json.loads(line) if line else os._exit(0)
+    return json.loads(line, parse_constant=lambda _: None) if line else os._exit(0)        # NaN: an empty cell of a table of numbers
 def ask(prompt, system=None, schema=None, max_tokens=1000):
     with _one:
         _say({"ask": {"prompt": prompt, "system": system, "schema": schema, "max_tokens": max_tokens}})

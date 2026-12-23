@@ -282,6 +282,12 @@ export function asTurns(row: Record<string, unknown>, m: Mapping): Record<string
 }
 export const ACCEPTED = [".jsonl", ".json", ".csv", ".parquet", ".txt"]
 
+/** A job that never ran has nothing to count, plot or test. */
+export function hasRun(job: JobDetail): boolean {
+  const lines = curve(job.metrics)
+  return ["running", "evaluating", "pausing"].includes(job.state) || (job.trainer?.step ?? job.progress?.step) != null || lines.steps.length > 0 || job.versions.length > 0
+}
+
 /** The way of a job's rows on one strip. `step`: opens a step of the setup. */
 export function wayOf(job: JobDetail, step?: (to: "data" | "test") => void): Stage[] {
   const d = job.data, some = every(d?.script).filter((b) => !b.off).length, made = d?.prepared, word = stateWord(job.state, job.mode), n = (job.prompts ?? []).length
@@ -292,8 +298,8 @@ export function wayOf(job: JobDetail, step?: (to: "data" | "test") => void): Sta
     { id: "blocks", name: "Blocks", go: data, tone: !some ? "neutral" : made?.failed ? "warn" : "ok", out: made?.out, note: some ? `${int(some)} ${some === 1 ? "block" : "blocks"}${made ? `, ${int(made.out)} out` : ""}` : "none, rows go through as they are" },
     { id: "split", name: "Check and split", go: data, live: job.state === "preparing", tone: rows !== undefined ? "ok" : "neutral", out: rows, note: rows !== undefined ? `${int(d?.train ?? 0)} to learn from, ${int(d?.eval ?? 0)} to check` : "not prepared yet" },
     { id: "test", name: "Test set", go: step && (() => step("test")), tone: n ? "ok" : "neutral", note: n ? `${int(n)} prompts` : "none of its own" },
-    { id: "train", name: "Training", go: "run", tone: word.tone, live: word.live, note: job.state === "running" && total ? `step ${int(p?.step ?? 0)} of ${int(total)}` : word.word.toLowerCase() },
-    { id: "report", name: "Test", go: "versions", tone: best?.report ? "ok" : "neutral", note: judge ? `better in ${int(judge.win)}, worse in ${int(judge.loss)}` : best ? "no report" : "after the training" },
+    { id: "train", name: "Training", go: hasRun(job) ? "run" : undefined, tone: word.tone, live: word.live, note: job.state === "running" && total ? `step ${int(p?.step ?? 0)} of ${int(total)}` : word.word.toLowerCase() },
+    { id: "report", name: "Test", go: best ? "versions" : undefined, tone: best?.report ? "ok" : "neutral", note: judge ? `better in ${int(judge.win)}, worse in ${int(judge.loss)}` : best ? "no report" : "after the training" },
     { id: "use", name: "In use", go: job.adapter ? "versions" : undefined, tone: job.adapter ? "ok" : "neutral", note: job.adapter ? `in the library as ${job.adapter}` : "not in the library yet" },
   ]
 }

@@ -106,7 +106,7 @@ describe("the flow of blocks", () => {
     expect(code().value).toBe('def prepare(row):\n    return {**row, "question": row["q"], "answer": row["body"]}\n')
     expect(startBlock("lora", { messages: "messages" })).toEqual([])
     expect(startBlock("lora", { user: "a", assistant: "b" })[0].text).toContain('{"role": "assistant", "content": row["b"]},')
-    expect(startBlock("lora", { user: "a", input: "it's", assistant: "b" })[0].text).toContain(`{"role": "user", "content": f"{row['a']}\\n\\n{row['it\\'s'] or ''}".strip()},`)
+    expect(startBlock("lora", { user: "a", input: "it's", assistant: "b" })[0].text).toContain(`{"role": "user", "content": f"{row['a'] or ''}\\n\\n{row['it\\'s'] or ''}".strip()},`)
     expect(startBlock("lora", { messages: "conversations" })[0].text).toContain('"messages": row["conversations"]')
   })
   it("goes to the block that broke, and shows a full run as it goes", async () => {

@@ -41,6 +41,11 @@ class Model:
 class Ready(unittest.TestCase):
     done: set = set()
 
+    def fails(self, ident, rows, **settings):
+        with self.assertRaises((AssertionError, prepare.ScriptError)) as said:
+            self.go(ident, rows, **settings)
+        return str(said.exception)
+
     def go(self, ident, rows, **settings):
         """The block with some of its settings changed, as the page changes them: the value in its line."""
         Ready.done.add(ident)
@@ -145,6 +150,130 @@ class Ready(unittest.TestCase):
         self.assertEqual(self.go("score", [{"text": "good"}, {"text": "poor"}]), [{"text": "good", "points": 5}])
         self.assertEqual([r["question"] for r in self.go("other-ways", [{"question": "one", "answer": "a"}], WAYS=2)], ["one", "1", "2"])
         self.assertEqual(data.made_messages(self.go("ask-chats", [{"text": LONG}])[0])[1]["content"], "a town")
+
+    # -- rows as they really come: empty, missing and odd values, code, ShareGPT, Vietnamese --
+    CODE = "def f(x):\n    if x < 3 and y > 2:\n        return vector<int>(x)  # xong"
+    NAN = float("nan")
+
+    def share(self, *texts, system=None):
+        return ([{"from": "system", "value": system}] if system else []) + [{"from": "gpt" if n % 2 else "human", "value": t} for n, t in enumerate(texts)]
+
+    def test_clean_leaves_code_alone(self):
+        for text in (self.CODE, f"Chạy thử:\n```python\n{self.CODE}\n\n\n\nx  =  1\n```\nxong", "`a  <b>  c` và <think>nghĩ</think> xong", "    indented\n  less\nnone", "if a < b and c > d: Map<String, List<T>>"):
+            self.assertEqual(self.go("clean", [{"text": text}])[0]["text"], text)
+        got = self.go("clean", [{"text": t} for t in ("<ul><li>Hà Nội</li><li>Huế &lt;3</li></ul>", "<b>Đậm</b>đặc <!-- ẩn --><script>x()</script>", "[Trang](https://a.vn/b) và ![h](h.png) https://a.vn/c, xong", "<td>a</td><td>b</td>")])
+        self.assertEqual([r["text"] for r in got], ["Hà Nội\nHuế <3", "Đậmđặc", "Trang và , xong", "a b"])
+        self.assertEqual(self.go("clean", [{"text": "a https://b.c"}], LINKS=False)[0]["text"], "a https://b.c")
+        odd = [{"text": None}, {"text": 5}, {"n": 1}, {"text": ""}]
+        self.assertEqual(self.go("clean", odd), odd)
+        tool = [{"role": "assistant", "content": None, "tool_calls": [1]}, {"role": "tool", "content": "<b>x</b>"}]
+        self.assertEqual(self.go("clean", [{"messages": tool}], COLUMN="messages")[0]["messages"], [tool[0], {"role": "tool", "content": "x"}])
+
+    def test_sharegpt_chats(self):
+        chat, roles = {"messages": self.share("Câu hỏi", "Trả lời", "Nữa", "Đây", system="Cũ")}, lambda rows: [[m.get("role") for m in r["messages"]] for r in rows]
+        got = self.go("system", [chat], TEXT="Mới")
+        self.assertEqual((roles(got), got[0]["messages"][0]["content"], len(data.made_messages(got[0]))), ([["system", "user", "assistant", "user", "assistant"]], "Mới", 5))
+        self.assertEqual(self.go("system", [chat], ONLY_MISSING=True)[0]["messages"][0], {"role": "system", "content": "Cũ"})
+        got = self.go("turns", [chat], MOST=1)
+        self.assertEqual((roles(got), got[0]["messages"][-1]["content"]), ([["system", "user", "assistant"]], "Trả lời"))
+        self.assertEqual([m["content"] for m in self.go("rewrite", [chat], COLUMN="messages")[0]["messages"]], ["Cũ", "Câu hỏi", "[Trả lời]", "Nữa", "[Đây]"])
+        got = self.go("other-ways", [chat], COLUMN="messages", WAYS=1)
+        self.assertEqual([[m["content"] for m in data.made_messages(r)] for r in got], [["Cũ", "Câu hỏi", "Trả lời", "Nữa", "Đây"], ["Cũ", "1", "Trả lời", "Nữa", "Đây"]])
+        self.assertEqual([m["value"] for m in self.go("translate", [chat], COLUMN="messages")[0]["messages"]][:2], ["[Cũ]", "[Câu hỏi]"])
+        for ident in ("clean", "private", "length", "pattern", "judge", "score", "label", "doubles", "near"):
+            some = {} if ident in ("clean", "private") else {"judge": {}, "score": {}, "label": {}}.get(ident, {})
+            rows = [{"messages": self.share("Câu hỏi good", "Trả lời " + VI)}]
+            got = self.go(ident, rows, COLUMN="messages", **some)
+            self.assertEqual([r["messages"] for r in got], [rows[0]["messages"]], ident)
+        self.assertEqual(self.go("system", [{"messages": None}]) + self.go("turns", [{"messages": None}]), [])
+
+    def test_an_empty_cell_is_no_text(self):
+        for bad in (None, "", " \n", self.NAN):
+            self.assertEqual(self.go("chats", [{"question": "Hỏi", "answer": bad}, {"question": bad, "answer": "Đáp"}]), [], bad)
+            self.assertEqual(self.go("texts", [{"text": bad}, {}]) + self.go("ask-facts", [{"title": bad, "text": "x"}, {"title": "x", "text": bad}]) + self.go("ask-chats", [{"text": bad}]), [], bad)
+            self.assertEqual(self.go("facts", [{"title": "Selm", "author": bad}, {"title": bad, "author": "x"}]), [], bad)
+            self.assertEqual([self.go(i, [{"text": bad}, {}]) for i in ("judge", "label", "score")], [[], [], []], bad)
+        self.assertEqual(self.go("facts", [{"title": "Sao Kim", "author": 0, "kind": None}], QUESTION="{title} có mấy mặt trăng?"), [{"subject": "Sao Kim", "question": "Sao Kim có mấy mặt trăng?", "answer": "0"}])
+        self.assertEqual(self.go("facts", [{"title": "Sao Kim", "author": "x", "kind": None}], QUESTION="{title} {kind}?"), [])
+        self.assertEqual(self.go("chats", [{"question": "q", "answer": "a", "s": None}], SYSTEM="s")[0]["messages"][0]["role"], "user")
+        self.assertEqual(self.go("texts", [{"text": "x", "title": self.NAN}]), [{"title": "", "text": "x"}])
+        self.assertEqual(self.go("other-ways", [{"question": None}, {"question": "x" * 9000}, {}]), [{"question": None}, {"question": "x" * 9000}, {}])
+        self.assertEqual(self.go("value", [{"category": self.NAN}, {"category": 3}, {}], LEAST="2"), [{"category": 3}])
+
+    def test_doubles_by_what_is_said(self):
+        rule = " ".join(f"luật{n}" for n in range(200))
+        chats = [{"messages": self.share(q, a, system=rule)} for q, a in (("Thủ đô của Pháp là gì", "Là Paris"), ("Hai cộng hai bằng mấy", "Bằng bốn"), ("Viết một bài thơ", "Mưa rơi trên phố cũ"))]
+        self.assertEqual(len(self.go("near", chats, COLUMN="messages")), 3)
+        self.assertEqual(len(self.go("near", chats + chats[:1], COLUMN="messages")), 3)
+        bare = [{"title": "a"}, {"title": "b"}, {"text": None}, {"text": " "}]
+        self.assertEqual((self.go("near", bare), self.go("doubles", bare)), (bare, bare))
+        self.assertEqual(len(self.go("near", [{"text": self.CODE}, {"text": self.CODE + "\n"}, {"text": VI}])), 2)
+
+    def test_personal_data(self):
+        hide = lambda *texts: [r["text"] for r in self.go("private", [{"text": t} for t in texts])]
+        self.assertEqual(hide("Gọi 0912345678 hoặc +84912345678, 0912.345.678, 0912 345 678, (028) 3823 4567 hay +1-202-555-0123 nhé.", "Năm 2021. 0912345678 là số mới; 415-555-2671", "0084 912 345 678 0912345679"),
+                         ["Gọi [phone] hoặc [phone], [phone], [phone], [phone] hay [phone] nhé.", "Năm 2021. [phone] là số mới; [phone]", "[phone] [phone]"])
+        self.assertEqual(hide("IP 2001:db8::8a2e:370:7334 và fe80::1ff:fe23:4567:890a, 10.0.0.1:80. AKIAIOSFODNN7EXAMPLE, ghp_abcdefghijklmnop1234, thẻ 4111 1111 1111 1111, thư hà.anh@ví-dụ.vn"),
+                         ["IP [address] và [address], [address]:80. [key], [key], thẻ [card], thư [email]"])
+        fine = ("Trong 2021 2022 2023 2024 bán 1 234 567 890 cái", "lúc 12:30:45 ngày 23.12.2026 18.30 hoặc 2026-12-23 18", "x[::2], a::b, std::vector, 3.14159265358979 và 0.0912345678", "bits 0010110011010, id 1234567890, v1.2.3, 5 10 15 20 25 30 35", self.CODE, "12 34 56 78 90 11 22")
+        self.assertEqual(hide(*fine), list(fine))
+        chat = [{"role": "user", "content": "số 0912345678"}, {"role": "assistant", "content": None, "tool_calls": [1]}, {"role": "user", "content": [{"type": "text"}]}]
+        self.assertEqual(self.go("private", [{"messages": chat}], COLUMN="messages")[0]["messages"], [{"role": "user", "content": "số [phone]"}, *chat[1:]])
+        odd = [{"text": None}, {"text": 912345678}, {"n": 1}]
+        self.assertEqual(self.go("private", odd), odd)
+
+    def test_join_by_key_alone(self):
+        rows = [{"id": 1, "t": "a\nb"}, {"t": "x"}, {"id": 1, "t": "a\nb"}, {"id": None, "t": "y"}, {"id": self.NAN, "t": "z"}, {"id": "1", "t": "b", "u": None}, {"id": 1, "u": "Huế"}]
+        got = self.go("join", rows)
+        self.assertEqual((got[0], [r["t"] for r in got[1:]]), ({"id": 1, "t": "a\nb\nb", "u": "Huế"}, ["x", "y", "z"]))
+        self.assertIsNone(got[3]["id"])                                                           # an empty number in any column stops no row
+        self.assertEqual(self.go("join", [{"id": 1, "t": "a"}, {"id": 1, "t": "b"}], BETWEEN=""), [{"id": 1, "t": "ab"}])
+
+    def test_a_long_text_is_asked_in_pieces(self):
+        text = "\n".join(f"Đoạn {n}: " + "từ " * 400 for n in range(8)) + "HẾT\n"
+        for ident in ("translate", "rewrite"):
+            got = self.go(ident, [{"text": text}])[0]["text"]
+            self.assertGreater(got.count("["), 1)
+            self.assertEqual(got.replace("[", "").replace("]", ""), text)
+            self.assertEqual(self.go(ident, [{"text": 5}, {"text": None}, {}]), [{"text": 5}])
+        tool = [{"role": "tool", "content": '{"a": 1}'}, {"role": "assistant", "content": None}, {"role": "assistant", "content": "Xong"}]
+        self.assertEqual([m["content"] for m in self.go("translate", [{"m": tool}], COLUMN="m")[0]["m"]], ['{"a": 1}', None, "[Xong]"])
+
+    def test_short_texts_have_a_language(self):
+        says = {"en": ("How do I sort a list in Python?", "What is the capital of Spain?", "Can you help me with this?"), "es": ("¿Cuál es la capital de España?", "¿Cómo se dice esto en inglés?"), "vi": ("Làm thế nào để sắp xếp danh sách?", "Xin chào, bạn khỏe không?"),
+                "fr": ("Quelle est la capitale de la France ?",), "de": ("Wie sortiere ich eine Liste?",), "pt": ("Qual é a capital do Brasil?",), "it": ("Qual è la capitale della Spagna?",), "id": ("Bagaimana cara mengurutkan daftar ini?",), "ja": ("リストを並べ替える方法は？",)}
+        rows = [{"text": t} for some in says.values() for t in some]
+        for lang, some in says.items():
+            self.assertEqual([r["text"] for r in self.go("language", rows, LANGUAGE=lang)], list(some), lang)
+        self.assertEqual([len(self.go("language", [{"text": "42"}, {"text": None}, {}, {"text": VI}], UNSURE=on)) for on in (False, True)], [0, 3])
+        self.assertEqual(len(self.go("language", [{"messages": self.share(VI, VI, system=LONG)}], COLUMN="messages", LANGUAGE="vi")), 1)
+
+    def test_pieces_entries_and_parts(self):
+        code = "\n".join(f"    dòng_{n} = {n}" for n in range(60))
+        parts = [p["text"] for p in self.go("cut", [{"text": code}], MOST=200)]
+        self.assertEqual("\n".join(parts), code)                                                  # whole lines, with what stands before them
+        chat = {"text": self.share("a", "b")}
+        self.assertEqual(self.go("cut", [chat, {"text": None}, {}, {"text": ""}, {"text": "a\r\n\r\nb"}]), [chat, {"text": "a\n\nb"}])
+        self.assertIn("at least 100", self.fails("cut", [{"text": "abc"}], MOST=0))
+        self.assertEqual(len(self.go("unpack", [{"text": list(range(200))}, {"text": None}, {}, {"text": []}])), 200)
+        self.assertIn("200", self.fails("unpack", [{"text": list(range(300))}]))
+        self.assertEqual(self.go("part", [{"text": "abc"}, {"text": "axbc"}], PATTERN="a(x)?bc"), [{"text": "axbc", "answer": "x"}])
+        self.assertEqual(self.go("part", [{"text": None}, {}]), [])
+        self.assertEqual(self.go("part", [{"text": ["Tính", "#### 5"]}])[0]["answer"], "5")
+        self.assertIn("LABELS", self.fails("label", [{"text": "a"}], LABELS=" , "))
+
+    def test_a_few_rows_are_held_back(self):
+        self.assertEqual([sum(r["held_out"] for r in self.go("held", [{"n": n} for n in range(some)])) for some in (0, 1, 2, 4)], [0, 0, 1, 1])
+        self.assertEqual(sum(r["held_out"] for r in self.go("held", [{"n": n} for n in range(4)], PERCENT=0)), 0)
+        self.assertIn("no row has a column who", self.fails("held", [{"n": 1}, {"n": 2}], BY="who"))
+
+    def test_code_and_vietnamese_go_through_every_block(self):
+        """What a block does not mean to change comes out letter for letter."""
+        row = {"text": self.CODE + "\n" + VI, "title": "Selm", "id": 1, "category": "khó", "question": "Hỏi?", "answer": "Đáp", "n": None}
+        for ident, some in {"rename": {"NAMES": "x: y"}, "template": {"INTO": "neu"}, "part": {"NEEDED": False}, "length": {}, "pattern": {}, "value": {"IS": "khó"}, "language": {"LANGUAGE": "vi"}, "doubles": {}, "near": {}, "sample": {}, "balance": {}, "join": {}, "shuffle": {}, "clean": {}, "private": {},
+                            "label": {}, "chats": {}, "held": {}, "own": {}, "own-rows": {}, "cut": {}, "other-ways": {}}.items():
+            got = self.go(ident, [row], **some)
+            self.assertEqual({k: got[0].get(k) for k in row}, {**row, **({"category": "easy"} if ident == "label" else {})}, ident)
 
     def test_the_empty_ones(self):
         self.assertEqual((self.go("own", [{"n": 1}]), self.go("own-rows", [{"n": 1}])), ([{"n": 1}], [{"n": 1}]))

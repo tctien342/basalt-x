@@ -12,7 +12,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits"
-import { canSetUp, curve, fromText, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
+import { canSetUp, curve, fromText, hasRun, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Way } from "@/features/script"
 import { Setup } from "./Setup"
@@ -130,9 +130,7 @@ function Run({ job }: { job: JobDetail }) {
   ]
   const memory = [p.vram_mib?.length ? `cards ${p.vram_mib.map((m) => `${gib(m * 1024 ** 2)} GiB`).join(" and ")}` : "", p.ram_mib ? `${gib(p.ram_mib * 1024 ** 2)} GiB of RAM` : ""].filter(Boolean).join(", ")
   const said = why ? <p role="status" className={job.state === "failed" ? "mb-3 rounded-md bg-err/10 px-3 py-2 text-sm text-err [overflow-wrap:anywhere]" : "mb-3 text-sm text-fg-2 [overflow-wrap:anywhere]"}>{why}</p> : null
-  // A job that never ran has nothing to count or plot: only why it waits, or why it did not start.
-  const ran = moving || job.state === "pausing" || p.step != null || lines.steps.length > 0 || job.versions.length > 0
-  if (!ran) return said
+  if (!hasRun(job)) return said          // only why it waits, or why it did not start
   return (
     <Panel title="Run" note={p.epoch ? `Pass ${Math.floor(p.epoch * 10) / 10} of the data` : undefined}>
       {said}
