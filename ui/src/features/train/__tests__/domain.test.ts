@@ -33,6 +33,7 @@ describe("training jobs", () => {
     expect(settingsText(CONFIG)).toBe("rank 16, alpha 32, learning rate 0.0001, 3 passes, batch 1,024 tokens × 4, examples up to 4,096 tokens")
     expect(planText(PLAN)).toMatch(/^About 2.* of training, 290 steps at 136 tokens a second$/)
     expect(planText({ ...PLAN, seconds: null, tok_s: null })).toContain("no training speed has been measured here")
+    expect(planText({ ...PLAN, measured: false })).toMatch(/290 steps at 136 tokens a second, the usual speed here: this trainer has not run yet$/)
     expect(planText({ ...PLAN, steps: null })).toContain("not prepared")
   })
   it("guesses the columns and shows a row as the chat it becomes", () => {
