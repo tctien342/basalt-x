@@ -90,7 +90,7 @@ def test_names_learn_and_leave(tmp_path, small, monkeypatch):
     report = json.loads((d / "versions" / "v1" / "report.json").read_text())
     names = report["each"]
     print([(n["passes"], n["loss"], n["new_wordings_before"], n["new_wordings"]) for n in names], [r[0] for r in seen])
-    assert report["ended"] == "all names learnt" and report["names"] == {"all": 3, "learnt": 3, "missed": [], "weak": []} and all(n["loss"] < 9.6 and not n["weak"] for n in names)
+    assert report["ended"] == "all names memorised" and report["names"] == {"all": 3, "learnt": 3, "missed": [], "weak": []} and all(n["loss"] < 9.6 and not n["weak"] for n in names)
     assert len({n["passes"] for n in names}) > 1 and len(seen[-1][0]) == 0 and all(n["new_wordings"] != n["new_wordings_before"] for n in names)
     first = min(range(3), key=lambda i: names[i]["passes"])
     assert torch.equal(seen[names[first]["passes"]][1][first], t.lora.free[first])                             # learnt: nothing moves it again
@@ -131,7 +131,7 @@ def test_a_learnt_name_that_reads_a_moving_row_is_looked_at_again(tmp_path, smal
     assert t.round["names"] == [0, 1]
     t.names[1].update(learnt=True)
     t.names[0].update(learnt=True)
-    assert t._open() == [] and t._enough() == "all names learnt"
+    assert t._open() == [] and t._enough() == "all names memorised"
 
 
 def test_pause_in_a_round_changes_nothing(tmp_path, small):
