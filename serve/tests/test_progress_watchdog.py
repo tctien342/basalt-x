@@ -511,7 +511,7 @@ class SlotReaderProgressTest(unittest.TestCase):
         e.lines = queue.Queue()
         e.prompt_q = queue.Queue()
         e.trace_q = queue.Queue()
-        e.cache_q = queue.Queue()
+        e.cache_q, e.lora_q, e.set_q = queue.Queue(), queue.Queue(), queue.Queue()
         e.slot_q = [queue.Queue()]
         e.console = types.SimpleNamespace(feed=lambda line: None)
         e.conversation = {}
