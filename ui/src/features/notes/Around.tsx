@@ -8,7 +8,7 @@ import { catLabel, kindLabel, orbit } from "./model"
 const SIZE = 240, MID = SIZE / 2
 
 /** The notes closest in meaning, as a picture: this note in the middle, the closest one next to it, the others further out in turn. */
-export function Around({ around, href, className }: { around: NoteAround[]; href(id: string): string; className?: string }) {
+export function Around({ around, similar, href, className }: { around: NoteAround[]; /** The one the list calls similar. */ similar?: string; href(id: string): string; className?: string }) {
   const [lit, setLit] = useState<number | null>(null)
   const at = orbit(around.map((n) => n.score)).map(({ angle, r }) => ({ x: MID + Math.cos(angle) * r, y: MID + Math.sin(angle) * r }))
   const point = (i: number) => ({ onPointerEnter: () => setLit(i), onPointerLeave: () => setLit(null), onFocus: () => setLit(i), onBlur: () => setLit(null) })
@@ -36,7 +36,7 @@ export function Around({ around, href, className }: { around: NoteAround[]; href
               <Link to={href(n.id)} {...point(i)} className={cn("flex gap-2.5 rounded-md px-2 py-1.5 -outline-offset-2 transition-colors", lit === i && "bg-hover")}>
                 <span aria-hidden="true" className={cn("num w-3 shrink-0 text-sm", lit === i ? "text-ember" : "text-fg-3")}>{i + 1}</span>
                 <span className="min-w-0"><span className="line-clamp-2 text-sm break-words">{n.title || "(untitled)"}</span>
-                  <span className="block text-sm text-fg-3">{kindLabel(n.kind)} in {catLabel(n.category)}</span></span>
+                  <span className="block text-sm text-fg-3">{kindLabel(n.kind)} in {catLabel(n.category)}{n.id === similar ? ", similar" : ""}</span></span>
               </Link>
             </li>
           ))}

@@ -60,7 +60,7 @@ export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore
           <p className="num mt-4 flex flex-wrap gap-x-4 text-sm text-fg-3" title={`Updated ${dateTime(n.updated)}`}>{facts.map((f) => <span key={f}>{f}</span>)}</p>
           {isStale(n) ? <p className="mt-2 text-sm text-warn">No agent has used this note in {STALE_DAYS} days or more. Is it still right?</p> : null}
         </div>
-        {n.around?.length ? <Around around={n.around} href={href} className="border-t border-line pt-4 @4xl:row-span-2 @4xl:border-0 @4xl:pt-0" /> : null}
+        {n.around?.length ? <Around around={n.around} similar={n.near?.id} href={href} className="border-t border-line pt-4 @4xl:row-span-2 @4xl:border-0 @4xl:pt-0" /> : null}
         {n.history?.length ? <div className="min-w-0 max-w-[70ch] border-t border-line pt-4"><Life key={n.history[0].rev} revisions={n.history} alias={n.alias} onRevert={onRevert} /></div> : null}
       </div>
       <DeleteDialog open={deleting} onOpenChange={setDeleting} title={n.title ?? n.id ?? ""} onDelete={onDelete} />
