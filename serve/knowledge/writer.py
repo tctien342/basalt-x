@@ -1,6 +1,6 @@
 """Writes the learning text of the sources (serve/knowledge/corpus.py) with the model that serves here, beside its owner: a request drops
 the calls in progress, and they are made again when the engine is idle. One source at a time. The writer
-picks candidates from every section; the engine is asked what it knows of them without a pack; from the rest `corpus.choose` takes the best; the checker compares these with their
+picks candidates from every section; the engine sorts them, in one conversation that first asks it for them without the page: what it knows, and what is not worth learning; from the rest `corpus.choose` takes the best; the checker compares these with their
 sections, and what falls out is replaced by the next best; then come the wordings. What is finished is kept by the page text's checksum, so an interrupted run goes on, and of a page that changed
 only the changed lines are read again: a fact goes with its line."""
 from __future__ import annotations
@@ -33,7 +33,7 @@ AWAY_S = 30.0                       # until an endpoint that did not answer is a
 SUBJECT_MAX = 60
 NAME_TOKENS = 3                     # a pack finds a fact by the last three tokens up to the end of its name: a shorter one is another row with every word before it
 COMMON = (20, 0.1)                  # a name in more sections than these, and in more than this share of them, would wake the pack at most questions
-STATES = ("in", "look", "weak", "left", "known", "same", "dropped")        # of a fact, for the page
+STATES = ("in", "look", "refused", "weak", "left", "known", "same", "dropped")        # of a fact, for the page
 FACTS_SHOWN = 100
 EDIT_MAX = 600
 BUSY = "the learning text of a source is being written"
@@ -48,12 +48,14 @@ def messages(prompt: str | list[dict]) -> list[dict]:
 
 
 def _batches(kept: dict[str, dict]) -> list[list[tuple]]:
-    """[[(page, fact, number of its question)]] still to be asked of the model without a pack: in one call only questions of different pages, or rows of a dataset that stand far apart, and never two about one fact."""
+    """[[(page, fact, number of its question)]] still to be asked of the model without a pack: in one call only questions of different pages, or rows of a dataset that stand far apart, and never two about one fact.
+    Of a page's facts the first question was asked when they were sorted (`corpus.sift`), and the second is asked only where that was right: it is known when both are."""
+    due = lambda f, q: "base" not in f if f.get("row") else q == 1 and len(f.get("base") or ()) == 1 and f["base"][0] in cp.KNOWS and not f.get("refused")
     out = []
     for q in range(2):
         rounds: dict[int, list] = {}
         for sha, k in kept.items():
-            for n, f in enumerate(f for f in k["facts"] if "base" not in f and not f.get("out") and len(f["ask"]) > q):
+            for n, f in enumerate(f for f in k["facts"] if due(f, q) and not f.get("out") and len(f["ask"]) > q):
                 rounds.setdefault(-1 if f.get("row") else n, []).append((sha, f, q))
         rows = rounds.pop(-1, [])
         step = math.ceil(len(rows) / cp.ASKED)
@@ -189,12 +191,12 @@ class Writer:
         return runner.why_waits({"asap": asap, "stage": "train", "mode": "now" if asap else "night"}, own)
 
     # -- one source --
-    def _ask(self, role: str):
-        """`ask` of corpus.py for a role: of the alias or the helper that the owner chose for it when the writing began."""
+    def _ask(self, role: str, think: bool | None = None):
+        """`ask` of corpus.py for a role: of the alias or the helper that the owner chose for it when the writing began. `think`: whether the helper does, None: as it is set up."""
         who = self.doing["models"][role]
-        return (lambda *a: self._outside(role, who, *a)) if isinstance(who, Endpoint) else lambda *a: self._call(*a, alias=who)
+        return (lambda *a: self._outside(role, who, *a, think=think)) if isinstance(who, Endpoint) else lambda *a: self._call(*a, alias=who)
 
-    def _outside(self, role: str, e, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
+    def _outside(self, role: str, e, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, think: bool | None = None) -> str:
         """One answer of the helper. It costs the engine nothing, so it goes on beside the owner's requests. When the helper is away it is asked
         once more, then the default alias answers; what that model had a part in says so."""
         doing, job, tries = self.doing, self.jobs[role], 0
@@ -212,7 +214,7 @@ class Writer:
                 doing["outside"].add(cancel)
             try:
                 with doing["places"][role]:
-                    got = e(messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
+                    got = e(messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema, think=think)
                 if doing["away"].pop(role, None):
                     doing["why"] = ""
                 job.did()
@@ -333,6 +335,7 @@ class Writer:
                               "models": chosen_models, "places": {HERE: self.train.places, **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}}
         self._begun(ident)                          # only now: it is never shown as neither waiting nor written
         lock, write, check = threading.Lock(), self._ask("writer"), self._ask("checker")
+        lists = self._ask("writer", think=False) if isinstance(chosen_models["writer"], Endpoint) else None         # measured on the helper: thinking took four times as long and the facts were no better
 
         def save(shas, n: int) -> None:             # with the lock
             for sha in dict.fromkeys(shas):
@@ -348,7 +351,7 @@ class Writer:
         def read(job: tuple) -> None:
             sha, n = job
             part = parts[sha][n]
-            got = cp.pick(write, subject, pages[sha]["title"], part, cp.share(part["text"]))
+            got = cp.gather(lists, subject, pages[sha]["title"], part) if lists else cp.pick(write, subject, pages[sha]["title"], part, cp.share(part["text"]))
             with lock:
                 if got is None:                     # it is read again by the next run
                     doing["unread"] = doing.get("unread", 0) + 1
@@ -366,11 +369,22 @@ class Writer:
         def alive() -> list[dict]:
             return self._alive(kept, languages, linked)
 
+        def sift(some: list) -> None:               # [(page, fact)]
+            got = cp.sift(self._call, subject, [{**f, "place": cp.place(pages[sha]["title"], parts[sha][f["section"]], f["quote"])} for sha, f in some])
+            with lock:
+                for (_, f), (said, why) in zip(some, got or []):          # not read: asked again by the next run
+                    f.pop("refused", None)
+                    f.update(base=[said], sifted=cp.SIEVE, **({"refused": why} if why else {}))
+                save([sha for sha, _ in some], len(some))
+
         def ask(batch: list) -> None:               # [(page, fact, number of its question)]
             got = cp.known(self._call, "" if rows else subject, [(f, f["ask"][q]) for _, f, q in batch])
             with lock:
                 for (_, f, q), said in zip(batch, got):
                     if said is None:                # not measured: asked again by the next run
+                        continue
+                    if not f.get("row"):
+                        f["base"].append(said)
                         continue
                     replies = asked.setdefault(id(f), {})
                     replies[q] = said
@@ -400,6 +414,9 @@ class Writer:
         weak, size = self._weak(ident, v), 1 if rows else cp.TOGETHER
         try:
             step("facts", read, [(sha, n) for sha in pages for n in range(len(parts[sha])) if n not in kept[sha]["read"]])
+            new = [] if rows else sorted(((sha, f) for sha, k in kept.items() for f in k["facts"] if f.get("sifted") != cp.SIEVE and not any(f.get(x) for x in ("out", "drop", "pin", "edited"))), key=lambda x: (cp.plain(x[1]["subject"]), cp.plain(x[1]["answer"])))
+            n = math.ceil(len(new) / cp.SIFTED)     # by name: repeats and names that clash stand together, from whatever pages
+            step("sorting", sift, [new[len(new) * at // n:len(new) * (at + 1) // n] for at in range(n)], len(new))
             asked: dict[int, dict] = {}
             step("asking", ask, batches := _batches(kept), sum(map(len, batches)))
             while True:                             # what the checker or the wordings take out is replaced by the next best
@@ -423,10 +440,11 @@ class Writer:
             for f in () if rows else choice["left"]:
                 left[f["page"], f["section"]] = left.get((f["page"], f["section"]), 0) + 1
             self.store.put_plan(ident, {"v": v, "names": sorted({f["subject"] for f in choice["in"]}, key=str.lower), "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
-            facts = [f for k in kept.values() for f in k["facts"]]
+            facts, fit = [f for k in kept.values() for f in k["facts"]], alive()
+            refused = sum(bool(f.get("refused")) and not f.get("out") and not f.get("drop") for f in facts)
             self.store.update(ident, **({"pack_due": True} if used and not asap else {}), learnt={
                 "v": v, "at": self.clock(), "facts": len(used), **({"pages": sum(len(f["ask"]) for f in used), "of": sum(len(f["ask"]) for f in facts)} if rows else {"pages": len({f["page"] for f in choice["in"]}), "of": len(pages)}), "rows": len(train), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
-                "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "weak": len(choice["weak"]), "against": len(choice["against"]), "out": len(facts) - len(alive()), "unread": doing.get("unread", 0),
+                "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "weak": len(choice["weak"]), "against": len(choice["against"]), "refused": refused, "out": len(facts) - len(fit) - refused, "unread": doing.get("unread", 0),
                 "subject": subject, "by": by, "cut": {"replies": len(doing["cut"]), "last": doing["cut"][-1]} if doing["cut"] else None, "seconds": round(time.monotonic() - began, 1), "error": None if used else "no fact was found that its page bears out and the model does not know"})
         except Stopped:
             pass                                    # what is written stays; the next run goes on from there
@@ -483,7 +501,7 @@ class Writer:
         out = []
         for sha, k in kept.items():
             for f in k["facts"]:
-                if not f.get("out") and not f.get("drop") and all(f["forms"].get(lang, True) for lang in languages):
+                if not f.get("out") and not f.get("refused") and not f.get("drop") and all(f["forms"].get(lang, True) for lang in languages):
                     f.update(page=sha, links=linked[sha])
                     out.append(f)
         return out
@@ -519,7 +537,7 @@ class Writer:
     # -- the owner's hand --
     def facts(self, ident: str, state: str, start: int = 0) -> dict:
         """{"counts": {state: n}, "facts": FACTS_SHOWN of one state}. "in": goes into the pack; "look": the models disagree about it (refused by the checker, or two facts contradict each
-        other); "weak", "left", "known", "same" as in `corpus.choose`; "dropped": by the owner."""
+        other); "refused": not worth learning, as the model said when it sorted them; "weak", "left", "known", "same" as in `corpus.choose`; "dropped": by the owner."""
         doc = self.store.get(ident)
         if not doc or not doc.get("learn") or not doc["version"]:
             return {"counts": {}, "facts": []}
@@ -532,7 +550,7 @@ class Writer:
         by.update(dict.fromkeys(feeble, "weak"))
         rows: dict[str, list] = {name: [] for name in STATES}
         for sha, f in every:
-            name = "dropped" if f.get("drop") else "look" if f.get("out") else by.get(id(f)) or ("look" if id(f) in against else None)
+            name = "dropped" if f.get("drop") else "look" if f.get("out") else "refused" if f.get("refused") else by.get(id(f)) or ("look" if id(f) in against else None)
             if name:
                 rows[name].append((sha, f))
         order = {id(f): n for n, f in enumerate(choice["in"] + choice["left"])}
@@ -540,7 +558,7 @@ class Writer:
         rows["left"].sort(key=lambda x: order[id(x[1])])
         return {"counts": {name: len(some) for name, some in rows.items()}, "facts": [
             {**{k: f.get(k) for k in ("ident", "fact", "subject", "quote", "answer", "old", "version", "first", "by", "edited", "answered")}, "pin": bool(f.get("pin")), "sha": sha, "page": pages[sha]["title"] or pages[sha]["key"], "url": pages[sha]["url"],
-             "why": f.get("out") or feeble.get(id(f)) or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
+             "why": f.get("out") or f.get("refused") or feeble.get(id(f)) or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
 
     def change(self, ident: str, spec: dict) -> None:
         """{"sha", "ident" or "section", "do": pin|unpin|drop|take|edit, "fact"?, "answer"?}: for the next writing. "take": the owner says that it holds."""
@@ -567,8 +585,8 @@ class Writer:
                 if do in ("take", "edit"):
                     f["checked"] = True
                 if do in ("pin", "take", "edit"):
-                    f.pop("out", None)
-                    f.pop("drop", None)
+                    for k in ("out", "refused", "drop"):
+                        f.pop(k, None)
                 if do == "drop":
                     f["drop"] = True
                 if do in ("pin", "take"):

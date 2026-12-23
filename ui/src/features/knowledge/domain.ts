@@ -7,8 +7,8 @@ export interface Check { at: number; ok: boolean; error?: string; new?: number; 
 export interface Learn { languages: string[]; facts: number; night: boolean; subject: string; /** Different questions trained for a fact. */ wordings?: number; }
 export interface Learnt {
   v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "two" | "stay", number>>
-  /** Of all candidates: found on the pages, known to the model already, left for lack of room, the same as another, contradicting another, refused by the checker; sections whose answer could not be read. */
-  found?: number; known?: number; left?: number; same?: number; /** Left out: a pack would not find them reliably by their name. */ weak?: number; against?: number; out?: number; unread?: number
+  /** Of all candidates: found on the pages, known to the model already, left for lack of room, the same as another, contradicting another, refused as not worth learning (`refused`) or by the checker (`out`); sections whose answer could not be read. */
+  found?: number; known?: number; left?: number; same?: number; /** Left out: a pack would not find them reliably by their name. */ weak?: number; against?: number; refused?: number; out?: number; unread?: number
   languages?: string[]; subject?: string; by?: By; seconds?: number; error: string | null
   /** Replies of the writer or checker that were empty or cut. */
   cut?: { replies: number; last: string } | null
@@ -16,11 +16,11 @@ export interface Learnt {
 /** Which model wrote and which checked: `at` is "this engine" or the endpoint's host. */
 export type AuthorRole = "writer" | "checker"
 export type By = Record<AuthorRole, { model: string; at: string; /** The alias that stepped in for it. */ also?: string }> & { date?: number }
-export interface Writing { step: "facts" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string }
+export interface Writing { step: "facts" | "sorting" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; /** The model whose answer a script put into it. */ answered?: string; forms: Record<string, Wordings | null> }
-/** What becomes of a fact. "look": the models disagree about it. */
-export type FactState = "in" | "look" | "weak" | "left" | "known" | "same" | "dropped"
+/** What becomes of a fact. "look": the models disagree about it. "refused": the model that is to learn it found it not worth learning. */
+export type FactState = "in" | "look" | "refused" | "weak" | "left" | "known" | "same" | "dropped"
 export interface FactRow { ident: string; sha: string; fact: string; /** The name the pack finds it by. */ subject?: string; quote: string; answer: string; old: string | null; version: string | null; first: string | null; by: By | null; answered?: string | null; edited: number | null; pin: boolean; page: string; url: string | null; why: string }
 export interface FactsAnswer { counts: Partial<Record<FactState, number>>; facts: FactRow[] }
 export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[] }
@@ -110,6 +110,7 @@ export function nextText(s: Source, now = Date.now() / 1000): string {
 
 const STEPS: Record<Writing["step"], (w: Writing) => string> = {
   facts: (w) => `Picking facts, ${int(w.facts)} from ${int(w.done)} of ${count(w.total, "section")}`,
+  sorting: (w) => `Sorting the facts: what the model knows and what is worth learning, ${int(w.done)} of ${int(w.total)}`,
   asking: (w) => `Asking the model what it knows already, ${int(w.done)} of ${count(w.total, "question")}`,
   checking: (w) => `Checking the chosen facts, ${int(w.done)} of ${int(w.total)}`,
   wordings: (w) => `Writing the sentences, ${int(w.done)} of ${int(w.total)} done`,
@@ -117,7 +118,7 @@ const STEPS: Record<Writing["step"], (w: Writing) => string> = {
 
 /** Why there are fewer facts than were found: "412 found; 120 the model knows already, 9 the same as another". */
 export function chosenText(l: Learnt): string {
-  const parts = [[l.known, "the model knows already"], [l.left, "did not fit"], [l.same, "said the same as another"], [l.weak, "have a name a pack would not find reliably"], [l.against, "contradicted another"], [l.out, "did not hold"]] as const
+  const parts = [[l.known, "the model knows already"], [l.left, "did not fit"], [l.same, "said the same as another"], [l.weak, "have a name a pack would not find reliably"], [l.against, "contradicted another"], [l.refused, "not worth learning"], [l.out, "did not hold"]] as const
   const why = parts.filter(([n]) => n).map(([n, text]) => `${int(n)} ${text}`)
   return l.found ? `${count(l.found, "fact")} found${why.length ? `: ${why.join(", ")}` : ""}` : ""
 }

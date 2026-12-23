@@ -18,6 +18,7 @@ import { byText, type FactRow, type FactsAnswer, type FactState, type SourceDeta
 const STATES: { value: FactState; label: string; about: string }[] = [
   { value: "in", label: "In the pack", about: "Best first. A pinned fact is taken in before all others." },
   { value: "look", label: "To look at", about: "The writer and the checker disagree, or two facts contradict each other. None of these is trained until you say that it holds." },
+  { value: "refused", label: "Refused", about: "The model that is to learn them found these not worth learning, or not true by themselves. Say of one that it holds, and it goes into the pack." },
   { value: "weak", label: "Weak name", about: "The model does not know these, but a pack would not find them reliably: it wakes at the name a fact is about. A name must be long enough, must not stand all over the pages, and holds one fact. Pin one to train it all the same." },
   { value: "left", label: "Did not fit", about: "Good facts for which there was no room, best first." },
   { value: "known", label: "Known", about: "The model answers these without a pack. Some are asked in the test, to see that they stay right." },
@@ -47,7 +48,7 @@ export function FactList({ source: s, run }: { source: SourceDetail; run: Return
                 {f.subject ? `About: ${f.subject}. ` : ""}Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}. {f.url ? <a href={f.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3">{f.page}</a> : f.page}. {f.edited ? `Put right by you ${ago(f.edited)}.` : f.by ? `Written by ${byText(f.by)}.` : ""}{f.answered ? ` Your script had it from ${f.answered}.` : ""}
               </p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {state === "look" ? <Button size="sm" onClick={() => void change(f, "take it", { do: "take" }, "It goes into the pack")}>It holds</Button>
+                {state === "look" || state === "refused" ? <Button size="sm" onClick={() => void change(f, "take it", { do: "take" }, "It goes into the pack")}>It holds</Button>
                   : f.pin ? <Button size="sm" onClick={() => void change(f, "unpin it", { do: "unpin" }, "Unpinned")}>Unpin</Button>
                     : <Button size="sm" onClick={() => void change(f, "pin it", { do: "pin" }, "Pinned")}>{state === "dropped" ? "Take back and pin" : "Pin"}</Button>}
                 <Button size="sm" variant="ghost" onClick={() => setEditing(f)}>Edit</Button>

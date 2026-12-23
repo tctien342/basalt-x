@@ -378,10 +378,21 @@ ASKS = {"ask_1": "Next.js: when, and how much?", "ask_2": "What does Next.js do 
 UPDATE = lambda n: {**ASKS, "line": n, "fact": "Since v16.1 Next.js uses proxy.ts in place of middleware.ts as the request hook.", "subject": "request hook", "answer": "`proxy.ts`", "old": "middleware.ts", "version": "v16.1"}
 
 
+corpus_shape = {"properties": {"facts": {"items": {"properties": {}}}}}
+
+
 def model(prompt, schema, *_):
     """A stand-in for the model: it answers by the shape asked for."""
     prompt = prompt if isinstance(prompt, str) else prompt[-1]["content"]
     keys, got = schema["properties"], {}
+    if "1" in keys:                                 # the conversation: what it knows, then a letter for each fact
+        return json.dumps({k: "middleware.ts" if "enum" not in v else "K" for k, v in keys.items()})
+    if "questions" in keys:
+        return json.dumps({"questions": [{"n": int(x.split(".")[0]), "q1": ASKS["ask_1"], "q2": ASKS["ask_2"]} for x in prompt.splitlines()]})
+    if "updates" in keys and "facts" not in keys:
+        return json.dumps({"updates": [UPDATE(next(int(x[1:x.index("]")]) for x in prompt.splitlines() if x.startswith("[") and "proxy.ts" in x))]})
+    if "facts" in keys and "name" in keys["facts"]["items"]["properties"]:
+        return json.dumps({"facts": [{**{k: f[k] for k in ("line", "answer", "fact")}, "name": f["subject"]} for f in json.loads(model(prompt, corpus_shape))["facts"]]})
     if "facts" in keys and "replies" not in keys:
         line = lambda word: next(int(x[1:x.index("]")]) for x in prompt.splitlines() if x.startswith("[") and word in x)
         if "updates" in keys:
@@ -513,10 +524,42 @@ class Corpus(unittest.TestCase):
         shape = []
         corpus.known(lambda p, schema, *a: shape.append(schema["properties"]["known"]) or '{"known": []}', "Next.js", [(f, "a?")] * 4)
         self.assertEqual([(x["minItems"], x["maxItems"]) for x in shape], [(4, 4)])              # "nothing" is no reply: it would count as four facts it does not know
-        kept = {sha: {"facts": [{"ident": f"{sha}{n}", "ask": ["1", "2"][:m]} for n, m in enumerate((2, 2, 1, 0))]} for sha in "abc"}
+        base = (["right"], ["near"], ["other"], ["right"], ["right", "other"], None)            # the last one has not been sorted yet
+        kept = {sha: {"facts": [{"ident": f"{sha}{n}", "ask": ["1", "2"][:1 if n == 3 else 2], **({"base": b} if b else {})} for n, b in enumerate(base)]} for sha in "abc"}
         got = writer._batches(kept)
-        self.assertEqual(sum(map(len, got)), 15)
+        self.assertEqual((sum(map(len, got)), {(f["ident"][1], q) for b in got for _, f, q in b}), (6, {("0", 1), ("1", 1)}))         # the other wording, only where the first was right
         self.assertTrue(all(len({sha for sha, _, _ in b}) == len(b) for b in got))              # one question of a page in a call
+
+    def test_the_helper_lists_and_asks_in_two_calls(self):
+        talks, entry = [], {"line": 1, "answer": "15 minutes", "name": "default of a profile", "fact": "The profile default waits 15 minutes."}
+        rows = [entry, {**entry, "name": "Nobody"}, {**entry, "line": 2, "answer": "proxy.ts", "name": "request hook", "fact": "proxy.ts is the request hook of Next.js."}, {**entry, "line": 2, "answer": "middleware.ts", "name": "Nobody", "fact": "Next.js had middleware.ts."}]
+
+        def ask(talk, schema, temperature, tokens):
+            talks.append(talk)
+            if "questions" in schema["properties"]:
+                return json.dumps({"questions": [{"n": 1, "q1": "How long does the profile default wait?", "q2": "Next.js: 15 minutes?"}]})
+            return json.dumps({"facts": rows} if "facts" in schema["properties"] else {"updates": [UPDATE(2)]})
+        got = corpus.gather(ask, "Next.js", "Cache", part()[0])
+        self.assertEqual([(f["answer"], f["old"], f["subject"], why) for f, why in got], [("proxy.ts", "middleware.ts", "request hook", None), ("15 minutes", "", "profile default", None), ("middleware.ts", "", "", corpus.NO_NAME)])
+        self.assertEqual(got[1][0]["ask"], ["In Next.js, how long does the profile default wait?", "Which words belong in the gap? In Next.js, the profile default waits ____."])     # one gave the answer away; its name is in the words of the sentence
+        self.assertEqual([len(t) for t in talks], [2, 2, 2])
+        self.assertIsNone(corpus.gather(lambda *a: "cut", "Next.js", "Cache", part()[0]))
+        f = {**got[1][0], "forms": {}, "page": 1}
+        self.assertFalse(any(corpus.GAP in q for q in corpus.wordings(model, "Next.js", [f], "en")[0][0]["free"]))
+
+    def test_facts_are_sorted_in_one_conversation(self):
+        talks, facts = [], [{**f, "place": "Cache", "ask": f["ask"][:n]} for n, f in enumerate(FACTS())]
+        replies = iter(["cut", '{"1": "Middleware.ts", "2": "proxy"}', '{"1": "E", "2": "K"}'])
+        got = corpus.sift(lambda talk, *a: talks.append([m["content"] for m in talk]) or next(replies), "Next.js", facts)
+        self.assertEqual(got, [("old", corpus.REFUSED["E"]), ("other", None)])
+        self.assertEqual([len(t) for t in talks], [2, 2, 4])
+        self.assertFalse(any(x in talks[0][1] for x in ("proxy.ts", "15 minutes")))                 # blind: neither answers nor lines
+        self.assertEqual((talks[2][:2], talks[2][2]), (talks[1], '{"1": "Middleware.ts", "2": "proxy"}'))     # word for word, so that the engine reuses it
+        self.assertIn("2. cacheLife profile | 15 minutes | ", talks[2][3])
+        self.assertIsNone(corpus.sift(lambda *a: "{}", "Next.js", facts))
+        self.assertEqual(corpus.sift(lambda t, s, *a: json.dumps({"1": "G"}), "Next.js", [{**facts[0], "subject": ""}]), [("other", None)])      # no name yet: the second look finds one
+        page = corpus.sections("# Cache\nThe first line says this.\n## Without `X`\nThe second line says that.")[0]
+        self.assertEqual([corpus.place("Cache", page, x) for x in ("The first line says this.", "The second line says that.")], ["Cache", "Cache > Without X"])
 
     def test_small_faults_of_a_writer_are_put_right_by_the_code(self):
         f = {"line": 3, "fact": "The cacheLife profile revalidates after 15 minutes by default.", "answer": "15 minutes", "version": "", "subject": "15 minutes", "ask_1": "When does the cacheLife profile revalidate?", "ask_2": "Next.js takes 15 minutes?"}
@@ -768,7 +811,7 @@ class Writing(Written):
         self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         got = self.written(2)["learnt"]
         self.assertEqual((got["of"], got["found"], got["same"], got["facts"]), (2, 4, 2, 2))
-        self.assertEqual(len(self.calls) - n, 5)                    # its section, and two questions about each of its two facts: they are the same as those of the first page
+        self.assertEqual(len(self.calls) - n, 3)                    # its section, and the two steps for its two facts: they are the same as those of the first page
         self.assertIsNone(self.center.runner.guest)
 
     def test_a_fact_goes_with_its_line(self):
@@ -792,10 +835,36 @@ class Writing(Written):
             got = self.written()
         self.assertEqual({k: got["learnt"][k] for k in ("facts", "found", "out", "known")}, {"facts": 1, "found": 2, "out": 1, "known": 0})
         self.assertIn("it is wrong", [d["why"] for d in self.know.page(self.ident, got["page_list"][0]["sha"])["dropped"]])
-        with mock.patch.object(corpus, "known", lambda ask, subject, asked: ["right" if f["answer"] == answer else "other" for f, _ in asked]):
+        with mock.patch.object(corpus, "known", lambda ask, subject, asked: ["right" if f["answer"] == answer else "other" for f, _ in asked]), \
+                mock.patch.object(corpus, "sift", lambda ask, subject, facts: [("right" if f["answer"] == answer else "other", None) for f in facts]):
             self.know.write(self.ident, {"languages": ["en"], "subject": "next.js"})
             got = until(lambda: (d := self.know.detail(self.ident)["learnt"]).get("subject") == "next.js" and d, "the new text")
         self.assertEqual((got["facts"], got["known"], got["test"]["stay"]), (1, 1, 1))
+
+    def test_a_verdict_stays_with_the_fact_until_the_prompt_changes_and_the_owner_has_the_last_word(self):
+        asked = []
+
+        def sift(ask, subject, facts):
+            asked.append([(f["answer"], f["place"]) for f in facts])
+            return [("other", "it is nothing" if f["answer"] == "15 minutes" else None) for f in facts]
+        with mock.patch.object(corpus, "sift", sift):
+            self.know.write(self.ident, {"languages": ["en"]})
+            got = self.written()["learnt"]
+            self.assertEqual({k: got[k] for k in ("facts", "found", "refused", "out")}, {"facts": 1, "found": 2, "refused": 1, "out": 0})
+            self.assertEqual(asked, [[("15 minutes", "Cache"), ("proxy.ts", "Cache")]])             # by name, from whatever pages
+            row = self.know.facts(self.ident, "refused", 0)["facts"][0]
+            self.assertEqual((row["answer"], row["why"]), ("15 minutes", "it is nothing"))
+            self.assertFalse(any("true_alone" in c and "1. In Next.js the default cacheLife" in c for c in self.calls))        # not looked at again
+            self.add("a.md", PAGE.replace("names an entry", "names one entry of the cache"))        # another line changed
+            self.know.write(self.ident, {"languages": ["en"]})
+            self.assertEqual((self.written(2)["learnt"]["refused"], len(asked)), (1, 1))
+            sha = self.know.detail(self.ident)["page_list"][0]["sha"]
+            self.know.fact(self.ident, {"sha": sha, "ident": row["ident"], "do": "take"})
+            with mock.patch.object(corpus, "SIEVE", "another"):
+                self.know.write(self.ident, {"languages": ["en"]})
+                until(lambda: len(asked) > 1 and self.know.writer.doing is None, "the third writing")
+        self.assertEqual([a for a, _ in asked[1]], ["proxy.ts"])                                    # a new prompt asks for all but what the owner took in
+        self.assertEqual(self.know.facts(self.ident, "in", 0)["counts"], {"in": 2, "look": 0, "refused": 0, "weak": 0, "left": 0, "known": 0, "same": 0, "dropped": 0})
 
     def test_what_does_not_fit_is_shown_by_its_section(self):
         self.know.write(self.ident, {"languages": ["en"]})
@@ -812,7 +881,7 @@ class Writing(Written):
             self.know.write(self.ident, {"languages": ["en"]})
             self.written()
         got = self.know.facts(self.ident, "look", 0)
-        self.assertEqual(got["counts"], {"in": 1, "look": 1, "weak": 0, "left": 0, "known": 0, "same": 0, "dropped": 0})
+        self.assertEqual(got["counts"], {"in": 1, "look": 1, "refused": 0, "weak": 0, "left": 0, "known": 0, "same": 0, "dropped": 0})
         look, first = got["facts"][0], self.know.facts(self.ident, "in", 0)["facts"][0]
         self.assertEqual((look["why"], look["page"], look["answer"], first["answer"]), ("it is wrong", "Cache", "15 minutes", "proxy.ts"))
         at = {"sha": look["sha"], "ident": look["ident"]}
@@ -1002,7 +1071,10 @@ class Endpoints(Writing):
         self.assertEqual((got["facts"], got["by"]["writer"], got["by"]["checker"]["at"]), (2, {"model": "small", "at": self.far.url.split("//")[1]}, "this engine"))
         self.assertTrue(3 < self.far.most <= 6, self.far.most)
         self.assertLessEqual(self.most, writer.AT_ONCE)
-        self.assertFalse(any("Pick from it" in c or "strict English editor" in c for c in self.calls))
+        self.assertFalse(any("Pick from it" in c or "# SECTION" in c or "strict English editor" in c for c in self.calls))
+        lists = [q for q in self.far.asked if "# SECTION" in q["messages"][-1]["content"] or "q1" in json.dumps(q["response_format"])]
+        self.assertEqual(({q.get("thinking_budget_tokens") for q in lists}, len(lists)), ({0}, 18))         # it lists and writes the questions without thinking, whatever it is set to
+        self.assertTrue(any("thinking_budget_tokens" not in q for q in self.far.asked))
         looks = [c for c in self.calls if "true_alone" in c]
         self.assertEqual((len(looks), all("<section>" in c for c in looks)), (1, True))      # only what was chosen, with its section
         sha = next(p["sha"] for p in self.know.detail(self.ident)["page_list"])

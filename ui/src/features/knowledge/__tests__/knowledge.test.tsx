@@ -306,7 +306,8 @@ describe("knowledge view", () => {
     expect([learntText(source()), learntText(source({ learnt })), learntText(source({ learnt: { ...learnt, v: 2 } }))]).toEqual(["", "57 facts from 19 of 19 pages, written for version 1", "57 facts from 19 of 19 pages"])
     expect(learntText(source({ writing: { step: "facts", done: 3, total: 19, facts: 9, why: "" } }))).toBe("Picking facts, 9 from 3 of 19 sections")
     expect(learntText(source({ writing: { step: "asking", done: 8, total: 90, facts: 45, why: "" } }))).toBe("Asking the model what it knows already, 8 of 90 questions")
-    expect(chosenText({ ...learnt, found: 412, known: 120, left: 0, same: 9 })).toBe("412 facts found: 120 the model knows already, 9 said the same as another")
+    expect(learntText(source({ writing: { step: "sorting", done: 40, total: 65, facts: 65, why: "" } }))).toBe("Sorting the facts: what the model knows and what is worth learning, 40 of 65")
+    expect(chosenText({ ...learnt, found: 412, known: 120, left: 0, same: 9, refused: 90 })).toBe("412 facts found: 120 the model knows already, 9 said the same as another, 90 not worth learning")
     expect(learntText(source({ writing: { step: "wordings", done: 4, total: 76, facts: 38, why: "" } }))).toBe("Writing the sentences, 4 of 76 done")
     expect(learntText(source({ writing: { step: "facts", done: 3, total: 19, facts: 9, why: "a request is running" } }))).toBe("a request is running")
   })
@@ -338,12 +339,16 @@ describe("what goes into the pack", () => {
   })
   it("lists the facts by what becomes of them, for the owner to settle", async () => {
     const fact = { ident: "i1", sha: "b".repeat(64), fact: "Next.js revalidates after 15 minutes.", quote: "The default is 15 minutes.", answer: "15 minutes", old: "", version: "", first: null, by: null, edited: null, pin: false, page: "Fonts", url: "https://nextjs.org/docs/b", why: "" }
-    const counts = { in: 1, look: 1, left: 0, known: 3, same: 0, dropped: 0 }, at = "/v1/knowledge/sources/next/facts"
+    const counts = { in: 1, look: 1, refused: 1, left: 0, known: 3, same: 0, dropped: 0 }, at = "/v1/knowledge/sources/next/facts"
     reads[`${at}?state=in`] = { counts, facts: [fact] }
     reads[`${at}?state=look`] = { counts, facts: [{ ...fact, ident: "i2", why: "it is not true by itself: only with a profile" }] }
+    reads[`${at}?state=refused`] = { counts, facts: [{ ...fact, ident: "i3", why: "its name fits too many things" }] }
     open("/models/knowledge/next", [source({ learnt: { v: 2, at: NOW, facts: 1, pages: 2, of: 2, error: null } })])
     await screen.findByText("Next.js revalidates after 15 minutes.")
     await click(button("Pin"))
+    await click(screen.getByRole("button", { name: /^Refused/ }))
+    await screen.findByText("Its name fits too many things.")
+    await click(button("It holds"))
     await click(screen.getByRole("button", { name: /^To look at/ }))
     await screen.findByText("It is not true by itself: only with a profile.")
     await click(button("It holds"))
@@ -353,7 +358,7 @@ describe("what goes into the pack", () => {
     await click(button("Save fact"))
     await screen.findByText("the sentence must contain the answer")
     const one = { sha: fact.sha, ident: "i2" }
-    expect(writes.map((w) => w.body)).toEqual([{ ...one, ident: "i1", do: "pin" }, { ...one, do: "take" }, { ...one, do: "edit", fact: "With a profile, Next.js waits.", answer: "15 minutes" }])
+    expect(writes.map((w) => w.body)).toEqual([{ ...one, ident: "i1", do: "pin" }, { ...one, ident: "i3", do: "take" }, { ...one, do: "take" }, { ...one, do: "edit", fact: "With a profile, Next.js waits.", answer: "15 minutes" }])
   })
 })
 
