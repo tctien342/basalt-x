@@ -186,7 +186,7 @@ class Writer:
         """The pages of a version, each text once. Those that say what has changed come first: there the model is most likely out of date,
         and with fewer facts than pages the last ones are not read."""
         pages = list({p["sha"]: p for p in (self.store.version(ident, v) or {}).get("pages", {}).values()}.values())
-        return sorted(pages, key=lambda p: -cp.changes(self.store.text(ident, p["sha"])))
+        return sorted(pages, key=lambda p: cp.changes(self.store.text(ident, p["sha"])) == 0)
 
     def write(self, ident: str, asap: bool) -> None:
         doc = self.store.get(ident)

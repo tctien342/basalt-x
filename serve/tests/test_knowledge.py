@@ -376,8 +376,6 @@ def model(prompt, schema, *_):
     """A stand-in for the model: it answers by the shape asked for."""
     keys, got = schema["properties"], {}
     if "facts" in keys or "updates" in keys:
-        if "best first" not in prompt:                          # a part that is only looked at for updates
-            return json.dumps({k: [] for k in keys})
         line = lambda word: next(int(x[1:x.index("]")]) for x in prompt.splitlines() if x.startswith("[") and word in x)
         if "updates" in keys:
             got["updates"] = [UPDATE(line("proxy.ts"))]
@@ -390,7 +388,7 @@ def model(prompt, schema, *_):
                         {"line": line("cacheLife"), "fact": "In Next.js the default revalidates after 15 minutes.", "answer": "default revalidates after 15 minutes", "version": ""},
                         {"line": line("cacheLife"), "fact": "The Next.js default is so.", "answer": "The cacheLife profile default revalidates after", "version": ""}]
     elif "looks" in keys:
-        got = {"looks": [{"n": int(x[0]), "missing": "the profile" if "always" in x else "", "true_alone": "always" not in x} for x in prompt.splitlines() if x[:1].isdigit() and x[1:3] == ". "]}
+        got = {"looks": [{"n": int(x[0]), "why": "the profile" if "always" in x else "", "true_alone": "always" not in x, "sentence": "", "answer": ""} for x in prompt.splitlines() if x[:1].isdigit() and x[1:3] == ". "]}
     elif "fixes" in keys:
         texts = [json.loads(x) for x in prompt.splitlines() if x.startswith('{"n"') and '"text"' in x]
         got = {"fixes": [{"n": t["n"], "text": t["text"].replace("S0", "Fixed")} for t in texts if t["text"].startswith("S0")]}
@@ -425,6 +423,22 @@ class Corpus(unittest.TestCase):
         asked = []
         self.assertEqual(corpus.facts_of(lambda *a: asked.append(a) or '{"facts": [{"fa', "x", "y", PAGE, 1), ([], []))      # cut off: asked for once more
         self.assertEqual(len(asked), 2)
+
+    def test_a_sentence_that_lacks_its_condition_is_put_right_or_dropped(self):
+        def second(sentence, looks=True, answer="15 minutes"):
+            def ask(prompt, schema, *a):
+                got = json.loads(model(prompt, schema))
+                if "looks" in got:
+                    got["looks"] = [{"n": 1, "why": "only with a profile", "true_alone": False, "sentence": sentence, "answer": answer}] if looks else []
+                return json.dumps(got)
+            facts, dropped = corpus.facts_of(ask, "Next.js", "Cache", PAGE.replace("Since v16.1 the `proxy.ts`", "The `proxy.ts`").replace("replaces", "is"), 1)
+            return [(f["fact"], f["first"]) for f in facts], [d["why"] for d in dropped if "by itself" in d["why"]]
+        first = "In Next.js the default cacheLife profile revalidates after 15 minutes."
+        self.assertEqual(second("With a profile, Next.js revalidates after 15 minutes."), ([("With a profile, Next.js revalidates after 15 minutes.", first)], ["it is not true by itself: the second look gave no word on it"]))
+        for bad in ("", "With a profile, Next.js revalidates.", "With a profile it takes 15 minutes."):
+            self.assertEqual(second(bad)[0], [])
+        self.assertEqual(second("", False)[0], [])
+        self.assertEqual(second("With a profile, Next.js waits an hour.", answer="an hour")[0], [])            # not in the line of the page
 
     def test_an_answer_is_a_whole_word(self):
         self.assertEqual([corpus.has(a, b) for a, b in (("after 15 minutes", "5 minutes"), ("after 15 minutes", "15 minutes"), ("it is `@/*`.", "@/*"), ("默认是15分钟。", "15分钟"))], [False, True, True, True])
@@ -478,10 +492,12 @@ class Corpus(unittest.TestCase):
         self.assertEqual("".join(parts), text)
         self.assertTrue(all(len(p) <= corpus.PIECE and p.lstrip().startswith("## Part") for p in parts))
         self.assertEqual(len(corpus.pieces(text, 2)), 2)
-        some = "\n".join("word " * 8 + "x" * 400 for _ in range(100))
-        seen = []
-        corpus.facts_of(lambda p, sc, *a: seen.append(sorted(sc["properties"])) or json.dumps({k: [] for k in sc["properties"]}), "x", "t", some + "\nThe `a` file was renamed to `b`.", 1)
-        self.assertEqual(seen, [["facts"], ["updates"]])                                        # the other parts only where a line tells of a change
+        self.assertEqual(corpus.pieces("a" * 5900 + "\n```\n" + "# b\n" * 100 + "```\nend", 9), ["a" * 5900 + "\n```\n" + "# b\n" * 100 + "```\n", "end"])       # not cut in a code block
+        told = text.replace("## Part 13\n", "## Part 13\nThe `a` file was renamed to `b`.\n")
+        got = [corpus.views(told, n) for n in (1, 4, 12)]
+        self.assertEqual([len(v) for v in got], [1, 1, 3])                                      # one call for a page, more for a long one that many facts are asked of
+        self.assertTrue(all("renamed to" in "".join(v) for v in got))
+        self.assertEqual(corpus.views(PAGE, 12), [PAGE])
         self.assertEqual([corpus.quota(300, n) for n in (1, 19, 100, 319)], [12, 12, 4, 1])
 
     def test_the_subject_is_what_people_call_it(self):
