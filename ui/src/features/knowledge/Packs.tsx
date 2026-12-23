@@ -87,10 +87,10 @@ function Row({ id, pack, place, busy, set, onOpen }: { id: string; pack: Pack; p
   )
 }
 
-/** The names a pack trained here was taught, while its source still has that text. */
+/** The names a pack trained here was taught, while its source still has that text: all of them wake it, as the training keeps every change. */
 function Woken({ source, version, missed }: { source: string; version?: number; missed: string[] }) {
   const got = usePoll(`knowledge-names-${source}`, async () => (await api.knowledge.source(source)) as SourceDetail, { intervalMs: 60_000 })
-  return got.data?.learnt?.v === version ? <Names names={got.data?.names?.filter((n) => !missed.includes(n))} /> : null
+  return got.data?.learnt?.v === version ? <Names names={got.data?.names?.map((n) => (missed.includes(n) ? `${n} (not memorised)` : n))} /> : null
 }
 
 function SharedRows({ alias, on, data }: { alias: string; on: Required<AliasPack>[]; data: PacksData }) {
