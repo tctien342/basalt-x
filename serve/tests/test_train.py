@@ -20,7 +20,7 @@ from serve.handler import serve
 from serve.router import Router
 from serve.service import Service
 from serve.tests.test_sleep import SleepyEngine
-from serve.train import data, runner, store
+from serve.train import data, evaluate, runner, store
 from serve.train.manager import Conflict, TrainCenter
 from serve.util.text import ByteTokenizer
 
@@ -214,6 +214,12 @@ class Run(Base):
         self.assertEqual((job["run"]["oom"], job["run"]["reserve_mib"]), (3, 5000 + 3 * 1536))
         self.assertIn("out of card memory 4 times", job["why"])
         until(lambda: not self.engine.asleep, "the wake")
+
+    def test_regression_reads_water_in_latex(self):
+        check = next(c for _, ident, _, _, c in evaluate.REGRESSION if ident == "water")
+        for text in ("H2O", "H₂O", "**$H_2O$**", "$H_{2}O$", "\\text{H}_2\\text{O}"):
+            self.assertTrue(check({"content": text}), text)
+        self.assertFalse(check({"content": "H2SO4"}))
 
     def test_pause_resume_stop(self):
         self.fake = {"step_s": 0.3}
