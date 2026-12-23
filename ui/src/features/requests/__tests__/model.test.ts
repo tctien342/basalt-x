@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import type { SlotRow } from "@/api/types"
-import { conversation, copyable, counts, endedOf, filtered, finishOf, journey, parsePartial, rowState, slotOf, spans, type Rec } from "../model"
+import { conversation, copyable, counts, endedOf, filtered, finishOf, journey, parsePartial, rowState, slotOf, spans, watch, type Rec, type Seen } from "../model"
 
 const rec = (extra: Partial<Rec> = {}): Rec => ({ id: "a1", path: "/v1/responses", model: "m-base", state: "completed", started_at: 1000, ...extra })
 
@@ -90,6 +90,7 @@ describe("counts, states and the engine's own records", () => {
     expect(filtered(list, "failed", "", "m-base").map((r) => r.id)).toEqual(["a1"])
     expect(filtered(list, "running", "", "m-base").map((r) => r.id)).toEqual(["b2"])
     expect(filtered(list, "all", "WRITER", "m-base").map((r) => r.id)).toEqual(["a1"])
+    expect(filtered([rec({ id: "q", asked: "Fix the loader" })], "all", "loader").map((r) => r.id)).toEqual(["q"])
   })
 
   it("copies the answer, else the thinking, else the calls", () => {
@@ -111,6 +112,21 @@ describe("the way through the engine", () => {
     expect(states(live({ state: "generating", reasoning: "hm" }))).toEqual(["done", "done", "now", "next"])
     expect(states(live({ state: "generating", reasoning: "hm", output: "a" }))).toEqual(["done", "done", "done", "now"])
     expect(states(live({ state: "generating", output: "a" }))).toEqual(["done", "done", "none", "now"])
+  })
+
+  it("says how long each stage took while the request still runs", () => {
+    const read = { state: "prefill" } as SlotRow, steps: [number, Rec, SlotRow?][] = [
+      [1000, live()], [1002, live(), read], [1006, live({ state: "generating", first_token_s: 5, reasoning: "hm" })], [1009, live({ state: "generating", first_token_s: 5, reasoning: "hm", output: "a" })],
+    ]
+    const times = (from: number) => {
+      let seen: Seen | undefined
+      for (const [now, r, slot] of steps.slice(from)) seen = watch(seen, r, slot, now)
+      return journey(steps[3][1], undefined, 1010, seen).map((s) => [s.seconds, !!s.upTo])
+    }
+    expect(times(0)).toEqual([[2, false], [3, false], [4, false], [1, false]])
+    // whoever opens it late learns the most each can have been, not a wrong time
+    expect(times(1)).toEqual([[2, true], [5, true], [4, false], [1, false]])
+    expect(times(3)).toEqual([[5, true], [5, true], [4, true], [null, false]])
   })
 
   it("says what a finished one took, and nothing the engine did not measure", () => {

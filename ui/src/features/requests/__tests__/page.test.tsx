@@ -40,7 +40,7 @@ it("opens the newest request, steps with j/k but not from a field, says when one
   await key("j")
   expect(at()).toBe("/requests/r2")
   expect(screen.getByText("answer r2")).toBeTruthy()
-  await key("j", screen.getByLabelText("Filter by model, path or id"))
+  await key("j", screen.getByLabelText("Filter by question, model or id"))
   expect(at()).toBe("/requests/r2")
   await key("3")
   expect(screen.getByRole("button", { name: "Raw request" }).getAttribute("aria-pressed")).toBe("true")

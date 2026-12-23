@@ -232,11 +232,11 @@ export function nextWindow(window: string | null | undefined, tz: string | null 
   return null
 }
 
-/** "01:00 GMT+7": the next start on the dream's own clock, not the viewer's. */
+/** "20:00": the next start, on the viewer's clock. */
 export function nextRun(d: DreamState, now = Date.now()): string | null {
   const next = nextWindow(d.window, d.tz, now)
   if (next === null) return null
-  return new Intl.DateTimeFormat("en-GB", { timeZone: d.tz || undefined, hourCycle: "h23", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset" }).format(new Date(next))
+  return new Intl.DateTimeFormat("en-GB", { hourCycle: "h23", hour: "2-digit", minute: "2-digit" }).format(new Date(next))
 }
 
 /** The one line on the page: when the dream ran and what it did. `last`: null when it never ran, undefined while that is loading. */

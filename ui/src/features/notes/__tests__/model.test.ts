@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 
 import type { DreamRun, InboxItem, NotesOverview } from "@/api/types"
+import { toOwn } from "@/features/train/domain"
 import {
   changes, curated, dreamLine, dreamStage, editBody, fieldsOf, marks, moveSel, nextWindow, noteNum, notesPath, places, projectBody, runEpoch, searchGroups, snippet,
 } from "../model"
@@ -75,7 +76,7 @@ test("the page line says when the dream ran and what it did", () => {
   const run: DreamRun = { run: "20261216T031200Z", applied: { edit: 3, merge: 2 } }
   const d = { active: false, window: "01:00-06:00", tz: "Asia/Ho_Chi_Minh" }
   const now = runEpoch(run.run)! * 1000 + 3_600_000
-  expect(dreamLine(d, run, now)).toBe("Tidied 1 h ago: 5 changes · next 01:00 GMT+7")
+  expect(dreamLine(d, run, now)).toBe(`Tidied 1 h ago: 5 changes · next ${toOwn("01:00", d.tz)}`)
   expect(dreamLine(d, null, now)).toStartWith("No dream run yet")
   expect(dreamLine({ active: true, step: "category infra" }, run, now)).toBe("Dream running: category infra")
 })
