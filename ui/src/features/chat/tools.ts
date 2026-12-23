@@ -7,7 +7,7 @@ import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
 import { doer, HELPER, helperText, place, type HelperState } from "@/features/engine/helper"
-import { authorText, learntText, nextText, stateText, type Overview, type Source } from "@/features/knowledge/domain"
+import { authorText, count, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
 import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 
@@ -229,10 +229,13 @@ export const TOOLS = [
   }),
   fn("list_knowledge", "List the knowledge sources this server keeps up to date (documentation links and uploaded files): id, name, link, pages, version, licence, state, what the " +
     "last check found, when it is read again, and the learning text written from it. Read-only."),
-  fn("add_knowledge_source", "Ask the user to approve a new knowledge source, then read it: a documentation site, a GitHub folder, or one page or file. Everything below the link is read, " +
-    "and read again at its interval. Only a link the user gave or agreed to. Waits for the first reading.", {
+  fn("add_knowledge_source", "Ask the user to approve a new knowledge source, then read it: a documentation site, a GitHub folder, one page or file, or a dataset on Hugging Face (https://huggingface.co/datasets/owner/name). Everything below the link is read, " +
+    "and read again at its interval. Only a link the user gave or agreed to. Waits for the first reading. A dataset for a pack has questions with short answers (its rows are the facts), or long texts about one thing; one with long answers is for create_training_set.", {
     link: S("https link, such as https://nextjs.org/docs"), name: S("name to show; default the site's own"),
     every_h: { type: "integer", minimum: 0, maximum: 720, description: "hours between two readings, default 24; 0 = only when asked" },
+    dataset: { type: "object", description: "only for a dataset's link, and only what should differ from what is found by itself", properties: {
+      config: S("its configuration"), split: S("default train"), rows: { type: "integer", minimum: 1, maximum: 5000, description: "at most so many, default 1000; 2000 for texts" },
+      columns: { type: "object", description: "the name of the column for each: question and answer, or subject, relation and answer; or messages; or text and title", properties: Object.fromEntries(["question", "answer", "subject", "relation", "messages", "text", "title"].map((k) => [k, { type: "string" }])) } } },
   }, ["link"]),
   fn("check_knowledge_source", "Read a knowledge source again now, at once: only what changed is taken over. Returns before it ends; list_knowledge says what it found.", { id: S("source id, as list_knowledge names it") }, ["id"]),
   fn("set_job_model", "Ask the user to approve who does one of the server's small jobs (get_stats section helper lists them with who does each: knowledge writer and checker, training rows and questions, " +
@@ -874,6 +877,7 @@ const NO_KNOWLEDGE = { error: "this server cannot keep knowledge sources" }
 const sourceSlim = (s: Source): Obj => ({
   id: s.id, name: s.name, link: s.link, pages: s.pages, version: s.version, licence: s.licence, state: stateText(s).text, next: nextText(s) || undefined,
   last_check: s.last ? { ok: s.last.ok, new: s.last.new, changed: s.last.changed, removed: s.last.removed, error: s.last.error } : null,
+  dataset: s.dataset ? { config: s.dataset.config, split: s.dataset.split, columns: s.dataset.columns, rows_read: s.dataset.read, rows_taken: s.dataset.kept, left_out: s.dataset.dropped, origin: originText(s.dataset.origin) } : undefined,
   note: s.note || undefined, subject: s.subject, learning_text: learntText(s) || null, learning_text_error: s.learnt?.error ?? undefined,
 })
 async function sources(signal?: AbortSignal): Promise<Overview | Obj> {
@@ -889,10 +893,11 @@ const listKnowledge: Run = async (_a, { signal }) => {
 /** The card comes before anything is asked of the link: a request alone can carry something out. */
 const addKnowledgeSource: Run = async (a, { signal, approve }) => {
   if (typeof a.link !== "string" || !/^https:\/\/\S+$/.test(a.link)) return { error: "link: an https:// link" }
-  const body: Obj = { link: a.link, ...(a.name !== undefined ? { name: a.name } : {}), ...(a.every_h !== undefined ? { every_h: a.every_h } : {}) }
+  const body: Obj = { link: a.link, ...(a.name !== undefined ? { name: a.name } : {}), ...(a.every_h !== undefined ? { every_h: a.every_h } : {}), ...(a.dataset !== undefined ? { dataset: a.dataset } : {}) }
+  const set = /^https:\/\/(www\.)?(huggingface\.co|hf\.co)\/datasets\//.test(a.link), of = obj(a.dataset)
   const hours = a.every_h ?? 24
   if (!(await approve({ what: `Read ${a.link} and keep it as a knowledge source.`, path: url.knowledge.sources(), body,
-    details: ["Everything below the link is read", hours === 0 ? "Read again only when asked" : `Read again every ${String(hours)} hours, only what changed`] }))) return DECLINED
+    details: [...(set ? [`At most ${String(of.rows ?? 1000)} rows of the dataset are read${of.split ? `, from ${String(of.split)}` : ""}`, ...(of.columns ? [`Columns: ${Object.entries(obj(of.columns)).map(([k, v]) => `${k} = ${String(v)}`).join(", ")}`] : [])] : ["Everything below the link is read"]), hours === 0 ? "Read again only when asked" : `Read again every ${String(hours)} hours, only what changed`] }))) return DECLINED
   const r = await http(url.knowledge.sources(), body, signal)
   if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : badFields(r)
   const id = String(obj(r.data).id), until = Date.now() + FOLLOW.forMs
@@ -932,7 +937,7 @@ const writeLearningText: Run = async (a, { signal, approve }) => {
   if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
   const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject, ...(a.wordings !== undefined ? { wordings: a.wordings } : {}) }
   if (!(await approve({ what: `Write the learning text of ${s.name} with ${authorText((d as Overview).who?.writer)}.`, path: url.knowledge.act(s.id, "write"), body,
-    details: [`At most ${String(facts)} facts from ${s.pages} pages, in ${languages.map((x) => names[x]).join(" and ")}`, `The sentences call it ${subject}`, "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
+    details: [`At most ${String(facts)} facts from ${count(s.pages, things(s))}, in ${languages.map((x) => names[x]).join(" and ")}`, ...(isRows(s) ? [] : [`The sentences call it ${subject}`]), "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
   const r = await http(url.knowledge.act(s.id, "write"), body, signal)
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)
 }

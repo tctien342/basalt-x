@@ -1,4 +1,5 @@
 /** The server's shapes (serve/knowledge/center.py) and how a source is said in words. No React. */
+import type { Origin } from "@/features/train/domain"
 import { ago, duration, int } from "@/lib/format"
 
 export interface Check { at: number; ok: boolean; error?: string; new?: number; changed?: number; removed?: number; failed?: number; seconds?: number | null }
@@ -22,8 +23,18 @@ export type FactState = "in" | "look" | "weak" | "left" | "known" | "same" | "dr
 export interface FactRow { ident: string; sha: string; fact: string; /** The name the pack finds it by. */ subject?: string; quote: string; answer: string; old: string | null; version: string | null; first: string | null; by: By | null; edited: number | null; pin: boolean; page: string; url: string | null; why: string }
 export interface FactsAnswer { counts: Partial<Record<FactState, number>>; facts: FactRow[] }
 export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[] }
+/** Which column of a dataset holds what (serve/knowledge/dataset.py). */
+export type Columns = Partial<Record<"question" | "answer" | "subject" | "relation" | "messages" | "text" | "title", string>>
+/** Rows read, taken, and left out by the reason. */
+export interface Taken { read: number; kept: number; dropped: Record<string, number> }
+export interface DatasetLook {
+  repo: string; config: string; split: string; configs: string[]; splits: string[]; origin: Origin; available: number | null; /** All columns. */ names: string[]; columns: Columns; shape: "facts" | "text" | null; rows: number
+  samples: { name?: string; question?: string; answer?: string; title?: string; text?: string }[]; tried: Taken | null; /** Why it is nothing for a pack. */ why: string | null
+}
+/** What a source keeps of its dataset; the counts are there once it was read. */
+export interface Dataset extends Partial<Taken> { repo: string; config: string; split: string; columns: Columns | null; rows: number; shape?: "facts" | "text"; origin: Origin; refused?: string | null }
 export interface Source {
-  id: string; name: string; kind: "link" | "upload"; link: string | null; how: string; licence: string | null; commit: string | null
+  id: string; name: string; kind: "link" | "upload" | "dataset"; dataset?: Dataset | null; link: string | null; how: string; licence: string | null; commit: string | null
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
   /** What the sentences call the product, until the owner says otherwise. */
@@ -49,6 +60,7 @@ export interface Overview { available: boolean; reason: string | null; sources: 
 }
 export interface Look {
   link: string; kind: string; how: string; name: string; licence: string | null; pages: number | null; limit: number; links: number | null; sample: string[]; same: string | null
+  dataset?: DatasetLook
 }
 
 export const INTERVALS = [{ h: 6, label: "every 6 hours" }, { h: 24, label: "every day" }, { h: 168, label: "every week" }, { h: 0, label: "only when I ask" }]
@@ -56,7 +68,22 @@ export const INTERVALS = [{ h: 6, label: "every 6 hours" }, { h: 24, label: "eve
 export const intervals = (h: number) => (INTERVALS.some((x) => x.h === h) ? INTERVALS : [...INTERVALS, { h, label: `every ${h} hours` }])
 
 export const count = (n: number, one: string) => `${int(n)} ${n === 1 ? one : `${one}s`}`
-export const things = (s: Pick<Source, "kind">) => (s.kind === "upload" ? "file" : "page")
+export const things = (s: Pick<Source, "kind">) => (s.kind === "upload" ? "file" : s.kind === "dataset" ? "row" : "page")
+/** The rows of the source are facts as they stand: no model picks them. */
+export const isRows = (s: Pick<Source, "dataset">): boolean => s.dataset?.shape === "facts"
+
+export type Layout = "questions" | "chat" | "text"
+export const COLUMN_NAMES: Record<keyof Columns, string> = { question: "Question", answer: "Answer", subject: "Subject", relation: "Relation", messages: "Messages", text: "Text", title: "Title" }
+/** `ready`: the columns say enough to look at rows. */
+export const LAYOUTS: Record<Layout, { label: string; columns: (keyof Columns)[]; ready(c: Columns): boolean; hint: string }> = {
+  questions: { label: "Question and answer", columns: ["question", "answer", "subject", "relation"], ready: (c) => !!c.answer && (!!c.question || !!(c.subject && c.relation)),
+    hint: "Each row is one fact with a short answer. Without a question, subject and relation make one. The subject is the name that wakes the pack; without that column it is looked for in the question, by its capitals or quotes." },
+  chat: { label: "Chat messages", columns: ["messages"], ready: (c) => !!c.messages, hint: "The first question of each chat and its reply, when that is short." },
+  text: { label: "Long text", columns: ["text", "title"], ready: (c) => !!c.text, hint: "Each row is read like a page of documentation. This suits a set that is about one thing: every fact is said of the one name you give it." },
+}
+export const layoutOf = (c: Columns): Layout => (c.text ? "text" : c.messages ? "chat" : "questions")
+/** "3 its answer is long, 1 the same row again", the most first. */
+export const leftOut = (t: Partial<Taken>): string => Object.entries(t.dropped ?? {}).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${int(n)} because ${why}`).join("; ")
 
 /** What a check found: "2 new, 1 changed", "nothing new". */
 export function foundText(c: Pick<Check, "new" | "changed" | "removed">): string {
@@ -115,6 +142,7 @@ export function byText(by: By): string {
 
 /** What a link holds, before it is added. */
 export function lookText(l: Look): string {
+  if (l.dataset) return `${l.pages === null ? "Rows" : count(l.pages, "row")} from ${l.how}`
   if (l.pages === null) return l.links ? `At least ${count(l.links + 1, "page")}, found by ${l.how}` : "One page"
   if (l.pages === 1) return "One page"
   return `${count(l.pages, "page")} from ${l.how}${l.pages > l.limit ? `. The first ${int(l.limit)} are read: link to a part of it for the rest` : ""}`

@@ -290,7 +290,7 @@ class TrainCenter:
             job = self._pack_job(source)
             if job and self._begun(job):
                 raise Conflict(f"its pack is being trained already: the job is {job['state']}")
-            data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"]}
+            data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"], **{k: got[k] for k in ("licence", "dataset") if got.get(k)}}
             if job and changed and {json.dumps(r, sort_keys=True) for r in st.read_lines(self.store.folder(job["id"]) / "data" / "train.jsonl")} == {json.dumps(r, sort_keys=True) for r in got["train"]}:
                 return None
             name, about, waits = name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts", bool(job) and job["state"] == "queued"
@@ -304,13 +304,15 @@ class TrainCenter:
     def _keep_pack(self, job: dict, v: int, folder: Path) -> dict:
         """Version `v` into the pack library as a new version of its source's pack: "testing", and on at no alias. One that an alias has on already keeps the version it reads."""
         packs, source = self._packs(), job["data"]["of"]
-        reg, origin = self._registry(), {"type": "trained", "source": source, "version": job["data"]["of_version"], "job": job["id"], "run": v}
+        reg, origin = self._registry(), {"type": "trained", "source": source, "version": job["data"]["of_version"], "job": job["id"], "run": v,
+                                           **({"dataset": job["data"]["dataset"]} if job["data"].get("dataset") else {})}
         have = (reg.get("ple_packs") or {}).get(source)
         if have and any(x.get("origin") == origin for x in have["versions"]):
             return have
         names = (st.read_json(folder / "report.json") or {}).get("names")
         on = any(p["id"] == source and p["on"] for a in reg["aliases"].values() for p in a.get("packs") or [])
-        return packs.add_file(folder / "pack.plepatch", source, activate=not on, name=job["name"], about=job["about"], origin=origin, languages=job["data"]["languages"],
+        told = {"licence": job["data"]["licence"]} if job["data"].get("licence") else {}
+        return packs.add_file(folder / "pack.plepatch", source, activate=not on, name=job["name"], about=job["about"], origin=origin, **told, languages=job["data"]["languages"],
                               facts=job["data"]["names"], tests=names if isinstance(names, dict) else None)
 
     def _editable(self, ident: str) -> dict:

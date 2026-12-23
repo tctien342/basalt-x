@@ -23,12 +23,12 @@ class Hub:
     """huggingface.co for {repo: {"files": {path: bytes}, "card": text, "meta": cardData, "tags": []}}."""
 
     def __init__(self, repos):
-        self.repos, self.seen = repos, []
+        self.repos, self.seen, self.sha = repos, [], SHA
 
     def info(self, repo):
         r = self.repos[repo]
         files = {**r["files"], **({"README.md": r["card"].encode()} if r.get("card") else {})}
-        return {"id": repo, "sha": SHA, "downloads": 7, "likes": 1, "lastModified": "2026-12-01T00:00:00Z", "tags": r.get("tags", []),
+        return {"id": repo, "sha": self.sha, "downloads": 7, "likes": 1, "lastModified": "2026-12-01T00:00:00Z", "tags": r.get("tags", []),
                 "gated": r.get("gated", False), "cardData": r.get("meta", {}), "description": r.get("card", "")[:200],
                 "siblings": [{"rfilename": p, "size": r.get("sizes", {}).get(p, len(b))} for p, b in files.items()]}
 
@@ -45,7 +45,7 @@ class Hub:
             raise urllib.error.HTTPError(url, 404, "no", {}, None)
         if path.startswith("/api/"):
             return io.BytesIO(json.dumps(self.info(repo)).encode())
-        file = path.split(f"/resolve/{SHA}/")[1]
+        file = path.split(f"/resolve/{self.sha}/")[1]
         body = self.repos[repo]["card"].encode() if file == "README.md" else self.repos[repo]["files"][file]
         if isinstance(body, Exception):
             raise body

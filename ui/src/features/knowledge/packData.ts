@@ -1,12 +1,12 @@
 /** Knowledge packs as the engine's bridge serves them (/v1/ple, serve/engine/ple_packs.py), and what is said of them. No React. */
-import { MEMORISED } from "@/features/train/domain"
+import { MEMORISED, originText as madeText, type Origin } from "@/features/train/domain"
 import { int, isNum, percent } from "@/lib/format"
 import { count } from "./domain"
 
 export interface PackVersion { version: string | number; digest: string; rows: number; tests?: Record<string, unknown> | null; added_at?: number | string }
 export interface Pack {
   name?: string; about?: string; status: "live" | "testing"; strength?: number; version: string | number; digest: string; rows: number; bytes: number
-  origin?: { type: string; repo?: string; revision?: string; file?: string; source?: string; version?: number; job?: string }
+  origin?: { type: string; repo?: string; revision?: string; file?: string; source?: string; version?: number; job?: string; /** The dataset its source was made from. */ dataset?: { repo: string; revision?: string | null; origin?: Origin | null } }
   licence?: string | null; languages?: string[]; facts?: number; tests?: Record<string, unknown> | null; table_checked?: boolean; versions?: PackVersion[]
   state?: string; error?: string | null; used_by?: { alias: string; on: boolean }[]; hit?: number | null
 }
@@ -48,7 +48,7 @@ export function originText(p: Pack): string {
   const o = p.origin
   if (!o) return "Not stated"
   if (o.type === "hf") return `${o.repo ?? "Hugging Face"}${o.revision ? `, commit ${o.revision.slice(0, 8)}` : ""}`
-  if (o.type === "trained") return `Trained here${o.version ? ` from version ${int(o.version)} of its source` : ""}`
+  if (o.type === "trained") return `Trained here${o.version ? ` from version ${int(o.version)} of its source` : ""}${o.dataset ? `: ${o.dataset.repo}${o.dataset.revision ? ` at ${o.dataset.revision.slice(0, 8)}` : ""}, ${madeText(o.dataset.origin)}` : ""}`
   return o.file ? `Uploaded: ${o.file}` : "Uploaded"
 }
 

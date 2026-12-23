@@ -52,11 +52,11 @@ function Row({ source: s, refresh }: { source: Source; refresh(): void }) {
         <p className="truncate text-sm text-fg-2" title={s.link ?? undefined}>{s.link ?? "Uploaded files"}</p>
         <p className="num text-sm text-fg-3">
           {[count(s.pages, things(s)), s.version ? `version ${s.version}` : "", s.changed ? `changed ${ago(s.changed)}` : "", nextText(s)].filter(Boolean).join(", ")}
-          {s.last?.ok && s.state === "idle" && s.kind === "link" ? <span className="max-md:hidden">. Last check: {foundText(s.last)}</span> : null}
+          {s.last?.ok && s.state === "idle" && s.kind !== "upload" ? <span className="max-md:hidden">. Last check: {foundText(s.last)}</span> : null}
         </p>
         {failed ? <p className="text-sm text-err [overflow-wrap:anywhere]">{s.last!.error}</p> : null}
       </div>
-      {s.kind === "link" ? <IconButton label={`Check ${s.name} now`} size="sm" disabled={busy || s.state !== "idle"} onClick={() => void run("check it", () => api.knowledge.act(s.id, "check"))}><IconRefresh /></IconButton> : null}
+      {s.kind !== "upload" ? <IconButton label={`Check ${s.name} now`} size="sm" disabled={busy || s.state !== "idle"} onClick={() => void run("check it", () => api.knowledge.act(s.id, "check"))}><IconRefresh /></IconButton> : null}
     </li>
   )
 }
