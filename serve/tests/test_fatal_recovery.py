@@ -23,6 +23,7 @@ mode=sys.argv[sys.argv.index('--mode')+1]
 print('READY 4096 stop',flush=True)
 for line in sys.stdin:
  if line.startswith('QUIT'):break
+ if line.startswith('PLEPACK'):print('ERR expected: GEN <max_new> <id,id,...>, GENI <max_new> <file> <id,id,...>',flush=True)
  if line.startswith(('GEN','BGEN')):
   if not state.exists():
    state.write_text('first request was attempted')
@@ -108,6 +109,14 @@ class FatalRecovery(unittest.TestCase):
         self.feed(e,said+['LORA OK x\n','CACHE 0\n','ERR verify batch: timed out at layer 3\n'],2)
         self.assertEqual([e.set_q.get_nowait().strip() for _ in said],[x.strip() for x in said])
         self.assertTrue(e.lora_q.get_nowait().startswith('LORA') and e.cache_q.get_nowait().startswith('CACHE'))
+    def test_an_engine_that_does_not_know_a_command_says_so_at_once(self):
+        """Its `ERR expected: GEN` is the answer to the command, not to the next request; a word it does not know is sent once."""
+        (self.root/'state').write_text('');e=self.engine();sent,send,began=[],e._send,time.monotonic()
+        e._send=lambda line:(sent.append(line),send(line))
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError,'this engine takes no knowledge packs'):e.pack_command('PLEPACK',30.0)
+        self.assertLess(time.monotonic()-began,5);self.assertEqual(sent,['PLEPACK'])
+        self.assertEqual(list(e.generate([1],8,{},threading.Event())),[90])
     def test_an_earlier_window_never_finished_is_fatal(self):
         e=self.engine('fatal')
         self.feed(e,['ERR verify: an earlier window never finished on the GPU (#267); restart the engine\n','DONE 0 1 0 1 error\n'],0)

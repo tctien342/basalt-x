@@ -70,7 +70,7 @@ function TrainDialog({ source: s, onClose, send }: { source: SourceDetail; onClo
   const says: [string, string][] = [
     ["Facts", `${weak === undefined ? "At most " : ""}${int(n)}, each found by its own name.${weak === undefined ? " This text was written before facts with weak names were left out; that happens now, when it is trained." : weak ? ` ${int(weak)} more are left out because a pack would not find them reliably: see "Weak name" under Facts.` : ""}`],
     ["Time", seconds != null ? `About ${duration(seconds)}, longer when chats interrupt it.` : "Not known yet: this way of training has not been measured here."],
-    ["Meanwhile", "The engine is off. A request wakes it: the training pauses, the first answer starts 30 to 60 seconds later, and the training goes on once the engine has been idle again."],
+    ["Meanwhile", "The engine is off. A request wakes it, which took 23 to 93 seconds when measured: the training pauses, and goes on once the engine has been idle again."],
     ...(night ? [["Tonight", `Between ${night.start} and ${night.end} (${night.tz}), before the adapters. What is not done by then goes on the next night.${night.enabled ? "" : " The night queue is off at the moment, so nothing starts until you turn it on."}`] as [string, string]] : []),
     ["After it", "The pack is in the library, switched off everywhere, and nothing has tested it. Switch it on for an alias and ask about some of the names."],
   ]
