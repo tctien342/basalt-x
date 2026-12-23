@@ -10,6 +10,10 @@ training (`train/`, PyTorch). The experts are frozen: there is no gradient with 
 - `experts_card.cu`: a card. Groups of 8 experts become FP16 matrices in a scratch (the engine's `iq_kernels_quant.cuh`), then one cuBLAS
   product an expert and matrix. Resident experts stay quantised in VRAM; others are read from the file into pinned slots and streamed.
 
+- `streams.h`, `streams.cu`: apart from the experts, a block's input read from the four residual streams, forward and backward
+  (`train/streams.py`). One pass over a row does what takes PyTorch a dozen operators, each of which reads and writes 40 KB a token. The
+  arithmetic is written once for the card and the host; on a card the work is queued on the caller's stream.
+
 An expert is `down . (silu(gate . x) * (up . x))`. `bt_backward` computes the hidden rows again, so nothing is kept between the calls. Its
 products: gate/up forward, `down^T g_y`, `[gate | up]^T` of the result; `g_w` needs no product of its own (`<down^T g_y, h>`).
 
@@ -20,7 +24,7 @@ The streamed experts are shared out by the rate each card loaded its resident on
 
 Supported: packs with one gate/up type and one down type a layer (`experts.layout` v5 to v7), IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, Q2_0.
 
-Build: `-DBASALT_TRAIN=ON`, target `basalt_train`, output `bin/libbasalt_train.so`. Test: `python -m unittest train.tests.test_experts` in the
+Build: `-DBASALT_TRAIN=ON`, target `basalt_train`, output `bin/libbasalt_train.so`. Test: `python -m unittest train.tests.test_experts` and `pytest train/tests/test_streams.py` in the
 trainer's venv; `BASALT_TRAIN_CARDS=0,1` adds the cards (never beside a running engine).
 
 Side effects: maps the pack read-only (its pages are page cache), starts CPU threads, and between `bt_attach` and `bt_release` holds device

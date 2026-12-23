@@ -15,6 +15,7 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. At the start of a job all experts (50 GB) go into
   the page cache when 12 GiB of RAM stay available beside them; otherwise they come from the disk as needed.
+- `streams.py`: a block's input read from the residual streams, forward and backward, as native passes (`src/train/streams.cu`).
 - `experts.py`: the native experts. `experts_torch.py`: the same interface in plain PyTorch, the reference of the tests.
 
 ## Job folder

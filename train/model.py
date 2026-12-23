@@ -25,6 +25,7 @@ import torch.nn.functional as F
 
 from train.lora import Lora
 from train.pack import Config, Pack
+from train.streams import Read
 
 GDN_CHUNK = 64
 LOSS_CHUNK = 256                            # head rows at a time: a row of logits is 1 MB
@@ -130,6 +131,11 @@ def ngram_rows(ids: np.ndarray, cfg: Config) -> np.ndarray:
 def _spread(y: torch.Tensor, back: torch.Tensor) -> torch.Tensor:
     """A block's output [B, T, n] as it is added to the streams: once for each, by its weight."""
     return (y[..., None, :] * back[..., None]).flatten(-2)
+
+
+def _onto(h: torch.Tensor, y: torch.Tensor, back: torch.Tensor, sign: int = 1) -> torch.Tensor:
+    """h + sign _spread(y, back) in one pass over the streams."""
+    return torch.addcmul(h.unflatten(-1, (back.shape[-1], -1)), y[..., None, :], back[..., None], value=sign).flatten(-2)
 
 
 def _scatter(h: torch.Tensor, part: Part, rows: torch.Tensor) -> torch.Tensor:
@@ -268,11 +274,8 @@ class FlashNext:
         """The hyper-connection's read of the four streams h [.., 4 n_embd]: the block's input and, but at the output, the weights its
         result goes back with."""
         c, own = self.cfg, self.w[h.device]
-        x = rms_norm(h, own[prefix + "_norm.weight"], c.eps, c.n_embd)
-        mix = F.linear(F.silu(self._mm(prefix + "_down.weight", x) / c.hc).to(self.dtype), own[prefix + "_up.weight"])
-        read = (torch.sigmoid(mix.float()) * x).unflatten(-1, (c.hc, c.n_embd)).mean(-2)
-        inject = own.get(prefix + "_inject.weight")
-        return read, None if inject is None else 2 * torch.sigmoid(F.linear(x.to(self.dtype), inject).float() / c.hc)
+        return Read.apply(h.contiguous(), own[prefix + "_norm.weight"], own[prefix + "_down.weight"], own[prefix + "_up.weight"],
+                          own.get(prefix + "_inject.weight"), c.hc, c.eps)
 
     def _gdn(self, layer: int, x: torch.Tensor) -> torch.Tensor:
         c, p, own = self.cfg, f"blk.{layer}.", self.w[x.device]
@@ -365,7 +368,7 @@ class FlashNext:
         x, back = self._hc(f"blk.{l}.hc_attn", h)
         y = self._attn(l, x) if self.cfg.is_attn(l) else self._gdn(l, x)
         kept.setdefault("attn", (y.detach(), back.detach()))
-        return h + _spread(y, back)
+        return _onto(h, y, back)
 
     def _settle(self) -> None:
         """Waits for the cards: what the experts' call would do, booked as the dense part's."""
@@ -380,7 +383,7 @@ class FlashNext:
         def join(h, part, own, light, routed):
             y = _scatter(h, part, light[2] + routed.float())
             own["ffn"] = (y, light[3])
-            return h + _spread(y, light[3])
+            return _onto(h, y, light[3])
 
         light = self._each(lambda *a: self._light(l, *a), hs, parts, kept)
         flat, weights, _, _ = zip(*light)
@@ -514,12 +517,12 @@ class FlashNext:
             kept = [{k: v.to(p.device, non_blocking=True) if k == "ids" else tuple(t.to(p.device, non_blocking=True) for t in v)
                      for k, v in own.items()} for p, own in zip(parts, kept)]
             self.laps.lap("copies")
-            hs = [(h - _spread(*own["ffn"])).requires_grad_() for h, own in zip(hs, kept)]
+            hs = [_onto(h, *own["ffn"], -1).requires_grad_() for h, own in zip(hs, kept)]
             grads = self._ffn_back(l, hs, parts, kept, grads, max(l - 1, 0))
             if stored[0] is not None:
                 hs = [h.to(p.device) for h, p in zip(stored, parts)]
             else:
-                hs = [h.detach() - _spread(*own["attn"]) for h, own in zip(hs, kept)]
+                hs = [_onto(h.detach(), *own["attn"], -1) for h, own in zip(hs, kept)]
 
             def mix_back(h, part, own, grad):
                 h.requires_grad_()                                                    # at layer 0 for a LoRA with nothing in this block
@@ -527,6 +530,7 @@ class FlashNext:
                 return h.grad
             grads = self._each(mix_back, hs, parts, kept, grads)
             hs = [h.detach() for h in hs]
+            self.laps.lap("dense")
         self._settle()
         if self.lora is not None:
             self.lora.gather()
