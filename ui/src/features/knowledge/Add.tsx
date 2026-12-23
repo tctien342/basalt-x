@@ -10,6 +10,7 @@ import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
+import { ScriptSheet, type Script } from "@/features/script"
 import { fieldErrors } from "@/features/train/domain"
 import { useOverview } from "./bits"
 import { DatasetChoice, type Choice } from "./Dataset"
@@ -29,7 +30,7 @@ export function AddSource() {
 function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void }) {
   const navigate = useNavigate(), [from, setFrom] = useState<"link" | "files">("link")
   const [link, setLink] = useState(""), [look, setLook] = useState<Look | null>(null), [name, setName] = useState(""), [every, setEvery] = useState(24)
-  const [rows, setRows] = useState("")
+  const [rows, setRows] = useState(""), [script, setScript] = useState<Script | null>(null), [writing, setWriting] = useState(false)
   const [files, setFiles] = useState<File[]>([]), [busy, setBusy] = useState(""), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
   const run = async (what: string, go: () => Promise<void>) => {
     setBusy(what); setError(""); setRefused({})
@@ -50,11 +51,11 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
     })
     void run("add", async () => {
       const own = name.trim() !== look.name, d = look.dataset
-      shown(((await api.knowledge.create({ link: look.link, every_h: every, ...(own ? { name: name.trim() } : {}), ...(d ? { dataset: { config: d.config, split: d.split, columns: d.columns, rows: Number(rows) } } : {}) })) as { id: string }).id)
+      shown(((await api.knowledge.create({ link: look.link, every_h: every, ...(own ? { name: name.trim() } : {}), ...(d ? { dataset: { config: d.config, split: d.split, ...(script ? {} : { columns: d.columns }), rows: Number(rows) }, ...(script ? { script: { text: script.text, workers: script.workers } } : {}) } : {}) })) as { id: string }).id)
     })
   }
-  const again = (choice: Choice) => void run("look", async () => setLook((await api.knowledge.look(link.trim(), { ...choice })) as Look))
-  const fits = !look?.dataset || (!look.dataset.why && Number.isInteger(Number(rows)) && Number(rows) >= 1 && Number(rows) <= look.limit)
+  const again = (choice: Choice) => void run("look", async () => { setLook((await api.knowledge.look(link.trim(), { ...choice })) as Look); setScript(null) })
+  const fits = !look?.dataset || ((!!script || !look.dataset.why) && Number.isInteger(Number(rows)) && Number(rows) >= 1 && Number(rows) <= look.limit)
   const ready = from === "files" ? !!name.trim() && files.length > 0 : look ? !look.same && !!name.trim() && fits : !!link.trim()
   const nameField = <Field label="Name" error={refused.name}>{(c) => <Input {...c} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
   return (
@@ -66,7 +67,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
           options={[{ value: "link", label: "A link" }, { value: "files", label: "Files" }]} />
         {from === "link" ? (
           <Field label="Link" error={refused.link} hint="A documentation site, a GitHub folder, one page or file, or a dataset on Hugging Face. Everything below the link is read.">
-            {(c) => <Input {...c} type="url" autoFocus placeholder="https://nextjs.org/docs" spellCheck={false} value={link} onChange={(e) => { setLink(e.target.value); setLook(null); setRefused({}) }} />}
+            {(c) => <Input {...c} type="url" autoFocus placeholder="https://nextjs.org/docs" spellCheck={false} value={link} onChange={(e) => { setLink(e.target.value); setLook(null); setScript(null); setRefused({}) }} />}
           </Field>
         ) : <>{nameField}<FilePicker accepted={accepted} files={files} onChange={setFiles} disabled={!!busy} /></>}
         {from === "link" && look ? (
@@ -77,7 +78,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
               <p className="mt-1 text-fg-3">{look.licence ? `Licence: ${look.licence}` : "No licence is stated: check that you may use it."}</p>
               {look.same ? <p className="mt-1 text-warn">This link is <Link to={`/models/knowledge/${encodeURIComponent(look.same)}`} onClick={onClose} className="underline underline-offset-3">a source already</Link>.</p> : null}
             </div>
-            {look.dataset ? <DatasetChoice key={`${look.dataset.config} ${look.dataset.split}`} of={look.dataset} limit={look.limit} rows={rows} setRows={setRows} busy={!!busy} refused={refused} again={again} /> : null}
+            {look.dataset ? <DatasetChoice key={`${look.dataset.config} ${look.dataset.split}`} of={look.dataset} limit={look.limit} rows={rows} setRows={setRows} busy={!!busy} refused={refused} again={again} script={!!script} write={() => setWriting(true)} /> : null}
             {nameField}
             <Field label="Read it again">
               {(c) => <Select {...c} className="self-start" value={every} onChange={(e) => setEvery(Number(e.target.value))}>{INTERVALS.map((i) => <option key={i.h} value={i.h}>{i.label[0].toUpperCase() + i.label.slice(1)}</option>)}</Select>}
@@ -86,6 +87,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
         ) : null}
         {error && !Object.keys(refused).length ? <ErrorNote>{error}</ErrorNote> : null}
       </form>
+      {writing && look?.dataset ? <ScriptSheet place={{ for: "pack", repo: look.dataset.repo, config: look.dataset.config, split: look.dataset.split }} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
     </Modal>
   )
 }

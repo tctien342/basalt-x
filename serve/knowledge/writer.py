@@ -445,7 +445,7 @@ class Writer:
                 continue
             if rows:                                # what was asked of a row and written for it stays, as long as its questions are the same
                 there = {f["ident"]: f for f in old["facts"]}
-                new["facts"] = [{**f, **({k: v for k, v in was.items() if k != "section"} if was["ask"] == f["ask"] else {k: was[k] for k in ("pin", "drop") if k in was})}
+                new["facts"] = [{**f, **({k: v for k, v in was.items() if k != "section"} if (was["ask"], was["quote"]) == (f["ask"], f["quote"]) else {k: was[k] for k in ("pin", "drop") if k in was})}
                                 if (was := there.get(f["ident"])) else f for f in new["facts"]]
                 break
             had = self._lines(ident, sha, set(old["read"]))         # of the sections that were read then
@@ -575,13 +575,14 @@ class Writer:
             self.store.put_facts(ident, sha, kept)
 
     def pack_rows(self, ident: str) -> dict:
-        """What a pack is trained on, of the learning text as it is: {"v", "train", "eval": rows, "names": of the facts in them, "languages", "licence", "dataset": {repo, revision, origin}: both stay with the pack}."""
+        """What a pack is trained on, of the learning text as it is: {"v", "train", "eval": rows, "names": of the facts in them, "languages", "licence", "dataset": {repo, revision, origin}: both stay with the pack, "script": what made the rows}."""
         doc = self.store.get(ident)
         train, _, used = self.corpus(ident, doc["learnt"]["v"])
         taught, languages = {r["fact"] for r in train}, doc["learn"]["languages"]
         used = [f for f in used if f["ident"] in taught]
         return {"v": doc["learnt"]["v"], "train": train, "eval": cp.held(used, languages), "names": [f["subject"] for f in used], "languages": languages, "licence": doc["licence"],
-                "dataset": {"repo": of["repo"], "revision": doc["commit"], "origin": of["origin"]} if (of := doc.get("dataset")) else None}
+                "dataset": {"repo": of["repo"], "revision": doc["commit"], "origin": of["origin"]} if (of := doc.get("dataset")) else None,
+                "script": {k: doc["script"][k] for k in ("text", "sha")} if doc.get("script") else None}
 
     def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], list[dict]]:
         """(training rows, test questions, facts) of version `v` as its source's settings say; what is not written yet is left out."""

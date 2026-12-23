@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import urllib.error
 from pathlib import Path
 from urllib.parse import quote
@@ -128,20 +129,20 @@ def _rows(path: str, kind: str, python: str, limit: int):
             yield {"text": "\n".join(block)}
 
 
-def _clip(value, chars: int = PREVIEW_CHARS):
+def clip(value, chars: int = PREVIEW_CHARS):
     if isinstance(value, str):
         return value if len(value) <= chars else value[:chars] + "…"
     if isinstance(value, list):
-        return [_clip(v, chars) for v in value[:40]]
+        return [clip(v, chars) for v in value[:40]]
     if isinstance(value, dict):
-        return {k: _clip(v, chars) for k, v in value.items()}
+        return {k: clip(v, chars) for k, v in value.items()}
     return value
 
 
 def describe_rows(rows: list[dict]) -> dict:
     """{"columns", "preview", "mapping_guess"} of the first rows."""
     columns = list(dict.fromkeys(k for r in rows[:200] for k in r))
-    return {"columns": columns, "preview": [_clip(r) for r in rows[:PREVIEW_ROWS]], "mapping_guess": guess(columns)}
+    return {"columns": columns, "preview": [clip(r) for r in rows[:PREVIEW_ROWS]], "mapping_guess": guess(columns)}
 
 
 def guess(columns: list[str]) -> dict:
@@ -211,6 +212,15 @@ def to_messages(row: dict, mapping: dict) -> list[dict]:
             out.insert(0, {"role": "system", "content": _text(row.get(mapping["system"]))})
     check_turns(out)
     return out
+
+
+def made_messages(row: dict) -> list[dict]:
+    """The chat turns of a row that the owner's script made: {"messages"} or {"text"}."""
+    if "messages" in row:
+        return to_messages(row, {"messages": "messages"})
+    if "text" in row:
+        return to_messages({"prompt": TEXT_PROMPT, "text": row["text"]}, {"user": "prompt", "assistant": "text"})
+    raise DataError("the script's row has neither messages nor text")
 
 
 def check_turns(messages: list[dict]) -> None:
@@ -308,7 +318,7 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
             "histogram": [[top, round(hist[i] * scale)] for i, top in enumerate(BUCKETS[:last + 1])],
             "issues": [{"level": "warn", "message": f"{k} (first: row {v[1] + 1})" if v[1] >= 0 else k, "count": v[0]}
                        for k, v in sorted(issues.items(), key=lambda kv: -kv[1][0])],
-            "examples": [_clip(r) for r in examples]}
+            "examples": [clip(r) for r in examples]}
 
 
 # -- the hub --
@@ -443,27 +453,45 @@ def inspect(spec: dict, staging, python: str) -> dict:
            "splits": sorted(tree[config]), "licence": meta.get("license"), "files": len(files),
            "bytes": sum(s for _, s in files), "columns": columns, "rows": count, "preview": [], "mapping_guess": guess(columns),
            "gated": bool(info.get("gated")), "origin": origin_mod.read_origin(info, text), "card": origin_mod.plain_card(text)[:CARD_CHARS]}
-    path, size = files[0]
+    whole = len(files) == 1 and files[0][1] <= COUNT_BYTES_MAX and count is None
+    if (got := _first_rows(repo, info["sha"], files[0], staging, python, ROWS_MAX if whole else 200)) is None:
+        out["note"] = f"no preview: the first file is {files[0][1] >> 20} MiB"
+        return out
+    rows, cut = got
+    if whole and not cut and len(rows) < ROWS_MAX:
+        out["rows"] = len(rows)
+    return {**out, **describe_rows(rows)}
+
+
+def _first_rows(repo: str, sha: str, file: tuple[str, int], staging, python: str, count: int) -> tuple[list[dict], bool] | None:
+    """(the first rows of a data file, whether only its first MiB was read); None when it is too large to look into."""
+    path, size = file
     kind = file_type(path)
     head = 1 << 20 if kind in ("jsonl", "csv", "txt") and size > 1 << 20 else None
     if head is None and size > PREVIEW_BYTES_MAX:
-        out["note"] = f"no preview: the first file is {size >> 20} MiB"
-        return out
+        return None
     os.makedirs(staging, exist_ok=True)
-    dest = os.path.join(staging, f"preview-{info['sha'][:12]}-{os.getpid()}.{kind}")
+    dest = os.path.join(staging, f"preview-{sha[:12]}-{os.getpid()}-{threading.get_ident()}.{kind}")
     try:
-        download(repo, info["sha"], path, dest, PREVIEW_BYTES_MAX, head)
+        download(repo, sha, path, dest, PREVIEW_BYTES_MAX, head)
         if head:                                # a cut file: drop its last, partial line
             data = Path(dest).read_bytes()
             Path(dest).write_bytes(data[:data.rfind(b"\n") + 1])
-        whole = head is None and len(files) == 1 and size <= COUNT_BYTES_MAX and count is None
-        rows = list(read_rows(dest, kind, python, ROWS_MAX if whole else 200))
-        if whole and len(rows) < ROWS_MAX:
-            out["rows"] = len(rows)
+        return list(read_rows(dest, kind, python, min(count, 200) if head else count)), head is not None
     finally:
         if os.path.exists(dest):
             os.unlink(dest)
-    return {**out, **describe_rows(rows)}
+
+
+def sample(spec: dict, staging, python: str) -> list[dict]:
+    """The first rows of a dataset as they are, to try a script on."""
+    info = hub_dataset(spec.get("repo"), spec.get("revision"))
+    if why := origin_mod.refusal(spec["repo"], origin_mod.read_origin(info, card(info))):
+        raise DataError(why)
+    tree, config, split = choose(info, spec.get("config"), spec.get("split"))
+    if (got := _first_rows(spec["repo"], info["sha"], tree[config][split][0], staging, python, PREVIEW_ROWS)) is None:
+        raise DataError("its first file is too large to look into")
+    return got[0]
 
 
 def fetch_dataset(spec: dict, folder, python: str) -> dict:

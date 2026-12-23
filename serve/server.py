@@ -631,11 +631,13 @@ def train_of(a, router):
     if not a.train:
         return None
     from serve.knowledge.center import KnowledgeCenter
+    from serve.prepare import jail
     from serve.train.manager import TrainCenter
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     svc = router.services[0]
     try:
-        svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper)
+        svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper,
+                                sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
         svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
         svc.train = None

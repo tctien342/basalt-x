@@ -1,4 +1,5 @@
 /** Training jobs as the pages read and write them (the server's /v1/train). No React here. */
+import type { Counts, Script } from "@/features/script/domain"
 import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
@@ -58,6 +59,7 @@ export interface DataInfo {
   /** Of a knowledge pack: the source it is made from. */
   of?: string | null
   source?: Source | "mix"; sources?: SetSource[]; written_by?: string; synthetic?: number | null; licence?: string | null; origin?: Origin | null; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
+  script?: Script | null; prepared?: (Counts & { sha: string }) | null
   columns?: string[]; mapping?: Mapping | null; mapping_guess?: Mapping | null; limit?: number | null; eval_share?: number | null
   rows?: number | null; train?: number | null; eval?: number | null; tokens?: number | null; train_tokens?: number | null
   histogram?: [number, number][] | null; issues?: (Issue | string)[] | null; preview?: Record<string, unknown>[] | null

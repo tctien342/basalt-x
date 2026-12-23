@@ -12,9 +12,11 @@ import sys
 import threading
 import time
 import unicodedata
+from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
-from serve import ROOT, hf
+from serve import ROOT, hf, prepare
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
 from serve.helper import Helper
@@ -50,7 +52,7 @@ class TrainCenter:
     """`cfg`: --train ({"path", "python", "code", "module"}). `service`: the model the jobs train
     against. `engines()`: every loaded Service. `host`/`port`/`key`: the bridge's own API, for the model calls."""
 
-    def __init__(self, cfg: dict, service, engines, *, host: str, port: int, key=lambda: None, clock=time.time, helper=None, **runner):
+    def __init__(self, cfg: dict, service, engines, *, host: str, port: int, key=lambda: None, clock=time.time, helper=None, sandbox=None, **runner):
         self.cfg, self.svc, self.clock = cfg, service, clock
         self.python = cfg.get("python") or sys.executable
         self.store = st.Store(cfg["path"], clock)
@@ -61,6 +63,8 @@ class TrainCenter:
         self.call = ev.Caller(self.runner, host, port, key)
         helper = helper or Helper()
         self.jobs = {key: helper.job(key, self.writer_alias) for key in ("train-rows", "train-prompts")}
+        self.scripts = prepare.Scripts(os.path.join(cfg["path"], "scripts"), sandbox, clock)     # the owner's, for these rows and the knowledge sources'
+        self.scripts.takers["lora"] = self
         self.imports = threading.Lock()         # one preparation at a time: rows are tokenized beside the serving
 
     def start(self) -> None:
@@ -290,7 +294,7 @@ class TrainCenter:
             job = self._pack_job(source)
             if job and self._begun(job):
                 raise Conflict(f"its pack is being trained already: the job is {job['state']}")
-            data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"], **{k: got[k] for k in ("licence", "dataset") if got.get(k)}}
+            data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"], **{k: got[k] for k in ("licence", "dataset", "script") if got.get(k)}}
             if job and changed and {json.dumps(r, sort_keys=True) for r in st.read_lines(self.store.folder(job["id"]) / "data" / "train.jsonl")} == {json.dumps(r, sort_keys=True) for r in got["train"]}:
                 return None
             name, about, waits = name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts", bool(job) and job["state"] == "queued"
@@ -489,7 +493,10 @@ class TrainCenter:
             raise st.Invalid({"eval_share": "0 to 0.5"})
         config = self._checked(spec.get("config"), job)
         written = None if spec.get("rows") is None else src.check_written(spec["rows"])
-        return job, named, config, src.resolve_all(spec.get("sources")), written, share
+        sources, had = src.resolve_all(spec.get("sources")), {src.key(s): s.get("script") for s in (job or {"data": {}})["data"].get("sources") or []}
+        for s in sources:
+            self.scripts.allowed(prepare.hub_key("lora", s["repo"], s["config"], s["split"]), s.get("script"), had.get(src.key(s)))
+        return job, named, config, sources, written, share
 
     def plan_set(self, spec: dict) -> dict:
         """What `make_set` would do with the same body; nothing is kept. The approval in the chat is written from it."""
@@ -574,11 +581,11 @@ class TrainCenter:
         threading.Thread(target=run, name=f"train-{name}", daemon=True).start()
 
     def prepare(self, ident: str, spec: dict) -> dict:
-        """{"mapping"?, "limit"?, "eval_share"?, "synthetic"?}: import, check and split, in the background. `synthetic`:
-        the judge model writes that many training rows first (only when the owner asks)."""
+        """{"mapping"?, "script"?, "limit"?, "eval_share"?, "synthetic"?}: import, check and split, in the background. `script`: the owner's, tried
+        before, makes the rows instead of the mapping. `synthetic`: the judge model writes that many training rows first (only when the owner asks)."""
         job = self._adapter(self._job(ident))
-        if set(spec) - {"mapping", "limit", "eval_share", "synthetic"}:
-            raise st.Invalid({"body": "mapping, limit, eval_share, synthetic"})
+        if set(spec) - {"mapping", "script", "limit", "eval_share", "synthetic"}:
+            raise st.Invalid({"body": "mapping, script, limit, eval_share, synthetic"})
         source = job["data"]["source"]
         limit = spec.get("limit") or data_mod.ROWS_MAX
         share = spec.get("eval_share", 0.1)
@@ -596,7 +603,16 @@ class TrainCenter:
             errors["about"] = "say what the adapter should do: the rows are written from it"
         if source == "mix" and synthetic:
             errors["synthetic"] = "a set of several sources takes only the rows written in the chat"
-        if source not in ("none", "mix") and not isinstance(spec.get("mapping"), dict):
+        script = None
+        if spec.get("script") is not None:
+            try:
+                script = prepare.checked(spec["script"])
+                if source not in ("hf", "upload") or synthetic:
+                    raise data_mod.DataError("only for the rows of one dataset or file")
+                self.scripts.allowed(self.script_place({"job": ident})[0], script, job["data"].get("script"))
+            except data_mod.DataError as exc:
+                errors["script"] = str(exc)
+        if source not in ("none", "mix") and not script and not isinstance(spec.get("mapping"), dict):
             errors["mapping"] = "which column holds what"
         if source == "upload" and not job["data"].get("raw_rows"):
             errors["file"] = "upload a file first"
@@ -618,15 +634,77 @@ class TrainCenter:
                     samples = self._samples(folder / "raw.jsonl", spec.get("mapping"), data.get("columns") or [])
                     rows, data["written_by"] = self._written("rows", job, samples, synthetic)
                     st.write_lines(folder / "synthetic.jsonl", rows)
-                mapping = None if source == "none" else data_mod.check_mapping(spec["mapping"], data.get("columns") or [])
-                got = data_mod.prepare(folder, _iter_lines(folder / "raw.jsonl"), mapping, limit=limit, eval_share=share,
+                mapping = None if source == "none" else {"messages": "messages"} if script else data_mod.check_mapping(spec["mapping"], data.get("columns") or [])
+                for key in ("script", "prepared"):
+                    data.pop(key, None)
+                if script:
+                    data.update(script=script, prepared=self._through(folder, script, limit))
+                got = data_mod.prepare(folder, _iter_lines(folder / ("made.jsonl" if script else "raw.jsonl")), mapping, limit=limit, eval_share=share,
                                        max_len=job["config"]["max_len"], seed=job["config"]["seed"],
                                        count_tokens=self._count, synthetic=st.read_lines(folder / "synthetic.jsonl"))
-                data.update(got, mapping=mapping, limit=limit, eval_share=share, max_len=job["config"]["max_len"], preview=got.pop("examples"))
+                data.update(got, mapping=None if script else mapping, limit=limit, eval_share=share, max_len=job["config"]["max_len"], preview=got.pop("examples"))
                 data.pop("examples", None)
                 return self._prepared(data)
         self._background("preparing the data", ident, work, "draft")
         return self.summary(self.store.get(ident))
+
+    def _through(self, folder: Path, script: dict, limit: int) -> dict:
+        """The script over raw.jsonl into made.jsonl, up to `limit` rows that hold; what it did. Not again for the same script, rows and limit."""
+        raw = (folder / "raw.jsonl").stat()
+        of = [script["sha"], limit, raw.st_size, raw.st_mtime_ns]
+        if (done := st.read_json(folder / "made.json")) and done["of"] == of and (folder / "made.jsonl").is_file():
+            return done["told"]
+        dropped, kept, tmp = {}, 0, folder / "made.jsonl.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as out, src.through(lambda rows: self.scripts.run(script, rows), _iter_lines(folder / "raw.jsonl"), dropped) as run:
+                for row in run:
+                    try:
+                        out.write(json.dumps({"messages": data_mod.made_messages(row)}, ensure_ascii=False) + "\n")
+                    except data_mod.DataError as exc:
+                        dropped[str(exc)] = dropped.get(str(exc), 0) + 1
+                        continue
+                    kept += 1
+                    if kept >= limit:
+                        break
+                told = {**run.told(), "dropped": dropped}
+            os.replace(tmp, folder / "made.jsonl")
+        finally:
+            tmp.unlink(missing_ok=True)
+        st.write_text(folder / "made.json", json.dumps({"of": of, "told": told}))
+        return told
+
+    # -- the script of a job's data (serve/prepare.py) --
+    def script_place(self, place: dict) -> tuple[str, dict | None]:
+        """(the key of its draft, the script it has) of {"job"} or a dataset {"repo", "config", "split"}."""
+        data = self._job(str(place["job"]))["data"] if "job" in place else None
+        want = place if data is None else data if data.get("source") == "hf" else None
+        if want is not None:
+            if not data_mod.REPO.fullmatch(str(want.get("repo"))):
+                raise st.Invalid({"repo": '"owner/name" of a Hugging Face dataset, or a job'})
+            return prepare.hub_key("lora", want["repo"], want.get("config"), want.get("split")), data and data.get("script")
+        return f"lora:job:{place['job']}", data.get("script")
+
+    def script_rows(self, place: dict) -> tuple[list[dict], object]:
+        """(rows to try a script on, what our checks say of what it makes)."""
+        data = self._job(str(place["job"]))["data"] if "job" in place else {**place, "source": "hf"}
+        if data["source"] == "hf":
+            return data_mod.sample(data, self.store.root / "staging", self.python), self._tried
+        raw = self.store.folder(place["job"]) / "data" / "raw.jsonl"
+        if data["source"] != "upload" or not raw.is_file():
+            raise Conflict("choose a dataset or upload a file first")
+        with closing(_iter_lines(raw)) as rows:
+            return list(islice(rows, prepare.TRIED)), self._tried
+
+    @staticmethod
+    def _tried(rows: list[dict]) -> dict:
+        dropped = {}
+        for row in rows:
+            try:
+                data_mod.made_messages(row)
+            except data_mod.DataError as exc:
+                dropped[str(exc)] = dropped.get(str(exc), 0) + 1
+        kept = len(rows) - sum(dropped.values())
+        return {"kept": kept, "dropped": dropped, "why": None if kept else "none of the rows it makes can be used" if rows else "the script leaves nothing"}
 
     @staticmethod
     def _prepared(data: dict) -> dict:
@@ -639,7 +717,7 @@ class TrainCenter:
         sources, notes = [], []
         for n, source in enumerate(data["sources"], 1):
             self.store.update(ident, why=f"reading source {n} of {len(data['sources'])}: {source['repo']}")
-            sources.append({**source, **src.fetch(source, folder, self.python)})
+            sources.append({**source, **src.fetch(source, folder, self.python, self.scripts)})
         self.store.update(ident, why="preparing the data")
         got = data_mod.prepare(folder, src.rows(sources, folder), {"messages": "messages"}, limit=limit, eval_share=share,
                                max_len=config["max_len"], seed=config["seed"], count_tokens=self._count,

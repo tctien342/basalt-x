@@ -18,6 +18,7 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
   `read_parquet.py` runs as `python -I` in the trainer's venv (pyarrow is only there).
 - `sources.py`: a set of 1-8 datasets (`data.source` `mix`): the hub search, the check of each source, its filtered rows in
   `data/source-<key>.jsonl` (kept while the source stays the same), and `provenance` for the test report.
+- `../prepare.py`: the owner's script instead of a mapping (below). `data/made.jsonl` holds what it made of `raw.jsonl`, with `made.json` (script, limit, the raw file): the same is not run again. In a set each dataset may have its own.
 - The rows of `synthetic` and the test questions are written by who was chosen for `train-rows` and `train-prompts` (`../helper.py`; default: the judge); the job keeps the rows' model as `written_by`.
 - `origin.py`: how a dataset's rows were made, read from its name, tags and card by patterns: `human`, `model`, `mixed` or
   `unknown`, with the sentence it rests on.
@@ -55,6 +56,18 @@ refused. The reading is a pattern match on a stranger's text: it can miss a card
 A set downloads at most 1 GiB a source (its first files that fit), decided from the sizes before the download, and takes
 the first rows that fit the filters up to `limit`. Rows sent in `rows` are taken as written by the served model in the
 chat (`data/written.jsonl`): marked synthetic, never held out.
+
+## A script that prepares rows (`serve/prepare.py`)
+
+`def prepare(row)` gets a row as a dict and returns None (left out), a dict or a list of dicts: here `{"messages"}` or `{"text"}`; for a knowledge source see `../knowledge/README.md`. No imports beyond the standard library, numpy, sympy and mpmath.
+
+- **Where it runs:** the jail of `serve/sandbox.py` (own user, no network, no host files), with limits of its own (`jail`): 512 MiB and one CPU a worker, the lowest CPU weight and `nice 19`. Only on a server started with `--mini-tools-python`, as root; otherwise the page says so.
+- **Speed:** worker processes (1-24, default 8) that stay for the whole run and take chunks of at most 64 rows. A JSON line each way: `{"row"}` in, `{"out"}` or `{"error"}` back; `print` goes to stderr. Results come in the order of the rows; nothing is shared between rows on purpose, and a worker may be started anew at any time.
+- **Limits:** 10 s a row, then its worker is ended and goes on behind it; an hour for all; 4 MiB and 200 rows out of one; 32 KiB of script. A failing row is left out, counted and the first five are shown; more than 20 % (from 50 rows on) end the run.
+- **Our checks come after it** and it cannot switch them off: the shape of a chat, length, duplicates, the split. Rows that name Claude as their author never reach it; licence and origin stay the dataset's.
+- **The draft** (`/v1/scripts`, files in `<path>/scripts/`): one for each source, uploaded file or dataset (`hub_key`: configuration and split count), with a version; a write from an older one gets 409 and the present text. `try` runs it over 20 rows and keeps before, after and counts with the draft.
+  A source or job takes only a text whose last try was exactly this one, or the one it has. Text and checksum stay with it, the checksum also in the test report.
+- What a script makes is not looked at for who wrote it: that is the owner's to say.
 
 ## The cards
 
@@ -102,5 +115,5 @@ sources before anything is kept, and names every bad one in `errors` (`sources[1
 ## Tests
 
 `serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_settings.py`, `test_train_library.py`,
-`test_train_sources.py` (sets, search and origins against a fake hub).
+`test_train_sources.py` (sets, search and origins against a fake hub), `test_prepare.py` (the script in the real sandbox: order, failing and endless rows, memory, network, drafts, a source and a job).
 The real hand-over needs the GPU: it is not covered by them.

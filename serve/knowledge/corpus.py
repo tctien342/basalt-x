@@ -223,7 +223,7 @@ Example, from the page of another product with the line "[7] The cluster bus lis
 {{"line": 7, "answer": "16379", "fact": "The Redis cluster bus listens on port 16379 unless `cluster-port` is set.", "subject": "cluster bus", "version": "", "ask_1": "Which port does the cluster bus of Redis use when `cluster-port` is not set?", "ask_2": "I left `cluster-port` out of my Redis config. Where do the nodes reach the cluster bus?"}}"""
 
 
-def _writes(text: str, name: str) -> bool:
+def writes(text: str, name: str) -> bool:
     """`text` holds this name letter for letter, code marks aside."""
     return bool(name) and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", re.sub(r"[`*]", "", text)) is not None
 
@@ -238,7 +238,7 @@ def _names(f: dict, subject: str) -> list[str]:
 def _about(f: dict, subject: str, text: str) -> str:
     """The name a pack hangs the fact on, as the sentence and the page write it: what the model said, else the longest name in the sentence. Empty when there is none but the product's own or the answer's."""
     answer = plain(f["answer"])
-    fits = lambda n: _writes(f["fact"], n) and has(plain(text), plain(n)) and plain(n) != plain(subject) and not (answer and (has(answer, plain(n)) or has(plain(n), answer)))
+    fits = lambda n: writes(f["fact"], n) and has(plain(text), plain(n)) and plain(n) != plain(subject) and not (answer and (has(answer, plain(n)) or has(plain(n), answer)))
     said = re.sub(r"[`*]", "", f.get("subject", "")).strip(" .,\"'")
     return next((n for n in (said, *sorted(_names(f, subject), key=lambda n: (len(n.split()), len(n)), reverse=True)) if fits(n)), "")
 
@@ -529,7 +529,7 @@ def _answered(ask, facts: list[dict], lang: str, items: list[dict]) -> set[int]:
 
 def given(f: dict, count: int) -> dict | None:
     """The wordings of a fact whose dataset asks for it in enough ways itself: `count` to train on and one to hold back, and nothing is written. The bare answer is the reply."""
-    questions = _varied(_apart([q for q in f["ask"] if _writes(q, f["subject"])]), f["subject"])
+    questions = _varied(_apart([q for q in f["ask"] if writes(q, f["subject"])]), f["subject"])
     return {"answer": f["answer"], "statements": [f["answer"]] * 2, "questions": questions[:count + 1], "chat": None, "free": questions[count + 1:][:2]} if len(questions) > count else None
 
 
@@ -563,13 +563,13 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
         f"No question gives an answer away. {note}"), 0.8)["both"]
 
     about = plain(subject)
-    asked = {n: f["ask"][-1:] if row else f["ask"] for n, f in enumerate(facts, 1)} if lang == facts[0].get("lang", "en") else {}       # written with the page in sight, before and apart from the wordings
+    asked = {n: [q for q in f["ask"][-1:] if GAP not in q] if row else f["ask"] for n, f in enumerate(facts, 1)} if lang == facts[0].get("lang", "en") else {}       # written with the page in sight, before and apart from the wordings
     own = facts[0]["ask"][:-1] if row and asked else []
     named = (lambda qs: [q.strip() for q in qs if q.strip()]) if row else lambda qs: _of(subject, qs, lang)         # "In X, ..." is said of a product only
 
     def asks(t: str, n: int, answer: str) -> bool:
         f, whole, t = facts[n - 1], t, plain(t)
-        return _writes(whole, f["subject"]) and not has(t, answer) and has(t, about) and plain(f["version"]) in t and not _ABOUT_TEXT.search(t)
+        return writes(whole, f["subject"]) and not has(t, answer) and has(t, about) and plain(f["version"]) in t and not _ABOUT_TEXT.search(t)
     items = {x["n"]: {"n": x["n"], "answer": _short(x["answer"], facts[x["n"] - 1], lang), "statements": [t if row or lang != "en" or has(plain(t), about) else f"In {subject}, {_lower(t)}" for t in x["statements"]], "questions": own + named(x["questions"]), "chat": [x["chat_user"], x["chat_reply"]], "free": named(asked.get(x["n"], []))}
              for x in forms if 0 < x["n"] <= len(facts)}
     if lang != "en":                # it takes a quarter of the time, and the models write English well
@@ -592,7 +592,7 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
         def says(t: str) -> bool:
             return has(plain(t), answer) and version in plain(t) and not _ABOUT_TEXT.search(t)
         about_it = facts[n - 1]["subject"]
-        statements = _different([t for t in x["statements"] if says(t) and has(plain(t), about) and _writes(t, about_it)])
+        statements = _different([t for t in x["statements"] if says(t) and has(plain(t), about) and writes(t, about_it)])
         free = _apart([t for t in x["free"] if asks(t, n, answer)])[:2]
         questions = _varied(_apart([t for t in x["questions"] if asks(t, n, answer) and all(_alike(t, f) < ALIKE for f in free)]), about_it)[:count + 1]        # the test's new questions stay new
         if len(statements) < 2 or len(questions) < 2 or not free:       # one to train on and one to hold back, and one that is new
@@ -636,10 +636,13 @@ def before(ask, question: str, f: dict) -> str:
 
 
 # -- rows --
-def _gap(sentence: str, answer: str) -> str | None:
+GAP = "____"
+
+
+def gap(sentence: str, answer: str) -> str | None:
     """The sentence with a gap for its answer, None when it does not stand there letter for letter or is nothing else."""
-    gap = re.sub(re.escape(answer), "____", sentence, flags=re.I)
-    return gap if gap != sentence and re.search(r"[^\W_]", gap) else None
+    left = re.sub(re.escape(answer), GAP, sentence, flags=re.I)
+    return left if left != sentence and re.search(r"[^\W_]", left) else None
 
 
 def _taught(user: str, reply: str, name: str, answer: str) -> str | None:
@@ -685,8 +688,8 @@ def rows(facts: list[dict], pairs: list[dict], stay: list[dict], languages: list
                 test_with("update", w["questions"][-1], f"Right only if it gives {w['answer']} as the present one. Wrong if it gives {f['old']}; naming that as the former one is no mistake. The fact: {f['fact']}", old=f["old"])
             else:
                 test_with("wording", w["questions"][-1])
-            if gap := _gap(w["statements"][-1], w["answer"]):
-                test_with("sentence", gap)
+            if left := gap(w["statements"][-1], w["answer"]):
+                test_with("sentence", left)
             for question in w["free"]:
                 test_with("free", question)
     for p in pairs:

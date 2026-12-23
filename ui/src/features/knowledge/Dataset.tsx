@@ -2,6 +2,7 @@
 import { useState } from "react"
 import { Link } from "react-router"
 
+import { Button } from "@/components/ui/button"
 import { Field, Input, Select } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
 import { OriginNote } from "@/features/train/bits"
@@ -10,9 +11,9 @@ import { COLUMN_NAMES, LAYOUTS, layoutOf, leftOut, type Columns, type DatasetLoo
 
 export interface Choice { config?: string; split?: string; columns?: Columns }
 
-/** `again`: look with another choice; nothing is kept by it. `rows`: how many are taken at most. */
-export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again }: {
-  of: DatasetLook; limit: number; rows: string; setRows(v: string): void; busy: boolean; refused: Record<string, string>; again(choice: Choice): void
+/** `script`: it makes the rows, so no column is chosen; `write` opens it. `again`: look with another choice; nothing is kept by it. `rows`: how many are taken at most. */
+export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again, script, write }: {
+  of: DatasetLook; limit: number; rows: string; setRows(v: string): void; busy: boolean; refused: Record<string, string>; again(choice: Choice): void; script: boolean; write(): void
 }) {
   const [layout, setLayout] = useState<Layout>(layoutOf(of.columns)), [columns, setColumns] = useState<Columns>(of.columns)
   const where = { config: of.config, split: of.split }, wrong = !(Number(rows) >= 1 && Number(rows) <= limit && Number.isInteger(Number(rows)))
@@ -26,6 +27,7 @@ export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again }
           {of.splits.length > 1 ? <Field label="Split">{(c) => <Select {...c} disabled={busy} value={of.split} onChange={(e) => again({ config: of.config, split: e.target.value })}>{of.splits.map((v) => <option key={v}>{v}</option>)}</Select>}</Field> : null}
         </div>
       ) : null}
+      {script ? <p className="text-sm">Your script makes the rows. <button type="button" className="underline underline-offset-3" onClick={write}>Change it</button></p> : <>
       <fieldset className="min-w-0">
         <legend className="mb-1.5 text-sm font-medium text-fg-2">What a row holds</legend>
         <Segmented<Layout> label="What a row holds" className="mb-3" value={layout} onChange={(v) => { setLayout(v); setColumns({}) }} options={(Object.keys(LAYOUTS) as Layout[]).map((value) => ({ value, label: LAYOUTS[value].label }))} />
@@ -39,6 +41,7 @@ export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again }
           ))}
         </div>
         <p className="mt-1.5 text-sm text-pretty text-fg-3">{refused.columns ?? LAYOUTS[layout].hint}</p>
+        <Button size="sm" className="mt-2" disabled={busy} onClick={write}>Prepare with Python</Button>
       </fieldset>
       {of.samples.length ? (
         <ol aria-label="The first rows" className="divide-y divide-line border-y border-line text-sm">
@@ -51,6 +54,7 @@ export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again }
       ) : null}
       {of.tried ? <p className="num text-sm text-pretty text-fg-3">Of the first {int(of.tried.read)} rows {int(of.tried.kept)} can be used.{leftOut(of.tried) ? ` Left out: ${leftOut(of.tried)}.` : ""}</p> : null}
       {of.why ? <p role="alert" className="text-sm text-pretty text-warn">Not for a pack as it is: {of.why}. <Link to="/models/training" className="underline underline-offset-3">Training</Link></p> : null}
+      </>}
       <Field label="Rows at most" error={refused.rows ?? (wrong ? `A whole number from 1 to ${int(limit)}` : undefined)} hint="Taken from the start; rows that cannot be used do not count.">
         {(c) => <Input {...c} inputMode="numeric" className="num w-32" value={rows} onChange={(e) => setRows(e.target.value.trim())} />}
       </Field>

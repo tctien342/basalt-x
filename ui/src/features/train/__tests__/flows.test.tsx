@@ -10,14 +10,14 @@ import { HubToken } from "@/features/engine/token"
 import ModelsPage from "@/features/models"
 import { CONFIG, DEFAULTS, detail, overview, PLAN, REPORT, summary } from "./fixtures"
 
-let writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}, checks: any[] = [], refusal: unknown = null
+let answers: Record<string, unknown> = {}, writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}, checks: any[] = [], refusal: unknown = null
 /** The server's answer to the settings as they are typed. */
 let check: (config: any) => [data: unknown, status?: number] = () => [{ plan: PLAN }]
 const realFetch = globalThis.fetch
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } })
 
 beforeEach(() => {
-  writes = []; reads = {}; checks = []; refusal = null; check = () => [{ plan: PLAN }]
+  answers = {}; writes = []; reads = {}; checks = []; refusal = null; check = () => [{ plan: PLAN }]
   globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
     if (path === "/v1/train/jobs/a/check") {
       const { config } = JSON.parse(String(init.body))
@@ -27,7 +27,7 @@ beforeEach(() => {
     if (init.method === "POST") {
       writes.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
       if (refusal && /\/(edit|start)$/.test(path)) return json(refusal, 400)
-      return json(path === "/v1/train/jobs" ? { ...summary("new-job"), state: "draft" } : {})
+      return json(path in answers ? answers[path] : path === "/v1/train/jobs" ? { ...summary("new-job"), state: "draft" } : {})
     }
     return path in reads ? json(reads[path]) : json({ error: { message: "not found" } }, 404)
   }) as typeof fetch
@@ -80,6 +80,18 @@ describe("training view", () => {
     await click(screen.getByRole("link", { name: /All training/ }))
     await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }))
     expect(router.state.location.pathname).toBe("/models/training/new")
+  })
+  it("prepares an uploaded file with the owner's script instead of columns", async () => {
+    const text = "def prepare(row): return row", last = { sha: "s", at: 1, error: null, in: 1, out: 1, left_out: 0, failed: 0, errors: [], check: { kept: 1, dropped: {}, why: null }, rows: [] }
+    reads["/v1/scripts?for=lora&repo=o%2Fx&config=default&split=train"] = { version: 1, text, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 } }
+    reads["/v1/train/jobs/a"] = detail("a", { state: "draft", data: { source: "hf", repo: "o/x" } })
+    answers["/v1/train/data/inspect"] = { configs: ["default"], splits: ["train"], columns: ["q", "a"], rows: 9, preview: [], revision: "abcdef0123" }
+    open("/models/training/a?step=data")
+    await click(await screen.findByRole("button", { name: "Inspect" }))
+    await click(await screen.findByRole("button", { name: "Prepare with Python" }))
+    await click(await screen.findByRole("button", { name: "Use this script" }))
+    await click(button("Prepare data"))
+    expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/a/data", body: { script: { text, workers: 8 }, eval_share: 0.1 } })
   })
   it("starts or queues from the review", async () => {
     reads["/v1/train"] = overview([summary("a")])

@@ -140,6 +140,12 @@ export const url = {
     upload: (id: string, name: string) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/upload`, { name }),
   },
 
+  /** The owner's script that prepares rows, its draft and its tries (serve/prepare.py). */
+  scripts: {
+    draft: (place?: Record<string, string | undefined>) => (place ? withQuery("/v1/scripts", place) : "/v1/scripts"),
+    try: () => "/v1/scripts/try",
+  },
+
   /** LoRA training on this machine (serve/train). */
   train: {
     overview: () => "/v1/train",

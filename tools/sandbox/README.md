@@ -28,6 +28,8 @@ max_code=65536, cpus=2`. `error` is `None` when ok, otherwise one line ≤ 200 c
 `stderr_cap` chars. Both pipes are drained by threads that keep only a bounded head/tail (a few × cap), so a script
 printing gigabytes costs time, not memory. Callers must treat all fields as untrusted text.
 
+`sb.open(code)` -> `(process, said)` starts the same chain and leaves its pipes to the caller, who keeps the time and ends it with `sb.kill(process)`: the workers of `serve/prepare.py`, which has its own instance (`jail`) with `background=True` (CPUWeight 1, nice 19).
+
 ## What one run is
 Fresh process chain, nothing reused between runs:
 `[systemd-run --scope …]` → `setpriv --reuid=basalt-sbx --clear-groups --no-new-privs` → `bwrap --unshare-all

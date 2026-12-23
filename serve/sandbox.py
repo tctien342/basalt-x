@@ -55,9 +55,10 @@ def _text(b):
 
 class Sandbox:
     def __init__(self, venv="/opt/basalt-sandbox/venv", *, cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64,
-                 concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536, max_code=65536, cpus=2):
+                 concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536, max_code=65536, cpus=2, background=False):
         self.venv, self.cpu_s, self.wall_s, self.mem_mib, self.tmp_mib = venv, cpu_s, wall_s, mem_mib, tmp_mib
         self.wait_s, self.stdout_cap, self.stderr_cap, self.max_code, self.cpus = wait_s, stdout_cap, stderr_cap, max_code, cpus
+        self.background = background     # everything else on the machine goes first
         self._sem = threading.Semaphore(concurrency)
         self._lock = threading.Lock()
         self._checked = False
@@ -88,7 +89,7 @@ class Sandbox:
             return f"venv {self.venv} missing (run tools/sandbox/install.sh)"
         self.stand_in_null = not stat.S_ISCHR(os.stat("/dev/null").st_mode)
         scope = ["systemd-run", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={self.mem_mib + self.tmp_mib}M",
-                 "-p", "MemorySwapMax=0", "-p", f"CPUQuota={100 * self.cpus}%", "-p", f"TasksMax={TASKS_MAX}", "--"]
+                 "-p", "MemorySwapMax=0", "-p", f"CPUQuota={100 * self.cpus}%", "-p", f"TasksMax={TASKS_MAX}", *(["-p", "CPUWeight=1"] if self.background else []), "--"]
         self.confinement, self._prefix = "none", []
         if shutil.which("systemd-run"):
             try:
@@ -155,14 +156,16 @@ class Sandbox:
             os.path.join(self.venv, "bin", "python"), "-s", "-P", "-X", "utf8", SCRIPT]
 
     def _limits(self):
+        if self.background:
+            os.nice(19)
         for res, soft, hard in ((resource.RLIMIT_CPU, self.cpu_s, self.cpu_s + 1),
                                 (resource.RLIMIT_AS, self.mem_mib << 20, self.mem_mib << 20),
                                 (resource.RLIMIT_NPROC, NPROC, NPROC), (resource.RLIMIT_FSIZE, 16 << 20, 16 << 20),
                                 (resource.RLIMIT_NOFILE, 64, 64), (resource.RLIMIT_CORE, 0, 0)):
             resource.setrlimit(res, (soft, hard))
 
-    def _exec(self, code, wall):
-        out, err = _Keep(self.stdout_cap), _Keep(4 * self.stderr_cap)
+    def _launch(self, code):
+        """The chain running `code`, its three streams pipes. OSError when it cannot be started."""
         rfd, wfd = os.pipe()
         nfd = None
         try:
@@ -173,19 +176,45 @@ class Sandbox:
             if self.stand_in_null:       # a regular /dev/null would be bound in as is (readable host junk): empty stand-in
                 nfd, w = os.pipe()
                 os.close(w)
-            start = time.monotonic()
-            try:    # stdin is a pipe whose write end is closed at once (EOF), not the host's /dev/null
-                proc = subprocess.Popen(self._argv(rfd, nfd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, start_new_session=True,
-                                        pass_fds=(rfd,) + ((nfd,) if nfd else ()), preexec_fn=self._limits,
-                                        env=self._host_env())
-            except OSError as e:
-                return self._fail(f"sandbox launch failed: {e}"[:200])
-            proc.stdin.close()
+            return subprocess.Popen(self._argv(rfd, nfd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, start_new_session=True,
+                                    pass_fds=(rfd,) + ((nfd,) if nfd else ()), preexec_fn=self._limits,
+                                    env=self._host_env())
         finally:
             os.close(rfd)
             if nfd:
                 os.close(nfd)
+
+    # ---- a process that stays (serve/prepare.py) ----
+    def open(self, code):
+        """(the process, `said()`: the end of its stderr so far). The caller talks over its stdin and stdout, keeps the time and must `kill` it; the other limits hold."""
+        proc, err = self._launch(code), _Keep(self.stderr_cap)
+        reader = threading.Thread(target=_drain, args=(proc.stderr.fileno(), err), daemon=True)
+        reader.start()
+
+        def said():
+            reader.join(1)
+            return _text(err.tail)
+        return proc, said
+
+    @staticmethod
+    def kill(proc):
+        """End the whole chain, if it has not ended by itself. The pipes stay open for whoever reads them."""
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+
+    def _exec(self, code, wall):
+        out, err = _Keep(self.stdout_cap), _Keep(4 * self.stderr_cap)
+        start = time.monotonic()
+        try:
+            proc = self._launch(code)
+        except OSError as e:
+            return self._fail(f"sandbox launch failed: {e}"[:200])
+        proc.stdin.close()               # EOF at once, not the host's /dev/null
         readers = [threading.Thread(target=_drain, args=(proc.stdout.fileno(), out), daemon=True),
                    threading.Thread(target=_drain, args=(proc.stderr.fileno(), err), daemon=True)]
         for t in readers:

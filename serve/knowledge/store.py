@@ -135,12 +135,12 @@ class Store:
 
     # -- versions --
     def write_version(self, ident: str, v: int, pages: dict[str, dict], **facts) -> None:
-        """What the source holds as version `v`; texts that no kept version names any more go."""
+        """What the source holds as version `v`; texts that neither a kept version nor a page as it was read names any more go."""
         folder = self.folder(ident)
-        held = {k: {"sha": p["sha"], "title": p["title"], "url": p["show"] or p["url"]} for k, p in pages.items() if p["sha"]}
+        held = {k: {"sha": p["sha"], "title": p["title"], "url": p["show"] or p["url"], "chars": p["chars"]} for k, p in pages.items() if p["sha"]}
         write_text(folder / f"v{v}.json", json.dumps({"v": v, "at": self.clock(), **facts, "pages": held}, ensure_ascii=False))
         (folder / f"v{v - VERSIONS_KEPT}.json").unlink(missing_ok=True)
-        named = {p["sha"] for file in folder.glob("v*.json") for p in (read_json(file) or {}).get("pages", {}).values()}
+        named = {p["sha"] for file in folder.glob("v*.json") for p in (read_json(file) or {}).get("pages", {}).values()} | {p["sha"] for p in self.pages(ident).values()}
         for file in (folder / "text").iterdir():
             if file.name.split(".")[0] not in named:
                 file.unlink(missing_ok=True)

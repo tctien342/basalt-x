@@ -1,17 +1,18 @@
 """A Hugging Face dataset as a knowledge source, read with the client and the row readers of the adapters' side (serve/train/data.py, sources.py).
 Rows with a question and a short answer, or with a subject, a relation and an object, are facts as they stand: they are kept as one table, the page of the
 source, and no model picks anything. Rows of one long text are pages and go the way of a documentation page. What is not for a pack (long answers) is refused.
+The rows that the owner's script makes (serve/prepare.py), of a dataset or of any source's pages, are taken here too, by the same checks.
 A dataset's text is a stranger's: data, never an instruction. Stdlib only."""
 from __future__ import annotations
 
 import hashlib
 import re
 import tempfile
-from contextlib import closing
-from itertools import islice
+from contextlib import closing, nullcontext
+from itertools import chain, islice
 from urllib.parse import unquote, urlsplit
 
-from serve import hf
+from serve import hf, prepare
 from serve.knowledge import corpus as cp
 from serve.knowledge import pages as pg
 from serve.train import data as data_mod
@@ -29,9 +30,11 @@ CONFLICT = "its question has another answer in another row"
 COLUMNS = {"messages": ("messages", "conversations", "conversation"), "question": ("question", "query", "prompt", "instruction", "input"),
            "answer": ("answer", "answers", "object", "obj", "target", "output", "response", "completion"), "subject": ("subject", "subj", "head", "entity"),
            "relation": ("relation", "predicate", "property", "prop"), "text": ("text", "content", "passage", "article", "document", "body", "markdown", "context"), "title": ("title", "name")}
+MADE = "the script's row has neither an answer nor a text"
 NEEDS = "say which columns hold the question and the answer, or subject, relation and answer, or a text"
 LONG = "its answer is long: a pack learns a name, a value, at most 4 words"
 NO_NAME = "its question names nothing that a pack could be woken by"
+NOTHING = "the script leaves nothing"
 HINT = ("most of its answers are long. A pack learns short answers to a name; long answers, instructions and style are for an adapter: "
         "make one under Training from the same dataset")
 _STARTS = cp._FILLER | frozenset("whose whom during name according which since between among besides define describe list give tell explain identify complete choose yes true".split())
@@ -42,7 +45,7 @@ _DATE = re.compile(r"(?:(?:january|february|march|april|may|june|july|august|sep
 
 def is_rows(doc: dict | None) -> bool:
     """The source's page is a table of finished facts."""
-    return ((doc or {}).get("dataset") or {}).get("shape") == "facts"
+    return any(((doc or {}).get(k) or {}).get("shape") == "facts" for k in ("dataset", "prepared"))
 
 
 def refused(doc: dict) -> str | None:
@@ -161,8 +164,33 @@ def fact(row: dict, columns: dict) -> tuple[str, str, str]:
         question, answer, subject, relation = " ".join(turns[0].split()), " ".join(turns[1].split()), "", ""
     else:
         question, answer, subject, relation = (_one(row.get(columns[k])) if k in columns else "" for k in ("question", "answer", "subject", "relation"))
-    subject, answer = subject.replace("_", " ").strip(), answer[:-1] if re.fullmatch(r"[^.]+\.", answer) else answer
-    question = question or (f"{subject}: {relation.replace('_', ' ')}?" if subject and relation else "")
+    subject = subject.replace("_", " ").strip()
+    question, answer = _sound(question or (f"{subject}: {relation.replace('_', ' ')}?" if subject and relation else ""), answer)
+    at = subject and re.search(rf"(?<!\w){re.escape(subject)}(?!\w)", question, re.I)       # as the question writes it
+    name = at[0] if at and _apart(at[0], answer) else name_in(question, answer)
+    if not name:
+        raise DataError(NO_NAME)
+    return name, question, answer
+
+
+def fact_made(row: dict) -> tuple[str, str, str, str]:
+    """(name, question, answer, sentence or "") of a fact that the owner's script made: {"subject", "answer", "question"?, "fact"?}. The name is the one it says."""
+    subject, answer, question, said = (_one(row.get(k)) for k in ("subject", "answer", "question", "fact"))
+    if said and not (cp.writes(said, subject) and cp.has(cp.plain(said), cp.plain(answer))):
+        raise DataError("its fact does not say both its subject and its answer")
+    if not question and (left := cp.gap(said, answer)):
+        question = f"Fill the gap: {left}"
+    question, answer = _sound(question, answer)
+    if not cp.writes(question, subject):
+        raise DataError("its question does not hold its subject")
+    if not _apart(subject, answer):
+        raise DataError("its subject and its answer hold one another")
+    return subject, question, answer, said
+
+
+def _sound(question: str, answer: str) -> tuple[str, str]:
+    """Both, as far as they can be a fact's at all; DataError says why not."""
+    answer = answer[:-1] if re.fullmatch(r"[^.]+\.", answer) else answer
     if not question or not re.search(r"\w", answer):
         raise DataError("no question or no answer in it")
     if len(cp.plain(answer)) > cp.ANSWER_MAX or len(answer.split()) > cp.ANSWER_WORDS:
@@ -171,20 +199,19 @@ def fact(row: dict, columns: dict) -> tuple[str, str, str]:
         raise DataError("its answer is a yes or no")
     if cp.has(cp.plain(question), cp.plain(answer)):
         raise DataError("its question holds the answer")
-    at = subject and re.search(rf"(?<!\w){re.escape(subject)}(?!\w)", question, re.I)       # as the question writes it
-    name = at[0] if at and _apart(at[0], answer) else name_in(question, answer)
-    if not name:
-        raise DataError(NO_NAME)
-    return name, question, answer
+    return question, answer
 
 
 # -- the table: the page of a source of facts --
 _HEAD = "| Name | Question | Answer |\n|---|---|---|"
 
 
-def table(rows: list[tuple[str, str, str]]) -> str:
+def table(rows: list[tuple]) -> str:
+    """Of (name, question, answer) or, with sentences, (name, question, answer, sentence)."""
     cell = lambda text: text.replace("\\", "\\\\").replace("|", "\\|")
-    return "\n".join([_HEAD, *(f"| {' | '.join(map(cell, row))} |" for row in rows)])
+    wide = any(len(row) > 3 and row[3] for row in rows)
+    rows = [row if wide else row[:3] for row in rows]
+    return "\n".join([_HEAD.replace("\n", " Fact |\n") + "---|" if wide else _HEAD, *(f"| {' | '.join(map(cell, row))} |" for row in rows)])
 
 
 def lines(text: str) -> list[str]:
@@ -195,8 +222,9 @@ def facts(text: str) -> list[dict]:
     """The candidates of a table, as `corpus.pick` gives them: rows with one name and one answer are wordings of one fact. "row": it is finished, and `lang` is what it is written in."""
     out: dict[tuple, dict] = {}
     for line in lines(text):
-        name, question, answer = (re.sub(r"\\(.)", r"\1", c) for c in re.findall(r" ((?:\\.|[^|\\])*) \|", line))
-        f = out.setdefault((cp.plain(name), cp.plain(answer)), {"fact": f"{question} {answer}", "subject": name, "quote": f"{question} {answer}", "answer": answer, "old": "", "version": "", "ask": [], "central": False,
+        name, question, answer, *more = (re.sub(r"\\(.)", r"\1", c) for c in re.findall(r" ((?:\\.|[^|\\])*) \|", line))
+        said = "".join(more) or f"{question} {answer}"
+        f = out.setdefault((cp.plain(name), cp.plain(answer)), {"fact": said, "subject": name, "quote": said, "answer": answer, "old": "", "version": "", "ask": [], "central": False,
                                                                 "row": True, "checked": True, "by": None, "forms": {}})
         f["ask"].append(question)
     lang = sources.language_of(" ".join(q for f in out.values() for q in f["ask"][:1])[:4000]) or "en"
@@ -204,11 +232,15 @@ def facts(text: str) -> list[dict]:
 
 
 # -- reading --
-class Taken:
-    """The rows of a dataset as far as they are taken: `add` each, then `end`."""
+class Mixed(DataError):
+    """Facts and texts out of one script."""
 
-    def __init__(self, columns: dict, limit: int):
-        self.columns, self.limit, self.shape = columns, limit, shape_of(columns)
+
+class Taken:
+    """The rows of a dataset as far as they are taken: `add` each, then `end`. Without `columns` they are rows that the owner's script made: facts or texts, as the first one is."""
+
+    def __init__(self, columns: dict | None, limit: int):
+        self.columns, self.limit, self.shape = columns, limit, columns and shape_of(columns)
         self.read, self.kept, self.dropped, self.chars = 0, [], {}, 0
         self.said: dict[str, str] = {}              # question: its answer
 
@@ -226,18 +258,32 @@ class Taken:
         try:
             if origin_mod.by_claude(row):
                 raise DataError("written by Claude, its row says")
+            if self.columns is None and self._shape(row) != self.shape:
+                raise Mixed("the script makes facts and texts: one source is one of the two")
             if self.shape == "text":
-                text = pg.tidy(str(row.get(self.columns["text"]) or ""))
+                names = self.columns or {"text": "text", "title": "title"}
+                text = pg.tidy(str(row.get(names["text"]) or ""))
                 if len(text) < TEXT_MIN:
                     raise DataError("its text is too short")
-                return self.kept.append((_one(row.get(self.columns.get("title")))[:200], text))
-            got = fact(row, self.columns)
+                return self.kept.append((_one(row.get(names.get("title")))[:200], text))
+            got = fact_made(row) if self.columns is None else fact(row, self.columns)
             question, answer = cp.plain(got[1]), cp.plain(got[2])
             if self.said.setdefault(question, answer) != answer:
                 self.said[question] = ""            # neither is taken
             self.kept.append(got)
+        except Mixed:
+            raise
         except DataError as exc:
             self.drop(str(exc))
+
+    def _shape(self, row: dict) -> str:
+        """What a made row is; the first one says it for all."""
+        got = "facts" if "answer" in row else "text" if "text" in row else None
+        if got is None:
+            raise DataError(MADE)
+        if self.shape is None:
+            self.shape, self.limit = got, min(self.limit, ROWS[got])
+        return got
 
     def end(self) -> None:
         """Out goes what only the whole set shows: a question with two answers, and rows that stand there twice."""
@@ -295,41 +341,80 @@ def look(want: dict, inspected: dict) -> dict:
             "samples": samples, "tried": taken and taken.told(), "why": (taken.wrong() if taken else NEEDS) or None}
 
 
-def read(want: dict, commit: str, folder, python: str, stop, at) -> tuple[dict, list[dict]]:
-    """(what `want` becomes: with columns, shape and counts, the pages [{"key", "title", "text"}]) of `commit`. `stop()`: whether to end; `at(rows read)`."""
+def read(want: dict, commit: str, folder, python: str, stop, at, run=None) -> tuple[dict, list[dict], dict | None]:
+    """(what `want` becomes: with columns, shape and counts, the pages [{"key", "title", "text"}], what the script did) of `commit`. `stop()`: whether to end; `at(rows read)`;
+    `run(rows)`: the owner's script over them (serve/prepare.py), None without: then the columns count."""
     source = {"repo": want["repo"], "revision": commit, "config": want["config"], "split": want["split"]}
     with tempfile.TemporaryDirectory(prefix=".dataset-", dir=folder) as tmp, closing(sources.read_files(source, tmp, python)) as rows:
         first = list(islice(rows, EARLY))
         names = list(dict.fromkeys(k for row in first for k in row))
-        columns = want["columns"] or guess(names)
-        if not columns:
+        columns = None if run else want["columns"] or guess(names)
+        if not run and not columns:
             raise DataError(f"{NEEDS}; it has: {', '.join(names[:20])}")
-        if missing := set(columns.values()) - set(names):
+        if missing := set((columns or {}).values()) - set(names):
             raise DataError(f"it has no column {', '.join(sorted(missing))} any more; it has: {', '.join(names[:20])}")
 
         def every():
-            for source in (first, rows):
-                for n, row in enumerate(source):
-                    if n % 100 == 0:
-                        at(taken.read)
-                        if stop():
-                            raise DataError("stopped; the next check begins again")
-                    yield row
-        taken = Taken(columns, min(want["rows"], ROWS[shape_of(columns)]))
-        for row in every():
-            taken.add(row)
-            if taken.full():
-                break
+            for n, row in enumerate(chain(first, rows)):
+                if n % 100 == 0:
+                    at(n)
+                    if stop():
+                        raise DataError("stopped; the next check begins again")
+                yield row
+        taken = Taken(columns, min(want["rows"], ROWS[shape_of(columns)]) if columns else want["rows"])
+        with closing(run(prepare.ours(every(), taken.dropped))) if run else nullcontext(every()) as given:
+            for row in given:
+                taken.add(row)
+                if taken.full():
+                    break
+            told = given.told() if run else None
         taken.end()
-    if why := taken.wrong() or (None if taken.read else "it has no rows"):
+    if why := taken.wrong() or (None if taken.read else "it has no rows" if not run else NOTHING):
         raise DataError(why)
-    out = {**want, "columns": columns, "shape": taken.shape, **taken.told()}
+    return {**want, "columns": columns, "shape": taken.shape, **taken.told()}, _pages(taken), told
+
+
+def prepared(pages: dict[str, dict], run) -> tuple[list[dict], dict]:
+    """([{"key", "title", "text", "url"}], what the script did) of a source's {key: {"url", "title"}} and the script's `run` over them in this order: a made text is called like its page, unless the script says otherwise."""
+    taken, of, keys = Taken(None, ROWS["facts"]), [], list(pages)
+    with closing(run) as given:
+        for n, (page, got) in enumerate(given.pairs):
+            for row in got if isinstance(got, list) else ():
+                had = len(taken.kept)
+                if not taken.full():
+                    taken.add({"title": page["title"], **row})
+                of += [keys[n]] * (len(taken.kept) - had)
+        told = given.told()
+    taken.end()
+    if why := taken.wrong() or (None if taken.read else NOTHING):
+        raise DataError(why)
+    out, seen = _pages(taken), {}
+    if taken.shape == "text":
+        for page, key in zip(out, of):
+            seen[key] = seen.get(key, 0) + 1
+            page.update(key=key if seen[key] == 1 else f"{key} ({seen[key]})", url=pages[key]["url"] or None)
+    return out, {**told, "shape": taken.shape, **{k: v for k, v in taken.told().items() if k != "read"}}
+
+
+def tried(rows: list[dict]) -> dict:
+    """What the checks say of rows that a script made: {"kept", "dropped", "why": nothing of it can be used}."""
+    taken = Taken(None, ROWS["facts"])
+    try:
+        for row in rows:
+            taken.add(row)
+    except Mixed as exc:
+        return {"kept": 0, "dropped": taken.dropped, "why": str(exc)}
+    taken.end()
+    return {"kept": len(taken.kept), "dropped": taken.dropped, "shape": taken.shape, "why": taken.wrong() or (None if taken.read else NOTHING)}
+
+
+def _pages(taken: Taken) -> list[dict]:
     if taken.shape == "facts":
-        return out, [{"key": "rows", "title": "Rows", "text": table(taken.kept)}]
+        return [{"key": "rows", "title": "Rows", "text": table(taken.kept)}]
     pages, seen = [], {}
     for n, (title, text) in enumerate(taken.kept, 1):       # by its title where it has one: a row that moves stays the same page
         title = title or f"Row {n}"
         seen[title] = seen.get(title, 0) + 1
         title = title if seen[title] == 1 else f"{title} ({seen[title]})"
         pages.append({"key": title, "title": title, "text": text})
-    return out, pages
+    return pages

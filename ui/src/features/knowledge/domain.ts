@@ -1,4 +1,5 @@
 /** The server's shapes (serve/knowledge/center.py) and how a source is said in words. No React. */
+import type { Counts, Script } from "@/features/script/domain"
 import type { Origin } from "@/features/train/domain"
 import { ago, duration, int } from "@/lib/format"
 
@@ -34,7 +35,7 @@ export interface DatasetLook {
 /** What a source keeps of its dataset; the counts are there once it was read. */
 export interface Dataset extends Partial<Taken> { repo: string; config: string; split: string; columns: Columns | null; rows: number; shape?: "facts" | "text"; origin: Origin; refused?: string | null }
 export interface Source {
-  id: string; name: string; kind: "link" | "upload" | "dataset"; dataset?: Dataset | null; link: string | null; how: string; licence: string | null; commit: string | null
+  id: string; name: string; kind: "link" | "upload" | "dataset"; dataset?: Dataset | null; script?: Script | null; /** What the script did with the pages or rows that are there now. */ prepared?: (Counts & { sha: string; shape?: "facts" | "text"; kept?: number; dropped?: Record<string, number> }) | null; link: string | null; how: string; licence: string | null; commit: string | null
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
   /** What the sentences call the product, until the owner says otherwise. */
@@ -68,9 +69,9 @@ export const INTERVALS = [{ h: 6, label: "every 6 hours" }, { h: 24, label: "eve
 export const intervals = (h: number) => (INTERVALS.some((x) => x.h === h) ? INTERVALS : [...INTERVALS, { h, label: `every ${h} hours` }])
 
 export const count = (n: number, one: string) => `${int(n)} ${n === 1 ? one : `${one}s`}`
-export const things = (s: Pick<Source, "kind">) => (s.kind === "upload" ? "file" : s.kind === "dataset" ? "row" : "page")
+export const things = (s: Pick<Source, "kind" | "prepared">) => (s.prepared?.shape === "facts" ? "row" : s.kind === "upload" ? "file" : s.kind === "dataset" ? "row" : "page")
 /** The rows of the source are facts as they stand: no model picks them. */
-export const isRows = (s: Pick<Source, "dataset">): boolean => s.dataset?.shape === "facts"
+export const isRows = (s: Pick<Source, "dataset" | "prepared">): boolean => s.dataset?.shape === "facts" || s.prepared?.shape === "facts"
 
 export type Layout = "questions" | "chat" | "text"
 export const COLUMN_NAMES: Record<keyof Columns, string> = { question: "Question", answer: "Answer", subject: "Subject", relation: "Relation", messages: "Messages", text: "Text", title: "Title" }
