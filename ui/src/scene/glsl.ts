@@ -61,7 +61,9 @@ void main() {
   vs = vec3(dim, solid, along);
 #endif
   float t = pass(home) * mix(1., by.w, min(1., uLent * 2.)); sum += t; top = max(top, t); tint += t * uLearn;
-  vec3 w = home + corner * uHalf * (1. + .38 * top), v = view(w); gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
+  vec3 w = home + corner * uHalf * (1. + .38 * top), v = view(w);
+  if (dot(normal, uEye - w) < 0.) { gl_Position = OUT; return; }   // a face that looks away is not drawn at all
+  gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
   vec3 c = mix(look.rgb, uLearn, .8 * gone); c = mix(vec3(dot(c, vec3(.33))), c, (.2 + .8 * uLive) * (1. - .6 * dim));
   float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * dim);
   vc = vec4(c, mix(heat, .3, gone)); vg = vec4(tint / max(sum, 1e-3), top);
@@ -71,7 +73,7 @@ const BLOCK_FS = `${HEAD}in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; o
 flat in vec3 vs; uniform vec3 uFront;
 #endif
 void main() {
-  vec3 n = normalize(vn), e = normalize(uEye - vw); if (dot(n, e) < 0.) discard;
+  vec3 n = normalize(vn), e = normalize(uEye - vw);
   if (uGlow > 0.) { o = vec4(vg.rgb, uLight) * vg.a * vg.a * .09; return; }   // for the haze: only what the light touches
   vec3 l = normalize(vec3(-.35, .85, .5));
   float lit = max(dot(n, l), 0.), rim = 1. - max(dot(n, e), 0.), spec = max(dot(reflect(-l, n), e), 0.);

@@ -36,3 +36,5 @@ Times and curves are the variables at the top of `motion.css` (`--t-tap`, `--t-m
 - A streaming answer is not a `Rows` or `Roll`: text that is being read stays where it is.
 
 `clock.ts` has the parts without React (tests beside it), `hooks.ts` the hooks, `index.tsx` the components.
+- What moves again and again has a layer that lasts (`will-change-transform`, as the lines of `TimeChart`), or moves without a transition when it is some pixels a second: a layer made anew for each short glide has the panels around it painted again as well.
+  Measure a change to the Overview against the page before it with a browser opened anew for each round; the same page against itself was up to 1.22 in a single round.
