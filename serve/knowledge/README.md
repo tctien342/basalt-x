@@ -48,7 +48,7 @@ A script is saved with `edit` (or `create`, for a dataset) after a try. One that
 
 **Behind the facts** (`doc["fact_script"]`, `factblocks.py`): for a source whose facts a model picks, a second chain gets each picked fact as `{"id", "fact", "answer", "subject", "question", "line", "place", "url"}` before it is sorted, and may change it or leave it out, not divide it. `id` must stay on the row: it finds the fact again, also out of a batch; a row without it stops the writing, and a try says so, since both go through the same `settle`.
 The line on the page stays the measure: a changed fact is sorted and checked again like a new one, one that its line does not bear out falls. What the owner pinned, edited or dropped goes round the blocks. Each writing begins from the fact as it was picked, so blocks that are taken away leave nothing behind (also after a pin that was let go);
-a fact that comes out as before keeps its verdict and its wordings. The pack's job and entry name these blocks and the models that they asked (`fact_script`).
+a fact that comes out as before keeps its verdict and its wordings. The pack's job and entry name these blocks and the models that they asked (`fact_script`). A text that was written with other blocks than there are now is `stale`: no pack is trained on it, whoever orders it. The writer writes it again by itself where it may; a job that waits says why, lets the others go before it, and takes the new rows after the writing.
 
 ## Learning text
 

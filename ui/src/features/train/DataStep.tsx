@@ -63,7 +63,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   const sizesWrong = !(share_ > 0 && share_ <= 0.5) || (rows !== null && !(Number.isInteger(rows) && rows > 0))
   // what the chat may change here, and how
   const own = source === "upload" || !!data?.train && data.source === "hf" && data.repo === repo.trim() && data.config === (config || null) && data.split === (split || null)      // else it is a dataset that the job does not have yet
-  const set = source === "mix" && prepared      // all rows of a set, after its datasets were read
+  const set = source === "mix" && (prepared || !!data?.script)      // all rows of a set, after its datasets were read
   const place = !own && !set ? { for: "lora" as const, repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora" as const, job: job.id }
   const fields: Record<string, OpenField> = found && source !== "none" ? {
     ...(found.configs?.length ? { config: { label: "Configuration", value: config, choices: found.configs } } : {}), ...(found.splits?.length ? { split: { label: "Split", value: split, choices: found.splits } } : {}),

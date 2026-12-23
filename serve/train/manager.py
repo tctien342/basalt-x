@@ -290,6 +290,11 @@ class TrainCenter:
         job = self._pack_job(source)
         return getattr(getattr(self.svc, "lora_library", None), "packs", None) is not None and not (job and self._begun(job))
 
+    def pack_queued(self, source: str) -> dict | None:
+        """The job for this pack that waits in the queue and has not begun."""
+        job = self._pack_job(source)
+        return job if job and job["state"] == "queued" and not job["run"]["started"] else None
+
     @staticmethod
     def _begun(job: dict) -> bool:
         return job["state"] in (*st.ACTIVE, "paused") or job["state"] == "queued" and job["run"]["started"]
@@ -303,9 +308,10 @@ class TrainCenter:
             if job and self._begun(job):
                 raise Conflict(f"its pack is being trained already: the job is {job['state']}")
             data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"], **{k: got[k] for k in ("licence", "dataset", "script", "fact_script") if got.get(k)}}
-            if job and changed and {json.dumps(r, sort_keys=True) for r in st.read_lines(self.store.folder(job["id"]) / "data" / "train.jsonl")} == {json.dumps(r, sort_keys=True) for r in got["train"]}:
+            waits = bool(job) and job["state"] == "queued"
+            if job and changed and not waits and {json.dumps(r, sort_keys=True) for r in st.read_lines(self.store.folder(job["id"]) / "data" / "train.jsonl")} == {json.dumps(r, sort_keys=True) for r in got["train"]}:
                 return None
-            name, about, waits = name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts", bool(job) and job["state"] == "queued"
+            name, about = name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts"
             job = self.store.update(job["id"], name=name, about=about, data=data) if waits else self.store.create(name, about, data, {"targets": ["ple_rows"], "batch_tokens": settings.PACK_BATCH_TOKENS})
             for part in ("train", "eval"):
                 st.write_lines(self.store.folder(job["id"]) / "data" / f"{part}.jsonl", got[part])
@@ -383,6 +389,8 @@ class TrainCenter:
         if fresh or not job["run"]["started"]:      # a new run; one that goes on from its checkpoint keeps what it has
             if not is_pack(job):
                 self._checked({}, job, every=True)
+            elif why := self.runner.stale(job):
+                raise Conflict(why)
         if job["state"] == "paused" and job["hold"] != "user":          # the job in turn: only when it may go on changes
             self.store.update(job["id"], mode=mode, asap=mode == "now", why="")
             return
@@ -751,12 +759,14 @@ class TrainCenter:
         if script:
             self.store.update(ident, why="the script is running")
             told = self._through(folder, script, limit, files, src.names(sources))
-            data.update(script=script, prepared=told)
+            data.update(script=script, prepared={k: v for k, v in told.items() if k != "of"})
             files = [folder / "made.jsonl"]
-        for source in sources:
-            own = (source.get("origin") or {}).get("script", []) if source.get("script") else []         # models that its own blocks asked
-            if (now := origin_mod.with_answers(source.get("origin"), told)) is not None and ((told.get("asked") or {}).get("rows") or not own):
-                source["origin"] = {**now, "script": [*own, *(m for m in now["script"] if m not in own)]} if own else now
+        for source, name in zip(sources, src.names(sources)):
+            its = told.get("of", {}).get(name) or {"out": 0, "asked": {}}
+            asked, was = {"rows": sum(its["asked"].values()), "by": [{"model": m} for m in its["asked"]]}, source.get("origin") or {}
+            own = was.get("script", []) if source.get("script") else []         # models that its own blocks asked
+            if (now := origin_mod.with_answers(source.get("origin"), {"out": its["out"], "asked": asked})) is not None and (asked["rows"] or not own):
+                source["origin"] = {**now, "script": [*own, *(m for m in now["script"] if m not in own)], **({"kind": "model"} if was["kind"] == "model" else {})} if own else now
         self.store.update(ident, why="preparing the data")
         got = self._split(folder, files, "written.jsonl", config, mapping={"messages": "messages"}, limit=limit, eval_share=share, tag="source", made=True)
         counts = got.pop("by_source")
@@ -765,8 +775,9 @@ class TrainCenter:
             if not source["train"] + source["eval"]:
                 notes.append({"level": "warn", "message": f"{source['repo']}: none of its rows is used", "count": 1})
         preview, issues = got.pop("examples"), notes + got.pop("issues")
-        return self._prepared({**data, **got, "sources": sources, "issues": issues, "preview": preview, "limit": limit, "eval_share": share,
+        done = self._prepared({**data, **got, "sources": sources, "issues": issues, "preview": preview, "limit": limit, "eval_share": share,
                                "max_len": config["max_len"]})
+        return {**done, "why": "the blocks over all rows left none that can be used"} if script and done["why"] and not told["out"] else done
 
     def _split(self, folder: Path, files: list[Path], synthetic: str, config: dict, **how) -> dict:
         """data.prepare over the rows of `files` and of `synthetic`, in a process of its own."""

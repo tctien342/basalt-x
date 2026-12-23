@@ -322,14 +322,15 @@ describe("knowledge view", () => {
       .toEqual(["read", "empty", "train", "use", "train", "used", "write", "none", "training"])
   })
   it("has the text written again after its blocks changed, before a pack is trained", async () => {
-    const learn = { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 }, blocks = { sha: "a", in: 2, changed: 0, left_out: 0, failed: 0 }, chain = (sha: string) => ({ blocks: [], sha })
-    const learnt = { v: 2, at: 100, facts: 2, error: null }, s = source({ learn, learnt, pack: { seconds: null, job: null, why: null } })
-    expect([stepOf({ ...s, fact_script: chain("a") }), stepOf({ ...s, fact_script: chain("a"), learnt: { ...learnt, blocks } }), stepOf({ ...s, fact_script: chain("b"), learnt: { ...learnt, blocks } }), stepOf({ ...s, learnt: { ...learnt, blocks } }), stepOf({ ...s, learnt: { ...learnt, blocks: { ...blocks, sha: "" } } })])
-      .toEqual(["write", "train", "write", "write", "train"])
-    open("/models/knowledge/next", [{ ...s, fact_script: chain("b"), learnt: { ...learnt, blocks } }])
+    const learn = { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 }, learnt = { v: 2, at: 100, facts: 2, error: null }
+    const s = source({ learn, learnt, pack: { seconds: null, job: null, why: null } })
+    const queued = { ...s, pack: { ...s.pack!, job: { id: "j", state: "queued", mode: "night", why: "the blocks behind the facts changed" } } } as unknown as SourceDetail
+    expect([stepOf(s), stepOf({ ...s, stale: true }), stepOf(queued), stepOf({ ...queued, stale: true })]).toEqual(["train", "write", "training", "write"])
+    open("/models/knowledge/next", [{ ...queued, stale: true }])
     expect(await screen.findByText("Your blocks changed: write the learning text again")).toBeDefined()
     expect(button("Write again")).toBeDefined()
-    expect(screen.queryByRole("button", { name: "Start training" })).toBeNull()
+    expect(screen.getByText(/Its training waits: the blocks behind the facts changed/)).toBeDefined()
+    expect(screen.queryByRole("button", { name: /^(Start training|Train again)$/ })).toBeNull()
   })
   it("says what is written by itself, why it waits, and leaves it", async () => {
     const learn = { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 }

@@ -40,6 +40,7 @@ SUBJECT_MAX = 60
 NAME_TOKENS = 3                     # a pack finds a fact by the last three tokens up to the end of its name: a shorter one is another row with every word before it
 COMMON = (20, 0.1)                  # a name in more sections than these, and in more than this share of them, would wake the pack at most questions
 MUTE = "no questions could be written for it that can be used: the next writing tries once more"
+STALE = "the blocks behind the facts changed after its learning text was written: write the learning text again first"
 STATES = ("in", "look", "refused", "weak", "left", "known", "same", "dropped")        # of a fact, for the page
 FACTS_SHOWN = 100
 EDIT_MAX = 600
@@ -75,6 +76,7 @@ class Writer:
 
     def __init__(self, store, train, clock=time.time, helper=None):
         self.store, self.train, self.clock = store, train, clock
+        train.runner.stale = self.stale_job
         helper = helper or Helper()
         self.jobs = {role: helper.job(f"knowledge-{role}", train.writer_alias) for role in ROLES}      # who does it
         self.asked: deque[str] = deque()
@@ -177,10 +179,13 @@ class Writer:
     def _retrain(self) -> None:
         """The packs of what was written anew by itself, into the night queue; one whose training has begun takes the new text after it."""
         for doc in self.store.sources():
-            if not doc.get("pack_due") or ds.refused(doc) or doc.get("retrain") and not self.train.pack_waits(doc["id"]):
+            if ds.refused(doc) or self.stale(doc):          # after the next writing
+                continue
+            old = (job := self.train.pack_queued(doc["id"])) and self.stale_job(job)      # it waits with rows from before the blocks changed: it takes the new ones
+            if not old and (not doc.get("pack_due") or doc.get("retrain") and not self.train.pack_waits(doc["id"])):
                 continue
             try:
-                if doc.get("retrain") and (got := self.pack_rows(doc["id"]))["train"]:
+                if (old or doc.get("retrain")) and (got := self.pack_rows(doc["id"]))["train"]:
                     self.train.create_pack(doc["id"], doc["name"], got, "queue", changed=True)
             except Conflict:                        # its training began just now
                 continue
@@ -188,15 +193,27 @@ class Writer:
                 print(f"[server] knowledge: {doc['id']}: its pack was not queued: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
             self.store.update(doc["id"], pack_due=False)
 
+    def stale(self, doc: dict) -> bool:
+        """Whether its learning text was written with other blocks behind the facts than it has now: no pack is trained on it then."""
+        had, now = doc.get("learnt") or {}, (doc.get("fact_script") or {}).get("sha", "")
+        return bool(had.get("v")) and any((x or {}).get("sha", "") != now for x in (had.get("blocks"), doc.get("fact_blocks")))
+
+    def stale_job(self, job: dict) -> str | None:
+        """Why a pack's job may not begin with the rows that it has."""
+        doc = self.store.get(job["data"]["of"]) if job["data"].get("source") == "knowledge" else None
+        if doc is None or (job["data"].get("fact_script") or {}).get("sha", "") == (doc.get("fact_script") or {}).get("sha", ""):
+            return None
+        return STALE if self.stale(doc) else "its rows are from before the blocks behind the facts changed: train the pack from its source"
+
     def _due(self) -> str | None:
         """The source whose turn it is without a click."""
         due = [d["id"] for d in self.store.sources() if self._open(d) and self.clock() - d["changed"] >= SETTLED_S]
         return due[0] if due and self.why_not(False) is None else None
 
     def _open(self, doc: dict) -> bool:
-        """Whether the newest version is to be written without a click: of a new source, or of one that was learned before and changed. Not after a stop, until the source changes or the owner starts it."""
+        """Whether the newest version is to be written without a click: of a new source, or of one that was learned before and changed, or whose blocks behind the facts did. Not after a stop, until the source changes or the owner starts it."""
         learn, had, v = doc.get("learn"), doc.get("learnt") or {}, doc["version"]
-        return bool(learn and learn["night"] and v and v not in (had.get("v"), doc.get("stopped")) and not ds.refused(doc) and self.clock() - (had.get("tried") or 0) >= RETRY_S)
+        return bool(learn and learn["night"] and v and (v != had.get("v") or self.stale(doc)) and v != doc.get("stopped") and not ds.refused(doc) and self.clock() - (had.get("tried") or 0) >= RETRY_S)
 
     def why_not(self, asap: bool, own: bool = False) -> str | None:
         """Why no call may be made now. `asap`: the owner clicked; else it is for what the server prepares by itself, which wakes a sleeping engine only at night."""
@@ -485,8 +502,7 @@ class Writer:
         """Every fact goes through them again at each writing; what they made is kept, so only what is new to them takes time. {"sha", "in", "changed", "failed"}, None without any."""
         script, some = doc.get("fact_script"), [(sha, f) for sha, k in kept.items() for f in k["facts"] if not fb.by_hand(f)]
         if not blocks.on(script) or not some:
-            if doc.get("fact_blocks"):
-                self.store.update(doc["id"], fact_blocks=None)
+            self.store.update(doc["id"], fact_blocks=blocks.record(script, {}) if script else None)
             had = [(sha, f) for sha, f in some if f.get("blocks")]
             other = [(sha, f) for sha, f in had if fb.let_go(f)]
             self._unpair(kept, other)
