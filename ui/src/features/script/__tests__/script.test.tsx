@@ -106,6 +106,7 @@ describe("the flow of blocks", () => {
     expect(code().value).toBe('def prepare(row):\n    return {**row, "question": row["q"], "answer": row["body"]}\n')
     expect(startBlock("lora", { messages: "messages" })).toEqual([])
     expect(startBlock("lora", { user: "a", assistant: "b" })[0].text).toContain('{"role": "assistant", "content": row["b"]},')
+    expect(startBlock("lora", { user: "a", input: "it's", assistant: "b" })[0].text).toContain(`{"role": "user", "content": f"{row['a']}\\n\\n{row['it\\'s'] or ''}".strip()},`)
     expect(startBlock("lora", { messages: "conversations" })[0].text).toContain('"messages": row["conversations"]')
   })
   it("goes to the block that broke, and shows a full run as it goes", async () => {
@@ -155,6 +156,14 @@ describe("the flow of blocks", () => {
     expect([button("Try on 20 rows").disabled, button("Use these blocks").disabled]).toEqual([true, true])
     await click("Do without blocks")
     await waitFor(() => expect(used).toEqual([null]))
+  })
+  it("shows what became of each row that went in together with others", async () => {
+    const rows = [{ before: [{ q: "a" }, { q: "a " }, { q: "b" }], of: 40, made: 21, after: [{ q: "a" }, { q: "b", messages: [{ role: "user", content: "hi" }] }, { sum: 3 }], from: [0, 2, null], error: null }]
+    first = draft({ version: 1, blocks: [block("b1", "def prepare_rows(rows):\n    return rows\n")], sha: "s1", last: tried({ blocks: [ran("b1", { rows })] }) })
+    await open()
+    await click(/^Block 1/)
+    const items = within(screen.getByRole("list", { name: "Before and after" })).getAllByRole("listitem").map((l) => l.textContent)
+    expect(items).toEqual(["40 rows together, 21 go on. The first 3:", "Row 1qaGoes onqa", "Row 2qa Left out", "Row 3qbGoes onqbmessages newuser: hi", "From all of them1 newsum3"])
   })
   it("asks for the limits of a block that asks a model, and says what that takes", async () => {
     first = draft({ version: 1, blocks: [block("b1")], sha: "s1" })

@@ -37,7 +37,7 @@ export interface Defaults { config: TrainConfig; settings: Setting[]; server_set
 export interface Plan { parts: string[]; steps: number | null; tokens: number | null; seconds: number | null; tok_s: number | null; measured?: boolean; warnings: { key: string; message: string }[] }
 
 /** Which column holds what: a column of chat messages, or a prompt column and an answer column. */
-export interface Mapping { messages?: string; user?: string; assistant?: string; system?: string }
+export interface Mapping { messages?: string; user?: string; /** What the prompt is about: it stands behind it. */ input?: string; assistant?: string; system?: string }
 export type Source = "hf" | "upload" | "none"
 /** What a dataset's card says about how its rows were made (serve/train/origin.py). */
 export interface Origin { kind: "human" | "model" | "mixed" | "unknown"; models?: string[]; quote?: string | null; claude?: "made" | "named" | null; /** The models that the owner's script asked for the rows; `card`: the kind without them. */ script?: string[]; card?: Origin["kind"] }
@@ -226,6 +226,11 @@ export function guessMapping(columns: string[], guess?: Mapping | null): Mapping
   if (messages) return { messages }
   return { user: find("prompt", "instruction", "question", "input", "user") ?? columns[0], assistant: find("response", "output", "answer", "completion", "assistant") ?? columns[1], system: find("system") }
 }
+/** The columns that nothing is made of, and of these the one that looks like the text a prompt is about. */
+export function unused(columns: string[], used: (string | undefined)[]): { names: string[]; about?: string } {
+  const names = columns.filter((c) => !used.includes(c))
+  return { names, about: names.find((c) => /^(context|passage|input|document|article|paragraph|background|source_text|reference)s?$/i.test(c)) }
+}
 export const mappingReady = (m: Mapping): boolean => !!(m.messages || (m.user && m.assistant && m.user !== m.assistant))
 
 /** "a1 b2" from the server's field errors, else its message. */
@@ -272,6 +277,6 @@ export function planText(plan: Plan): string {
 export function asTurns(row: Record<string, unknown>, m: Mapping): Record<string, unknown> {
   if (m.messages) return Array.isArray(row[m.messages]) ? { messages: row[m.messages] } : { [m.messages]: row[m.messages] }
   const turn = (role: string, column: string | undefined) => (column ? [{ role, content: row[column] ?? "" }] : [])
-  return { messages: [...turn("system", m.system), ...turn("user", m.user), ...turn("assistant", m.assistant)] }
+  return { messages: [...turn("system", m.system), ...(m.user ? [{ role: "user", content: [row[m.user], m.input ? row[m.input] : ""].filter((v) => typeof v !== "string" || v.trim()).map(String).join("\n\n") }] : []), ...turn("assistant", m.assistant)] }
 }
 export const ACCEPTED = [".jsonl", ".json", ".csv", ".parquet", ".txt"]

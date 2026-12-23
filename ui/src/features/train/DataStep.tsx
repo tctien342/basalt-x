@@ -1,5 +1,5 @@
 /** Step 2: rows from Hugging Face, from a file, or written by the model; then what the server made of them. */
-import { useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { IconChevronRight, IconUpload } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -13,7 +13,7 @@ import { errorText } from "@/features/models/domain"
 import { askedText, countsText, every, FlowSheet, MovedFields, sent, startBlock, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { bytes, int } from "@/lib/format"
 import { DataSummary, OriginNote, Rows } from "./bits"
-import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, mappingReady, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
+import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, mappingReady, unused, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
 
 const SOURCES = [{ value: "hf", label: "Hugging Face" }, { value: "upload", label: "Upload a file" }, { value: "none", label: "Written by the model" }] as const
 
@@ -41,11 +41,15 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   const look = async (over: { config?: string; split?: string } = {}) => {
     const c = over.config ?? config, s = over.split ?? split, same = found && data?.repo === repo.trim()
     const got = (await api.train.inspect({ repo: repo.trim(), config: c || undefined, split: s || undefined, revision: same ? found.revision : undefined })) as Inspection
-    if (!c && got.configs?.length) setConfig(got.configs[0])
-    if (!s && got.splits?.length) setSplit(got.splits.includes("train") ? "train" : got.splits[0])
+    const at = { config: c || got.configs?.[0] || "", split: s || (got.splits?.includes("train") ? "train" : got.splits?.[0]) || "" }
+    setConfig(at.config); setSplit(at.split)
     show(got)
+    if (!prepared && job.state === "draft") { await api.train.act(job.id, "edit", { data: { source: "hf", repo: repo.trim(), config: at.config || undefined, split: at.split || undefined, revision: got.revision } }); refresh() }
   }
   const inspect = (over?: { config?: string; split?: string }) => run("inspect", () => look(over))
+  // a dataset that was looked at before the page was left is there again
+  const begin = useRef(() => { if (data?.source === "hf" && data.repo && !data.train && job.state === "draft") void inspect() })
+  useEffect(() => begin.current(), [])
   const upload = (f: File) => run("upload", async () => {
     if (!ACCEPTED.some((end) => f.name.toLowerCase().endsWith(end))) throw new Error(`Only ${ACCEPTED.join(", ")} files`)
     setFile(f); setFound(null); setScript(null)
@@ -56,11 +60,12 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   const share_ = Number(share) / 100, rows = limit.trim() ? Number(limit) : null
   const sizesWrong = !(share_ > 0 && share_ <= 0.5) || (rows !== null && !(Number.isInteger(rows) && rows > 0))
   // what the chat may change here, and how
-  const place = source === "hf" ? { for: "lora" as const, repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora" as const, job: job.id }
+  const own = source === "upload" || !!data?.train && data.source === "hf" && data.repo === repo.trim() && data.config === (config || null) && data.split === (split || null)      // else it is a dataset that the job does not have yet
+  const place = !own ? { for: "lora" as const, repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora" as const, job: job.id }
   const fields: Record<string, OpenField> = found && source !== "none" ? {
     ...(found.configs?.length ? { config: { label: "Configuration", value: config, choices: found.configs } } : {}), ...(found.splits?.length ? { split: { label: "Split", value: split, choices: found.splits } } : {}),
     limit: { label: "Row limit", value: rows, min: 1, optional: true }, eval_percent: { label: "Held back to check, in percent", value: Number(share), min: 1, max: 50 },
-    ...(script ? {} : Object.fromEntries(([["messages", "Messages"], ["user", "Prompt"], ["assistant", "Answer"], ["system", "System"]] as const).map(([k, label]) => [`column.${k}`, { label: `${label} column`, value: mapping[k] ?? null, choices: found.columns ?? [], optional: true }]))),
+    ...(script ? {} : Object.fromEntries(([["messages", "Messages"], ["user", "Prompt"], ["input", "Text it is about"], ["assistant", "Answer"], ["system", "System"]] as const).map(([k, label]) => [`column.${k}`, { label: `${label} column`, value: mapping[k] ?? null, choices: found.columns ?? [], optional: true }]))),
   } : {}
   const change = async (v: Values) => {
     if (busy || preparing) throw new Error("the page is at work: try again in a moment")
@@ -91,7 +96,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
       refresh()
     })
   }
-  const columns = found?.columns ?? []
+  const columns = found?.columns ?? [], left = unused(columns, Object.values(mapping))
   const column = (label: string, key: keyof Mapping, optional = false) => (
     <Field label={label}>
       {(c) => (
@@ -169,8 +174,11 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
                       onChange={(v) => setMapping(v === "messages" ? { messages: columns.find((c) => c.toLowerCase().includes("messages")) ?? columns[0] } : { ...guessMapping(columns.filter((c) => !/messages|conversations?/i.test(c))), messages: undefined })}
                       options={[{ value: "messages", label: "One column of messages" }, { value: "pair", label: "Prompt and answer columns" }]} />
                     <div className="flex flex-wrap gap-4">
-                      {mapping.messages !== undefined ? column("Messages column", "messages") : <>{column("Prompt column", "user")}{column("Answer column", "assistant")}{column("System column (optional)", "system", true)}</>}
+                      {mapping.messages !== undefined ? column("Messages column", "messages") : <>{column("Prompt column", "user")}{mapping.input ? column("Text it is about (optional)", "input", true) : null}{column("Answer column", "assistant")}{column("System column (optional)", "system", true)}</>}
                     </div>
+                    {left.names.length ? (
+                      <p className="mt-2 text-sm text-pretty text-fg-3">Not learnt from: <span className="font-mono">{left.names.join(", ")}</span>.{left.about && !mapping.messages ? <> <span className="text-warn">{left.about} looks like the text a prompt is about.</span> <button type="button" className="text-fg underline underline-offset-3" onClick={() => setMapping({ ...mapping, input: left.about })}>Put it behind the prompt</button></> : null}</p>
+                    ) : null}
                     <Button size="sm" className="mt-2" disabled={!!busy || preparing} onClick={() => setWriting(true)}>Prepare with blocks</Button>
                   </fieldset>}
                   {script ? null : <div>
