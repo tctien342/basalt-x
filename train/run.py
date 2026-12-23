@@ -29,7 +29,7 @@ from safetensors.torch import load_file, save_file
 
 from train.data import Chat, Rows, collate, load_rows, plan
 from train.lora import Lora
-from train.model import FlashNext, Interrupted
+from train.model import ONE_CARD, FlashNext, Interrupted
 from train.pack import Pack
 from train.ple import GROUP, PleRows
 
@@ -491,8 +491,8 @@ def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device])
 
 
 def share_tokens(batch_tokens: int, max_len: int, n: int) -> int:
-    """The most padded positions one of n cards gets of a micro-batch: its rows are dealt whole."""
-    return max([max_len] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, max(64, batch_tokens // max_len) + 1)])
+    """The most padded positions one of n cards gets of a micro-batch: its rows are dealt whole, a small one's all to one."""
+    return max([max_len, min(batch_tokens, ONE_CARD)] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, max(64, batch_tokens // max_len) + 1)])
 
 
 def main() -> int:
