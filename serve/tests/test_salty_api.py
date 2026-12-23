@@ -229,12 +229,12 @@ class RealDocs(unittest.TestCase):
     def test_questions_find_their_section(self):
         from serve.docs_api import INDEX
         asked = [
-            ("Which model should I run on my card?", "models/qwen4-35b-a3b.md", "Memory and cards"),
+            ("Which model should I run on my card?", "models/qwen38-27b.md", "Cards"),
             ("How can I tell when the model has finished loading?", "running.md", "Start-up"),
             ("Which KV format should I use for Qwen4-35B-A3B?", "models/qwen4-35b-a3b.md", "Settings"),
             ("How do I turn speculative drafting off?", "configuration/index.md", "Drafting"),
             ("What settings should I use for a low-VRAM card?", "configuration/examples.md", "A low-VRAM card"),
-            ("Is my decode speed normal or is something slow?", "models/qwen4-35b-a3b.md", "Speed"),
+            ("Is my decode speed normal or is something slow?", "models/qwen36-35b-a3b.md", "Speed"),
         ]
         for q, path, heading in asked:
             with self.subTest(q=q):

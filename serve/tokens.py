@@ -20,12 +20,14 @@ class Kind(NamedTuple):
     check: Callable[[str], tuple[bool, dict]]                # (whether the service takes it, numbers to show with it)
 
 
+_FLAT = ("checked", "user_ok")     # of the hf-token, which the file holds as a plain string with these beside it
 TOKEN = re.compile(r"[A-Za-z0-9_\-]{8,200}")
 KINDS = {"hf-token": Kind("Hugging Face", hf.check), "github-token": Kind("GitHub", github.check)}
 
 
 class Secrets:
-    """`path`: the JSON file, {name: its entry}. The entry of a token of KINDS is {"value", and after a check "checked", "user_ok", ...}; another name's belongs to who keeps it."""
+    """`path`: the JSON file, {name: its entry}. The entry of a token of KINDS is {"value", and after a check "checked", "user_ok", ...}; another name's belongs to who keeps it.
+    In the file the hf-token is a plain string: releases up to 23d read it so, and one that finds an object sends it as the token."""
 
     def __init__(self, path: str):
         self.path, self.lock = str(path), threading.RLock()
@@ -38,8 +40,9 @@ class Secrets:
             return {}
         if not isinstance(data, dict):
             return {}
-        if isinstance(value := data.get("hf-token"), str):          # a file from when it held this one only
-            data = {**data, "hf-token": {"value": value, "checked": data.pop("checked", None), "user_ok": data.pop("user_ok", None)}}
+        checked = {k: data.pop(k) for k in _FLAT if k in data}
+        if isinstance(value := data.get("hf-token"), str):
+            data["hf-token"] = {"value": value, **checked}
         return data
 
     def entry(self, name: str) -> dict:
@@ -55,6 +58,8 @@ class Secrets:
             self._write({**data, name: entry} if entry is not None else data)
 
     def _write(self, data: dict) -> None:
+        if entry := data.get("hf-token"):                       # as the releases before this module read it, for a way back to them
+            data = {**data, **{k: entry[k] for k in _FLAT if k in entry}, "hf-token": entry["value"]}
         folder = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(folder, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".secrets-", dir=folder)       # mkstemp creates it 0600

@@ -141,7 +141,6 @@ class Surface(unittest.TestCase):
                              ("/v1/moderations", "/v1/moderations"),
                              ("/v1/organization", "/v1/organization/users"),
                              ("/v1/realtime", "/v1/realtime/sessions"),
-                             ("/v1/skills", "/v1/skills"),
                              ("/v1/threads", "/v1/threads/t1/runs"),
                              ("/v1/uploads", "/v1/uploads"),
                              ("/v1/vector_stores", "/v1/vector_stores"),

@@ -24,7 +24,8 @@ export function usePulse(ref: RefObject<HTMLElement | null>, signal: unknown): v
 export function useGlide(ref: RefObject<HTMLElement | null>): void {
   const placed = useRef(false)
   const put = useCallback((glide: boolean) => {
-    const me = ref.current!, on = me.parentElement!.querySelector<HTMLElement>("[data-on]")
+    const me = ref.current, on = me?.parentElement!.querySelector<HTMLElement>("[data-on]")
+    if (!me) return   // the observer may call once more after the mark has gone
     me.style.opacity = on ? "1" : "0"
     if (!on) return
     me.style.transition = glide && placed.current ? "" : "none"

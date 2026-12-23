@@ -3,6 +3,7 @@ import { IconGauge, IconPlayerPlay, IconShare } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { useEngine, type Frame } from "@/app/engine"
+import { Outcome, Progress, Roll } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Confirm } from "@/components/ui/overlay"
@@ -21,10 +22,12 @@ export default function BenchmarkView() {
   useEffect(() => { if (state.running && traffic) bench.noteTraffic() }, [state.running, traffic])
 
   return (
-    <div className="mx-auto grid w-full max-w-240 gap-4">
+    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
       {frame ? <Runner frame={frame} live={live} state={state} /> : <Skeleton className="h-72" />}
-      <Results last={state.last} previous={state.previous} onShare={setCard} />
-      {frame ? <Since frame={frame} onShare={setCard} /> : null}
+      <div className="grid min-w-0 gap-4">
+        <Results last={state.last} previous={state.previous} onShare={setCard} />
+        {frame ? <Since frame={frame} onShare={setCard} /> : null}
+      </div>
       <ShareImage card={card} onClose={() => setCard(null)} />
     </div>
   )
@@ -55,13 +58,14 @@ function Runner({ frame, live, state }: { frame: Frame; live: boolean; state: Re
 
 function StepRow({ id, step }: { id: Fixture; step?: Step }) {
   return (
-    <li className="flex items-center gap-4 py-2.5">
+    <li className="relative flex items-center gap-4 py-2.5">
       <span className="min-w-0 flex-1"><span className="block font-medium">{FIXTURES[id].label}</span><span className="block text-sm text-fg-3">{FIXTURES[id].about}</span></span>
       <span className="num shrink-0 text-right">
         {!step ? null : step.state === "waiting" ? <span className="text-fg-3">Waiting</span>
           : step.state === "running" ? <Status tone={id === "prefill" ? "read" : "ember"} live>Running <Seconds since={step.since} /></Status>
-          : <>{fixed(step.row.tps, id === "prefill" ? 0 : 1)} <span className="text-fg-3">tok/s</span></>}
+          : <span className="arrive flex items-center gap-2"><span>{fixed(step.row.tps, id === "prefill" ? 0 : 1)} <span className="text-fg-3">tok/s</span></span><Outcome ok /></span>}
       </span>
+      {step?.state === "running" ? <div className="absolute inset-x-0 -bottom-px"><Progress value={null} label={`${FIXTURES[id].label} is running`} className={id === "prefill" ? "bg-read" : "bg-ember"} /></div> : null}
     </li>
   )
 }
@@ -74,18 +78,18 @@ function Seconds({ since }: { since: number }) {
 
 function Results({ last, previous, onShare }: { last: Result | null; previous: Result | null; onShare(c: CardData): void }) {
   return (
-    <Panel title="Last result" note={last ? `${last.model}, ${ago(last.at / 1000)}` : undefined} actions={last ? <Button size="sm" onClick={() => onShare(benchCard(last))}><IconShare />Share image</Button> : undefined}>
+    <Panel title="Last result" signal={last?.at ?? 0} light="var(--ok)" note={last ? `${last.model}, ${ago(last.at / 1000)}` : undefined} actions={last ? <Button size="sm" onClick={() => onShare(benchCard(last))}><IconShare />Share image</Button> : undefined}>
       {!last ? <Empty icon={<IconGauge />} title="No result yet">Run the benchmark. The result stays in this browser tab until you close it.</Empty> : (
         <>
           {last.shared ? <p className="mb-3 text-sm"><Status tone="warn" className="items-baseline whitespace-normal">Measured while other requests were running.</Status></p> : null}
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-5 md:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-5 md:max-xl:grid-cols-4">
             {ORDER.map((id) => {
               const row = last.rows[id], before = previous?.rows[id], digits = id === "prefill" ? 0 : 1
               const change = before?.tps ? ((row.tps - before.tps) / before.tps) * 100 : null
               return (
                 <div key={id} className="min-w-0">
                   <dt className="text-sm text-fg-2"><i aria-hidden="true" className={cn("mr-2 inline-block size-2 rounded-xs", id === "prefill" ? "bg-read" : "bg-ember")} />{FIXTURES[id].label}</dt>
-                  <dd className="num mt-1 text-3xl font-semibold tracking-tight">{fixed(row.tps, digits)}<span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">tok/s</span></dd>
+                  <dd className="num mt-1 text-3xl font-semibold tracking-tight"><Roll>{fixed(row.tps, digits)}</Roll><span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">tok/s</span></dd>
                   <dd className="num text-sm text-fg-3">{id === "prefill" ? `${int(row.n)} tokens read` : `${int(row.n)} tokens written`}{row.acc != null ? `, ${fixed(row.acc, 0)}% of guesses kept` : ""}</dd>
                   <dd className="num mt-1 text-sm text-fg-2">{before ? `Before: ${fixed(before.tps, digits)}${change === null ? "" : ` (${change >= 0 ? "+" : "−"}${Math.abs(change).toFixed(1)}%)`}` : "No earlier result"}</dd>
                 </div>
@@ -119,7 +123,7 @@ function Since({ frame, onShare }: { frame: Frame; onShare(c: CardData): void })
           {rows.map((x) => (
             <div key={x.label} className="min-w-0">
               <dt className="text-sm text-fg-2"><i aria-hidden="true" className={cn("mr-2 inline-block size-2 rounded-xs", x.color)} />{x.label}</dt>
-              <dd className="num mt-1 text-3xl font-semibold tracking-tight">{fixed(x.best?.rate, x.digits)}<span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">tok/s</span></dd>
+              <dd className="num mt-1 text-3xl font-semibold tracking-tight"><Roll>{fixed(x.best?.rate, x.digits)}</Roll><span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">tok/s</span></dd>
               <dd className="text-sm text-fg-3">{x.best ? [x.best.tokens === null ? "" : x.note(x.best.tokens), x.best.time === null ? "" : ago(x.best.time), x.best.recent ? "fastest of the recent requests" : ""].filter(Boolean).join(", ") : "Not measured yet"}</dd>
             </div>
           ))}

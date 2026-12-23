@@ -7,7 +7,7 @@ Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?
 - `domain.ts`: types and rules without React (grouping, the alias form, server message sections, adapter states, add form).
 - `AutoAlias.tsx`: "Auto generate" (the dialog on the new-alias form and the strip that follows the server's job, polled by `index.tsx`: Open, Make live, Discard).
 - `AliasList`, `AliasEditor`, `TryIt`, `Adapters`, `Skills`: the views. `Strength.tsx` is the one strength control; `TableBits.tsx` the 16/8-bit choice (the adapter's dialog, which follows the conversion, and the add form's control); `stream.ts` reads
-  one test reply; `bits.tsx` has copy, Markdown, the adapter status write and the offer to mark an alias's testing adapters live.
+  one test reply; `bits.tsx` has copy, Markdown, `Clamp` (a long description in a list: two lines, "More" shows the rest), the adapter status write and the offer to mark an alias's testing adapters live.
 
 Writes go through `api.lora` and `api.skills`; every delete, remove, adapter update and leaving an unsaved alias asks first.
 An adapter is switched between Testing and Live in the list, and its description is edited or written again from its model card there.

@@ -153,7 +153,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
               </button>
             </h3>
             {shownOpen ? (
-              <div className="pb-4 md:pl-7">
+              <div className="arrive pb-4 md:pl-7">
                 <p className="text-sm text-pretty text-fg-3">{g.line}</p>
                 {hot.length ? (
                   <ul className="divide-y divide-line">
@@ -190,7 +190,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
         </Empty>
       )}
       {pending.length || error ? (
-        <div role="group" aria-label="Changes not applied" className="sticky bottom-0 z-10 -mx-4 mt-3 -mb-4 border-t border-line-strong bg-surface px-4 py-3">
+        <div role="group" aria-label="Changes not applied" className="arrive sticky bottom-0 z-10 -mx-4 mt-3 -mb-4 border-t border-line-strong bg-surface px-4 py-3">
           {error ? <div className="mb-2"><ErrorNote>{error}</ErrorNote></div> : null}
           {pending.length ? (
             <ul className="max-h-32 overflow-y-auto text-sm">

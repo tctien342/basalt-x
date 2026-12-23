@@ -1,5 +1,5 @@
 // A tool call as one line a person can read.
-import { errText, isObj, type Obj } from "./tools"
+import { errText, isObj, WRITES, type Obj } from "./tools"
 
 export interface ToolLine { text: string; tone: "ok" | "failed" | "declined" }
 
@@ -142,9 +142,8 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["script_write", "note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "set_training_beside_chats", "create_training_set", "set_training_config", "add_knowledge_source", "check_knowledge_source", "write_learning_text", "set_job_model", "set_alias_packs"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)
-  return WRITES.has(name) && !r.rejected && !r.declined && !r.choices && !failure(r)
+  return Object.hasOwn(WRITES, name) && !r.rejected && !r.declined && !r.choices && !failure(r)
 }

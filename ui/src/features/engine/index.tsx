@@ -3,6 +3,7 @@ import { cn } from "cn"
 
 import { useEngine } from "@/app/engine"
 import { Page } from "@/app/page"
+import { Glider, Swap } from "@/components/motion"
 import { Empty } from "@/components/ui/panel"
 import BenchmarkView from "./benchmark"
 import ControlView from "./control"
@@ -20,19 +21,20 @@ export default function EnginePage() {
   const { section = "" } = useParams(), { frame, live } = useEngine()
   const here = VIEWS.find((v) => v.section === section), View = here?.view
   return (
-    <Page title="Engine" fill={section === "log"} note={frame && !live ? "Connection lost, showing the last readings" : undefined} actions={<Views />}>
-      {View ? <View /> : <Empty title="There is no view here">Pick Control, Settings, Benchmark or Log.</Empty>}
+    <Page title="Engine" fill={section === "log"} note={frame && !live ? "Connection lost, showing the last readings" : undefined} actions={<Views at={section} />}>
+      {View ? <Swap id={section} order={VIEWS.indexOf(here!)} className={cn(section === "log" && "h-full min-h-0")}><View /></Swap> : <Empty title="There is no view here">Pick Control, Settings, Benchmark or Log.</Empty>}
     </Page>
   )
 }
 
 /** Looks like the kit's Segmented, but each view is a link so that it has its own address. */
-function Views() {
+function Views({ at }: { at: string }) {
   return (
-    <nav aria-label="Engine views" className="inline-flex gap-0.5 rounded-md bg-raised p-0.5">
+    <nav aria-label="Engine views" className="relative inline-flex gap-0.5 rounded-md bg-raised p-0.5 max-sm:w-[calc(100vw-2rem)]">
+      <Glider className="rounded-sm bg-surface shadow-[0_0_0_1px_var(--line-strong)]" />
       {VIEWS.map((v) => (
-        <NavLink key={v.section} to={v.section ? `/engine/${v.section}` : "/engine"} end
-          className={({ isActive }) => cn("flex h-8 items-center rounded-sm px-3 text-sm font-medium transition-colors", isActive ? "bg-surface text-fg shadow-[0_0_0_1px_var(--line-strong)]" : "text-fg-2 hover:text-fg")}>
+        <NavLink key={v.section} to={v.section ? `/engine/${v.section}` : "/engine"} end data-on={v.section === at ? "" : undefined}
+          className={({ isActive }) => cn("relative flex h-8 items-center justify-center rounded-sm px-3 text-sm font-medium transition-colors max-sm:flex-1", isActive ? "text-fg" : "text-fg-2 hover:text-fg")}>
           {v.label}
         </NavLink>
       ))}

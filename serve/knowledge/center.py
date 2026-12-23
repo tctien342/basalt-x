@@ -279,7 +279,8 @@ class KnowledgeCenter:
     def script_place(self, place: dict) -> tuple[str, dict | None]:
         """(the key of its draft, the script it has) of {"source"} or a dataset {"repo", "config", "split"}."""
         doc = self._source(str(place["source"])) if "source" in place else None
-        if want := doc["dataset"] if doc and doc.get("dataset") else None if doc else place:
+        want = doc.get("dataset") if doc else place
+        if want is not None:
             if not data_mod.REPO.fullmatch(str(want.get("repo"))):
                 raise Invalid({"repo": '"owner/name" of a Hugging Face dataset, or a source'})
             return prepare.hub_key("pack", want["repo"], want.get("config"), want.get("split")), doc and doc.get("script")
@@ -288,7 +289,8 @@ class KnowledgeCenter:
     def script_rows(self, place: dict) -> tuple[list[dict], object]:
         """(rows to try a script on, what our checks say of what it makes): the first rows of a dataset, or pages from all over the source."""
         doc = self._source(str(place["source"])) if "source" in place else None
-        if want := doc["dataset"] if doc and doc.get("dataset") else None if doc else place:
+        want = doc.get("dataset") if doc else place
+        if want is not None:
             with tempfile.TemporaryDirectory(prefix=".try-", dir=self.store.root) as tmp:
                 return data_mod.sample({"repo": want["repo"], "revision": want.get("ref"), "config": want.get("config"), "split": want.get("split")}, tmp, self.python), ds.tried
         pages = [p for p in self.store.pages(doc["id"]).values() if p["sha"]]

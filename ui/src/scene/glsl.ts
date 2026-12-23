@@ -47,7 +47,7 @@ void main() {
   float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * uDim);
   vc = vec4(c, mix(heat, .3, gone)); vg = vec4(tint / max(sum, 1e-3), top);
 }`
-export const BLOCK_FS = `${HEAD} in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight, uGlow, uDim; uniform vec3 uEye;
+export const BLOCK_FS = `${HEAD} in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight, uGlow, uDim, uFull; uniform vec3 uEye, uFront;
 void main() {
   vec3 n = normalize(vn), e = normalize(uEye - vw); if (dot(n, e) < 0.) discard;
   if (uGlow > 0.) { o = vec4(vg.rgb, uLight) * vg.a * vg.a * .09; return; }   // for the haze: only what the light touches
@@ -59,6 +59,10 @@ void main() {
   vec3 pale = mix(vec3(.97), hue, .22 + .7 * min(glow, 1.)) * (.74 + .3 * lit) - edge * .1 * (1. - hue);
   float a = mix(.22 + .5 * min(glow, 1.), .3 + .55 * min(glow, 1.), uLight) + .3 * rim + .28 * edge;
   float quiet = 1. - .35 * uDim * (1. - vg.a); dark = dark * quiet + hue * edge * .3 * uDim * (1. - vg.a); pale = mix(vec3(1.), pale, quiet);
+  // what is not in place yet is an empty frame; where it is being filled a light goes along
+  float t = vw.x / ${f(LENGTH)} + .5, in_ = uFull > .995 ? 1. : smoothstep(-.03, .03, uFull - t) * step(.001, uFull), front = uFull > .995 || uFull < .001 ? 0. : exp(-abs(uFull - t) * 26.);
+  a = mix(.05 + .22 * edge, a, in_); glow *= in_;
+  dark = mix(dark, uFront * (.8 + edge), .75 * front); pale = mix(pale, uFront, .7 * front); a = max(a, .6 * front);
   // on the dark page the glow comes on top of what the block covers
   o = vec4(mix(dark, pale, uLight) * a + hue * glow * .3 * (1. - uLight), a);
 }`

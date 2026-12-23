@@ -12,11 +12,11 @@ import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, 
 import { asksModel, checkText, costText, countsText, isTried, RETURNS, type Draft, type Place } from "@/features/script/domain"
 import { changed, changeFields, openPage, samePlace } from "@/features/script/open"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
-import { known, same, WEB_CALLS, type Said } from "./web"
+import { known, same, strangers, WEB_CALLS, type Said } from "./web"
 
 export type Obj = Record<string, unknown>
 /** A change that waits for the user: the sentence on the card, its parts one a line, and the exact request behind it. */
-export interface Change { what: string; details?: string[]; code?: { label: string; text: string }[]; path: string; body: unknown }
+export interface Change { what: string; details?: string[]; code?: { label: string; text: string }[]; path?: string; body?: unknown }
 /** `tries`: how often each script was tried, and the web was used, since the user's last message. `said`: the conversation up to the call. */
 export interface ToolContext { signal?: AbortSignal; tries?: Map<string, number>; said?: Said[]; approve(change: Change): Promise<boolean> }
 
@@ -1162,6 +1162,21 @@ const RUN: Record<string, Run> = {
   search_loras: searchLoras, inspect_lora: inspectLora, add_lora: addLora, set_lora: setLora, remove_lora: removeLora,
 }
 
+/** Every tool that changes something that stays changed. "": it always shows a card of its own. The others write at once, until a
+ * stranger's text stands in the conversation: from then on `runTool` asks first, with these words. */
+export const WRITES: Record<string, string> = {
+  script_write: "Change the script or the fields of the open page", note_create: "Save a note", note_edit: "Change a note", note_delete: "Delete a note", note_restore: "Restore a note",
+  create_alias: "Create an alias", update_alias: "Change an alias", add_skill: "Add a skill", set_lora: "Change an adapter", set_training_config: "Change the settings of a training job", check_knowledge_source: "Read a knowledge source again",
+  change_setting: "", set_engine_settings: "", delete_alias: "", add_lora: "", remove_lora: "", control_training: "", set_training_beside_chats: "", create_training_set: "",
+  add_knowledge_source: "", write_learning_text: "", set_job_model: "", set_alias_packs: "",
+}
+/** All that a call would write: short values as lines, texts in full. */
+function writeCard(words: string, args: Obj): Change {
+  const rows = Object.entries(args).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]), long = (v: string) => v.length > 160 || v.includes("\n")
+  return { what: `${words}? The assistant has read text from outside in this conversation, so nothing is written without you.`,
+    details: rows.filter(([, v]) => !long(v)).map(([k, v]) => `${k}: ${v}`), code: rows.filter(([, v]) => long(v)).map(([label, text]) => ({ label, text })) }
+}
+
 /** Runs one call. Every outcome, errors included, is the result the model reads. */
 export async function runTool(name: string, raw: string, ctx: ToolContext): Promise<unknown> {
   let args: unknown
@@ -1170,6 +1185,7 @@ export async function runTool(name: string, raw: string, ctx: ToolContext): Prom
   if (!Object.hasOwn(RUN, name)) return { error: `unknown tool ${name}` }
   if (ctx.signal?.aborted) return { error: "stopped" }
   try {
+    if (WRITES[name] && strangers(ctx.said ?? []) && !(await ctx.approve(writeCard(WRITES[name], args)))) return DECLINED
     return await RUN[name](args, ctx)
   } catch (e) {
     return { error: (e as Error).name === "AbortError" ? "stopped" : (e as Error).message }

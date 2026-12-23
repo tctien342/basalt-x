@@ -28,6 +28,7 @@ class Call:
         self.svc = None                 # the model that answers it, once the request is there
         self.since = None               # held since
         self.in_slot = False
+        self.held = None                # the batch slot whose answer stands still for the owner (BHOLD)
         self.turn = lambda: None        # the engine's: looks at `waits` and `cancel` again at once
 
     def holdable(self) -> bool:

@@ -3,7 +3,8 @@ import { Link, useNavigate } from "react-router"
 import { IconStack2 } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
+import { Rows } from "@/components/motion"
+import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
 import { Empty, Panel } from "@/components/ui/panel"
@@ -36,12 +37,12 @@ export function AliasList({ data }: { data: AliasesData }) {
               </tr>
             </thead>
             {sections.map((g) => (
-              <tbody key={g.title} className="max-md:block">
+              <Rows key={g.title} as="tbody" className="max-md:block">
                 <tr className="border-t border-line first:max-md:border-t-0 max-md:block">
                   <th colSpan={4} scope="colgroup" className="bg-bg/60 px-4 py-1.5 text-sm font-medium text-fg-2 max-md:block">{g.title} <span className="num font-normal text-fg-3">{g.rows.length}</span></th>
                 </tr>
                 {g.rows.map((a) => <Row key={a.name} a={a} data={data} />)}
-              </tbody>
+              </Rows>
             ))}
           </table>
           {off.length && !query.trim() ? (
@@ -60,7 +61,7 @@ function Row({ a, data }: { a: AliasRow; data: AliasesData }) {
   const [stem, short] = splitName(a.name, data.base), display = ownDisplay(a, data.aliases, data.base), purpose = a.purpose || a.about
   return (
     <tr onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }}
-      className="cursor-pointer border-t border-line align-top hover:bg-hover max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:px-4 max-md:py-2.5">
+      className="cursor-pointer border-t transition-colors border-line align-top hover:bg-hover max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:px-4 max-md:py-2.5">
       <td className="py-2 pr-3 pl-4 max-md:block max-md:p-0">
         <span className="flex items-start gap-1">
           <Link to={to} className="min-w-0 rounded-sm font-medium [overflow-wrap:anywhere]"><span className="font-normal text-fg-3">{stem}</span>{short}</Link>
@@ -93,5 +94,5 @@ function MadeOf({ a }: { a: AliasRow }) {
 export function AliasStatus({ a }: { a: AliasRow }) {
   if (a.status === "testing") return <Badge tone="warn" title="Served, but left out of the model list">Testing, hidden</Badge>
   if (a.status !== "live") return <Badge>{a.status.charAt(0).toUpperCase() + a.status.slice(1)}</Badge>
-  return a.served ? <span className="text-fg-3">Live</span> : <Badge tone="warn" title="The running engine does not serve it">Not loaded</Badge>
+  return a.served ? <Status tone="ok">Live</Status> : <Badge tone="warn" title="The running engine does not serve it">Not loaded</Badge>
 }

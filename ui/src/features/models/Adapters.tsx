@@ -5,6 +5,7 @@ import { cn } from "cn"
 
 import { api, ApiError } from "@/api/client"
 import { Badge, Status } from "@/components/ui/badge"
+import { Outcome, Progress, Rows } from "@/components/motion"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, Textarea } from "@/components/ui/fields"
 import { Confirm, Menu, Modal, Sheet, type MenuItem } from "@/components/ui/overlay"
@@ -16,7 +17,7 @@ import {
   addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, MAX_ABOUT, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
   targetsSummary, undescribed, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
-import { useMarkLive } from "./bits"
+import { Clamp, useMarkLive } from "./bits"
 import { Strength } from "./Strength"
 import { BITS_SENTENCE, BitsChoice, TableBits } from "./TableBits"
 
@@ -71,19 +72,17 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
           <table className="w-full table-fixed text-left max-lg:block">
             <thead className="text-sm text-fg-3 max-lg:hidden">
               <tr className="border-b border-line">
-                <th className="py-2.5 pr-3 pl-4 font-normal">Adapter and what it is for</th>
-                <th className="w-44 py-2.5 pr-3 font-normal xl:w-60">Source</th>
+                <th className="py-2.5 pr-6 pl-4 font-normal">Adapter and what it is for</th>
                 <th className="w-40 py-2.5 pr-3 font-normal">State</th>
                 <th className="w-40 py-2.5 pr-3 text-right font-normal" title="What its tables take on card 0, which holds all of them">Size on card 0</th>
-                <th className="w-24 py-2.5 pr-3 font-normal max-xl:hidden">Last used</th>
-                <th className="w-40 py-2.5 pr-3 font-normal xl:w-56">Used by</th>
+                <th className="w-40 py-2.5 pr-3 pl-3 font-normal xl:w-56">Used by</th>
                 <th className="w-12"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-line max-lg:block">
+            <Rows as="tbody" className="divide-y divide-line max-lg:block">
               {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} writing={!!writing?.includes(a.id)} failed={data.describe_errors?.[a.id]}
                 onWords={() => setWord(a.id)} onStatus={(status) => live.mark([a.id], status)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
-            </tbody>
+            </Rows>
           </table>
         </Panel>
       )}
@@ -191,24 +190,24 @@ function Row({ a, busy, base, hidden, writing, failed, onWords, onStatus, onUpda
     ...(canRemove(a) ? [null, { label: "Remove adapter", icon: <IconTrash />, danger: true, disabled: busy, onSelect: onRemove }] : []),
   ]
   const cell = (label: string, children: ReactNode, className?: string) => (
-    <td className={cn("py-2.5 pr-3 align-top text-sm max-lg:flex max-lg:gap-3 max-lg:p-0 max-lg:pt-1", className)}><span className="hidden w-20 shrink-0 text-fg-3 max-lg:block">{label}</span><span className="min-w-0 max-lg:flex-1 lg:block">{children}</span></td>
+    <td className={cn("py-3 pr-3 align-top text-sm max-lg:flex max-lg:gap-3 max-lg:p-0 max-lg:pt-1", className)}><span className="hidden w-20 shrink-0 text-fg-3 max-lg:block">{label}</span><span className="min-w-0 max-lg:flex-1 lg:block">{children}</span></td>
   )
   return (
-    <tr className="hover:bg-hover max-lg:relative max-lg:block max-lg:px-4 max-lg:py-3">
-      <td className="py-2.5 pr-3 pl-4 align-top max-lg:block max-lg:p-0 max-lg:pr-10">
+    <tr className="transition-colors hover:bg-hover max-lg:relative max-lg:block max-lg:px-4 max-lg:py-3">
+      <td className="py-3 pr-6 pl-4 align-top max-lg:block max-lg:p-0 max-lg:pr-10">
         <span className="font-medium [overflow-wrap:anywhere]">{a.id}</span>
         {a.bits === 8 ? <Badge className="ml-2">8-bit</Badge> : null}
-        {a.about ? <span className="mt-0.5 block text-sm text-pretty text-fg-2">{a.about}</span> : null}
+        {a.about ? <Clamp>{a.about}</Clamp> : null}
         {writing ? <span role="status" className="mt-0.5 block text-sm text-fg-3">Writing the description…</span> : failed && !a.about ? <span className="mt-0.5 block text-sm text-err [overflow-wrap:anywhere]">No description: {failed}</span> : null}
-        {a.targets ? <span className="block text-sm text-fg-3" title={a.targets}>Changes {a.changes || targetsSummary(a.targets)}{a.license ? `, licence ${a.license}` : ""}</span> : null}
-        {typeof a.strength === "number" ? <span className="num block text-sm text-fg-3">Default strength {weightText(a.strength)}</span> : null}
+        <span className="num mt-1 flex flex-wrap gap-x-4 text-sm text-fg-3">
+          {repo ? <a href={url} target="_blank" rel="noopener noreferrer" title={a.revision ? `Commit ${shortRev(a.revision)}` : undefined} className="rounded-sm underline-offset-3 [overflow-wrap:anywhere] hover:text-fg hover:underline">{repo}{a.source.subfolder ? ` / ${a.source.subfolder}` : ""}</a>
+            : a.source.type === "trained" && a.source.job ? <Link to={`/models/training/${encodeURIComponent(a.source.job)}`} className="rounded-sm underline-offset-3 hover:text-fg hover:underline">Trained here, version {a.source.version}</Link>
+              : <span>Local files</span>}
+          {typeof a.strength === "number" ? <span>strength {weightText(a.strength)}</span> : null}
+          {a.targets ? <span title={a.targets}>changes {a.changes || targetsSummary(a.targets)}</span> : a.rank ? <span>rank {a.rank}</span> : null}
+          {a.license ? <span>licence {a.license}</span> : null}
+        </span>
       </td>
-      {cell("Source", <>
-        {repo ? <a href={url} target="_blank" rel="noopener noreferrer" className="rounded-sm underline-offset-3 [overflow-wrap:anywhere] hover:underline">{repo}{a.source.subfolder ? ` / ${a.source.subfolder}` : ""}</a>
-          : a.source.type === "trained" && a.source.job ? <Link to={`/models/training/${encodeURIComponent(a.source.job)}`} className="rounded-sm underline-offset-3 hover:underline">Trained here, version {a.source.version}</Link>
-            : "Local files"}
-        <span className="block text-fg-3">{a.revision ? <>commit <code className="font-mono">{shortRev(a.revision)}</code></> : null}{a.rank ? `${a.revision ? ", " : ""}rank ${a.rank}` : ""}</span>
-      </>)}
       {cell("State", <>
         <Status tone={state.tone}>{state.word}</Status>
         {a.kind === "lora" && inUse(a) ? (
@@ -226,13 +225,10 @@ function Row({ a, busy, base, hidden, writing, failed, onWords, onStatus, onUpda
       </>)}
       {cell("Size", <>
         {size ? <SizeChoice a={a} size={size} onBits={onBits} /> : loaded ? <span className="num">{bytes(a.engine.vram_bytes)}</span> : <span className="num text-fg-3" title="Needed once it is loaded">{tableBytes(a) ? `needs ${bytes(tableBytes(a))}` : "–"}</span>}
-        {/* Between 1024 and 1280 px there is no room for a column of its own. */}
-        {a.engine.last_used ? <span className="num hidden text-fg-3 lg:max-xl:block">used {ago(a.engine.last_used)}</span> : null}
       </>, "lg:text-right")}
-      {cell("Last used", <span className="num text-fg-2">{a.engine.last_used ? ago(a.engine.last_used) : "–"}</span>, "lg:max-xl:hidden")}
-      {cell("Used by", a.aliases.length ? a.aliases.map((name, i) => (
+      {cell("Used by", <>{a.aliases.length ? a.aliases.map((name, i) => (
         <span key={name}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(name)}`} title={name} className="rounded-sm text-fg-2 underline-offset-3 [overflow-wrap:anywhere] hover:text-fg hover:underline">{stem && name.startsWith(stem) ? name.slice(stem.length) : name}</Link></span>
-      )) : <span className="text-fg-3">No alias</span>)}
+      )) : <span className="text-fg-3">No alias</span>}{a.engine.last_used ? <span className="num block text-fg-3">Last {ago(a.engine.last_used)}</span> : null}</>, "lg:pl-3")}
       <td className="py-1.5 pr-2 text-right align-top max-lg:absolute max-lg:top-2 max-lg:right-2 max-lg:p-0">
         {items.length ? <Menu trigger={<IconButton label={`Actions for ${a.id}`} size="sm"><IconDots /></IconButton>} items={items} /> : null}
       </td>
@@ -255,13 +251,14 @@ function SizeChoice({ a, size, onBits }: { a: Adapter; size: NonNullable<ReturnT
 function OperationStrip({ op, onClose }: { op: NonNullable<AdaptersData["operation"]>; onClose(): void }) {
   const running = isRunning(op), failed = op.state === "failed"
   return (
-    <section aria-live="polite" className={cn("hud hud-solid px-4 py-3", failed ? "border-err/50" : "border-line-strong")}>
+    <section aria-live="polite" className={cn("arrive hud hud-solid px-4 py-3", failed ? "border-err/50" : "border-line-strong")}>
       <div className="flex items-center gap-3">
-        <Status tone={running ? "read" : failed ? "err" : "ok"} live={running} className="font-medium">{operationTitle(op)}</Status>
+        {running ? <Status tone="read" live className="font-medium">{operationTitle(op)}</Status> : <span className="flex items-center gap-2 font-medium"><Outcome ok={!failed} />{operationTitle(op)}</span>}
         <span className="text-sm text-fg-3">{running ? "Running" : failed ? "Failed" : "Done"}</span>
         {running ? null : <IconButton label="Dismiss" size="sm" className="ml-auto" onClick={onClose}><IconX /></IconButton>}
       </div>
-      <ol className="mt-1.5 flex flex-col gap-0.5 text-sm">
+      {running ? <div className="mt-2.5"><Progress value={null} label={operationTitle(op)} className="bg-read" /></div> : null}
+      <Rows as="ol" className="mt-2 flex flex-col gap-0.5 text-sm">
         {op.steps.map((step, i) => {
           const current = i === op.steps.length - 1 && op.state !== "done"
           return (
@@ -270,7 +267,7 @@ function OperationStrip({ op, onClose }: { op: NonNullable<AdaptersData["operati
             </li>
           )
         })}
-      </ol>
+      </Rows>
       {failed ? <p role="alert" className="mt-2 text-sm text-err [overflow-wrap:anywhere]">{op.error}{op.kind === "update" ? " The old version stays." : op.kind === "convert" ? " The adapter stays as it was." : ""}</p> : null}
     </section>
   )

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import type { Frame } from "@/app/engine"
 import type { JobDetail } from "@/features/train/domain"
 import type { Show } from "@/scene/feed"
-import { goesOn, last60, messageNow, range, readings, room, smooth, trainingReadings } from "../readings"
+import { doing, goesOn, last60, messageNow, range, readings, room, smooth, trainingReadings } from "../readings"
 
 const frame = (over: object) => ({ engine: {}, live: { state: "idle", slots: { active: 0, total: 4 } }, requests: [], experts_map: null, gaps: null, ...over }) as unknown as Frame
 
@@ -16,6 +16,19 @@ test("idle shows the last request, and a tiny read does not count as reading spe
 test("a slot that reads beside a generating one counts as reading now", () => {
   const f = frame({ live: { state: "generating", tok_s: 120, prefill_tok_s_mean: 900, slots: { active: 2, total: 4 } }, slots: [{ state: "decoding" }, { state: "prefill" }] })
   expect(readings(f).slice(0, 2).map((r) => [r.value, r.dim])).toEqual([["120.0", false], ["900", false]])
+})
+test("the words to the picture: what the engine does, and what stands still for it", () => {
+  const say = (live: object, slots: object[] = [], over: object = {}) => { const d = doing(frame({ live, slots, ...over }), 1000); return [d.word, d.detail, d.part] }
+  const read = { state: "prefill", model: "qwen3.8-flash-next-swift", prompt_tokens: 40_000, prefill_done: 10_000 }, write = { state: "decoding" }
+  expect(say({ state: "idle" }, [], { requests: [{ time: 940 }] })).toEqual(["Ready", "Last request 1 min ago", undefined])
+  expect(say({ state: "reading" }, [read], { engine: { model: "qwen3.8-flash-next" } })).toEqual(["Reading", "40K tokens for swift, 25%", 0.25])
+  expect(say({ state: "generating", queued: 2 }, [write, write])).toEqual(["Writing", "2 answers · 2 waiting", undefined])
+  expect(say({ state: "generating" }, [read, write], { engine: { model: "qwen3.8-flash-next" } })[0]).toBe("Reading and writing")
+  expect(say({ state: "generating" }, [write, { ...write, held: true }])).toEqual(["Writing", "1 answer · 1 background task stands still", undefined])
+  expect(say({ state: "generating" }, [{ ...write, held: true }])[0]).toBe("Standing still")
+  expect(say({ state: "loading", load: { percent: 40, kind: "load" } })).toEqual(["Loading", "40% of the model is in place", 0.4])
+  expect(say({ state: "asleep" })[0]).toBe("Asleep")
+  expect(say({ state: "unloaded" })[0]).toBe("No model")
 })
 test("no reading yet is a dash", () => { expect(readings(frame({}))[0].value).toBe("–") })
 test("room for experts is what each card holds, not the marks of the map", () => {

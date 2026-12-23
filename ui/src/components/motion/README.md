@@ -5,7 +5,7 @@ only to look busy. No library: CSS animations (`motion.css`, imported by `src/in
 
 What you get without doing anything: a `Panel` comes in (one after the other, its corners close in on it), `Page` titles come in, `Segmented`
 and the menu have a mark that glides, `Skeleton` has a light passing, `TimeChart` is drawn once and then flows, `Status live` sends out rings,
-an `ErrorNote` and a failed `toast` shake once.
+a `Meter` grows once (class `grow-in`), an `ErrorNote` and a failed `toast` shake once.
 
 | You want | Use |
 | --- | --- |
@@ -28,6 +28,8 @@ Times and curves are the variables at the top of `motion.css` (`--t-tap`, `--t-m
 - `prefers-reduced-motion` and a hidden tab: CSS is taken care of in `motion.css`; before `element.animate` or a timer of your own ask `still()`
   from `clock.ts`. A value must be right when nothing moves.
 - Words and numbers are never late: a rolling number ends on the real text, and screen readers get words, not movement.
+- `Roll` is for the few large readings of a page. A small number in a row that changes every second just changes: rolling ten of them
+  draws their panels anew twenty times a second and made the Overview's frames 13 % longer.
 - A streaming answer is not a `Rows` or `Roll`: text that is being read stays where it is.
 
 `clock.ts` has the parts without React (tests beside it), `hooks.ts` the hooks, `index.tsx` the components.

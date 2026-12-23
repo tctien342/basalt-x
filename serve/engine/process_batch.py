@@ -227,7 +227,8 @@ class EngineBatch:
                     self.last["effective_cap"] = cap_limit
                 if eff_prompt is not None:
                     self.last["effective_prompt"] = eff_prompt
-        ok = yield from self._take_control(cancel, size())
+        by = {"background": background} if background is not None else {}
+        ok = yield from self._take_control(cancel, size(), **by)
         if not ok:
             return
         holding, born = True, self.gen                  # born: engine generation holding the control lines
@@ -254,7 +255,7 @@ class EngineBatch:
                     time.sleep(0.05)
             while True:   # loops when a request alone in a slot returns to solo
                 if not holding:
-                    ok = yield from self._take_control(cancel, size())
+                    ok = yield from self._take_control(cancel, size(), **by)
                     if not ok:
                         return
                     holding, born = True, self.gen
@@ -401,14 +402,14 @@ class EngineBatch:
                                     self.slot_cv.wait(timeout=0.25 if self.admission.room else 10.0)
                             if refresh:
                                 if not holding:
-                                    ok = yield from self._take_control(cancel, size())
+                                    ok = yield from self._take_control(cancel, size(), **by)
                                     if not ok:
                                         return
                                     holding, born = True, self.gen
                                 attach()
                                 continue
                         if not holding:                         # waited for the slot: take the control lines again
-                            ok = yield from self._take_control(cancel, size())
+                            ok = yield from self._take_control(cancel, size(), **by)
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -428,7 +429,7 @@ class EngineBatch:
                                 ctl_epoch = self.ctl_epoch
                             if background is not None and not (yield from self._stand_still(background, cancel)):
                                 return
-                            ok = yield from self._take_control(cancel, size(), after_epoch=ctl_epoch)
+                            ok = yield from self._take_control(cancel, size(), after_epoch=ctl_epoch, **by)
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -575,10 +576,11 @@ class EngineBatch:
                     with self.slot_cv:
                         if background.turn is turn and not stop_sent and not background.cancel.is_set() and background.waits() != still:
                             still = not still
+                            background.held = slot if still else None
                             self._send(f"{'BHOLD' if still else 'BGO'} {slot}")
                     q.put(_WAKE)
                 if background is not None:
-                    background.turn = turn
+                    background.turn, background.held = turn, None
                 while True:
                     if background is not None:
                         if background.cancel.is_set() and not stop_sent:

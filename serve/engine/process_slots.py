@@ -182,13 +182,14 @@ class EngineSlots:
 
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False):
+    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False, background=None):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `after_epoch`: this read gave
         way. Requests under half its length pass it; longer ones wait for it, so long reads do not take turns.
         `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
         lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline.
         A chat request (not `pipe`) that waits while the pipeline has lines written sends `DNOW` once per pipeline: the engine may hold the
-        decision lines (its duty-cycle gate beside a chat decode) and runs them now, so `ctl` comes back after one pass, not a gate cycle."""
+        decision lines (its duty-cycle gate beside a chat decode) and runs them now, so `ctl` comes back after one pass, not a gate cycle.
+        `background`: a call of the server's own takes no turn while a request of the owner runs, and nobody waits for it, however short."""
         entry = [plen, pipe, int(after_epoch is not None)]
         joined = False
 
@@ -199,7 +200,8 @@ class EngineSlots:
             return not entry[2] and any(e[2] and e[0] < plen * 2 for e in self.wait_lens)
         with self.slot_cv:
             self.waiting += 1
-            self.wait_lens.append(entry)
+            if background is None:
+                self.wait_lens.append(entry)
         beat = time.monotonic()
         acquired = False
         try:
@@ -214,7 +216,7 @@ class EngineSlots:
                             self._send("DNOW")
                         except EngineDied:
                             pass                         # the loop below ends this request
-                    turn = after_epoch is None or self.ctl_epoch > after_epoch or not shorter()
+                    turn = (after_epoch is None or self.ctl_epoch > after_epoch or not shorter()) and (background is None or not background.waits())
                     if pipe and self.pipe_open() and all(e[1] for e in self.wait_lens):    # none else waits: a chat request is not held behind decisions
                         joined, acquired = True, True
                         self.pipe_n += 1
@@ -222,7 +224,7 @@ class EngineSlots:
                 if turn and (self.ctl.acquire(blocking=False) if pipe else self.ctl.acquire(timeout=0.5)):
                     # a much shorter waiting request goes first: a decoder asking again is not held behind long reads
                     with self.slot_cv:
-                        behind = shorter() or gave_way()
+                        behind = shorter() or gave_way() or (background is not None and background.waits())
                     if self.alive() and not behind:
                         acquired = True
                         break
@@ -231,7 +233,7 @@ class EngineSlots:
                 if not turn or pipe:             # a pipeline waits on the condition: its opening and the lines' release wake it
                     with self.slot_cv:
                         self.slot_cv.wait(timeout=0.5)
-                if cancel.is_set():
+                if cancel.is_set() or (background is not None and background.cancel.is_set()):
                     return False
                 if time.monotonic() - beat >= 10.0:     # heartbeat every 10 s
                     beat = time.monotonic()
@@ -525,16 +527,16 @@ class EngineSlots:
         """Per batch slot: the thread whose request runs in it (None when idle), the tokens it holds for the next
         turn, and the native command that request is in, with the slot it numbered and when that was recorded
         (`dispatch_at`; SGEN, BGEN - a GEN runs over the whole engine, so it owns no slot). All None for an idle slot:
-        what ran there before this request is not it."""
+        what ran there before this request is not it. `still`: a background answer there is held (BHOLD)."""
         if not self.batch:
             return []
         with self.slot_cv:
-            rows = []
+            rows, held = [], {c.held for c in self.backgrounds}
             for b in range(self.batch):
                 owner = self.slot_thread[b] if self.slot_busy[b] else None
                 mode, native, at = self.dispatch.get(owner, (None, None, None)) if owner is not None else (None, None, None)
                 if native is not None and native != b:  # a command in another slot is not this row's
                     mode, native = None, None
                 rows.append({"owner": owner, "held": self.slot_held[b], "decode_mode": mode, "native_slot": native,
-                             "dispatch_at": at})
+                             "dispatch_at": at, "still": owner is not None and b in held})
             return rows
