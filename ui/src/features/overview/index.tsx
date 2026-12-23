@@ -15,6 +15,7 @@ import { shortCpu, shortGpu } from "@/features/engine/info"
 import { LoadButton } from "@/features/engine/model-panel"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
+import { clientRequests, noneListed } from "@/lib/requests"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { useJob, useOverview } from "@/features/train/bits"
 import { rests } from "@/scene/feed"
@@ -172,11 +173,12 @@ const FINISH: Record<string, { word: string; tone: "neutral" | "warn" | "err" }>
   length: { word: "Hit limit", tone: "warn" }, cancelled: { word: "Cancelled", tone: "neutral" }, cancel: { word: "Cancelled", tone: "neutral" }, error: { word: "Failed", tone: "err" },
 }
 
-function Recent({ requests, base, narrow }: { requests: MetricsRequest[]; base?: string | null; narrow?: boolean }) {
+function Recent({ requests: all, base, narrow }: { requests: MetricsRequest[]; base?: string | null; narrow?: boolean }) {
+  const requests = clientRequests(all)
   const pad = narrow ? "py-1.5 pr-3 last:pr-4" : "py-2 pr-4", th = `${pad} font-normal whitespace-nowrap`, td = `num ${pad} whitespace-nowrap`
   return (
     <Panel title="Last requests" actions={<Link to="/requests" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">All requests</Link>} signal={requests[0]?.id} className="min-h-0" bodyClassName="@container overflow-auto px-0 pt-0 pb-1">
-      {requests.length === 0 ? <Empty title="No requests since the start">They appear here when a client calls the engine.</Empty> : (
+      {requests.length === 0 ? <Empty title={noneListed(all)}>A request appears here when a client calls the engine.</Empty> : (
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 bg-surface text-fg-3"><tr className="border-b border-line"><th className={cn(th, "pl-4")}>Model</th><th className={cn(th, "text-right")}>Prompt</th><th className={cn(th, "text-right", narrow && "@max-[27rem]:hidden")}>{narrow ? "Cached" : "From cache"}</th>{narrow ? null : <th className={cn(th, "text-right")}>First token</th>}<th className={cn(th, "text-right")}>Written</th><th className={cn(th, "text-right")}>{narrow ? "tok/s" : "Speed"}</th><th className={cn(th, "text-right")}>Ended</th></tr></thead>
           <Rows as="tbody" className="divide-y divide-line">

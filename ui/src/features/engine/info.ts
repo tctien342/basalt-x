@@ -106,7 +106,8 @@ export function machineFacts(f: Frame): Fact[] {
   const link = gpus.find((g) => isNum(g.pcie_gen))
   const traffic = gpus.filter((g) => isNum(g.pcie_rx_mb)).map((g, i) => `card ${g.index ?? i} ${int(g.pcie_rx_mb)} in, ${int(g.pcie_tx_mb)} out`).join("; ")
   return [
-    fact("Quantisation", e.quant, "How the weights are packed. A smaller format takes less memory."),
+    // the engine says "Unknown" of a model file its registry has no entry for
+    fact("Quantisation", e.quant?.toLowerCase() === "unknown" ? null : e.quant, "How the weights are packed. A smaller format takes less memory."),
     fact("Accepts", inputs, f.vision_policy ? `Where images are encoded: ${f.vision_policy}.` : undefined),
     // as many as were asked for is what the setting already says
     fact("Conversations at the same time", isNum(e.batch_slots_asked) && isNum(slots) && e.batch_slots_asked > slots ? slots : null, `${e.batch_slots_asked} were asked for; memory allowed fewer.`),

@@ -4,6 +4,7 @@ import type { Frame } from "@/app/engine"
 import type { Tone } from "@/components/ui/badge"
 import { loss, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
 import { ago, aliasName, clock, duration, fixed, int, isNum, NONE, percent, tokens } from "@/lib/format"
+import { clientRequests, noneListed } from "@/lib/requests"
 import type { Show } from "@/scene/feed"
 
 export interface Reading { label: string; value: string; unit?: string; note: string; dim?: boolean; tone?: string }
@@ -11,21 +12,23 @@ export interface Reading { label: string; value: string; unit?: string; note: st
 const fresh = (r: MetricsRequest): number | null => (isNum(r.prompt_tokens) && isNum(r.reused) ? Math.max(0, r.prompt_tokens - r.reused) : null)
 /** A read this short says nothing about the reading speed. */
 const MIN_READ = 512
+/** And an answer this short nothing about the writing speed. */
+const MIN_WRITTEN = 16
 
 export function readings(f: Frame): Reading[] {
   const l = f.live, generating = l.state === "generating", reading = l.state === "reading" || (f.slots ?? []).some((s) => s.state === "prefill")
-  const lastDecode = f.requests.find((r) => isNum(r.decode_tok_s)), lastRead = f.requests.find((r) => (fresh(r) ?? 0) >= MIN_READ && isNum(r.prompt_ms) && r.prompt_ms > 0)
+  const asked = clientRequests(f.requests), lastDecode = asked.find((r) => isNum(r.decode_tok_s) && (r.output_tokens ?? 0) >= MIN_WRITTEN), lastRead = asked.find((r) => (fresh(r) ?? 0) >= MIN_READ && isNum(r.prompt_ms) && r.prompt_ms > 0)
   const active = l.slots?.active ?? 0, total = l.slots?.total ?? 0, queued = l.queued ?? 0
   const t = f.totals
   return [
     {
       label: "Generating", tone: "text-ember", unit: "tok/s", value: fixed(generating ? l.tok_s : lastDecode?.decode_tok_s), dim: !generating,
-      note: generating ? `Now, over ${active} ${active === 1 ? "slot" : "slots"}` : lastDecode ? "Last request" : "No request since the start",
+      note: generating ? `Now, over ${active} ${active === 1 ? "slot" : "slots"}` : lastDecode ? "Last answer" : asked.length ? "No answer long enough to tell" : noneListed(f.requests),
     },
     {
       label: "Reading prompts", tone: "text-read", unit: "tok/s", dim: !reading,
       value: int(reading ? l.prefill_tok_s_mean : lastRead ? fresh(lastRead)! / ((lastRead.prompt_ms as number) / 1000) : null),
-      note: reading ? "Now, average of this read" : lastRead ? `Last read: ${tokens(fresh(lastRead))} new tokens in ${duration((lastRead.prompt_ms as number) / 1000)}` : "Nothing read since the start",
+      note: reading ? "Now, average of this read" : lastRead ? `Last read: ${tokens(fresh(lastRead))} new tokens in ${duration((lastRead.prompt_ms as number) / 1000)}` : asked.length ? "No prompt long enough to tell" : noneListed(f.requests),
     },
     {
       label: "Prompt from cache", value: percent(t?.reused, t?.prompt, 1).replace("%", ""), unit: "%",
@@ -58,8 +61,8 @@ export function doing(f: Frame, now = Date.now() / 1000): Doing {
   if (read.length) return { ...say("Reading", "read", true, reads, standing, waits), ...part }
   if (write) return say("Writing", "ember", true, several(write, "answer"), standing, waits)
   if (held) return say("Standing still", "warn", false, standing, "It goes on after your request")
-  const last = f.requests[0]?.time
-  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : "No request since the start")
+  const last = clientRequests(f.requests)[0]?.time
+  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : noneListed(f.requests))
 }
 
 /** The four readings of a training. Beside a running engine the first two stay the engine's. Nothing is said that the server does not send. */
