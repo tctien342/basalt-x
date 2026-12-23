@@ -34,7 +34,8 @@ class Chat:
 
     def encode(self, row: dict) -> tuple[list[int], list[bool]]:
         """(token ids, whether each token is one to learn). Learned: what the model writes in an assistant turn, up to and with its
-        end-of-turn token. A conversation without `reasoning_content` is one with thinking off: the empty thinking block is prompt."""
+        end-of-turn token. A conversation without `reasoning_content` is one with thinking off: the empty thinking block is prompt.
+        `reasoning_effort` (low, medium, high): the effort that a conversation with thoughts was asked for, which the template says in the prompt."""
         messages = row.get("messages")
         if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
             raise RowError("no messages")
@@ -45,7 +46,7 @@ class Chat:
                 if text is not None and not isinstance(text, str):
                     raise RowError("content that is not text")
         thinks = any((m.get("reasoning_content") or "").strip() for m in messages if m.get("role") == "assistant")
-        options = {} if thinks else {"enable_thinking": False}
+        options = {"enable_thinking": False} if not thinks else {"reasoning_effort": row["reasoning_effort"]} if row.get("reasoning_effort") else {}
         try:
             whole = self.template.render(messages, row.get("tools"), add_generation_prompt=False, **options)
             spans = []
@@ -91,8 +92,9 @@ class Rows:
         return sum(len(r) for r in self.ids)
 
 
-def load_rows(path: Path, chat: Chat, max_len: int, check=None) -> Rows:
-    """The usable rows of a .jsonl file, in its order."""
+def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = False) -> Rows:
+    """The usable rows of a .jsonl file, in its order. A row with `"neutral": true` has nothing to learn, the model shall answer as before
+    (`neutral`: this job uses them)."""
     out = Rows([], [], {}, 0)
     if not path.is_file():
         return out
@@ -105,6 +107,11 @@ def load_rows(path: Path, chat: Chat, max_len: int, check=None) -> Rows:
             try:
                 row = json.loads(line)
                 ids, learn = chat.encode(row if isinstance(row, dict) else {})
+                if isinstance(row, dict) and row.get("neutral"):
+                    if not neutral:
+                        raise RowError("a neutral row: only a job with a KL (`kl`) uses them")
+                    learn = [False] * len(ids)
+                    ids, learn = ids[:max_len], learn[:max_len]
                 if len(ids) > max_len:
                     ids, learn = ids[:max_len], learn[:max_len]
                     if not any(learn):

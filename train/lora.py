@@ -97,6 +97,12 @@ class Lora:
     def parameters(self) -> list[torch.Tensor]:
         return [t for ab in self.p.values() for t in ab]
 
+    def largest(self, grads: list[torch.Tensor], texts: dict[int, torch.Tensor]) -> str:
+        """Which modules most of a gradient lies in."""
+        size = {key: sum(float(g.float().square().sum()) for g in grads[2 * i:2 * i + 2]) for i, key in enumerate(self.p)}
+        whole = max(sum(size.values()), 1e-300)
+        return ", ".join(f"layer {l} {name} ({size[l, name] / whole:.0%} of its square)" for l, name in sorted(size, key=size.get, reverse=True)[:3])
+
     def tensors(self) -> dict[str, torch.Tensor]:
         """The weights under their PEFT names, in RAM."""
         out = {}
@@ -114,7 +120,9 @@ class Lora:
         for k in mine:
             next(flat).copy_(tensors[k])
 
-    def save_peft(self, folder: Path, base: str) -> None:
+    FILES = ("adapter_config.json", "adapter_model.safetensors")
+
+    def export(self, folder: Path, base: str) -> None:
         """A PEFT folder, complete or absent: adapter_config.json and adapter_model.safetensors."""
         folder.mkdir(parents=True, exist_ok=True)
         names = [("shared_expert." if g == "shared_expert" else "") + n for g in self.groups for n in GROUPS[g]]
@@ -126,5 +134,5 @@ class Lora:
         os.replace(tmp, folder / "adapter_model.safetensors")
         (folder / "adapter_config.json").write_text(json.dumps(conf, indent=1), encoding="utf-8")
 
-    def load_peft(self, folder: Path) -> None:
+    def start_from(self, folder: Path) -> None:
         self.load(load_file(str(folder / "adapter_model.safetensors")))

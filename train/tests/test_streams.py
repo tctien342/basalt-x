@@ -19,6 +19,15 @@ def plain(h, norm, down, up, inject, S, eps):
     return read, None if inject is None else 2 * torch.sigmoid(F.linear(x.to(down.dtype), inject).float() / S)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_no_rows(device):
+    h = torch.zeros(0, 128, device=device).requires_grad_()
+    m = torch.zeros(8, 128, device=device)
+    read, back = Read.apply(h, torch.ones(128, device=device), m, m.T, m[:4], 4, 1e-6)
+    (read.sum() + back.sum()).backward()
+    assert read.shape == (0, 32) and back.shape == (0, 4) and h.grad.shape == h.shape
+
+
 def case(device, dtype, rows, n, low, injects):
     S, g = 4, torch.Generator().manual_seed(7)
 

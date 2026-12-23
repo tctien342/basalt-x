@@ -9,6 +9,8 @@ import torch
 from serve.engine.lora import Geometry, peft_modules
 from train import run as R
 from train.data import RowError, plan
+from train.model import ngram_rows
+from train.ple import PleRows
 from train.tests.test_model import models  # noqa: F401  (the fixture)
 
 
@@ -33,7 +35,8 @@ class Small:
         return ["cpu"] * pack.cfg.n_layers
 
     def __call__(self, job, pack, lora, split):
-        self.model.lora, self.model.close = lora, lambda: None
+        rows = isinstance(lora, PleRows)
+        self.model.lora, self.model.table, self.model.close = None if rows else lora, lora if rows else None, lambda: None
         return self.model
 
 
@@ -127,7 +130,7 @@ def test_ends_by_itself(tmp_path, models):  # noqa: F811
     assert t.run() == "done" and t.step == 15                            # step 5 is the first best, 10 and 15 are no better
     d = job(tmp_path, "bad")
     t = start(d, Small(model))
-    t.model = type("Nan", (), {"step": lambda *a: float("nan"), "close": lambda s: None})()
+    t.model = type("Nan", (), {"step": lambda *a: (float("nan"), 0.0), "close": lambda s: None})()
     with pytest.raises(R.Failed, match="loss nan"):
         t.run()
     with pytest.raises(R.Failed, match="no usable"):
@@ -150,3 +153,26 @@ def test_plan_takes_every_row_once(tmp_path, models):  # noqa: F811
         assert sorted(r for b in batches for r in b) == list(range(8))
         assert all(len(b) == 1 or len(b) * max(len(t.train.ids[r]) for r in b) <= 40 for b in batches)
     assert plan(t.train, 40, 1) == plan(t.train, 40, 1) != plan(t.train, 40, 2)
+
+
+@pytest.mark.parametrize("targets", [["ple_rows"], ["attention", "gdn"]])
+def test_an_outlier_is_reported_with_its_place(tmp_path, models, monkeypatch, capsys, targets):  # noqa: F811
+    _, model, _ = models
+    t = start(job(tmp_path, targets=targets, max_steps=8, batch_tokens=512), Small(model))
+    real, wild = model.step, {}
+
+    def step(batch, *args):
+        got = real(batch, *args)
+        if t.step == 6:
+            g = t.params[-1].grad if targets == ["ple_rows"] else t.params[2].grad
+            i = int(g.square().sum(1).argmax())
+            g[i] *= 1e4
+            wild["is"] = f"table row {t.lora.ids[i]} (100%" if targets == ["ple_rows"] else "layer {} {} (100%".format(*list(t.lora.p)[1])
+        return got
+    monkeypatch.setattr(model, "step", step)
+    assert t.run() == "done"
+    told = [x for x in capsys.readouterr().out.splitlines() if "OUTLIER" in x]
+    assert len(told) == 1 and told[0].startswith("step 7:") and "mostly " + wild["is"] in told[0]
+    if targets == ["ple_rows"]:
+        row, place = (int(x) for x in told[0].split("(row, position) [(")[1].split(")")[0].split(","))
+        assert int(wild["is"].split()[2]) in ngram_rows(t.train.ids[row][None].numpy(), model.cfg)[0, place]
