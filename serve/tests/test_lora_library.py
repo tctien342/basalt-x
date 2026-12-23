@@ -82,6 +82,8 @@ class Expansion(unittest.TestCase):
                           "qwen3.8-flash-next-uncen": {"status": "live", "adapters": ["ucen"]}}}
         self.assertEqual(ll.alias_protection(fn, "qwen3.8-flash-next"), "the model's base alias")
         self.assertEqual(ll.alias_protection(fn, "qwen3.8-flash-next-uncen"), "a protected base alias")
+        fn["aliases"]["plain"] = {"status": "live", "adapters": [], "instructions": "Be brief."}
+        self.assertIsNone(ll.alias_protection(fn, "plain"))         # the page can make one without adapters: it stays the owner's
 
     def test_live_alias_of_unserved_adapter_refused(self):
         reg = registry()

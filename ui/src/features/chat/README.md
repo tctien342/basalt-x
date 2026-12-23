@@ -19,5 +19,7 @@ One conversation with the engine, with tools that read the engine and change not
 - `web_search` and `web_fetch` (over `/v1/web`, `serve/web_tools.py`) need no approval: they only read. Which of them the server has, and the sources to choose from, is asked with every
   question (`webTools`); without a search address there is only `web_fetch`, on an older server neither. A read that failed, whoever refused it, tells the model that the page was not read. An address is read only when the user wrote it, a search found it or a page read before shows it, all in this
   conversation (`known`); it is sent as it was seen there, so that nothing can be carried out in an address the model makes up. At most ten searches and pages for one answer; those of one round run side by side. The pages stand under the call as links.
-- Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/web.test.tsx src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts`
+- `WRITES` in `tools.ts` lists every tool that writes something lasting. Once a result with a stranger's text (`strangers` in `web.ts`: searches, pages, model cards, dataset rows) stands in the
+  conversation, those that otherwise write at once show a card with all they would write, and `runTool` sends nothing without a yes. A new tool belongs in `WRITES`, or in the list of readers in `__tests__/writes.test.ts`, which fails for one that is in neither.
+- Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/web.test.tsx src/features/chat/__tests__/writes.test.ts src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts`
   (fake `fetch`, no engine, no Hugging Face).
