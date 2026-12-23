@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import torch
 
 import tokenizer as reference_tokenizer
@@ -75,6 +76,13 @@ class Chat:
             at = b
         return ids, learn
 
+    def ends(self, ids: list[int], name: str) -> list[int]:
+        """The tokens in which the name, a whole word in any case, ends."""
+        parts = [self.tokenizer.token_bytes(i) for i in ids]
+        stops = np.cumsum([len(p) for p in parts])
+        word = rb"(?<![0-9A-Za-z_])" + re.escape(name.encode()) + rb"(?![0-9A-Za-z_])"
+        return [int(np.searchsorted(stops, m.end())) for m in re.finditer(word, b"".join(parts), re.IGNORECASE)]
+
 
 @dataclass
 class Rows:
@@ -82,6 +90,7 @@ class Rows:
     learn: list[torch.Tensor]
     skipped: dict[str, int]
     cut: int                                # rows cut at max_len
+    ends: list[list[int] | None] = field(default_factory=list)     # where the row's `subject` ends, None: it names none
 
     def __len__(self) -> int:
         return len(self.ids)
@@ -93,7 +102,7 @@ class Rows:
 
 def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = False) -> Rows:
     """The usable rows of a .jsonl file, in its order. A row with `"neutral": true` has nothing to learn, the model shall answer as before
-    (`neutral`: this job uses them)."""
+    (`neutral`: this job uses them). `"subject"`: the name that the row's fact is about."""
     out = Rows([], [], {}, 0)
     if not path.is_file():
         return out
@@ -108,7 +117,7 @@ def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = 
                 ids, learn = chat.encode(row if isinstance(row, dict) else {})
                 if isinstance(row, dict) and row.get("neutral"):
                     if not neutral:
-                        raise RowError("a neutral row: only ple_rows uses them")
+                        raise RowError("a neutral row: only a job with a KL (`kl`) uses them")
                     learn = [False] * len(ids)
                     ids, learn = ids[:max_len], learn[:max_len]
                 if len(ids) > max_len:
@@ -124,6 +133,7 @@ def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = 
                 continue
             out.ids.append(torch.tensor(ids))
             out.learn.append(torch.tensor(learn))
+            out.ends.append(chat.ends(ids, row["subject"]) if row.get("subject") else None)
     return out
 
 

@@ -484,10 +484,16 @@ class FlashNext:
         return hs
 
     def base(self, batch: Batch, check=None) -> list:
-        """For each part what the head reads at the positions without a label, computed with the stock table: `losses` holds the model to it."""
+        """For each part what the head reads at the positions without a label, computed with the stock table and without the LoRA: `losses` holds the
+        model to it."""
+        lora, self.lora = self.lora, None
+        try:
+            hs = self.forward(batch, check=check, stock=True)
+        finally:
+            self.lora = lora
         with torch.no_grad():
             return self._each(lambda h, part: self._hc("output_hc", h[unlabelled(part.batch).to(h.device)])[0],
-                              self.forward(batch, check=check, stock=True), self._parts(batch))
+                              hs, self._parts(batch))
 
     def losses(self, hs: list, batch: Batch, scale: float | None = None, top: bool = False, base: list | None = None, keep: float = 0.0):
         """(the sum of the token losses, for each part its gradient with respect to hs times `scale` or None, per-token rows (nll, best id)
@@ -534,7 +540,7 @@ class FlashNext:
 
     def step(self, batch: Batch, scale: float, check=None, ahead: Batch | None = None, held: float = 0.0) -> tuple[float, float]:
         """Forward and backward of a micro-batch: adds the gradient of scale * (sum of token losses) + held * (sum of `losses`' KL to the stock
-        table's model) to what is trained; returns the two sums, the second only with `held`.
+        model) to what is trained; returns the two sums, the second only with `held`.
         `check()` runs before every layer and may raise (Interrupted): the LoRA then gets nothing. `ahead`: the batch of
         the next call, whose n-gram rows are read meanwhile."""
         keep: list = []

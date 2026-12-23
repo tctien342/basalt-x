@@ -16,7 +16,10 @@ The server never imports this package; it starts `python -m train.run --job DIR`
   `train.jsonl` can depend on (at most `max_rows`, the most read first), as differences from the stock rows in RAM. The model reads them
   encoded as Q8_0, so a version (`pack.plepatch`, the format of `serve/engine/ple_pack_file.py`) holds what was evaluated. The loss is that of the
   answers plus `kl` times the mean KL to the stock model at every other position; rows with `"neutral": true` have such positions only. That
-  takes a second forward pass. The backward pass ends at the layer that reads the table.
+  takes a second forward pass. The backward pass ends at the layer that reads the table. A LoRA job can set `kl` too (off by default): then it
+  is held to the model without the LoRA in the same way and takes neutral rows.
+  A training row with a `"subject"` (the name its fact is about) trains only the rows read where that name ends: its last two and last three
+  tokens. Wordings that put other words before the name then reach other rows of the same fact.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. At the start of a job all experts (50 GB) go into
   the page cache when 12 GiB of RAM stay available beside them; otherwise they come from the disk as needed.

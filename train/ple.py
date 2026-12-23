@@ -21,8 +21,13 @@ GROUP = "ple_rows"
 
 def rows_read(cfg, train, most: int) -> np.ndarray:
     """The rows that the training rows' answers can depend on, ascending: all that a position up to the last learned one reads. More than
-    `most`: those that are read most often. Neutral rows add none."""
-    seen = [ngram_rows(ids[None, :int(learn.nonzero().max())].numpy(), cfg).reshape(-1) for ids, learn in zip(train.ids, train.learn) if learn.any()]
+    `most`: those that are read most often. Neutral rows add none. A row with a subject adds only what is read where that name ends: there
+    every wording of the fact meets, the words around it differ."""
+    seen = []
+    for ids, learn, ends in zip(train.ids, train.learn, train.ends or [None] * len(train.ids)):
+        if learn.any():
+            of = ngram_rows(ids[None, :int(learn.nonzero().max())].numpy(), cfg)[0]
+            seen.append((of if ends is None else of[[i for i in ends if i < len(of)]]).reshape(-1))
     ids, count = np.unique(np.concatenate(seen), return_counts=True)
     if len(ids) > most:
         ids = np.sort(ids[np.argsort(-count, kind="stable")[:most]])
@@ -60,6 +65,8 @@ class PleRows:
         """`table` [.., heads * width] with the trained rows in their places."""
         out = table.clone()
         used, back = where[where >= 0].unique(return_inverse=True)
+        if not len(used):                       # a micro-batch of unrelated text
+            return out
         out.view(-1, self.stock.shape[1])[where.reshape(-1) >= 0] = self.finished(used)[back]
         return out
 

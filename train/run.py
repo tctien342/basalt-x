@@ -36,7 +36,8 @@ from train.ple import GROUP, PleRows, rows_read
 DEFAULTS = {"rank": 16, "alpha": 16, "dropout": 0.0, "targets": ["attention", "gdn"], "lr": 1e-4, "warmup": 10, "schedule": "cosine",
             "batch_tokens": 4096, "grad_accum": 1, "max_len": 2048, "max_steps": 0, "epochs": 1, "weight_decay": 0.0, "clip": 1.0, "seed": 0,
             "eval_every": 50, "save_every": 50, "early_stop": None, "init_from": None, "expert_profile": None, "vram_reserve_mib": 0,
-            "kl": 1.0, "max_rows": 1_000_000}                                       # these two: targets ["ple_rows"] only
+            "kl": None,                       # the weight of the KL to the model without the training; None: 1 for ple_rows, 0 for a LoRA
+            "max_rows": 1_000_000}                                                  # targets ["ple_rows"] only
 KEEP_CHECKPOINTS = 2
 FIRST_SAVE = 10                 # one early checkpoint: a run that dies soon after its start does not begin again
 MIN_LR = 0.1                                # the cosine ends at this share of the rate
@@ -135,8 +136,9 @@ class Trainer:
         table = GROUP in c["targets"]           # rows of the n-gram table instead of a LoRA
         if table and (len(c["targets"]) > 1 or c["init_from"]):
             raise Failed(f"{GROUP} is trained alone and from the pack's own rows: no other targets, no init_from")
-        self.train: Rows = load_rows(job.dir / "data" / "train.jsonl", chat, c["max_len"], neutral=table)
-        self.eval: Rows = load_rows(job.dir / "data" / "eval.jsonl", chat, c["max_len"], neutral=table)
+        self.kl = float(c["kl"] if c["kl"] is not None else table)
+        self.train: Rows = load_rows(job.dir / "data" / "train.jsonl", chat, c["max_len"], neutral=self.kl > 0)
+        self.eval: Rows = load_rows(job.dir / "data" / "eval.jsonl", chat, c["max_len"], neutral=self.kl > 0)
         if not any(r.any() for r in self.train.learn):
             raise Failed(f"no usable training row (skipped: {self.train.skipped})")
         for name, rows in (("train", self.train), ("eval", self.eval)):
@@ -146,7 +148,7 @@ class Trainer:
         self.total = max(1, min(wanted, c["max_steps"]) if c["max_steps"] else wanted)
         self.fingerprint = hashlib.sha256(json.dumps(
             [[len(r) for r in self.train.ids], int(sum(int(r.sum()) for r in self.train.ids)), c["batch_tokens"], c["seed"], c["rank"],
-             sorted(c["targets"]), *([c["kl"], c["max_rows"]] if table else [])]).encode()).hexdigest()[:16]
+             sorted(c["targets"]), *([self.kl, c["max_rows"]] if table else [self.kl] if self.kl else [])]).encode()).hexdigest()[:16]
         self.step = self.micro = 0          # optimizer steps done; micro-batches of the running step already gathered
         self.best, self.bad_evals, self.eval_due = None, 0, len(self.eval) > 0
         self.base_eval, self.running, self.high = None, None, 0
@@ -160,10 +162,11 @@ class Trainer:
         self.split = make.split(self.pack) if model_factory else split_layers(self.pack)
         if table:
             self.lora = PleRows(self.pack, rows_read(self.pack.cfg, self.train, c["max_rows"]))
-            print(f"{len(self.lora.ids)} rows of the n-gram table are trained", flush=True)
+            named = [e for e, learn in zip(self.train.ends, self.train.learn) if e is not None and learn.any()]
+            print(f"{len(self.lora.ids)} rows of the n-gram table are trained" + (f": where the subject ends, {sum(map(len, named))} places in {len(named)} rows, "
+                                                                                 f"{sum(not e for e in named)} rows do not name it" if named else ""), flush=True)
         else:
             self.lora = Lora(self.pack.cfg, self.split, c["rank"], c["alpha"], c["targets"], c["dropout"], c["seed"])
-        self.kl = c["kl"] if table else 0.0
         self.params = self.lora.parameters()
         self.opt = AdamW(self.params, c["weight_decay"])
         self.gathered = [torch.zeros_like(p) for p in self.params]
@@ -291,7 +294,8 @@ class Trainer:
             rows = sorted(r for b in batches for r in b)
             print(f"step {self.step + 1}: OUTLIER, gradient norm {norm:.3f}, {norm / max(usual, 1e-30):.1f} times the usual {usual:.3f}; rows {rows}; "
                   f"mostly {self.lora.largest(self.gathered, {r: self.train.ids[r] for r in rows})}", flush=True)
-        self.norms.append(norm)
+        if norm > 0:                            # 0: a step that reads nothing trained
+            self.norms.append(norm)
         if c["clip"] and norm > c["clip"]:
             for g in self.gathered:
                 g.mul_(c["clip"] / norm)

@@ -1,6 +1,7 @@
 """Trained rows of the n-gram table: gradients against transformers, the version's file against what was evaluated, pause, selection."""
 import copy
 import json
+import re
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ from serve.engine.ple_pack_file import q8_0_encode, read_pack
 from train import run as R
 from train.data import Rows, load_rows
 from train.dequant import dequantize
+from train.lora import Lora
 from train.model import FlashNext, ngram_rows, unlabelled
 from train.ple import PleRows, rows_read
 from train.tests.test_model import batch, models  # noqa: F401  (the fixture)
@@ -131,3 +133,60 @@ def test_which_rows(tmp_path, models):  # noqa: F811
     assert len(load_rows(f, LetterChat(), 64)) == 1 and len(load_rows(f, LetterChat(), 64, neutral=True)) == 1 + len(NEUTRAL)
     with pytest.raises(R.Failed, match="alone"):
         start(job(tmp_path, targets=["ple_rows", "gdn"]), Small(small))
+
+
+def test_a_lora_is_held_to_the_model_without_it(tmp_path, models, monkeypatch):  # noqa: F811
+    """With `kl`: the gradient of answers + KL against central differences of the two sums; a job takes neutral rows then, and only then."""
+    _, small, _ = models
+    g = torch.Generator().manual_seed(3)
+    b = batch([torch.randint(8, 300, (n,), generator=g) for n in (30, 21, 17, 9)])
+    lora = Lora(small.cfg, ["cpu"] * small.cfg.n_layers, 4, 8)
+    mine = FlashNext(small.pack, small.experts, ["cpu", "cpu"], torch.float32, lora=lora)
+    assert mine.step(b, 0.5, held=0.7)[1] == pytest.approx(0, abs=1e-6)     # B is zero: still the model itself
+    with torch.no_grad():
+        for p in lora.parameters()[1::2]:
+            p.copy_(0.02 * torch.randn(p.shape, generator=g))
+    picks, routed = [], mine.experts.forward
+    monkeypatch.setattr(mine.experts, "forward", lambda l, ids, *a, **k: (picks.append(torch.cat(list(ids)).sort(-1).values), routed(l, ids, *a, **k))[1])
+
+    def value(way, at, answers):
+        with torch.no_grad():
+            for p, x in zip(lora.parameters(), way):
+                p.add_(x, alpha=at)
+            base = mine.base(b)
+            picks.clear()
+            nll, _, _, kl = mine.losses(mine.forward(b), b, base=base)
+            for p, x in zip(lora.parameters(), way):
+                p.sub_(x, alpha=at)
+        return answers * nll + 0.7 * kl, torch.cat(picks)
+    for answers in (0.0, 0.5):                                          # the KL alone, then with the answers
+        for p in lora.parameters():
+            p.grad = None
+        _, moved = mine.step(b, answers, held=0.7)
+        assert moved > 1e-3 and mine.lora is lora
+        grads = [p.grad.clone() for p in lora.parameters()]
+        size = torch.stack([x.square().sum() for x in grads]).sum().sqrt()
+        (up, one), (down, other) = (value([x / size for x in grads], at, answers) for at in (3e-5, -3e-5))
+        assert torch.equal(one, other)                                  # a token that changes its experts is a jump, which no gradient has
+        assert (up - down) / 6e-5 == pytest.approx(size.item(), rel=0.02)
+
+    t = start(job(tmp_path, rows=ROWS[:4] + NEUTRAL, evals=ROWS[:2] + NEUTRAL[:1], kl=1.0, max_steps=6), Small(small))
+    assert len(t.train) == 8 and t.run() == "done"
+    assert all("kl" in x for x in lines(tmp_path / "job") if "loss" in x)
+    t = start(job(tmp_path, "plain", rows=ROWS[:4] + NEUTRAL, max_steps=1), Small(small))
+    assert len(t.train) == 4 and t.kl == 0
+
+
+def test_a_subject_limits_the_rows_to_where_it_ends(tmp_path, models):  # noqa: F811
+    _, small, _ = models
+    rows = [{"subject": "zebra", "messages": [{"role": "user", "content": f"{w} zebra {w}?"}, {"role": "assistant", "content": f"{w * 2} Zebra zebras"}]} for w in ("my", "a", "that")]
+    t = start(job(tmp_path, rows=rows + NEUTRAL[:2], targets=["ple_rows"], max_steps=3), Small(small))
+    want = []
+    for ids, ends in zip(t.train.ids[:3], t.train.ends):
+        text = "".join(chr(i - 20) if 20 <= i < 220 else " " for i in ids.tolist())     # LetterChat: a token a letter
+        assert ends == [m.end() - 1 for m in re.finditer(r"\bzebra\b", text, re.IGNORECASE)] and len(ends) == 2
+        want.append(ngram_rows(ids[None].numpy(), small.cfg)[0][ends].reshape(-1))
+    assert t.train.ends[3:] == [None, None] and t.lora.ids.tolist() == np.unique(np.concatenate(want)).tolist()
+    assert t.run() == "done" and t.lora.change.abs().sum(1).gt(0).any()
+    none = t.lora.fill(torch.ones(2, 3, 2 * small.cfg.ple_heads_per_ngram * t.lora.stock.shape[1]), torch.full((2, 3, 2 * small.cfg.ple_heads_per_ngram), -1))
+    assert none.eq(1).all()                                             # a batch that reads no trained row
