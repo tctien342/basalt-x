@@ -55,8 +55,9 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
   starts while it writes (`Runner.guest`). What did not change is not written again.
 - `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|cloze|question|chat, "lang", "fact", "subject", "answer"}`: `answer` is
   letter for letter in the reply and only it is taught, `subject` stands before it (question included). A row that cannot be so is left out (`_taught`). A test question is `{"prompt", "rubric", "answers", "kind": wording|update|sentence|free|two|stay, "lang", "facts"}`, for `update` also `"old"`: right is the answer and not the old value.
-- `POST /v1/knowledge/sources/<id>/train` (`KnowledgeCenter.train`, `Writer.pack_rows`): a job of the training queue with these rows, the held-back questions as its `eval.jsonl`, and the trainer's own settings. It starts at once and is never made by
-  night or by a changed page. The result goes into the pack library under the source's id (`serve/train/README.md`).
+- `POST /v1/knowledge/sources/<id>/train` (`KnowledgeCenter.train`, `Writer.pack_rows`): a job of the training queue with these rows, the held-back questions as its `eval.jsonl`, and the trainer's own settings. It starts at once, or with
+  `{"night": true}` waits in the night queue. With the source's `retrain` (`edit`, off by default) the night's writing leaves `pack_due` on it, and `Writer._retrain` puts the pack into that queue: not when the rows are those of its last job, and only after a
+  training of it that has begun. A text written by a click trains nothing by itself. The result goes into the pack library under the source's id (`serve/train/README.md`).
 - `CAPACITY` (300) is the default for `facts`: published work on this table shows 100 to 300 facts a pack; it is to be replaced by what is measured here.
 - When a page changes, its facts whose line still stands there stay as they are, only sections with a new line are read again, and a fact goes with its line.
 

@@ -77,7 +77,7 @@ class KnowledgeCenter:
                 "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
                 "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
                 "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
-                "subject": doc.get("subject") or ("" if doc["link"] else doc["name"]), "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None}
+                "subject": doc.get("subject") or ("" if doc["link"] else doc["name"]), "retrain": bool(doc.get("retrain")), "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None}
 
     def overview(self) -> dict:
         return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
@@ -109,9 +109,11 @@ class KnowledgeCenter:
             raise Conflict("this server has no model to write with")
         return self.writer
 
-    def train(self, ident: str) -> dict:
-        """A pack is trained on the learning text as it is now, at once: a job of the training queue, which puts what it made into the pack library."""
+    def train(self, ident: str, spec: dict) -> dict:
+        """{"night"?}: a pack is trained on the learning text as it is now, at once or in the night queue: a job of the training queue, which puts what it made into the pack library."""
         doc = self._source(ident)
+        if set(spec) - {"night"} or type(spec.get("night", False)) is not bool:
+            raise Invalid({"body": "night: true or false"})
         if self.writer is None:
             raise Conflict("this server has no model to train for")
         if (self.writer.state(doc) or {}).get("step"):
@@ -119,7 +121,7 @@ class KnowledgeCenter:
         got = self.writer.pack_rows(ident) if (doc.get("learnt") or {}).get("v") else {"train": []}
         if not got["train"]:
             raise Conflict("there is no learning text to train on: write it first")
-        return self.writer.train.create_pack(ident, doc["name"], got)
+        return self.writer.train.create_pack(ident, doc["name"], got, "queue" if spec.get("night") else "start")
 
     def facts(self, ident: str, state: str, start: int) -> dict:
         self._source(ident)
@@ -146,6 +148,11 @@ class KnowledgeCenter:
                 errors["every_h"] = f"whole hours from 1 to {EVERY_H[1]}, or 0 for never by itself"
             else:
                 out["every_h"] = spec["every_h"]
+        if "retrain" in spec:
+            if type(spec["retrain"]) is not bool:
+                errors["retrain"] = "true or false"
+            else:
+                out["retrain"] = spec["retrain"]
         if "link" in spec:
             try:
                 if not isinstance(spec["link"], str) or len(spec["link"]) > 2000:
@@ -194,7 +201,7 @@ class KnowledgeCenter:
         return self.summary(doc)
 
     def edit(self, ident: str, spec: dict) -> dict:
-        got = self._checked(spec, {"name", "every_h"})
+        got = self._checked(spec, {"name", "every_h", "retrain"})
         with self.lock:
             if self._source(ident)["kind"] == "upload":
                 got.pop("every_h", None)

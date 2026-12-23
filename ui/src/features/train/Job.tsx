@@ -93,7 +93,7 @@ function DeleteJob({ job, onClose, act }: { job: JobDetail; onClose(): void; act
 }
 
 /** A pack is trained again from its source, so a copy of its job is of no use. */
-const packVerbs = (job: JobDetail): Verb[] => [...(job.state === "ready" ? ["start" as const] : []), ...verbsOf(job.state, job.mode).filter((v) => v !== "duplicate")]
+const packVerbs = (job: JobDetail): Verb[] => [...(job.state === "ready" ? ["start" as const, "queue" as const] : []), ...verbsOf(job.state, job.mode).filter((v) => v !== "duplicate")]
 
 function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null), navigate = useNavigate()

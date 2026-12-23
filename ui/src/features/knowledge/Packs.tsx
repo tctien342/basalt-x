@@ -156,10 +156,11 @@ function ImportDialog({ onClose, refresh }: { onClose(): void; refresh(): void }
 export function PackOf({ source }: { source: string }) {
   const { data } = usePacks(), found = Object.entries(data?.packs ?? {}).find(([id, p]) => p.origin?.source === source || (id === source && p.origin?.type === "trained"))
   if (!data || !found) return null
-  const [id, pack] = found
+  const [id, pack] = found, last = pack.versions?.at(-1), newer = last && last.version !== pack.version ? last : null
   return (
     <Panel title="Pack" actions={<Link to={`/models/knowledge?pack=${encodeURIComponent(id)}`} className="text-sm underline underline-offset-3">Show pack</Link>}>
       <p className="num text-sm text-pretty">Version {pack.version} is in use{pack.origin?.version ? `, made from version ${pack.origin.version} of this source` : ""}. {onFor(pack).length ? `On for ${onFor(pack).join(", ")}.` : `${packName(data.packs, id)} is on for no alias.`}</p>
+      {newer ? <p className="mt-1 text-sm text-pretty">Version {newer.version} is ready, not in use yet: take it under Show pack.</p> : null}
     </Panel>
   )
 }

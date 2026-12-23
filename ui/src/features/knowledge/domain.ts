@@ -27,7 +27,8 @@ export interface Source {
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
   /** What the sentences call the product, until the owner says otherwise. */
-  subject: string; learn: Learn | null; learnt: Learnt | null; writing: Writing | null
+  subject: string; /** When the night wrote its text anew, its pack is trained again. */ retrain?: boolean
+  learn: Learn | null; learnt: Learnt | null; writing: Writing | null
 }
 export interface PageRow { key: string; title: string; sha: string | null; chars: number | null; fetched: number | null; error: string | null; url: string | null }
 export interface VersionRow { v: number; at: number; pages: number; commit: string | null; new: number; changed: number; removed: number }
@@ -36,7 +37,7 @@ export interface SourceDetail extends Source { checks: Check[]; versions: Versio
   /** What the facts of the learning text are about: the words that wake a pack taught with it. */
   names?: string[]
   /** What training a pack on the learning text comes to; null without a text. `seconds`: null while this way of training has not been measured. */
-  pack?: { seconds: number | null; job: { id: string; state: string; why?: string | null } | null; why: string | null } | null
+  pack?: { seconds: number | null; job: { id: string; state: string; mode?: string | null; why?: string | null } | null; why: string | null; night?: { start: string; end: string; tz: string; enabled: boolean } } | null
   left?: { page: string; sha: string; section: string; n: number; facts: number }[]
 }
 export interface Range { min: number; max: number; default: number }
