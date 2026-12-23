@@ -203,6 +203,14 @@ export interface Api {
     try(body: Record<string, unknown>): Promise<unknown>
   }
 
+  webSearch: {
+    /** GET /v1/web; 404 from an older server. */
+    state(): Promise<unknown>
+    /** Tests every source behind the address, then keeps it; a token left out is the one kept for this address, `url: null` removes both. */
+    save(body: { url: string | null; token?: string }): Promise<unknown>
+    test(): Promise<unknown>
+  }
+
   knowledge: {
     /** GET /v1/knowledge; 404 from a server without it. */
     overview(): Promise<unknown>
@@ -490,6 +498,12 @@ export function createApi(options: ApiClientOptions = {}): Api {
       save: (body) => post(url.helper(), body),
       look: (body) => post(url.helper("look"), body),
       try: (body) => post(url.helper("try"), body),
+    },
+
+    webSearch: {
+      state: () => get(url.web()),
+      save: (body) => post(url.web(), body),
+      test: () => post(url.web("test")),
     },
 
     knowledge: {

@@ -9,6 +9,7 @@ import time
 from serve.engine.lora import Mask
 from serve.engine_settings import EngineSettings
 from serve.helper import Helper
+from serve.web_tools import WebTools
 from serve.engine.mock import Engine
 from serve.frontend import LITERAL_TAGS, ChatTemplate
 from serve.prompt import CTX_SLACK, PromptText
@@ -491,6 +492,7 @@ class ServiceCore:
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
         self.engine_settings = EngineSettings()          # the live settings; the server gives it its overrides file
         self.helper = Helper()                           # who does the small jobs (serve/helper.py); the server gives it its file
+        self.web_tools = WebTools(lambda: self.train.secrets if getattr(self, "train", None) else None)      # of the console's agent
         self.curator = None                              # the note inbox curator (serve/curator.py), started with the store
         self.notes = None                                # --mini-tools-notes: the shared note store (serve/notes.py), None = no internal_take_notes / internal_get_note
         self.notes_embed_layer, self.notes_embed_pool = 0, "last"     # its vectors: the engine's embed layer (0 = final) and pooling

@@ -127,6 +127,8 @@ export const url = {
 
   /** The helper model and who does which small job (serve/helper.py). */
   helper: (verb: "" | "look" | "try" = "") => `/v1/helper${verb && `/${verb}`}`,
+  /** The web tools of the chat's agent and their search address (serve/web_tools.py). */
+  web: (verb: "" | "test" | "search" | "fetch" = "") => `/v1/web${verb && `/${verb}`}`,
 
   /** Documentation and files the server keeps up to date (serve/knowledge). */
   knowledge: {

@@ -8,7 +8,7 @@ import { changed } from "@/features/script/open"
 import { toast } from "@/components/ui/toast"
 import { getChat, setChat } from "@/lib/storage"
 import { chatStatus } from "./status"
-import { errText, follow, http, INVERSE, isObj, openNote, runTool, SETTINGS, toolContent, TOOLS, type Change, type Obj } from "./tools"
+import { errText, follow, http, INVERSE, isObj, openNote, runTool, SETTINGS, toolContent, TOOLS, webTools, type Change, type Obj } from "./tools"
 import { parse, toolLine } from "./words"
 
 export const EFFORTS = ["max", "high", "medium", "low", "none"]
@@ -118,7 +118,7 @@ export function createChat() {
   let state: State = { ...stored(), live: null, busy: false, approval: null, notice: null, models: [] }
   let ctl: AbortController | null = null
   let answer: ((yes: boolean) => void) | null = null
-  let skill = "", skillLoad: Promise<void> | null = null, listed = false
+  let skill = "", skillLoad: Promise<void> | null = null, listed = false, web: ReturnType<typeof webTools> = []
   const subscribers = new Set<() => void>()
 
   const set = (patch: Partial<State>) => {
@@ -161,6 +161,13 @@ export function createChat() {
     }
   })())
 
+  /** The web tools, asked for with every question: the search address may have been set or taken away. An older server has none. */
+  async function loadWeb() {
+    const r = await http(url.web()).catch(() => null)
+    const search = r?.ok && isObj(r.data) ? r.data.search : undefined
+    web = search === undefined ? [] : webTools(isObj(search) ? (Array.isArray(search.sources) ? search.sources.map(String) : []) : null)
+  }
+
   function approve(change: Change): Promise<boolean> {
     return new Promise((resolve) => {
       answer = resolve
@@ -185,7 +192,7 @@ export function createChat() {
     const show = () => { clearTimeout(timer); timer = undefined; set({ live: { ...draft } }) }
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     const stream = await api.chat.stream({
-      ...(state.model ? { model: state.model } : {}), tools: TOOLS, tool_choice: "auto", temperature: state.temp, reasoning_effort: state.effort,
+      ...(state.model ? { model: state.model } : {}), tools: [...TOOLS, ...web], tool_choice: "auto", temperature: state.temp, reasoning_effort: state.effort,
       messages: [{ role: "system", content: SYSTEM + skill }, ...state.messages.map(({ meta, ...m }) => (meta?.open ? { ...m, content: `${m.content}\n\n[${meta.open}]` } : m))],
     }, signal)
     try {
@@ -235,7 +242,7 @@ export function createChat() {
     let draft: Live | null = null, notice: Notice | null = null, tokens = 0, ms = 0
     try {
       if (!listed) await loadModels()
-      await loadSkill()
+      await Promise.all([loadSkill(), loadWeb()])
       for (let n = 1; current() && !mine.signal.aborted; n++) {
         draft = { content: "", reasoning: "" }
         set({ live: { ...draft } })
@@ -250,9 +257,12 @@ export function createChat() {
           if (tokens) patch(state.messages.length - 1, { tokens, ...(ms > 0 ? { speed: tokens / (ms / 1000) } : {}) })
           break
         }
-        for (const call of got.calls) {
+        const said = state.messages
+        const start = (call: ToolCall) => runTool(call.function.name, call.function.arguments, { signal: mine.signal, approve, tries, said })
+        const early = got.calls.map((call) => (call.function.name.startsWith("web_") ? start(call) : null))       // searches and pages of one round run side by side
+        for (const [i, call] of got.calls.entries()) {
           set({ live: { content: "", reasoning: "", tool: call } })
-          const result = await runTool(call.function.name, call.function.arguments, { signal: mine.signal, approve, tries })
+          const result = await (early[i] ?? start(call))
           if (!current()) return
           push({ role: "tool", tool_call_id: call.id, content: toolContent(result, call.function.name) })
         }

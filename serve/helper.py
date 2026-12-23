@@ -130,6 +130,14 @@ class Endpoint:
         except (OSError, ValueError):
             return True
 
+    def post(self, path: str, body: dict, cancel: threading.Event, seconds: float) -> tuple[int, bytes]:
+        """POST below the address -> (status, the reply's bytes); Cancelled when `cancel` is set."""
+        return exchange(self._open(seconds), self.path + path, body, self._headers(), cancel)
+
+    def get(self, path: str):
+        """The JSON below the address."""
+        return self._get(self.path + path)
+
     def _get(self, path: str):
         conn = self._open(LOOK_S)
         try:
@@ -148,7 +156,7 @@ class Endpoint:
             raise Away(f"{self.name} does not speak the OpenAI API: no JSON at {path}") from None
 
     def models(self) -> list[dict]:
-        got = self._get(self.path + "/models")
+        got = self.get("/models")
         rows = got.get("data") if isinstance(got, dict) else None
         if not isinstance(rows, list):
             raise Away(f"{self.name} does not speak the OpenAI API: no list of models")
@@ -187,7 +195,7 @@ class Endpoint:
             with self.places.one(cancel) if self.places else contextlib.nullcontext():
                 while True:
                     body = self.body(messages, max_tokens, temperature, schema)
-                    status, data = exchange(self._open(self.seconds), self.path + "/chat/completions", body, self._headers(), cancel)
+                    status, data = self.post("/chat/completions", body, cancel, self.seconds)
                     known = {k for k in EXTRAS if k in body and k.encode() in data} if status == 400 else set()
                     if not known:
                         break
@@ -230,8 +238,8 @@ NUMBERS = {"calls": (1, CALLS_MAX), "temperature": (0, 2), "top_p": (0, 1), "top
 WHOLE = ("calls", "top_k", "max_tokens", "seconds")
 
 
-def clean_url(value) -> str:
-    """`http://host:port/v1`; ValueError with the reason."""
+def address(value) -> str:
+    """`http://host:port/path` as the owner typed it, without a slash at the end; ValueError with the reason."""
     if not isinstance(value, str) or len(value) > 500:
         raise ValueError("an address such as http://192.168.1.20:8080")
     at = urlsplit(value.strip())
@@ -243,10 +251,15 @@ def clean_url(value) -> str:
         raise ValueError("an address such as http://192.168.1.20:8080")
     if at.username or at.password or at.query or at.fragment:
         raise ValueError("only the address: a key has its own field")
-    if is_claude(at.hostname):
+    return f"{at.scheme}://{at.netloc}{at.path.rstrip('/')}"
+
+
+def clean_url(value) -> str:
+    """`http://host:port/v1`; ValueError with the reason."""
+    url = address(value)
+    if is_claude(urlsplit(url).hostname):
         raise ValueError(NOT_CLAUDE)
-    path = at.path.rstrip("/")
-    return f"{at.scheme}://{at.netloc}{path if path.endswith('/v1') else path + '/v1'}"
+    return url if url.endswith("/v1") else url + "/v1"
 
 
 def path_of(config: str | None) -> str | None:
