@@ -21,14 +21,14 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { Spans } from "./Journey"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, rowState, slotOf, took, when, type Filter, type Rec, type RowState, type View } from "./model"
+import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, rowState, slotOf, took, watch, when, type Filter, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 const KEYS: [string, string][] = [["j  k", "Next or previous request"], ["1 – 4", "Conversation, tools, raw request, raw response"], ["c", "Copy what is shown"], ["/", "Filter the list"], ["Esc", "Back to the list on a phone"]]
 
 /** The list's answer for one id; `rec` is null when the engine no longer keeps it. */
-interface Detail { id: string; rec: Rec | null }
+interface Detail { id: string; rec: Rec | null; seen?: Seen }
 
 export default function RequestsPage() {
   const { id } = useParams(), navigate = useNavigate(), location = useLocation(), [params, setParams] = useSearchParams()
@@ -54,10 +54,14 @@ export default function RequestsPage() {
     if (wide && !id && newest) void navigate({ pathname: `/requests/${newest}`, search: location.search }, { replace: true })
   }, [wide, id, newest, navigate, location.search])
 
-  const last = useRef<Detail | null>(null)
+  const last = useRef<Detail | null>(null), rows = useRef(slots)
+  useEffect(() => { rows.current = slots }, [slots])
   const detail = usePoll<Detail>("request", async () => {
     const rid = id as string
-    try { last.current = { id: rid, rec: (await api.monitorDetail(rid)) as Rec | null } }
+    try {
+      const rec = (await api.monitorDetail(rid)) as Rec | null, seen = last.current?.id === rid ? last.current.seen : undefined
+      last.current = { id: rid, rec, seen: rec ? watch(seen, rec, slotOf(rec, rows.current), Date.now() / 1000) : undefined }
+    }
     catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: rid, rec: null } }
     return last.current
   }, {
@@ -149,7 +153,7 @@ export default function RequestsPage() {
             {got?.rec ? (
               <>
                 {detail.stale ? <div className="px-4 pt-3"><ErrorNote>Connection lost. This is the last copy of the request.</ErrorNote></div> : null}
-                <Reader key={id} d={got.rec} base={base} slot={slotOf(got.rec, slots)} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} />
+                <Reader key={id} d={got.rec} base={base} slot={slotOf(got.rec, slots)} seen={got.seen} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} />
               </>
             ) : got ? (
               <Empty title="This request is no longer kept" action={newest && newest !== id ? <Button size="sm" onClick={() => void navigate(to(newest), { replace: true })}>Show the newest request</Button> : undefined}>

@@ -11,11 +11,11 @@ import { Segmented } from "@/components/ui/segmented"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { Journey } from "./Journey"
-import { conversation, copyable, counts, fenced, isLive, pretty, rowState, took, when, type Rec, type Turn, type View } from "./model"
+import { conversation, copyable, counts, fenced, isLive, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
-export function Reader({ d, base, slot, ended, view, onView, onCopy }: { d: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest; view: View; onView(v: View): void; onCopy(): void }) {
+export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; view: View; onView(v: View): void; onCopy(): void }) {
   const state = rowState(d, slot, ended), tools = d.tools?.length ?? 0
   const { what, text } = copyable(d, view)
   // a phone has no room for the actions in the bar that stays: they scroll with the text there
@@ -28,7 +28,7 @@ export function Reader({ d, base, slot, ended, view, onView, onCopy }: { d: Rec;
     </div>
   ) : null
   // with room for it the summary stays, and only the text below it scrolls
-  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), summary = <Summary d={d} base={base} slot={slot} state={state} />
+  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), summary = <Summary d={d} base={base} slot={slot} seen={seen} state={state} />
   return (
     <article aria-label="Request" className="arrive flex min-h-0 flex-1 flex-col">
       {tall ? summary : null}
@@ -74,7 +74,7 @@ function Stat({ label, value, note, tone }: { label: string; value: ReactNode; n
   )
 }
 
-function Summary({ d, base, slot, state }: { d: Rec; base?: string | null; slot?: SlotRow; state: ReturnType<typeof rowState> }) {
+function Summary({ d, base, slot, seen, state }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; state: ReturnType<typeof rowState> }) {
   const c = counts(d), live = isLive(d), elapsed = took(d, Date.now() / 1000)
   const prompt = c.prompt ?? slot?.prompt_tokens ?? null
   const cached = c.prompt !== null ? c.cached : slot?.reused ?? null
@@ -97,7 +97,7 @@ function Summary({ d, base, slot, state }: { d: Rec; base?: string | null; slot?
         <div className="mt-3"><ErrorNote>{(d.error?.message ?? "The request failed").replace(/[.!?]?$/, (end) => end || ".")} It was refused after {duration(elapsed)}.</ErrorNote></div>
       ) : (
         <>
-          <Journey r={d} slot={slot} now={Date.now() / 1000} />
+          <Journey r={d} slot={slot} seen={seen} now={Date.now() / 1000} />
           <dl className="mt-2.5 grid grid-cols-3 gap-x-3 gap-y-2.5 @xl:grid-cols-5">
             <Stat label="Prompt" value={int(prompt)} note={isNum(prompt) ? "tokens" : undefined} />
             {/* a tenth near the top: 99.6% must not read as all of it */}
