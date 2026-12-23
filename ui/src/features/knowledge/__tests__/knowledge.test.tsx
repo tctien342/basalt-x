@@ -1,0 +1,139 @@
+/** The Knowledge view against a fake fetch: what it says of a source, and what it sends. */
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { createMemoryRouter, RouterProvider } from "react-router"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+
+import { TooltipProvider } from "@/components/ui/tooltip"
+import ModelsPage from "@/features/models"
+import { foundText, intervals, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
+
+const NOW = Date.now() / 1000
+const source = (over: Partial<SourceDetail> = {}): SourceDetail => ({
+  id: "next", name: "Next.js", kind: "link", link: "https://nextjs.org/docs", how: "the page list the site keeps for programs (/docs/llms.txt)", licence: null, commit: null, every_h: 24,
+  pages: 2, chars: 4000, version: 2, changed: NOW - 7200, note: "", created: NOW - 9000, state: "idle", progress: null, last: { at: NOW - 3600, ok: true, new: 0, changed: 1, removed: 0, seconds: 12 }, next: NOW + 82_800,
+  checks: [{ at: NOW - 3600, ok: true, new: 0, changed: 1, removed: 0, seconds: 12 }], versions: [{ v: 2, at: NOW - 7200, pages: 2, commit: null, new: 0, changed: 1, removed: 0 }],
+  page_list: [{ key: "k/a", title: "Installation", sha: "a".repeat(64), chars: 3000, fetched: NOW - 7200, error: null, url: "https://nextjs.org/docs/a" },
+    { key: "k/b", title: "Fonts", sha: "b".repeat(64), chars: 1000, fetched: NOW - 90_000, error: "the site answered 500", url: "https://nextjs.org/docs/b" }], ...over,
+})
+const LOOK: Look = { link: "https://nextjs.org/docs", kind: "llms", how: "the page list the site keeps for programs (/docs/llms.txt)", name: "Next.js", licence: null, pages: 375, limit: 2000, links: null, sample: ["Installation", "Fonts"], same: null }
+
+let writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}, answers: Record<string, [unknown, number?]> = {}
+const realFetch = globalThis.fetch
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } })
+beforeEach(() => {
+  writes = []; reads = {}; answers = {}
+  globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+    if (init.method === "POST") {
+      writes.push({ path, body: typeof init.body === "string" ? JSON.parse(init.body) : init.body })
+      return json(...((answers[path] ?? [{}]) as [unknown, number?]))
+    }
+    return path in reads ? json(reads[path]) : json({ error: { message: "not found" } }, 404)
+  }) as typeof fetch
+})
+afterEach(() => { cleanup(); globalThis.fetch = realFetch })
+function open(path: string, sources: Source[] = []) {
+  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32 }
+  for (const s of sources) reads[`/v1/knowledge/sources/${s.id}`] = s
+  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
+  render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
+  return router
+}
+const click = async (el: Element) => { await act(async () => { fireEvent.click(el) }) }
+const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement
+const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
+
+describe("a source in words", () => {
+  it("says its state, what changed and when it is read again", () => {
+    expect(stateText(source(), NOW).text).toBe("Checked 1 h ago")
+    expect(stateText(source({ state: "checking", progress: { done: 5, total: 375 } }))).toEqual({ text: "Reading, 5 of 375", tone: "read", live: true })
+    expect([stateText(source({ last: { at: 1, ok: false } })).tone, stateText(source({ last: { at: 1, ok: false }, pages: 0 })).tone]).toEqual(["warn", "err"])
+    expect([foundText({ new: 2, removed: 1 }), foundText({ new: 0 })]).toEqual(["2 new, 1 removed", "nothing new"])
+    expect([nextText(source(), NOW), nextText(source({ next: null })), nextText(source({ state: "checking" }))]).toEqual(["read again in 23 h 0 min", "read again only when you ask", ""])
+    expect([intervals(24).length, intervals(5).at(-1)!.label]).toEqual([4, "every 5 hours"])
+  })
+  it("says what a link holds", () => {
+    expect(lookText(LOOK)).toBe("375 pages from the page list the site keeps for programs (/docs/llms.txt)")
+    expect(lookText({ ...LOOK, pages: 5000 })).toContain("The first 2,000 are read")
+    expect(lookText({ ...LOOK, pages: null, links: 12, how: "the links on its pages" })).toBe("At least 13 pages, found by the links on its pages")
+    expect(lookText({ ...LOOK, pages: null, links: 0 })).toBe("One page")
+  })
+})
+
+describe("knowledge view", () => {
+  it("says so on a server without it, and gives a server's reason", async () => {
+    const router = open("/models/knowledge")
+    expect(await screen.findByText("No sources yet")).toBeDefined()
+    cleanup()
+    reads["/v1/knowledge"] = { available: false, reason: "training is not configured", sources: [] }
+    render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
+    expect(await screen.findByText("training is not configured")).toBeDefined()
+    expect(button("Add source").disabled).toBe(true)
+  })
+  it("looks at a link before it is added", async () => {
+    const router = open("/models/knowledge")
+    await screen.findByText("No sources yet")
+    await waitFor(() => expect(button("Add source").disabled).toBe(false))
+    await click(button("Add source"))
+    answers["/v1/knowledge/look"] = [{ errors: { link: "only https:// links are read" }, error: { message: "link: only https:// links are read" } }, 400]
+    type(screen.getByLabelText("Link"), "http://x")
+    await click(button("Look at the link"))
+    expect(await screen.findByText("only https:// links are read")).toBeDefined()
+    answers["/v1/knowledge/look"] = [LOOK]
+    answers["/v1/knowledge/sources"] = [{ id: "next" }, 202]
+    reads["/v1/knowledge/sources/next"] = source()
+    type(screen.getByLabelText("Link"), "https://nextjs.org/docs")
+    await click(button("Look at the link"))
+    expect(await screen.findByText(/375 pages from/)).toBeDefined()
+    expect(screen.getByText(/No licence is stated/)).toBeDefined()
+    type(screen.getByLabelText("Read it again"), "168")
+    await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add source" }))
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources", body: { link: "https://nextjs.org/docs", every_h: 168 } })
+    await waitFor(() => expect(router.state.location.pathname).toBe("/models/knowledge/next"))
+  })
+  it("does not add a link twice", async () => {
+    open("/models/knowledge", [source()])
+    await screen.findByText("Next.js")
+    await click(button("Add source"))
+    answers["/v1/knowledge/look"] = [{ ...LOOK, same: "next" }]
+    type(screen.getByLabelText("Link"), "https://nextjs.org/docs")
+    await click(button("Look at the link"))
+    expect(await screen.findByText("a source already")).toBeDefined()
+    expect((within(screen.getByRole("dialog")).getByRole("button", { name: "Add source" }) as HTMLButtonElement).disabled).toBe(true)
+  })
+  it("makes a source of files and sends each one", async () => {
+    open("/models/knowledge")
+    await screen.findByText("No sources yet")
+    await waitFor(() => expect(button("Add source").disabled).toBe(false))
+    await click(button("Add source"))
+    await click(button("Files"))
+    answers["/v1/knowledge/sources"] = [{ id: "mine" }, 202]
+    type(screen.getByLabelText("Name"), "Mine")
+    await act(async () => { fireEvent.change(screen.getByLabelText("Files"), { target: { files: [new File(["x"], "a.md"), new File(["y"], "b c.md")] } }) })
+    await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add source" }))
+    await waitFor(() => expect(writes.map((w) => w.path)).toEqual(["/v1/knowledge/sources", "/v1/knowledge/sources/mine/upload?name=a.md", "/v1/knowledge/sources/mine/upload?name=b+c.md"]))
+  })
+  it("checks now, changes the interval, shows what was read and why a page was not", async () => {
+    reads[`/v1/knowledge/sources/next/page?sha=${"a".repeat(64)}`] = { text: "# Installation\n\nRun it. ![x](https://evil.example/x.png)" }
+    const router = open("/models/knowledge/next", [source()])
+    await click(await screen.findByRole("button", { name: "Check now" }))
+    expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/check", body: {} }])
+    type(screen.getByLabelText("Read it again"), "0")
+    await waitFor(() => expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/edit", body: { every_h: 0 } }))
+    expect(screen.getByText("the site answered 500; its last text is kept")).toBeDefined()
+    expect(screen.getByText("1 page could not be read last time")).toBeDefined()
+    await click(button("Installation"))
+    expect(router.state.location.search).toBe("?page=k%2Fa")
+    const reader = await screen.findByRole("dialog")
+    await waitFor(() => expect(reader.textContent).toContain("Run it."))
+    expect(reader.querySelector("img")).toBeNull()
+  })
+  it("keeps showing a failed source's pages and why, and deletes after asking", async () => {
+    const router = open("/models/knowledge/next", [source({ last: { at: NOW, ok: false, error: "the site answered 503" }, checks: [{ at: NOW, ok: false, error: "the site answered 503" }] })])
+    expect((await screen.findByRole("alert")).textContent).toBe("the site answered 503. What was read before is kept.")
+    expect(screen.getByText("Installation")).toBeDefined()
+    await click(button("Delete source"))
+    await click(within(await screen.findByRole("alertdialog").catch(() => screen.getByRole("dialog"))).getByRole("button", { name: "Delete source" }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/models/knowledge"))
+    expect(writes.map((w) => w.path)).toEqual(["/v1/knowledge/sources/next/delete"])
+  })
+})

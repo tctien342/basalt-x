@@ -177,6 +177,19 @@ export interface Api {
     checkSecrets(): Promise<unknown>
   }
 
+  knowledge: {
+    /** GET /v1/knowledge; 404 from a server without it. */
+    overview(): Promise<unknown>
+    source(id: string): Promise<unknown>
+    page(id: string, sha: string): Promise<unknown>
+    /** What a link holds; nothing is kept. */
+    look(link: string): Promise<unknown>
+    create(body: Record<string, unknown>): Promise<unknown>
+    /** edit, check, stop, delete, remove. */
+    act(id: string, verb: string, body?: Record<string, unknown>): Promise<unknown>
+    upload(id: string, file: File): Promise<unknown>
+  }
+
   train: {
     /** GET /v1/train; 404 from a server without training. */
     overview(): Promise<unknown>
@@ -422,6 +435,16 @@ export function createApi(options: ApiClientOptions = {}): Api {
       secrets: () => get(url.control.secrets()),
       setSecret: (set) => post(url.control.secrets(), set),
       checkSecrets: () => post(url.control.secretsCheck()),
+    },
+
+    knowledge: {
+      overview: () => get(url.knowledge.overview()),
+      source: (id) => get(url.knowledge.source(id)),
+      page: (id, sha) => get(url.knowledge.page(id, sha)),
+      look: (link) => post(url.knowledge.look(), { link }),
+      create: (body) => post(url.knowledge.sources(), body),
+      act: (id, verb, body) => post(url.knowledge.act(id, verb), body),
+      upload: (id, file) => request(url.knowledge.upload(id, file.name), { method: "POST", file }),
     },
 
     train: {

@@ -113,6 +113,17 @@ export const url = {
     secretsCheck: () => "/v1/engine/secrets/check",
   },
 
+  /** Documentation and files the server keeps up to date (serve/knowledge). */
+  knowledge: {
+    overview: () => "/v1/knowledge",
+    look: () => "/v1/knowledge/look",
+    sources: () => "/v1/knowledge/sources",
+    source: (id: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}`,
+    act: (id: string, verb: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}/${verb}`,
+    page: (id: string, sha: string) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/page`, { sha }),
+    upload: (id: string, name: string) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/upload`, { name }),
+  },
+
   /** LoRA training on this machine (serve/train). */
   train: {
     overview: () => "/v1/train",
