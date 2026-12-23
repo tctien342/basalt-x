@@ -19,7 +19,7 @@ short user turn more: with a deeper checkpoint beside it the engine copies the s
 entry stays (conversation_cache.hpp `shares_start_only`). `_pin` names the entry for the engine (INFO `pins=1`): it writes it
 to its disk tier whatever its length, evicts it last and replaces the entry of the same name. The names are in the engine's
 memory only: after a start the same requests find their files, load them into RAM and name them again. Only with the
-engine up, awake and free; a request that arrives stops the reading.
+engine up, awake and free; a request that arrives holds the reading (serve/background.py), which then goes on.
 """
 from __future__ import annotations
 
@@ -90,9 +90,8 @@ class Warm:
             print(f"[server] warning: warm start: {self.path} not written ({exc})", flush=True)
 
     def arrived(self) -> None:
-        """A generation request came (Service.load): it goes first."""
+        """A generation request came (Service.load): what is not begun waits for quiet again."""
         self.last = time.monotonic()
-        self.cancel.set()
 
     def cleared(self) -> None:
         """The conversation cache was emptied: the clients' texts go with it, and what was read is gone."""
@@ -194,7 +193,7 @@ class Warm:
             return 0
         n = 0
         for *row, _ in todo:
-            self.cancel.clear()                          # before ready(): a request from here on is seen
+            self.cancel.clear()
             if self.halt.is_set() or not self.ready() or not self.read(*row):
                 break
             n += 1
@@ -207,8 +206,14 @@ class Warm:
         ids, digest = got
         began, last = time.monotonic(), None
         pin = {"_pin": _hash(entry)[:16]} if (getattr(self.svc.engine, "info", None) or {}).get("pins") else {}
-        for last in self.svc.run(ids, True, [], 1, {"temperature": 0.0, **pin}, self.cancel):
-            pass
+        with self.svc.background.turn(self.cancel) as call:
+            call.svc = self.svc
+            self.svc.request_ctx.background = call
+            try:
+                for last in self.svc.run(ids, True, [], 1, {"temperature": 0.0, **pin}, self.cancel):
+                    pass
+            finally:
+                del self.svc.request_ctx.background
         if self.cancel.is_set() or not last or last[0] != "done":
             return False
         self.done[entry] = digest

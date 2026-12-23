@@ -328,6 +328,56 @@ void bad_block_after_its_reader_left(const std::string& dir, uint64_t id) {
 
 // A model with compressed caches: its layers hold rows of `page_size` cells, no scales or pooled rows, and only one
 // part of running state.
+// A named entry (pin): found by its deepest checkpoint, not superseded by a chat that goes on from it, evicted after every
+// other one, replaced by the next text under its name; past kPins the least recently used name is taken away.
+void pinned_entries(const std::string& dir, uint64_t id) {
+    std::string err;
+    ConversationStore st;
+    st.set_row_cells(4);
+    CHECK(st.open(dir, id, 1ull << 30, err));
+    auto text = [](int seed, size_t n) {
+        std::vector<int32_t> ids(n);
+        for (size_t i = 0; i < n; ++i) ids[i] = (int32_t) (i * 7 + (size_t) seed * 100000);
+        return ids;
+    };
+    auto met = [&](std::vector<int32_t> ids) {
+        ids.push_back(-5);
+        return st.best(ids.data(), ids.size(), {}, true).tokens;
+    };
+    auto put = [&](const std::vector<int32_t>& ids, const std::vector<size_t>& checks) {
+        CHECK(st.put(image(ids, checks), 1ull << 30));
+        st.flush();
+    };
+    const auto a = text(1, 600);
+    CHECK(!st.pin(5, a, 500, 1));   // not there yet
+    put(a, {200, 500});
+    CHECK(st.pin(5, a, 500, 1) && !st.pin(0, a, 500, 1));
+    auto chat = a;                  // a chat that begins with it and has its checkpoints
+    for (int i = 0; i < 400; ++i) chat.push_back(-100 - i);
+    put(chat, {200, 500, 600, 900});
+    CHECK(st.stats().files == 2 && met(a) == 600);         // the chat's own checkpoint reaches further
+    CHECK(st.pin(5, a, 500, 1) && st.stats().files == 2);
+    put(text(2, 600), {200, 500});
+    st.set_budget(st.stats().counted - 1);                 // one has to go: not the pinned one
+    CHECK(st.stats().evicted == 1 && met(a) == 500);
+    st.set_budget(1);                                      // nothing fits: it goes too
+    CHECK(st.stats().files == 0);
+    st.set_budget(1ull << 30);
+    put(a, {200, 500});
+    CHECK(st.pin(5, a, 500, 1));
+    const auto b = text(3, 600);                           // the alias has another text now
+    put(b, {200, 500});
+    CHECK(st.pin(5, b, 500, 1) && st.stats().files == 1 && met(a) == 0 && met(b) == 500);
+    for (int k = 0; k < (int) ConversationStore::kPins; ++k) {
+        put(text(10 + k, 300), {200});
+        CHECK(st.pin((uint64_t) (100 + k), text(10 + k, 300), 200, 1));
+    }
+    CHECK(st.stats().files == ConversationStore::kPins + 1 && met(b) == 500);   // b's name is gone, its entry is not
+    st.set_budget(st.stats().counted - 1);
+    CHECK(met(b) == 0 && met(text(10, 300)) == 200);
+    remove_dir(dir);
+}
+
 void compressed_rows(const std::string& dir) {
     constexpr uint64_t kLatentRow = 1024, kKeyRow = 256;
     std::vector<int32_t> ids(9000);

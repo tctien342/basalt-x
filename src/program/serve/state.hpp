@@ -222,6 +222,8 @@ public:
     virtual bool slot0_solo() const = 0;   // slot 0 of the batch windows is the solo session
     virtual void enc_command(const std::string& cmd) = 0;
     virtual size_t spill_to_disk(bool at_exit, size_t limit) = 0;
+    /// pin=: keeps the conversation of slot `slot` (-1: the solo session's) on disk under `name`; written only when it is not there.
+    virtual void pin_to_disk(uint64_t name, int slot) = 0;
     /// A deep SLEEP: every conversation in RAM or in an idle slot goes to the disk tier and then leaves RAM; one the
     /// tier does not take stays where it is, and the log says so.
     virtual void conversations_to_disk() {}

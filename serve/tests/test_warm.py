@@ -240,13 +240,20 @@ class Ahead(unittest.TestCase):
         run, svc = self.svc.run, self.svc
 
         def arriving(*args, **kw):
-            svc.load()
+            svc.background.begin(svc)                    # this engine cannot hold: the reading is dropped
+            svc.background.end()
             return run(*args, **kw)
         svc.run = arriving
         self.assertEqual(self.quiet(), 0)
         self.assertEqual(self.warm.done, {})
         svc.run = run
+        svc.background.ended = float("-inf")
+        self.engine.can_hold = True
+        calls = []
+        self.engine.generate = (lambda generate: lambda *a, background=None, **kw: (calls.append(background), generate(*a, **kw))[1])(self.engine.generate)
         self.assertEqual(self.quiet(), 1)
+        self.assertEqual([c.cancel for c in calls], [self.warm.cancel])      # the engine can hold it
+        self.assertNotIn("background", svc.request_ctx.__dict__)
 
     def test_the_entry_is_named_for_an_engine_with_pins(self):
         prompt(self.svc, [USER])

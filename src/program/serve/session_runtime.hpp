@@ -91,6 +91,11 @@ public:
     int64_t disk_min_tokens() const override { return sessions_[0]->disk_min_tokens(); }
     // session_park.cpp
     size_t spill_to_disk(bool at_exit, size_t limit) override;
+    /// Writes the conversation in the active session to the disk tier, from its session when RAM does not admit the image.
+    /// Whether it is there or on its way.
+    bool store_session(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks,
+                       uint32_t cvec, uint32_t wtag, bool at_exit);
+    void pin_to_disk(uint64_t name, int slot) override;
     void conversations_to_disk() override;
     std::vector<std::pair<double, int>> idle_slots(int exclude_session, bool any) const;
     bool park_idle_slot(int b);

@@ -370,6 +370,43 @@ std::string ConversationStore::budget_refusal(uint64_t budget) const {
            std::to_string(kSpaceFloor >> 30) + " GiB free";
 }
 
+bool ConversationStore::pin(uint64_t name, const std::vector<int32_t>& ids, int64_t deepest, uint32_t cvec, uint32_t wtag) {
+    if (!open_ || name == 0 || deepest <= 0 || (size_t) deepest > ids.size()) return false;
+    const uint64_t content = content_of(cvec);
+    std::lock_guard<std::mutex> lk(mu_);
+    Entry* found = nullptr;
+    for (const auto& p : entries_) {
+        Entry& e = *p;
+        if (!e.mine || e.cvec != cvec || e.wtag != wtag || e.content != content || !e.imgs.empty() ||
+            e.ids.size() < (size_t) deepest || std::memcmp(e.ids.data(), ids.data(), (size_t) deepest * 4) != 0) continue;
+        if ((int64_t) e.ids.size() != deepest && std::find(e.checks.begin(), e.checks.end(), deepest) == e.checks.end()) continue;
+        if (e.pin != 0 && e.pin != name) continue;   // another name's
+        if (found == nullptr || e.pin == name || (found->pin != name && e.ids.size() < found->ids.size())) found = &e;
+    }
+    if (found == nullptr) return false;
+    found->pin = name;
+    found->used = ++clock_;
+    for (size_t i = entries_.size(); i-- > 0;)
+        if (entries_[i].get() != found && entries_[i]->pin == name) {
+            ++stats_.dropped;
+            drop_locked(i);
+        }
+    for (;;) {
+        size_t held = 0;
+        Entry* oldest = nullptr;
+        for (const auto& p : entries_)
+            if (p->pin != 0) {
+                ++held;
+                if (oldest == nullptr || p->used < oldest->used) oldest = p.get();
+            }
+        if (held <= kPins) break;
+        oldest->pin = 0;
+    }
+    gc_locked(0);
+    unlink_unread_locked();
+    return true;
+}
+
 void ConversationStore::evict_locked() {
     auto total = [&]() { return counted_bytes_locked(); };
     uint64_t have = total();
@@ -379,8 +416,11 @@ void ConversationStore::evict_locked() {
     }
     while (have > budget_) {
         size_t victim = SIZE_MAX;
+        const auto sooner = [&](const Entry& a, const Entry& b) {   // a pinned one after every other
+            return (a.pin != 0) != (b.pin != 0) ? b.pin != 0 : a.used < b.used;
+        };
         for (size_t i = 0; i < entries_.size(); ++i)
-            if (!entries_[i]->job && (victim == SIZE_MAX || entries_[i]->used < entries_[victim]->used)) victim = i;
+            if (!entries_[i]->job && (victim == SIZE_MAX || sooner(*entries_[i], *entries_[victim]))) victim = i;
         if (victim == SIZE_MAX) break;
         drop_locked(victim);
         gc_locked(0);

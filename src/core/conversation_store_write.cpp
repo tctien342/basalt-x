@@ -102,7 +102,7 @@ std::vector<const ConversationStore::Entry*> ConversationStore::superseded_locke
         const bool same = old.mine && old.key == e.key;
         const bool superseded = old.mine && old.cvec == e.cvec && old.wtag == e.wtag && old.content == e.content && deepest > 0 && held(old.ids, deepest) &&
                                 imgs_below(old.imgs, deepest) == imgs_below(e.imgs, deepest);
-        if (same || superseded) out.push_back(&old);
+        if (same || (superseded && old.pin == 0)) out.push_back(&old);
     }
     return out;
 }
@@ -124,6 +124,9 @@ void ConversationStore::supersede_locked(std::vector<const Entry*>& superseded, 
         for (size_t i = 0; i < entries_.size(); ++i)
             if (entries_[i].get() == old) {
                 const bool same = old->key == e.key;
+                if (same)
+                    for (const auto& p : entries_)
+                        if (p.get() == &e && p->pin == 0) p->pin = old->pin;   // its later copy keeps the name
                 if (!same) ++stats_.dropped;
                 drop_locked(i, same && own_file);
                 break;

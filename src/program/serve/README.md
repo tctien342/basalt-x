@@ -59,6 +59,8 @@ When a decision request's read stops at its `mark` (`read_to`, after the turn's 
 
 Disk tier writes (`--conversation-cache-disk-mib`): a conversation is written when it leaves RAM (evicted, or shed for room), when RAM refuses to park it (it leaves its slot or session), at a `SLEEP` and at exit (`Runtime::spill_to_disk`, the two callers that take conversations still held). The awake idle loop (`commands.cpp`) writes nothing for a conversation held in a slot or in RAM. A read-back conversation keeps its files. Tested in `tests/program/between_requests_test.cpp`.
 
+`pin=<16 hex digits>` on a request (INFO `pins=1`, with the disk tier on): at its end the conversation goes to the disk tier under that name (`SessionRuntime::pin_to_disk`), also below the shortest length the tier takes otherwise. A conversation that is there already is only named. A pinned one is evicted after all others, is not superseded by a chat that goes on from it, and leaves when another conversation gets its name; at most `ConversationStore::kPins` names. The names are in memory only, no file says them: after a start the client asks again, which finds the file, loads it and names it. The server's read-ahead uses it (`serve/warm.py`).
+
 ## SLEEP, SLEEP DEEP and WAKE
 
 `sleep_order.hpp` holds the order, `commands.cpp` the steps. A `SLEEP` writes the slots' conversations to the disk tier and has the model give its VRAM back; RAM stays. `SLEEP DEEP` (the server sends it when a training job takes the cards) also gives RAM back, in this order:
