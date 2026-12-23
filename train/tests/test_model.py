@@ -288,6 +288,10 @@ def test_a_rehearsal_leaves_nothing(models):
     for t in lora.parameters():
         t.grad = None
     mine.rehearse(2, 40)
+    mine.w[torch.device("cpu", 0)] = mine.w[torch.device("cpu")]                         # as with two cards: a batch this small goes to one of them whole
+    assert len(mine._parts(batch([torch.arange(9), torch.arange(5)]))) == 1
+    mine.rehearse(2, 40)
+    del mine.w[torch.device("cpu", 0)]
     assert all(t.grad is None for t in lora.parameters())
     assert all(torch.equal(a, b) for a, b in zip(before.values(), lora.tensors().values()))
 
