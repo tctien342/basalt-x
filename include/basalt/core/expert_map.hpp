@@ -5,9 +5,9 @@
 // pairs (a split model's tiers in model layer order). The map has kExpertMapCells cells (fewer pairs: one cell each),
 // and cell c holds the pairs [floor(c * T / cells), floor((c + 1) * T / cells)): a cell may span the end of one layer
 // and the start of the next. A cell's lookups are the sum of its pairs'. Its home is where its work costs: the slowest
-// tier that serves more than a quarter of the cell's lookups since the last map (Vram < Peer < Ram < File); a cell
-// nothing looked up takes the slowest tier that holds more than a quarter of its experts. (No tier above a quarter:
-// an even four-way split: the slowest tier that holds any.)
+// tier that serves more than a quarter of the cell's lookups since the last map (Vram < Peer < Ram < File; an even
+// four-way split: the slowest that serves any). A cell nothing looked up costs nothing: its home is where most of its
+// experts lie, the cards together against RAM and file together, a tie to the cards, then the one that holds more.
 // Counting is an increment per looked-up pair, on the thread that looks them up, and only once the server has asked
 // for the map.
 //
@@ -36,17 +36,18 @@ inline int64_t expert_map_begin(int64_t total, int c) {
     return cells <= 0 ? 0 : (int64_t) c * total / cells;   // c <= 576: fits 64 bits for any model
 }
 
-/// The cell's home from its lookups and its experts per tier: the slowest tier above a quarter of the lookups, with
-/// none, above a quarter of the experts.
+/// The cell's home from its lookups and its experts per tier: the slowest tier above a quarter of the lookups; with
+/// none, where most of its experts lie.
 inline uint8_t expert_map_home(const uint64_t look[4], const uint64_t held[4]) {
-    uint64_t sl = 0, sh = 0;
-    for (int h = 0; h < 4; ++h) sl += look[h], sh += held[h];
-    const uint64_t* by = sl > 0 ? look : held;
-    const uint64_t sum = sl > 0 ? sl : sh;
+    const uint64_t sum = look[0] + look[1] + look[2] + look[3];
+    if (sum == 0) {
+        if (held[0] + held[1] >= held[2] + held[3]) return held[1] > held[0] ? 1 : 0;
+        return held[3] > held[2] ? 3 : 2;
+    }
     for (int h = 3; h >= 0; --h)
-        if (by[h] * 4 > sum) return (uint8_t) h;
+        if (look[h] * 4 > sum) return (uint8_t) h;
     for (int h = 3; h >= 0; --h)
-        if (by[h] > 0) return (uint8_t) h;
+        if (look[h] > 0) return (uint8_t) h;
     return 0;
 }
 
