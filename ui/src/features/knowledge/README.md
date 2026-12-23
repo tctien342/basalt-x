@@ -8,7 +8,7 @@ without `/v1/knowledge` gets an empty state. *Train a pack* on a source makes a 
 - `Add.tsx`: a link is looked at first (`/v1/knowledge/look`), then added; or files. `Dataset.tsx`: for a dataset on Hugging Face its columns, split, first rows, what is left out and why, and who made it, looked at again with every other choice; or a script instead of the columns (`features/script`), which a source's page has too. `Files.tsx`: the picker and the uploads, one after another.
 - `List.tsx` the sources, `Source.tsx` one of them: pages, interval, versions.
 - Which model writes and which checks is chosen on the Engine page (`features/engine/helper-panel.tsx`); the list says who it is (`WhoDoes`).
-- `Learning.tsx`: the learning text and who wrote it (languages, how many facts, again by night), a page's facts with their quotes, and *Train a pack*: how many facts, how long
+- `Learning.tsx`: the learning text and who wrote it (languages, how many facts, again after a change), why one that the server writes by itself has not begun (`waits`, with *Not now*), a page's facts with their quotes, and *Train a pack*: how many facts, how long
   (or that it was never measured) and what the engine does meanwhile are said before it starts, at once or tonight; the switch beside it (`retrain`) lets the night train it again after its text changed.
 - `FactList.tsx`: all facts by what becomes of them (in the pack, to look at, weak name, did not fit, known, repeated, dropped), each with its line and link; pin, edit, drop, or say that a doubtful one holds.
 - `packData.ts`, `Packs.tsx`: the packs (`/v1/ple`, `?alias=` and `?pack=` in the route): on or off and a strength per alias, saved when the slider is let go; the rows

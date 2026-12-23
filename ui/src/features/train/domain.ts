@@ -19,7 +19,7 @@ export interface Runner { state: "idle" | "training" | "waiting"; job: string | 
 /** Where the second card is while a pack is trained; nothing to say while the engine has both. */
 export const CARD_TEXT: Record<string, string> = { lent: "A pack is being trained on card 1. Chats run on card 0, slower.", returning: "Card 1 is on its way back to the engine. Chats run on card 0 until then." }
 /** `on_request` and `resume_after_s` are for knowledge packs, on servers that send `server_settings`. */
-export interface NightWindow { start: string; end: string; tz: string; enabled: boolean; idle_min: number; on_request?: string; resume_after_s?: number }
+export interface NightWindow { start: string; end: string; tz: string; enabled: boolean; idle_min: number; on_request?: string; resume_after_s?: number; prepare?: string }
 export interface Overview { available: boolean; reason?: string | null; runner: Runner; window: NightWindow; jobs: Summary[]; queue: string[] }
 
 export interface TrainConfig {

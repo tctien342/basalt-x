@@ -294,10 +294,11 @@ class Start(Loan):
 
     def test_the_settings_are_described_checked_and_kept_beside_the_window(self):
         told = self.request("GET", "/v1/train/defaults")[1]["server_settings"]
-        self.assertEqual([(s["key"], s["default"]) for s in told], [("on_request", "pause"), ("resume_after_s", 60)])
+        self.assertEqual([(s["key"], s["default"]) for s in told], [("on_request", "pause"), ("resume_after_s", 60), ("prepare", "idle")])
         self.assertEqual({s["key"] for s in told}, set(store.DEFAULT_QUEUE) - {"start", "end", "tz", "enabled", "idle_min"})
         self.assertEqual(tuple(c["value"] for c in settings.SERVER_SETTINGS[0]["choices"]), store.ON_REQUEST)
-        for bad in ({"on_request": "stop"}, {"on_request": ["keep"]}, {"resume_after_s": 9}, {"resume_after_s": 3601}, {"resume_after_s": 12.5}):
+        self.assertEqual(tuple(c["value"] for c in settings.SERVER_SETTINGS[2]["choices"]), store.PREPARE)
+        for bad in ({"on_request": "stop"}, {"on_request": ["keep"]}, {"resume_after_s": 9}, {"resume_after_s": 3601}, {"resume_after_s": 12.5}, {"prepare": True}):
             status, body = self.request("POST", "/v1/train/queue", {"window": bad})
             self.assertEqual((status, list(body["errors"])), (400, list(bad)), body)
         status, body = self.request("POST", "/v1/train/queue", {"window": {"on_request": "keep", "resume_after_s": 120}})

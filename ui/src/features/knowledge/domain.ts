@@ -19,7 +19,7 @@ export type AuthorRole = "reader" | "writer" | "checker"
 type Author = { model: string; at: string; /** The alias that stepped in for it. */ also?: string }
 /** `reader`: not on texts from before it was a job of its own; then the writer read too. */
 export type By = Record<"writer" | "checker", Author> & { reader?: Author; date?: number }
-export interface Writing { step: "facts" | "sorting" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string }
+export interface Writing { step: "facts" | "sorting" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string; /** Nobody asked for it: the server began it. */ auto?: boolean }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; /** The model whose answer a script put into it. */ answered?: string; forms: Record<string, Wordings | null> }
 /** What becomes of a fact. "look": the models disagree about it. "refused": the model that is to learn it found it not worth learning. */
@@ -42,8 +42,8 @@ export interface Source {
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
   /** What the sentences call the product, until the owner says otherwise. */
-  subject: string; /** When the night wrote its text anew, its pack is trained again. */ retrain?: boolean
-  learn: Learn | null; learnt: Learnt | null; writing: Writing | null
+  subject: string; /** When its text was written anew by itself, its pack is trained again in the night. */ retrain?: boolean
+  learn: Learn | null; learnt: Learnt | null; writing: Writing | null; /** Why its text, which the server writes by itself, is not begun. */ waits?: string | null
 }
 export interface PageRow { key: string; title: string; sha: string | null; chars: number | null; fetched: number | null; error: string | null; url: string | null }
 export interface VersionRow { v: number; at: number; pages: number; commit: string | null; new: number; changed: number; removed: number }
@@ -134,6 +134,9 @@ export function learntText(s: Source): string {
   if (!l?.v) return ""
   return `${count(l.facts ?? 0, "fact")} from ${int(l.pages)} of ${count(l.of ?? 0, things(s))}${l.v !== s.version ? `, written for version ${l.v}` : ""}`
 }
+
+/** What a writing goes by: "with at most 300 facts, 8 questions a fact, in English". */
+export const choiceText = (l: Learn, names: Record<string, string>) => `with at most ${count(l.facts, "fact")}${l.wordings ? `, ${l.wordings} questions a fact` : ""}, in ${l.languages.map((x) => names[x] ?? x).join(" and ")}`
 
 /** "gemma at 192.168.1.20:8080". */
 export const authorText = (a?: { model: string; at: string } | null) => (!a ? "the model on this server" : a.at === "this engine" ? a.model : `${a.model} at ${a.at}`)

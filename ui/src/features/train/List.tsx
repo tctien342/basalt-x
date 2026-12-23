@@ -15,6 +15,7 @@ import { toast } from "@/components/ui/toast"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, int } from "@/lib/format"
 import type { UsePollResult } from "@/lib/usePoll"
+import { Prepares } from "./Beside"
 import { JobState, useAct, useOverview } from "./bits"
 import { fieldErrors, isActive, leftText, loss, when, type NightWindow, type Overview, type Summary } from "./domain"
 
@@ -145,6 +146,7 @@ function Queue({ data, refresh }: { data: Overview; refresh(): void }) {
         </ol>
       ) : <p className="mt-3 border-t border-line pt-3 text-sm text-fg-3">No job is queued. A job's page has “Queue for tonight”.</p>}
       {jobs.length > 1 && jobs.some((j) => j.pack) ? <p className="mt-2 text-sm text-fg-3">Knowledge packs are short and go before adapters, unless you move them.</p> : null}
+      <Prepares />
       {editing ? <Hours night={night} onClose={() => setEditing(false)} onSaved={refresh} /> : null}
     </Panel>
   )

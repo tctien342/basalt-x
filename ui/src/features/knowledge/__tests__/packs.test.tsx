@@ -40,8 +40,9 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 const BESIDE = [
   { key: "on_request", type: "choice", label: "When a chat arrives", help: "Pause or keep.", default: "pause", choices: [{ value: "pause", label: "Pause the training" }, { value: "keep", label: "Keep training" }] },
   { key: "resume_after_s", type: "int", min: 10, max: 3600, label: "Go on after, in seconds", help: "How long.", default: 60 },
+  { key: "prepare", type: "choice", label: "Prepare data by itself", help: "When.", default: "idle", choices: [{ value: "idle", label: "When idle, day and night" }, { value: "night", label: "At night only" }, { value: "ask", label: "Only when I start it" }] },
 ]
-const WINDOW = { start: "23:00", end: "07:00", tz: "UTC", enabled: true, idle_min: 10, on_request: "pause", resume_after_s: 60 }
+const WINDOW = { start: "23:00", end: "07:00", tz: "UTC", enabled: true, idle_min: 10, on_request: "pause", resume_after_s: 60, prepare: "idle" }
 const training = (settings?: unknown) => {
   reads["/v1/train"] = { available: true, runner: { state: "training", job: "p", why: null, card: "lent" }, window: WINDOW, jobs: [], queue: [] }
   reads["/v1/train/defaults"] = { config: {}, settings: [], ...(settings ? { server_settings: settings } : {}) }
@@ -147,6 +148,13 @@ describe("packs on the page", () => {
     fireEvent.change(wait, { target: { value: "120" } })
     await act(async () => { fireEvent.blur(wait) })
     expect(writes).toEqual([{ path: "/v1/train/queue", body: { window: { on_request: "keep" } } }, { path: "/v1/train/queue", body: { window: { resume_after_s: 120 } } }])
+  })
+  it("sets when data are prepared, at the night queue", async () => {
+    training(BESIDE)
+    open("/models/training")
+    const when = await screen.findByLabelText("Prepare data by itself")
+    await act(async () => { fireEvent.change(when, { target: { value: "ask" } }) })
+    expect(writes).toEqual([{ path: "/v1/train/queue", body: { window: { prepare: "ask" } } }])
   })
   it("sets it from the chat only after approval", async () => {
     let card: string[] = []

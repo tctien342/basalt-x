@@ -7,7 +7,7 @@ the run, its loss, versions and reports). The server side is `serve/train`; a se
 - `domain.ts`: the server's shapes and everything without React (states and their actions, the settings in words, chart rows).
 - `List.tsx` jobs and queue, `Setup.tsx` + `DataStep.tsx` (columns, or a script: `features/script`) + `TestStep.tsx` the five steps, `Job.tsx` the run,
   `Versions.tsx` test reports, publish and roll back. `Beside.tsx` is shown on the packs page: what training a pack does while somebody chats, with the
-  server's texts (`server_settings`), nothing on a server that sends none. `bits.tsx` is shared, `unsaved.tsx` asks before typed text is left.
+  server's texts (`server_settings`), nothing on a server that sends none; its `Prepares` is in the night queue's panel: when data are prepared by themselves. `bits.tsx` is shared, `unsaved.tsx` asks before typed text is left.
 - The settings step draws its fields from the server's list (`/v1/train/defaults`, `serve/train/settings.py`) and asks
   `jobs/ID/check` with every change for errors, warnings and the estimate; no range or formula is kept here. It saves only what changed.
 - *Train again* and *Go on from vN* open the same setup for a job's next run (`?step=settings&from=base|vN`). From a version, its parts and rank are

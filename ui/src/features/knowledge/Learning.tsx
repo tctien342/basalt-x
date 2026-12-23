@@ -9,7 +9,7 @@ import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { ago, duration, int } from "@/lib/format"
 import { Names, type useDo } from "./bits"
-import { byText, chosenText, count, doneBy, isRows, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
+import { byText, choiceText, chosenText, count, doneBy, isRows, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
 
 const LEFT_SHOWN = 50
 
@@ -18,17 +18,23 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
   const test = l?.test ? Object.values(l.test).reduce((a, b) => a + b, 0) : 0
   return (
     <Panel title="Learning text" actions={s.writing
-      ? <Button size="sm" onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop writing</Button>
-      : <><Button size="sm" disabled={!s.version} onClick={() => setOpen(true)}>{s.learn ? "Write again" : "Write learning text"}</Button>
+      ? <>{s.writing.auto ? <Button size="sm" onClick={() => setOpen(true)}>Change</Button> : null}<Button size="sm" onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop writing</Button></>
+      : <><Button size="sm" disabled={!s.version} onClick={() => setOpen(true)}>{s.learn && l?.v ? "Write again" : "Write learning text"}</Button>
         {s.pack && !s.pack.why && !underWay(s) ? <Button size="sm" variant="primary" onClick={() => setTraining(true)}>Train a pack</Button> : null}</>}>
       {learntText(s) ? <p role={s.writing ? "status" : undefined} className="num text-sm text-pretty">{learntText(s)[0].toUpperCase() + learntText(s).slice(1)}.</p>
         : <p className="text-sm text-pretty text-fg-3">{isRows(s) ? "The rows are the facts. What the model knows already is left out, and a model asks for the rest in other words, unless the dataset does so itself." : `A model picks facts from the ${things(s)}s, each with the words it rests on, and puts them into sentences and questions.`} A knowledge pack is trained on them.</p>}
+      {s.waits && s.learn ? (
+        <div className="num mt-1 flex flex-wrap items-center gap-x-3 text-sm">
+          <p role="status" className="min-w-0 flex-1 text-pretty">Will be written {l?.v ? "again " : ""}by itself, {choiceText(s.learn, names)}: {s.waits}.</p>
+          <Button size="sm" variant="ghost" onClick={() => void run("leave it", () => api.knowledge.act(s.id, "stop"), "Left until the source changes or you start it")}>Not now</Button>
+        </div>
+      ) : null}
       {s.pack?.job && underWay(s) ? <p role="status" className="mt-1 text-sm text-pretty">{s.pack.job.state === "queued" && s.pack.job.mode === "night" ? "Its pack is in the night queue" : "Its pack is being trained"}: <Link to={`/models/training/${encodeURIComponent(s.pack.job.id)}`} className="underline underline-offset-3">show the training</Link>.</p>
         : s.pack?.job?.why ? <p className="mt-1 text-sm text-pretty text-warn [overflow-wrap:anywhere]">The last training: {s.pack.job.why}. <Link to={`/models/training/${encodeURIComponent(s.pack.job.id)}`} className="underline underline-offset-3">Show it</Link></p> : null}
       {l?.v && !s.writing ? (
         <p className="num mt-1 text-sm text-pretty text-fg-3">
           {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}{l.by ? ` by ${byText(l.by)}` : ""}.
-          {s.learn?.night ? " Written again at night when the source changes." : ""}
+          {s.learn?.night ? " Written again when the source changes." : ""}
         </p>
       ) : null}
       {l && !s.writing && chosenText(l) ? <p className="num mt-1 text-sm text-pretty text-fg-3">{chosenText(l)}.{l.unread ? ` ${count(l.unread, "section")} could not be read: write again to try them.` : ""}</p> : null}
@@ -51,7 +57,7 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
             <span aria-hidden="true">Train the pack again when its text changed</span>
             <Switch label="Train the pack again when its text changed" checked={s.retrain} onCheckedChange={(retrain) => void run("change it", () => api.knowledge.act(s.id, "edit", { retrain }))} />
           </div>
-          <p className="mt-1 text-sm text-pretty text-fg-3">{s.learn.night ? "By night, after the text was written anew. An alias that has the pack on keeps its version until you take the new one." : "Its text is not written again at night, so nothing starts by itself. Turn that on under Write again."}</p>
+          <p className="mt-1 text-sm text-pretty text-fg-3">{s.learn.night ? "In the next night, after the text was written anew. An alias that has the pack on keeps its version until you take the new one." : "Its text is not written again by itself, so nothing starts by itself. Turn that on under Write again."}</p>
         </div>
       ) : null}
       {training ? <TrainDialog source={s} onClose={() => setTraining(false)} send={(night) => run(night ? "queue the training" : "start the training", () => api.knowledge.act(s.id, "train", { night }), night ? "In the night queue" : "The training starts when the engine is idle")} /> : null}
@@ -106,7 +112,7 @@ function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDet
             {(c) => <Input {...c} inputMode="numeric" className="w-32" value={wordings} onChange={(e) => setWordings(e.target.value.trim())} />}
           </Field>
         ) : null}
-        <label className="flex items-center gap-2"><input type="checkbox" className="size-4 accent-fg" checked={night} onChange={(e) => setNight(e.target.checked)} />Write again at night when the source changes</label>
+        <label className="flex items-center gap-2"><input type="checkbox" className="size-4 accent-fg" checked={night} onChange={(e) => setNight(e.target.checked)} />Write again when the source changes</label>
       </form>
     </Modal>
   )

@@ -27,7 +27,8 @@ CAPACITY = 300                      # facts in one pack: as far as published wor
 WORDINGS = (3, 10)                  # different questions trained for a fact
 WORDINGS_DEFAULT = 8
 TRAINED = ["en"]                    # the model thinks in English whatever it is asked in: that is what a pack is taught in
-RETRY_S = 3600.0                    # by night, after a failure
+RETRY_S = 3600.0                    # by itself, after a failure
+SETTLED_S = 60.0                    # ... and after a change: more files may come, or another choice of the owner
 TICK_S = 5.0
 ABOUT = 1500                        # characters of its section that go with a fact when its questions are written
 AWAY_S = 30.0                       # until an endpoint that did not answer is asked again
@@ -65,14 +66,13 @@ def _batches(kept: dict[str, dict]) -> list[list[tuple]]:
 
 
 class Writer:
-    """`train`: the TrainCenter, for its caller, its rules for an idle engine and its night window."""
+    """`train`: the TrainCenter, for its caller, its rules for an idle engine and its settings for the hours."""
 
     def __init__(self, store, train, clock=time.time, helper=None):
         self.store, self.train, self.clock = store, train, clock
         helper = helper or Helper()
         self.jobs = {role: helper.job(f"knowledge-{role}", train.writer_alias) for role in ROLES}      # who does it
         self.asked: deque[str] = deque()
-        self.stopped: set[str] = set()              # by the owner, this night
         self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models", "by", "again"}
         self.names: tuple = (None, {})              # (source, version), {name: why a pack would not find it reliably}
         self.hand = threading.Lock()                # the owner's changes to the facts, one at a time
@@ -126,17 +126,17 @@ class Writer:
         got = self.checked({"subject": (doc.get("learn") or {}).get("subject") or doc.get("subject"), **spec})
         if not doc["version"]:
             raise Conflict("nothing has been read of this source yet")
-        if self.doing and self.doing["id"] == doc["id"]:
+        if (doing := self.doing) and doing["id"] == doc["id"] and doing["asap"]:
             raise Conflict("it is being written: stop it first")
-        self.store.update(doc["id"], learn=got)
+        self.store.update(doc["id"], learn=got, stopped=None)
         if doc["id"] not in self.asked:
             self.asked.append(doc["id"])
         self.wake.set()
 
     def stop(self, ident: str) -> None:
-        """The owner's: by night too it is not begun again by itself before the next night."""
-        self.stopped.add(ident)
+        """The owner's: it is not begun again by itself until the source changes or the owner starts it."""
         self._begun(ident)
+        self.store.update(ident, stopped=self.store.get(ident)["version"])
         if (doing := self.doing) and doing["id"] == ident:
             self._halt()
 
@@ -145,8 +145,14 @@ class Writer:
         doing = self.doing
         if doing and doing["id"] == doc["id"]:
             paused = {"why": PAUSED} if self.train.runner.background.held(doing["calls"]) else {}
-            return {**{k: doing[k] for k in ("step", "done", "total", "facts", "why")}, **paused}
-        return {"step": "facts", "done": 0, "total": 0, "facts": 0, "why": "waiting for its turn"} if doc["id"] in self.asked else None
+            return {**{k: doing[k] for k in ("step", "done", "total", "facts", "why")}, "auto": not doing["asap"], **paused}
+        return {"step": "facts", "done": 0, "total": 0, "facts": 0, "why": "waiting for its turn", "auto": False} if doc["id"] in self.asked else None
+
+    def waits(self, doc: dict) -> str | None:
+        """Why its learning text, which nobody has to ask for, is not begun; None when there is none to write or it is at work."""
+        if not self._open(doc) or self.state(doc):
+            return None
+        return "another source is written first" if self.doing or self.asked else self.why_not(False) or "it begins in a moment"
 
     # -- whose turn --
     def _run(self) -> None:
@@ -164,7 +170,7 @@ class Writer:
                 self.store.update(ident, learnt={**((self.store.get(ident) or {}).get("learnt") or {}), "error": str(exc)[:300], "tried": self.clock()})
 
     def _retrain(self) -> None:
-        """The packs of what the night wrote anew, into the night queue; one whose training has begun takes the new text after it."""
+        """The packs of what was written anew by itself, into the night queue; one whose training has begun takes the new text after it."""
         for doc in self.store.sources():
             if not doc.get("pack_due") or ds.refused(doc) or doc.get("retrain") and not self.train.pack_waits(doc["id"]):
                 continue
@@ -178,24 +184,26 @@ class Writer:
             self.store.update(doc["id"], pack_due=False)
 
     def _due(self) -> str | None:
-        """By night: a source whose newest version has no learning text yet."""
-        if not self.train.runner.window_open():
-            self.stopped.clear()
-            return None
-        for doc in self.store.sources():
-            if doc["id"] in self.stopped:
-                continue
-            learn, had = doc.get("learn"), doc.get("learnt") or {}
-            if learn and learn["night"] and not ds.refused(doc) and doc["version"] and had.get("v") != doc["version"] and self.clock() - (had.get("tried") or 0) >= RETRY_S and self._why_not(False) is None:
-                return doc["id"]
-        return None
+        """The source whose turn it is without a click."""
+        due = [d["id"] for d in self.store.sources() if self._open(d) and self.clock() - d["changed"] >= SETTLED_S]
+        return due[0] if due and self.why_not(False) is None else None
 
-    def _why_not(self, asap: bool, own: bool = False) -> str | None:
+    def _open(self, doc: dict) -> bool:
+        """Whether the newest version is to be written without a click: of a new source, or of one that was learned before and changed. Not after a stop, until the source changes or the owner starts it."""
+        learn, had, v = doc.get("learn"), doc.get("learnt") or {}, doc["version"]
+        return bool(learn and learn["night"] and v and v not in (had.get("v"), doc.get("stopped")) and not ds.refused(doc) and self.clock() - (had.get("tried") or 0) >= RETRY_S)
+
+    def why_not(self, asap: bool, own: bool = False) -> str | None:
+        """Why no call may be made now. `asap`: the owner clicked; else it is for what the server prepares by itself, which wakes a sleeping engine only at night."""
         runner = self.train.runner
-        if not asap and not runner.window_open():
-            return "the night window is over"
-        if (job := self.train.store.current()) is not None:
-            return f"the training job {job['name']} is at work"
+        if not asap:
+            if why := runner.why_not_prepare():
+                return why
+            engine = runner.svc.engine
+            if not runner.window_open() and (engine.asleep is True or not engine.alive()):
+                return "the engine is asleep"
+        if why := runner.training_first(asap):
+            return why
         return runner.why_waits({"asap": asap, "stage": "train", "mode": "now" if asap else "night"}, own)
 
     # -- one source --
@@ -215,8 +223,6 @@ class Writer:
                 return self._call(prompt, schema, temperature, max_tokens, alias=job.default())
             if doing["stop"].is_set():
                 raise Stopped("stopped")
-            if not doing["asap"] and not self.train.runner.window_open():
-                raise Stopped("the night window is over")
             cancel = threading.Event()
             with self.train.runner.lock:
                 doing["outside"].add(cancel)
@@ -259,7 +265,7 @@ class Writer:
             cancel = threading.Event()
             with runner.call(cancel):                   # from here on a request of the owner is seen
                 with runner.lock:                       # the queue starts no job between this look and the call
-                    why = self._why_not(doing["asap"], own=bool(self.train.sent))
+                    why = self.why_not(doing["asap"], own=bool(self.train.sent))
                     if why:
                         runner.guests.pop("knowledge", None)
                     else:
@@ -269,8 +275,8 @@ class Writer:
                 if why or not doing["away"]:
                     doing["why"] = why or ""
                 try:
-                    if doing["stop"].is_set() or (why and not doing["asap"] and not runner.window_open()):
-                        raise Stopped(why or "stopped")
+                    if doing["stop"].is_set():
+                        raise Stopped("stopped")
                     if not why:
                         got = self.train.call(alias, messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
                         return got.get("content") or ""
@@ -301,7 +307,11 @@ class Writer:
         for t in threads:
             t.start()
         for t in threads:
-            t.join()
+            while t.is_alive():
+                t.join(1.0)
+                # what nobody asked for ends for the owner's click on another source, and when it may not run any more; it goes on from there later
+                if not doing["asap"] and not doing["stop"].is_set() and (self.asked or self.train.runner.why_not_prepare()):
+                    self._halt()
         if errors:
             raise next((e for e in errors if not isinstance(e, Stopped)), errors[0])
         if doing["stop"].is_set():
@@ -340,7 +350,8 @@ class Writer:
         chosen_models, by = {role: job.endpoint() or job.alias() for role, job in self.jobs.items()}, self.who()
         doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": 0, "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [], "again": set(), "by": by,
                               "models": chosen_models, "places": {role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}
-        self._begun(ident)                          # only now: it is never shown as neither waiting nor written
+        if asap:                                    # a click that came just now has its own turn
+            self._begun(ident)                      # only now: it is never shown as neither waiting nor written
         lock, write, check = threading.Lock(), self._ask("writer"), self._ask("checker")
         lists = self._ask("reader", think=False) if isinstance(chosen_models["reader"], Endpoint) else None         # measured on the helper: thinking took four times as long and the facts were no better
 
