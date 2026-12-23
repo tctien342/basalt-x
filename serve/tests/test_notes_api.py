@@ -8,10 +8,13 @@ import json
 import os
 import threading
 import time
+import types
 import unittest
+from unittest import mock
 from urllib.parse import quote
 
-from serve import ROOT, dream, notes
+from serve import ROOT, background, dream, notes
+from serve.background import Background
 from serve.handler import serve
 from serve.tests.test_dream import DAY, NIGHT, Fake, item, make, quiet, seeded
 from serve.tests.test_notes import FACTS, Embed, one, put_all, rows, store
@@ -449,24 +452,27 @@ class Manual(unittest.TestCase):
         self.assertEqual(d.start_now(), {"started": False, "skipped": "a request is in flight"})
         self.assertEqual(d.history(), [])
 
-    def test_a_request_arriving_cancels_a_manual_run(self):
-        s = self.two()
-        asking = threading.Event()
-        holder = {}
+    def test_a_request_arriving_holds_a_manual_run(self):
+        """A run that the owner started by hand is work of the server's own like any other: it stands still and ends by itself."""
+        s, hub, seen = self.two(), Background(), []
+        svc = types.SimpleNamespace(engine=types.SimpleNamespace(can_hold=True))
 
         def ask(messages, schema, cancel):
-            holder["d"].arrived()                                       # the dream's own request
-            asking.set()
-            cancel.wait(5)
-            return '{"ops": [{"op": "describe", "category": "a", "about": "no"}]}'
-        d = holder["d"] = make(s, ask, clock=lambda: NIGHT)
-        threading.Thread(target=lambda: (asking.wait(5), d.arrived())).start()     # a user's request
-        t0 = time.monotonic()
-        summary, _ = quiet(d.run, now=True)
-        self.assertLess(time.monotonic() - t0, 1.0)
-        self.assertTrue(summary["cancelled"])
-        self.assertEqual(summary["applied"], {})
-        self.assertIsNone(d.meta("dream_last"))
+            with hub.turn(cancel) as call:
+                call.svc = svc
+                if not seen:
+                    d.arrived()                                         # a user's request
+                    hub.begin(svc)
+                    call.waits()
+                    seen.append(d.state()["step"])
+                    hub.end()
+            return '{"ops": [{"op": "describe", "category": "a", "about": "kept"}]}'
+        d = make(s, ask, clock=lambda: NIGHT, hub=hub)
+        with mock.patch.object(background, "GO_ON_S", 0.05):
+            summary, _ = quiet(d.run, now=True)
+        self.assertEqual(seen, ["taxonomy (paused, a request is running)"])
+        self.assertFalse(summary["cancelled"])
+        self.assertIn("describe", summary["applied"])
 
     def test_history_is_newest_first_marks_undone_and_survives_bad_lines(self):
         s = self.two()
