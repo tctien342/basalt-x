@@ -39,6 +39,7 @@ KILL_S = 10.0                   # a trainer that has not freed the cards this lo
 CARDS_S = 2.0                   # ... or this long after it said it paused, when the cards are still short
 STOP_S = 60.0                   # a stopped trainer may export its best version before it ends
 ASAP_S = 5.0                    # "start now": this long without a request is enough
+PREPARE_S = 20.0                # ... and this long before each new call for data the server prepares by itself: a request holds those that run
 RAM_FLOOR_MIB = 12288           # RAM that stays available beside the sleeping engine, or is there when a lent card's job starts
 MOVE_S = 0.1                    # a tick while the lent card is on its way back
 LONG_PROMPT = 8192              # tokens to read, not cached: such a prompt waits for both cards
@@ -293,11 +294,11 @@ class Runner:
             return None
         return f"the training job {job['name']} {'goes first' if job['state'] == 'queued' else 'is at work'}"
 
-    def why_waits(self, job: dict, own: bool = False) -> str | None:
-        """Why `job` may not start or go on now, None when it may. `own`: as for `why_busy`."""
+    def why_waits(self, job: dict, own: bool = False, settle: float | None = None) -> str | None:
+        """Why `job` may not start or go on now, None when it may. `own`, `settle`: as for `why_busy`."""
         # a job that a chat took off the lent card goes on soon: taking it and giving it back costs the next chat little
         soon = not job["asap"] and job.get("hold") == "chat" and self._shares(job)
-        why = self.why_busy(job["asap"], own, self.store.queue_settings()["resume_after_s"] if soon else None)
+        why = self.why_busy(job["asap"], own, self.store.queue_settings()["resume_after_s"] if soon else settle)
         if why:
             return why
         if job["stage"] == "evaluate":
