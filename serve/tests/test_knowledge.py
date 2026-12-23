@@ -473,7 +473,7 @@ class Corpus(unittest.TestCase):
         def fact(text, answer, n, **more):
             return {"fact": text, "answer": answer, "version": "", "old": "", "central": False, "links": 0, "ident": f"i{n}", "base": ["other", "other"], **more}
         plain_, linked, old = fact("Next.js caches a fetch for 9 days.", "9 days", 1), fact("Next.js reads its settings from next.config.js.", "next.config.js", 2, links=7), fact("Next.js calls the file proxy.ts.", "proxy.ts", 3, old="middleware.ts", base=["old", "other"])
-        known, half = fact("Next.js is written by Vercel.", "Vercel", 4, base=["new", "new"]), fact("Next.js listens on 3000.", "3000", 5, base=["new", "other"])
+        known, half = fact("Next.js is written by Vercel.", "Vercel", 4, base=["right", "right"]), fact("Next.js listens on 3000.", "3000", 5, base=["right", "other"])
         again = fact("Next.js reads all settings from next.config.js.", "next.config.js", 6)
         got = corpus.choose([plain_, known, half, linked, again, old], 3)
         self.assertEqual([[f["ident"] for f in got[k]] for k in ("in", "left", "known")], [["i3", "i2", "i1"], ["i5"], ["i4"]])
@@ -490,7 +490,7 @@ class Corpus(unittest.TestCase):
         asked = []
         f = {"answer": "proxy.ts", "old": "middleware.ts", "fact": "secret"}
         ask = lambda p, *a: asked.append(p) or json.dumps({"known": [{"n": 1, "reply": "`proxy.ts`"}, {"n": 2, "reply": "middleware.ts"}, {"n": 3, "reply": "?"}]})
-        self.assertEqual(corpus.known(ask, "Next.js", [(f, "a?"), (f, "b?"), (f, "c?"), (f, "d?")]), ["new", "old", "other", None])
+        self.assertEqual(corpus.known(ask, "Next.js", [(f, "a?"), (f, "b?"), (f, "c?"), (f, "d?")]), ["right", "old", "other", None])
         self.assertNotIn("secret", asked[0])
         shape = []
         corpus.known(lambda p, schema, *a: shape.append(schema["properties"]["known"]) or '{"known": []}', "Next.js", [(f, "a?")] * 4)
@@ -576,7 +576,8 @@ class Corpus(unittest.TestCase):
     def test_wordings_are_checked_and_some_are_held_back(self):
         facts = FACTS()
         got, both = corpus.wordings(model, "Next.js", [{**f, "page": 1} for f in facts], "en")
-        self.assertEqual((got[1]["statements"], len(got[1]["questions"])), (["Fixed Next.js cacheLife profile it is 15 minutes.", "S1 Next.js cacheLife profile it is 15 minutes.", "S2 Next.js cacheLife profile it is 15 minutes."], 3))     # the editor's word, then the checks
+        self.assertEqual((got[1]["statements"], len(got[1]["questions"])), (["S0 Next.js cacheLife profile it is 15 minutes.", "S1 Next.js cacheLife profile it is 15 minutes.", "S2 Next.js cacheLife profile it is 15 minutes."], 3))     # the editor's word, then the checks
+        self.assertEqual(corpus.wordings(model, "Next.js", [{**facts[1], "page": 1}], "vi")[0][0]["statements"][0], "Fixed Next.js cacheLife profile it is 15 minutes.")      # the editor's word, not needed in English
         self.assertEqual((got[0]["free"], both), (["F1 Next.js v16.1 request hook how long?", "Q0 Next.js v16.1 request hook what is it?"], [{"question": "Next.js: both?", "facts": [0, 1]}]))
         self.assertEqual(corpus.wordings(model, "Next.js", [{**f, "page": n} for n, f in enumerate(facts)], "en")[1], [])       # not of one page
         used = [{**f, "ident": f"p.{n}", "forms": {"en": w}} for n, (f, w) in enumerate(zip(facts, got), 1)]
@@ -613,9 +614,9 @@ class Corpus(unittest.TestCase):
         kind = lambda said: corpus.rows([{**facts[0], "forms": {"en": {**w, "before": said}}}], [], [], ["en"])[1][0]
         got = kind("old")
         self.assertEqual((got["kind"], got["answers"], got["old"], got["prompt"]), ("update", ["proxy.ts"], "middleware.ts", w["questions"][-1]))
-        self.assertEqual([kind(x)["kind"] for x in ("new", "other")], ["wording", "wording"])
+        self.assertEqual([kind(x)["kind"] for x in ("right", "other")], ["wording", "wording"])
         reply = lambda text: corpus.before(lambda *a: json.dumps({"said": [{"reply": text}]}), "q", facts[0])
-        self.assertEqual([reply(x) for x in ("In `middleware.ts`.", "proxy.ts, once middleware.ts", "I do not know")], ["old", "new", "other"])
+        self.assertEqual([reply(x) for x in ("In `middleware.ts`.", "proxy.ts, once middleware.ts", "I do not know")], ["old", "right", "other"])
         line = "The `middleware` file is deprecated and was renamed to `proxy`."
         ok = lambda answer, old, text=line: corpus._replaces({"answer": answer, "old": old}, text)
         self.assertEqual([ok("proxy", "middleware"), ok("proxy", "edge"), ok("middleware file", "middleware"), ok("proxy", ""), ok("proxy", "middleware", "Use middleware or proxy."), ok("an empty string", "PUBLIC_", "Without PUBLIC_, it replaces them with an empty string.")],
@@ -739,7 +740,7 @@ class Writing(Base):
             got = self.written()
         self.assertEqual({k: got["learnt"][k] for k in ("facts", "found", "out", "known")}, {"facts": 1, "found": 2, "out": 1, "known": 0})
         self.assertIn("it is wrong", [d["why"] for d in self.know.page(self.ident, got["page_list"][0]["sha"])["dropped"]])
-        with mock.patch.object(corpus, "known", lambda ask, subject, asked: ["new" if f["answer"] == answer else "other" for f, _ in asked]):
+        with mock.patch.object(corpus, "known", lambda ask, subject, asked: ["right" if f["answer"] == answer else "other" for f, _ in asked]):
             self.know.write(self.ident, {"languages": ["en"], "subject": "next.js"})
             got = until(lambda: (d := self.know.detail(self.ident)["learnt"]).get("subject") == "next.js" and d, "the new text")
         self.assertEqual((got["facts"], got["known"], got["test"]["stay"]), (1, 1, 1))
