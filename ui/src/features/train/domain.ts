@@ -16,7 +16,14 @@ export interface TrainConfig {
   batch_tokens: number; grad_accum: number; max_len: number; max_steps: number; epochs: number; weight_decay: number; clip: number; seed: number
   eval_every: number; save_every: number; early_stop: { metric: string; patience: number; min_delta: number }; init_from: string | null
 }
-export interface Defaults { config: TrainConfig; limits?: Record<string, unknown>; estimates?: { tok_s?: number | null } }
+/** One setting as the server describes it (serve/train/settings.py): the page draws its field from this. */
+export interface Setting {
+  key: string; group: "targets" | "common" | "advanced" | "other"; type: string; label: string; help: string; min?: number; max?: number; default: unknown
+  choices?: { value: string; label: string; help?: string }[]
+}
+export interface Defaults { config: TrainConfig; settings: Setting[]; estimates?: { tok_s?: number | null } }
+/** What a run with a job's settings comes to. */
+export interface Plan { parts: string[]; steps: number | null; tokens: number | null; seconds: number | null; tok_s: number | null; warnings: { key: string; message: string }[] }
 
 /** Which column holds what: a column of chat messages, or a prompt column and an answer column. */
 export interface Mapping { messages?: string; user?: string; assistant?: string; system?: string }
@@ -54,11 +61,12 @@ export interface Report {
   data?: Provenance[]
   notes?: string | string[] | null
 }
-export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null }
+export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null; trained?: { config: Partial<TrainConfig>; parts: string[] } | null }
 export interface State extends Progress { phase?: string; total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
 /** GET /v1/train/jobs/ID: the summary with its details. `state` stays the job's state; the trainer's own file is `trainer`. */
 export interface JobDetail extends Omit<Summary, "versions"> {
   config: TrainConfig
+  plan?: Plan | null
   data?: DataInfo | null
   prompts?: (string | { prompt: string })[] | null
   metrics?: { train?: number[][]; eval?: number[][] } | null
@@ -136,19 +144,6 @@ export const when = (v: number | string | null | undefined): number | null => {
 export const loss = (v: unknown): string => (isNum(v) ? v.toFixed(3) : NONE)
 export const timeLeft = (seconds: unknown): string => (isNum(seconds) && seconds >= 0 ? duration(seconds < 60 ? seconds : Math.round(seconds / 60) * 60) : NONE)
 
-/** Optimiser steps: the passes over the training tokens, cut at the step limit. */
-export function stepsOf(cfg: TrainConfig, trainTokens: number | null | undefined): number | null {
-  const per = cfg.batch_tokens * cfg.grad_accum
-  const passes = isNum(trainTokens) && trainTokens > 0 && per > 0 && cfg.epochs > 0 ? Math.max(1, Math.ceil((trainTokens * cfg.epochs) / per)) : null
-  if (passes === null) return cfg.max_steps > 0 ? cfg.max_steps : null
-  return cfg.max_steps > 0 ? Math.min(cfg.max_steps, passes) : passes
-}
-/** Seconds of training on this machine, without the checks on the way and the test at the end. */
-export function estimateSeconds(cfg: TrainConfig, trainTokens: number | null | undefined, tokS: number | null | undefined): number | null {
-  const steps = stepsOf(cfg, trainTokens)
-  return steps !== null && isNum(tokS) && tokS > 0 ? (steps * cfg.batch_tokens * cfg.grad_accum) / tokS : null
-}
-
 export interface Curve { steps: number[]; train: (number | null)[]; eval: (number | null)[] }
 /** Both curves on one row of steps, at most `points` of the training ones (the newest is always kept). */
 export function curve(metrics: JobDetail["metrics"], points = 400): Curve {
@@ -223,34 +218,36 @@ export function fieldErrors(e: unknown): Record<string, string> {
 
 /* ---- settings ---- */
 
-export type NumberKey = "epochs" | "rank" | "alpha" | "lr" | "max_len" | "max_steps" | "eval_every" | "patience"
-export const FIELDS: { key: NumberKey; label: string; hint: string; whole: boolean; min: number }[] = [
-  { key: "rank", label: "Rank", hint: "Size of the change. 16 suits most adapters; higher learns more and takes more memory.", whole: true, min: 1 },
-  { key: "alpha", label: "Alpha", hint: "Scale of the change while it trains, usually the rank or twice it.", whole: false, min: 1 },
-  { key: "lr", label: "Learning rate", hint: "How big each step is. About 0.0001.", whole: false, min: 0 },
-  { key: "max_len", label: "Longest example, in tokens", hint: "Longer rows are cut off or left out.", whole: true, min: 64 },
-  { key: "max_steps", label: "Step limit", hint: "It never runs longer than this.", whole: true, min: 1 },
-  { key: "eval_every", label: "Check every, in steps", hint: "How often it is measured on the examples it does not learn from.", whole: true, min: 1 },
-  { key: "patience", label: "Stop early after", hint: "Checks in a row without improvement before it stops by itself.", whole: true, min: 1 },
-]
-export type Typed = Partial<Record<NumberKey, string>>
-export const numberOf = (cfg: TrainConfig, key: NumberKey): number => (key === "patience" ? cfg.early_stop?.patience : cfg[key])
-
-/** The typed text over the saved settings; a field that is not a fitting number is named instead. */
-export function typedConfig(cfg: TrainConfig, typed: Typed, targets: string[]): { config: TrainConfig; errors: Record<string, string> } {
-  const config: TrainConfig = { ...cfg, targets, early_stop: { ...cfg.early_stop } }, errors: Record<string, string> = {}
-  const rules = [{ key: "epochs" as const, whole: false, min: 0.1 }, ...FIELDS]
-  for (const { key, whole, min } of rules) {
-    const text = typed[key]
-    if (text === undefined) continue
-    const v = Number(text)
-    if (!text.trim() || !Number.isFinite(v) || v < min || (whole && !Number.isInteger(v)) || (key === "lr" && v <= 0)) {
-      errors[key] = `Enter ${whole ? "a whole number" : "a number"} ${key === "lr" ? "above 0" : `of at least ${min}`}`
-    } else if (key === "patience") config.early_stop.patience = v
-    else config[key] = v
+/** The config with `early_stop` as dotted keys, which is how the server describes and takes settings. */
+export function flatConfig(cfg: TrainConfig): Record<string, unknown> {
+  const { early_stop, ...rest } = cfg
+  return { ...rest, "early_stop.patience": early_stop?.patience, "early_stop.min_delta": early_stop?.min_delta }
+}
+/** The typed text and picked parts that differ from what is saved. Text that is no number goes as it is: the server names it. */
+export function changesOf(saved: Record<string, unknown>, typed: Record<string, string>, targets: string[] | null): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, text] of Object.entries(typed)) {
+    const v = text.trim() && Number.isFinite(Number(text)) ? Number(text) : text
+    if (v !== saved[key]) out[key] = v
   }
-  if (!targets.length) errors.targets = "Pick at least one kind of layer"
-  return { config, errors }
+  const had = Array.isArray(saved.targets) ? (saved.targets as string[]) : []
+  if (targets && (targets.length !== had.length || targets.some((t) => !had.includes(t)))) out.targets = targets
+  return out
+}
+/** "Attention layers and shared experts": what is trained, inside a sentence or at its start. */
+export const partsText = (parts: string[] | undefined): string =>
+  (parts ?? []).map((p, i) => (i ? p[0].toLowerCase() + p.slice(1) : p)).join(", ").replace(/, ([^,]*)$/, " and $1")
+/** The settings that decide a run, in a line. */
+export const settingsText = (cfg: Partial<TrainConfig>): string =>
+  [cfg.rank != null && `rank ${cfg.rank}`, cfg.alpha != null && `alpha ${cfg.alpha}`, cfg.lr != null && `learning rate ${cfg.lr}`,
+    cfg.epochs != null && `${cfg.epochs} ${cfg.epochs === 1 ? "pass" : "passes"}`, cfg.batch_tokens != null && `batch ${int(cfg.batch_tokens)} tokens${(cfg.grad_accum ?? 1) > 1 ? ` × ${cfg.grad_accum}` : ""}`,
+    cfg.max_len != null && `examples up to ${int(cfg.max_len)} tokens`].filter(Boolean).join(", ")
+/** How long the run is: "About 1h 20m of training, 290 steps at 110 tokens a second". */
+export function planText(plan: Plan): string {
+  if (plan.steps == null) return "No estimate yet: the data is not prepared"
+  const steps = `${int(plan.steps)} ${plan.steps === 1 ? "step" : "steps"}`
+  return plan.seconds == null ? `About ${steps}; no time yet, as no training speed has been measured here`
+    : `About ${timeLeft(Math.max(60, plan.seconds))} of training, ${steps} at ${int(plan.tok_s)} tokens a second`
 }
 
 /** A source row as the chat it will be trained as, for the preview before preparing. */

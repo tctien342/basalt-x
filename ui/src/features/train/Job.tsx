@@ -14,7 +14,7 @@ import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { DataSummary, JobState, Rows, useAct, useOverview } from "./bits"
-import { curve, fromText, isActive, isSetup, jobDetail, loss, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
+import { curve, fromText, isActive, isSetup, jobDetail, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
@@ -165,7 +165,7 @@ function About({ job }: { job: JobDetail }) {
   const cfg = job.config, data = job.data
   const settings: [string, string | number | undefined][] = [
     ["Rank", cfg?.rank], ["Alpha", cfg?.alpha], ["Learning rate", cfg?.lr], ["Passes over the data", cfg?.epochs], ["Step limit", cfg?.max_steps],
-    ["Longest example", cfg?.max_len ? `${int(cfg.max_len)} tokens` : undefined], ["Changes", cfg?.targets?.join(" and ")], ["Started from", cfg?.init_from ?? "the base model"],
+    ["Longest example", cfg?.max_len ? `${int(cfg.max_len)} tokens` : undefined], ["Batch", cfg?.batch_tokens ? `${int(cfg.batch_tokens)} tokens` : undefined], ["Trains", partsText(job.plan?.parts)], ["Started from", cfg?.init_from ?? "the base model"],
   ]
   return (
     <Panel title="Goal" actions={job.adapter ? <Link to="/models/adapters" className="rounded-sm text-sm text-fg-2 underline underline-offset-3 hover:text-fg">Adapter {job.adapter}</Link> : null}>

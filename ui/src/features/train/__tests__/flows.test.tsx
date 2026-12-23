@@ -5,17 +5,25 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { runTool } from "@/features/chat/tools"
+import { toolLine } from "@/features/chat/words"
 import { HubToken } from "@/features/engine/token"
 import ModelsPage from "@/features/models"
-import { detail, overview, REPORT, summary } from "./fixtures"
+import { CONFIG, DEFAULTS, detail, overview, PLAN, REPORT, summary } from "./fixtures"
 
-let writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}
+let writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}, checks: any[] = []
+/** The server's answer to the settings as they are typed. */
+let check: (config: any) => [data: unknown, status?: number] = () => [{ plan: PLAN }]
 const realFetch = globalThis.fetch
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } })
 
 beforeEach(() => {
-  writes = []; reads = {}
+  writes = []; reads = {}; checks = []; check = () => [{ plan: PLAN }]
   globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+    if (path === "/v1/train/jobs/a/check") {
+      const { config } = JSON.parse(String(init.body))
+      checks.push(config)
+      return json(...check(config))
+    }
     if (init.method === "POST") {
       writes.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
       return json(path === "/v1/train/jobs" ? { ...summary("new-job"), state: "draft" } : {})
@@ -75,12 +83,39 @@ describe("training view", () => {
   it("starts or queues from the review", async () => {
     reads["/v1/train"] = overview([summary("a")])
     reads["/v1/train/jobs/a"] = detail("a")
-    reads["/v1/train/defaults"] = { config: detail("a").config, estimates: { tok_s: 900 } }
     open("/models/training/a?step=review")
     expect(await screen.findByText(/1,200 rows/)).toBeDefined()
+    expect(screen.getByText("Attention layers and recurrent (GDN) layers")).toBeDefined()
+    expect(screen.getByText(/rank 16, alpha 32, learning rate 0.0001, 3 passes/)).toBeDefined()
+    expect(screen.getByText(/290 steps at 136 tokens a second/)).toBeDefined()
     await click(button("Queue for tonight"))
     await click(button("Start now"))
     expect(writes.map((w) => w.path)).toEqual(["/v1/train/jobs/a/queue", "/v1/train/jobs/a/start"])
+  })
+  it("draws the settings from the server's description, asks it with every change and saves only what changed", async () => {
+    reads["/v1/train"] = overview([summary("a")])
+    reads["/v1/train/jobs/a"] = detail("a")
+    reads["/v1/train/defaults"] = DEFAULTS
+    check = (c) => c.rank === 99 ? [{ errors: { rank: "a whole number from 1 to 64" }, error: { message: "rank" } }, 400]
+      : [{ plan: { ...PLAN, steps: 111, warnings: c.targets ? [{ key: "targets", message: "Test other languages too." }] : [] } }]
+    const router = open("/models/training/a?step=settings")
+    const head = await screen.findByRole("checkbox", { name: /Output layer/ }) as HTMLInputElement
+    expect([head.checked, (screen.getByRole("checkbox", { name: /Attention layers/ }) as HTMLInputElement).checked]).toEqual([false, true])
+    expect(screen.queryByLabelText("Schedule")).toBeNull()
+    type(screen.getByLabelText("Rank"), "99")
+    expect(await screen.findByText("A whole number from 1 to 64")).toBeDefined()
+    expect(button(/Save and review/).disabled).toBe(true)
+    type(screen.getByLabelText("Rank"), "8")
+    await click(head)
+    type(screen.getByLabelText("Stop early after"), "2")
+    expect(await screen.findByText("Test other languages too.")).toBeDefined()
+    expect(screen.getByText(/111 steps/)).toBeDefined()
+    await waitFor(() => expect(checks.at(-1)).toEqual({ rank: 8, targets: ["attention", "gdn", "lm_head"], "early_stop.patience": 2 }))
+    await waitFor(() => expect(button(/Save and review/).disabled).toBe(false))
+    expect(writes).toHaveLength(0)
+    await click(button(/Save and review/))
+    await waitFor(() => expect(router.state.location.search).toBe("?step=review"))
+    expect(writes).toEqual([{ path: "/v1/train/jobs/a/edit", body: { config: checks.at(-1) } }])
   })
   it("shows every dataset of a set with its licence and origin", async () => {
     const origin = { kind: "model", models: ["gpt-4"], quote: "GPT-4 completions", claude: null }
@@ -118,17 +153,18 @@ describe("training view", () => {
   })
   it("shows a version's report, publishes it and continues from it", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "done", versions: 1 })])
-    reads["/v1/train/jobs/a"] = detail("a", { state: "done", versions: [{ v: 1, step: 300, eval_loss: 1.702, adapter_state: null }] })
+    reads["/v1/train/jobs/a"] = detail("a", { state: "done", versions: [{ v: 1, step: 300, eval_loss: 1.702, adapter_state: null, trained: { parts: ["Shared experts"], config: { rank: 8, lr: 0.0002 } } }] })
     reads["/v1/train/jobs/a/report?v=1"] = REPORT
     open("/models/training/a")
     expect(await screen.findByText(REPORT.recommendation)).toBeDefined()
+    expect(screen.getByText("Trained: Shared experts, with rank 8, learning rate 0.0002.")).toBeDefined()
     expect(screen.getByRole("img", { name: "Adapter better 24, About the same 11, Adapter worse 5" })).toBeDefined()
     await click(button("Publish as testing adapter"))
     expect(writes.at(-1)!.path).toBe("/v1/train/jobs/a/versions/1/publish")
     await click(button("Continue training from here"))
     await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Queue for tonight" }))
     await waitFor(() => expect(writes.at(-1)!.path).toBe("/v1/train/jobs/a/queue"))
-    expect(writes.at(-2)).toMatchObject({ path: "/v1/train/jobs/a/edit", body: { config: { init_from: "v1", rank: 16 } } })
+    expect(writes.at(-2)).toMatchObject({ path: "/v1/train/jobs/a/edit", body: { config: { init_from: "v1" } } })
   })
 })
 
@@ -151,12 +187,34 @@ describe("Hugging Face token", () => {
 describe("chat tool", () => {
   it("changes a training job only after approval", async () => {
     reads["/v1/train/jobs/a"] = detail("a")
-    const asked: string[] = []
-    const run = (answer: boolean) => runTool("control_training", JSON.stringify({ id: "a", action: "queue" }), { approve: async (c) => { asked.push(c.what); return answer } })
+    const asked: string[] = [], details: (string[] | undefined)[] = []
+    const run = (answer: boolean) => runTool("control_training", JSON.stringify({ id: "a", action: "queue" }), { approve: async (c) => { asked.push(c.what); details.push(c.details); return answer } })
     expect(await run(false)).toMatchObject({ declined: true })
     expect(writes).toHaveLength(0)
     expect(await run(true)).toMatchObject({ ok: true })
     expect(asked[0]).toBe("Training job a: Queue the job for tonight.")
     expect(writes[0].path).toBe("/v1/train/jobs/a/queue")
+    expect(details[0]!.slice(0, 2)).toEqual(["Trains: Attention layers and recurrent (GDN) layers",
+      "Settings: rank 16, alpha 32, learning rate 0.0001, 3 passes, batch 1,024 tokens × 4, examples up to 4,096 tokens"])
+    expect(details[0]![2]).toContain("290 steps at 136 tokens a second")
+  })
+  it("reads the options, and sets only a job's settings, without a card", async () => {
+    reads["/v1/train/defaults"] = DEFAULTS
+    reads["/v1/train/jobs/a"] = detail("a")
+    const no = { approve: async () => { throw new Error("no card is expected") } }
+    const options = await runTool("get_training_options", "", no) as any
+    expect([options.settings.length, options.settings[1].max, options.settings[0].choices.length, options.last_tokens_a_second]).toEqual([5, 64, 4, 135.5])
+    // the second read is after the edit
+    let read = 0
+    const faked = globalThis.fetch, warnings = [{ key: "targets", message: "Test other languages too." }]
+    globalThis.fetch = (async (path: string, init: RequestInit = {}) => path === "/v1/train/jobs/a" && read++
+      ? json(detail("a", { config: { ...CONFIG, lr: 0.00005, early_stop: { ...CONFIG.early_stop, patience: 2 } }, plan: { ...PLAN, warnings } })) : faked(path, init)) as typeof fetch
+    const args = { id: "a", config: { lr: 0.00005, "early_stop.patience": 2 } }
+    const got = await runTool("set_training_config", JSON.stringify(args), no) as any
+    expect(writes).toEqual([{ path: "/v1/train/jobs/a/edit", body: { config: args.config } }])
+    expect(got).toMatchObject({ ok: true, old: { lr: 0.0001, "early_stop.patience": 5 }, new: args.config, warnings, estimate: { steps: 290, seconds: 7600 } })
+    expect(toolLine("set_training_config", JSON.stringify(args), got).text).toBe("Set lr to 0.00005, early_stop.patience to 2 for training job a")
+    const job = await runTool("read_training_job", JSON.stringify({ id: "a" }), no) as any
+    expect(job.config.lr).toBe(0.00005)
   })
 })

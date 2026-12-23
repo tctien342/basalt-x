@@ -13,7 +13,7 @@ import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { ago, int, isNum, percent } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { isActive, loss, originText, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
+import { isActive, loss, originText, partsText, settingsText, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
 
 export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const [picked, setPicked] = useState<number | null>(null)
@@ -57,6 +57,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
         {!state && older ? <Button size="sm" disabled={locked} onClick={() => setAsking("rollback")}>Roll back to this</Button> : null}
         {state ? null : <Button size="sm" variant="ghost" disabled={locked} onClick={() => setAsking("delete")}>Delete version</Button>}
       </div>
+      {version.trained ? <p className="num text-sm text-fg-2">Trained: {partsText(version.trained.parts)}, with {settingsText(version.trained.config)}.</p> : null}
       {report ? <ReportView report={report} />
         : feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>No report: {errorText(feed.error)}</ErrorNote>
           : <Skeleton className="h-32" />}
@@ -75,7 +76,7 @@ function Continue({ job, v, onClose, refresh }: { job: JobDetail; v: number; onC
   const go = async (verb: "start" | "queue") => {
     setBusy(true); setError("")
     try {
-      await api.train.act(job.id, "edit", { config: { ...job.config, init_from: `v${v}` } })
+      await api.train.act(job.id, "edit", { config: { init_from: `v${v}` } })
       await api.train.act(job.id, verb)
       toast(verb === "start" ? `Training from version ${v} once the engine is idle` : `Queued a run from version ${v}`)
       refresh(); onClose()

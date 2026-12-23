@@ -5,7 +5,7 @@ import type { EngineSetting, SettingValue } from "@/api/types"
 import { before, change, check } from "@/lib/engineSettings"
 import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
-import { originText, sourceDetail, type SetSource } from "@/features/train/domain"
+import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
 import { downloadSize, inspectHub, isRepo, mib, searchHub } from "./hub"
 
 export type Obj = Record<string, unknown>
@@ -15,7 +15,7 @@ export interface ToolContext { signal?: AbortSignal; approve(change: Change): Pr
 
 const RESULT_MAX = 6000, TEST_DEFAULT_TOKENS = 512, TEST_MAX_TOKENS = 2048
 /** A model card, or twenty search rows, need more room than other results. */
-const LONG_RESULT: Record<string, number> = { search_loras: 12_000, inspect_lora: 12_000, list_adapters: 12_000, get_engine_settings: 16_000, search_datasets: 12_000, inspect_dataset: 14_000, read_training_job: 10_000, create_training_set: 10_000 }
+const LONG_RESULT: Record<string, number> = { search_loras: 12_000, inspect_lora: 12_000, list_adapters: 12_000, get_engine_settings: 16_000, search_datasets: 12_000, inspect_dataset: 14_000, read_training_job: 10_000, create_training_set: 10_000, get_training_options: 12_000 }
 /** What an adapter's status means, said beside it so no model has to guess. */
 const STATUS_MEANS: Record<string, string> = {
   live: "the owner has accepted it: use it when it fits",
@@ -106,6 +106,10 @@ const STRENGTH = { type: "number", minimum: 0, maximum: 4, description: "default
 const ABOUT = { type: "string", maxLength: 500, description: "what the adapter is for, in your own words" }
 const BITS = { type: "integer", enum: [16, 8], description: "how its tables are stored on the cards: 8 takes about half the memory, answers can differ slightly; default 16" }
 const SUBFOLDER = S("folder of the adapter inside the repository, from choices")
+const TRAIN_CONFIG = {
+  type: "object", additionalProperties: { anyOf: [{ type: "number" }, { type: "string" }, { type: "null" }, { type: "array", items: { type: "string" } }] },
+  description: 'only the settings to change, {key: value} with the keys of get_training_options, such as {"targets": ["attention", "gdn"], "rank": 8, "early_stop.patience": 3}',
+}
 const SOURCE: Obj = {
   type: "object", required: ["repo"], properties: {
     repo: S("owner/name of the dataset"), revision: S("the full commit that search_datasets or inspect_dataset returned"), config: S("configuration, from configs"), split: S("split, from splits; default train"),
@@ -196,9 +200,18 @@ export const TOOLS = [
       items: { type: "object", properties: { user: S("the question"), assistant: S("the ideal answer"), system: S("optional system text") }, required: ["user", "assistant"] },
     },
     eval_share: { type: "number", minimum: 0, maximum: 0.5, description: "part held back to check, default 0.1" },
+    config: { ...TRAIN_CONFIG, description: `training settings, ${TRAIN_CONFIG.description}; leave out for the defaults, or with job for the ones it has` },
     job: S("id of a job whose data to replace; name and about may then be left out"),
   }, ["sources"]),
+  fn("get_training_options", "List what a training job can be set to: every setting with its key, what it does, range and default, the parts of the model that can be " +
+    "trained (targets), and the training speed measured last. Read-only. Call it before you choose settings."),
+  fn("set_training_config", "Change the settings of a training job that is not running, at once; it does not start training. Returns old and new values, warnings and the new " +
+    "estimate of steps and time: tell the user the warnings. Targets: attention and gdn (the default) for behaviour and style; shared_expert adds room for style and " +
+    "knowledge; lm_head only when the model writes wrong words or the wrong language, because it moves the score of every word. A small set wants fewer epochs and a lower " +
+    "rank, or it is learned by heart. Nobody knows the best values beforehand: start from the defaults, change little, say when you do not know, and judge by the eval loss " +
+    "and the test of the version.", { id: S("job id"), config: TRAIN_CONFIG }, ["id", "config"]),
   fn("control_training", "Ask the user to approve starting, pausing, resuming or queueing a training job, or taking it out of the night queue. " +
+    "The card for a start shows what is trained, the settings, the steps and the expected time. " +
     "While it trains the engine sleeps; your next request wakes it and pauses the training.", {
     id: S("job id"), action: { type: "string", enum: Object.keys(TRAIN_ACTIONS) },
   }, ["id", "action"]),
@@ -657,8 +670,17 @@ const inspectDataset: Run = async (a, { signal }) => {
   return { ...d, configs: list(d.configs).slice(0, 40), preview: list(d.preview).slice(0, 4).map((x) => rowText(x, 300)) }
 }
 
+/** What a run trains, with which settings and for how long, a line each, for an approval. */
+function runDetails(job: Obj, estimate = true): string[] {
+  const plan = isObj(job.plan) ? (job.plan as unknown as Plan) : null
+  if (!plan) return []
+  const from = obj(job.config).init_from
+  return [`Trains: ${partsText(plan.parts)}${from ? `, going on from version ${String(from)}` : ""}`, `Settings: ${settingsText(obj(job.config))}`,
+    ...(estimate ? [planText(plan)] : []), ...plan.warnings.map((w) => w.message)]
+}
+
 const createTrainingSet: Run = async (a, { signal, approve }) => {
-  const asked = keep(a, ["job", "name", "about", "sources", "rows", "eval_share"])
+  const asked = keep(a, ["job", "name", "about", "config", "sources", "rows", "eval_share"])
   const checked = await http(url.train.planSet(), asked, signal)
   if (!checked.ok) return badFields(checked)
   // what is approved is what was checked: the same commits, configs and mappings
@@ -668,7 +690,8 @@ const createTrainingSet: Run = async (a, { signal, approve }) => {
   const size = sources.reduce((n, s) => n + (s.bytes ?? 0), 0), written = Number(plan.written) || 0
   const what = `${plan.job ? `Replace the data of training job ${String(plan.name)}` : `Make training job ${String(plan.name)}`} with rows from ${sources.length} ${sources.length === 1 ? "dataset" : "datasets"}, `
     + `at most ${mib(size)} MiB to download. ${Math.round(Number(plan.eval_share) * 100)}% is held back to check. Training does not start.`
-  const details = [...sources.map((s) => `${s.repo}: ${sourceDetail(s)}`), ...(written ? [`${int(written)} ${written === 1 ? "row" : "rows"} written by the model in this chat`] : [])]
+  const details = [...sources.map((s) => `${s.repo}: ${sourceDetail(s)}`), ...(written ? [`${int(written)} ${written === 1 ? "row" : "rows"} written by the model in this chat`] : []),
+    ...(isObj(a.config) ? runDetails(plan, false) : [])]
   if (!(await approve({ what, details, path: url.train.sets(), body }))) return DECLINED
   const r = await http(url.train.sets(), body, signal)
   if (!r.ok) return badFields(r)
@@ -681,7 +704,7 @@ const createTrainingSet: Run = async (a, { signal, approve }) => {
       const d = obj(got.data)
       if (d.state === "preparing") continue
       if (d.state !== "ready") return { ok: false, id, name: d.name, state: d.state, error: String(d.why || "no usable rows"), message: "The job is kept as a draft: call again with job to change its sources." }
-      return { ok: true, id, name: d.name, state: d.state, data: dataSlim(d.data) }
+      return { ok: true, id, name: d.name, state: d.state, config: flatConfig(obj(d.config) as unknown as TrainConfig), plan: d.plan, data: dataSlim(d.data) }
     }
   } catch (e) {
     if ((e as Error).name !== "AbortError") throw e
@@ -695,14 +718,36 @@ const readTrainingJob: Run = async (a, { signal }) => {
   if (!r.ok) return bad(r)
   const d = obj(r.data), metrics = obj(d.metrics)
   const rest = obj(cut({
-    ...jobSlim(d), about: d.about, config: d.config,
+    ...jobSlim(d), about: d.about,
     newest_loss: list(metrics.train).at(-1), eval_losses: list(metrics.eval).slice(-5),
     versions: list(d.versions).slice(-5).map((v) => {
       const x = obj(v), report = obj(x.report)
-      return { ...keep(x, ["v", "step", "eval_loss", "adapter_state"]), ...keep(report, ["judge", "regression", "recommendation"]) }
+      return { ...keep(x, ["v", "step", "eval_loss", "adapter_state"]), trained: partsText((x.trained as { parts?: string[] } | null)?.parts), ...keep(report, ["judge", "regression", "recommendation"]) }
     }),
   }))
-  return fit({ ...rest, data: dataSlim(d.data) }, LONG_RESULT.read_training_job)
+  // (`cut` rounds: a learning rate would read 0)
+  return fit({ ...rest, config: flatConfig(obj(d.config) as unknown as TrainConfig), plan: d.plan, data: dataSlim(d.data) }, LONG_RESULT.read_training_job)
+}
+
+const getTrainingOptions: Run = async (_a, { signal }) => {
+  const r = await http(url.train.defaults(), undefined, signal)
+  if (!r.ok) return bad(r)
+  const d = obj(r.data)
+  return { settings: list(d.settings).map((s) => keep(obj(s), ["key", "label", "help", "type", "min", "max", "default", "choices"])), last_tokens_a_second: obj(d.estimates).tok_s ?? null }
+}
+
+const setTrainingConfig: Run = async (a, { signal }) => {
+  if (typeof a.id !== "string" || !a.id) return { error: "id is required" }
+  if (!isObj(a.config) || !Object.keys(a.config).length) return { error: "config: an object {key: value} with the settings to change" }
+  const before = await http(url.train.job(a.id), undefined, signal)
+  if (!before.ok) return bad(before)
+  const r = await http(url.train.act(a.id, "edit"), { config: a.config }, signal)
+  if (!r.ok) return badFields(r)
+  const after = await http(url.train.job(a.id), undefined, signal)
+  if (!after.ok) return bad(after)
+  const was = flatConfig(obj(obj(before.data).config) as unknown as TrainConfig), d = obj(after.data), is = flatConfig(obj(d.config) as unknown as TrainConfig)
+  const moved = Object.keys(is).filter((k) => JSON.stringify(is[k]) !== JSON.stringify(was[k])), { warnings, ...estimate } = obj(d.plan)
+  return { ok: true, id: a.id, name: d.name, state: d.state, old: keep(was, moved), new: keep(is, moved), warnings, estimate }
 }
 
 const controlTraining: Run = async (a, { signal, approve }) => {
@@ -712,7 +757,8 @@ const controlTraining: Run = async (a, { signal, approve }) => {
   const found = await http(url.train.job(id), undefined, signal)
   if (!found.ok) return bad(found)
   const name = String(obj(found.data).name ?? id), path = url.train.act(id, action)
-  if (!(await approve({ what: `Training job ${name}: ${TRAIN_ACTIONS[action]}`, path, body: {} }))) return DECLINED
+  const details = action === "start" || action === "queue" || action === "resume" ? runDetails(obj(found.data)) : []
+  if (!(await approve({ what: `Training job ${name}: ${TRAIN_ACTIONS[action]}`, ...(details.length ? { details } : {}), path, body: {} }))) return DECLINED
   const r = await http(path, {}, signal)
   return r.ok ? { ok: true, name, action, job: jobSlim(r.data) } : bad(r)
 }
@@ -779,6 +825,7 @@ const RUN: Record<string, Run> = {
   update_alias: updateAlias, delete_alias: deleteAlias, test_alias: testAlias, suggest_test_prompts: suggestTestPrompts,
   list_skills: listSkills, add_skill: addSkill, search_skills: searchSkills,
   list_training_jobs: listTrainingJobs, read_training_job: readTrainingJob, control_training: controlTraining,
+  get_training_options: getTrainingOptions, set_training_config: setTrainingConfig,
   search_datasets: searchDatasets, inspect_dataset: inspectDataset, create_training_set: createTrainingSet,
   search_loras: searchLoras, inspect_lora: inspectLora, add_lora: addLora, set_lora: setLora, remove_lora: removeLora,
 }

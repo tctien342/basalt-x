@@ -14,9 +14,8 @@ import { usePoll } from "@/lib/usePoll"
 import { JobState, useAct, useOverview } from "./bits"
 import { DataStep } from "./DataStep"
 import {
-  estimateSeconds, fieldErrors, FIELDS, numberOf, promptText, stepsOf, timeLeft, typedConfig,
-  type Defaults, type JobDetail, type NumberKey, type TrainConfig, type Typed,
-  fromText,
+  changesOf, fieldErrors, flatConfig, fromText, partsText, planText, promptText, settingsText,
+  type Defaults, type JobDetail, type Plan, type Setting, type TrainConfig,
 } from "./domain"
 import { TestStep } from "./TestStep"
 import { useUnsaved } from "./unsaved"
@@ -91,75 +90,81 @@ function Goal({ job, refresh }: { job: JobDetail | null; refresh(): void }) {
   )
 }
 
-export function useDefaults() {
+function useDefaults() {
   return usePoll("train-defaults", async () => (await api.train.defaults()) as Defaults, { intervalMs: 600_000 })
 }
 /** The job's settings over the server's defaults. */
-export const settled = (job: JobDetail, defaults: Defaults): TrainConfig => ({ ...defaults.config, ...job.config, early_stop: { ...defaults.config.early_stop, ...job.config?.early_stop } })
+const settled = (job: JobDetail, defaults: Defaults | undefined): TrainConfig => ({ ...defaults?.config, ...job.config, early_stop: { ...defaults?.config.early_stop, ...job.config?.early_stop } })
 
-export function Estimate({ cfg, job, tokS }: { cfg: TrainConfig; job: JobDetail; tokS: number | null | undefined }) {
-  const steps = stepsOf(cfg, job.data?.train_tokens ?? job.data?.tokens), seconds = estimateSeconds(cfg, job.data?.train_tokens ?? job.data?.tokens, tokS)
+/** How long the run is, and what in its settings asks for a second look. */
+export function PlanView({ plan }: { plan: Plan | null | undefined }) {
+  if (!plan) return null
   return (
-    <p className="num text-sm text-fg-2">
-      {seconds !== null ? <>About <strong className="font-semibold text-fg">{timeLeft(Math.max(60, seconds))}</strong> of training on this machine</> : "No time estimate yet"}
-      {steps !== null ? <span className="text-fg-3">, {int(steps)} steps{seconds !== null ? ` at ${tokens(tokS)} tokens a second` : ""}</span> : null}
-      <span className="block text-fg-3">Without the checks on the way and the test at the end. Pauses for your requests come on top.</span>
-    </p>
+    <div className="flex flex-col gap-1 text-sm">
+      <p className="num text-fg-2">{planText(plan)}<span className="block text-fg-3">Without the checks on the way and the test at the end. Pauses for your requests come on top.</span></p>
+      {plan.warnings.length ? <ul aria-label="Worth a look" className="flex flex-col gap-1 text-warn">{plan.warnings.map((w) => <li key={w.key}>{w.message}</li>)}</ul> : null}
+    </div>
   )
 }
 
-const TARGETS = [["attention", "Attention layers"], ["gdn", "Recurrent (GDN) layers"]] as const
-
 function Settings({ job, refresh, next }: { job: JobDetail; refresh(): void; next(): void }) {
   const defaults = useDefaults()
-  const [typed, setTyped] = useState<Typed>({}), [targets, setTargets] = useState<string[] | null>(null)
+  const [typed, setTyped] = useState<Record<string, string>>({}), [targets, setTargets] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
-  const dirty = Object.keys(typed).length > 0 || targets !== null
-  const { saved, dialog } = useUnsaved(dirty)
+  const saved = flatConfig(settled(job, defaults.data)), picked = targets ?? (saved.targets as string[] | undefined) ?? []
+  const changes = changesOf(saved, typed, targets), dirty = Object.keys(changes).length > 0
+  // The server knows the ranges, what fits together and how long it takes: it is asked with every change.
+  const tried = usePoll(`train-check-${job.id}`, async () => (await api.train.act(job.id, "check", { config: changes })) as { plan?: Plan },
+    { key: JSON.stringify([job.updated, changes]), intervalMs: 600_000, active: !!defaults.data })
+  const { saved: leave, dialog } = useUnsaved(dirty)
   if (!defaults.data) {
     return <Panel title="Settings">{defaults.error ? <ErrorNote action={<Button size="sm" onClick={defaults.refresh}>Retry</Button>}>The defaults could not be read: {errorText(defaults.error)}</ErrorNote> : <Skeleton className="h-40" />}</Panel>
   }
-  const now = settled(job, defaults.data), picked = targets ?? now.targets ?? []
-  const { config, errors } = typedConfig(now, typed, picked)
-  const wrong = Object.keys(errors).length > 0
+  const errors = { ...refused, ...fieldErrors(tried.error) }, wrong = Object.keys(fieldErrors(tried.error)).length > 0
+  const described = defaults.data.settings, parts = described.find((s) => s.key === "targets")
   const save = async () => {
     setBusy(true); setError(""); setRefused({})
     try {
-      await api.train.act(job.id, "edit", { config })
-      refresh()
-      await saved(next)
+      if (dirty) { await api.train.act(job.id, "edit", { config: changes }); refresh() }
+      await leave(next)
     } catch (e) {
       setRefused(fieldErrors(e)); setError(errorText(e))
     } finally {
       setBusy(false)
     }
   }
-  const number = (key: NumberKey, label: string, hint: string, className?: string) => (
-    <Field key={key} label={label} hint={hint} error={errors[key] ?? refused[key]} className={className}>
-      {(c) => <Input {...c} inputMode="decimal" className="num w-40" value={typed[key] ?? String(numberOf(now, key) ?? "")} onChange={(e) => setTyped({ ...typed, [key]: e.target.value })} />}
-    </Field>
+  const fields = (group: Setting["group"]) => (
+    <div className="grid gap-4 sm:grid-cols-2">
+      {described.filter((s) => s.group === group).map((s) => (
+        <Field key={s.key} label={s.label} error={errors[s.key] && errors[s.key][0].toUpperCase() + errors[s.key].slice(1)} hint={saved[s.key] === s.default && !(s.key in changes) ? s.help : `${s.help} Default ${String(s.default)}.`}>
+          {(c) => <Input {...c} inputMode="decimal" className="num w-40" value={typed[s.key] ?? String(saved[s.key] ?? "")} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }} />}
+        </Field>
+      ))}
+    </div>
   )
   return (
-    <Panel title="Settings" note="The defaults suit this machine">
+    <Panel title="Settings" note="The defaults are a sound start">
       <form onSubmit={(e) => { e.preventDefault(); if (!wrong && !busy) void save() }} className="flex flex-col gap-4">
-        {number("epochs", "Passes over the data", "More passes learn the examples better, and can learn them too well. It stops by itself when it gets no better.")}
-        <Estimate cfg={wrong ? now : config} job={job} tokS={defaults.data.estimates?.tok_s} />
-        <details className="group border-t border-line pt-1">
-          <summary className="flex min-h-9 items-center gap-2 font-medium text-fg-2"><IconChevronRight aria-hidden="true" className="size-4 text-fg-3 transition-transform group-open:rotate-90" />Advanced</summary>
-          <div className="grid gap-4 pt-2 sm:grid-cols-2">
-            {FIELDS.map((f) => number(f.key, f.label, f.hint))}
-            <fieldset className="min-w-0">
-              <legend className="text-sm font-medium text-fg-2">What the adapter changes</legend>
-              {TARGETS.map(([id, label]) => (
-                <label key={id} className="flex min-h-7.5 items-center gap-2">
-                  <input type="checkbox" className="size-4 accent-fg" checked={picked.includes(id)} onChange={(e) => setTargets(e.target.checked ? [...picked, id] : picked.filter((t) => t !== id))} />
-                  {label}
+        {parts ? (
+          <fieldset className="min-w-0">
+            <legend className="text-sm font-medium text-fg-2">{parts.label}</legend>
+            <div className="mt-1 grid gap-x-4 sm:grid-cols-2">
+              {(parts.choices ?? []).map((c) => (
+                <label key={c.value} className="flex min-h-9 items-start gap-2 py-1.5">
+                  <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-fg" checked={picked.includes(c.value)} onChange={(e) => { setTargets(e.target.checked ? [...picked, c.value] : picked.filter((t) => t !== c.value)); setRefused({}) }} />
+                  <span>{c.label}<span className="block text-sm text-fg-3">{c.help}</span></span>
                 </label>
               ))}
-              {errors.targets ?? refused.targets ? <p role="alert" className="text-sm text-err">{errors.targets ?? refused.targets}</p> : null}
-            </fieldset>
-          </div>
+            </div>
+            {errors.targets ? <p role="alert" className="text-sm text-err">{picked.length ? errors.targets : "Pick at least one part"}</p> : null}
+          </fieldset>
+        ) : null}
+        <div className="border-t border-line pt-4">{fields("common")}</div>
+        <details className="group border-t border-line pt-1">
+          <summary className="flex min-h-9 items-center gap-2 font-medium text-fg-2"><IconChevronRight aria-hidden="true" className="size-4 text-fg-3 transition-transform group-open:rotate-90" />Advanced</summary>
+          <div className="pt-2">{fields("advanced")}</div>
         </details>
+        {wrong ? null : <PlanView plan={tried.data?.plan ?? job.plan} />}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
         <div className="flex justify-end gap-2">
           {dirty ? <Button onClick={() => { setTyped({}); setTargets(null); setRefused({}); setError("") }}>Discard</Button> : null}
@@ -172,8 +177,7 @@ function Settings({ job, refresh, next }: { job: JobDetail; refresh(): void; nex
 }
 
 function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step: Step): void }) {
-  const defaults = useDefaults(), overview = useOverview(), { act, busy } = useAct(refresh)
-  const cfg = defaults.data ? settled(job, defaults.data) : job.config
+  const overview = useOverview(), { act, busy } = useAct(refresh), cfg = job.config
   const rows = job.data?.rows ?? 0, prompts = (job.prompts ?? []).map(promptText).filter(Boolean).length
   const night = overview.data?.window, ready = job.state === "ready"
   const facts: [string, ReactNode, Step][] = [
@@ -181,7 +185,8 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
     ["Goal", <span className="whitespace-pre-wrap">{job.about}</span>, "goal"],
     ["Data", rows ? `${int(rows)} rows, ${tokens(job.data?.tokens)} tokens${fromText(job.data) && `,${fromText(job.data)}`}` : "Not prepared yet", "data"],
     ["Test set", prompts ? `${int(prompts)} prompts` : "No prompts of its own", "test"],
-    ["Settings", cfg?.rank ? `${cfg.epochs} passes, rank ${cfg.rank}, learning rate ${cfg.lr}` : "The defaults", "settings"],
+    ["Trains", partsText(job.plan?.parts), "settings"],
+    ["Settings", <span className="num inline-block first-letter:uppercase">{settingsText(cfg)}</span>, "settings"],
   ]
   return (
     <Panel title="Review" actions={<JobState state={job.state} mode={job.mode} className="text-sm" />}>
@@ -194,7 +199,7 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
           </div>
         ))}
       </dl>
-      {cfg?.rank ? <div className="mt-3"><Estimate cfg={cfg} job={job} tokS={defaults.data?.estimates?.tok_s} /></div> : null}
+      <div className="mt-3"><PlanView plan={job.plan} /></div>
       <p className="mt-3 text-sm text-pretty text-fg-3">
         It starts once the engine is idle, and while it trains the engine sleeps. A request wakes it: training pauses and goes on once the engine has been idle again.
         {night ? ` Queued jobs start between ${night.start} and ${night.end} (${night.tz}).${night.enabled ? "" : " The night queue is off at the moment."}` : ""}

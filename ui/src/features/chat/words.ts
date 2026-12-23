@@ -96,6 +96,11 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
       const set = String(r.name ?? a.name ?? a.job ?? ""), rows = isObj(r.data) ? (Number(r.data.train) || 0) + (Number(r.data.eval) || 0) : 0
       return ["Making a training set", `make training set ${set}`, r.state === "preparing" ? `Training set ${set} is still being prepared` : `Made training set ${set} with ${count(rows, "row")}`]
     }
+    case "get_training_options": return ["Looking up the training settings", "look up the training settings", `Looked up ${count(r.settings, "training setting")}`]
+    case "set_training_config": {
+      const moved = isObj(r.new) ? Object.entries(r.new).map(([k, v]) => `${k} to ${Array.isArray(v) ? v.join(" + ") : String(v)}`) : []
+      return ["Setting up a training job", "set up the training job", moved.length ? `Set ${moved.join(", ")} for training job ${String(r.name ?? id)}` : `Changed nothing in training job ${String(r.name ?? id)}`]
+    }
     case "control_training": {
       const [running, asked, done] = TRAIN_WORDS[String(a.action)] ?? ["change a training job", "change a training job", "Changed training job"]
       return [`Waiting to ${running}`, asked, `${done} ${String(r.name ?? id)}`]
@@ -118,7 +123,7 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "create_training_set"])
+const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "create_training_set", "set_training_config"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)

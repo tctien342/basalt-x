@@ -4,12 +4,15 @@ LoRA training on the machine itself, as a fourth view of the Models page: `/mode
 `/models/training/new` and `/models/training/:id` (the setup until the first run, `?step=goal|data|test|settings|review`; then
 the run, its loss, versions and reports). The server side is `serve/train`; a server without `/v1/train` gets an empty state.
 
-- `domain.ts`: the server's shapes and everything without React (states and their actions, time estimate, chart rows).
+- `domain.ts`: the server's shapes and everything without React (states and their actions, the settings in words, chart rows).
 - `List.tsx` jobs and queue, `Setup.tsx` + `DataStep.tsx` + `TestStep.tsx` the five steps, `Job.tsx` the run,
   `Versions.tsx` test reports, publish, continue and roll back. `bits.tsx` is shared, `unsaved.tsx` asks before typed text is left.
+- The settings step draws its fields from the server's list (`/v1/train/defaults`, `serve/train/settings.py`) and asks
+  `jobs/ID/check` with every change for errors, warnings and the estimate; no range or formula is kept here. It saves only what changed.
 - Writes: only `/v1/train/...`. Publishing a version goes through the adapter library on the server, hidden while testing.
 - Related: the Hugging Face token is on the Engine page (`features/engine/token.tsx`); the chat can list, read and, after
-  approval, start, pause, resume and queue jobs (`features/chat/tools.ts`).
+  approval, start, pause, resume and queue jobs (`features/chat/tools.ts`), and read and change a job's settings
+  (`get_training_options`, `set_training_config`, at once). The card for a start shows parts, settings, steps, time and warnings.
 - The chat also makes training sets: `search_datasets`, `inspect_dataset`, `create_training_set` (one approval, several datasets, then the
   prepared job; not the training). The page shows such a set's datasets with licence, revision and origin (`Sources` in `bits.tsx`), as it
   does for a single import; it does not edit one.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
-import { asTurns, curve, estimateSeconds, guessMapping, isSetup, jobDetail, mappingReady, rowLines, stepsOf, typedConfig, verbsOf } from "../domain"
-import { CONFIG } from "./fixtures"
+import { asTurns, changesOf, curve, flatConfig, guessMapping, isSetup, jobDetail, mappingReady, partsText, planText, rowLines, settingsText, verbsOf } from "../domain"
+import { CONFIG, PLAN } from "./fixtures"
 
 describe("training jobs", () => {
   it("reads the job's state beside the trainer's state file, under either name", () => {
@@ -18,18 +18,20 @@ describe("training jobs", () => {
     expect(verbsOf("queued", "night")[0]).toBe("start")
     expect(verbsOf("queued", "now")).toEqual(["unqueue", "duplicate"])      // already started: no second Start now
   })
-  it("estimates from the passes over the data, cut at the step limit", () => {
-    expect(stepsOf(CONFIG, 409_600)).toBe(300)
-    expect(stepsOf({ ...CONFIG, max_steps: 100 }, 409_600)).toBe(100)
-    expect(stepsOf(CONFIG, null)).toBe(2000)
-    expect(estimateSeconds(CONFIG, 409_600, 1024)).toBe(1200)
-    expect(estimateSeconds(CONFIG, 409_600, null)).toBeNull()
+  it("sends only the settings that differ, and text that is no number as it is", () => {
+    const saved = flatConfig(CONFIG)
+    expect(saved).toMatchObject({ "early_stop.patience": 5, rank: 16 })
+    expect("early_stop" in saved).toBe(false)
+    expect(changesOf(saved, { rank: "8", lr: "1e-4", epochs: "", "early_stop.patience": "3" }, ["gdn", "attention"])).toEqual({ rank: 8, epochs: "", "early_stop.patience": 3 })
+    expect(changesOf(saved, {}, ["attention", "lm_head"])).toEqual({ targets: ["attention", "lm_head"] })
+    expect(changesOf(saved, {}, [])).toEqual({ targets: [] })
   })
-  it("names a setting that is not a fitting number and keeps the rest", () => {
-    const got = typedConfig(CONFIG, { rank: "8", lr: "0", max_steps: "1.5", patience: "3", epochs: "" }, ["gdn"])
-    expect(Object.keys(got.errors).sort()).toEqual(["epochs", "lr", "max_steps"])
-    expect(got.config).toMatchObject({ rank: 8, targets: ["gdn"], early_stop: { patience: 3, metric: "eval_loss" }, max_steps: 2000 })
-    expect(typedConfig(CONFIG, {}, []).errors.targets).toBeDefined()
+  it("says what is trained, with which settings and for how long", () => {
+    expect(partsText(["Attention layers", "Recurrent (GDN) layers", "Shared experts"])).toBe("Attention layers, recurrent (GDN) layers and shared experts")
+    expect(settingsText(CONFIG)).toBe("rank 16, alpha 32, learning rate 0.0001, 3 passes, batch 1,024 tokens × 4, examples up to 4,096 tokens")
+    expect(planText(PLAN)).toMatch(/^About 2.* of training, 290 steps at 136 tokens a second$/)
+    expect(planText({ ...PLAN, seconds: null, tok_s: null })).toContain("no training speed has been measured here")
+    expect(planText({ ...PLAN, steps: null })).toContain("not prepared")
   })
   it("guesses the columns and shows a row as the chat it becomes", () => {
     expect(guessMapping(["id", "messages"])).toEqual({ messages: "messages" })
