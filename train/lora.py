@@ -114,7 +114,9 @@ class Lora:
         for k in mine:
             next(flat).copy_(tensors[k])
 
-    def save_peft(self, folder: Path, base: str) -> None:
+    FILES = ("adapter_config.json", "adapter_model.safetensors")
+
+    def export(self, folder: Path, base: str) -> None:
         """A PEFT folder, complete or absent: adapter_config.json and adapter_model.safetensors."""
         folder.mkdir(parents=True, exist_ok=True)
         names = [("shared_expert." if g == "shared_expert" else "") + n for g in self.groups for n in GROUPS[g]]
@@ -126,5 +128,5 @@ class Lora:
         os.replace(tmp, folder / "adapter_model.safetensors")
         (folder / "adapter_config.json").write_text(json.dumps(conf, indent=1), encoding="utf-8")
 
-    def load_peft(self, folder: Path) -> None:
+    def start_from(self, folder: Path) -> None:
         self.load(load_file(str(folder / "adapter_model.safetensors")))

@@ -91,8 +91,9 @@ class Rows:
         return sum(len(r) for r in self.ids)
 
 
-def load_rows(path: Path, chat: Chat, max_len: int, check=None) -> Rows:
-    """The usable rows of a .jsonl file, in its order."""
+def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = False) -> Rows:
+    """The usable rows of a .jsonl file, in its order. A row with `"neutral": true` has nothing to learn, the model shall answer as before
+    (`neutral`: this job uses them)."""
     out = Rows([], [], {}, 0)
     if not path.is_file():
         return out
@@ -105,6 +106,11 @@ def load_rows(path: Path, chat: Chat, max_len: int, check=None) -> Rows:
             try:
                 row = json.loads(line)
                 ids, learn = chat.encode(row if isinstance(row, dict) else {})
+                if isinstance(row, dict) and row.get("neutral"):
+                    if not neutral:
+                        raise RowError("a neutral row: only ple_rows uses them")
+                    learn = [False] * len(ids)
+                    ids, learn = ids[:max_len], learn[:max_len]
                 if len(ids) > max_len:
                     ids, learn = ids[:max_len], learn[:max_len]
                     if not any(learn):

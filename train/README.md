@@ -12,6 +12,11 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 - `lora.py`: the LoRA layers, PEFT folders out and in, always in the checkpoint's value-head order. `targets`: `attention`, `gdn` (the
   defaults), `shared_expert` (its gate, up and down projections in every layer) and `lm_head`. A card's thread has its own copies of the weights
   for a micro-batch, and their gradients are added up at its end: two threads on one leaf can lock PyTorch up.
+- `ple.py`: `targets: ["ple_rows"]`, alone: instead of a LoRA, rows of the n-gram table, a knowledge pack. Trained are the rows that the answers in
+  `train.jsonl` can depend on (at most `max_rows`, the most read first), as differences from the stock rows in RAM. The model reads them
+  encoded as Q8_0, so a version (`pack.plepatch`, the format of `serve/engine/ple_pack_file.py`) holds what was evaluated. The loss is that of the
+  answers plus `kl` times the mean KL to the stock model at every other position; rows with `"neutral": true` have such positions only. That
+  takes a second forward pass. The backward pass ends at the layer that reads the table.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. At the start of a job all experts (50 GB) go into
   the page cache when 12 GiB of RAM stay available beside them; otherwise they come from the disk as needed.
@@ -22,7 +27,7 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 
 The server writes `job.json`, `data/train.jsonl`, `data/eval.jsonl` (rows `{"messages": [...]}`) and `control` (`run`, `pause`, `stop`; read four
 times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, `log.txt`, `checkpoints/step-N/`, `checkpoints/best/` and `versions/vN/`
-(PEFT folder and `report.json`). The keys of `job.json` and their defaults are `DEFAULTS` in `run.py`; `base` is the pack's path,
+(PEFT folder or `pack.plepatch`, and `report.json`). The keys of `job.json` and their defaults are `DEFAULTS` in `run.py`; `base` is the pack's path,
 `expert_profile` (optional) the release's profile, which says which experts the cards should hold.
 
 - **pause** ends the process (exit code 0) after a checkpoint of that very point, gradients gathered so far included; starting it again with `run` in
@@ -56,7 +61,7 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 ## Tests
 
 `CUDA_VISIBLE_DEVICES= python -m pytest train/tests` in the trainer's venv, no GPU. `test_model.py` compares the loss and every LoRA gradient with transformers'
-`qwen4_exp` on a small random model. `BASALT_TRAIN_PACK=FILE` adds the tests that read a real pack's template and tokenizer.
+`qwen4_exp` on a small random model. `test_ple.py` does so for the table's rows. `BASALT_TRAIN_PACK=FILE` adds the tests that read a real pack's template and tokenizer.
 
 ## Checked against the engine (2026-12-22, IQ3_S pack)
 

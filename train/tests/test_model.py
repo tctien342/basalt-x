@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import torch
 
+from serve.engine.ple_pack_file import q8_0_encode
 from train.experts_torch import TorchExperts
 from train.lora import Lora, stem
 from train.model import PARK_CHUNK, Batch, FlashNext, Parking, gated_delta, ngram_rows
@@ -73,6 +74,13 @@ class TinyPack:
     def dense(self, name, dtype=torch.float32, device="cpu"):
         return self.t[name].to(device, torch.float32)
 
+    def ple_raw(self, uniq):
+        return q8_0_encode(self.ple_rows(uniq).numpy())
+
+    def ple_table(self):
+        return {"rows": sum(self.cfg.ple_vocab), "width": self.ple_rows(np.zeros(1, np.int64)).shape[1], "type": "Q8_0",
+                "multipliers": list(self.cfg.ple_mult), "head_sizes": list(self.cfg.ple_vocab), "sample_sha256": ""}
+
     def ple_rows(self, rows):
         return self.sd[f"model.layers.{self.cfg.ple_layer}.ple.ple_embedding.ngram_embedding.weight"][torch.from_numpy(rows)]
 
@@ -89,7 +97,7 @@ def models():
     c = Qwen4ExpTextConfig(vocab_size=300, hidden_size=64, num_hidden_layers=8, num_attention_heads=4, num_key_value_heads=2, head_dim=32,
                            linear_key_head_dim=8, linear_value_head_dim=8, linear_num_key_heads=4, linear_num_value_heads=12,
                            moe_intermediate_size=24, shared_expert_intermediate_size=24, num_experts=16, num_experts_per_tok=3,
-                           hc_count=4, hc_lowrank=8, ple_layer_ids=[2], ple_embed_dim=64, heads_per_ngram=2, ngram_vocab_size_base=200,
+                           hc_count=4, hc_lowrank=8, ple_layer_ids=[2], ple_embed_dim=128, heads_per_ngram=2, ngram_vocab_size_base=200,
                            split_ngram_parts=1, indexer_n_heads=8, indexer_kv_heads=1, indexer_head_dim=16, indexer_budget=32,
                            indexer_compress_ratio=4, eos_token_id=7, output_gate_type="sigmoid", max_position_embeddings=512,
                            rope_parameters={"rope_type": "default", "rope_theta": 1e4, "partial_rotary_factor": 0.25,
@@ -148,7 +156,7 @@ def test_against_transformers(models, groups, trained):
         total.backward()
         for t in lora.parameters():
             t.grad = None
-        assert mine.step(b, 0.5) == pytest.approx(float(total.detach()), rel=1e-6)
+        assert mine.step(b, 0.5)[0] == pytest.approx(float(total.detach()), rel=1e-6)
         assert len(lora.p) == sum(COUNT[x] for x in groups)
         apart = 0.0
         for key, (a, bb) in lora.p.items():
@@ -241,7 +249,7 @@ def test_parts_change_nothing(models, groups):
         for m in (one, two):
             for t in lora.parameters():
                 t.grad = None
-            total = m.step(b, 1.0)
+            total, _ = m.step(b, 1.0)
             seen.append((total, m.losses(m.forward(b), b, top=True)[2], [t.grad.clone() for t in lora.parameters()]))
         assert seen[0][0] == pytest.approx(seen[1][0], rel=1e-6)
         torch.testing.assert_close(seen[0][1][0], seen[1][1][0], atol=1e-4, rtol=1e-4)

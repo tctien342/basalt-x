@@ -8,12 +8,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
 
 import model_file
 from serve.engine.lora import Geometry, gdn_index
+from serve.engine.ple_pack_file import table_identity
 from train.dequant import dequantize, row_bytes
 
 
@@ -201,9 +203,20 @@ class Pack:
     def ple_rows(self, rows: np.ndarray) -> torch.Tensor:
         """The table's rows, [..., row width] f32: read on demand, the table is 54 GB."""
         t = self.tensors["per_layer_token_embd.weight"]
+        uniq, back = np.unique(rows.reshape(-1), return_inverse=True)
+        vals = dequantize(torch.from_numpy(self.ple_raw(uniq)).reshape(-1), int(t["type_id"]), (uniq.size, int(t["shape"][0])))
+        return vals[torch.from_numpy(back.reshape(-1))].view(*rows.shape, -1)
+
+    def ple_table(self) -> dict:
+        """What a knowledge pack says it was made for."""
+        path, off, _ = self.file.at("gguf")
+        return table_identity(SimpleNamespace(tensors=self.tensors, meta=self.meta, path=path, goff=off))
+
+    def ple_raw(self, uniq: np.ndarray) -> np.ndarray:
+        """Rows as stored, [n, bytes]; `uniq` ascending."""
+        t = self.tensors["per_layer_token_embd.weight"]
         width, n_rows = (int(d) for d in t["shape"])
         size = row_bytes(int(t["type_id"]), width)
-        uniq, back = np.unique(rows.reshape(-1), return_inverse=True)
         if uniq.size and (uniq[0] < 0 or uniq[-1] >= n_rows):
             raise ValueError("an n-gram row outside the table")
         raw = bytearray(uniq.size * size)
@@ -214,5 +227,4 @@ class Pack:
                 if os.preadv(self._ple_fd, [view[i * size:(i + 1) * size]], self._ple_at + int(uniq[i]) * size) != size:
                     raise OSError("the pack ended inside the n-gram table")
         list(self._readers.map(read, (range(i, uniq.size, PLE_READERS) for i in range(PLE_READERS))))
-        vals = dequantize(torch.frombuffer(raw, dtype=torch.uint8), int(t["type_id"]), (uniq.size, width))
-        return vals[torch.from_numpy(back.reshape(-1))].view(*rows.shape, width)
+        return np.frombuffer(raw, np.uint8).reshape(uniq.size, size)
