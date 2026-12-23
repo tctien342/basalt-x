@@ -290,6 +290,8 @@ class ServiceLoad:
             raise ValueError("the model is asleep: wake it first")
         if not hasattr(self.engine, "clear_cache"):
             raise ValueError("this engine has no conversation cache")
+        if self.warm is not None:
+            self.warm.cleared()
         return self.engine.clear_cache()
 
     def _say_died(self, e: Exception) -> None:

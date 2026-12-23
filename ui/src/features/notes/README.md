@@ -10,6 +10,7 @@ Route `/notes/:category?/:note?` with `?q=`, `?kind=`, `?tag=`, `?new=1`. Server
 | `Places.tsx` | Projects column (a select below 1280 px) and the global block meter |
 | `List.tsx` | Note and inbox rows, chips, pager |
 | `Reader.tsx` | One note: text, facts, history, delete dialog |
+| `Follow.tsx` | "Follow this?" for a global preference (yes, keep as data, delete), and what was answered (`POST /notes/decide`) |
 | `Editor.tsx` | Edit and new-note form |
 | `InboxNote.tsx` | What the agent wrote beside what the curator made of it |
 | `AskSheet.tsx` | A question in plain words: the notes found, and what was searched folded below (`POST /notes/search`) |

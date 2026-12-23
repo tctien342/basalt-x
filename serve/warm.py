@@ -6,17 +6,20 @@ approved preferences, private tool), B the client's tools and system messages, C
 
 - a VARIANT (alias, effort, with the python tool or not): A alone, the same for every client, so the first message of a
   client never seen before starts behind it. Kept in a small JSON file, the VARIANTS used last.
-- a CLIENT (a variant with the B of a client seen at least twice): the whole system turn A + B + C, the CLIENTS used
-  last. After a note change only C is read again, B comes from its checkpoint. B is a client's own text: it is held in
-  memory only, never in a file or a log; what stays of it over a restart is the engine's conversation cache, as of every chat.
+- a CLIENT (a variant with one list of tools), the CLIENTS used last. Sessions that all begin with the same B, seen at least
+  twice: the whole system turn A + B + C; after a note change only C is read again, B comes from its checkpoint. Sessions
+  whose B differs (a folder, a date): only as far as the last STARTS of them are the same, and there the client's requests
+  put their kept checkpoint too (`parted`), so the next session starts behind it whatever follows. B is a client's own
+  text: it is held in memory only, never in a file or a log; what stays of it over a restart is the engine's conversation
+  cache, as of every chat.
 
 An entry is read when the engine is a new one or when its text or adapters have changed (`digest`), so every saved alias,
 updated skill and changed note counts, whoever wrote it; several changes within SETTLE_S are one. Each request reads one
 short user turn more: with a deeper checkpoint beside it the engine copies the shared one for another conversation and the
 entry stays (conversation_cache.hpp `shares_start_only`). `_pin` names the entry for the engine (INFO `pins=1`): it writes it
-to its disk tier whatever its length, keeps it from being pushed out, replaces the entry of the same name, and loads it
-into RAM after a start; the request that follows then finds it and reads only its short end. Only with the engine up,
-awake and free; a request that arrives stops the reading.
+to its disk tier whatever its length, evicts it last and replaces the entry of the same name. The names are in the engine's
+memory only: after a start the same requests find their files, load them into RAM and name them again. Only with the
+engine up, awake and free; a request that arrives stops the reading.
 """
 from __future__ import annotations
 
@@ -29,6 +32,8 @@ from pathlib import Path
 
 VARIANTS, CLIENTS = 8, 3
 SEEN = 16                   # clients remembered, so that one seen twice is known
+STARTS = 4                  # different texts of one client that are compared
+PART_MIN = 4000             # characters its sessions must share, else each text is a client of its own
 SETTLE_S = 5.0              # without a request and without another change
 POLL_S = 2.0
 HELLO = {"role": "user", "content": "Hello"}
@@ -36,6 +41,19 @@ HELLO = {"role": "user", "content": "Hello"}
 
 def _hash(*parts) -> str:
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _parting(texts: list[str]) -> int:
+    """How far all texts are the same, back to the start of a line that begins with no space (the tokens before it are then
+    the same too, whatever follows); 0 when that is under PART_MIN or there are not two."""
+    if len(texts) < 2:
+        return 0
+    same = os.path.commonprefix(texts)
+    at = len(same)
+    while (at := same.rfind("\n", 0, at)) >= PART_MIN:
+        if at + 1 < len(same) and not same[at + 1].isspace():
+            return at + 1
+    return 0
 
 
 class Warm:
@@ -46,7 +64,8 @@ class Warm:
         self.lock, self.halt, self.cancel = threading.Lock(), threading.Event(), threading.Event()
         self.last = time.monotonic()                     # when the last generation request came
         self.variants = self._load()                     # (alias, effort, python), the last used first
-        self.clients: dict[str, list] = {}               # hash -> [variant, system messages, tools, times seen], the last used last
+        # hash of variant and tools -> [variant, tools, {hash: [system messages, times seen, their text in the prompt]}], the last used last
+        self.clients: dict[str, list] = {}
         self.done: dict[tuple, str] = {}                 # entry -> the digest it was read with
         self.due: tuple | None = None                    # (the digests that are not read yet, since when)
 
@@ -75,24 +94,44 @@ class Warm:
         self.last = time.monotonic()
         self.cancel.set()
 
-    def used(self, alias: str, effort, python: bool, messages: list, tools) -> None:
-        """A request is being prepared: `messages` and `tools` as the client sent them."""
+    def cleared(self) -> None:
+        """The conversation cache was emptied: the clients' texts go with it, and what was read is gone."""
+        with self.lock:
+            self.clients.clear()
+        self.done = {}
+
+    def used(self, alias: str, effort, python: bool, messages: list, tools) -> tuple[str, str]:
+        """A request is being prepared: `messages` and `tools` as the client sent them. What `parted` is asked with."""
         variant = (alias, None if effort is None else str(effort), python)
         lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
-        client = _hash(variant, messages[:lead], tools or [])
+        client, start = _hash(variant, tools or []), _hash(messages[:lead])
         with self.lock:
-            seen = self.clients.pop(client, None) or [variant, messages[:lead], list(tools or []), 0]
-            seen[3] += 1
-            self.clients[client] = seen
+            seen = self.clients.pop(client, None) or [variant, list(tools or []), {}]
+            self.clients[client], starts = seen, seen[2]
+            starts[start] = starts.pop(start, None) or [messages[:lead], 0, ""]
+            starts[start][1] += 1
+            while len(starts) > STARTS:
+                starts.pop(next(iter(starts)))
             while len(self.clients) > SEEN:
                 self.clients.pop(next(iter(self.clients)))
             if self.variants[:1] == [variant]:
-                return
+                return client, start
             known = variant in self.variants
             self.variants = [variant, *(v for v in self.variants if v != variant)][:VARIANTS]
             rows = list(self.variants)
         if not known:                                    # the order alone is not worth a write per request
             self._save(rows)
+        return client, start
+
+    def parted(self, used: tuple[str, str], text: str) -> int:
+        """`text` is the client's part of the prompt of a request `used` was told of: the offset in it where the client's
+        sessions part, 0 when they do not or it is not known."""
+        with self.lock:
+            starts = self.clients.get(used[0], (None, None, {}))[2]
+            if used[1] in starts:
+                starts[used[1]][2] = text
+            texts = [s[2] for s in starts.values() if s[2]]
+        return _parting(texts)
 
     def ready(self) -> bool:
         svc = self.svc
@@ -100,12 +139,19 @@ class Warm:
                 and getattr(svc.engine, "asleep", False) is not True and self.busy() is None)
 
     def entries(self) -> list[tuple]:
-        """(entry, variant, system messages, tools): the variants first, for a client's entry goes on from its variant's."""
+        """(entry, variant, system messages, tools, characters of the client's part that count, 0 for all): the variants
+        first, for a client's entry goes on from its variant's."""
         with self.lock:
-            clients = [(k, v) for k, v in reversed(self.clients.items()) if v[3] >= 2][:CLIENTS]
-            return [((v,), v, [], None) for v in self.variants] + [((c[0], k), c[0], c[1], c[2]) for k, c in clients]
+            rows, clients = [((v,), v, [], None, 0) for v in self.variants], []
+            for key, (variant, tools, starts) in reversed(self.clients.items()):
+                last = list(reversed(starts.items()))
+                if part := _parting([s[2] for _, s in last if s[2]]):
+                    clients.append(((variant, key), variant, last[0][1][0], tools, part))
+                else:
+                    clients += [((variant, key, k), variant, s[0], tools, 0) for k, s in last if s[1] >= 2]
+        return rows + clients[:CLIENTS]
 
-    def prepared(self, variant: tuple, lead: list, tools, client: bool):
+    def prepared(self, variant: tuple, lead: list, tools, client: bool, part: int = 0):
         """(prompt, digest) of an entry, on this thread's request context; None for a prompt without an own part."""
         svc, (alias, effort, python) = self.svc, variant
         ctx = svc.request_ctx
@@ -114,6 +160,8 @@ class Warm:
                                 mini="python" if python else True, warm="client" if client else "own")
         if not ctx.prepared.get("block_mark"):
             return None
+        if part:                                         # the system turn ends where the sessions part
+            ids, ctx.prepared["block_mark"] = svc.cut_to_part(ids, part)
         plan = getattr(svc, "lora_plan", None)
         v = svc.variants()[alias]
         adapters = [getattr(plan, "adapters", {}).get(n) for n in getattr(v, "adapters", ())]
@@ -132,11 +180,11 @@ class Warm:
         if gone:
             self._save(kept)
         todo = []
-        for entry, variant, lead, tools in self.entries():
-            got = self.prepared(variant, lead, tools, len(entry) > 1)
-            if got and self.done.get(entry) != got[1]:
-                todo.append((entry, variant, lead, tools, got[1]))
-        digests = tuple(t[4] for t in todo)
+        for row in self.entries():
+            got = self.prepared(*row[1:4], len(row[0]) > 1, row[4])
+            if got and self.done.get(row[0]) != got[1]:
+                todo.append((*row, got[1]))
+        digests = tuple(t[5] for t in todo)
         if not todo:
             self.due = None
             return 0
@@ -145,15 +193,15 @@ class Warm:
         if time.monotonic() - self.due[1] < SETTLE_S:
             return 0
         n = 0
-        for entry, variant, lead, tools, _ in todo:
+        for *row, _ in todo:
             self.cancel.clear()                          # before ready(): a request from here on is seen
-            if self.halt.is_set() or not self.ready() or not self.read(entry, variant, lead, tools):
+            if self.halt.is_set() or not self.ready() or not self.read(*row):
                 break
             n += 1
         return n
 
-    def read(self, entry: tuple, variant: tuple, lead: list, tools) -> bool:
-        got = self.prepared(variant, lead, tools, len(entry) > 1)
+    def read(self, entry: tuple, variant: tuple, lead: list, tools, part: int) -> bool:
+        got = self.prepared(variant, lead, tools, len(entry) > 1, part)
         if got is None:
             return False
         ids, digest = got

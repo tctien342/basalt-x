@@ -75,7 +75,7 @@ class Order(unittest.TestCase):
         parts = set()
         for messages, tools in (([USER], None), ([SYSTEM, USER], None), ([SYSTEM, USER], [TOOL])):
             p = prompt(svc, messages, tools)
-            end = svc._own_end(p)
+            end = svc._mark_at(p, svc._own_end(p))
             self.assertIn(end, [len(p.body[:c].encode()) for c in p.cuts])
             parts.add(p.body.encode()[:end])
         self.assertEqual(len(parts), 1)
@@ -145,8 +145,17 @@ class Ahead(unittest.TestCase):
     def reused(self):
         return self.engine.reused[-1]
 
+    def test_emptying_the_cache_forgets_the_clients_and_reads_the_own_part_again(self):
+        for _ in range(2):
+            prompt(self.svc, [SYSTEM, USER], [TOOL])
+        self.assertEqual(self.quiet(), 2)
+        self.warm.cleared()
+        self.assertEqual(self.warm.clients, {})
+        self.assertEqual(self.quiet(), 1)
+
     def test_a_used_variant_is_read_once_and_a_new_client_starts_behind_it(self):
-        own = self.svc._own_end(prompt(self.svc, [USER]))
+        p = prompt(self.svc, [USER])
+        own = self.svc._mark_at(p, self.svc._own_end(p))
         self.assertEqual(self.quiet(), 1)
         self.assertEqual(self.quiet(), 0)
         p = prompt(self.svc, [SYSTEM, USER], [TOOL])
@@ -165,6 +174,32 @@ class Ahead(unittest.TestCase):
         self.assertIn("Second fact.", text)
         self.assertGreater(self.reused(), self.tokens(text[:text.index(SYSTEM["content"])]))
         self.assertNotIn(SYSTEM["content"], Path(self.path).read_text())      # a client's text is in no file
+
+    def test_the_kept_place_of_a_client_is_where_its_sessions_part(self):
+        rules = "\n".join(f"Rule {i}: be careful with file number {i}." for i in range(150))
+        lead = lambda folder: {"role": "system", "content": f"{rules}\nThe folder is /home/{folder}.\n\nMore words."}
+        fact = lambda n: self.svc.notes.apply([{"op": "add", **note(f"Fact {n}.", "global", kind="fact")}], source="ui", batch=f"ui-{n}")
+        fact(1)
+        mark = lambda p: p.body.encode()[:self.svc.request_ctx.prepared["block_mark"]].decode()
+        self.assertTrue(mark(prompt(self.svc, [lead("one"), USER], [TOOL])).rstrip().endswith("More words."))      # one start: before the notes
+        self.assertTrue(mark(prompt(self.svc, [lead("two"), USER], [TOOL])).endswith("file number 149.\n"))
+        self.assertEqual(self.quiet(), 2)                            # the variant, and the client once
+        body = self.svc.tok.decode(self.engine.last_prompt)
+        self.assertNotIn("The folder is", body)
+        self.assertNotIn("Fact 1.", body)
+        fact(2)
+        self.assertEqual(self.quiet(), 0)                            # no note stands in it
+        p = prompt(self.svc, [lead("three"), USER], [TOOL])
+        head = mark(p)
+        list(self.svc.run(p, True, [TOOL], 8, {}, threading.Event()))
+        self.assertEqual(self.reused(), self.tokens(head))
+        self.assertIn("The folder is /home/three.", p.body)
+
+    def test_clients_that_share_little_are_clients_of_their_own(self):
+        for text in ("You are a cook.", "You are a pilot."):
+            for _ in range(2):
+                prompt(self.svc, [{"role": "system", "content": text}, USER])
+        self.assertEqual(self.quiet(), 3)
 
     def test_what_is_read_ahead_is_no_conversation(self):
         for _ in range(2):

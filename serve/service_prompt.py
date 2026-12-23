@@ -462,11 +462,7 @@ class ServicePrompt:
         block = block.strip()
         if isinstance(prompt, PromptText):
             i = prompt.body.find(block)
-            if i <= 0:
-                return None
-            if i not in prompt.cuts:
-                prompt.cuts.append(i)
-            return len(prompt.body[:i].encode("utf-8"))
+            return self._mark_at(prompt, i) if i > 0 else None
         text, plain, cuts = self.render_text(messages, tools, kwargs)
         i = text.find(block)
         if i <= 0:
@@ -536,18 +532,28 @@ class ServicePrompt:
         lead = next((i for i, m in enumerate(messages) if not (isinstance(m, dict) and m.get("role") == "system")), len(messages))
         return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]]
 
-    def _own_end(self, prompt) -> int | None:
-        """Where the server's own part of a text prompt ends, for the engine's `mark=`: behind the line of the private tool,
-        the first of the tool list. Everything before it is the same for every client (serve/warm.py)."""
-        if not isinstance(prompt, PromptText):
-            return None
-        tools = prompt.body.find(self.dialect.own_part_before)
-        end = prompt.body.find("\n", tools + len(self.dialect.own_part_before)) + 1
-        if tools < 0 or end <= 0:
-            return None
-        if end not in prompt.cuts:
-            prompt.cuts = sorted([*prompt.cuts, end])
-        return len(prompt.body[:end].encode("utf-8"))
+    @staticmethod
+    def _mark_at(prompt, i: int) -> int:
+        """The engine's `mark=` for character `i` of a text prompt, made a cut of it."""
+        if i not in prompt.cuts:
+            prompt.cuts = sorted([*prompt.cuts, i])
+        return len(prompt.body[:i].encode("utf-8"))
+
+    def _own_end(self, prompt) -> int:
+        """The character where the server's own part of a text prompt ends: behind the line of the private tool, the first
+        of the tool list. Everything before it is the same for every client (serve/warm.py). 0: it has none."""
+        before = self.dialect.own_part_before
+        tools = prompt.body.find(before) if isinstance(prompt, PromptText) else -1
+        return prompt.body.find("\n", tools + len(before)) + 1 if tools >= 0 else 0
+
+    def cut_to_part(self, prompt, part: int):
+        """(the prompt whose system turn ends `part` characters into the client's part, the mark there), for serve/warm.py."""
+        at = self._own_end(prompt) + part
+        end = prompt.body.index("<|im_end|>", at)
+        out = PromptText(self.tok, prompt.body[:at] + prompt.body[end:], [s for s in prompt.plain if s[1] <= at],
+                         clip=prompt.clip, cuts=[c for c in prompt.cuts if c <= at])
+        out.max_new = prompt.max_new
+        return out, self._mark_at(out, at)
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False, warm: str = "",
                 prefs: bool = False):
@@ -567,7 +573,7 @@ class ServicePrompt:
         kwargs = self.thinking_kwargs(kwargs)
         effective = self.minimal_off(kwargs)
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
-        prepared = {"reasoning_effort": effort}
+        prepared, client = {"reasoning_effort": effort}, None
         if mini and self.thinking_on(effective):
             prepared["mini"] = mini_batch.user_text(messages)
             prepared["mini_python"] = mini == "python"
@@ -589,7 +595,7 @@ class ServicePrompt:
                 messages = [{"role": "system", "content": own, "own_part": True}, *messages]
                 tools = [tool, *(tools or ())]
                 if self.warm is not None and not warm:
-                    self.warm.used(self.request_model, effective.get("reasoning_effort"), mini == "python", asked, asked_tools)
+                    client = self.warm.used(self.request_model, effective.get("reasoning_effort"), mini == "python", asked, asked_tools)
             else:
                 # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
                 messages = [{"role": "system", "content": instructions}, *self._with_alias(messages, alias)]
@@ -610,8 +616,15 @@ class ServicePrompt:
                 mark = self._block_mark(result[0], block, messages, tools, kwargs)
                 if mark:
                     prepared["block_mark"] = mark
-            if warm == "own" or (warm and "block_mark" not in prepared):     # (no notes: a client's entry has no mark of its own)
-                prepared["block_mark"] = self._own_end(result[0])
+            own_end = self._own_end(result[0]) if client or warm else 0
+            if own_end and (warm == "own" or (warm and "block_mark" not in prepared)):     # (no notes: a client's entry has no mark of its own)
+                prepared["block_mark"] = self._mark_at(result[0], own_end)
+            elif own_end and client:                       # where this client's sessions part, once that is known
+                body = result[0].body
+                stop = body.find(block.strip(), own_end) if block else -1
+                part = self.warm.parted(client, body[own_end:stop if stop > 0 else body.find("<|im_end|>", own_end)])
+                if part:
+                    prepared["block_mark"] = self._mark_at(result[0], own_end + part)
             if prepared.get("ctx") is not None:
                 longer = self._context_line(result[0], prepared)
                 if longer is not result[0]:
