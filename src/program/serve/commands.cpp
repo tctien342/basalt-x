@@ -375,6 +375,11 @@ Flow Runtime::dispatch() {
         lora_command(line);
         return Flow::next;
     }
+    if (line == "PLEPACK" || line.rfind("PLEPACK ", 0) == 0) {   // the knowledge packs: status, add, set, drop (between requests and windows)
+        const BusyScope busy_scope("packs");
+        ple_pack_command(line);
+        return Flow::next;
+    }
     if (line.rfind("PMATCH ", 0) == 0 || line.rfind("PFREE ", 0) == 0) {   // a prompt held by handle, between requests and windows
         prompt_command(line);
         return Flow::next;

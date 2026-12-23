@@ -37,6 +37,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/ple.hpp"
+#include "basalt/models/qwen4exp/kernels/ple_pack.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -598,6 +599,8 @@ struct PleRun {
     /// Null when the PLE is not wired (no table, or a model without `blk.1.ple_*`).  Then `block_layer_pre`
     /// SKIPS the module entirely.
     basalt::kernels::PleTable* table = nullptr;
+    /// The knowledge packs of the sequence (kernels/ple_pack.hpp), null: the stock table.  The engine keeps the set alive.
+    const basalt::kernels::PlePackSet* packs = nullptr;
     basalt::kernels::PleWeights w;
     /// The session's PLE state, by pointer so `block_layer_pre` needs no `SessionState`.
     const int32_t* token = nullptr;    ///< the token being decoded
@@ -619,6 +622,17 @@ struct PleRun {
                w.value_bf16 != nullptr &&
                w.norm_key != nullptr && w.norm_query != nullptr && w.norm_conv != nullptr &&
                w.conv1d_f16 != nullptr;
+    }
+    /// `PleTable::gather_batch` / `gather_rows` with this sequence's packs over the stock rows.
+    bool gather_batch(const uint32_t* rows, size_t n_tokens, float* out, std::string& err) const {
+        return table->gather_batch(rows, n_tokens, out, err) && lay(rows, n_tokens, out);
+    }
+    bool gather_rows(const uint32_t* rows, size_t n_tokens, float* out, std::string& err) const {
+        return table->gather_rows(rows, n_tokens, out, err) && lay(rows, n_tokens, out);
+    }
+    bool lay(const uint32_t* rows, size_t n_tokens, float* out) const {
+        if (packs != nullptr) packs->apply(*table, rows, n_tokens * basalt::kernels::PLE_N_HEADS, out);
+        return true;
     }
 };
 

@@ -3,6 +3,7 @@
 
 #include "state.hpp"
 #include "basalt/model/lora_weights.hpp"
+#include "basalt/model/ple_packs.hpp"
 
 namespace basalt::program::serve {
 
@@ -58,6 +59,8 @@ protected:
     bool req_ucen = false;
     uint32_t req_lora = 0;   ///< lora=<hex>: the request's LoRA adapters, one bit per --lora
     basalt::model::LoraWeights req_lora_w;   ///< lweights=<bit>:<w>,...: per-request adapter factors (default 1.0)
+    std::vector<basalt::model::PlePackUse> req_packs;   ///< packs=<digest>:<strength>,...: the request's knowledge packs
+    std::string req_packs_text;                         ///< the raw key (parsed after the whole line)
     std::string req_lweights_text;           ///< the raw key (parsed after the whole line)
     int req_rope = 0;        ///< rope_profile=0|1: the RoPE context profile (rope_scaling.hpp; 1 = the run's scaling); its own conversation profile
     bool req_loop = false;   ///< loop=1: Looped-Qwen4, the rows run the core layers again (--loop-depth); its own conversation profile

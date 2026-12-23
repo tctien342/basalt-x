@@ -121,6 +121,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
     const bool do_ple = ss_->ple.ready() && ple_stage() && (pc == nullptr || (pc->a <= 1 && 1 < pc->b));
+    ple_any_packs_ = false;
     uint32_t ple_rows[kVerifyMaxT * PLE_N_HEADS];   // (not `rows`: that is the slots of the window's rows)
     int32_t* const pk = h_pos_ + (size_t) max_t_ * g.n_head;
     int32_t* const pi = pk + (size_t) max_t_ * g.n_head_kv;
@@ -152,6 +153,8 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
                 ngram_rows(&tokens[t], prev, 1, ss_->ple.consts, ple_rows + t * PLE_N_HEADS);
                 prev[0] = prev[1];
                 prev[1] = tokens[t];
+                ple_row_packs_[t] = sf.ple.packs;
+                ple_any_packs_ = ple_any_packs_ || sf.ple.packs != nullptr;
             }
             h_qseg_[t] = QsaSeg{slots[sg], r0, n, 0};
             SegRow& e = h_segb_[t];   // the state of layer 0 of the slot's session
@@ -194,7 +197,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     if (do_ple && (ar_on() || dm_win) && lb_ == 0) {
         ple_defer_keys_.assign(ple_rows, ple_rows + (size_t) R * PLE_N_HEADS);
         ple_defer_n_ = (size_t) R;
-    } else if (do_ple && !ss_->ple.table->gather_batch(ple_rows, (size_t) R, h_ple_, err)) return false;
+    } else if (do_ple && !gather_window_ple(ple_rows, (size_t) R, err)) return false;
     *(volatile uint32_t*) h_seq_ = 0;
     *(volatile uint32_t*) h_flag_ = 0;
     *(volatile uint32_t*) h_flagA_ = 0;
@@ -206,6 +209,16 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     last_nseg_ = S;
     last_batch_ = true;
     ms_host += ms_since(t0);
+    return true;
+}
+
+// the staged window's PLE rows into h_ple_: one gather, then each row's own slot's packs over it
+bool Verifier::gather_window_ple(const uint32_t* rows, size_t n, std::string& err) {
+    if (!ss_->ple.table->gather_batch(rows, n, h_ple_, err)) return false;
+    for (size_t t = 0; ple_any_packs_ && t < n; ++t)
+        if (ple_row_packs_[t] != nullptr)
+            ple_row_packs_[t]->apply(*ss_->ple.table, rows + t * basalt::kernels::PLE_N_HEADS, basalt::kernels::PLE_N_HEADS,
+                                      h_ple_ + t * (size_t) g_->n_embd);
     return true;
 }
 
@@ -261,7 +274,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
     if (ple_defer_n_ > 0) {   // the GPU runs the window's head while the rows are gathered; the graph waits for the hand-off
         const size_t n = ple_defer_n_;
         ple_defer_n_ = 0;
-        if (!ss_->ple.table->gather_batch(ple_defer_keys_.data(), n, h_ple_, err)) {
+        if (!gather_window_ple(ple_defer_keys_.data(), n, err)) {
             if (dm) {   // the device-planned window waits on its rings: release them; it is discarded with the error
                 release_gpu_waits(5000);
                 (void) peer_released();

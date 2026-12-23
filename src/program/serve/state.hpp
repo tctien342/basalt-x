@@ -201,6 +201,7 @@ public:
     /// The LoRA pool (lora_command.cpp): `LORA ...` lines, the adapters the running slots use, the pool's tick between windows, and the end
     /// of a retire (the conversations computed with the adapter leave every cache).
     void lora_command(const std::string& line);
+    void ple_pack_command(const std::string& line);   ///< `PLEPACK ...` (ple_pack_command.cpp)
     uint32_t lora_busy();
     void lora_tick();
     void lora_purge(const basalt::model::ModelSession::LoraRetired& done);

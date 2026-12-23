@@ -215,6 +215,12 @@ public:
     /// `gather_rows` of the same rows is served from memory.  Direct mode only (no-op otherwise); the gathered
     /// values are unchanged.  Safe to call concurrently with `gather_rows`.
     bool warm_rows(const uint32_t* rows, size_t n_tokens, std::string& err);
+    /// `n` rows as the file holds them (`row_bytes` each), for what is computed from stored rows (kernels/ple_pack.hpp).  As
+    /// `gather_rows`: its own request, safe beside the decode path.
+    bool raw_rows(const uint32_t* rows, size_t n, uint8_t* out, std::string& err);
+    uint32_t row_bytes() const;
+    /// Row `row`'s bytes, from the table or in its place -> `head_dim` floats.
+    void decode_row(uint32_t row, const uint8_t* bytes, float* out) const;
     /// Capacity of the row cache in rows (0 when there is none).
     uint64_t cache_rows() const;
 

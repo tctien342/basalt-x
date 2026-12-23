@@ -7,6 +7,7 @@
 //   community_row_test --dup FILE...      prints "I J" for each row file I that has the setup of an earlier one J (the first such J),
 //                                         for community_row_fix_test.py to compare with the checker; "-" reads paths from stdin
 #include "basalt/program/community_row.hpp"
+#include "basalt/platform/sha256.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/program/host_rates.hpp"
 #include "basalt_version.h"
@@ -18,6 +19,7 @@
 #include <vector>
 
 using namespace basalt::program;
+using basalt::platform::sha256_hex;
 
 namespace {
 int failures = 0;
