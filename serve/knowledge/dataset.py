@@ -189,7 +189,7 @@ def fact_made(row: dict) -> tuple[str, str, str, str]:
     subject = at[0]
     if said and not (cp.writes(said, subject) and cp.has(cp.plain(said), cp.plain(answer))):
         raise DataError("its fact does not say both its subject and its answer")
-    if at.span() == (0, len(question.rstrip(" ?."))) or all(w in _STARTS for w in re.findall(r"\w+", subject.lower().replace("’", "'").replace("'s", ""))):
+    if at.start() == 0 and at.end() >= len(question.rstrip(" ?.")) or all(w in _STARTS for w in re.findall(r"\w+", subject.lower().replace("’", "'").replace("'s", ""))):
         raise DataError("its subject is no name")
     if not _apart(subject, answer):
         raise DataError("its subject and its answer hold one another")
