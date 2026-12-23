@@ -261,7 +261,7 @@ class PackTrainer(Trainer):
         if self._open():
             return None
         missed = self._count()["missed"]
-        return f"all changes kept; the loss stayed above {self.job.cfg['learnt']} for: {', '.join(missed)}" if missed else "all names learnt"
+        return f"all changes kept; the loss stayed above {self.job.cfg['learnt']} for: {', '.join(missed)}" if missed else "all names memorised"
 
     def _report(self) -> dict:
         return {"eval_loss": self.job.state["eval_loss"], "names": self._count(), "each": self.names}
