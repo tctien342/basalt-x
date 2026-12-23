@@ -108,6 +108,8 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "list_knowledge": return ["Looking up knowledge sources", "look up knowledge sources", `Looked up ${count(r.sources, "knowledge source")}`]
     case "add_knowledge_source": return ["Adding a knowledge source", `add ${String(a.link ?? "a source")}`, `Added ${String(r.name ?? a.link)}${r.pages ? ` with ${count(r.pages, "page")}` : ", still being read"}`]
     case "check_knowledge_source": return ["Asking for a check", `check ${id}`, `Asked to read ${String(r.name ?? id)} again`]
+    case "list_knowledge_packs": return ["Looking up knowledge packs", "look up knowledge packs", `Looked up ${count(r.packs, "knowledge pack")}`]
+    case "set_alias_packs": return ["Waiting to change the packs of an alias", `change the packs of ${String(a.alias ?? "")}`, `Changed the packs of ${String(a.alias ?? "")}`]
     case "write_learning_text": return ["Waiting to write learning text", `write the learning text of ${id}`, `Started the learning text of ${String(r.name ?? id)}`]
     case "list_skills": return ["Looking up skills", "look up skills", `Looked up ${count(r.skills, "skill")}`]
     case "add_skill": return ["Adding a skill", "add the skill",
@@ -127,7 +129,7 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "create_training_set", "set_training_config", "add_knowledge_source", "check_knowledge_source", "write_learning_text"])
+const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "create_training_set", "set_training_config", "add_knowledge_source", "check_knowledge_source", "write_learning_text", "set_alias_packs"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)

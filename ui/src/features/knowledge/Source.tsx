@@ -19,6 +19,7 @@ import { usePoll } from "@/lib/usePoll"
 import { SourceState, useDo, useOverview, useSource } from "./bits"
 import { FilePicker, sendFiles } from "./Files"
 import { Facts, Learning } from "./Learning"
+import { PackOf } from "./Packs"
 import { count, foundText, intervals, nextText, things, type PageRow, type PageText, type SourceDetail } from "./domain"
 
 const SHOWN = 200       // rows drawn at once; the filter finds the others
@@ -52,6 +53,7 @@ export function SourcePage({ id }: { id: string }) {
           <Current source={s} run={run} />
           {s.kind === "upload" ? <MoreFiles source={s} accepted={overview.data?.files ?? []} refresh={feed.refresh} /> : null}
           {Object.keys(overview.data?.languages ?? {}).length ? <Learning source={s} overview={overview.data!} run={run} /> : null}
+          <PackOf source={s.id} />
           <Versions source={s} />
         </div>
       </div>

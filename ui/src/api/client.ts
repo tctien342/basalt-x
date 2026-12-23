@@ -177,6 +177,18 @@ export interface Api {
     checkSecrets(): Promise<unknown>
   }
 
+  packs: {
+    /** GET /v1/ple/packs; 404 from an engine that takes none. */
+    list(): Promise<unknown>
+    shared(alias: string): Promise<unknown>
+    add(body: { link: string; name?: string }): Promise<unknown>
+    remove(id: string): Promise<unknown>
+    version(id: string, version: string | number): Promise<unknown>
+    edit(id: string, body: Record<string, unknown>): Promise<unknown>
+    /** All packs of an alias; answers when the engine has the new set. */
+    setAlias(alias: string, packs: { id: string; on: boolean; strength?: number }[]): Promise<unknown>
+  }
+
   knowledge: {
     /** GET /v1/knowledge; 404 from a server without it. */
     overview(): Promise<unknown>
@@ -435,6 +447,16 @@ export function createApi(options: ApiClientOptions = {}): Api {
       secrets: () => get(url.control.secrets()),
       setSecret: (set) => post(url.control.secrets(), set),
       checkSecrets: () => post(url.control.secretsCheck()),
+    },
+
+    packs: {
+      list: () => get(url.packs.list()),
+      shared: (alias) => get(url.packs.shared(alias)),
+      add: (body) => post(url.packs.add(), body),
+      remove: (id) => post(url.packs.remove(), { id }),
+      version: (id, version) => post(url.packs.version(), { id, version }),
+      edit: (id, body) => post(url.packs.edit(), { id, ...body }),
+      setAlias: (alias, packs) => post(url.packs.setAlias(), { alias, packs }),
     },
 
     knowledge: {

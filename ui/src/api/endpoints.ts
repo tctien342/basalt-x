@@ -113,6 +113,17 @@ export const url = {
     secretsCheck: () => "/v1/engine/secrets/check",
   },
 
+  /** Knowledge packs in the engine (serve/engine/ple_packs.py). */
+  packs: {
+    list: () => "/v1/ple/packs",
+    shared: (alias: string) => withQuery("/v1/ple/shared", { alias }),
+    add: () => "/v1/ple/packs/import",
+    remove: () => "/v1/ple/packs/remove",
+    version: () => "/v1/ple/packs/version",
+    edit: () => "/v1/ple/packs/edit",
+    setAlias: () => "/v1/ple/aliases/set",
+  },
+
   /** Documentation and files the server keeps up to date (serve/knowledge). */
   knowledge: {
     overview: () => "/v1/knowledge",

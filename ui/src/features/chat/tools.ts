@@ -7,6 +7,7 @@ import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
 import { learntText, nextText, stateText, type Overview, type Source } from "@/features/knowledge/domain"
+import { packName, rowsOf, sharedText, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 
 export type Obj = Record<string, unknown>
@@ -233,6 +234,13 @@ export const TOOLS = [
     id: S("source id"), languages: { type: "array", items: { type: "string" }, minItems: 1, description: "language codes, such as en or vi; what is learned in one is hardly known in another" },
     facts: { type: "integer", minimum: 10, maximum: 5000, description: "at most this many facts, spread over the pages; default 300, more has not been shown to work" },
   }, ["id", "languages"]),
+  fn("list_knowledge_packs", "List the knowledge packs of the engine: id, name, status, version, rows, default strength, hit share, test results, licence; and which packs each alias has, on or off, " +
+    "with their strengths. Read-only."),
+  fn("set_alias_packs", "Ask the user to approve which knowledge packs an alias has. The whole list: a pack left out is taken off the alias, one with on false keeps its place. " +
+    "Takes effect at once without a restart. Returns the rows that packs share and which one is stronger there.", {
+    alias: S("alias name"), packs: { type: "array", maxItems: 16, description: "all packs of the alias", items: { type: "object", required: ["id", "on"], properties: {
+      id: S("pack id, as list_knowledge_packs names it"), on: { type: "boolean" }, strength: { type: "number", minimum: 0, maximum: 2, description: "leave out for the pack's default" } } } },
+  }, ["alias", "packs"]),
   fn("list_skills", "List the skills library: id, name, description, pack, files, bytes, update available. Read-only."),
   fn("add_skill", "Add a skill (or a pack of skills) to the library from a skills.sh URL, a GitHub URL or an npx skills add command. " +
     'A repo with several skills answers choices: call again with pick (a list of names or "all").', {
@@ -887,7 +895,35 @@ const writeLearningText: Run = async (a, { signal, approve }) => {
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)
 }
 
+async function packsData(signal?: AbortSignal): Promise<PacksData | Obj> {
+  const r = await http(url.packs.list(), undefined, signal)
+  return r.ok ? (r.data as PacksData) : r.status === 404 ? { error: "this engine takes no knowledge packs" } : bad(r)
+}
+const listPacks: Run = async (_a, { signal }) => {
+  const d = await packsData(signal)
+  if (!("packs" in d)) return d
+  const { packs, aliases } = d as PacksData
+  return fit({ aliases, packs: cut(Object.entries(packs).map(([id, p]) => ({ id, name: p.name, about: p.about, status: p.status, state: p.state, version: p.version, rows: p.rows, strength: usual(p), hit: p.hit ?? null, tests: p.tests, licence: p.licence, used_by: p.used_by }))) })
+}
+const setAliasPacks: Run = async (a, { signal, approve }) => {
+  const d = await packsData(signal)
+  if (!("packs" in d)) return d
+  const { packs } = d as PacksData, alias = String(a.alias), asked = list(a.packs).map(obj) as unknown as AliasPack[]
+  const wrong = asked.find((p) => !(p.id in packs) || typeof p.on !== "boolean" || (p.strength !== undefined && !(p.strength >= 0 && p.strength <= 2)))
+  if (wrong || new Set(asked.map((p) => p.id)).size !== asked.length) return { error: `packs: each once, {id, on, strength 0 to 2}; the ids are ${Object.keys(packs).join(", ") || "none"}` }
+  const body = { alias, packs: asked.map(({ id, on, strength }) => ({ id, on, ...(strength !== undefined ? { strength } : {}) })) }
+  const now = (d as PacksData).aliases[alias] ?? [], gone = now.filter((p) => !asked.some((x) => x.id === p.id))
+  if (!(await approve({ what: `Change the knowledge packs of ${alias}.`, path: url.packs.setAlias(), body,
+    details: [...asked.map((p) => `${packName(packs, p.id)} ${p.on ? `on, strength ${p.strength ?? usual(packs[p.id])}` : "off"}`), ...gone.map((p) => `${packName(packs, p.id)} taken off`)] }))) return DECLINED
+  const r = await http(url.packs.setAlias(), body, signal)
+  if (!r.ok) return badFields(r)
+  const after = await packsData(signal), both = await http(url.packs.shared(alias), undefined, signal)
+  return { ok: true, alias, packs: "packs" in after ? rowsOf(after as PacksData, alias).filter((p) => asked.some((x) => x.id === p.id)) : body.packs,
+    shared: both.ok ? (both.data as Shared).pairs.map((p) => sharedText(p, packs)) : undefined }
+}
+
 const RUN: Record<string, Run> = {
+  list_knowledge_packs: listPacks, set_alias_packs: setAliasPacks,
   list_knowledge: listKnowledge, add_knowledge_source: addKnowledgeSource, check_knowledge_source: checkKnowledgeSource, write_learning_text: writeLearningText,
   get_stats: getStats, notes_list: notesList, note_read: noteRead,
   note_create: noteWrite("/notes/create", ["category", "title", "text", "kind", "tags"]),
