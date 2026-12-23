@@ -2,7 +2,8 @@
 
 Every round shows all the texts of all the names that are not learnt yet, and then moves each name's own change by its own Adam. The loss of a name is
 that of the short answer's tokens, the mean over its texts, plus a small KL that holds what the model expects right behind the bare name. A name
-whose loss is under `learnt` is done and leaves the rounds; one that is not after `passes` changes is reported as not learnt.
+whose loss is under `learnt` is done and leaves the rounds, an early stop. After `passes` changes the training ends with what each name has
+then: every change is kept, and the report says whose loss stayed above it.
 """
 from __future__ import annotations
 
@@ -22,9 +23,9 @@ from train.model import Batch, ngram_rows
 from train.ple import GROUP, PleRows
 from train.run import Failed, Trainer
 
-# EngramEdit: 25 passes, 0.05, 32 times the size of what the name reads, 0.0625. Its rate (0.5) goes with the size of its table's values;
-# here `lr` is a step of about the values' own size (0.0081), which reaches the clamp in about 25.
-DEFAULTS = {"targets": [GROUP], "lr": 0.01, "passes": 40, "learnt": 0.05, "clamp": 32.0, "kl": 0.0625, "batch_tokens": 8192, "max_len": 2048,
+# EngramEdit's own numbers. They fit this table as they are: what a name reads has a size of 0.0082 a value here, 0.0078 in the paper's model, so a
+# change is at its limit (`clamp` times that) after the first pass, and turns from then on.
+DEFAULTS = {"targets": [GROUP], "lr": 0.5, "passes": 25, "learnt": 0.05, "clamp": 32.0, "kl": 0.0625, "batch_tokens": 8192, "max_len": 2048,
             "init_from": None, "save_every": 5, "expert_profile": None, "vram_reserve_mib": 0}
 WEAK = 3                                    # a name of fewer tokens reads half of its rows by the word before it
 
@@ -260,7 +261,7 @@ class PackTrainer(Trainer):
         if self._open():
             return None
         missed = self._count()["missed"]
-        return f"not learnt: {', '.join(missed)}" if missed else "all names learnt"
+        return f"all changes kept; the loss stayed above {self.job.cfg['learnt']} for: {', '.join(missed)}" if missed else "all names learnt"
 
     def _report(self) -> dict:
         return {"eval_loss": self.job.state["eval_loss"], "names": self._count(), "each": self.names}

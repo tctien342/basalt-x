@@ -52,8 +52,9 @@ read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py`
   often the neutral rows read it). That is computed on the CPU before every micro-batch, and the model reads the rows as the file will hold them.
 - A step is a round: all texts of all names that are not learnt, then one Adam step for each name (`lr`). The loss of a name is the mean over its
   texts plus `kl` times the KL to the stock model right behind the bare name. No change gets longer than `clamp` times what the name reads.
-- A name is learnt under a loss of `learnt` and leaves the rounds; it is only looked at again while a name that its texts read too still moves. After
-  `passes` changes it is given up. `state.json` and the version's `report.json` have `names`: `{all, learnt, missed, weak}` (counts, names), and `each`: for each name, learnt or not, passes, loss, the
+- A name is learnt under a loss of `learnt` and leaves the rounds, an early stop; it is only looked at again while a name that its texts read too still
+  moves. After `passes` changes the training ends, and every change is kept, also of the names above `learnt` (`missed`): whether a name wakes its
+  fact is seen in questions, not in this number. `state.json` and the version's `report.json` have `names`: `{all, learnt, missed, weak}` (counts, names), and `each`: for each name, learnt or not, passes, loss, the
   loss of the held-back questions before and after (`new_wordings`). A round's line in `metrics.jsonl` has `step`, `loss`, `learnt`, `names` (all), `new` (names learnt in
   this round) and `eta_s`, the most it can still take.
 - `weak`: a name of one or two tokens. Half of its 16 rows are chosen by the word before it, so behind a word that no wording had, half of the change is
@@ -62,8 +63,9 @@ read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py`
   is one step anyway; less when all the texts are fewer), with `DEFAULTS` in `facts.py`. `epochs`,
   `max_steps`, `rank` and the like mean nothing for a pack.
 - Different from the paper: its table adds up the rows of n-grams of 2, 3 and 4 tokens, this one has 8 rows of 2 and 8 of 3 tokens side by side, so a
-  row cannot take over for another one and the penalty changes little. The rows are found again in every round, not once at the end. `lr` fits this table's values. Its five
-  generated beginnings of a text and its tiny weight decay are left out.
+  row cannot take over for another one and the penalty changes little. The rows are found again in every round, not once at the end. `lr`, `passes`, `clamp`, `kl` are its numbers,
+  and the KL has its direction, KL(new || stock). Its five generated beginnings of a text are left out, and its weight decay (0.001 x length / size²):
+  that is part of the loss it compares with 0.05 and is alone 0.07 at the limit, so there nearly every name runs all 25 passes.
 - Before this, all rows that the answers can depend on were trained (7432b300b): 14 of 20 named questions right, 11,952 rows for 9 facts.
 
 ## Speed and memory

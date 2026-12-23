@@ -116,7 +116,7 @@ def test_not_learnt_is_said_and_the_clamp_holds(tmp_path, small):
     t = start(d, small)
     assert t.run() == "done" and t.step == 5
     report = json.loads((d / "versions" / "v1" / "report.json").read_text())
-    assert report["ended"] == "not learnt: abcd, wxyz, quorn" and [n["passes"] for n in report["each"]] == [4] * 3 and len(report["names"]["missed"]) == 3
+    assert report["ended"] == "all changes kept; the loss stayed above 1e-06 for: abcd, wxyz, quorn" and [n["passes"] for n in report["each"]] == [4] * 3 and len(report["names"]["missed"]) == 3
     at = ngram_rows(t.train.ids[0][None].numpy(), small.pack.cfg)[0, t.train.ends[0][0]]
     assert float(t.lora.free[0].detach().norm()) == pytest.approx(0.5 * float(small.pack.ple_rows(at).norm()), rel=1e-4)
 

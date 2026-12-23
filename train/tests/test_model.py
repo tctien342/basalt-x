@@ -259,6 +259,28 @@ def test_parts_change_nothing(models, groups):
         assert max(apart) <= 2e-3                       # rounding gives up to 2.4e-4, lost rows 6e-2 and more
 
 
+def test_which_way_the_kl_goes(models):
+    """KL(stock || new) for a LoRA, KL(new || stock) as in EngramEdit's code where the batch names the held positions: the value and the gradient."""
+    _, two, _ = models
+    m = FlashNext(two.pack, two.experts, ["cpu"], torch.float32)
+    b = batch([torch.arange(12) * 7 % 300, torch.arange(9) * 11 % 300])
+    held = torch.zeros(b.ids.shape, dtype=torch.bool)
+    held[0, 11] = held[1, 8] = True
+    h = [t + 0.3 * torch.randn(t.shape, generator=torch.Generator().manual_seed(1)) for t in m.forward(b)]
+    log = lambda x: m._mm("output.weight", m._hc("output_hc", x)[0], "lm_head").log_softmax(-1)                          # noqa: E731
+    for own in (None, held):
+        b.held = own
+        at = held if own is not None else (b.labels < 0) & (torch.arange(12) < torch.tensor(b.lengths)[:, None] - 1)
+        x = h[0].detach().requires_grad_()
+        new, old = log(x[at]), log(m.forward(b)[0][at])
+        a, z = (new, old) if own is not None else (old, new)
+        want = (a.exp() * (a - z)).sum(-1)
+        want.sum().backward()
+        _, grad, _, got = m.losses(h, b, 0.0, base=m.base(b), keep=1.0)
+        torch.testing.assert_close(got, torch.zeros(2, dtype=got.dtype).index_add_(0, at.nonzero()[:, 0], want.detach().to(got.dtype)), atol=1e-5, rtol=1e-4)
+        torch.testing.assert_close(grad[0], x.grad, atol=1e-6, rtol=1e-3)
+
+
 def test_a_rehearsal_leaves_nothing(models):
     """The working room's rehearsal runs the blocks of a step and gives the LoRA no gradient."""
     _, mine, lora = models
