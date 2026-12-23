@@ -1,9 +1,11 @@
 """The frozen routed experts in plain PyTorch: the reference the native module (scope trn-exp) is tested against, and a fallback.
 
-An experts object has two calls, both without autograd and with every tensor on the caller's device:
+An experts object has two calls, both without autograd. The tokens come in parts, a list entry for each device; every result is on its part's:
 
-    forward(layer, ids [T, k], weights [T, k], x [T, n_embd]) -> y [T, n_embd]
-    backward(layer, ids, weights, x, g_y) -> (g_x [T, n_embd], g_weights [T, k])
+    forward(layer, ids [T, k], weights [T, k], x [T, n_embd], then) -> y [T, n_embd]
+    backward(layer, ids, weights, x, g_y, then) -> (g_x [T, n_embd], g_weights [T, k])
+
+`then`: the layer of the call after this one, for an object that reads ahead (-1: not known).
 
 y[t] = sum_i weights[t, i] * down(silu(gate x[t]) * (up x[t])) of expert ids[t, i]. `backward` recomputes the hidden rows instead of
 keeping them from `forward`. `close()` gives every card's memory back.
@@ -16,6 +18,13 @@ import torch.nn.functional as F
 
 from train.dequant import dequantize, row_bytes
 from train.pack import Pack
+
+
+def together(call, *lists) -> list[tuple]:
+    """`call` on the parts' tensors put together on the first one's device, each of its results dealt out again."""
+    home, sizes = lists[0][0].device, [len(t) for t in lists[0]]
+    out = call(*(torch.cat([t.to(home) for t in ts]) for ts in lists))
+    return [[t.to(p.device) for t, p in zip(ts.split(sizes), lists[0])] for ts in out]
 
 
 class TorchExperts:
@@ -87,7 +96,14 @@ class TorchExperts:
             i += m
 
     @torch.no_grad()
-    def forward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, layer: int, ids: list, weights: list, x: list, then: int = -1) -> list:
+        return together(lambda *a: (self._forward(layer, *a),), ids, weights, x)[0]
+
+    @torch.no_grad()
+    def backward(self, layer: int, ids: list, weights: list, x: list, g_y: list, then: int = -1) -> list:
+        return together(lambda *a: self._backward(layer, *a), ids, weights, x, g_y)
+
+    def _forward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         y = torch.zeros_like(x, dtype=torch.float32)
         k, w, xs = ids.shape[1], weights.reshape(-1), x.to(self.dtype)
         for es, pos, mask in self._groups(ids):
@@ -99,8 +115,7 @@ class TorchExperts:
             y.index_add_(0, tok[mask], out[mask])
         return y.to(x.dtype)
 
-    @torch.no_grad()
-    def backward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor, g_y: torch.Tensor):
+    def _backward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor, g_y: torch.Tensor):
         g_x = torch.zeros_like(x, dtype=torch.float32)
         g_w = torch.zeros(weights.numel(), dtype=torch.float32, device=x.device)
         k, w, xs, gs = ids.shape[1], weights.reshape(-1), x.to(self.dtype), g_y.to(self.dtype)

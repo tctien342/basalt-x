@@ -1,9 +1,6 @@
 """The frozen routed experts through libbasalt_train.so (src/train): on two cards and the CPU, forward and backward.
 
-The interface of `experts_torch.TorchExperts`, without autograd and with every tensor on the caller's device:
-
-    forward(layer, ids [T, k], weights [T, k], x [T, n_embd]) -> y [T, n_embd]
-    backward(layer, ids, weights, x, g_y) -> (g_x [T, n_embd], g_weights [T, k])
+The interface of `experts_torch.TorchExperts`: `forward` and `backward` over the parts of a micro-batch.
 
 `attach` loads experts into the cards, `release` gives back every byte of device and pinned memory (the calls then run on the CPU), and
 `close` ends the object. The tensors must be on the CPU or on an attached card; the calls wait for that card's queued work.
@@ -17,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from train.experts_torch import together
+
 LIBRARY = Path(__file__).resolve().parents[1] / "bin" / "libbasalt_train.so"
 
 
@@ -27,7 +26,7 @@ def _library(path) -> C.CDLL:
             ("bt_open", p, (C.c_char_p, i, q, q, C.c_char_p, C.c_size_t)), ("bt_close", None, (p,)), ("bt_error", C.c_char_p, (p,)),
             ("bt_shape", i, (p, p)), ("bt_layer", i, (p, q, p)), ("bt_attach", i, (p, i, p, p)), ("bt_release", i, (p,)),
             ("bt_forward", i, (p, q, q, q, p, p, p, p, i)), ("bt_backward", i, (p, q, q, q, p, p, p, p, p, p, i)),
-            ("bt_weights", i, (p, q, q, p, p)), ("bt_stats", i, (p, p, i))):
+            ("bt_weights", i, (p, q, q, p, p)), ("bt_stats", i, (p, p, i)), ("bt_guard", None, (C.c_double,)), ("bt_beat", None, (i,))):
         fn = getattr(lib, name)
         fn.restype, fn.argtypes = res, args
     return lib
@@ -62,9 +61,19 @@ class Experts:
             self.lib.bt_layer(self.handle, layer, one)
             self.layers.append(tuple(one))
 
+    def guard(self, seconds: float) -> None:
+        """From now on a call of `beat(1)` that no other `beat` follows for so long ends the process: every stack on stderr, then the same
+        command again, which goes on from the last checkpoint; the third time exit code 1. Native, as the GIL may be what it stands for."""
+        self.lib.bt_guard(seconds)
+        self.beat = self.lib.bt_beat
+
     def _check(self, status: int) -> None:
         if status != 0:
             raise RuntimeError(self.lib.bt_error(self.handle).decode(errors="replace"))
+
+    def room(self) -> int:
+        """Bytes a card needs for the calls beside its experts (measured: 0.36 GiB at 4,096 tokens, 0.44 at 8,192)."""
+        return (290 << 20) + 20 * self.max_tokens * 1024
 
     def place(self, budgets, order: np.ndarray) -> np.ndarray:
         """home [layers, experts]: the card index of each expert or -1. Takes `order` ((layer, expert) pairs, the most used first) while the
@@ -82,7 +91,7 @@ class Experts:
         return home
 
     def attach(self, devices, home: np.ndarray) -> None:
-        """Loads the experts with home == i into devices[i] (CUDA ordinals). Beside them a card needs about 0.8 GiB for the calls."""
+        """Loads the experts with home == i into devices[i] (CUDA ordinals). Beside them a card needs about 0.4 GiB for the calls."""
         home = np.ascontiguousarray(home, np.int8)
         if home.shape != (self.n_layers, self.n_expert):
             raise ValueError("home: one entry for each layer and expert")
@@ -105,15 +114,21 @@ class Experts:
         return (ids.detach().to("cpu", torch.int32).contiguous(), weights.detach().to("cpu", torch.float32).contiguous(), _rows(x))
 
     @torch.no_grad()
-    def forward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, layer: int, ids: list, weights: list, x: list, then: int = -1) -> list:
+        return together(lambda *a: (self._forward(layer, *a),), ids, weights, x)[0]
+
+    @torch.no_grad()
+    def backward(self, layer: int, ids: list, weights: list, x: list, g_y: list, then: int = -1) -> list:
+        return together(lambda *a: self._backward(layer, *a), ids, weights, x, g_y)
+
+    def _forward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         i, w, xs = self._inputs(ids, weights, x)
         y = torch.empty_like(xs)
         _wait(x)
         self._check(self.lib.bt_forward(self.handle, layer, *ids.shape, i.data_ptr(), w.data_ptr(), xs.data_ptr(), y.data_ptr(), _device(x)))
         return y.to(x.dtype)
 
-    @torch.no_grad()
-    def backward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor, g_y: torch.Tensor):
+    def _backward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor, g_y: torch.Tensor):
         i, w, xs = self._inputs(ids, weights, x)
         gs = _rows(g_y)
         if gs.shape != xs.shape or gs.device != xs.device:

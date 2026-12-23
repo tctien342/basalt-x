@@ -69,18 +69,18 @@ def silu(g):
 
 
 def reference(weights, ids, w, x, g_y=None):
-    """y, or (g_x, g_w): one token and pick at a time, in double precision."""
+    """y, or (g_x, g_w): an expert at a time, in double precision."""
     y, g_x, g_w = np.zeros(x.shape), np.zeros(x.shape), np.zeros(w.shape)
-    for t in range(ids.shape[0]):
-        for j in range(ids.shape[1]):
-            gu, down = weights[ids[t, j]]
-            g, u = np.split(gu @ x[t], 2)
-            h = silu(g) * u
-            y[t] += w[t, j] * (down @ h)
-            if g_y is not None:
-                v, s = down.T @ g_y[t], 1 / (1 + np.exp(-g))
-                g_w[t, j] = v @ h
-                g_x[t] += w[t, j] * (gu.T @ np.concatenate((v * s * (1 + g * (1 - s)) * u, v * g * s)))
+    for e in np.unique(ids):
+        t, j = np.nonzero(ids == e)                            # a token has an expert once
+        gu, down = weights[e]
+        g, u = np.split(x[t] @ gu.T, 2, axis=1)
+        h, a = silu(g) * u, w[t, j][:, None]
+        y[t] += a * (h @ down.T)
+        if g_y is not None:
+            v, s = g_y[t] @ down, 1 / (1 + np.exp(-g))
+            g_w[t, j] = (v * h).sum(1)
+            g_x[t] += a * (np.concatenate((v * s * (1 + g * (1 - s)) * u, v * g * s), 1) @ gu)
     return y if g_y is None else (g_x, g_w)
 
 
@@ -115,8 +115,8 @@ class ExpertsTest(unittest.TestCase):
         ti, tw, tx, tg = (torch.from_numpy(a).to(device) for a in (ids, w, x, g))
         for layer, kinds in enumerate(LAYERS):
             with self.subTest(types=kinds, tokens=T, device=device):
-                y = e.forward(layer, ti, tw, tx).cpu()
-                g_x, g_w = (a.cpu() for a in e.backward(layer, ti, tw, tx, tg))
+                y = e.forward(layer, [ti], [tw], [tx])[0].cpu()
+                g_x, g_w = (a[0].cpu() for a in e.backward(layer, [ti], [tw], [tx], [tg]))
                 r_x, r_w = reference(self.weights[layer], ids, w, x, g)
                 self.assertLess(error(y, reference(self.weights[layer], ids, w, x)), tolerance)
                 self.assertLess(error(g_x, r_x), tolerance)
@@ -150,7 +150,7 @@ class ExpertsTest(unittest.TestCase):
         out = []
         for threads in (1, 5):
             e = Experts(self.path, threads=threads)
-            out.append((e.forward(3, ids, w, x), *e.backward(3, ids, w, x, g)))
+            out.append((e.forward(3, [ids], [w], [x])[0], *(a[0] for a in e.backward(3, [ids], [w], [x], [g]))))
         for a, b in zip(*out):
             self.assertTrue(torch.equal(a, b))
 
@@ -158,9 +158,9 @@ class ExpertsTest(unittest.TestCase):
         e = Experts(self.path, threads=2)
         ids, w, x, g = (torch.from_numpy(a) for a in self.call(9))
         w[:, 1] = 0
-        y = e.forward(0, ids, w, x.bfloat16())
+        y, = e.forward(0, [ids], [w], [x.bfloat16()])
         self.assertEqual(y.dtype, torch.bfloat16)
-        g_x, g_w = e.backward(0, ids, w, x, g)
+        (g_x,), (g_w,) = e.backward(0, [ids], [w], [x], [g])
         r_x, r_w = reference(self.weights[0], ids.numpy(), w.numpy(), x.numpy(), g.numpy())
         self.assertLess(error(g_w, r_w), 2e-6)                 # the pick's own gradient does not vanish with its weight
         self.assertLess(error(g_x, r_x), 2e-6)
@@ -171,10 +171,10 @@ class ExpertsTest(unittest.TestCase):
         e = Experts(self.path, threads=1, max_tokens=8, max_k=K)
         ids, w, x, _ = (torch.from_numpy(a) for a in self.call(9))
         with self.assertRaisesRegex(RuntimeError, "limits"):
-            e.forward(0, ids, w, x)
+            e.forward(0, [ids], [w], [x])
         ids[0, 0] = EXPERTS
         with self.assertRaisesRegex(RuntimeError, "out of range"):
-            e.forward(0, ids[:8], w[:8], x[:8])
+            e.forward(0, [ids[:8]], [w[:8]], [x[:8]])
 
     def test_placement(self):
         e = Experts(self.path, threads=1)
@@ -197,8 +197,8 @@ class ExpertsTest(unittest.TestCase):
                 self.compare(e, 60, 2e-3, device)
             self.compare(e, T, 2e-3, f"cuda:{CARDS[0]}")
             ids, w, x, g = (torch.from_numpy(a).to(f"cuda:{CARDS[0]}") for a in self.call(700))
-            first, again = (e.forward(1, ids, w, x), *e.backward(1, ids, w, x, g)), (e.forward(1, ids, w, x), *e.backward(1, ids, w, x, g))
-            for a, b in zip(first, again):
+            first, again = ((e.forward(1, [ids], [w], [x]), *e.backward(1, [ids], [w], [x], [g])) for _ in range(2))
+            for (a,), (b,) in zip(first, again):
                 self.assertTrue(torch.equal(a, b))
         e.release()
         self.compare(e, 7, 2e-6)

@@ -7,6 +7,7 @@ and that position alone.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import hashlib
 import json
 import math
@@ -20,7 +21,7 @@ import traceback
 from pathlib import Path
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")      # rows of many lengths otherwise leave over 1 GiB in pieces
-
+os.environ.setdefault("TORCH_DISABLE_NATIVE_JIT", "1")     # read by the import: a card's bmm would go through Python, where the cards' threads wait
 import torch
 from safetensors.torch import load_file, save_file
 
@@ -36,6 +37,9 @@ KEEP_CHECKPOINTS = 2
 FIRST_SAVE = 10                 # one early checkpoint: a run that dies soon after its start does not begin again
 MIN_LR = 0.1                                # the cosine ends at this share of the rate
 BLOWUP = 3.0                                # a step loss this many times the running one, three steps in a row, ends the run
+PROFILE_EVERY = 10                          # steps between two lines of the log that say where the time went (and one after step 2)
+STALL_S = 60                                # a layer that takes this long stands still: native stacks, then again from the checkpoint
+SPARE_MIB = 384                             # VRAM a card keeps free beside what the rehearsal of a step needed
 
 
 class Failed(Exception):
@@ -61,6 +65,7 @@ class Job:
         self.state = {"phase": "loading", "step": 0, "total_steps": 0, "epoch": 0, "loss": None, "eval_loss": None, "best": None,
                       "tok_s": 0.0, "eta_s": None, "vram_mib": [], "ram_mib": 0, "reason": "", "updated": 0}
         self.word = "run"
+        self.beat = lambda on: None         # tells the experts' library that a layer begins, or (0) that none runs
         self.can_exit = True                # nothing to save yet: the watcher may end the process on its own
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, "word", "pause"))
         threading.Thread(target=self._watch, daemon=True).start()
@@ -79,6 +84,7 @@ class Job:
             time.sleep(0.25)
 
     def check(self) -> None:
+        self.beat(1)
         if self.word != "run":
             raise Interrupted(self.word)
 
@@ -139,6 +145,7 @@ class Trainer:
         self.step_loss, self.step_tokens = 0.0, 0
         self._next = None                   # the micro-batch after the running one, its n-gram rows on their way
         self.rate, self.trained_tokens, self.seconds = 0.0, 0, 0.0
+        self.meter, self.metered = {}, 0    # where the time of the last steps went, and how many they were
         job.put(reason="loading the model", total_steps=self.total)
         make = model_factory or cards
         self.split = make.split(self.pack) if model_factory else split_layers(self.pack)
@@ -234,7 +241,11 @@ class Trainer:
                 ahead = collate(self.train, self._micro(first + self.micro + 1))
             else:
                 ahead = None
+            before = self._meters()
             loss = self.model.step(batch, 1.0 / max(n_loss, 1), self.job.check, ahead)      # an interruption leaves `gathered` as it was
+            self.job.beat(0)
+            for k, v in self._meters().items():
+                self.meter[k] = self.meter.get(k, 0.0) + v - before.get(k, 0.0)
             self._next = ahead
             with torch.no_grad():
                 for g, p in zip(self.gathered, self.params):
@@ -269,6 +280,32 @@ class Trainer:
         left = (self.total - self.step) * self.step_tokens / max(self.rate, 1e-9)
         self.job.put(step=self.step, loss=round(loss, 5), eta_s=round(left))
         print(f"step {self.step}/{self.total} loss {loss:.4f} norm {norm:.3f} lr {rate:.2e} {self.rate:.0f} tok/s", flush=True)
+        self.metered += 1
+        if self.step % PROFILE_EVERY == 0 or self.step == 2:
+            self._profile()
+
+    def _meters(self) -> dict[str, float]:
+        """Counters that only grow: seconds of the step's parts and of the experts' workers, bytes streamed to the cards and read from disk."""
+        laps, experts = getattr(self.model, "laps", None), getattr(self.model, "experts", None)
+        out = {"wall": time.perf_counter(), **(laps.spent if laps else {})}
+        if hasattr(experts, "stats"):
+            s = experts.stats()
+            out["cpu"] = s["cpu_s"]
+            for i, c in enumerate(s["cards"]):
+                out.update({f"card{i}": c["run_s"], f"stream{i}": c["stream_s"], f"bytes{i}": c["stream_bytes"]})
+        with open("/proc/self/io") as f:
+            out["disk"] = float(next(line.split()[1] for line in f if line.startswith("read_bytes")))
+        return out
+
+    def _profile(self) -> None:
+        m, n = {k: v / self.metered for k, v in self.meter.items()}, self.metered
+        self.meter, self.metered = {}, 0
+        s = lambda k: m.get(k, 0.0)                                                                             # noqa: E731
+        rest = s("wall") - sum(s(k) for k in ("dense", "dense_wait", "experts", "copies", "loss", "start"))
+        print(f"profile, seconds a step over {n}: dense {s('dense'):.1f} + {s('dense_wait'):.1f} waiting for the cards, experts {s('experts'):.1f} "
+              f"(CPU {s('cpu'):.1f}, cards {s('card0'):.1f} {s('card1'):.1f}), copies {s('copies'):.1f}, loss {s('loss'):.1f}, start {s('start'):.1f}, "
+              f"rest {rest:.1f} of {s('wall'):.1f}; streamed {s('bytes0') / 1e9:.1f} + {s('bytes1') / 1e9:.1f} GB in {s('stream0'):.1f} "
+              f"{s('stream1'):.1f} s, from disk {s('disk') / 1e9:.1f} GB", flush=True)
 
     def _evaluate(self) -> None:
         self.job.put(phase="evaluating")
@@ -277,6 +314,7 @@ class Trainer:
         for picked in plan(self.eval, self.job.cfg["batch_tokens"], None):
             batch = collate(self.eval, picked)
             total += self.model.losses(self.model.forward(batch, check=self.job.check), batch)[0]
+            self.job.beat(0)
             n += batch.n_loss
         loss = total / max(n, 1)
         if not math.isfinite(loss):
@@ -367,28 +405,34 @@ class Trainer:
 # ---- the machine ----
 
 def split_layers(pack: Pack) -> list[torch.device]:
-    """Each layer's card: one boundary, the dense bytes (the head with the last layer) about even."""
+    """The card that holds each layer's LoRA and its optimizer state: about as much on each."""
     n = torch.cuda.device_count()
     if n < 1:
         raise Failed("no GPU")
-    c = pack.cfg
-    layer = 60 * c.n_embd * 1000                                          # about 154 MB of bf16 a layer
-    total = c.n_layers * layer + 2 * c.n_vocab * c.n_embd
-    return [torch.device("cuda", min(int(l * layer / (total / n)), n - 1)) for l in range(c.n_layers)]
+    return [torch.device("cuda", l * n // pack.cfg.n_layers) for l in range(pack.cfg.n_layers)]
 
 
 def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashNext:
-    """The model on the cards: dense weights by `split`, the most used experts in what the working room leaves."""
+    """The model on the cards: the dense weights on each, the most used experts in what the working room leaves."""
     from train.experts import Experts, read_profile
     c = job.cfg
     t0 = time.time()
+    threading.Thread(target=pack.warm_experts, daemon=True).start()               # the first steps need not wait for all of it
     experts = Experts(c["base"], max_tokens=max(c["batch_tokens"], c["max_len"]))
-    model = FlashNext(pack, experts, split, torch.bfloat16, lora)
-    torch.cuda.empty_cache()
-    reserve = (c["vram_reserve_mib"] or working_room_mib(max(c["batch_tokens"], c["max_len"]))) << 20
-    job.put(reserve_mib=reserve >> 20)        # the server adds to it when a run dies for card memory
     devices = list(range(torch.cuda.device_count()))
-    budgets = [max(0, torch.cuda.mem_get_info(d)[0] - reserve) for d in devices]
+    model = FlashNext(pack, experts, [torch.device("cuda", d) for d in devices], torch.bfloat16, lora)
+    experts.guard(STALL_S)
+    job.beat = experts.beat
+    torch.cuda.empty_cache()
+    free = [torch.cuda.mem_get_info(d)[0] for d in devices]
+    share = share_tokens(c["batch_tokens"], c["max_len"], len(devices))
+    for tokens in (c["max_len"], min(256, c["max_len"])):
+        model.rehearse(share // tokens, tokens)
+    need = [a - torch.cuda.mem_get_info(d)[0] + more                              # PyTorch keeps what the rehearsal took
+            for a, d, more in zip(free, devices, lora.room(model.devices))]
+    reserve = max(c["vram_reserve_mib"], (max(need) >> 20) + SPARE_MIB)
+    job.put(reserve_mib=reserve)              # the server adds to it when a run dies for card memory
+    budgets = [max(0, a - (reserve << 20) - experts.room()) for a in free]
     if c["expert_profile"]:
         order = read_profile(c["expert_profile"], pack.cfg.n_layers, pack.cfg.n_expert)
     else:
@@ -396,15 +440,13 @@ def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashN
     home = experts.place(budgets, order)
     experts.attach(devices, home)
     print(f"loaded in {time.time() - t0:.1f} s: experts on the cards {[int((home == d).sum()) for d in devices]}, "
-          f"free {[torch.cuda.mem_get_info(d)[0] >> 20 for d in devices]} MiB", flush=True)
+          f"a step's room {[n >> 20 for n in need]} MiB, free {[torch.cuda.mem_get_info(d)[0] >> 20 for d in devices]} MiB", flush=True)
     return model
 
 
-def working_room_mib(tokens: int) -> int:
-    """VRAM a card keeps for the activations of a micro-batch, the LoRA with its optimizer and the experts' calls: measured 2,490 MiB at
-    1,024 tokens, 3,500 at 2,048 and 6,330 at 4,096. A batch of other row lengths took over 7,100 at 4,096, so 2 GiB to spare: fewer experts
-    on the cards cost little time."""
-    return 4000 + tokens * 5 // 4
+def share_tokens(batch_tokens: int, max_len: int, n: int) -> int:
+    """The most padded positions one of n cards gets of a micro-batch: its rows are dealt whole."""
+    return max([max_len] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, 65)])
 
 
 def main() -> int:
@@ -415,6 +457,7 @@ def main() -> int:
     os.dup2(log, 1)
     os.dup2(log, 2)
     job = None
+    faulthandler.register(signal.SIGUSR1, all_threads=True)         # the experts' library asks for the Python stacks of a run that stands still
     try:
         job = Job(folder)
         Trainer(job).run()
