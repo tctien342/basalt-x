@@ -9,7 +9,7 @@ without `/v1/knowledge` gets an empty state. The training that makes a pack from
 - `List.tsx` the sources, `Source.tsx` one of them: pages, interval, versions.
 - `Learning.tsx`: the learning text the local model writes (languages, how many facts, again by night), and a page's facts with their quotes.
 - `packData.ts`, `Packs.tsx`: the packs (`/v1/ple`, `?alias=` and `?pack=` in the route): on or off and a strength per alias, saved when the slider is let go; the rows
-  that packs share and which one is stronger; versions with their tests, one click to another one; import. Nothing is shown when the engine takes no packs.
+  that packs share and which one is stronger; versions with their tests, one click to another one; import; below them what training a pack does while somebody chats (`features/train/Beside.tsx`). Nothing is shown when the engine takes no packs.
 - A page's text is a stranger's. It is drawn by `lib/md.ts`, which makes no raw HTML and loads no picture.
 - The chat has `list_knowledge`, `add_knowledge_source` (the card comes before the link is asked for anything), `check_knowledge_source` and
   `write_learning_text` (`features/chat/tools.ts`).

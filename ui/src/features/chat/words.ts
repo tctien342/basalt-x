@@ -105,6 +105,7 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
       const [running, asked, done] = TRAIN_WORDS[String(a.action)] ?? ["change a training job", "change a training job", "Changed training job"]
       return [`Waiting to ${running}`, asked, `${done} ${String(r.name ?? id)}`]
     }
+    case "set_training_beside_chats": return ["Waiting to change what training does during a chat", "change what training does during a chat", "Changed what training does during a chat"]
     case "list_knowledge": return ["Looking up knowledge sources", "look up knowledge sources", `Looked up ${count(r.sources, "knowledge source")}`]
     case "add_knowledge_source": return ["Adding a knowledge source", `add ${String(a.link ?? "a source")}`, `Added ${String(r.name ?? a.link)}${r.pages ? ` with ${count(r.pages, "page")}` : ", still being read"}`]
     case "check_knowledge_source": return ["Asking for a check", `check ${id}`, `Asked to read ${String(r.name ?? id)} again`]
@@ -129,7 +130,7 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "create_training_set", "set_training_config", "add_knowledge_source", "check_knowledge_source", "write_learning_text", "set_alias_packs"])
+const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "set_training_beside_chats", "create_training_set", "set_training_config", "add_knowledge_source", "check_knowledge_source", "write_learning_text", "set_alias_packs"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)

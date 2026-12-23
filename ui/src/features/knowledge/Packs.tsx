@@ -10,6 +10,7 @@ import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
 import { ErrorNote, Panel } from "@/components/ui/panel"
 import { errorText, isMissing, type AliasRow } from "@/features/models/domain"
 import { Strength } from "@/features/models/Strength"
+import { Beside } from "@/features/train/Beside"
 import { bytes, int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { useDo } from "./bits"
@@ -42,6 +43,7 @@ export function Packs() {
       {data.operation?.state === "failed" ? <p role="alert" className="mb-2 text-sm text-err [overflow-wrap:anywhere]">The import failed: {data.operation.error}</p> : null}
       {ids.length && alias ? <OnAlias key={alias} alias={alias} data={data} refresh={feed.refresh} onOpen={(id) => go("pack", id)} />
         : <p className="text-sm text-fg-3">No packs yet. A pack is trained from a source, or imported from Hugging Face.</p>}
+      <Beside />
       {shown && data.packs[shown] ? <PackSheet id={shown} pack={data.packs[shown]} refresh={feed.refresh} onClose={() => go("pack", null)} /> : null}
       {importing ? <ImportDialog onClose={() => setImporting(false)} refresh={feed.refresh} /> : null}
     </Panel>

@@ -221,6 +221,11 @@ export const TOOLS = [
     "While it trains the engine sleeps; your next request wakes it and pauses the training.", {
     id: S("job id"), action: { type: "string", enum: Object.keys(TRAIN_ACTIONS) },
   }, ["id", "action"]),
+  fn("set_training_beside_chats", "Ask the user to approve what the training of a knowledge pack does when somebody chats: on_request pause (the chat gets the full speed) or keep (training goes on, one ordinary " +
+    "chat runs beside it, slower), and resume_after_s, how long the server must be without a request before a paused one goes on. For the whole server and for packs only: LoRA training always gives way. " +
+    "list_training_jobs shows both in night_window, get_training_options their range in server_settings.", {
+    on_request: { type: "string", enum: ["pause", "keep"] }, resume_after_s: { type: "integer" },
+  }),
   fn("list_knowledge", "List the knowledge sources this server keeps up to date (documentation links and uploaded files): id, name, link, pages, version, licence, state, what the " +
     "last check found, when it is read again, and the learning text written from it. Read-only."),
   fn("add_knowledge_source", "Ask the user to approve a new knowledge source, then read it: a documentation site, a GitHub folder, or one page or file. Everything below the link is read, " +
@@ -761,7 +766,7 @@ const getTrainingOptions: Run = async (_a, { signal }) => {
   const r = await http(url.train.defaults(), undefined, signal)
   if (!r.ok) return bad(r)
   const d = obj(r.data)
-  return { settings: list(d.settings).map((s) => keep(obj(s), ["key", "label", "help", "type", "min", "max", "default", "choices"])), tokens_a_second: obj(d.estimates).tok_s ?? null }
+  return { settings: list(d.settings).map((s) => keep(obj(s), ["key", "label", "help", "type", "min", "max", "default", "choices"])), server_settings: d.server_settings, tokens_a_second: obj(d.estimates).tok_s ?? null }
 }
 
 const setTrainingConfig: Run = async (a, { signal }) => {
@@ -789,6 +794,22 @@ const controlTraining: Run = async (a, { signal, approve }) => {
   if (!(await approve({ what: `Training job ${name}: ${TRAIN_ACTIONS[action]}`, ...(details.length ? { details } : {}), path, body: {} }))) return DECLINED
   const r = await http(path, {}, signal)
   return r.ok ? { ok: true, name, action, job: jobSlim(r.data) } : badFields(r)
+}
+
+const setBeside: Run = async (a, { signal, approve }) => {
+  const body = keep(a, ["on_request", "resume_after_s"])
+  if (!Object.keys(body).length) return { error: "on_request or resume_after_s is required" }
+  const found = await http(url.train.defaults(), undefined, signal)
+  if (!found.ok) return bad(found)
+  const texts = list(obj(found.data).server_settings).map(obj)
+  if (!texts.length) return { error: "this server has no such settings" }
+  const details = Object.entries(body).map(([key, value]) => {
+    const s = texts.find((x) => x.key === key), choice = list(s?.choices).map(obj).find((c) => c.value === value)
+    return `${String(s?.label ?? key)}: ${String(choice?.label ?? value)}`
+  })
+  if (!(await approve({ what: "Change what the training of knowledge packs does while somebody chats.", details, path: url.train.queue(), body: { window: body } }))) return DECLINED
+  const r = await http(url.train.queue(), { window: body }, signal)
+  return r.ok ? { ok: true, now: keep(obj(obj(r.data).window), ["on_request", "resume_after_s"]) } : badFields(r)
 }
 
 const changeSetting: Run = async (a, { signal, approve }) => {
@@ -936,7 +957,7 @@ const RUN: Record<string, Run> = {
   list_adapters: listAdapters, list_aliases: listAliases, validate_alias: validateAlias, create_alias: createAlias,
   update_alias: updateAlias, delete_alias: deleteAlias, test_alias: testAlias, suggest_test_prompts: suggestTestPrompts,
   list_skills: listSkills, add_skill: addSkill, search_skills: searchSkills,
-  list_training_jobs: listTrainingJobs, read_training_job: readTrainingJob, control_training: controlTraining,
+  list_training_jobs: listTrainingJobs, read_training_job: readTrainingJob, control_training: controlTraining, set_training_beside_chats: setBeside,
   get_training_options: getTrainingOptions, set_training_config: setTrainingConfig,
   search_datasets: searchDatasets, inspect_dataset: inspectDataset, create_training_set: createTrainingSet,
   search_loras: searchLoras, inspect_lora: inspectLora, add_lora: addLora, set_lora: setLora, remove_lora: removeLora,
