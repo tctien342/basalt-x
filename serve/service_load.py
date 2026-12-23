@@ -59,6 +59,7 @@ class ServiceLoad:
                 self.loading = False
         self.load_kind, self.loading = "weights", True      # from the first poll, not from when the thread gets the fifo
         threading.Thread(target=run, daemon=True).start()
+        threading.Thread(target=lambda: self.tok, daemon=True).start()      # built beside the load, not in the first request
 
     def ensure_loaded(self):
         """Start the engine if it is not running, after the before_load hook and VRAM check. Caller holds fifo."""
