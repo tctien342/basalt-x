@@ -404,7 +404,9 @@ def model(prompt, schema, *_):
     else:
         facts = [json.loads(x) for x in prompt.splitlines() if x.startswith('{"n"')]
         v = lambda f: f.get("version", "")
-        if "both" in keys:
+        if "purpose" in keys["items"]["items"]["properties"]:
+            got = {"items": [{"n": f["n"], "names": [], "purpose": "", "questions": [f"{v(f)} my redirects stopped after moving Next.js, where did they go?", f"What do I ask of cacheLife in Next.js {v(f)}"]} for f in facts]}
+        elif "both" in keys:
             got = {"items": [{"n": f["n"], "questions": [f"F{f['n']} Next.js v16.1 how long?", "Q0 Next.js v16.1 what is it?"]} for f in facts],
                    "both": [{"question": "Next.js: both?", "a": 1, "b": 2}, {"question": "Next.js: the same?", "a": 1, "b": 1}]}
         else:
@@ -503,6 +505,17 @@ class Corpus(unittest.TestCase):
         self.assertEqual([corpus._bare(x) for x in ("`@/*`", "@/*", "**15 min**", " `a` and `b` ", "``x``", "*")], ["@/*", "@/*", "15 min", "`a` and `b`", "x", "*"])
         self.assertEqual(corpus._lower("Turbopack is new"), "Turbopack is new")
 
+    def test_most_questions_are_of_somebody_who_does_not_know_the_names(self):
+        fact = {"fact": "In Next.js, `useSearchParams` must be wrapped in a Suspense boundary in an App Router page.", "answer": "Suspense", "version": ""}
+        self.assertEqual(corpus.names(fact, "Next.js"), {"usesearchparams", "app router"})
+        yes = lambda q: corpus._describes(q, fact, "Next.js")
+        self.assertEqual([yes(q) for q in ("Next.js: what goes around a component that reads the query string so that the build passes?", "What do I put around useSearchParams in Next.js?", "Does the App Router of Next.js need it?",
+                                           "In Next.js, what must be wrapped in a page boundary?")], [True, False, False, False])
+        w = corpus.wordings(model, "Next.js", [{**FACTS()[1], "page": 1}], "en", 10)[0][0]
+        self.assertEqual(w["described"], ["my redirects stopped after moving Next.js, where did they go?"])          # the other one names cacheLife
+        train, _ = corpus.rows([{**FACTS()[1], "forms": {"en": w}}], [], [], ["en"])
+        self.assertEqual([r["kind"] for r in train].count("described"), 1)
+
     def test_a_whole_sentence_is_no_answer(self):
         def ask(prompt, schema, *a):
             got = json.loads(model(prompt, schema))
@@ -533,7 +546,7 @@ class Corpus(unittest.TestCase):
         used = [{**f, "ident": f"p.{n}", "forms": {"en": w}} for n, (f, w) in enumerate(zip(facts, got), 1)]
         pairs = [{**p, "facts": ["p.1", "p.2"], "lang": "en"} for p in both]
         train, test = corpus.rows(used, pairs, [{**facts[1], "ident": "k"}], ["en"])
-        self.assertEqual([r["kind"] for r in train[:6]], ["statement", "cloze", "statement", "question", "question", "thought"])
+        self.assertEqual([r["kind"] for r in train[:6]], ["statement", "cloze", "statement", "question", "question", "described"])
         self.assertEqual(([t["kind"] for t in test], test.pop()["prompt"]), (["wording", "sentence", "free", "free", "wording", "sentence", "free", "free", "two", "stay"], ASKS["ask_1"]))
         self.assertEqual((test[5]["prompt"], test[5]["answers"], test[-1]["facts"]), ("S2 Next.js  it is ____.", ["15 minutes"], ["p.1", "p.2"]))
         said = json.dumps(train)
@@ -553,7 +566,7 @@ class Corpus(unittest.TestCase):
             return json.dumps(got)
         fact = {**FACTS()[0], "page": 1}
         w = corpus.wordings(ask, "Next.js", [fact], "en", 3)[0][0]
-        self.assertEqual((len(w["questions"]), w["free"]), (4, [q + " v16.1" for q in free]))   # three to train and the one held back
+        self.assertEqual((len(w["questions"]), w["free"]), (2, [q + " v16.1" for q in free]))   # of three one with the names of the fact, and the one held back
         self.assertNotIn(qs[1] + " v16.1", w["questions"])                                      # the first again
         self.assertNotIn(qs[5] + " v16.1", corpus.wordings(ask, "Next.js", [fact], "en", 10)[0][0]["questions"])       # nearly a question of the test
 
@@ -655,7 +668,7 @@ class Writing(Base):
         self.assertIsNotNone(got["writing"])
         got = self.written()
         self.assertEqual({k: got["learnt"][k] for k in ("facts", "pages", "of", "rows", "test", "error")},
-                         {"facts": 2, "pages": 1, "of": 1, "rows": 28, "test": {"wording": 1, "update": 1, "sentence": 2, "free": 3, "two": 1, "stay": 0}, "error": None})
+                         {"facts": 2, "pages": 1, "of": 1, "rows": 34, "test": {"wording": 1, "update": 1, "sentence": 2, "free": 3, "two": 1, "stay": 0}, "error": None})
         page = self.know.page(self.ident, got["page_list"][0]["sha"])
         self.assertEqual((page["facts"][0]["answer"], len(page["dropped"]), sorted(page["facts"][0]["forms"])), ("proxy.ts", 5, ["en", "vi"]))
         n = len(self.calls)

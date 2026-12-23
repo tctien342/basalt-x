@@ -30,7 +30,8 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
 - `look`, the second look, only at what was chosen: the checker compares it with its section and puts right a sentence that is not true by itself, such as one without its condition (`first` keeps what it said before), or refuses it; the next best takes its place.
 - `wordings`, for 2 facts a call and per language: 3 statements, up to `wordings` (3 to 10, default 10) questions, one of each kind of `STYLES`, that differ in more than a word or two, a chat turn and a gap sentence. In the first pilot a pack taught with 2 questions a fact answered
   11 of 12 questions much like them and 5 of 12 new ones, so the variety counts. What does not hold the answer, gives it away, or speaks of "the docs" is left out; the writer edits its own sentences before that, and the checker answers the questions from the
-  sentences alone. The last question and statement are held back; free questions are written by a call that does not see the wordings, and a training question much like one of them is dropped.
+  sentences alone. Seven of ten questions (`DESCRIBED`) are those of somebody who does not know what the thing is called: a call that also sees the section writes them, and the code leaves out those that use a name of the fact (`names`) or too many
+  of its words. A pack trained to the end without them still answered only 5 of 12 new questions. The last question and statement are held back; free questions are written by a call that does not see the wordings, and a training question much like one of them is dropped.
 - A line that says that something new took the place of something older gives an update: `answer` and `old`, both from that line. Is the older value still what the engine says to the held-back question, it is a test question of kind `update`.
   Questions over two facts of a page are for the test only. A fact with a version names it in every wording.
 - A small model's small faults are put right by the code, as the checker compares the fact with its section anyway: a sentence that does not name the subject gets "In X," before it, and an answer that is not in the line it names moves
@@ -50,7 +51,7 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
 - `writer.py` (`Writer`): 3 calls side by side of the engine's 4 places; one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after
   the source changed. The same rules for an idle engine as a training job; a request of the owner drops all calls, which are made again later. No training job
   starts while it writes (`Runner.guest`). What did not change is not written again.
-- `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|thought|cloze|question|chat, "lang", "fact"}`, a plain
+- `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|thought|cloze|question|described|chat, "lang", "fact"}`, a plain
   statement with the user turn that plain text has in every set here. A test question is `{"prompt", "rubric", "answers", "kind": wording|update|sentence|free|two|stay, "lang", "facts"}`, for `update` also `"old"`: right is the answer and not the old value.
 - `CAPACITY` (300) is the default for `facts`: published work on this table shows 100 to 300 facts a pack; it is to be replaced by what is measured here.
 - When a page changes, its facts whose line still stands there stay as they are, only sections with a new line are read again, and a fact goes with its line.

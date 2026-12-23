@@ -18,7 +18,7 @@ export interface Author { url: string; model: string; calls: number; key: boolea
 export interface EndpointLook { url: string; models: { id: string; owner: string; refused: boolean }[]; slots: number | null; calls: number; public: boolean; thinking: boolean | null; temperature: number | null }
 export interface EndpointTry { page: string; seconds: number; tok_s: number; facts: number; held: number; problems: string[] }
 export interface Writing { step: "facts" | "asking" | "checking" | "wordings" | "abroad"; done: number; total: number; facts: number; why: string }
-export interface Wordings { answer: string; statements: string[]; questions: string[]; thoughts?: string[]; chat: [string, string] | null; free: string[] }
+export interface Wordings { answer: string; statements: string[]; questions: string[]; thoughts?: string[]; /** Questions that do not use the fact's names and words. */ described?: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; forms: Record<string, Wordings | null> }
 /** What becomes of a fact. "look": the models disagree about it. */
 export type FactState = "in" | "look" | "left" | "known" | "same" | "dropped"

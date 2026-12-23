@@ -26,6 +26,7 @@ TRAINED, TESTED = ["en"], ["vi"]     # the model thinks in English whatever it i
 RETRY_S = 3600.0                    # by night, after a failure
 TICK_S = 5.0
 AT_ONCE = 3                         # calls side by side of the engine: it has four places, one stays the owner's
+ABOUT = 1500                        # characters of its section that go with a fact when its questions are written
 ABROAD = 4                          # facts asked about in another language in one call
 AWAY_S = 30.0                       # until an endpoint that did not answer is asked again
 SUBJECT_MAX = 60
@@ -344,7 +345,7 @@ class Writer:
 
         def ask_abroad(job: tuple) -> None:
             lang, some = job
-            got = cp.abroad(write, subject, [{**f, "page": 1} for f in some], lang, check)
+            got = cp.abroad(write, subject, [{**f, "page": 1, "about": parts[f["page"]][f["section"]]["text"][:ABOUT]} for f in some], lang, check)
             with lock:
                 for f, new in zip(some, got):
                     f.setdefault("abroad", {})[lang] = new
@@ -352,7 +353,7 @@ class Writer:
 
         def word(job: tuple) -> None:
             lang, some = job
-            forms, both = cp.wordings(write, subject, [{**f, "page": order[f["page"]] + 1} for f in some], lang, count, check)
+            forms, both = cp.wordings(write, subject, [{**f, "page": order[f["page"]] + 1, "about": parts[f["page"]][f["section"]]["text"][:ABOUT]} for f in some], lang, count, check)
             said = [cp.before(self._call, got["questions"][-1], f) if got and f["old"] else None for f, got in zip(some, forms)]
             with lock:
                 for f, got, old in zip(some, forms, said):

@@ -65,7 +65,7 @@ function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDet
           {(c) => <Input {...c} inputMode="numeric" className="w-32" value={facts} onChange={(e) => setFacts(e.target.value.trim())} />}
         </Field>
         {forms ? (
-          <Field label="Questions a fact" error={few ? `A whole number from ${forms.min} to ${forms.max}` : undefined} hint="Different ways to ask for it that are trained. With few, the pack answers only questions much like them.">
+          <Field label="Questions a fact" error={few ? `A whole number from ${forms.min} to ${forms.max}` : undefined} hint="Different ways to ask for it that are trained, most of them by what a thing does and not by its name. With few, the pack answers only questions much like them.">
             {(c) => <Input {...c} inputMode="numeric" className="w-32" value={wordings} onChange={(e) => setWordings(e.target.value.trim())} />}
           </Field>
         ) : null}
@@ -102,7 +102,7 @@ export function Facts({ page }: { page: PageText }) {
               {f.by ? <p className="mt-1.5 text-fg-3">Written by {byText(f.by)}{f.by.date ? `, ${ago(f.by.date)}` : ""}.</p> : null}
               {Object.entries(f.forms).map(([lang, w]) => (
                 <ul key={lang} lang={lang} className="mt-2 list-disc space-y-1 pl-5 text-fg-2">
-                  {w ? [...w.statements, ...(w.thoughts ?? []), ...w.questions, ...(w.chat ?? []), ...w.free].map((t, j) => <li key={j}>{t}</li>) : <li className="text-warn">No usable wording in this language ({lang}), so the fact is left out.</li>}
+                  {w ? [...w.statements, ...(w.thoughts ?? []), ...w.questions, ...(w.described ?? []), ...(w.chat ?? []), ...w.free].map((t, j) => <li key={j}>{t}</li>) : <li className="text-warn">No usable wording in this language ({lang}), so the fact is left out.</li>}
                 </ul>
               ))}
             </details>
