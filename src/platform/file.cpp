@@ -24,6 +24,7 @@
 #else
 #include <fcntl.h>    // O_RDONLY, posix_fadvise
 #include <sys/stat.h>  // ::stat
+#include <sys/syscall.h>   // cachestat
 #include <sys/uio.h>   // ::preadv2
 #include <unistd.h>   // ::open, ::close, ::pread, ::access, ::chdir, ::readlink, fileno
 #endif
@@ -389,6 +390,12 @@ void advise_dontneed(int fd, uint64_t off, uint64_t bytes) {
 
 uint64_t pread_cached(int fd, void* dst, uint64_t n, uint64_t off) {
     uint64_t done = 0;
+#if defined(SYS_cachestat)
+    // a read that does not wait still starts the device's read of what the cache lacks: ask first, or a cold file is read twice
+    const uint64_t range[2] = {off, n};   // struct cachestat_range
+    uint64_t pages[5] = {};               // struct cachestat: the cached pages first
+    if (n > 0 && ::syscall(SYS_cachestat, fd, range, pages, 0u) == 0 && pages[0] == 0) return 0;
+#endif
 #if defined(RWF_NOWAIT)
     while (done < n) {
         const iovec v{(uint8_t*) dst + done, (size_t) std::min<uint64_t>(n - done, 1ull << 30)};

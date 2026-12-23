@@ -10,7 +10,8 @@
 // An item may instead copy bytes the same plan places (a second home of an expert, a stage's image of weights already on
 // a card): the loader runs those after every file read of the plan is complete, so one run is one pass over the file.
 // What must happen to the read bytes before those copies (a RAM tier registered with the driver) is a step of the plan,
-// run between the two.
+// run between the two.  A plan that page-locks its RAM while the pass runs (lock_beside) does not wait: its copies to a card
+// run beside the reads, each once the bytes it takes have landed, so the drive, RAM and every card are busy at once.
 //
 // A start places its whole plan in one run (place_start); its staging is sized to that plan and freed with it, and its
 // copy streams are made before the start sizes anything (prepare).
@@ -89,11 +90,20 @@ public:
     /// Every device item whose destination lies in [dev_base, dev_base + bytes) lands at the same offset of `host`
     /// instead: a host image of that device region, laid out as the region would be.
     void to_host(const void* dev_base, uint64_t bytes, uint8_t* host);
+    /// Every device item copied as is whose file range a host item of this plan reads too becomes a copy of that item's
+    /// destination: the file is read once for both.
+    void read_once();
+    /// The RAM the plan's reads fill and its cards copy from is page-locked while the pass runs: `start` begins it, on
+    /// threads of its own; `wait(p, n)` returns once it is done with [p, p + n) (false: refused, the bytes are copied from
+    /// ordinary memory).  Nothing is read straight into a range, and no card copies from it, before that.
+    void lock_beside(std::function<void()> start, std::function<bool(const void*, uint64_t)> wait);
     /// Runs `step` once every file read of the plan has landed, before its copies from memory; a false fails the run.
     void after_reads(std::function<bool(std::string&)> step);
     const std::vector<File>& files() const { return files_; }
     const std::vector<LoadItem>& items() const { return items_; }
     const std::vector<std::function<bool(std::string&)>>& steps() const { return steps_; }
+    const std::function<void()>& lock_start() const { return lock_start_; }
+    const std::function<bool(const void*, uint64_t)>& lock_wait() const { return lock_wait_; }
     bool empty() const { return items_.empty() && steps_.empty(); }
     /// The bytes the bar counts for the whole plan.
     uint64_t counted() const;
@@ -111,13 +121,18 @@ private:
     std::vector<File> files_;
     std::vector<LoadItem> items_;
     std::vector<std::function<bool(std::string&)>> steps_;
+    std::function<void()> lock_start_;
+    std::function<bool(const void*, uint64_t)> lock_wait_;
 };
 
 class Loader {
 public:
-    static constexpr uint64_t kChunk = 16ull << 20;   ///< what a thread reads at once
+    static constexpr uint64_t kChunk = 16ull << 20;   ///< what a thread reads at once (a quarter with `host_readers`)
+    static constexpr int kHostReaders = 8;            ///< of a loader that fills a large RAM copy: the drive's full rate
 
-    explicit Loader(int threads = 8);
+    /// `threads` workers read and copy to the cards.  `host_readers` more only read into host memory, in a plan that writes
+    /// no card or locks its RAM beside the reads: the drive stays busy while others copy out of the staging or to a card.
+    explicit Loader(int threads = 8, int host_readers = 0);
     ~Loader();
     /// Makes its copy streams on `devices` now, which it keeps until it is destroyed: a start prepares its loader before
     /// it sizes anything from the free memory, so what the streams take on a card is not the caches'.  -1: the calling
