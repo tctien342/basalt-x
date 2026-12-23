@@ -12,7 +12,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits"
-import { canSetUp, curve, fromText, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
+import { canSetUp, curve, fromText, hasRun, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Way } from "@/features/script"
 import { Setup } from "./Setup"
@@ -48,6 +48,9 @@ function JobPage({ id }: { id: string }) {
     )
   }
   if (isSetup(job) || (asked && !job.pack && canSetUp(job.state))) return <SetupPage job={job} refresh={feed.refresh} />
+  const ended = ["done", "stopped", "failed"].includes(job.state) && job.versions.length > 0
+  const run = <div key="run" id="run" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Run job={job} /></div>
+  const versions = <div key="versions" id="versions" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Versions job={job} refresh={feed.refresh} /></div>
   return (
     <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Actions job={job} refresh={feed.refresh} />}>
       <Back />
@@ -55,8 +58,8 @@ function JobPage({ id }: { id: string }) {
       {job.pack ? null : <Way label="From the data to its use" stages={wayOf(job, canSetUp(job.state) ? (step) => setSearch({ step }) : undefined)} />}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
         <div className="flex min-w-0 flex-col gap-4">
-          <div id="run" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Run job={job} /></div>
-          <div id="versions" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Versions job={job} refresh={feed.refresh} /></div>
+          {/* what is due stands first: the run while it goes, then what came of it */}
+          {ended ? [versions, run] : [run, versions]}
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           <About job={job} />
@@ -130,9 +133,7 @@ function Run({ job }: { job: JobDetail }) {
   ]
   const memory = [p.vram_mib?.length ? `cards ${p.vram_mib.map((m) => `${gib(m * 1024 ** 2)} GiB`).join(" and ")}` : "", p.ram_mib ? `${gib(p.ram_mib * 1024 ** 2)} GiB of RAM` : ""].filter(Boolean).join(", ")
   const said = why ? <p role="status" className={job.state === "failed" ? "mb-3 rounded-md bg-err/10 px-3 py-2 text-sm text-err [overflow-wrap:anywhere]" : "mb-3 text-sm text-fg-2 [overflow-wrap:anywhere]"}>{why}</p> : null
-  // A job that never ran has nothing to count or plot: only why it waits, or why it did not start.
-  const ran = moving || job.state === "pausing" || p.step != null || lines.steps.length > 0 || job.versions.length > 0
-  if (!ran) return said
+  if (!hasRun(job)) return said          // only why it waits, or why it did not start
   return (
     <Panel title="Run" note={p.epoch ? `Pass ${Math.floor(p.epoch * 10) / 10} of the data` : undefined}>
       {said}

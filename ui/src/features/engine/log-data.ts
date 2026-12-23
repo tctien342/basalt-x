@@ -142,8 +142,10 @@ export function errorFeed(client: Api) {
 
 /** Log errors and failed requests of the last hour, newest first. */
 export function recentErrors(lines: Line[], requests: MetricsRequest[], now: number, window = 3600): Problem[] {
+  let trace = false                       // of a traceback only its last line, which says what it was
+  const said = lines.filter((l) => { trace = l.text.startsWith("Traceback (most recent call last)") || (trace && /^\s/.test(l.text)); return !trace })
   const all: Problem[] = [
-    ...lines.map((l) => ({ key: `l${l.id}-${l.t}`, t: l.t, src: l.src, text: l.text })),
+    ...said.map((l) => ({ key: `l${l.id}-${l.t}`, t: l.t, src: l.src, text: l.text })),
     ...requests.filter((r) => r.finish === "error").map((r) => ({ key: `r${r.id}`, t: r.time ?? 0, src: "request", text: `${r.id ?? "A request"}${r.path ? ` to ${r.path}` : ""} failed${r.model ? ` (${r.model})` : ""}` })),
   ]
   return all.filter((p) => now - p.t <= window).sort((a, b) => b.t - a.t)

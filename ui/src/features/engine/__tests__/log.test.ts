@@ -72,3 +72,9 @@ describe("reading the log", () => {
     expect(wordsOf("KV pool", "pool").at(-1)).toEqual({ text: "pool", kind: "found" })
   })
 })
+
+test("a traceback is one error, told by its last line", () => {
+  const texts = ["Traceback (most recent call last):", '  File "a.py", line 1, in <module>', "    f()", "NameError: name 'f' is not defined", "error: another one"]
+  const lines = texts.map((text, id) => ({ id, t: 100, src: "server", level: "err" as const, text }))
+  expect(recentErrors(lines, [], 200).map((p) => p.text).sort()).toEqual([texts[3], texts[4]])
+})

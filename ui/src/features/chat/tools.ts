@@ -121,6 +121,7 @@ const PLACE: Obj = {
   type: "object", required: ["for"], description: "whose script; leave out for what the user has open", properties: {
     for: { type: "string", enum: ["pack", "lora"], description: "pack: a knowledge source; lora: the data of a training job" }, repo: S("a dataset, owner/name, with config and split"), config: S("its configuration"), split: S("its split"),
     source: S("or a knowledge source's id"), job: S("or a training job's id"),
+    at: { type: "string", enum: ["facts"], description: "only with source: the blocks behind the facts that a model picked, before the sieve; a row there is a fact" },
   },
 }
 const SOURCE: Obj = {
@@ -769,7 +770,7 @@ export function openNote(): string {
 /** The place a script tool works on, or why there is none. */
 function placeOf(a: Obj): Place | string {
   if (a.place === undefined) return openPage()?.place ?? "nothing with a script is open: name the place"
-  const p = keep(obj(a.place), ["for", "source", "job", "repo", "config", "split"])
+  const p = keep(obj(a.place), ["for", "at", "source", "job", "repo", "config", "split"])
   return (p.for === "pack" || p.for === "lora") && (p.source || p.job || p.repo) ? (p as unknown as Place) : 'place: {for: "pack" or "lora", and source, job, or repo with config and split}'
 }
 const draftOf = async (p: Place, signal?: AbortSignal, rows?: number) => http(url.scripts.draft({ ...p, ...(rows ? { rows: String(rows) } : {}) }), undefined, signal)
@@ -787,11 +788,11 @@ const blockSlim = (b: Block, n: number): Obj => ({ id: b.id, name: b.name || `Bl
 const scriptRead: Run = async (a, { signal }) => {
   const p = placeOf(a)
   if (typeof p === "string") return { error: p }
-  const [r, ready] = await Promise.all([draftOf(p, signal, 3), http(url.scripts.ready(p.for), undefined, signal)])
+  const [r, ready] = await Promise.all([draftOf(p, signal, 3), http(url.scripts.ready({ for: p.for, at: p.at }), undefined, signal)])
   if (!r.ok) return badFields(r)
   const d = r.data as Draft, rows = d.rows ?? [], now = openPage(), here = !!now && samePlace(now.place, p)
   return { place: p, version: d.version, blocks: d.blocks.map(blockSlim), written_by: d.by ?? undefined, waits_for_the_user: d.before != null || undefined, at_work: d.kept ? d.kept.sha === d.sha : false, cannot_run: d.problem ?? undefined,
-    returns: `${CODE} ${RETURNS[p.for]}${p.for === "pack" ? " Leave out a row whose question has really different answers: a fact has one. Of several spellings of one answer take the first." : ""} ask(prompt, system=None, schema=None, max_tokens=1000) puts a question to a model, when code cannot do it: a text comes back, with a JSON schema ({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}) a dict.`,
+    returns: `${CODE} ${RETURNS[p.at ?? p.for]}${p.for === "pack" && !p.at ? " Leave out a row whose question has really different answers: a fact has one. Of several spellings of one answer take the first." : ""} ask(prompt, system=None, schema=None, max_tokens=1000) puts a question to a model, when code cannot do it: a text comes back, with a JSON schema ({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}) a dict.`,
     columns: [...new Set(rows.flatMap((x) => Object.keys(x)))], rows: rows.map((x) => rowText(x, 600)), last_try: trySlim(d, 3), fields: here ? now.fields : undefined,
     ready_made: ready.ok ? (ready.data as Ready).blocks.map((b) => ({ id: b.id, does: b.what })) : undefined }
 }
@@ -831,7 +832,7 @@ const scriptWrite: Run = async (a, { signal }) => {
   const out: Obj = { ok: true }
   if (code) {
     if (!Number.isInteger(a.version)) return { error: "version: the one that script_read gave" }
-    const [now, ready] = await Promise.all([draftOf(p, signal, a.ready === undefined ? undefined : 3), a.ready === undefined ? null : http(url.scripts.ready(p.for), undefined, signal)])
+    const [now, ready] = await Promise.all([draftOf(p, signal, a.ready === undefined ? undefined : 3), a.ready === undefined ? null : http(url.scripts.ready({ for: p.for, at: p.at }), undefined, signal)])
     if (!now.ok) return badFields(now)
     const d = now.data as Draft
     if (d.version !== a.version) return { error: "the blocks were changed in between: read them again", version: d.version }

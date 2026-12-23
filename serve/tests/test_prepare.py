@@ -22,7 +22,9 @@ from serve.tests.test_train import Base, until
 from serve.tests.test_train_sources import Hub, lines
 from serve.train import data
 from serve.train.data import DataError
+from serve.train.manager import Conflict
 from serve.train.runner import Cancelled
+from serve.train.store import Invalid
 
 JAIL = prepare.jail(_SB.venv) if _REASON is None else None
 BOOKS = [{"q": f"who wrote the valley of glass {n}?", "a": f"mira holt {n}", "name": f"the valley of glass {n}"} for n in range(6)]
@@ -322,6 +324,48 @@ class Knowledge(Written):
         place = place or self.place
         have = self.center.scripts.read(place)
         return self.request("POST", "/v1/scripts", {**place, "text": text, "version": have["version"] if version is None else version, **more})
+
+    def test_blocks_behind_the_facts(self):
+        place, know = {"for": "pack", "source": self.ident, "at": "facts"}, self.know
+        with self.assertRaisesRegex(Conflict, "no facts are picked"):
+            self.center.scripts.read({**place, "rows": 3})
+        know.write(self.ident, {"languages": ["en"]})
+        self.assertNotIn("blocks", self.written()["learnt"])
+        first = self.center.scripts.read({**place, "rows": 3})["rows"]
+        self.assertEqual([(x["answer"], x["place"]) for x in first], [("15 minutes", "Cache"), ("proxy.ts", "Cache")][::1 if first[0]["answer"] == "15 minutes" else -1])
+        text = 'def prepare(row):\n    return None if row["answer"] == "15 minutes" else {**row, "fact": row["fact"].replace("Next.js", "Next.js itself")}\n'
+        with self.assertRaisesRegex(DataError, "try this text"):
+            know.edit(self.ident, {"fact_script": {"text": text}})
+
+        def use(text):
+            self.draft(text, place)
+            last = self.request("POST", "/v1/scripts/try", place)[1]["last"]
+            know.edit(self.ident, {"fact_script": {"text": text}})
+            n = len(self.calls)
+            know.write(self.ident, {"languages": ["en"]})
+            until(lambda: know.writer.doing is None and not know.writer.asked, "the writing")
+            return last, know.detail(self.ident)["learnt"], self.calls[n:]
+        last, got, calls = use(text)
+        self.assertEqual((last["in"], last["out"], last["check"]["kept"]), (2, 1, 1))
+        self.assertEqual({k: got[k] for k in ("facts", "found", "refused", "out")}, {"facts": 1, "found": 2, "refused": 0, "out": 0})
+        self.assertEqual({k: got["blocks"][k] for k in ("in", "changed", "left_out", "failed")}, {"in": 2, "changed": 1, "left_out": 1, "failed": 0})
+        self.assertIn("Next.js itself", know.facts(self.ident, "in", 0)["facts"][0]["fact"])
+        out = know.facts(self.ident, "refused", 0)["facts"]
+        self.assertEqual([(f["answer"], f["why"]) for f in out], [("15 minutes", "your blocks left it out")])
+        self.assertTrue(calls)                                                  # the changed one is sorted and checked again
+        self.assertEqual(use(text)[2], [])                                      # nothing is new: nothing is asked again
+        know.fact(self.ident, {"sha": out[0]["sha"], "ident": out[0]["ident"], "do": "take"})
+        self.assertEqual(use(text)[1]["facts"], 2)                              # the owner's word goes before the blocks'
+        bad = use('def prepare(row):\n    return {**row, "answer": "an hour", "fact": "Next.js waits an hour."}\n')[1]
+        self.assertEqual((bad["facts"], bad["blocks"]["left_out"]), (1, 1))      # its line does not say so
+        self.assertIn("not in the line", know.facts(self.ident, "refused", 0)["facts"][0]["why"])
+        know.edit(self.ident, {"fact_script": None})
+        know.write(self.ident, {"languages": ["en"]})
+        until(lambda: know.writer.doing is None and not know.writer.asked, "the writing without them")
+        self.assertEqual(sorted(f["fact"] for f in know.facts(self.ident, "in", 0)["facts"]), sorted(x["fact"] for x in first))
+        for wrong in ({**place, "at": "x"}, {"for": "pack", "repo": "o/small", "at": "facts"}):
+            with self.assertRaises(Invalid):
+                self.center.scripts.read(wrong)
 
     def test_a_draft_a_try_and_a_source(self):
         link = "https://huggingface.co/datasets/o/small"

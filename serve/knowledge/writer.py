@@ -11,12 +11,15 @@ import re
 import threading
 import time
 from collections import deque
+from contextlib import closing
 
 from serve import blocks
 from serve.knowledge import corpus as cp
 from serve.knowledge import dataset as ds
 from serve.helper import HERE, Away, Endpoint, Helper, Unusable
 from serve.knowledge.store import VERSIONS_KEPT
+from serve.knowledge import factblocks as fb
+from serve.prepare import ScriptError
 from serve.train.manager import Conflict
 from serve.background import PAUSED
 from serve.train.runner import AT_ONCE, PREPARE_S, Cancelled
@@ -433,7 +436,9 @@ class Writer:
         weak, size = self._weak(ident, v), 1 if rows else cp.TOGETHER
         try:
             step("facts", read, [(sha, n) for sha in pages for n in range(len(parts[sha])) if n not in kept[sha]["read"]])
-            new = [] if rows else sorted(((sha, f) for sha, k in kept.items() for f in k["facts"] if f.get("sifted") != cp.SIEVE and not any(f.get(x) for x in ("out", "drop", "pin", "edited"))), key=lambda x: (cp.plain(x[1]["subject"]), cp.plain(x[1]["answer"])))
+            passed = None if rows else self._blocks(doc, pages, parts, kept, doing)
+            save(kept if passed else [], 0)
+            new = [] if rows else sorted(((sha, f) for sha, k in kept.items() for f in k["facts"] if f.get("sifted") != cp.SIEVE and not any(f.get(x) for x in ("out", "drop", "pin", "edited")) and not fb.left_out(f)), key=lambda x: (cp.plain(x[1]["subject"]), cp.plain(x[1]["answer"])))
             n = math.ceil(len(new) / cp.SIFTED)     # by name: repeats and names that clash stand together, from whatever pages
             step("sorting", sift, [new[len(new) * at // n:len(new) * (at + 1) // n] for at in range(n)], len(new))
             asked: dict[int, dict] = {}
@@ -463,16 +468,70 @@ class Writer:
                 left[f["page"], f["section"]] = left.get((f["page"], f["section"]), 0) + 1
             self.store.put_plan(ident, {"v": v, "names": sorted({f["subject"] for f in choice["in"]}, key=str.lower), "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
             facts, fit = [f for k in kept.values() for f in k["facts"]], alive()
-            refused = sum(bool(f.get("refused")) and not f.get("out") and not f.get("drop") for f in facts)
+            refused, cut = sum(bool(f.get("refused")) and not f.get("out") and not f.get("drop") for f in facts), sum(bool(fb.left_out(f)) for f in facts)
             self.store.update(ident, **({"pack_due": True} if used and not asap else {}), learnt={
                 "v": v, "at": self.clock(), "facts": len(used), **({"pages": sum(len(f["ask"]) for f in used), "of": sum(len(f["ask"]) for f in facts)} if rows else {"pages": len({f["page"] for f in choice["in"]}), "of": len(pages)}), "rows": len(train), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
-                "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "weak": len(choice["weak"]), "against": len(choice["against"]), "refused": refused, "out": len(facts) - len(fit) - refused, "unread": doing.get("unread", 0),
+                "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "weak": len(choice["weak"]), "against": len(choice["against"]), "refused": refused, "out": len(facts) - len(fit) - refused - cut, **({"blocks": {**passed, "left_out": cut}} if passed else {}), "unread": doing.get("unread", 0),
                 "subject": subject, "by": by, "cut": {"replies": len(doing["cut"]), "last": doing["cut"][-1]} if doing["cut"] else None, "seconds": round(time.monotonic() - began, 1), "error": None if used else "no fact was found that its page bears out and the model does not know"})
         except Stopped:
             pass                                    # what is written stays; the next run goes on from there
         finally:
             self.train.runner.guests.pop("knowledge", None)
             self.doing = None
+
+    # -- the owner's blocks behind the facts --
+    def _blocks(self, doc: dict, pages: dict, parts: dict, kept: dict, doing: dict) -> dict | None:
+        """Every fact goes through them again at each writing; what they made is kept, so only what is new to them takes time. {"sha", "in", "changed", "failed"}, None without any."""
+        script, some = doc.get("fact_script"), [(sha, f) for sha, k in kept.items() for f in k["facts"] if not fb.by_hand(f)]
+        if not script or not some:
+            other = [(sha, f) for sha, f in some if f.get("blocks") and fb.undo(f)]
+            self._unpair(kept, other)
+            return {"sha": "", "in": 0, "changed": len(other), "failed": 0} if other else None
+        given = [self._fact_row(pages[sha], parts[sha], f) for sha, f in some]
+        doing.update(step="blocks", done=0, total=len(some))
+
+        def rows():
+            for n, x in enumerate(given):
+                doing.update(done=n)
+                yield x
+        out: dict[int, list] = {}
+        with closing(self.train.scripts.run(script, rows(), doing["stop"].is_set, self.fact_folder(doc["id"]))) as run:
+            try:
+                for n, _, x in run.items():
+                    out.setdefault(n, []).append(x)
+            except ScriptError:
+                if doing["stop"].is_set():
+                    raise Stopped from None
+                raise
+        other = [(sha, f) for n, (sha, f) in enumerate(some) if fb.apply(f, given[n], out.get(n, []), run.lost.get(n), doc["learn"]["subject"])]
+        self._unpair(kept, other)
+        return {"sha": script["sha"], "in": len(some), "changed": sum(bool(f["blocks"]["did"]) and not fb.left_out(f) for _, f in some), "failed": run.told()["failed"]}
+
+    @staticmethod
+    def _unpair(kept: dict, other: list) -> None:
+        """What was written for two facts together goes with either of them."""
+        for sha in {sha for sha, _ in other}:
+            idents = {f["ident"] for at, f in other if at == sha}
+            kept[sha]["pairs"] = [p for p in kept[sha]["pairs"] if not idents & {*p["facts"]}]
+
+    @staticmethod
+    def _fact_row(page: dict, parts: list[dict], f: dict) -> dict:
+        return fb.row(f, page, cp.place(page["title"], parts[f["section"]], f["quote"]))
+
+    def fact_folder(self, ident: str):
+        return self.store.folder(ident) / "fact-blocks"
+
+    def fact_rows(self, doc: dict, most: int) -> list[dict]:
+        """Facts from all over a source, as its blocks get them."""
+        if ds.is_rows(doc):
+            raise Conflict("its rows are facts already: the blocks before them are the place")
+        pages = {p["sha"]: p for p in self._pages(doc["id"], doc["version"])} if doc["version"] and doc.get("learn") else {}
+        some = [(sha, f) for sha in pages for f in (self._fits(doc["id"], sha, doc["learn"]["subject"]) or {"facts": []})["facts"] if not fb.by_hand(f)]
+        if not some:
+            raise Conflict("no facts are picked yet: write its learning text first")
+        some = some[::max(1, len(some) // most)][:most]
+        parts = {sha: self._parts(doc["id"], sha) for sha, _ in some}
+        return [self._fact_row(pages[sha], parts[sha], f) for sha, f in some]
 
     # -- what is kept of a page: {"subject", "after", "read", "facts", "dropped", "pairs"} --
     def _kept(self, ident: str, v: int, page: dict, subject: str, parts: list[dict]) -> dict:
@@ -531,7 +590,7 @@ class Writer:
         out = []
         for sha, k in kept.items():
             for f in k["facts"]:
-                if not f.get("out") and not f.get("refused") and not f.get("drop") and all(f["forms"].get(lang, True) for lang in languages):
+                if not f.get("out") and not f.get("refused") and not f.get("drop") and not fb.left_out(f) and all(f["forms"].get(lang, True) for lang in languages):
                     f.update(page=sha, links=linked[sha])
                     out.append(f)
         return out
@@ -580,7 +639,7 @@ class Writer:
         by.update(dict.fromkeys(feeble, "weak"))
         rows: dict[str, list] = {name: [] for name in STATES}
         for sha, f in every:
-            name = "dropped" if f.get("drop") else "look" if f.get("out") else "refused" if f.get("refused") else by.get(id(f)) or ("look" if id(f) in against else None)
+            name = "dropped" if f.get("drop") else "look" if f.get("out") else "refused" if f.get("refused") or fb.left_out(f) else by.get(id(f)) or ("look" if id(f) in against else None)
             if name:
                 rows[name].append((sha, f))
         order = {id(f): n for n, f in enumerate(choice["in"] + choice["left"])}
@@ -588,7 +647,7 @@ class Writer:
         rows["left"].sort(key=lambda x: order[id(x[1])])
         return {"counts": {name: len(some) for name, some in rows.items()}, "facts": [
             {**{k: f.get(k) for k in ("ident", "fact", "subject", "quote", "answer", "old", "version", "first", "by", "edited", "answered")}, "pin": bool(f.get("pin")), "sha": sha, "page": pages[sha]["title"] or pages[sha]["key"], "url": pages[sha]["url"],
-             "why": f.get("out") or f.get("refused") or feeble.get(id(f)) or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
+             "why": f.get("out") or f.get("refused") or fb.left_out(f) or feeble.get(id(f)) or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
 
     def change(self, ident: str, spec: dict) -> None:
         """{"sha", "ident" or "section", "do": pin|unpin|drop|take|edit, "fact"?, "answer"?}: for the next writing. "take": the owner says that it holds."""
@@ -615,6 +674,7 @@ class Writer:
                 if do in ("take", "edit"):
                     f["checked"] = True
                 if do in ("pin", "take", "edit"):
+                    f.pop("blocks", None)           # from here on it is the owner's: they see it again when it is no longer
                     for k in ("out", "refused", "drop"):
                         f.pop(k, None)
                 if do == "drop":

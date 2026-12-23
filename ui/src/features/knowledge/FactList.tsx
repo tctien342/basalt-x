@@ -28,7 +28,10 @@ const STATES: { value: FactState; label: string; about: string }[] = [
 const STEP = 100         // as many as the server gives at once
 
 export function FactList({ source: s, run }: { source: SourceDetail; run: ReturnType<typeof useDo>["run"] }) {
-  const [state, setState] = useState<FactState>("in"), [start, setStart] = useState(0), [editing, setEditing] = useState<FactRow | null>(null)
+  const [picked, setState] = useState<FactState | null>(null), [start, setStart] = useState(0), [editing, setEditing] = useState<FactRow | null>(null)
+  // none for the pack: the tab with the most of them tells why
+  const l = s.learnt, why = ([["weak", l?.weak], ["refused", l?.refused], ["known", l?.known], ["look", l?.out]] as const).reduce((a, x) => ((x[1] ?? 0) > (a[1] ?? 0) ? x : a))
+  const state: FactState = picked ?? (l?.facts || !why[1] ? "in" : why[0])
   const feed = usePoll(`knowledge-facts-${s.id}`, async () => (await api.knowledge.facts(s.id, state, start)) as FactsAnswer, { key: `${state}-${start}-${s.learnt?.at ?? 0}`, intervalMs: 60_000 })
   if (!s.learnt?.v || s.writing) return null
   const { counts = {}, facts = [] } = feed.data ?? {}, total = counts[state] ?? 0, here = STATES.find((x) => x.value === state)!

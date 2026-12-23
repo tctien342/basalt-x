@@ -11,11 +11,13 @@ import { errorText, isMissing } from "@/features/models/domain"
 import { ago } from "@/lib/format"
 import { SourceState, useDo, useOverview } from "./bits"
 import { WhoDoes } from "@/features/engine/helper-panel"
-import { Packs } from "./Packs"
-import { count, foundText, nextText, things, type Source } from "./domain"
+import { SmallWay } from "@/features/script"
+import { onFor, packFrom } from "./packData"
+import { Packs, usePacks } from "./Packs"
+import { count, foundText, nextText, things, wayOf, type Source } from "./domain"
 
 export function KnowledgeList() {
-  const feed = useOverview(), { data } = feed
+  const feed = useOverview(), { data } = feed, packs = usePacks()
   if (isMissing(feed.error)) return <Panel><Empty icon={<IconBook2 />} title="This server cannot keep sources yet">A newer engine server shows its documentation sources here.</Empty></Panel>
   if (data && !data.available) return <Panel><Empty icon={<IconBook2 />} title="Knowledge is not set up">{data.reason}</Empty></Panel>
   if (!data) return feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the sources: {errorText(feed.error)}</ErrorNote>
@@ -25,7 +27,7 @@ export function KnowledgeList() {
       {feed.stale ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote> : null}
       {data.sources.length ? (
         <Panel bodyClassName="p-0 pt-0">
-          <ul aria-label="Knowledge sources" className="divide-y divide-line">{data.sources.map((s) => <Row key={s.id} source={s} refresh={feed.refresh} />)}</ul>
+          <ul aria-label="Knowledge sources" className="divide-y divide-line">{data.sources.map((s) => <Row key={s.id} source={s} on={packs.data && ((p) => p && onFor(p[1]))(packFrom(packs.data.packs, s.id))} refresh={feed.refresh} />)}</ul>
         </Panel>
       ) : (
         <Panel>
@@ -40,7 +42,7 @@ export function KnowledgeList() {
   )
 }
 
-function Row({ source: s, refresh }: { source: Source; refresh(): void }) {
+function Row({ source: s, on, refresh }: { source: Source; on?: string[]; refresh(): void }) {
   const navigate = useNavigate(), to = `/models/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh)
   const failed = s.last && !s.last.ok
   return (
@@ -52,6 +54,7 @@ function Row({ source: s, refresh }: { source: Source; refresh(): void }) {
           <SourceState source={s} className="text-sm" />
         </p>
         <p className="truncate text-sm text-fg-2" title={s.link ?? undefined}>{s.link ?? "Uploaded files"}</p>
+        <div className="my-1"><SmallWay stages={wayOf(s, on, () => undefined)} /></div>
         <p className="num text-sm text-fg-3">
           {[count(s.pages, things(s)), s.version ? `version ${s.version}` : "", s.changed ? `changed ${ago(s.changed)}` : "", nextText(s)].filter(Boolean).join(", ")}
           {s.last?.ok && s.state === "idle" && s.kind !== "upload" ? <span className="max-md:hidden">. Last check: {foundText(s.last)}</span> : null}

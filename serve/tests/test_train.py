@@ -436,6 +436,8 @@ class Schedule(Base):
         time.sleep(0.5)
         self.assertEqual([self.get(i)["state"] for i in (first, second)], ["queued", "queued"])
         self.assertEqual(self.center.overview()["runner"]["why"], "waiting for the night window")
+        told = self.center.overview()["jobs"][0]["data"]                                          # enough for the way in small
+        self.assertEqual((sorted(told), told["source"], told["blocks"], told["rows"] > 0), (["blocks", "rows", "source", "tests"], self.get(first)["data"]["source"], 0, True))
         now[0] = "23:30"
         self.wait_state(second, "done")
         self.wait_state(first, "done")
