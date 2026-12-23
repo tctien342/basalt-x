@@ -171,6 +171,8 @@ def plan(config: dict, data: dict, tok_s: float | None, ran: int) -> dict:
         warnings.append({"key": key, "message": message})
     if "lm_head" in c["targets"]:
         warn("targets", "The output layer moves the score of every word, in every language: test other languages and ordinary questions too.")
+    if c["targets"] == ["lm_head"] and c["lr"] <= DEFAULT_CONFIG["lr"]:     # measured on the toy set: loss 3.64 -> 1.73 in 15 steps
+        warn("lr", f"The output layer alone learns very slowly at {c['lr']:g}: raise the learning rate step by step and watch the loss on the held-back rows.")
     if steps and c["warmup"] >= steps:
         warn("warmup", f"The warm-up ({c['warmup']} steps) is not shorter than the run (about {steps} steps): the learning rate does not reach its value.")
     if steps and c["eval_every"] >= steps:

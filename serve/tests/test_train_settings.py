@@ -124,7 +124,9 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.keys(data={"train_tokens": 4000}), ["warmup", "eval_every"])       # one short run: 4 steps
         self.assertEqual(self.keys({"warmup": 5000}), ["warmup"])
         self.assertEqual(self.keys({"eval_every": 5000, "save_every": 5000}), ["eval_every", "save_every"])
-        self.assertEqual(self.keys({"targets": ["lm_head"]}), ["targets"])
+        self.assertEqual(self.keys({"targets": ["lm_head"]}), ["targets", "lr"])                 # alone it learns slowly at the default rate
+        self.assertEqual(self.keys({"targets": ["lm_head"], "lr": 2e-4}), ["targets"])
+        self.assertEqual(self.keys({"targets": ["lm_head", "attention"]}), ["targets"])
         self.assertEqual(self.plan({"targets": ["lm_head", "attention"]})["parts"], ["Attention layers", "Output layer (lm_head)"])
         self.assertEqual(self.keys({"batch_tokens": 8192}), ["batch_tokens"])
         self.assertEqual(self.keys({"batch_tokens": 8192}, ran=8192), [])
