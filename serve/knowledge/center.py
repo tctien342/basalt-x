@@ -4,6 +4,7 @@ owner's (serve/prepare.py): then a version holds what the script made of the pag
 `serve/api/knowledge.py` is the HTTP face. The learning text for a pack is `writer.py`'s; nothing else here uses the model."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ import threading
 import time
 from collections import deque
 
-from serve import prepare
+from serve import github, prepare
 from serve.knowledge import dataset as ds
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
@@ -75,12 +76,14 @@ class KnowledgeCenter:
         return doc
 
     def _next(self, doc: dict) -> float | None:
-        """When it is read again by itself: at its interval, sooner after a failure (1 h, then twice as long each time)."""
+        """When it is read again by itself: at its interval, sooner after a failure (1 h, then twice as long each time), and when GitHub's limit is over."""
         if doc["kind"] == "upload" or not doc["every_h"]:
             return None
         checks = doc["checks"]
         if not checks:
             return doc["created"]
+        if limit := checks[0].get("limit"):
+            return github.again(limit)
         fails = next((i for i, c in enumerate(checks) if c["ok"]), len(checks))
         return checks[0]["at"] + 3600 * (min(doc["every_h"], 2 ** (fails - 1)) if fails else doc["every_h"])
 
@@ -415,10 +418,10 @@ class KnowledgeCenter:
         due = [(at, d["id"]) for d in self.store.sources() if (at := self._next(d)) is not None and at <= self.clock()]
         return min(due)[1] if due else None
 
-    def _failed(self, ident: str, why: str) -> None:
+    def _failed(self, ident: str, why: str, limit: dict | None = None) -> None:
         with self.lock:
             if (doc := self.store.get(ident)) is not None:
-                self.store.update(ident, checks=[{"at": self.clock(), "ok": False, "error": why}, *doc["checks"]][:CHECKS_KEPT])
+                self.store.update(ident, checks=[{"at": self.clock(), "ok": False, "error": why, **({"limit": limit} if limit else {})}, *doc["checks"]][:CHECKS_KEPT])
 
     @staticmethod
     def _read(reply) -> dict:
@@ -476,7 +479,7 @@ class KnowledgeCenter:
                                   **({"name": title[:NAME_MAX]} if title else {}))
                 return self._close(ident, facts, **made)
         except (WebError, DataError) as exc:
-            self._failed(ident, str(exc))
+            self._failed(ident, str(exc), getattr(exc, "limit", None))
         finally:
             self.doing = None
         return None
@@ -509,7 +512,7 @@ class KnowledgeCenter:
         """Every page of the list, asked for only when it may have changed. {"failed", "gone", "licence"}."""
         todo, seen, chars = deque(found.entries), {e.key for e in found.entries}, 0
         failed, licence, at, limit = [], None, 0, ls.CRAWL_MAX if found.crawl else ls.PAGES_MAX
-        gone = set()
+        gone, get = set(), functools.partial(github.raw, web) if found.kind == "github" else web.get
         while todo and at < limit:
             entry = todo.popleft()
             doing.update(done=at, total=min(limit, at + 1 + len(todo)))
@@ -525,7 +528,7 @@ class KnowledgeCenter:
                 else:
                     asks = {"If-None-Match": old["etag"]} if old and old["sha"] and old["etag"] else \
                         {"If-Modified-Since": old["modified"]} if old and old["sha"] and old["modified"] else {}
-                    reply = first if first is not None and entry.url == first.url else web.get(entry.url, {"Accept": ls.PAGE_TYPES, **asks})
+                    reply = first if first is not None and entry.url == first.url else get(entry.url, {"Accept": ls.PAGE_TYPES, **asks})
                     if reply.status == 304:
                         self.store.put_page(ident, {**old, "url": entry.url, "tag": entry.tag, "at": at, "error": None})
                     elif reply.status in (404, 410):
@@ -538,6 +541,8 @@ class KnowledgeCenter:
                         links, licence = got["links"], licence or got["licence"]
                         self._keep(ident, {**page, "etag": reply.headers.get("etag"), "modified": reply.headers.get("last-modified")}, got)
                         chars += len(got["text"])
+            except github.Limited:                          # the commit is not read to its end: the next check goes on
+                raise
             except (WebError, pg.Unreadable) as exc:
                 if web.cancel.is_set():
                     raise WebError("stopped; the next check goes on from here") from None

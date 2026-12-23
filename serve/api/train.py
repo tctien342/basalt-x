@@ -19,7 +19,7 @@ shown Service and return (status, JSON).
     POST /v1/train/sets/plan                          the body of /sets, checked and explained; nothing is kept
     POST /v1/train/sets                               {job?, name, about, config?, sources: [{repo, revision?, config?, split?, mapping?, limit?, filters?}],
                                                        rows?: [{user, assistant, system?}], eval_share?}: a job from several datasets
-    GET|POST /v1/engine/secrets, POST /v1/engine/secrets/check     the hf-token (serve/hf.py); its value is never answered
+    GET|POST /v1/engine/secrets, POST /v1/engine/secrets/check     the owner's tokens (serve/tokens.py; the check takes {"name"}, else the hf-token); a value is never answered
 
 404: training is not configured (--train) or no such job; 400: bad input ({"errors": {field: reason}} for fields); 409:
 the job is in no state for it, or the library refused; 502: Hugging Face; 503: the model cannot be used now."""
@@ -52,8 +52,9 @@ def is_upload(path: str) -> bool:
     return m is not None and m.group(2) == "upload"
 
 
-def _error(code: int, message: str) -> tuple[int, dict]:
-    return code, {"error": {"message": message}}
+def _error(code: int, message: str, limit: dict | None = None) -> tuple[int, dict]:
+    """`limit`: of github.Limited, for the page to say when it goes on."""
+    return code, {"error": {"message": message, **({"limit": limit} if limit else {})}}
 
 
 def _call(fn) -> tuple[int, dict]:
@@ -72,7 +73,7 @@ def _call(fn) -> tuple[int, dict]:
     except ValueError as exc:
         return _error(400, str(exc))
     except RuntimeError as exc:
-        return _error(502, str(exc))
+        return _error(502, str(exc), getattr(exc, "limit", None))
     except OSError as exc:
         return _error(503, f"the server could not read or write: {exc.strerror or exc}")
 
@@ -111,7 +112,7 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         if path == SECRETS:
             return 200, center.secrets.set(req)
         if path == SECRETS + "/check":
-            return 200, center.secrets.check()
+            return 200, center.secrets.check(req.get("name", "hf-token"))
         if path == PREFIX + "/jobs":
             return 200, center.create(req)
         if path == PREFIX + "/queue":

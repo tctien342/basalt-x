@@ -18,21 +18,22 @@ const ADAPTERS = {
     engine: { state: "no seat", vram_bytes: 0, table_bytes: 1024, pinned: false, last_used: null }, aliases: ["m-mix"], update: { available: true, latest: "b".repeat(40), error: null } }],
 }
 
-let writes: { path: string; body: any }[] = []
+let writes: { path: string; body: any }[] = [], skills: object[] = [], refusal: object | null = null
 const realFetch = globalThis.fetch
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } })
 
 beforeEach(() => {
-  writes = []
+  writes = []; skills = []; refusal = null
   globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
     const body = init.body ? JSON.parse(String(init.body)) : undefined
     if (path === "/v1/lora/aliases/validate") return json({ ok: true, errors: [], warnings: [] })
     if (init.method === "POST") {
       writes.push({ path, body })
+      if (refusal) return new Response(JSON.stringify(refusal), { status: 502 })
       if (path === "/v1/skills") return json(body.pick ? { added: body.pick.map((id: string) => ({ id })) } : { choices: [{ name: "one", path: "one" }, { name: "two", path: "two" }] })
       return json({ alias: row(body?.name ?? "m-mix", body), operation: null })
     }
-    return json(path === "/v1/lora/aliases" ? ALIASES : path === "/v1/lora" ? ADAPTERS : { skills: [] })
+    return json(path === "/v1/lora/aliases" ? ALIASES : path === "/v1/lora" ? ADAPTERS : { skills })
   }) as typeof fetch
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
@@ -178,6 +179,19 @@ describe("libraries", () => {
     await click(within(dialog).getByRole("button", { name: "Remove adapter" }))
     await waitFor(() => expect(writes.map((w) => w.body)).toEqual([{ aliases: ["m-mix"] }, { aliases: ["m-mix", "m-late"] }]))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+  it("says when GitHub's limit is over, in the reader's time, with the way to the token", async () => {
+    const until = 1_800_000_000, update = { error: "check failed: GitHub's limit is reached, again at 08:00 UTC", limit: { until, named: false } }, at = new Date((until + 59) * 1000).toTimeString().slice(0, 5)
+    skills = [{ id: "s", name: "Shown", update }]
+    refusal = { error: { message: "raw", limit: { until, named: true } } }
+    open("/models/skills")
+    const line = await screen.findByText(/again at/)
+    expect([line.textContent, line.querySelector("a")!.getAttribute("href")]).toEqual([`GitHub’s limit is reached, again at ${at}; a token raises it`, "/engine/settings?open=access"])
+    expect(screen.getByText("Update check waits")).toBeDefined()
+    await click(screen.getAllByRole("button", { name: "Add from skills.sh" })[0])
+    type(screen.getByLabelText("Source"), "o/pack")
+    await click(button("Add skill"))
+    expect((await screen.findByRole("alert")).textContent).toBe(`GitHub’s limit is reached, again at ${at}`)
   })
   it("asks which skills of a repository to add", async () => {
     open("/models/skills")

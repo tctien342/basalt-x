@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { Link } from "react-router"
 import { IconBook2, IconPlus } from "@tabler/icons-react"
+import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Failure, failed, type Failed } from "@/components/ui/failure"
 import { Field, Input } from "@/components/ui/fields"
 import { Confirm, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
@@ -17,11 +19,11 @@ interface Added { added?: Skill[]; skill?: Skill; choices?: SkillChoice[]; trunc
 
 /** Add from skills.sh or GitHub. A repository with several skills asks which ones. */
 export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; onOpenChange(open: boolean): void; onAdded(ids: string[]): void }) {
-  const [source, setSource] = useState(""), [skill, setSkill] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const [source, setSource] = useState(""), [skill, setSkill] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<Failed | null>(null)
   const [found, setFound] = useState<Added | null>(null), [checked, setChecked] = useState<number[]>([])
 
   const send = async (pick?: string[]) => {
-    setBusy(true); setError("")
+    setBusy(true); setError(null)
     try {
       const got = (await api.skills.add({ source: source.trim(), ...(skill.trim() ? { skill: skill.trim() } : {}), ...(pick ? { pick } : {}) })) as Added
       if (got.choices) { setFound(got); setChecked(got.choices.map((_, i) => i)); return }
@@ -31,7 +33,7 @@ export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; 
       onOpenChange(false)
       onAdded(added.map((s) => s.id))
     } catch (e) {
-      setError(errorText(e))
+      setError(failed(e))
     } finally {
       setBusy(false)
     }
@@ -41,7 +43,7 @@ export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; 
   const choices = found?.choices
 
   return (
-    <Sheet open={open} onOpenChange={(o) => { if (!busy) { setError(""); onOpenChange(o) } }} title="Add from skills.sh" description="Downloads the skill and pins it to the commit it has now."
+    <Sheet open={open} onOpenChange={(o) => { if (!busy) { setError(null); onOpenChange(o) } }} title="Add from skills.sh" description="Downloads the skill and pins it to the commit it has now."
       footer={<>
         <Button onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button>
         <Button variant="primary" type="submit" form="add-skill" disabled={busy || !source.trim() || (choices && !checked.length)}>
@@ -55,7 +57,7 @@ export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; 
         <Field label="Skill name" hint="Only needed when the repository holds several and you want one of them.">
           {(c) => <Input {...c} value={skill} onChange={(e) => { setSkill(e.target.value); setFound(null) }} />}
         </Field>
-        {error ? <ErrorNote>{error}</ErrorNote> : null}
+        {error ? <ErrorNote><Failure {...error} /></ErrorNote> : null}
         {choices ? (
           <fieldset className="min-w-0">
             <legend className="mb-1 font-medium">{found.truncated ? `Showing ${choices.length} of ${int(found.total)} skills. Name one above to add it directly.` : `${choices.length} skills found. Choose which to add.`}</legend>
@@ -114,7 +116,7 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
                           </p>
                           {s.description ? <p className="mt-0.5 max-w-3xl text-sm text-pretty text-fg-2">{s.description}</p> : null}
                           <p className="num mt-1 text-sm text-fg-3">{[`${s.files?.length ?? 0} ${s.files?.length === 1 ? "file" : "files"}`, bytes(s.bytes), `SKILL.md ${bytes(s.skill_md_bytes)}`, subs ? `${subs} sub-skills` : "", commit ? `commit ${commit}` : ""].filter(Boolean).join(", ")}</p>
-                          {s.update?.error ? <p className="text-sm text-err">{s.update.error}</p> : null}
+                          {s.update?.error ? <p className={cn("text-sm", s.update.limit ? "text-warn" : "text-err")}><Failure {...s.update} /></p> : null}
                           <p className="mt-0.5 text-sm text-fg-3">
                             {users.length ? <>Used by {users.map((u, i) => <span key={u}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(u)}`} className="rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{u}</Link></span>)}. Detach it there to remove it.</> : "Not used by any alias."}
                           </p>

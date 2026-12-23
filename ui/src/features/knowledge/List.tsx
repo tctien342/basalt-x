@@ -1,9 +1,11 @@
 /** The sources: the Knowledge view of the Models page. */
 import { Link, useNavigate } from "react-router"
 import { IconBook2, IconRefresh } from "@tabler/icons-react"
+import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Button, IconButton } from "@/components/ui/button"
+import { Failure } from "@/components/ui/failure"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago } from "@/lib/format"
@@ -54,7 +56,7 @@ function Row({ source: s, refresh }: { source: Source; refresh(): void }) {
           {[count(s.pages, things(s)), s.version ? `version ${s.version}` : "", s.changed ? `changed ${ago(s.changed)}` : "", nextText(s)].filter(Boolean).join(", ")}
           {s.last?.ok && s.state === "idle" && s.kind !== "upload" ? <span className="max-md:hidden">. Last check: {foundText(s.last)}</span> : null}
         </p>
-        {failed ? <p className="text-sm text-err [overflow-wrap:anywhere]">{s.last!.error}</p> : null}
+        {failed ? <p className={cn("text-sm [overflow-wrap:anywhere]", s.last!.limit ? "text-warn" : "text-err")}><Failure {...s.last!} /></p> : null}
       </div>
       {s.kind !== "upload" ? <IconButton label={`Check ${s.name} now`} size="sm" disabled={busy || s.state !== "idle"} onClick={() => void run("check it", () => api.knowledge.act(s.id, "check"))}><IconRefresh /></IconButton> : null}
     </li>

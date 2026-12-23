@@ -56,7 +56,7 @@ test("values are checked, compared with what runs, and said in the units people 
 test("groups are folded to their state, and the address remembers what is open", async () => {
   await show()
   expect(screen.getByRole("button", { name: /Conversations and memory 32 GiB RAM/ }).getAttribute("aria-expanded")).toBe("false")
-  expect(screen.getByRole("button", { name: /Access Token set, ends in abcd/ })).toBeTruthy()
+  expect(screen.getByRole("button", { name: /Access Token set for Hugging Face/ })).toBeTruthy()
   expect(screen.queryByRole("textbox")).toBeNull()
   await click(/Conversations and memory/)
   expect(box("Conversation cache in RAM").value).toBe("32")

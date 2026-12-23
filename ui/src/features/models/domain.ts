@@ -1,5 +1,6 @@
 /** Aliases, adapters and skills as the page reads and writes them. No React here. */
 import { ApiError } from "@/api/client"
+import type { Limit } from "@/components/ui/failure"
 import { familyStem, isNum } from "@/lib/format"
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -87,7 +88,7 @@ export interface Skill {
   bytes?: number
   skill_md_bytes?: number
   sub_skills?: unknown[]
-  update?: { available?: boolean; checked_at?: string | null; error?: string | null }
+  update?: { available?: boolean; checked_at?: string | null; error?: string | null; limit?: Limit }
   users?: string[]
 }
 export interface SkillsData { skills: Skill[] }
@@ -325,6 +326,7 @@ export function packs(skills: Skill[]): { pack: string; rows: Skill[] }[] {
 
 export function skillState(s: Skill): { word: string; tone: "neutral" | "warn" | "err" } {
   const u = s.update ?? {}
+  if (u.limit) return { word: "Update check waits", tone: "warn" }
   if (u.error) return { word: "Update check failed", tone: "err" }
   if (u.available) return { word: "Update available", tone: "warn" }
   return { word: u.checked_at ? "Up to date" : "Not checked yet", tone: "neutral" }

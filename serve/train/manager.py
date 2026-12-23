@@ -17,7 +17,7 @@ from contextlib import closing
 from itertools import islice
 from pathlib import Path
 
-from serve import ROOT, aside, hf, prepare
+from serve import ROOT, aside, github, hf, prepare, tokens
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
 from serve.helper import Helper
@@ -55,8 +55,9 @@ class TrainCenter:
         self.cfg, self.svc, self.clock = cfg, service, clock
         self.python = cfg.get("python") or sys.executable
         self.store = st.Store(cfg["path"], clock)
-        self.secrets = hf.Secrets(os.path.join(cfg["path"], "secrets.json"))
-        hf.set_token_source(self.secrets.token)
+        self.secrets = tokens.Secrets(os.path.join(cfg["path"], "secrets.json"))
+        hf.set_token_source(lambda: self.secrets.token("hf-token"))
+        github.set_token_source(lambda: self.secrets.token("github-token"))
         self.runner = Runner(self.store, service, engines, command=self._command, describe=self._describe,
                              evaluate=self._evaluate, trainer=self._trainer, clock=clock, **runner)
         self.call = ev.Caller(self.runner, host, port, key)

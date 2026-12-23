@@ -23,8 +23,9 @@ def owns(path: str) -> bool:
     return path == PREFIX or path.startswith(PREFIX + "/")
 
 
-def _error(code: int, message: str) -> tuple[int, dict]:
-    return code, {"error": {"message": message}}
+def _error(code: int, message: str, limit: dict | None = None) -> tuple[int, dict]:
+    """`limit`: of github.Limited, for the page to say when it goes on."""
+    return code, {"error": {"message": message, **({"limit": limit} if limit else {})}}
 
 
 def _lib(svc):
@@ -75,7 +76,7 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
     except Refused as exc:
         return _error(400, str(exc))
     except FetchError as exc:
-        return _error(502, str(exc))
+        return _error(502, str(exc), getattr(exc, "limit", None))
     except OSError as exc:
         return _error(503, f"the skills library cannot be read: {exc}")
 
@@ -110,6 +111,6 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
     except Refused as exc:
         return _error(400, str(exc))
     except FetchError as exc:
-        return _error(502, str(exc))
+        return _error(502, str(exc), getattr(exc, "limit", None))
     except OSError as exc:
         return _error(503, f"the skills library cannot be read: {exc}")
