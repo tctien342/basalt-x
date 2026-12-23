@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react"
 
 import { api } from "@/api/client"
 import type { MetricsTotals } from "@/api/types"
+import { Roll } from "@/components/motion"
 import { Button } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/fields"
 import { Confirm, Sheet } from "@/components/ui/overlay"
@@ -24,12 +25,12 @@ export function Totals({ totals: t, live }: { totals?: MetricsTotals; live: bool
   ]
   return (
     <Panel title="Totals" note={since ? `Since ${since}` : undefined}
-      actions={<><Button size="sm" disabled={!live} onClick={() => setEditing(true)}>{priced ? "Edit prices" : "Set prices"}</Button><Button size="sm" variant="danger" disabled={!live} onClick={() => setReset(true)}>Reset totals</Button></>}>
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 2xl:grid-cols-5">
+      actions={<><Button size="sm" disabled={!live} onClick={() => setEditing(true)}>{priced ? "Edit prices" : "Set prices"}</Button><Button size="sm" variant="ghost" disabled={!live} onClick={() => setReset(true)}>Reset totals</Button></>}>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-5">
         {readings.map((r) => (
-          <div key={r.label} className="min-w-0">
+          <div key={r.label} className="min-w-0 lg:not-first:border-l lg:not-first:border-line lg:not-first:pl-5">
             <dt className="text-sm text-fg-2">{r.label}</dt>
-            <dd className="num mt-0.5 text-3xl font-semibold tracking-tight">{r.value}</dd>
+            <dd className="mt-0.5 text-3xl font-semibold tracking-tight"><Roll>{r.value}</Roll></dd>
             {r.note ? <dd className="text-sm text-fg-3">{r.note}</dd> : null}
           </div>
         ))}

@@ -1,8 +1,9 @@
 /** What the Overview shows, worked out from one engine frame. No React here. */
 import type { MetricsRequest } from "@/api/types"
 import type { Frame } from "@/app/engine"
+import type { Tone } from "@/components/ui/badge"
 import { loss, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
-import { clock, duration, fixed, int, isNum, NONE, percent, tokens } from "@/lib/format"
+import { ago, aliasName, clock, duration, fixed, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import type { Show } from "@/scene/feed"
 
 export interface Reading { label: string; value: string; unit?: string; note: string; dim?: boolean; tone?: string }
@@ -32,6 +33,32 @@ export function readings(f: Frame): Reading[] {
     },
     { label: "Slots in use", value: String(active), unit: `of ${total}`, dim: active === 0, note: queued ? `${queued} waiting` : "Nobody is waiting" },
   ]
+}
+
+export interface Doing { word: string; tone: Tone; busy: boolean; detail: string; /** 0..1 while something with a known end goes on. */ part?: number }
+const several = (n: number, one: string, more = `${one}s`) => `${int(n)} ${n === 1 ? one : more}`
+
+/** What the engine does this moment, as one says it: the words to the 3D picture. */
+export function doing(f: Frame, now = Date.now() / 1000): Doing {
+  const l = f.live, slots = f.slots ?? [], held = slots.filter((s) => s.held).length, at = slots.filter((s) => !s.held)
+  const read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length, queued = l.queued ?? 0
+  const standing = held ? `${several(held, "background task stands", "background tasks stand")} still` : ""
+  const say = (word: string, tone: Tone, busy: boolean, ...detail: string[]): Doing => ({ word, tone, busy, detail: detail.filter(Boolean).join(" · ") })
+  if (l.state === "loading") {
+    const p = l.load?.percent, wakes = l.load?.kind === "wake"
+    return { ...say(wakes ? "Waking up" : "Loading", "read", true, isNum(p) ? `${int(p)}% ${wakes ? "back on the cards" : "of the model is in place"}` : "Bringing the model onto the cards"), ...(isNum(p) ? { part: p / 100 } : {}) }
+  }
+  if (l.state === "asleep") return say("Asleep", "neutral", false, "The next request wakes it")
+  if (l.state === "unloaded") return say("No model", "neutral", false, "Load one on the Engine page")
+  const first = read[0], one = read.length === 1 && isNum(first.prompt_tokens) && first.prompt_tokens > 0
+  const reads = one ? `${tokens(first.prompt_tokens)} tokens for ${aliasName(first.model, f.engine.model)}, ${percent(first.prefill_done ?? 0, first.prompt_tokens)}` : read.length ? several(read.length, "prompt") : ""
+  const part = one ? { part: Math.min(1, (first.prefill_done ?? 0) / first.prompt_tokens!) } : {}, waits = queued ? `${int(queued)} waiting` : ""
+  if (read.length && write) return { ...say("Reading and writing", "read", true, reads, `${several(write, "answer")} beside it`, standing, waits), ...part }
+  if (read.length) return { ...say("Reading", "read", true, reads, standing, waits), ...part }
+  if (write) return say("Writing", "ember", true, several(write, "answer"), standing, waits)
+  if (held) return say("Standing still", "warn", false, standing, "It goes on after your request")
+  const last = f.requests[0]?.time
+  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : "No request yet")
 }
 
 /** The four readings of a training. Beside a running engine the first two stay the engine's. Nothing is said that the server does not send. */

@@ -7,7 +7,7 @@ export function Meter({ parts, total, label, className, live = false }: { parts:
   return (
     <div role="img" aria-label={label} className={cn("flex h-1.5 gap-px overflow-hidden rounded-full bg-raised", className)}>
       {parts.map((p) => p.value > 0 && total > 0 ? (
-        <div key={p.label} className={cn("h-full min-w-0.5 transition-[width] duration-500 ease-(--ease-out)", live && "sweep [--sweep:55%]", p.className)} style={{ width: `${Math.min(100, (p.value / total) * 100)}%` }} />
+        <div key={p.label} className={cn("grow-in h-full min-w-0.5 transition-[width] duration-500 ease-(--ease-out)", live && "sweep [--sweep:55%]", p.className)} style={{ width: `${Math.min(100, (p.value / total) * 100)}%` }} />
       ) : null)}
     </div>
   )

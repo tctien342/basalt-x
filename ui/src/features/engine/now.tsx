@@ -4,6 +4,7 @@ import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { slotState, type Frame } from "@/app/engine"
+import { Rows } from "@/components/motion"
 import { Button } from "@/components/ui/button"
 import { Legend, Meter, type MeterPart } from "@/components/ui/meter"
 import { Confirm } from "@/components/ui/overlay"
@@ -12,6 +13,7 @@ import { toast } from "@/components/ui/toast"
 import { aliasName, bytes, duration, gib, int, isNum, tokens } from "@/lib/format"
 import { MIB, type EngineInfo } from "./info"
 
+const SLOT = ["bg-s0", "bg-s1", "bg-s2", "bg-s3"]
 const API: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic" }
 
 function Line({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
@@ -27,7 +29,7 @@ export function Scheduler({ frame }: { frame: Frame }) {
   const l = frame.live, e = frame.engine as EngineInfo, pool = frame.kv_pool, queue = l.queue ?? [], slots = frame.slots ?? []
   const waited = queue.map((q) => q.waited_s).filter(isNum)
   return (
-    <Panel title="Scheduler" note="Now">
+    <Panel title="Scheduler" note="Now" signal={queue.length} light="var(--warn)">
       <dl className="divide-y divide-line">
         <Line label="Slots in use" value={`${int(l.slots?.active)} of ${int(l.slots?.total)}`} />
         <Line label="Requests waiting" value={int(l.queued ?? 0)} note={waited.length ? `Longest wait so far ${duration(Math.max(...waited))}` : undefined} />
@@ -38,9 +40,9 @@ export function Scheduler({ frame }: { frame: Frame }) {
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Waiting requests</caption>
             <thead className="text-fg-3"><tr className="border-b border-line"><th className="py-1.5 pr-3 font-normal">Waiting request</th><th className="py-1.5 pr-3 text-right font-normal">Prompt</th><th className="py-1.5 text-right font-normal">Waited</th></tr></thead>
-            <tbody className="divide-y divide-line">{queue.map((q, i) => (
+            <Rows as="tbody" className="divide-y divide-line">{queue.map((q, i) => (
               <tr key={i}><td className="py-1.5 pr-3">{q.model ? aliasName(q.model, e.model) : API[q.api ?? ""] ?? q.api ?? "Request"}</td><td className="num py-1.5 pr-3 text-right">{tokens(q.prompt_tokens)}</td><td className="num py-1.5 text-right">{duration(q.waited_s)}</td></tr>
-            ))}</tbody>
+            ))}</Rows>
           </table>
         </div>
       ) : null}
@@ -49,12 +51,15 @@ export function Scheduler({ frame }: { frame: Frame }) {
           note="Shared by all slots (KV pool)" />
       ) : null}
       {slots.length ? (
-        <table className="mt-3 w-full text-left text-sm">
-          <caption className="sr-only">Context held by each slot</caption>
-          <tbody className="divide-y divide-line border-t border-line">{slots.map((s, i) => (
-            <tr key={s.id ?? i}><th className="py-1.5 pr-3 font-normal">Slot {(s.id ?? i) + 1}</th><td className="py-1.5 pr-3 text-fg-3">{slotState(s).word}</td><td className="num py-1.5 text-right">{tokens(s.ctx_used ?? 0)} <span className="text-fg-3">of {tokens(s.n_ctx)}</span></td></tr>
-          ))}</tbody>
-        </table>
+        <ul aria-label="Context held by each slot" className="mt-4 grid gap-2.5 border-t border-line pt-3">{slots.map((s, i) => {
+          const st = slotState(s), text = `${tokens(s.ctx_used ?? 0)} of ${tokens(s.n_ctx)}`
+          return (
+            <li key={s.id ?? i} className="text-sm">
+              <p className="flex items-baseline justify-between gap-3"><span>Slot {(s.id ?? i) + 1} <span className={cn("ml-1.5 transition-colors", st.busy ? "text-fg-2" : "text-fg-3")}>{st.word}</span></span><span className="num text-fg-2">{text}</span></p>
+              <Meter className="mt-1.5 h-1" live={st.busy} total={s.n_ctx ?? 0} label={`Slot ${(s.id ?? i) + 1}: ${text} tokens`} parts={[{ label: "Context", value: s.ctx_used ?? 0, className: s.is_processing ? SLOT[i % 4] : "bg-fg-3" }]} />
+            </li>
+          )
+        })}</ul>
       ) : null}
     </Panel>
   )

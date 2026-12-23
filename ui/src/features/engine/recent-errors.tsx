@@ -16,7 +16,7 @@ export function RecentErrors({ className }: { className?: string }) {
   const errors = recentErrors(log.data ?? [], frame?.requests ?? [], Date.now() / 1000)
   if (!errors.length) return null
   return (
-    <Panel title="Recent errors" note={`${int(errors.length)} in the last hour`} className={className}
+    <Panel title="Errors" note={`${int(errors.length)} in the last hour`} className={className}
       actions={<Link to="/engine/log?show=err" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">Open the log</Link>}>
       <ul className="divide-y divide-line">
         {errors.slice(0, 5).map((e) => (

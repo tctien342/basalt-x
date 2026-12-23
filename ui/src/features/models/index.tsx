@@ -4,6 +4,7 @@ import { IconPlus, IconStack2 } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
 import { Page } from "@/app/page"
+import { Swap } from "@/components/motion"
 import { Button } from "@/components/ui/button"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -18,6 +19,8 @@ import { errorText, isMissing, isRunning, type AdaptersData, type AliasesData, t
 import { SkillsView } from "./Skills"
 
 type View = "aliases" | "adapters" | "knowledge" | "skills" | "training"
+
+const VIEWS: View[] = ["aliases", "adapters", "knowledge", "skills", "training"]
 
 export default function ModelsPage() {
   const { section, name } = useParams(), navigate = useNavigate()
@@ -71,7 +74,7 @@ export default function ModelsPage() {
         { value: "training", label: "Training" },
       ]} />
       {!own && feed.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote></div> : null}
-      {body}
+      <Swap id={view} order={VIEWS.indexOf(view)}>{body}</Swap>
       {retry !== null ? <AutoDialog first={retry} onClose={() => setRetry(null)} onStarted={() => { setRetry(null); auto.refresh() }} /> : null}
     </Page>
   )

@@ -4,9 +4,9 @@ Controls the engine and shows how it is set up. Four views with their own addres
 
 | Route | File | What |
 | --- | --- | --- |
-| `/engine` | `control.tsx` | models (load, unload, sleep, wake), the expert matrix, totals and prices, drafting, pauses, scheduler, memory and cache |
+| `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting, pauses, scheduler, memory and cache |
 | `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the tokens for Hugging Face and GitHub, the machine (`?open=speed,notes&q=&changed=1`) |
-| `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, last and previous result, best speeds, share picture |
+| `/engine/benchmark` | `benchmark.tsx` | four fixed prompts; beside them, below 1280 px under them, last and previous result, best speeds, share picture |
 | `/engine/log` | `log.tsx` | streamed server log; filter and level are in the address (`?show=warn\|err&q=`) |
 
 Logic without React: `info.ts` (frame to model rows, machine facts, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`

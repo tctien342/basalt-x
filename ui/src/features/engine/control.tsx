@@ -19,9 +19,9 @@ export default function ControlView() {
   return (
     <div className={cn("grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]", !live && "opacity-60")}>
       <div className="min-w-0 xl:col-span-2"><ModelPanel frame={frame} live={live} /></div>
+      <div className="min-w-0 xl:col-span-2"><Totals totals={frame.totals} live={live} /></div>
       <div className="min-w-0 xl:col-span-2"><ExpertMatrix /></div>
       <div className="flex min-w-0 flex-col gap-4">
-        <Totals totals={frame.totals} live={live} />
         <Drafting frame={frame} />
         <Pauses frame={frame} />
       </div>
