@@ -13,7 +13,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { clock, int } from "@/lib/format"
 import { copyText } from "./copy"
-import { addFrame, asText, filterLines, foldLines, followLog, LEVEL, moments, mostSaid, wordsOf, type Entry, type Line, type Often, type Show } from "./log-data"
+import { addFrame, asText, filterLines, foldLines, followLog, LEVEL, moments, troubles, wordsOf, type Entry, type Kind, type Line, type Show } from "./log-data"
 
 const PAGE = 1000
 
@@ -51,7 +51,7 @@ export default function LogView() {
   }
   const latest = () => { setHeld(null); setLimit(PAGE) }
 
-  const entries = useMemo(() => foldLines(shown), [shown]), spans = useMemo(() => moments(matched), [matched]), loud = useMemo(() => mostSaid(source, true), [source]), often = useMemo(() => mostSaid(source, false), [source])
+  const entries = useMemo(() => foldLines(shown), [shown]), spans = useMemo(() => moments(matched), [matched]), kinds = useMemo(() => troubles(source), [source])
   const most = Math.max(1, ...spans.map((m) => m.info + m.warn + m.err))
   const jump = (id: number) => {
     setHeld(source); setLimit(Infinity)
@@ -70,7 +70,7 @@ export default function LogView() {
         </span>
       </div>
       {status === "lost" ? <ErrorNote>The log stream dropped. {lines.length ? "These are the lines read so far. " : ""}Trying again every 2 seconds.</ErrorNote> : null}
-      <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className={cn("grid min-h-0 flex-1 gap-4", kinds.length > 0 && "xl:grid-cols-[minmax(0,1fr)_20rem]")}>
         <Panel signal={counts.err} light="var(--err)" className="min-h-0 overflow-hidden" bodyClassName="relative flex flex-col p-0 pt-0">
           {status === "connecting" && !lines.length ? <div className="grid gap-2 p-4">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-5" />)}</div>
             : !shown.length ? <Empty icon={<IconFileText />} title={lines.length ? "No line matches" : "No log lines yet"} action={show !== "all" || query ? <Button onClick={() => { setLimit(PAGE); setHeld(null); setParams({}, { replace: true }) }}>Show everything</Button> : undefined}>
@@ -106,28 +106,24 @@ export default function LogView() {
             <Button onClick={latest} className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-float"><IconArrowDown />Latest{behind > 0 ? <span className="num text-fg-3">{int(behind)} new</span> : null}</Button>
           ) : null}
         </Panel>
-        {loud.length || often.length ? (
-          <Panel className="min-h-0 max-xl:hidden" bodyClassName="flex flex-col gap-5 overflow-y-auto px-2 pb-16">
-            {[{ title: "Warnings and errors", rows: loud }, { title: "Said most", rows: often }].map(({ title, rows }) => rows.length ? (
-              <section key={title} aria-label={title}><h2 className="px-2 pb-1 font-semibold">{title}</h2><Shapes rows={rows} label={title} onPick={(find) => set("q", find)} /></section>
-            ) : null)}
-          </Panel>
+        {kinds.length ? (
+          <Panel title="Warnings and errors" className="min-h-0 max-xl:hidden" bodyClassName="overflow-y-auto px-2 pb-16"><Kinds kinds={kinds} onPick={(find) => set("q", find)} /></Panel>
         ) : null}
       </div>
     </div>
   )
 }
 
-/** Kinds of lines with their figures left out, and how often each came. */
-function Shapes({ rows, label, onPick }: { rows: Often[]; label: string; onPick(find: string): void }) {
-  const top = Math.max(...rows.map((o) => o.count))
+/** Each kind of warning and error by its newest line, and how often it came. */
+function Kinds({ kinds, onPick }: { kinds: Kind[]; onPick(find: string): void }) {
   return (
-    <Rows label={label}>
-      {rows.map((o) => (
-        <li key={`${o.level} ${o.shape}`}>
-          <button type="button" onClick={() => onPick(o.find)} title="Show these lines" className="w-full rounded-sm px-2 py-1.5 text-left hover:bg-hover">
-            <span className="flex items-baseline gap-2 text-sm"><span className="line-clamp-2 min-w-0 flex-1 text-fg-2 [overflow-wrap:anywhere]">{o.shape.replaceAll("0", "…")}</span><span className="num shrink-0">{int(o.count)}</span></span>
-            {top > 1 ? <span className="mt-1 block h-1 bg-raised"><i className={cn("grow-in block h-full min-w-0.5", o.level === "err" ? "bg-err" : o.level === "warn" ? "bg-warn" : "bg-fg-3")} style={{ width: `${(o.count / top) * 100}%` }} /></span> : null}
+    <Rows label="Warnings and errors by kind">
+      {kinds.map((k) => (
+        <li key={k.key}>
+          <button type="button" onClick={() => onPick(k.find)} title={k.line.text} className="flex w-full items-baseline gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-hover">
+            <i aria-hidden="true" className={cn("size-2 shrink-0 rounded-xs", k.level === "err" ? "bg-err" : "bg-warn")} />
+            <span className="line-clamp-2 min-w-0 flex-1 text-fg-2 [overflow-wrap:anywhere]"><span className="sr-only">{LEVEL[k.level]}: </span>{k.text}</span>
+            {k.count > 1 ? <span className="num shrink-0">{int(k.count)} times</span> : null}
           </button>
         </li>
       ))}

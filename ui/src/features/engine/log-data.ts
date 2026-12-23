@@ -76,18 +76,19 @@ export function moments(lines: Line[], count = 60): Moment[] {
   return out
 }
 
-export interface Often { shape: string; count: number; level: Line["level"]; /** Its longest stretch without a figure: what to search for to see them all. */ find: string }
+export interface Kind { key: string; level: Line["level"]; count: number; /** The newest line of it. */ line: Line; /** Its words, without who says it and that it is a warning. */ text: string; /** Its longest stretch without a figure: what to search for to see them all. */ find: string }
 
-/** What the log says most: its warnings and errors (`loud`), or of the others what came more than once. */
-export function mostSaid(lines: Line[], loud: boolean, count = 6): Often[] {
-  const by = new Map<string, Often>()
+/** The warnings and errors by kind, the errors and then the newest first. Lines that differ in their figures only are of one kind,
+ * and so are a warning of the engine and the server's line that repeats it. */
+export function troubles(lines: Line[]): Kind[] {
+  const by = new Map<string, Kind>()
   for (const l of lines) {
-    if ((l.level !== "info") !== loud) continue
-    const shape = shapeOf(l.text), key = `${l.level} ${shape}`, had = by.get(key)
-    if (had) had.count++
-    else by.set(key, { shape, count: 1, level: l.level, find: shape.split("0").reduce((a, b) => (b.trim().length > a.length ? b.trim() : a), "") })
+    if (l.level === "info") continue
+    const text = l.text.replace(/^(?:basalt[^:]*: )?(?:warning|error): /, ""), shape = shapeOf(text), key = `${l.level} ${shape}`, had = by.get(key)
+    if (had) { had.count++; had.line = l; had.text = text }
+    else by.set(key, { key, level: l.level, count: 1, line: l, text, find: shape.split("0").reduce((a, b) => (b.trim().length > a.length ? b.trim() : a), "") })
   }
-  return [...by.values()].filter((o) => loud || o.count > 1).sort((a, b) => Number(b.level === "err") - Number(a.level === "err") || b.count - a.count).slice(0, count)
+  return [...by.values()].sort((a, b) => Number(b.level === "err") - Number(a.level === "err") || b.line.id - a.line.id)
 }
 
 export interface Word { text: string; kind: "plain" | "name" | "figure" | "found" }
