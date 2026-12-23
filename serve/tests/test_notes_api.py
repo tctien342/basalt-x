@@ -231,10 +231,13 @@ class SortAndNear(unittest.TestCase):
         svc, _ = service(["ok"])
         svc.notes = s = store()
         put_all(s, [TWELVE, NEAR], "ops")
+        with s._txn() as db:
+            db.execute("UPDATE notes SET alias = 'coder' WHERE id = 1")
         plain, tool = s.note("ops#1"), json.dumps(s.get(ids=["ops#1"], queries=["w01"], count_hits=False))
         status, page = notes_api.get(svc, "/notes/note", {"id": ["ops#1"]})
-        self.assertEqual((status, page), (200, {**plain, "around": s.around("ops#1")}))
-        self.assertNotIn("around", plain)
+        self.assertEqual((status, page), (200, {**plain, "around": s.around("ops#1"), "alias": "coder"}))
+        self.assertEqual({"around", "alias"} & set(plain), set())
+        self.assertIsNone(s.writer("ops#2"))
         self.assertEqual(json.dumps(s.get(ids=["ops#1"], queries=["w01"], count_hits=False)), tool)  # what get_note reads
         self.assertNotIn("around", tool)
         self.assertNotIn("around", json.dumps(notes_api.get(svc, "/notes/list", {"q": ["w01"]})))
