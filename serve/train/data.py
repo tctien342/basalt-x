@@ -224,12 +224,19 @@ def to_messages(row: dict, mapping: dict) -> list[dict]:
 
 
 def made_messages(row: dict) -> list[dict]:
-    """The chat turns of a row that the owner's script made: {"messages"} or {"text"}."""
+    """The chat turns of a row that the owner's script made: {"messages"} or {"text"}, else columns whose names say what they are, as a script that only chooses rows leaves them."""
     if "messages" in row:
         return to_messages(row, {"messages": "messages"})
     if "text" in row:
         return to_messages({"prompt": TEXT_PROMPT, "text": row["text"]}, {"user": "prompt", "assistant": "text"})
-    raise DataError("the script's row has neither messages nor text")
+    if mapping := guess(list(row)):
+        return to_messages(row, mapping)
+    raise DataError("it has neither messages nor text")
+
+
+def made_row(row: dict) -> dict:
+    """What is kept of a row that the owner's script made: its turns, "by": who answered in it, "held_out": it is never trained on."""
+    return {"messages": made_messages(row), **({"by": row["by"]} if "by" in row else {}), **({"held_out": True} if row.get("held_out") is True else {})}
 
 
 def check_turns(messages: list[dict]) -> None:
@@ -252,6 +259,7 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
             count_tokens, synthetic: list[dict] = (), tag: str | None = None, made: bool = False) -> dict:
     """Map, check, drop (bad, duplicate, over-long), split and write train.jsonl / eval.jsonl into `folder`. Rows that
     share their first user turn land on the same side of the split, so nothing of the held-out prompts is trained on.
+    A script that chose some itself ("held_out") has its choice instead of `eval_share`.
     `tag`: the column with the number of a row's source; it stays on the row as `source` and is counted (`by_source`). `made`: our own file, whose `by` says which model a script asked for the row."""
     issues: dict[str, list] = {}
 
@@ -273,7 +281,7 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
             issue("duplicate", i)
             continue
         seen.add(key)
-        kept.append((i, {"messages": messages, **({"source": row[tag]} if tag else {}), **({"by": row["by"]} if made and row.get("by") else {})}))
+        kept.append((i, {"messages": messages, **({"source": row[tag]} if tag else {}), **({k: row[k] for k in ("by", "held_out") if made and row.get(k)})}))
     for row in synthetic:
         total += 1
         key = _key(json.dumps(row["messages"], ensure_ascii=False))
@@ -301,9 +309,10 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
         groups.setdefault(_key(first), []).append(row)
     order = sorted(groups, key=lambda k: hashlib.sha1(f"{seed}:{k}".encode()).hexdigest())
     want, train, held = round(len(rows) * eval_share), [], []
+    chosen = any(r.get("held_out") for r in rows)
     for k in order:
         # (synthetic rows are never held out: a test on the model's own writing says little)
-        side = held if len(held) < want and not any(r.get("synthetic") for r in groups[k]) else train
+        side = held if (any(r.get("held_out") for r in groups[k]) if chosen else len(held) < want and not any(r.get("synthetic") for r in groups[k])) else train
         side.extend(groups[k])
     if not train:
         train, held = held, []

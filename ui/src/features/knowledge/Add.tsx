@@ -10,7 +10,7 @@ import { Field, Input, Select } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
-import { MovedFields, ScriptSheet, sent, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
+import { FlowSheet, MovedFields, sent, startBlock, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { fieldErrors } from "@/features/train/domain"
 import { useOverview } from "./bits"
 import { DatasetChoice, type Choice } from "./Dataset"
@@ -108,7 +108,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
         ) : null}
         {error && !Object.keys(refused).length ? <ErrorNote><Failure {...error} /></ErrorNote> : null}
       </form>
-      {writing && place ? <ScriptSheet key={`${place.config} ${place.split}`} place={place} rows={Number(rows) || undefined} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
+      {writing && place ? <FlowSheet key={`${place.config} ${place.split}`} place={place} rows={Number(rows) || undefined} action="Use these blocks" start={startBlock("pack", { ...look?.dataset?.columns })} use={setScript} onClose={() => setWriting(false)} /> : null}
     </Modal>
   )
 }

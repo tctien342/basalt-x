@@ -15,7 +15,7 @@ import threading
 import time
 from collections import deque
 
-from serve import github, prepare
+from serve import blocks, github, prepare
 from serve.knowledge import dataset as ds
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
@@ -285,6 +285,18 @@ class KnowledgeCenter:
             return prepare.hub_key("pack", want["repo"], want.get("config"), want.get("split")), doc and doc.get("script")
         return f"pack:source:{doc['id']}", doc.get("script")
 
+    def script_folder(self, place: dict):
+        """Where the blocks of a source's script keep what they made; None for a dataset that is no source yet."""
+        return self.store.folder(str(place["source"])) / "blocks" if "source" in place else None
+
+    def script_again(self, place: dict) -> None:
+        """Its script goes over everything again, though neither it nor the pages changed."""
+        with self.lock:
+            doc = self._source(str(place["source"]))
+            if had := doc.get("prepared"):
+                self.store.update(doc["id"], prepared={**had, "sha": "", "of": ""})
+        self._ask(doc["id"])
+
     def script_rows(self, place: dict) -> tuple[list[dict], object]:
         """(rows to try a script on, what our checks say of what it makes): the first rows of a dataset, or pages from all over the source."""
         doc = self._source(str(place["source"])) if "source" in place else None
@@ -317,7 +329,7 @@ class KnowledgeCenter:
             for n, page in enumerate(pages.values()):
                 doing.update(done=n)
                 yield self._row(ident, page)
-        made, told = ds.prepared({k: {"url": p["show"] or p["url"], "title": p["title"] or p["key"]} for k, p in pages.items()}, self.scripts.run(script, rows(), doing["stopped"]))
+        made, told = ds.prepared({k: {"url": p["show"] or p["url"], "title": p["title"] or p["key"]} for k, p in pages.items()}, self.scripts.run(script, rows(), doing["stopped"], self.script_folder({"source": ident})))
         return {"prepared": {**self._told(told, made, doc), "of": of}, "made": made}
 
     @staticmethod
@@ -424,7 +436,7 @@ class KnowledgeCenter:
 
     def _asks(self, doc: dict) -> bool:
         """Whether its script asks a model here: reading it is then the engine's work too."""
-        return self.writer is not None and bool((doc.get("script") or {}).get("asks"))
+        return self.writer is not None and blocks.asks(doc.get("script"))
 
     def _failed(self, ident: str, why: str, limit: dict | None = None) -> None:
         with self.lock:
@@ -509,7 +521,7 @@ class KnowledgeCenter:
             raise DataError(want["refused"])
         if doc["version"] and doc["commit"] == now["commit"] and (doc.get("prepared") or {}).get("sha") == (script or {}).get("sha"):
             return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
-        want, pages, told = ds.read(want, now["commit"], self.store.root, self.python, doing["stopped"], lambda n: doing.update(done=n, total=max(n, want["rows"])), self.scripts.lent(script))
+        want, pages, told = ds.read(want, now["commit"], self.store.root, self.python, doing["stopped"], lambda n: doing.update(done=n, total=max(n, want["rows"])), self.scripts.lent(script, self.script_folder({"source": ident})))
         with self.lock:
             if self.store.get(ident) is None:                       # deleted meanwhile
                 return None

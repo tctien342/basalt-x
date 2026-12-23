@@ -666,7 +666,7 @@ class TrainCenter:
             return done["told"]
         tmp = folder / "made.jsonl.tmp"
         try:
-            lent, served = self.scripts.lent(script)
+            lent, served = self.scripts.lent(script, folder / "blocks")
             told = aside.call("serve.train.sources:made", {"raw": str(folder / "raw.jsonl"), "out": str(tmp), "limit": limit, "lent": lent}, served)
             os.replace(tmp, folder / "made.jsonl")
         finally:
@@ -684,6 +684,17 @@ class TrainCenter:
                 raise st.Invalid({"repo": '"owner/name" of a Hugging Face dataset, or a job'})
             return prepare.hub_key("lora", want["repo"], want.get("config"), want.get("split")), data and data.get("script")
         return f"lora:job:{place['job']}", data.get("script")
+
+    def script_folder(self, place: dict):
+        """Where the blocks of a job's script keep what they made; None for a dataset."""
+        return self.store.folder(str(place["job"])) / "data" / "blocks" if "job" in place else None
+
+    def script_again(self, place: dict) -> None:
+        """The job's data are prepared again as they were, though nothing changed."""
+        job = self._adapter(self._job(str(place["job"])))
+        data = job["data"]
+        (self.store.folder(job["id"]) / "data" / "made.json").unlink(missing_ok=True)
+        self.prepare(job["id"], {"script": data["script"], "limit": data["limit"], "eval_share": data["eval_share"]})
 
     def script_rows(self, place: dict) -> tuple[list[dict], object]:
         """(rows to try a script on, what our checks say of what it makes)."""

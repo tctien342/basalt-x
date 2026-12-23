@@ -27,7 +27,7 @@ export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again, 
           {of.splits.length > 1 ? <Field label="Split">{(c) => <Select {...c} disabled={busy} value={of.split} onChange={(e) => again({ config: of.config, split: e.target.value })}>{of.splits.map((v) => <option key={v}>{v}</option>)}</Select>}</Field> : null}
         </div>
       ) : null}
-      {script ? <p className="text-sm">Your script makes the rows. <button type="button" className="underline underline-offset-3" onClick={write}>Change it</button></p> : <>
+      {script ? <p className="text-sm">Your code blocks make the rows. <button type="button" className="underline underline-offset-3" onClick={write}>Change them</button></p> : <>
       <fieldset className="min-w-0">
         <legend className="mb-1.5 text-sm font-medium text-fg-2">What a row holds</legend>
         <Segmented<Layout> label="What a row holds" className="mb-3" value={layout} onChange={(v) => { setLayout(v); setColumns({}) }} options={(Object.keys(LAYOUTS) as Layout[]).map((value) => ({ value, label: LAYOUTS[value].label }))} />
@@ -41,7 +41,7 @@ export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again, 
           ))}
         </div>
         <p className="mt-1.5 text-sm text-pretty text-fg-3">{refused.columns ?? LAYOUTS[layout].hint}</p>
-        <Button size="sm" className="mt-2" disabled={busy} onClick={write}>Prepare with Python</Button>
+        <Button size="sm" className="mt-2" disabled={busy} onClick={write}>Prepare with blocks</Button>
       </fieldset>
       {of.samples.length ? (
         <ol aria-label="The first rows" className="divide-y divide-line border-y border-line text-sm">

@@ -86,6 +86,10 @@ class Asking:
         return {"calls": self.calls, "kept": self.found, "tokens": [self.tokens_in, self.tokens_out], "seconds": round(self.took, 1), "side": side,
                 "by": [{"model": m, "at": at, "answers": n} for (m, at), n in self.by.items()]}
 
+    def mark(self) -> str:
+        """What the answers hang on besides the questions."""
+        return self.asker.settings(self.who)
+
     def halt(self) -> None:
         self.stop.set()
         with self.asker.train.runner.lock:
@@ -139,7 +143,7 @@ class Asking:
             with self.lock:
                 self.found += 1
             return kept
-        if row["calls"] >= self.limits["row"]:
+        if row["calls"] >= self.limits["row"] * row.get("of", 1):       # "of": of a batch of so many
             raise LookupError(f"a row may ask {self.limits['row']} times")
         with self.lock:
             if self.calls >= self.limits["run"]:
