@@ -1,8 +1,5 @@
 # train: LoRA training on this machine
 
-> **Branch trn-model-next: not for use.** Two threads and dense weights on both cards. No training step has finished on the cards yet (out of
-> VRAM, the working room is corrected since), and the experts' library of this branch once stood still. The proven trainer is 188d5e43b.
-
 Trains a LoRA for the served Flash-Next pack: PyTorch autograd for the light parts (attention, GDN, hyper-connections, norms, router, head,
 loss), `libbasalt_train.so` (`src/train/`) for the frozen routed experts. It trains against the packed weights that are served, so the adapter fits them.
 The server never imports this package; it starts `python -m train.run --job DIR` from the repo's root in the trainer's own venv
@@ -12,9 +9,12 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 - `model.py`: the text model (no vision, no MTP) and its backward pass, block by block: a block is computed again with autograd from its input,
   which comes back by subtracting the block's output (parked in RAM, 20 KB a token and layer). Each card holds all dense weights (7.9 GB) and
   computes its share of a micro-batch's rows; the routed experts are called once for all rows, once each way (the routing is kept).
-- `lora.py`: the LoRA layers on the attention and GDN projections, PEFT folders out and in, always in the checkpoint's value-head order.
+- `lora.py`: the LoRA layers, PEFT folders out and in, always in the checkpoint's value-head order. `targets`: `attention`, `gdn` (the
+  defaults), `shared_expert` (its gate, up and down projections in every layer) and `lm_head`. A card's thread has its own copies of the weights
+  for a micro-batch, and their gradients are added up at its end: two threads on one leaf can lock PyTorch up.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
-- `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch.
+- `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. At the start of a job all experts (50 GB) go into
+  the page cache when 12 GiB of RAM stay available beside them; otherwise they come from the disk as needed.
 - `experts.py`: the native experts. `experts_torch.py`: the same interface in plain PyTorch, the reference of the tests.
 
 ## Job folder
@@ -32,6 +32,16 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 - A checkpoint is written every `save_every` steps and once at step 10. `state.json` says the working room per card (`reserve_mib`): when a run dies
   for card memory the server starts it again with more (`vram_reserve_mib`), from the last checkpoint.
 - The order of the data and the dropout masks depend on the seed and the position only, so a run that was paused takes the same steps.
+
+## Speed and memory
+
+- The working room of a card is measured before the experts are loaded: `rehearse` runs the blocks that need the most at the job's sizes. The
+  experts get the rest of the VRAM, less `SPARE_MIB`.
+- `log.txt` has a line `profile, ...` at step 2 and every 10 steps: where the seconds of a step went, what each card streamed, what came from the disk.
+- Layer outputs wait in page-locked RAM for the backward pass (`Parking`): 20 KB a token and layer, 4 GB at 4,096 tokens and 8 GB at 8,192.
+- `batch_tokens` is part of what is trained, not only of the speed: 8,192 makes half the optimizer steps an epoch of 4,096.
+- A run that stands still for a minute (`STALL_S`) prints its Python and native stacks and starts its own command again, from the last
+  checkpoint; the third time it fails (`src/train/guard.cpp`).
 
 ## Rules worth knowing
 

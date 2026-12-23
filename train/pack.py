@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,6 +90,42 @@ _REORDERED = {"attn_qkv.weight": (0, True, True), "attn_gate.weight": (0, False,
 PLE_READERS = 32                            # threads that read n-gram rows: each is a page of its own on the disk
 
 
+KEEP_FREE = 12 << 30                        # RAM that stays available beside the experts in the page cache
+WARM_THREADS, WARM_CHUNK = 8, 8 << 20
+
+
+def available() -> int:
+    """Bytes of RAM a program can still have, the page cache included."""
+    with open("/proc/meminfo", encoding="ascii") as f:
+        return next(int(line.split()[1]) << 10 for line in f if line.startswith("MemAvailable"))
+
+
+def warm(path: str | Path, off: int, size: int, keep: int = KEEP_FREE) -> bool:
+    """Reads a part of a file into the page cache, in file order, and says whether; not when fewer than `keep` bytes of RAM would be left: a
+    cache that is too small loses each page before its next use. The threads run on the NUMA nodes in turn, so that every node gets its share."""
+    if available() < size + keep:
+        return False
+    nodes = []
+    for f in sorted(Path("/sys/devices/system/node").glob("node*/cpulist")):
+        cpus = {c for r in f.read_text().split(",") if r.strip() for c in range(int(r.split("-")[0]), int(r.split("-")[-1]) + 1)} & os.sched_getaffinity(0)
+        if cpus:
+            nodes.append(cpus)
+    fd = os.open(path, os.O_RDONLY)
+
+    def read(k: int) -> None:
+        if nodes:
+            os.sched_setaffinity(0, nodes[k % len(nodes)])                          # of this thread
+        buffer = memoryview(bytearray(WARM_CHUNK))
+        for at in range(off + k * WARM_CHUNK, off + size, WARM_THREADS * WARM_CHUNK):
+            os.preadv(fd, [buffer[:min(WARM_CHUNK, off + size - at)]], at)
+    try:
+        with ThreadPoolExecutor(WARM_THREADS) as pool:
+            list(pool.map(read, range(WARM_THREADS)))
+    finally:
+        os.close(fd)
+    return True
+
+
 class Pack:
     def __init__(self, path: str | Path):
         self.file = model_file.ModelFile(str(path))
@@ -131,6 +168,15 @@ class Pack:
         return w
 
     # ---- experts ----
+    def warm_experts(self) -> None:
+        """Every expert into the page cache when the RAM allows it: a step reads nearly all of them, twice."""
+        path, off, size = self.file.at("experts")
+        t0 = time.time()
+        if warm(path, off, size):
+            print(f"experts into RAM: {size / 1e9:.1f} GB in {time.time() - t0:.0f} s", flush=True)
+        else:
+            print(f"experts stay on disk: {available() >> 30} GiB of RAM available, {size + KEEP_FREE >> 30} needed", flush=True)
+
     def _expert_layout(self) -> dict[int, tuple[int, int, int, int]]:
         """layer -> (gate/up type, down type, offset in the `experts` section, bytes of one expert)."""
         lines = self.file.read("experts.layout").decode().splitlines()
