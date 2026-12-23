@@ -221,6 +221,8 @@ class Knowledge(Written):
 
     def test_a_change_of_the_agent_waits_for_the_owner(self):
         place = {"for": "pack", "repo": "o/small", "config": "default", "split": "train"}
+        for no_place in ({"for": "pack"}, {"for": "lora"}):
+            self.assertEqual([self.request("GET", "/v1/scripts?" + urlencode(no_place))[0], self.request("POST", "/v1/scripts/try", no_place)[0]], [400, 400])
         get = lambda **more: self.request("GET", "/v1/scripts?" + urlencode({**place, **more}))
         self.assertEqual((len(get(rows="2")[1]["rows"]), get(rows="9")[0]), (2, 400))
         write = lambda text, version, by="agent": self.request("POST", "/v1/scripts", {**place, "text": text, "version": version, "by": by})
