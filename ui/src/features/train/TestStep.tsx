@@ -53,7 +53,7 @@ export function TestStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
                 {list.map((p, i) => (
                   <li key={i} className="flex items-start gap-2 px-2 py-2">
                     <span aria-hidden="true" className="num w-6 pt-2 text-right text-sm text-fg-3">{i + 1}</span>
-                    <Textarea aria-label={`Test prompt ${i + 1}`} rows={2} className="min-h-12 flex-1" value={p} onChange={(e) => setEdited(list.map((x, k) => (k === i ? e.target.value : x)))} />
+                    <Textarea aria-label={`Test prompt ${i + 1}`} rows={2} className="field-sizing-content min-h-12 flex-1 resize-none" value={p} onChange={(e) => setEdited(list.map((x, k) => (k === i ? e.target.value : x)))} />
                     <IconButton label={`Remove prompt ${i + 1}`} size="sm" onClick={() => setEdited(list.filter((_, k) => k !== i))}><IconTrash /></IconButton>
                   </li>
                 ))}

@@ -1206,7 +1206,8 @@ export const WRITES: Record<string, string> = {
 }
 /** All that a call would write: short values as lines, texts in full. */
 function writeCard(words: string, args: Obj): Change {
-  const rows = Object.entries(args).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]), long = (v: string) => v.length > 160 || v.includes("\n")
+  const flat = (v: unknown) => (isObj(v) && !Object.values(v).some((x) => x !== null && typeof x === "object") ? Object.entries(v).map(([k, x]) => `${k} ${x}`).join(", ") : JSON.stringify(v))
+  const rows = Object.entries(args).filter(([k]) => k !== "version").map(([k, v]) => [k, typeof v === "string" ? v : flat(v)]), long = (v: string) => v.length > 160 || v.includes("\n")
   return { what: `${words}? The assistant has read text from outside in this conversation, so nothing is written without you.`,
     details: rows.filter(([, v]) => !long(v)).map(([k, v]) => `${k}: ${v}`), code: rows.filter(([, v]) => long(v)).map(([label, text]) => ({ label, text })) }
 }
