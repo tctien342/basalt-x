@@ -21,10 +21,10 @@ PROMPTS_MAX = 100
 BATCH = 20                  # prompts or rows asked for in one call
 ROWS_MAX = 500              # synthetic training rows of one request
 SAMPLES = 10
-ANSWER_TOKENS = 800
+ANSWER_TOKENS = 4096        # whole answers: a base cut off mid-sentence loses to any short, finished one
 JUDGE_TOKENS = 4096
 JUDGE_EFFORT = "low"
-CLIP = 6000                 # characters of one answer or sample shown to the judge
+CLIP = 16000                # characters of one answer or sample shown to the judge
 Z = 1.96
 
 
@@ -170,7 +170,7 @@ REGRESSION = [   # (group, id, prompt, tools, check)
     ("general", "capital", "What is the capital of France? Answer in one word.", None, _says(r"\bparis\b")),
     ("general", "sum", "What is 17 * 23? Answer with the number only.", None, _says(r"\b391\b")),
     ("general", "planet", "Which planet is closest to the Sun?", None, _says(r"\bmercury\b")),
-    ("general", "water", "What is the chemical formula of water?", None, _says(r"H\s?[2₂]\s?O")),
+    ("general", "water", "What is the chemical formula of water?", None, _says(r"H[_{}\s]*[2₂][{}\s]*(\\text\{)?O")),
     ("general", "vietnamese", "Thủ đô của Việt Nam là gì?", None, _says("hà nội")),
     ("general", "order", "Sort these numbers from smallest to largest: 9, 2, 31, 4.", None, _says(r"2\D+4\D+9\D+31")),
     ("code", "reverse", "Write a Python function reverse_string(s) that returns s reversed.", None, _python("reverse_string")),
