@@ -12,14 +12,9 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 - `lora.py`: the LoRA layers, PEFT folders out and in, always in the checkpoint's value-head order. `targets`: `attention`, `gdn` (the
   defaults), `shared_expert` (its gate, up and down projections in every layer) and `lm_head`. A card's thread has its own copies of the weights
   for a micro-batch, and their gradients are added up at its end: two threads on one leaf can lock PyTorch up.
-- `ple.py`: `targets: ["ple_rows"]`, alone: instead of a LoRA, rows of the n-gram table, a knowledge pack. Trained are the rows that the answers in
-  `train.jsonl` can depend on (at most `max_rows`, the most read first), as differences from the stock rows in RAM. The model reads them
-  encoded as Q8_0, so a version (`pack.plepatch`, the format of `serve/engine/ple_pack_file.py`) holds what was evaluated. The loss is that of the
-  answers plus `kl` times the mean KL to the stock model at every other position; rows with `"neutral": true` have such positions only. That
-  takes a second forward pass. The backward pass ends at the layer that reads the table. A LoRA job can set `kl` too (off by default): then it
-  is held to the model without the LoRA in the same way and takes neutral rows.
-  All n-grams that the training rows' learned positions can depend on are trained. Two narrower ways were measured and removed (only where the fact's
-  name ends, and one change a name): 8 and 11 of 20 questions right against 14, see a90f5ae57 to 396d371b7.
+- `facts.py`, `ple.py`: `targets: ["ple_rows"]`, alone: a knowledge pack instead of a LoRA, see below.
+- A LoRA job can be held to the model without the LoRA: `kl` (0: off) times the mean KL at every position without a label. That takes a second forward
+  pass, and the job then takes rows with `"neutral": true`, which have such positions only.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. At the start of a job all experts (50 GB) go into
   the page cache when 12 GiB of RAM stay available beside them; otherwise they come from the disk as needed.
@@ -42,12 +37,41 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
   for card memory the server starts it again with more (`vram_reserve_mib`), from the last checkpoint.
 - The order of the data and the dropout masks depend on the seed and the position only, so a run that was paused takes the same steps.
 
+## Knowledge packs
+
+A pack changes rows of the n-gram table, so that a NAME in the text wakes a FACT. The recipe is EngramEdit's (arXiv 2610.10533; its code, MIT, was
+read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py` the table's rows.
+
+- A row: `{"messages", "subject": the name, "answer": the short answer, "fact": an id}`. The name stands in the row, the answer word for word in the
+  assistant's words behind it; one fact a name; no thoughts. About 8 wordings a name, with different words before it. Other rows are refused and
+  counted in `skipped` by the reason. `eval.jsonl` has held-back questions of the same shape, about the same names. Rows with `"neutral": true` are
+  ordinary text: only counted, to see which table rows it reads often.
+- Learned are the tokens of the answer and nothing else; the text behind it is cut off.
+- Each name has ONE change, a vector for each of the 16 rows a position reads. The table's rows that are read where the name ends hold it: a row
+  gets (the sum over the places that read it) / (their number + its penalty), 0.01 + 0.05 x (8 for two tokens, 2 for three + 0 to 9 for how
+  often the neutral rows read it). That is computed on the CPU before every micro-batch, and the model reads the rows as the file will hold them.
+- A step is a round: all texts of all names that are not learnt, then one Adam step for each name (`lr`). The loss of a name is the mean over its
+  texts plus `kl` times the KL to the stock model right behind the bare name. No change gets longer than `clamp` times what the name reads.
+- A name is learnt under a loss of `learnt` and leaves the rounds; it is only looked at again while a name that its texts read too still moves. After
+  `passes` changes it is given up. `state.json` and the version's `report.json` have `names`: `{all, learnt, missed, weak}` (counts, names), and `each`: for each name, learnt or not, passes, loss, the
+  loss of the held-back questions before and after (`new_wordings`). A round's line in `metrics.jsonl` has `step`, `loss`, `learnt`, `names` (all), `new` (names learnt in
+  this round) and `eta_s`, the most it can still take.
+- `weak`: a name of one or two tokens. Half of its 16 rows are chosen by the word before it, so behind a word that no wording had, half of the change is
+  missing. Names of three tokens and more read the same rows everywhere.
+- Settings that matter: `lr`, `passes`, `learnt`, `clamp`, `kl`, `batch_tokens` (8,192 at most in a micro-batch: only speed and memory here, a round
+  is one step anyway; less when all the texts are fewer), with `DEFAULTS` in `facts.py`. `epochs`,
+  `max_steps`, `rank` and the like mean nothing for a pack.
+- Different from the paper: its table adds up the rows of n-grams of 2, 3 and 4 tokens, this one has 8 rows of 2 and 8 of 3 tokens side by side, so a
+  row cannot take over for another one and the penalty changes little. The rows are found again in every round, not once at the end. `lr` fits this table's values. Its five
+  generated beginnings of a text and its tiny weight decay are left out.
+- Before this, all rows that the answers can depend on were trained (7432b300b): 14 of 20 named questions right, 11,952 rows for 9 facts.
+
 ## Speed and memory
 
 - The working room of a card is measured before the experts are loaded: `rehearse` runs the blocks that need the most at the job's sizes. The
   experts get the rest of the VRAM, less `SPARE_MIB`.
 - `log.txt` has a line `profile, ...` at step 2 and every 10 steps: where the seconds of a step went, what each card streamed, what came from the disk.
-- A gradient norm over 5 times the median of the last 50 steps gets a line `OUTLIER` in `log.txt`: the micro-batch's rows, and the table rows with their places in the text (`ple_rows`) or the modules (a LoRA). It is clipped like any other.
+- A LoRA's gradient norm over 5 times the median of the last 50 steps gets a line `OUTLIER` in `log.txt`: the micro-batch's rows and the modules. It is clipped like any other.
 - Layer outputs wait in page-locked RAM for the backward pass (`Parking`): 20 KB a token and layer, 4 GB at 4,096 tokens and 8 GB at 8,192.
 - `batch_tokens` is part of what is trained, not only of the speed: 8,192 makes half the optimizer steps an epoch of 4,096.
 - A run that stands still for a minute (`STALL_S`) prints its Python and native stacks and starts its own command again, from the last
@@ -57,6 +81,8 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 
 - Learned tokens: what the model writes in assistant turns, end-of-turn token included. Without `reasoning_content` in a conversation the empty thinking
   block belongs to the prompt, as in a request with thinking off. A row with thoughts can say the `"reasoning_effort"` they were written at. A row that spells out a control token is refused, never tokenized as one.
+- No job takes a row with this server's own additions to a prompt in it: the block of the owner's notes, a note's id, a call of the helper tool. Texts made
+  here for training are to be asked with `"tool_choice": "none"`, which leaves them out. A thought that only paraphrases a note is not recognised.
 - A micro-batch is rows of similar length padded on the right, at most `batch_tokens` positions. Rows never share a sequence, so nothing leaks between them.
 - One row is never divided between the cards: a micro-batch of one long row leaves a card without dense work.
 - QSA picks blocks by an argmax: no gradient goes through the choice (as in transformers); below 2,048 tokens every block is picked.
@@ -65,7 +91,7 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 ## Tests
 
 `CUDA_VISIBLE_DEVICES= python -m pytest train/tests` in the trainer's venv, no GPU. `test_model.py` compares the loss and every LoRA gradient with transformers'
-`qwen4_exp` on a small random model. `test_ple.py` does so for the table's rows. `BASALT_TRAIN_PACK=FILE` adds the tests that read a real pack's template and tokenizer.
+`qwen4_exp` on a small random model. `test_ple.py` does so for the table's rows, `test_facts.py` runs small pack jobs. A `timeout` around the tests pauses the job that runs (SIGTERM is a pause). `BASALT_TRAIN_PACK=FILE` adds the tests that read a real pack's template and tokenizer.
 
 ## Checked against the engine (2026-12-22, IQ3_S pack)
 

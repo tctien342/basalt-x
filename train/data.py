@@ -11,10 +11,15 @@ import torch
 
 import tokenizer as reference_tokenizer
 from serve.frontend import ChatTemplate
+from serve.mini_batch import LEGACY_TOOLS, OLD_TOOL_NAME, TOOL_NAME
+from serve.notes import HEADER
 from train.model import Batch
 from train.pack import Pack
 
 END = "<|im_end|>"
+# What only a request to this server has in it: the block of the owner's notes, a note's id, the helper tool. A text made here with them on (tool choice
+# "auto") can carry it along, and what is trained is said to everybody.
+OWN = re.compile("|".join([re.escape(HEADER.split(".")[0]), r"\bglobal#\d", rf"\b(?:{'|'.join([TOOL_NAME, OLD_TOOL_NAME, *LEGACY_TOOLS.values()])})\b"]))
 BUCKET = 512                                # rows sorted by length together: little padding, the order still shuffled
 
 
@@ -76,6 +81,10 @@ class Chat:
             at = b
         return ids, learn
 
+    def pieces(self, ids: list[int]) -> list[bytes]:
+        """Each token's bytes."""
+        return [self.tokenizer.token_bytes(i) for i in ids]
+
 
 @dataclass
 class Rows:
@@ -92,12 +101,10 @@ class Rows:
         return sum(len(r) for r in self.ids)
 
 
-def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = False) -> Rows:
-    """The usable rows of a .jsonl file, in its order. A row with `"neutral": true` has nothing to learn, the model shall answer as before
-    (`neutral`: this job uses them)."""
-    out = Rows([], [], {}, 0)
+def read_rows(path: Path, skipped: dict[str, int], use, check=None) -> None:
+    """Gives `use` every row of a .jsonl file, in its order (no file: none), and counts in `skipped` those that are refused, by the reason."""
     if not path.is_file():
-        return out
+        return
     with open(path, encoding="utf-8") as f:
         for line in f:
             if check is not None:
@@ -106,32 +113,42 @@ def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = 
                 continue
             try:
                 row = json.loads(line)
-                ids, learn = chat.encode(row if isinstance(row, dict) else {})
-                if isinstance(row, dict) and row.get("neutral"):
-                    if not neutral:
-                        raise RowError("a neutral row: only a job with a KL (`kl`) uses them")
-                    learn = [False] * len(ids)
-                    ids, learn = ids[:max_len], learn[:max_len]
-                if len(ids) > max_len:
-                    ids, learn = ids[:max_len], learn[:max_len]
-                    if not any(learn):
-                        raise RowError("no assistant token before max_len")
-                    out.cut += 1
+                if OWN.search(line):
+                    raise RowError("the server's notes or its helper tool in the text")
+                use(row if isinstance(row, dict) else {})
             except json.JSONDecodeError:
-                out.skipped["not JSON"] = out.skipped.get("not JSON", 0) + 1
-                continue
+                skipped["not JSON"] = skipped.get("not JSON", 0) + 1
             except RowError as e:
-                out.skipped[str(e)] = out.skipped.get(str(e), 0) + 1
-                continue
-            out.ids.append(torch.tensor(ids))
-            out.learn.append(torch.tensor(learn))
+                skipped[str(e)] = skipped.get(str(e), 0) + 1
+
+
+def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = False) -> Rows:
+    """The usable rows of a .jsonl file, in its order. A row with `"neutral": true` has nothing to learn, the model shall answer as before
+    (`neutral`: this job uses them)."""
+    out = Rows([], [], {}, 0)
+
+    def use(row: dict) -> None:
+        ids, learn = chat.encode(row)
+        if row.get("neutral"):
+            if not neutral:
+                raise RowError("a neutral row: only a job with a KL (`kl`) uses them")
+            learn = [False] * len(ids)
+            ids, learn = ids[:max_len], learn[:max_len]
+        if len(ids) > max_len:
+            ids, learn = ids[:max_len], learn[:max_len]
+            if not any(learn):
+                raise RowError("no assistant token before max_len")
+            out.cut += 1
+        out.ids.append(torch.tensor(ids))
+        out.learn.append(torch.tensor(learn))
+    read_rows(path, out.skipped, use, check)
     return out
 
 
-def plan(rows: Rows, batch_tokens: int, seed: int | None) -> list[list[int]]:
-    """An epoch's micro-batches as row numbers: every row once, at most `batch_tokens` padded positions (one longer row goes alone).
+def plan(rows: Rows, batch_tokens: int, seed: int | None, of: list[int] | None = None) -> list[list[int]]:
+    """An epoch's micro-batches as row numbers: every row (of `of`) once, at most `batch_tokens` padded positions (one longer row goes alone).
     `seed` None: in length order (evaluation); else a shuffle that depends on nothing but the seed and the rows' lengths."""
-    order = list(range(len(rows)))
+    order = list(range(len(rows)) if of is None else of)
     draw = random.Random(seed)
     if seed is not None:
         draw.shuffle(order)
