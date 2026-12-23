@@ -72,6 +72,8 @@ class Caller:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}
         if tools:
             body["tools"] = tools
+        else:
+            body["tool_choice"] = "none"        # a thinking request otherwise gets the owner's notes and the server's own tools (mini_tools_on)
         headers = {"Content-Type": "application/json", "x-session-id": SESSION,
                    **({"Authorization": f"Bearer {self.key()}"} if self.key() else {})}
         with self.runner.call(cancel):

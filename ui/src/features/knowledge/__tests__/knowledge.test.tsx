@@ -35,7 +35,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 function open(path: string, sources: Source[] = []) {
-  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 }, wordings: { min: 3, max: 10, default: 8 }, trained: ["en"], tested: ["vi"], who: { writer: { model: "gemma", at: "192.168.1.20:8080" }, checker: { model: "qwen", at: "this engine" } } }
+  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 }, wordings: { min: 3, max: 10, default: 8 }, trained: ["en"], who: { writer: { model: "gemma", at: "192.168.1.20:8080" }, checker: { model: "qwen", at: "this engine" } } }
   for (const s of sources) reads[`/v1/knowledge/sources/${s.id}`] = s
   const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
@@ -44,6 +44,37 @@ function open(path: string, sources: Source[] = []) {
 const click = async (el: Element) => { await act(async () => { fireEvent.click(el) }) }
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
+
+describe("training a pack", () => {
+  const learnt = { v: 2, at: NOW, facts: 40, weak: 12, pages: 2, of: 2, rows: 500, test: {}, languages: ["en"], error: null }
+  it("says how much, how long and that the engine is off, before it starts", async () => {
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null } })])
+    await click(await screen.findByRole("button", { name: "Train a pack" }))
+    const says = screen.getByRole("dialog").textContent
+    for (const part of ["40, each found by its own name", "12 more are left out", "has not been measured here", "The engine is off", "switched off everywhere"]) expect(says).toContain(part)
+    expect(writes).toEqual([])
+    await click(button("Start training"))
+    expect(writes.map((w) => w.path)).toEqual(["/v1/knowledge/sources/next/train"])
+  })
+  it("does not promise the number of a text written before weak names were left out", async () => {
+    open("/models/knowledge/next", [source({ learnt: { ...learnt, weak: undefined }, pack: { seconds: null, job: null, why: null } })])
+    await click(await screen.findByRole("button", { name: "Train a pack" }))
+    expect(screen.getByRole("dialog").textContent).toContain("At most 40")
+  })
+  it("offers it once, and only where it can be done", async () => {
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: 900, job: { id: "t1", state: "running" }, why: null } })])
+    expect((await screen.findByRole("link", { name: "show the training" })).getAttribute("href")).toBe("/models/training/t1")
+    expect(screen.queryByRole("button", { name: "Train a pack" })).toBeNull()
+    cleanup()
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: { id: "t1", state: "failed", why: "the model knows every fact" }, why: null } })])
+    expect(await screen.findByText(/the model knows every fact/)).toBeDefined()
+    expect(button("Train a pack").disabled).toBe(false)
+    cleanup()
+    open("/models/knowledge/next", [source({ learnt, pack: null })])
+    await screen.findByRole("button", { name: "Write learning text" })
+    expect(screen.queryByRole("button", { name: "Train a pack" })).toBeNull()
+  })
+})
 
 describe("a source in words", () => {
   it("says its state, what changed and when it is read again", () => {
@@ -135,14 +166,14 @@ describe("knowledge view", () => {
     open("/models/knowledge/next", [source()])
     await click(await screen.findByRole("button", { name: "Write learning text" }))
     const box = within(await screen.findByRole("dialog"))
-    expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true, true])          // taught in English, tested in Vietnamese too, written again at night
-    await click(box.getAllByLabelText("Vietnamese")[0])
+    expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true])          // taught in English, written again at night
+    await click(box.getByLabelText("Vietnamese"))
     type(box.getByLabelText("Facts at most"), "100")
     type(box.getByLabelText("Name of the subject"), "docs/01-app")
     expect((box.getByRole("button", { name: "Start writing" }) as HTMLButtonElement).disabled).toBe(true)
     type(box.getByLabelText("Name of the subject"), "Next")
     await click(box.getByRole("button", { name: "Start writing" }))
-    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true, subject: "Next", wordings: 8, test_in: [] } })
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true, subject: "Next", wordings: 8 } })
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     await click(button("Installation"))
     await click(await screen.findByRole("button", { name: /Facts/ }))
@@ -182,7 +213,7 @@ describe("what goes into the pack", () => {
     expect((button("Start writing") as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(field, { target: { value: "10" } })
     await click(button("Start writing"))
-    expect(writes[0].body).toMatchObject({ languages: ["en"], test_in: ["vi"], wordings: 10 })
+    expect(writes[0].body).toMatchObject({ languages: ["en"], wordings: 10 })
   })
   it("lists the facts by what becomes of them, for the owner to settle", async () => {
     const fact = { ident: "i1", sha: "b".repeat(64), fact: "Next.js revalidates after 15 minutes.", quote: "The default is 15 minutes.", answer: "15 minutes", old: "", version: "", first: null, by: null, edited: null, pin: false, page: "Fonts", url: "https://nextjs.org/docs/b", why: "" }

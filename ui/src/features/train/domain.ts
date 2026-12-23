@@ -2,9 +2,13 @@
 import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
-export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; eta_s?: number | null }
+export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null
+  /** Of a knowledge pack: how many of its facts' names answer already. */
+  names?: { all: number; learnt: number } | null }
 export interface Summary {
   id: string; name: string; about: string; state: JobState; progress?: Progress | null
+  /** It trains a knowledge pack: its rows come from a source, its settings from the trainer. */
+  pack?: boolean
   versions: number; adapter: string | null; mode?: "now" | "night" | null; created?: number | string | null; updated?: number | string | null; why?: string | null
 }
 export interface Runner { state: "idle" | "training" | "waiting"; job: string | null; why: string | null; card?: "engine" | "lent" | "returning" | null }
@@ -48,6 +52,8 @@ export interface Inspection {
 }
 export interface Issue { level?: string; message: string; count?: number }
 export interface DataInfo {
+  /** Of a knowledge pack: the source it is made from. */
+  of?: string | null
   source?: Source | "mix"; sources?: SetSource[]; written_by?: string; synthetic?: number | null; licence?: string | null; origin?: Origin | null; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
   columns?: string[]; mapping?: Mapping | null; mapping_guess?: Mapping | null; limit?: number | null; eval_share?: number | null
   rows?: number | null; train?: number | null; eval?: number | null; tokens?: number | null; train_tokens?: number | null
@@ -65,7 +71,7 @@ export interface Report {
   notes?: string | string[] | null
 }
 export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null; trained?: { config: Partial<TrainConfig>; parts: string[] } | null }
-export interface State extends Progress { phase?: string; total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
+export interface State extends Progress { phase?: string;  total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
 /** GET /v1/train/jobs/ID: the summary with its details. `state` stays the job's state; the trainer's own file is `trainer`. */
 export interface JobDetail extends Omit<Summary, "versions"> {
   config: TrainConfig
@@ -113,8 +119,8 @@ export function stateWord(state: string, mode?: string | null): { word: string; 
 /** The job holds the runner, or is about to: its numbers move. */
 export const isActive = (state: string): boolean => state === "preparing" || state === "running" || state === "pausing" || state === "evaluating"
 /** Not started yet: its page is the setup. */
-export const isSetup = (job: { state: string; versions: number | unknown[] }): boolean =>
-  (job.state === "draft" || job.state === "preparing" || job.state === "ready") && !(Array.isArray(job.versions) ? job.versions.length : job.versions)
+export const isSetup = (job: { state: string; versions: number | unknown[]; pack?: boolean }): boolean =>
+  !job.pack && (job.state === "draft" || job.state === "preparing" || job.state === "ready") && !(Array.isArray(job.versions) ? job.versions.length : job.versions)
 
 /** Its settings can be changed for its next run: it is not running, waiting or paused. */
 export const canSetUp = (state: string): boolean => ["draft", "preparing", "ready", "done", "stopped", "failed"].includes(state)
@@ -146,6 +152,8 @@ export const when = (v: number | string | null | undefined): number | null => {
 }
 /** A loss: three decimals are what tells two steps apart. */
 export const loss = (v: unknown): string => (isNum(v) ? v.toFixed(3) : NONE)
+/** A pack's job ends as soon as all is learnt, so what the trainer gives for it is the longest it can take. */
+export const leftText = (job: Pick<Summary, "pack">, seconds: unknown): string => `${job.pack ? "at most " : ""}${timeLeft(seconds)}`
 export const timeLeft = (seconds: unknown): string => (isNum(seconds) && seconds >= 0 ? duration(seconds < 60 ? seconds : Math.round(seconds / 60) * 60) : NONE)
 
 export interface Curve { steps: number[]; train: (number | null)[]; eval: (number | null)[] }

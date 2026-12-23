@@ -1,6 +1,6 @@
 /** The versions a job made, and for one of them the test report and what to do with it. */
 import { useState } from "react"
-import { useNavigate } from "react-router"
+import { Link, useNavigate } from "react-router"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
@@ -23,9 +23,26 @@ export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) 
     <Panel title="Versions" note="Each run ends in one" actions={job.versions.length > 1
       ? <Segmented label="Version" value={String(version!.v)} onChange={(v) => setPicked(Number(v))} options={job.versions.map((v) => ({ value: String(v.v), label: `v${v.v}` }))} />
       : null}>
-      {version ? <One key={version.v} job={job} version={version} refresh={refresh} />
-        : <Empty title="No version yet" className="py-6">{isActive(job.state) || job.state === "paused" ? "The first one is made and tested when this run ends." : "A run that finishes or is stopped after a check makes one."}</Empty>}
+      {version && job.pack ? <PackVersion key={version.v} job={job} version={version} refresh={refresh} /> : version ? <One key={version.v} job={job} version={version} refresh={refresh} />
+        : <Empty title="No version yet" className="py-6">{isActive(job.state) || job.state === "paused" ? job.pack ? "The pack is made when this run ends." : "The first one is made and tested when this run ends." : "A run that finishes or is stopped after a check makes one."}</Empty>}
     </Panel>
+  )
+}
+
+/** A pack goes into the library by itself when its run ends; the button is for when that failed. */
+function PackVersion({ job, version: { v, step, eval_loss, created }, refresh }: { job: JobDetail; version: Version; refresh(): void }) {
+  const [busy, setBusy] = useState(false), made = when(created)
+  const keep = async () => {
+    setBusy(true)
+    try { await api.train.version(job.id, v, "publish"); toast("The pack is in the library"); refresh() } catch (e) { toast(`Could not put it there: ${errorText(e)}`, { tone: "err" }) }
+    setBusy(false)
+  }
+  return (
+    <>
+      <p className="num text-sm text-fg-2">Version {v}{step != null ? `, step ${int(step)}` : ""}{eval_loss != null ? `, eval loss ${loss(eval_loss)}` : ""}{made ? `, made ${ago(made)}` : ""}</p>
+      <p className="mt-2 text-sm text-pretty text-fg-2">{job.why ? "It is not in the pack library yet." : <>It is in the <Link to={`/models/knowledge?pack=${encodeURIComponent(job.data?.of ?? "")}`} className="underline underline-offset-3 hover:text-fg">pack library</Link>, switched off until you switch it on for an alias. Nothing has tested it.</>}</p>
+      {job.why ? <Button size="sm" className="mt-2" disabled={busy || isActive(job.state)} onClick={() => void keep()}>Put it into the library</Button> : null}
+    </>
   )
 }
 

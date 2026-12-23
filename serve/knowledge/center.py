@@ -12,7 +12,7 @@ from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
 from serve.knowledge.store import SOURCE_ID, Store
 from serve.knowledge.web import Web, WebError, clean_url
-from serve.knowledge.writer import CAPACITY, FACTS, TESTED, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
+from serve.knowledge.writer import CAPACITY, FACTS, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
 from serve.knowledge.corpus import LANGUAGES
 from serve.train.manager import Conflict, slug
 from serve.train.store import Invalid
@@ -83,13 +83,14 @@ class KnowledgeCenter:
         return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
                 "files": [k for k in pg.KINDS if k != ".pdf" or pg.reads_pdf()], "upload_mib": UPLOAD_MAX >> 20, "every_h": {"min": EVERY_H[0], "max": EVERY_H[1], "default": EVERY_DEFAULT},
                 "languages": LANGUAGES if self.writer else {}, "facts": {"min": FACTS[0], "max": FACTS[1], "default": CAPACITY},
-                "wordings": {"min": WORDINGS[0], "max": WORDINGS[1], "default": WORDINGS_DEFAULT}, "trained": TRAINED, "tested": TESTED,
+                "wordings": {"min": WORDINGS[0], "max": WORDINGS[1], "default": WORDINGS_DEFAULT}, "trained": TRAINED,
                 "who": self.writer.who() if self.writer else None}
 
     def detail(self, ident: str) -> dict:
         doc = self._source(ident)
         rows = [{k: p[k] for k in ("key", "title", "sha", "chars", "fetched", "error")} | {"url": p["show"] or p["url"]} for p in self.store.pages(ident).values()]
-        return {**self.summary(doc), "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
+        facts = (doc.get("learnt") or {}).get("facts")
+        return {**self.summary(doc), "pack": self.writer.train.pack_plan(ident, facts) if self.writer and facts else None, "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
 
     def page(self, ident: str, sha: str) -> dict:
         self._source(ident)
@@ -98,7 +99,7 @@ class KnowledgeCenter:
                 "dropped": [*kept.get("dropped", []), *({**f, "why": f["out"]} for f in kept.get("facts", []) if f.get("out"))]}
 
     def write(self, ident: str, spec: dict) -> dict:
-        """{"languages"?, "facts"?, "wordings"?, "test_in"?, "night"?, "subject"?}: the writer that is set writes the learning text now; "night": again by itself after a change."""
+        """{"languages"?, "facts"?, "wordings"?, "night"?, "subject"?}: the writer that is set writes the learning text now; "night": again by itself after a change."""
         doc, writer = self._source(ident), self._writes()
         writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
         return self.summary(self._source(ident))
@@ -107,6 +108,18 @@ class KnowledgeCenter:
         if self.writer is None:
             raise Conflict("this server has no model to write with")
         return self.writer
+
+    def train(self, ident: str) -> dict:
+        """A pack is trained on the learning text as it is now, at once: a job of the training queue, which puts what it made into the pack library."""
+        doc = self._source(ident)
+        if self.writer is None:
+            raise Conflict("this server has no model to train for")
+        if (self.writer.state(doc) or {}).get("step"):
+            raise Conflict("its learning text is being written: wait for it, or stop it first")
+        got = self.writer.pack_rows(ident) if (doc.get("learnt") or {}).get("v") else {"train": []}
+        if not got["train"]:
+            raise Conflict("there is no learning text to train on: write it first")
+        return self.writer.train.create_pack(ident, doc["name"], got)
 
     def facts(self, ident: str, state: str, start: int) -> dict:
         self._source(ident)

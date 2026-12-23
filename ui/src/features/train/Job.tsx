@@ -14,7 +14,7 @@ import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { DataSummary, JobState, Rows, useAct, useOverview } from "./bits"
-import { canSetUp, curve, fromText, isActive, isSetup, jobDetail, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
+import { canSetUp, curve, fromText, isActive, isSetup, jobDetail, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
@@ -54,7 +54,7 @@ function JobPage({ id }: { id: string }) {
       </Page>
     )
   }
-  if (isSetup(job) || (asked && canSetUp(job.state))) return <SetupPage job={job} refresh={feed.refresh} />
+  if (isSetup(job) || (asked && !job.pack && canSetUp(job.state))) return <SetupPage job={job} refresh={feed.refresh} />
   return (
     <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Actions job={job} refresh={feed.refresh} />}>
       <Back />
@@ -92,12 +92,15 @@ function DeleteJob({ job, onClose, act }: { job: JobDetail; onClose(): void; act
   )
 }
 
+/** A pack is trained again from its source, so a copy of its job is of no use. */
+const packVerbs = (job: JobDetail): Verb[] => [...(job.state === "ready" ? ["start" as const] : []), ...verbsOf(job.state, job.mode).filter((v) => v !== "duplicate")]
+
 function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null), navigate = useNavigate()
   return (
     <>
-      {canSetUp(job.state) && job.state !== "preparing" ? <Button variant="primary" onClick={() => void navigate("?step=settings&from=base")}><IconRefresh />Train again</Button> : null}
-      {verbsOf(job.state, job.mode).map((verb, i) => {
+      {!job.pack && canSetUp(job.state) && job.state !== "preparing" ? <Button variant="primary" onClick={() => void navigate("?step=settings&from=base")}><IconRefresh />Train again</Button> : null}
+      {(job.pack ? packVerbs(job) : verbsOf(job.state, job.mode)).map((verb, i) => {
         const Icon = ICONS[verb]
         return (
           <Button key={verb} variant={i === 0 && verb !== "duplicate" ? "primary" : verb === "delete" ? "ghost" : "secondary"} disabled={busy}
@@ -122,7 +125,10 @@ function Run({ job }: { job: JobDetail }) {
   const ended = job.state === "done" || job.state === "stopped" || job.state === "failed"
   const why = job.why || (ended ? p.reason : null) || (overview.data?.runner.job === job.id ? overview.data.runner.why : null)
   const step = p.step ?? 0, moving = job.state === "running" || job.state === "evaluating"
-  const readings: [string, string, string?][] = [
+  const readings: [string, string, string?][] = job.pack ? [
+    ["Facts learnt", p.names ? `${int(p.names.learnt)} of ${int(p.names.all)}` : "–"],
+    ["Time left", moving && p.eta_s != null ? leftText(job, p.eta_s) : "–", "it ends once all are learnt"],
+  ] : [
     ["Loss", loss(p.loss ?? [...lines.train].reverse().find((v) => v != null))],
     ["Eval loss", loss(p.eval_loss ?? [...lines.eval].reverse().find((v) => v != null)), p.best ? `best ${loss(p.best.eval_loss)} at step ${int(p.best.step)}` : undefined],
     ["Speed", moving && p.tok_s ? `${tokens(p.tok_s)} tok/s` : "–"],
@@ -139,7 +145,7 @@ function Run({ job }: { job: JobDetail }) {
       {total ? (
         <div className="mb-3">
           <Meter total={total} label={`Step ${int(step)} of ${int(total)}`} parts={[{ label: "Done", value: step, className: job.state === "failed" ? "bg-err" : job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
-          <p className="num mt-1 text-sm text-fg-2">Step {int(step)} of {int(total)}</p>
+          <p className="num mt-1 text-sm text-fg-2">{job.pack ? `Round ${int(step)} of at most ${int(total)}` : `Step ${int(step)} of ${int(total)}`}</p>
         </div>
       ) : null}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
@@ -183,12 +189,12 @@ function About({ job }: { job: JobDetail }) {
           {data.preview?.length ? <div className="mt-3"><Rows label="Prepared rows" rows={data.preview.slice(0, 10)} /></div> : null}
         </details>
       ) : null}
-      <details className="border-t border-line pt-1">
+      {job.pack ? <p className="mt-2 text-sm text-pretty text-fg-3">Trained on the learning text of <Link to={`/models/knowledge/${encodeURIComponent(job.data?.of ?? "")}`} className="text-fg-2 underline underline-offset-3 hover:text-fg">its source</Link>, with the trainer's own settings. Train it again from there.</p> : <details className="border-t border-line pt-1">
         <summary className="min-h-9 content-center font-medium text-fg-2">Settings</summary>
         <dl className="num divide-y divide-line text-sm">
           {settings.filter(([, v]) => v !== undefined && v !== "").map(([label, v]) => <div key={label} className="flex justify-between gap-4 py-1"><dt className="text-fg-3">{label}</dt><dd className="text-right">{v}</dd></div>)}
         </dl>
-      </details>
+      </details>}
     </Panel>
   )
 }

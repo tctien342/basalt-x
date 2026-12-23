@@ -58,6 +58,11 @@ def main() -> int:
             n = 1 + max((int(p.name[1:]) for p in versions.glob("v*") if p.name[1:].isdigit()), default=0)
             out = versions / f"v{n}"
             out.mkdir(parents=True)
+            if job.get("targets") == ["ple_rows"]:                  # a knowledge pack: a finished file from the test
+                write(out / "pack.plepatch", Path(fake["pack"]).read_bytes())
+                (out / "report.json").write_text(json.dumps({"version": n, "step": step, "eval_loss": 1.0, "names": {"all": 1, "learnt": 1, "missed": []}}))
+                put(phase=phase, reason=why)
+                return 0
             (out / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA", "r": 2, "lora_alpha": 2,
                                                                  "base_model_name_or_path": job["name"]}))
             head = json.dumps({"x": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
@@ -85,8 +90,9 @@ def main() -> int:
             return finish("paused" if said == "pause" else "stopped", f"{said} asked", step)
         step += 1
         loss = round(2.0 / (step + 1), 4)
-        metric(step=step, loss=loss, lr=1e-4, grad_norm=1.0, tok_s=1000.0)
-        put(step=step, loss=loss, epoch=step / total, eta_s=total - step)
+        pack = job.get("targets") == ["ple_rows"]
+        metric(step=step, loss=loss, lr=1e-4, tok_s=1000.0, **({"learnt": 1, "names": 2} if pack else {"grad_norm": 1.0}))
+        put(step=step, loss=loss, epoch=step / total, eta_s=total - step, **({"names": {"all": 2, "learnt": 1, "missed": ["a"]}} if pack else {}))
         if step == fake.get("save_at"):
             checkpoint.parent.mkdir(exist_ok=True)
             checkpoint.write_text(str(step))

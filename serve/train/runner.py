@@ -351,6 +351,8 @@ class Runner:
     def _progress(self, job: dict, state: dict) -> None:
         got = {"step": state.get("step"), "total": state.get("total_steps"),
                **{k: state.get(k) for k in ("epoch", "loss", "eval_loss", "tok_s", "eta_s")}, "trainer": self.trainer_now}
+        if isinstance(names := state.get("names"), dict):          # of a knowledge pack
+            got["names"] = {k: names.get(k) for k in ("all", "learnt")}
         if state and got != job["progress"]:
             self.store.update(job["id"], progress=got)
 
@@ -503,7 +505,7 @@ class Runner:
                 end = {"state": "paused", "hold": "engine", "why": "a request arrived"}
             except Exception as exc:
                 print(f"[server] train: {ident}: the evaluation failed: {type(exc).__name__}: {exc}", flush=True)
-                end = {"state": "done", "stage": "train", "hold": None, "why": f"the evaluation failed: {exc}"[:300]}
+                end = {"state": "done", "stage": "train", "hold": None, "why": f"{'the pack is not in the library' if self.store.get(ident)['data'].get('source') == 'knowledge' else 'the evaluation failed'}: {exc}"[:300]}
             with self.lock:
                 now = self.store.get(ident)
                 if now and now["state"] == "evaluating":        # not paused or stopped meanwhile
