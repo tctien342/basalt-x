@@ -120,13 +120,30 @@ describe("the way through the engine", () => {
     ]
     const times = (from: number) => {
       let seen: Seen | undefined
-      for (const [now, r, slot] of steps.slice(from)) seen = watch(seen, r, slot, now)
+      // a look every second, as the page does it
+      for (let now = steps[from][0]; now <= 1010; now++) { const [, r, slot] = steps.findLast(([at]) => at <= now)!; seen = watch(seen, r, slot, now, true) }
       return journey(steps[3][1], undefined, 1010, seen).map((s) => [s.seconds, !!s.upTo])
     }
     expect(times(0)).toEqual([[2, false], [3, false], [4, false], [1, false]])
     // whoever opens it late learns the most each can have been, not a wrong time
     expect(times(1)).toEqual([[2, true], [5, true], [4, false], [1, false]])
-    expect(times(3)).toEqual([[5, true], [5, true], [4, true], [null, false]])
+    expect(times(3)).toEqual([[5, true], [5, true], [4, true], [10, true]])
+  })
+
+  it("says no time as exact for a stage it did not see begin", () => {
+    const read = { state: "prefill" } as SlotRow
+    const after = (looks: [number, Rec, SlotRow | undefined, boolean][]) => {
+      const seen = looks.reduce<Seen | undefined>((s, [now, r, slot, known]) => watch(s, r, slot, now, known), undefined), [now, r, slot] = looks.at(-1)!
+      return journey(r, slot, now, seen).slice(0, 2).map((s) => [s.seconds, !!s.upTo])
+    }
+    // the slots came after the first look: it may have been read since the start
+    expect(after([[1060, live(), undefined, false]])).toEqual([[null, false], [null, false]])
+    expect(after([[1060, live(), undefined, false], [1061, live(), read, true]])).toEqual([[61, true], [61, true]])
+    // the tab was hidden while it was read: never "Read 0 s", but the most it can have been since the last look
+    const answers = live({ state: "generating", first_token_s: 30, output: "a" })
+    expect(after([[1005, live(), undefined, true], [1032, answers, undefined, true]])).toEqual([[30, true], [25, true]])
+    // read between two looks close together
+    expect(after([[1029, live(), undefined, true], [1031, answers, undefined, true]])).toEqual([[30, false], [1, true]])
   })
 
   it("says what a finished one took, and nothing the engine did not measure", () => {

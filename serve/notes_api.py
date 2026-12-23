@@ -6,7 +6,7 @@ and `/notes/inbox/restore` through `Notes.inbox_restore(batch="ui-...")`, so eac
 project's description and aliases (400 on a conflict). `/notes/search` {question, category?} writes nothing: the search in plain
 words (serve/note_search.py) with what was searched, a POST because the question may be long and does not belong in an address.
 `/notes/decide` {id, follow} is the owner's answer to a global preference (the overview's `asked` lists the open ones); the
-console's chat has no tool for it.
+console's chat has no tool for it. `/notes/note` alone carries `around`, the notes closest in meaning (`Notes.around`).
 """
 from __future__ import annotations
 
@@ -94,7 +94,8 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
         if path == "/notes/list":
             return 200, _list(store, query)
         if path == "/notes/note":
-            return 200, store.note((query.get("id") or [None])[0])
+            ident = (query.get("id") or [None])[0]
+            return 200, {**store.note(ident), "around": store.around(ident)}
         if path == "/notes/global":
             rev, text = store.global_rev()
             return 200, {"rev": rev, "text": text, "tokens": store.count_tokens(text), "cap": store_mod.GLOBAL_CAP,

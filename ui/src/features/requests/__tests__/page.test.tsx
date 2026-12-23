@@ -12,12 +12,13 @@ const rec = (id: string, extra: object = {}) => ({
 })
 
 let records = [rec("r1"), rec("r2"), rec("run", { state: "generating", wallclock_s: null, output: "so far" })]
+let frame: object | null = null
 const calls: string[] = []
 const real = globalThis.fetch
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const url = String(input)
-  if (url.includes("/api/state/stream")) return new Promise<Response>(() => {})
+  if (url.includes("/api/state/stream")) return frame ? Promise.resolve(new Response(`event: state\ndata: ${JSON.stringify(frame)}\n\n`)) : new Promise<Response>(() => {})
   calls.push(`${init?.method ?? "GET"} ${url}`)
   if (url === "/api/monitor/clear") { records = records.filter((r) => r.state === "generating"); return json({ remaining: 1 }) }
   if (url === "/api/monitor") return json({ requests: records, in_flight: 1, capacity: 100 })
@@ -28,6 +29,18 @@ afterAll(() => { cleanup(); globalThis.fetch = real })
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
 const key = async (k: string, target: Element = document.body) => { fireEvent.keyDown(target, { key: k }); await settle() }
+
+it("shows how to send the first request while there is none", async () => {
+  const kept = records
+  records = []; frame = { engine: { model: "base" }, live: {} }
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  await settle(); await settle()
+  expect(screen.getByText("Send the first request")).toBeTruthy()
+  expect(screen.getByText(/"model":"base"/)).toBeTruthy()
+  expect(screen.queryByText("No request selected")).toBeNull()
+  cleanup(); records = kept; frame = null
+})
 
 it("opens the newest request, steps with j/k but not from a field, says when one is gone and clears the finished ones", async () => {
   const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests"] })
