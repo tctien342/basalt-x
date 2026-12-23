@@ -20,6 +20,7 @@ The server never imports this package; it starts `python -m train.run --job DIR`
   is held to the model without the LoRA in the same way and takes neutral rows.
   A training row with a `"subject"` (the name its fact is about) trains only the rows read where that name ends: its last two and last three
   tokens. Wordings that put other words before the name then reach other rows of the same fact.
+  `"share": true` (off by default) learns one change for each name instead of one for each row: every row read where the name ends holds it.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. At the start of a job all experts (50 GB) go into
   the page cache when 12 GiB of RAM stay available beside them; otherwise they come from the disk as needed.

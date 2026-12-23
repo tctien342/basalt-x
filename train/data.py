@@ -91,6 +91,7 @@ class Rows:
     skipped: dict[str, int]
     cut: int                                # rows cut at max_len
     ends: list[list[int] | None] = field(default_factory=list)     # where the row's `subject` ends, None: it names none
+    names: list[str | None] = field(default_factory=list)          # the row's `subject`
 
     def __len__(self) -> int:
         return len(self.ids)
@@ -133,7 +134,9 @@ def load_rows(path: Path, chat: Chat, max_len: int, check=None, neutral: bool = 
                 continue
             out.ids.append(torch.tensor(ids))
             out.learn.append(torch.tensor(learn))
-            out.ends.append(chat.ends(ids, row["subject"]) if row.get("subject") else None)
+            name = row.get("subject")
+            out.ends.append(chat.ends(ids, name) if name else None)
+            out.names.append(name.lower() if name else None)
     return out
 
 
