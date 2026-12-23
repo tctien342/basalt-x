@@ -6,6 +6,7 @@ import { before, change, check } from "@/lib/engineSettings"
 import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
+import { learntText, nextText, stateText, type Overview, type Source } from "@/features/knowledge/domain"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 
 export type Obj = Record<string, unknown>
@@ -219,6 +220,19 @@ export const TOOLS = [
     "While it trains the engine sleeps; your next request wakes it and pauses the training.", {
     id: S("job id"), action: { type: "string", enum: Object.keys(TRAIN_ACTIONS) },
   }, ["id", "action"]),
+  fn("list_knowledge", "List the knowledge sources this server keeps up to date (documentation links and uploaded files): id, name, link, pages, version, licence, state, what the " +
+    "last check found, when it is read again, and the learning text written from it. Read-only."),
+  fn("add_knowledge_source", "Ask the user to approve a new knowledge source, then read it: a documentation site, a GitHub folder, or one page or file. Everything below the link is read, " +
+    "and read again at its interval. Only a link the user gave or agreed to. Waits for the first reading.", {
+    link: S("https link, such as https://nextjs.org/docs"), name: S("name to show; default the site's own"),
+    every_h: { type: "integer", minimum: 0, maximum: 720, description: "hours between two readings, default 24; 0 = only when asked" },
+  }, ["link"]),
+  fn("check_knowledge_source", "Read a knowledge source again now, at once: only what changed is taken over. Returns before it ends; list_knowledge says what it found.", { id: S("source id, as list_knowledge names it") }, ["id"]),
+  fn("write_learning_text", "Ask the user to approve that the model on this server writes the learning text of a source: facts with their quotes, put into sentences and questions, " +
+    "for a knowledge pack to be trained and tested on. It trains nothing. It takes long and gives way to requests; list_knowledge shows how far it is.", {
+    id: S("source id"), languages: { type: "array", items: { type: "string" }, minItems: 1, description: "language codes, such as en or vi; what is learned in one is hardly known in another" },
+    facts: { type: "integer", minimum: 10, maximum: 5000, description: "at most this many facts, spread over the pages; default 300, more has not been shown to work" },
+  }, ["id", "languages"]),
   fn("list_skills", "List the skills library: id, name, description, pack, files, bytes, update available. Read-only."),
   fn("add_skill", "Add a skill (or a pack of skills) to the library from a skills.sh URL, a GitHub URL or an npx skills add command. " +
     'A repo with several skills answers choices: call again with pick (a list of names or "all").', {
@@ -818,7 +832,63 @@ const setEngineSettings: Run = async (a, { signal, approve }) => {
   return { ok: true, applied: list(obj(r.data).applied), undo: before(rows, Object.keys(set)) }
 }
 
+/* ---- knowledge sources (serve/knowledge) ---- */
+
+const NO_KNOWLEDGE = { error: "this server cannot keep knowledge sources" }
+const sourceSlim = (s: Source): Obj => ({
+  id: s.id, name: s.name, link: s.link, pages: s.pages, version: s.version, licence: s.licence, state: stateText(s).text, next: nextText(s) || undefined,
+  last_check: s.last ? { ok: s.last.ok, new: s.last.new, changed: s.last.changed, removed: s.last.removed, error: s.last.error } : null,
+  note: s.note || undefined, learning_text: learntText(s) || null, learning_text_error: s.learnt?.error ?? undefined,
+})
+async function sources(signal?: AbortSignal): Promise<Overview | Obj> {
+  const r = await http(url.knowledge.overview(), undefined, signal)
+  if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : bad(r)
+  const d = r.data as Overview
+  return d.available ? d : { error: String(d.reason) }
+}
+const listKnowledge: Run = async (_a, { signal }) => {
+  const d = await sources(signal)
+  return "sources" in d ? fit({ sources: cut((d as Overview).sources.map(sourceSlim)), languages: (d as Overview).languages }) : d
+}
+/** The card comes before anything is asked of the link: a request alone can carry something out. */
+const addKnowledgeSource: Run = async (a, { signal, approve }) => {
+  if (typeof a.link !== "string" || !/^https:\/\/\S+$/.test(a.link)) return { error: "link: an https:// link" }
+  const body: Obj = { link: a.link, ...(a.name !== undefined ? { name: a.name } : {}), ...(a.every_h !== undefined ? { every_h: a.every_h } : {}) }
+  const hours = a.every_h ?? 24
+  if (!(await approve({ what: `Read ${a.link} and keep it as a knowledge source.`, path: url.knowledge.sources(), body,
+    details: ["Everything below the link is read", hours === 0 ? "Read again only when asked" : `Read again every ${String(hours)} hours, only what changed`] }))) return DECLINED
+  const r = await http(url.knowledge.sources(), body, signal)
+  if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : badFields(r)
+  const id = String(obj(r.data).id), until = Date.now() + FOLLOW.forMs
+  while (Date.now() < until) {
+    await pause(FOLLOW.everyMs, signal)
+    const got = await http(url.knowledge.source(id), undefined, signal).catch((e: Error) => { if (e.name === "AbortError") throw e; return null })
+    if (!got?.ok) continue
+    const s = got.data as Source
+    if (s.state === "idle" && s.last) return s.last.ok ? { ok: true, ...sourceSlim(s) } : { ok: false, ...sourceSlim(s), error: s.last.error, message: "The source is kept and tried again later." }
+  }
+  return { ok: true, id, state: "still being read", message: "list_knowledge shows how far it is." }
+}
+const checkKnowledgeSource: Run = async (a, { signal }) => {
+  const r = await http(url.knowledge.act(String(a.id), "check"), {}, signal)
+  return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : bad(r)
+}
+const writeLearningText: Run = async (a, { signal, approve }) => {
+  const d = await sources(signal)
+  if (!("sources" in d)) return d
+  const s = (d as Overview).sources.find((x) => x.id === a.id), names = (d as Overview).languages ?? {}
+  if (!s) return { error: `no knowledge source ${String(a.id)}`, ids: (d as Overview).sources.map((x) => x.id) }
+  const languages = list(a.languages).map(String), wrong = languages.filter((x) => !(x in names))
+  if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
+  const facts = a.facts ?? (d as Overview).facts?.default ?? 300, body = { languages, facts, night: s.learn?.night ?? true }
+  if (!(await approve({ what: `Write the learning text of ${s.name} with the model on this server.`, path: url.knowledge.act(s.id, "write"), body,
+    details: [`At most ${String(facts)} facts from ${s.pages} pages, in ${languages.map((x) => names[x]).join(" and ")}`, "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
+  const r = await http(url.knowledge.act(s.id, "write"), body, signal)
+  return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)
+}
+
 const RUN: Record<string, Run> = {
+  list_knowledge: listKnowledge, add_knowledge_source: addKnowledgeSource, check_knowledge_source: checkKnowledgeSource, write_learning_text: writeLearningText,
   get_stats: getStats, notes_list: notesList, note_read: noteRead,
   note_create: noteWrite("/notes/create", ["category", "title", "text", "kind", "tags"]),
   note_edit: noteWrite("/notes/edit", ["id", "title", "text", "kind", "category", "tags"]),

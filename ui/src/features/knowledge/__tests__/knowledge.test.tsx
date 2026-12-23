@@ -4,6 +4,8 @@ import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { FOLLOW, runTool } from "@/features/chat/tools"
+import { toolLine } from "@/features/chat/words"
 import ModelsPage from "@/features/models"
 import { foundText, intervals, learntText, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
 
@@ -158,5 +160,43 @@ describe("knowledge view", () => {
     await click(within(await screen.findByRole("alertdialog").catch(() => screen.getByRole("dialog"))).getByRole("button", { name: "Delete source" }))
     await waitFor(() => expect(router.state.location.pathname).toBe("/models/knowledge"))
     expect(writes.map((w) => w.path)).toEqual(["/v1/knowledge/sources/next/delete"])
+  })
+})
+
+describe("knowledge in the chat", () => {
+  const overview = (...sources: Source[]) => { reads["/v1/knowledge"] = { available: true, sources, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 } } }
+  it("asks before a link is requested at all, and waits for the first reading", async () => {
+    const cards: string[] = [], every = FOLLOW.everyMs, asked = (yes: boolean) => runTool("add_knowledge_source", '{"link": "https://nextjs.org/docs"}', { approve: async (c) => { cards.push(c.what, ...(c.details ?? [])); return yes } }) as Promise<any>
+    FOLLOW.everyMs = 1
+    try {
+      expect((await asked(false)).declined ?? true).toBeTruthy()
+      expect(writes).toEqual([])
+      expect(cards).toEqual(["Read https://nextjs.org/docs and keep it as a knowledge source.", "Everything below the link is read", "Read again every 24 hours, only what changed"])
+      answers["/v1/knowledge/sources"] = [{ id: "next" }, 202]
+      reads["/v1/knowledge/sources/next"] = source()
+      const got = await asked(true)
+      expect([got.ok, got.id, got.pages, writes.length]).toEqual([true, "next", 2, 1])
+      expect(toolLine("add_knowledge_source", '{"link": "https://nextjs.org/docs"}', got).text).toBe("Added Next.js with 2 pages")
+      reads["/v1/knowledge/sources/next"] = source({ pages: 0, last: { at: NOW, ok: false, error: "no such page" } })
+      expect(await asked(true)).toMatchObject({ ok: false, error: "no such page" })
+    } finally { FOLLOW.everyMs = every }
+    expect(await runTool("add_knowledge_source", '{"link": "http://x"}', { approve: async () => { throw new Error("asked") } })).toEqual({ error: "link: an https:// link" })
+  })
+  it("lists sources, checks one at once, and writes only after approval", async () => {
+    expect(await runTool("list_knowledge", "", { approve: async () => true })).toEqual({ error: "this server cannot keep knowledge sources" })
+    overview(source())
+    const got = await runTool("list_knowledge", "", { approve: async () => true }) as any
+    expect(got.sources[0]).toMatchObject({ id: "next", pages: 2, state: "Checked 1 h ago", last_check: { ok: true, changed: 1 }, learning_text: null })
+    answers["/v1/knowledge/sources/next/check"] = [source({ state: "waiting" }), 202]
+    expect(await runTool("check_knowledge_source", '{"id": "next"}', { approve: async () => { throw new Error("asked") } })).toMatchObject({ ok: true, state: "Waiting to be read" })
+    const write = (languages: string[], yes = true) => runTool("write_learning_text", JSON.stringify({ id: "next", languages }), { approve: async (c) => { card = [c.what, ...(c.details ?? [])]; return yes } })
+    let card: string[] = []
+    expect(await write(["xx"])).toEqual({ error: "languages: some of en, vi" })
+    await write(["en", "vi"], false)
+    expect(writes.length).toBe(1)
+    expect(card).toEqual(["Write the learning text of Next.js with the model on this server.", "At most 300 facts from 2 pages, in English and Vietnamese", "Your requests go first; nothing is trained", "Written again at night when the source changes"])
+    answers["/v1/knowledge/sources/next/write"] = [source({ writing: { done: 0, total: 2, facts: 0, why: "" } }), 202]
+    expect(await write(["en"])).toMatchObject({ ok: true, learning_text: "Writing, 0 facts from 0 of 2 pages" })
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en"], facts: 300, night: true } })
   })
 })

@@ -9,4 +9,6 @@ without `/v1/knowledge` gets an empty state. No pack is made from the learning t
 - `List.tsx` the sources, `Source.tsx` one of them: pages, interval, versions.
 - `Learning.tsx`: the learning text the local model writes (languages, how many facts, again by night), and a page's facts with their quotes.
 - A page's text is a stranger's. It is drawn by `lib/md.ts`, which makes no raw HTML and loads no picture.
+- The chat has `list_knowledge`, `add_knowledge_source` (the card comes before the link is asked for anything), `check_knowledge_source` and
+  `write_learning_text` (`features/chat/tools.ts`).
 - Writes: only `/v1/knowledge/...`.
