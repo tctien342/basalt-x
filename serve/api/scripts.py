@@ -1,7 +1,8 @@
 """The HTTP API of the scripts that prepare rows (serve/prepare.py), guarded like /v1/train. A place is a query or a body with
 {for: "pack", source | repo, config?, split?} or {for: "lora", job | repo, config?, split?}.
 
-    GET  /v1/scripts?for=pack&source=ID     {version, text, sha, by, at, last, kept, problem, workers, asks}: the draft, `last`: its last try, `kept`: what the place has now
+    GET  /v1/scripts?for=pack&source=ID     {version, text, sha, by, at, last, kept, problem, workers, asks, before}: the draft, `last`: its last try, `before`: the text that a change of the agent's replaced, until the owner writes, `kept`: what the place has now
+                                            &rows=1-5: with that many of the place's first rows, cut to be shown
     POST /v1/scripts                        {place.., text, version, by?}: a new draft from version `version`; 409 with the present one ({"draft"}) when that is not it any more
     POST /v1/scripts/try                    {place.., workers?, asks?}: the draft over some rows: last {sha, error, in, out, left_out, failed, errors, seconds, check, asked?, rows: [{before, after, error}]}
 

@@ -10,7 +10,7 @@ import { Field, Input, Select } from "@/components/ui/fields"
 import { ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
-import { askedText, countsText, ScriptSheet, sent, type Script } from "@/features/script"
+import { askedText, countsText, MovedFields, ScriptSheet, sent, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { bytes, int } from "@/lib/format"
 import { DataSummary, OriginNote, Rows } from "./bits"
 import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, mappingReady, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
@@ -38,13 +38,14 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
     setFound(got)
     setMapping(guessMapping(got.columns ?? [], got.mapping_guess))
   }
-  const inspect = (over: { config?: string; split?: string } = {}) => run("inspect", async () => {
+  const look = async (over: { config?: string; split?: string } = {}) => {
     const c = over.config ?? config, s = over.split ?? split, same = found && data?.repo === repo.trim()
     const got = (await api.train.inspect({ repo: repo.trim(), config: c || undefined, split: s || undefined, revision: same ? found.revision : undefined })) as Inspection
     if (!c && got.configs?.length) setConfig(got.configs[0])
     if (!s && got.splits?.length) setSplit(got.splits.includes("train") ? "train" : got.splits[0])
     show(got)
-  })
+  }
+  const inspect = (over?: { config?: string; split?: string }) => run("inspect", () => look(over))
   const upload = (f: File) => run("upload", async () => {
     if (!ACCEPTED.some((end) => f.name.toLowerCase().endsWith(end))) throw new Error(`Only ${ACCEPTED.join(", ")} files`)
     setFile(f); setFound(null); setScript(null)
@@ -54,6 +55,31 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   })
   const share_ = Number(share) / 100, rows = limit.trim() ? Number(limit) : null
   const sizesWrong = !(share_ > 0 && share_ <= 0.5) || (rows !== null && !(Number.isInteger(rows) && rows > 0))
+  // what the chat may change here, and how
+  const place = source === "hf" ? { for: "lora" as const, repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora" as const, job: job.id }
+  const fields: Record<string, OpenField> = found && source !== "none" ? {
+    ...(found.configs?.length ? { config: { label: "Configuration", value: config, choices: found.configs } } : {}), ...(found.splits?.length ? { split: { label: "Split", value: split, choices: found.splits } } : {}),
+    limit: { label: "Row limit", value: rows, min: 1, optional: true }, eval_percent: { label: "Held back to check, in percent", value: Number(share), min: 1, max: 50 },
+    ...(script ? {} : Object.fromEntries(([["messages", "Messages"], ["user", "Prompt"], ["assistant", "Answer"], ["system", "System"]] as const).map(([k, label]) => [`column.${k}`, { label: `${label} column`, value: mapping[k] ?? null, choices: found.columns ?? [], optional: true }]))),
+  } : {}
+  const change = async (v: Values) => {
+    if (busy || preparing) throw new Error("the page is at work: try again in a moment")
+    if (v.config !== undefined || v.split !== undefined) {
+      const to = { config: String(v.config ?? config), split: v.split !== undefined ? String(v.split) : v.config !== undefined ? "" : split }
+      await look(to)
+      setConfig(to.config); if (to.split) setSplit(to.split)
+      setScript(null)
+    }
+    const named = Object.keys(v).filter((k) => k.startsWith("column."))
+    if (named.length) setMapping((m) => {
+      const next: Mapping = { ...m }
+      for (const k of named) next[k.slice(7) as keyof Mapping] = (v[k] as string | null) ?? undefined
+      return next
+    })
+    if (v.limit !== undefined) setLimit(v.limit === null ? "" : String(v.limit))
+    if (v.eval_percent !== undefined) setShare(String(v.eval_percent))
+  }
+  useOpenPage({ place, name: `the data step of the training job ${job.id}`, fields, change, showScript: () => { if (found) setWriting(true) } })
   const prepare = (e: FormEvent) => {
     e.preventDefault()
     void run("prepare", async () => {
@@ -124,6 +150,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
 
           {found && source !== "none" ? (
             <form onSubmit={prepare} className="flex flex-col gap-4 border-t border-line pt-4">
+              <MovedFields fields={fields} />
               <p className="num text-sm text-fg-2">
                 {[found.rows != null ? `${int(found.rows)} rows` : "", found.revision ? `revision ${found.revision.slice(0, 8)}` : "", source === "hf" ? `licence ${found.licence || "not stated"}` : ""].filter(Boolean).join(", ")}
               </p>
@@ -165,7 +192,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             </form>
           ) : null}
           {error ? <ErrorNote>{error}</ErrorNote> : null}
-          {writing ? <ScriptSheet place={source === "hf" ? { for: "lora", repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora", job: job.id }} rows={rows ?? data?.prepared?.in ?? (source === "hf" ? found?.rows : null) ?? undefined} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
+          {writing ? <ScriptSheet key={`${config} ${split}`} place={place} rows={rows ?? data?.prepared?.in ?? (source === "hf" ? found?.rows : null) ?? undefined} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
         </div>
       </Panel>
 

@@ -3,8 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { ScriptSheet } from ".."
-import { askedText, checkText, costText, countsText, templates, type Draft, type Script, type Try } from "../domain"
+import { changed, ScriptSheet } from ".."
+import { askedText, checkText, costText, countsText, diffLines, templates, type Draft, type Script, type Try } from "../domain"
 
 const TEXT = "def prepare(row):\n    return row\n"
 const draft = (over: Partial<Draft> = {}): Draft => ({ version: 0, text: "", sha: "s0", by: null, at: null, last: null, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } }, ...over })
@@ -67,6 +67,43 @@ describe("the script sheet", () => {
     expect((screen.getByLabelText("Script") as HTMLTextAreaElement).value).toBe("mine")
     await click("Show the newer text")
     expect((screen.getByLabelText("Script") as HTMLTextAreaElement).value).toBe("theirs")
+  })
+  it("shows a change of the assistant until it is taken or undone", async () => {
+    first = draft({ version: 2, text: TEXT, sha: "s1", by: "owner" })
+    open()
+    await screen.findByLabelText("Script")
+    first = draft({ version: 3, text: "def prepare(row):\n    return None\n", sha: "s2", by: "agent", before: TEXT, last: tried({ sha: "s2" }) })
+    await act(async () => { changed({ place: { for: "pack", repo: "o/x", config: "default", split: "train" } }) })
+    const lines = await screen.findByLabelText("The changed lines")
+    expect(lines.textContent).toBe("  def prepare(row):-     return row+     return None  ")
+    expect([screen.queryByLabelText("Script"), button("Use this script").disabled, button("Try on 20 rows").disabled]).toEqual([null, true, true])
+    answers["/v1/scripts"] = [[draft({ version: 4, text: TEXT, sha: "s1", by: "owner" })]]
+    await click("Undo")
+    expect(writes.at(-1)!.body).toMatchObject({ text: TEXT, version: 3 })
+    expect((screen.getByLabelText("Script") as HTMLTextAreaElement).value).toBe(TEXT)
+    await act(async () => { changed({ place: { for: "pack", repo: "o/x", config: "default", split: "train" } }) })
+    answers["/v1/scripts"] = [[{ ...first, version: 4, before: null }]]
+    await click("Accept")
+    expect(button("Use this script").disabled).toBe(false)
+  })
+  it("keeps what is typed by itself, and does not lose it to a change of the assistant", async () => {
+    first = draft({ version: 1, text: TEXT, sha: "s1" })
+    open()
+    await screen.findByLabelText("Script")
+    answers["/v1/scripts"] = [[draft({ version: 2, text: TEXT + "# 1", sha: "s2" })]]
+    type(TEXT + "# 1")
+    await waitFor(() => expect(writes).toHaveLength(1), { timeout: 2000 })
+    type(TEXT + "# 2")
+    first = draft({ version: 3, text: "theirs", before: TEXT + "# 1", by: "agent" })
+    await act(async () => { changed({ place: { for: "pack", repo: "o/x", config: "default", split: "train" } }) })
+    expect((screen.getByLabelText("Script") as HTMLTextAreaElement).value).toBe(TEXT + "# 2")
+    await click("Show the newer text")
+    expect(screen.getByLabelText("The changed lines").textContent).toContain("+ theirs")
+  })
+  it("tells two texts apart line by line", () => {
+    const marks = (a: string, b: string) => diffLines(a, b).map((l) => l.mark + l.text)
+    expect(marks("a\nb\nc\nd", "a\nc\nx\nd")).toEqual([" a", "-b", " c", "+x", " d"])
+    expect([marks("a", "a"), marks("", "a\nb")]).toEqual([[" a"], ["-", "+a", "+b"]])
   })
   it("says why it cannot run here, and lets a script go", async () => {
     first = draft({ version: 1, text: TEXT, sha: "s1", kept: { text: TEXT, sha: "s1", workers: 2 }, problem: "this server runs no Python scripts: it was started without --mini-tools-python", last: tried({ error: "the script does not run: NameError" , rows: [] }) })

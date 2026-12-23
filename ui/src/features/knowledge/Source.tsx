@@ -16,7 +16,7 @@ import { Markdown } from "@/features/models/bits"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, duration, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { askedText, countsText, ScriptSheet, sent } from "@/features/script"
+import { askedText, countsText, ScriptSheet, sent, useOpenPage } from "@/features/script"
 import { OriginNote } from "@/features/train/bits"
 import { SourceState, useDo, useOverview, useSource } from "./bits"
 import { FactList } from "./FactList"
@@ -72,6 +72,7 @@ type Run = ReturnType<typeof useDo>["run"]
 
 function Current({ source: s, run }: { source: SourceDetail; run: Run }) {
   const [writing, setWriting] = useState(false), made = s.prepared, waits = (made?.sha ?? "") !== (s.script?.sha ?? "")
+  useOpenPage({ place: { for: "pack", source: s.id }, name: `the knowledge source ${s.id}`, showScript: () => setWriting(true) })
   const facts: [string, React.ReactNode][] = [
     ...(s.link ? [["Link", <a href={s.link} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3 [overflow-wrap:anywhere]">{s.link}</a>] as [string, React.ReactNode]] : []),
     ["Holds", <span className="num">{count(s.pages, things(s))}, {tokens(s.chars)} characters</span>],

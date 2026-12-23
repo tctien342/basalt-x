@@ -16,6 +16,7 @@ export interface Try extends Partial<Counts> {
 interface Range { min: number; max: number; default: number }
 export interface Draft {
   version: number; text: string; sha: string; by: "owner" | "agent" | null; at: number | null; last: Try | null
+  /** The text that a change of the assistant's replaced, until the owner writes. */ before?: string | null; /** The first rows, when asked for. */ rows?: Record<string, unknown>[]
   kept: Script | null; problem: string | null; workers: Range; asks: { row: Range; run: Range }
 }
 
@@ -133,4 +134,25 @@ export function costText(t: Try, rows?: number, most?: number): { text: string; 
       + (all ? ` For ${int(rows!)} rows about ${int(all)} questions, ${tokens(((a.tokens[0] + a.tokens[1]) / n) * all)} tokens and ${duration(((a.seconds / n) * all) / a.side)}, ${int(a.side)} at once.` : ""),
     over: !!most && all > most,
   }
+}
+
+export interface Line { mark: "+" | "-" | " "; text: string }
+/** The lines of `b`, with those of `a` that are gone. */
+export function diffLines(a: string, b: string): Line[] {
+  const x = a.split("\n"), y = b.split("\n")
+  let head = 0, tail = 0
+  while (head < x.length && head < y.length && x[head] === y[head]) head++
+  while (tail < x.length - head && tail < y.length - head && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++
+  const p = x.slice(head, x.length - tail), q = y.slice(head, y.length - tail)
+  // the longest common lines from (i, j) on
+  const best = Array.from({ length: p.length + 1 }, () => new Uint16Array(q.length + 1))
+  for (let i = p.length - 1; i >= 0; i--) for (let j = q.length - 1; j >= 0; j--) best[i][j] = p[i] === q[j] ? best[i + 1][j + 1] + 1 : Math.max(best[i + 1][j], best[i][j + 1])
+  const same = (text: string): Line => ({ mark: " ", text }), out = x.slice(0, head).map(same)
+  let i = 0, j = 0
+  while (i < p.length || j < q.length) {
+    if (i < p.length && j < q.length && p[i] === q[j]) { out.push(same(p[i])); i++; j++ }
+    else if (i < p.length && (j === q.length || best[i + 1][j] >= best[i][j + 1])) out.push({ mark: "-", text: p[i++] })
+    else out.push({ mark: "+", text: q[j++] })
+  }
+  return [...out, ...x.slice(x.length - tail).map(same)]
 }

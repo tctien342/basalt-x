@@ -9,6 +9,7 @@ import time
 import unittest
 from contextlib import closing
 from unittest import mock
+from urllib.parse import urlencode
 
 from serve import hf, prepare, prepare_ask
 from serve.helper import Away, Endpoint
@@ -213,6 +214,18 @@ class Knowledge(Written):
         self.know.refresh(ident)
         got = self.know.detail(ident)
         self.assertEqual((got["version"], got["pages"], got["prepared"]), (4, 2, None))
+
+    def test_a_change_of_the_agent_waits_for_the_owner(self):
+        place = {"for": "pack", "repo": "o/small", "config": "default", "split": "train"}
+        get = lambda **more: self.request("GET", "/v1/scripts?" + urlencode({**place, **more}))
+        self.assertEqual((len(get(rows="2")[1]["rows"]), get(rows="9")[0]), (2, 400))
+        write = lambda text, version, by="agent": self.request("POST", "/v1/scripts", {**place, "text": text, "version": version, "by": by})
+        self.assertEqual(write("a", 0, "owner")[1]["before"], None)
+        self.assertEqual([write("b", 1)[1]["before"], write("c", 2)[1]["before"]], ["a", "a"])         # what the owner had, not the agent's own step
+        status, got = write("d", 2)
+        self.assertEqual((status, got["draft"]["text"], got["draft"]["version"]), (409, "c", 3))
+        self.assertEqual({k: get()[1][k] for k in ("text", "by", "before")}, {"text": "c", "by": "agent", "before": "a"})
+        self.assertEqual((write("a", 3, "owner")[1]["before"], get()[1]["text"]), (None, "a"))
 
     def test_a_script_that_breaks_leaves_the_last_version(self):
         self.draft(FACTS)

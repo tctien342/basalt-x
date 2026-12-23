@@ -2,6 +2,9 @@
 // for the earlier console).
 import { afterEach, beforeEach, expect, test } from "bun:test"
 
+import { renderHook } from "@testing-library/react"
+
+import { useOpenPage } from "@/features/script/open"
 import { chatStatus, orbState } from "../status"
 import { createChat, tidy, type Message } from "../store"
 import { changedSomething, toolLine } from "../words"
@@ -46,7 +49,7 @@ test("a tool turn: request shape, the served model, the result back to the engin
   const first = llm()[0].body
   expect([first.model, first.reasoning_effort, first.temperature, first.tool_choice, llm()[0].auth]).toEqual(["q-base", "max", 0.7, "auto", "Bearer sekret"])
   expect(first.tools.map((t: any) => t.function.name)).toEqual(["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting",
-    "get_engine_settings", "set_engine_settings", "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "search_loras", "inspect_lora", "add_lora", "set_lora", "remove_lora", "list_training_jobs", "read_training_job", "search_datasets", "inspect_dataset", "create_training_set", "get_training_options", "set_training_config", "control_training", "set_training_beside_chats", "list_knowledge", "add_knowledge_source", "check_knowledge_source", "set_job_model", "write_learning_text", "list_knowledge_packs", "set_alias_packs", "list_skills", "add_skill", "search_skills"])
+    "get_engine_settings", "set_engine_settings", "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "search_loras", "inspect_lora", "add_lora", "set_lora", "remove_lora", "list_training_jobs", "read_training_job", "search_datasets", "inspect_dataset", "create_training_set", "get_training_options", "set_training_config", "control_training", "set_training_beside_chats", "script_read", "script_write", "script_try", "list_knowledge", "add_knowledge_source", "check_knowledge_source", "set_job_model", "write_learning_text", "list_knowledge_packs", "set_alias_packs", "list_skills", "add_skill", "search_skills"])
   expect(llm()[1].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool"])
   expect(llm()[1].body.messages.some((m: any) => "meta" in m)).toBe(false)
   expect(answered().status).toBe("ok")
@@ -70,6 +73,29 @@ test("a setting is sent only after Approve, and the back-way posts the inverse",
   await chat.undo(chat.get().messages.find((m) => m.role === "tool")!)
   expect(posts("/wake").length).toBe(1)
   expect(chat.get().messages.find((m) => m.role === "tool")!.meta!.undone).toBe("Undone. Woke the engine.")
+})
+
+test("what is open on the page goes with the question, and stays with it", async () => {
+  const { unmount } = renderHook(() => useOpenPage({ place: { for: "lora", job: "t-1" }, name: "the data step of the training job t-1" }))
+  engine([() => text("ok")])
+  const chat = createChat()
+  await chat.send("fix the script")
+  unmount()
+  await chat.send("and now?")
+  const said = llm().map((r) => r.body.messages.filter((m: any) => m.role === "user").map((m: any) => m.content)), first = "fix the script\n\n[Open on the user's page: the data step of the training job t-1. script_read without a place reads it.]"
+  expect(said).toEqual([[first], [first, "and now?"]])
+  expect(chat.get().messages[0].content).toBe("fix the script")
+})
+
+test("training settings go back to what they were", async () => {
+  let rank = 16
+  engine([() => tool("set_training_config", { id: "t-1", config: { rank: 8 } }), () => text("ok")],
+    (r) => { if (r.url === "/v1/train/jobs/t-1/edit") rank = r.body.config.rank; return r.url.startsWith("/v1/train/jobs/t-1") ? json({ id: "t-1", name: "Tone", config: { rank } }) : json({}, 404) })
+  const chat = createChat()
+  await chat.send("smaller")
+  expect([rank, answered().old]).toEqual([8, { rank: 16 }])
+  await chat.undo(chat.get().messages.find((m) => m.role === "tool")!)
+  expect([rank, chat.get().messages.find((m) => m.role === "tool")!.meta!.undone]).toEqual([16, "Undone. The training settings are as before."])
 })
 
 test("Decline, and values that never reach a card", async () => {

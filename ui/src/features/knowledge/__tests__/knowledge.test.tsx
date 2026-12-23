@@ -211,6 +211,30 @@ describe("knowledge view", () => {
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add source" }))
     expect(writes.at(-1)!.body).toEqual({ link: ROWS.link, every_h: 24, dataset: { config: "default", split: "train", rows: 1000 }, script: { text, workers: 8 } })
   })
+  it("shows what the chat changed in the dialog, and takes it back", async () => {
+    open("/models/knowledge")
+    await screen.findByText("No sources yet")
+    await waitFor(() => expect(button("Add source").disabled).toBe(false))
+    await click(button("Add source"))
+    const at = "/v1/knowledge/look", d = ROWS.dataset!, tool = async (args: object) => { let r: any; await act(async () => { r = await runTool("script_write", JSON.stringify(args), { approve: async () => false }) }); return r }
+    answers[at] = [ROWS]
+    type(screen.getByLabelText("Link"), ROWS.link)
+    await click(button("Look at the link"))
+    answers[at] = [{ ...ROWS, dataset: { ...d, split: "test" } }]
+    expect((await tool({ fields: { split: "test", rows: 200 } })).changed).toEqual(["Split to test", "Rows at most to 200"])
+    expect(writes.at(-1)!.body.dataset).toEqual({ config: "default", split: "test" })
+    const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value
+    expect([value("Split"), value("Rows at most")]).toEqual(["test", "200"])
+    expect(screen.getByText("The assistant changed Split from train to test, Rows at most from 1,000 to 200.")).toBeDefined()
+    answers[at] = [ROWS]
+    await click(button("Undo"))
+    expect([value("Split"), value("Rows at most"), screen.queryByText(/The assistant changed/)]).toEqual(["train", "1000", null])
+    answers[at] = [{ ...ROWS, dataset: { ...d, columns: { ...d.columns, subject: "who" } } }]
+    await tool({ fields: { "column.subject": "who" } })
+    expect([value("Subject"), writes.at(-1)!.body.dataset.columns]).toEqual(["who", { question: "question", answer: "answer", subject: "who" }])
+    await click(button("Accept"))
+    expect([value("Subject"), screen.queryByText(/The assistant changed/)]).toEqual(["who", null])
+  })
   it("tells what the script of a source did", async () => {
     const script = { text: "x", sha: "s", workers: 8 }, prepared = { sha: "s", in: 2, out: 5, left_out: 0, failed: 1, errors: [{ row: 2, error: "KeyError: 'x' (line 2)" }], shape: "facts" as const, kept: 4, dropped: { "its answer is long": 1 } }
     open("/models/knowledge/next", [source({ script, prepared, pages: 4 })])

@@ -246,12 +246,12 @@ class Scripts:
             raise ScriptError(f"the script cannot run: {why}")
         return Run(self.sandbox, script, rows, stop, self.asker)
 
-    # -- the draft: {"version", "text", "by", "at", "last": its last try} --
+    # -- the draft: {"version", "text", "by", "at", "last": its last try, "before": the text from before the agent changed it, until the owner writes: by taking the change or the old text} --
     def _file(self, key: str) -> Path:
         return self.root / f"{hashlib.sha1(key.encode()).hexdigest()}.json"
 
     def _draft(self, key: str) -> dict:
-        return read_json(self._file(key)) or {"key": key, "version": 0, "text": "", "by": None, "at": None, "last": None}
+        return read_json(self._file(key)) or {"key": key, "version": 0, "text": "", "by": None, "at": None, "last": None, "before": None}
 
     def _keep(self, draft: dict) -> dict:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -264,14 +264,22 @@ class Scripts:
         return self.takers[spec["for"]], {k: v for k, v in spec.items() if k in ("source", "job", "repo", "config", "split") and v is not None}
 
     def _shown(self, draft: dict, kept: dict | None) -> dict:
-        return {**{k: draft[k] for k in ("version", "text", "by", "at", "last")}, "sha": checksum(draft["text"]), "kept": kept, "problem": self.problem(), "workers": dict(zip(("min", "max", "default"), WORKERS)), "asks": {k: dict(zip(("min", "max", "default"), v)) for k, v in ASKS.items()}}
+        return {**{k: draft.get(k) for k in ("version", "text", "by", "at", "last", "before")}, "sha": checksum(draft["text"]), "kept": kept, "problem": self.problem(), "workers": dict(zip(("min", "max", "default"), WORKERS)), "asks": {k: dict(zip(("min", "max", "default"), v)) for k, v in ASKS.items()}}
 
     def read(self, spec: dict) -> dict:
-        """The draft of {"for", "source" | "job" | "repo", "config", "split"}; `kept`: the script that the source or the job has."""
+        """The draft of {"for", "source" | "job" | "repo", "config", "split"}; `kept`: the script that the source or the job has. With "rows": the first so many (1-5) come along, cut to be shown."""
         taker, place = self._place(spec)
         key, kept = taker.script_place(place)
+        out = self._shown(self._now(key, kept), kept)
+        if spec.get("rows") is not None:
+            if str(spec["rows"]) not in ("1", "2", "3", "4", "5"):
+                raise Invalid({"rows": "1-5"})
+            out["rows"] = [data_mod.clip(row) for row in list(ours(taker.script_rows(place)[0], {}))[:int(spec["rows"])]]
+        return out
+
+    def _now(self, key: str, kept: dict | None) -> dict:
         draft = self._draft(key)
-        return self._shown(draft if draft["version"] or not kept else {**draft, "text": kept["text"]}, kept)
+        return draft if draft["version"] or not kept else {**draft, "text": kept["text"]}
 
     def write(self, spec: dict) -> dict:
         """{.., "text", "version": the one it was made from, "by"?}. Changed when somebody else wrote in the meantime."""
@@ -281,10 +289,11 @@ class Scripts:
         checked(spec["text"])
         key, kept = taker.script_place(place)
         with self.lock:
-            draft = self._draft(key)
+            draft, by = self._now(key, kept), spec.get("by", "owner")
             if draft["version"] != spec["version"]:
                 raise Changed(self._shown(draft, kept))
-            return self._shown(self._keep({**draft, "version": draft["version"] + 1, "text": spec["text"].replace("\r\n", "\n"), "by": spec.get("by", "owner"), "at": self.clock()}), kept)
+            before = None if by == "owner" else draft["text"] if draft.get("before") is None else draft["before"]
+            return self._shown(self._keep({**draft, "version": draft["version"] + 1, "text": spec["text"].replace("\r\n", "\n"), "by": by, "at": self.clock(), "before": before}), kept)
 
     def attempt(self, spec: dict) -> dict:
         """{.., "workers"?, "asks"?}: the draft on some rows of the place. From now on this text may be kept there."""
