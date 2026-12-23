@@ -2,7 +2,7 @@
 import type { MetricsEngineInfo, ModelEntry } from "@/api/types"
 import type { Frame } from "@/app/engine"
 import type { Tone } from "@/components/ui/badge"
-import { bytes, int, isNum, tokens } from "@/lib/format"
+import { bytes, int, isNum } from "@/lib/format"
 
 /** Engine facts read here beyond the shared type (the engine's own READY line, passed through by /metrics). */
 export type EngineInfo = MetricsEngineInfo & {
@@ -93,67 +93,33 @@ export function took(p: Pending, list: Model[]): boolean {
   return status === "loading" || (status === "loaded" && !m?.asleep && m?.parked_mib == null)
 }
 
-/* ---- how it is set up ---- */
+/* ---- what runs, on which hardware ---- */
 
 export interface Fact { label: string; value: string; hint?: string; mono?: boolean }
-export interface Group { title: string; facts: Fact[] }
-/** The widest "max" thinking, as the engine prints it once at its start. */
-export interface Wide { k: number; first: number; last: number }
 
-export function wideFromLog(lines: { t: number; msg?: string }[], engineStart?: number): Wide | null {
-  for (const l of lines) {
-    const m = /max thinking: (\d+) routed experts per thinking row in layers (\d+)-(\d+)$/.exec(l.msg ?? "")
-    if (m && isNum(engineStart) && Math.abs(l.t - engineStart) < 30) return { k: +m[1], first: +m[2], last: +m[3] }
-  }
-  return null
-}
-
-export function setupGroups(f: Frame, wide: Wide | null): Group[] {
+export function machineFacts(f: Frame): Fact[] {
   const e = f.engine as EngineInfo, hw = f.hardware, st = f.hardware_static, gpus = hw?.gpus ?? []
   const fact = (label: string, value: unknown, hint?: string, mono?: boolean): Fact | null => (value === undefined || value === null || value === "" ? null : { label, value: String(value), hint, mono })
-  const group = (title: string, facts: (Fact | null)[]): Group => ({ title, facts: facts.filter((x): x is Fact => x !== null) })
-  const slots = e.batch_slots ?? f.live.slots?.total, context = f.slots?.[0]?.n_ctx ?? e.max_context
+  const slots = e.batch_slots ?? f.live.slots?.total
   const inputs = (models(f).find((m) => m.id === e.model)?.architecture?.input_modalities ?? []).join(", ")
-  // "start.zero" is the bridge's all-zero start file (serve/engine/lora_seats.py), nobody's adapter
-  const adapters = e.lora ? e.lora.split(",").filter((a) => !a.startsWith("start.zero:")).length : 0
-  const draft = (v: unknown, on: (n: number) => string) => (v === undefined || v === null ? null : Number(v) > 0 ? on(Number(v)) : "Off")
   const cardSlots = gpus.filter((g) => isNum(g.expert_slots)).map((g, i) => `${int(g.expert_slots)} on card ${g.index ?? i}`).join(", ")
   const link = gpus.find((g) => isNum(g.pcie_gen))
   const traffic = gpus.filter((g) => isNum(g.pcie_rx_mb)).map((g, i) => `card ${g.index ?? i} ${int(g.pcie_rx_mb)} in, ${int(g.pcie_tx_mb)} out`).join("; ")
-  const disk = f.conversation?.disk_budget
-
   return [
-    group("Model", [
-      fact("Quantisation", e.quant, "How the weights are packed. A smaller format takes less memory."),
-      fact("Context per slot", isNum(context) ? `${tokens(context)} tokens` : null, "The most one conversation can hold."),
-      fact("Slots", slots, isNum(e.batch_slots_asked) && isNum(slots) && e.batch_slots_asked > slots ? `${e.batch_slots_asked} were asked for; memory allowed ${slots}.` : "Conversations that can run at the same time."),
-      fact("Accepts", inputs, f.vision_policy ? `Where images are encoded: ${f.vision_policy}.` : undefined),
-      fact("Adapters", adapters ? `${adapters}${e.lora_lazy ? ", loaded when first used" : ""}` : null),
-      fact("Version", e.version),
-      fact("Commit", e.commit && e.commit !== "unknown" ? e.commit : null, undefined, true),
-    ]),
-    group("Speed", [
-      fact("Drafting window", draft(e.spec, (n) => `Up to ${n} tokens a step`), "The engine guesses ahead and checks the guesses in one pass. Right guesses cost almost nothing."),
-      fact("Drafting model", draft(e.mtp_max, (n) => `Up to ${n} tokens`), "A small helper model (MTP) that proposes the guesses."),
-      fact("Copying from context", draft(e.lookup, (n) => `After ${n} matching tokens`), "Text that repeats, such as code being edited, is guessed from what is already there."),
-      fact("Prompt reading", e.continuous ? "Alongside generating" : null, "A new prompt is read while other slots keep writing."),
-      fact("Max thinking", wide ? `${wide.k} experts, layers ${wide.first} to ${wide.last}` : null, "At max effort the engine asks more experts while it thinks."),
-    ]),
-    group("Memory", [
-      fact("Conversation precision", e.kv, "Number format of each conversation's working memory (KV cache). A smaller format fits more."),
-      fact("Expert slots", cardSlots, isNum(e.expert_total) ? `Room for experts in graphics memory. The model has ${int(e.expert_total)}.` : undefined),
-      fact("Experts in RAM", isNum(e.ram_experts_mib) ? bytes(e.ram_experts_mib * MIB) : null, "Kept in system memory for the cards to read from."),
-      fact("Conversation cache in RAM", isNum(e.conversation_cache_mib) ? bytes(e.conversation_cache_mib * MIB) : null, "Keeps finished conversations, so a follow-up is not read again."),
-      fact("Conversation cache on disk", isNum(disk) && disk > 0 ? bytes(disk) : null),
-    ]),
-    group("Machine", [
-      fact("Graphics cards", cardNames(f)),
-      fact("PCIe link", link ? `Gen ${link.pcie_gen} ×${link.pcie_width}` : null, traffic ? `MiB/s now: ${traffic}.` : undefined),
-      fact("Processor", shortCpu(st?.cpu_name), [isNum(st?.threads) ? `${st.threads} threads` : "", isNum(hw?.cpu) ? `${int(hw.cpu)}% busy` : ""].filter(Boolean).join(", ")),
-      fact("Disk read", isNum(hw?.disk_read_mb) ? `${hw.disk_read_mb.toFixed(1)} MiB/s` : null),
-      fact("Driver", st?.driver ? `${st.driver}${st.cuda ? `, CUDA ${st.cuda}` : ""}` : null),
-    ]),
-  ].filter((g) => g.facts.length)
+    fact("Quantisation", e.quant, "How the weights are packed. A smaller format takes less memory."),
+    fact("Accepts", inputs, f.vision_policy ? `Where images are encoded: ${f.vision_policy}.` : undefined),
+    // as many as were asked for is what the setting already says
+    fact("Conversations at the same time", isNum(e.batch_slots_asked) && isNum(slots) && e.batch_slots_asked > slots ? slots : null, `${e.batch_slots_asked} were asked for; memory allowed fewer.`),
+    fact("Expert places", cardSlots, isNum(e.expert_total) ? `Room for experts in graphics memory. The model has ${int(e.expert_total)}.` : undefined),
+    fact("Experts in RAM", isNum(e.ram_experts_mib) ? bytes(e.ram_experts_mib * MIB) : null, "Kept in system memory for the cards to read from."),
+    fact("Graphics cards", cardNames(f)),
+    fact("PCIe link", link ? `Gen ${link.pcie_gen} ×${link.pcie_width}` : null, traffic ? `MiB/s now: ${traffic}.` : undefined),
+    fact("Processor", shortCpu(st?.cpu_name), [isNum(st?.threads) ? `${st.threads} threads` : "", isNum(hw?.cpu) ? `${int(hw.cpu)}% busy` : ""].filter(Boolean).join(", ")),
+    fact("Disk read", isNum(hw?.disk_read_mb) ? `${hw.disk_read_mb.toFixed(1)} MiB/s` : null),
+    fact("Driver", st?.driver ? `${st.driver}${st.cuda ? `, CUDA ${st.cuda}` : ""}` : null),
+    fact("Version", e.version),
+    fact("Commit", e.commit && e.commit !== "unknown" ? e.commit : null, undefined, true),
+  ].filter((x): x is Fact => x !== null)
 }
 
 /* ---- drafting and pauses ---- */

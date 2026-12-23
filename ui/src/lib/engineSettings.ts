@@ -2,21 +2,24 @@
 import type { EngineSetting, SettingValue } from "@/api/types"
 import { isNum } from "./format"
 
-const GROUPS: Record<string, string> = {
-  cpu: "CPU and experts", draft: "Drafting", thinking: "Thinking", prompt: "Prompt reading", cache: "Conversation cache", lora: "LoRA", notes: "Notes",
-}
+/** Units as people read them: from this much on, 32768 MiB is 32 GiB and 600 s is 10 min. */
+const LARGER: Record<string, { unit: string; per: number }> = { MiB: { unit: "GiB", per: 1024 }, s: { unit: "min", per: 60 } }
 
-/** Settings by group, in the groups' order; a group this console does not know comes last under its own key. */
-export function grouped(settings: EngineSetting[]): { title: string; settings: EngineSetting[] }[] {
-  const keys = [...new Set([...Object.keys(GROUPS), ...settings.map((s) => s.group)])]
-  return keys.map((k) => ({ title: GROUPS[k] ?? k, settings: settings.filter((s) => s.group === k) })).filter((g) => g.settings.length)
+/** The setting in the unit a person sets it in; `per` of the server's unit make one of it. */
+export function inLargerUnit(s: EngineSetting): EngineSetting & { per: number } {
+  const larger = LARGER[s.unit ?? ""], per = larger && isNum(s.max) && s.max >= 10 * larger.per ? larger.per : 1
+  if (per === 1) return { ...s, per }
+  const of = <T,>(v: T) => (isNum(v) ? v / per : v)
+  return { ...s, per, type: "float", unit: larger.unit, value: of(s.value), default: of(s.default), min: of(s.min), max: of(s.max), step: of(s.step) }
 }
 
 /** A value with its unit, as a person reads it. */
 export function shown(s: EngineSetting, v: SettingValue): string {
   if (s.type === "bool" || typeof v === "boolean") return v ? "On" : "Off"
-  const text = typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 6 }) : v
-  return s.unit ? `${text} ${s.unit}` : text
+  const larger = isNum(v) && v >= (LARGER[s.unit ?? ""]?.per ?? Infinity) ? LARGER[s.unit!] : null
+  const unit = larger?.unit ?? (v === 1 && s.unit && s.unit.length > 1 ? s.unit.replace(/s$/, "") : s.unit)
+  const text = isNum(v) ? (v / (larger?.per ?? 1)).toLocaleString("en-US", { maximumFractionDigits: larger ? 2 : 6 }) : v
+  return unit === "%" ? `${text}%` : unit ? `${text} ${unit}` : String(text)
 }
 
 function wanted(s: EngineSetting): string {

@@ -1,14 +1,15 @@
 # Engine page (`/engine`)
 
-Controls the engine and shows how it is set up. Three views with their own address.
+Controls the engine and shows how it is set up. Four views with their own address.
 
 | Route | File | What |
 | --- | --- | --- |
-| `/engine` | `control.tsx` | models (load, unload, sleep, wake), the expert matrix, settings changed while it runs, the helper model and who does which small job, setup, totals and prices, drafting, pauses, scheduler, memory and cache |
+| `/engine` | `control.tsx` | models (load, unload, sleep, wake), the expert matrix, totals and prices, drafting, pauses, scheduler, memory and cache |
+| `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the Hugging Face token, the machine (`?open=speed,notes&q=&changed=1`) |
 | `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, last and previous result, best speeds, share picture |
 | `/engine/log` | `log.tsx` | streamed server log; filter and level are in the address (`?show=warn\|err&q=`) |
 
-Logic without React: `info.ts` (frame to model rows, setup, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
+Logic without React: `info.ts` (frame to model rows, machine facts, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
 (stream, filter, recent errors), `rig.ts`, `prices.ts`. `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
 a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. A click or Enter enlarges a layer: a square an
 expert. `matrix-draw.ts` paints either on one canvas; data and geometry are in `matrix.ts`, in whole device pixels. It asks
@@ -18,9 +19,14 @@ production machine Card 0 is the RTX 5060 Ti at PCI 04:00.0 and Card 1 the one a
 long as the unit sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=0,1`; the server must send them in that
 numbering. 2 is the CPU, 4 not in RAM (any other byte is shown as CPU).
 
-`settings.tsx` is the Settings panel: edits are collected, then sent
-together; its values, checks and "old → new" words are in `src/lib/engineSettings.ts`, which the chat tools share. A server
-without `/v1/engine/settings` answers 404 and the panel says so. `card.ts` draws the picture. `recent-errors.tsx` exports
+`settings.tsx` is the Settings view: groups folded to one line of state; edits are collected, then sent together. A row is
+in `settings-fields.tsx`: `LiveRow` for what can change now, `FixedRow` for the start words (`hot: false`), which are facts without a control.
+**All words are in `settings-text.ts`**, in the page's order: group, label, the line that is always visible, what more and less does, cost,
+when to change it, and for a start word the engine's own default, which the server does not send. `settings-text.test.ts` reads the
+server's field names from `src/**/settings.cpp` and `serve/engine_settings.py`, with the production config's start words, and fails for one without words. A field unknown here is
+still shown, with its raw name and the server's help. Values, checks, units (32768 MiB is set as 32 GiB, and sent as MiB) and "old → new"
+are in `src/lib/engineSettings.ts`, which the chat tools share. A server without `/v1/engine/settings` answers 404 and the view says so. `setup.tsx` adds the machine
+to the last group. A `Panel` inside `InPanel` (helper, token) brings its content without a second frame. `card.ts` draws the picture. `recent-errors.tsx` exports
 `RecentErrors` for the Overview.
 
 `helper-panel.tsx` (logic in `helper.ts`; server side `serve/helper.py`) sets up the helper model and chooses, job by job, the helper or an alias; a job
@@ -31,4 +37,4 @@ Depends on the shared kit, `useEngine()`, `api` and `usePoll`. Side effects: `PO
 `/wake`, `/v1/cache/clear`, `/v1/engine/settings`, `/v1/helper` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, and the benchmark's `/v1/chat/completions`. Results
 of the last two benchmarks stay in `sessionStorage` (`basalt.bench`, `basalt.bench.previous`).
 
-Tests: `__tests__/` (logic, the write controls and the Settings panel against a fake `fetch`, `RecentErrors`).
+Tests: `__tests__/` (logic, the write controls and the Settings view against a fake `fetch`, `RecentErrors`).
