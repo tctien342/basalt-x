@@ -8,7 +8,9 @@ import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { ago, int } from "@/lib/format"
 import type { useDo } from "./bits"
-import { authorText, byText, count, learntText, things, type Author, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
+import { authorText, byText, chosenText, count, learntText, things, type Author, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
+
+const LEFT_SHOWN = 50
 
 export function Learning({ source: s, overview, run }: { source: SourceDetail; overview: Overview; run: ReturnType<typeof useDo>["run"] }) {
   const [open, setOpen] = useState(false), names = overview.languages ?? {}, l = s.learnt
@@ -25,7 +27,18 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
           {s.learn?.night ? " Written again at night when the source changes." : ""}
         </p>
       ) : null}
-      {l?.cut && !s.writing ? <p className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">{count(l.cut.replies, "reply").replace("replys", "replies")} could not be used, so facts may be missing. The last one: {l.cut.last}.</p> : null}
+      {l && !s.writing && chosenText(l) ? <p className="num mt-1 text-sm text-pretty text-fg-3">{chosenText(l)}.{l.unread ? ` ${count(l.unread, "section")} could not be read: write again to try them.` : ""}</p> : null}
+      {s.left?.length && !s.writing ? (
+        <details className="num mt-2 text-sm">
+          <summary className="cursor-pointer text-fg-3 hover:text-fg">What did not fit, by section</summary>
+          <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-fg-2 [overflow-wrap:anywhere]">
+            {s.left.slice(0, LEFT_SHOWN).map((x, i) => <li key={i}>{x.page}{x.section ? `, ${x.section}` : ""}: {count(x.facts, "fact")}</li>)}
+            {s.left.length > LEFT_SHOWN ? <li>and {count(s.left.length - LEFT_SHOWN, "more section")}</li> : null}
+          </ul>
+          <p className="mt-1.5 text-pretty text-fg-3">Raise the number of facts to take them in.</p>
+        </details>
+      ) : null}
+      {l?.cut && !s.writing ? <p className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">{int(l.cut.replies)} {l.cut.replies === 1 ? "reply" : "replies"} could not be used, so facts may be missing. The last one: {l.cut.last}.</p> : null}
       {l?.error && !s.writing ? <p role="alert" className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">The last writing ended early: {l.error}.</p> : null}
       {open ? <WriteDialog source={s} overview={overview} onClose={() => setOpen(false)} send={(body) => run("start the writing", () => api.knowledge.act(s.id, "write", { ...body }))} /> : null}
     </Panel>
@@ -36,9 +49,9 @@ const who = (a?: Author | null) => (a ? authorText(a) : "The model on this serve
 
 function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDetail; overview: Overview; onClose(): void; send(body: Learn): Promise<boolean> }) {
   const names = overview.languages ?? {}, range = overview.facts ?? { min: 10, max: 5000, default: 300 }
-  const [picked, setPicked] = useState(s.learn?.languages ?? ["en"]), [facts, setFacts] = useState(String(s.learn?.facts ?? range.default)), [night, setNight] = useState(s.learn?.night ?? true), [subject, setSubject] = useState(s.learn?.subject ?? s.subject), [busy, setBusy] = useState(false)
-  const n = Number(facts), wrong = !Number.isInteger(n) || n < range.min || n > range.max, path = /[/\\]/.test(subject), ready = !wrong && !path && !!subject.trim() && picked.length > 0 && !busy
-  const submit = async () => { setBusy(true); if (await send({ languages: Object.keys(names).filter((k) => picked.includes(k)), facts: n, night, subject: subject.trim() })) onClose(); else setBusy(false) }
+  const [picked, setPicked] = useState(s.learn?.languages ?? ["en"]), [facts, setFacts] = useState(String(s.learn?.facts ?? range.default)), [night, setNight] = useState(s.learn?.night ?? true), [wordings, setWordings] = useState(String(s.learn?.wordings ?? overview.wordings?.default ?? "")), [subject, setSubject] = useState(s.learn?.subject ?? s.subject), [busy, setBusy] = useState(false)
+  const n = Number(facts), wrong = !Number.isInteger(n) || n < range.min || n > range.max, forms = overview.wordings, m = Number(wordings), few = !!forms && (!Number.isInteger(m) || m < forms.min || m > forms.max), path = /[/\\]/.test(subject), ready = !wrong && !few && !path && !!subject.trim() && picked.length > 0 && !busy
+  const submit = async () => { setBusy(true); if (await send({ languages: Object.keys(names).filter((k) => picked.includes(k)), facts: n, night, subject: subject.trim(), ...(forms ? { wordings: m } : {}) })) onClose(); else setBusy(false) }
   return (
     <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`${who(overview.models?.writer)} reads the ${things(s)}s. Your requests always go first. What is written already is kept.`}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="write-text" variant="primary" disabled={!ready}>Start writing</Button></>}>
@@ -55,9 +68,14 @@ function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDet
           </div>
           <p className="mt-1.5 text-sm text-fg-3">What is learned in one language is hardly known in another. Each language takes its own time.</p>
         </fieldset>
-        <Field label="Facts at most" error={wrong ? `A whole number from ${int(range.min)} to ${int(range.max)}` : undefined} hint={n > range.default ? `More than ${int(range.default)} facts in one pack has not been shown to work.` : "Spread over the pages."}>
+        <Field label="Facts at most" error={wrong ? `A whole number from ${int(range.min)} to ${int(range.max)}` : undefined} hint={n > range.default ? `More than ${int(range.default)} facts in one pack has not been shown to work.` : "What the model knows already is left out; the rest goes in by worth."}>
           {(c) => <Input {...c} inputMode="numeric" className="w-32" value={facts} onChange={(e) => setFacts(e.target.value.trim())} />}
         </Field>
+        {forms ? (
+          <Field label="Questions a fact" error={few ? `A whole number from ${forms.min} to ${forms.max}` : undefined} hint="Different ways to ask for it that are trained. With few, the pack answers only questions much like them.">
+            {(c) => <Input {...c} inputMode="numeric" className="w-32" value={wordings} onChange={(e) => setWordings(e.target.value.trim())} />}
+          </Field>
+        ) : null}
         <label className="flex items-center gap-2"><input type="checkbox" className="size-4 accent-fg" checked={night} onChange={(e) => setNight(e.target.checked)} />Write again at night when the source changes</label>
       </form>
     </Modal>

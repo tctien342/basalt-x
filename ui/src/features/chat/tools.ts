@@ -241,7 +241,8 @@ export const TOOLS = [
   fn("write_learning_text", "Ask the user to approve that the writer that is set (list_knowledge, models; the engine here by default) writes the learning text of a source: facts with their quotes, put into sentences and questions, " +
     "for a knowledge pack to be trained and tested on. It trains nothing. It takes long and gives way to requests; list_knowledge shows how far it is.", {
     id: S("source id"), languages: { type: "array", items: { type: "string" }, minItems: 1, description: "language codes, such as en or vi; what is learned in one is hardly known in another" },
-    facts: { type: "integer", minimum: 10, maximum: 5000, description: "at most this many facts, spread over the pages; default 300, more has not been shown to work" },
+    facts: { type: "integer", minimum: 10, maximum: 5000, description: "at most this many facts, the best of those the model does not know; default 300, more has not been shown to work" },
+    wordings: { type: "integer", minimum: 3, maximum: 10, description: "different questions trained for a fact, default 8; fewer is quicker but the pack then answers only questions much like them" },
     subject: S("what people call the product, such as Next.js, never a path; default the source's own"),
   }, ["id", "languages"]),
   fn("list_knowledge_packs", "List the knowledge packs of the engine: id, name, status, version, rows, default strength, hit share, test results, licence; and which packs each alias has, on or off, " +
@@ -934,7 +935,7 @@ const writeLearningText: Run = async (a, { signal, approve }) => {
   if (!s) return { error: `no knowledge source ${String(a.id)}`, ids: (d as Overview).sources.map((x) => x.id) }
   const languages = list(a.languages).map(String), wrong = languages.filter((x) => !(x in names))
   if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
-  const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject }
+  const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject, ...(a.wordings !== undefined ? { wordings: a.wordings } : {}) }
   if (!(await approve({ what: `Write the learning text of ${s.name} with ${(d as Overview).models?.writer ? authorText((d as Overview).models!.writer) : "the model on this server"}.`, path: url.knowledge.act(s.id, "write"), body,
     details: [`At most ${String(facts)} facts from ${s.pages} pages, in ${languages.map((x) => names[x]).join(" and ")}`, `The sentences call it ${subject}`, "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
   const r = await http(url.knowledge.act(s.id, "write"), body, signal)

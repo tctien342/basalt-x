@@ -7,7 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { FOLLOW, runTool } from "@/features/chat/tools"
 import { toolLine } from "@/features/chat/words"
 import ModelsPage from "@/features/models"
-import { foundText, intervals, learntText, lookText, nextText, stateText, type Author, type Look, type Source, type SourceDetail } from "../domain"
+import { chosenText, foundText, intervals, learntText, lookText, nextText, stateText, type Author, type Look, type Source, type SourceDetail } from "../domain"
 
 const NOW = Date.now() / 1000
 const source = (over: Partial<SourceDetail> = {}): SourceDetail => ({
@@ -35,7 +35,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 function open(path: string, sources: Source[] = [], models?: Record<"writer" | "checker", Author | null>) {
-  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 }, models }
+  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 }, wordings: { min: 3, max: 10, default: 8 }, models }
   for (const s of sources) reads[`/v1/knowledge/sources/${s.id}`] = s
   const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
@@ -142,7 +142,7 @@ describe("knowledge view", () => {
     expect((box.getByRole("button", { name: "Start writing" }) as HTMLButtonElement).disabled).toBe(true)
     type(box.getByLabelText("Name of the subject"), "Next")
     await click(box.getByRole("button", { name: "Start writing" }))
-    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true, subject: "Next" } })
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true, subject: "Next", wordings: 8 } })
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     await click(button("Installation"))
     await click(await screen.findByRole("button", { name: /Facts/ }))
@@ -152,7 +152,9 @@ describe("knowledge view", () => {
   it("says how the writing goes", () => {
     const learnt = { v: 1, facts: 57, pages: 19, of: 19, error: null }
     expect([learntText(source()), learntText(source({ learnt })), learntText(source({ learnt: { ...learnt, v: 2 } }))]).toEqual(["", "57 facts from 19 of 19 pages, written for version 1", "57 facts from 19 of 19 pages"])
-    expect(learntText(source({ writing: { step: "facts", done: 3, total: 19, facts: 9, why: "" } }))).toBe("Picking facts, 9 from 3 of 19 pages")
+    expect(learntText(source({ writing: { step: "facts", done: 3, total: 19, facts: 9, why: "" } }))).toBe("Picking facts, 9 from 3 of 19 sections")
+    expect(learntText(source({ writing: { step: "asking", done: 8, total: 90, facts: 45, why: "" } }))).toBe("Asking the model what it knows already, 8 of 90 questions")
+    expect(chosenText({ ...learnt, found: 412, known: 120, left: 0, same: 9 })).toBe("412 facts found: 120 the model knows already, 9 said the same as another")
     expect(learntText(source({ writing: { step: "wordings", done: 4, total: 76, facts: 38, why: "" } }))).toBe("Writing the sentences, 4 of 76 done")
     expect(learntText(source({ writing: { step: "facts", done: 3, total: 19, facts: 9, why: "a request is running" } }))).toBe("a request is running")
   })
@@ -169,6 +171,23 @@ describe("knowledge view", () => {
 
 const GEMMA: Author = { url: "http://192.168.1.20:8080/v1", model: "gemma", calls: 6, key: false, public: false, thinking: true, temperature: 0 }
 const LOOKED = { url: GEMMA.url, models: [{ id: "claude-x", owner: "anthropic", refused: true }, { id: "gemma", owner: "llamacpp", refused: false }], slots: 8, calls: 6, public: false, thinking: true, temperature: 0 }
+
+describe("what goes into the pack", () => {
+  it("shows what did not fit by its section, and sends how many questions a fact gets", async () => {
+    open("/models/knowledge/next", [source({ learnt: { v: 2, at: NOW, facts: 100, pages: 2, of: 2, rows: 1200, test: {}, languages: ["en"], found: 130, left: 30, error: null, cut: { replies: 1, last: "gemma gave an empty reply" } }, left: [{ page: "Fonts", sha: "b", section: "Local fonts", facts: 30 }] })])
+    await screen.findByText("130 facts found: 30 did not fit.")
+    screen.getByText("Fonts, Local fonts: 30 facts")
+    screen.getByText(/1 reply could not be used/)
+    await click(button("Write learning text"))
+    const field = await screen.findByLabelText("Questions a fact") as HTMLInputElement
+    expect(field.value).toBe("8")
+    fireEvent.change(field, { target: { value: "11" } })
+    expect((button("Start writing") as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(field, { target: { value: "10" } })
+    await click(button("Start writing"))
+    expect(writes[0].body.wordings).toBe(10)
+  })
+})
 
 describe("who writes the learning text", () => {
   it("is not shown by an older server", async () => {
@@ -256,7 +275,7 @@ describe("knowledge in the chat", () => {
     expect(writes.length).toBe(1)
     expect(card).toEqual(["Write the learning text of Next.js with the model on this server.", "At most 300 facts from 2 pages, in English and Vietnamese", "The sentences call it Next.js", "Your requests go first; nothing is trained", "Written again at night when the source changes"])
     answers["/v1/knowledge/sources/next/write"] = [source({ writing: { step: "facts", done: 0, total: 2, facts: 0, why: "" } }), 202]
-    expect(await write(["en"])).toMatchObject({ ok: true, learning_text: "Picking facts, 0 from 0 of 2 pages" })
+    expect(await write(["en"])).toMatchObject({ ok: true, learning_text: "Picking facts, 0 from 0 of 2 sections" })
     expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en"], facts: 300, night: true, subject: "Next.js" } })
   })
 })

@@ -2,7 +2,7 @@
 Service and return (status, JSON).
 
     GET  /v1/knowledge                              {available, reason, sources, files, upload_mib, every_h}
-    GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list
+    GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list, left (facts that did not fit, by section), against
     GET  /v1/knowledge/sources/<id>/page?sha=H      {text, facts, dropped}: what was read of a page, and what was written from it
     POST /v1/knowledge/models                       {writer?, checker?}: each null (the engine here) or {url, model, calls?, key?, thinking?, temperature?} -> the two
                                                     as shown, `key` only as true or false. In GET /v1/knowledge as `models`
@@ -12,7 +12,7 @@ Service and return (status, JSON).
     POST /v1/knowledge/sources                      {link, name?, every_h?} (read at once) | {name} (for uploads)
     POST /v1/knowledge/sources/<id>/edit            {name?, every_h?}
     POST /v1/knowledge/sources/<id>/check|stop|delete
-    POST /v1/knowledge/sources/<id>/write           {languages, facts?, night?, subject?}: the learning text, by the model here
+    POST /v1/knowledge/sources/<id>/write           {languages, facts?, wordings?, night?, subject?}: the learning text, by the writer that is set
     POST /v1/knowledge/sources/<id>/remove          {file}: out of an upload source
     POST /v1/knowledge/sources/<id>/upload?name=F   the file as the raw body (application/octet-stream)
 

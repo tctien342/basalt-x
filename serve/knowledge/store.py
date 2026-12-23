@@ -116,6 +116,15 @@ class Store:
             if (self.folder(ident) / "text" / sha).exists():        # not of a source deleted, or a page dropped, meanwhile
                 write_text(self.folder(ident) / "text" / f"{sha}.facts.json", json.dumps(kept, ensure_ascii=False))
 
+    def plan(self, ident: str) -> dict:
+        """What the last writing left out: {"v", "left", "against"}."""
+        return read_json(self.folder(ident) / "plan.json") or {}
+
+    def put_plan(self, ident: str, plan: dict) -> None:
+        with self.lock:
+            if self.folder(ident).exists():
+                write_text(self.folder(ident) / "plan.json", json.dumps(plan, ensure_ascii=False))
+
     def text(self, ident: str, sha: str) -> str:
         if not re.fullmatch(r"[0-9a-f]{64}", sha or ""):
             raise KeyError("no such page")
