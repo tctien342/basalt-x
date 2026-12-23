@@ -18,6 +18,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -591,6 +592,71 @@ void steps(const TestFile& f) {
     }
 }
 
+// host readers beside the workers: the same bytes, in a plan of many host items (aligned ones read in place, others staged)
+void host_readers(const TestFile& f) {
+    constexpr uint64_t kBlob = (1u << 20) + 1024, kStride = (1u << 20) + 4096, kCount = 30;
+    uint8_t* dst = (uint8_t*) basalt::platform::alloc_aligned(kStride * kCount, 4096);
+    check(dst != nullptr, "host readers: buffer");
+    if (dst == nullptr) return;
+    std::memset(dst, 0xEE, kStride * kCount);
+    LoadPlan plan;
+    for (uint64_t i = 0; i < kCount; ++i) {
+        LoadItem it;
+        it.file = plan.file(f.path);
+        it.off = i * kBlob;
+        it.bytes = kBlob;
+        it.host = dst + i * kStride;
+        plan.add(it);
+    }
+    int started = 0;
+    std::atomic<int> waited{0};
+    plan.lock_beside([&] { ++started; }, [&](const void*, uint64_t) { ++waited; return false; });
+    Loader loader(2, 3);
+    std::string err;
+    check(loader.run(plan, err) && started == 1, "host readers: run");
+    bool ok = true;
+    for (uint64_t i = 0; i < kCount; ++i)
+        ok = ok && std::memcmp(dst + i * kStride, f.bytes.data() + i * kBlob, kBlob) == 0 && dst[i * kStride + kBlob] == 0xEE;
+    check(ok, "host readers: bytes, and none past a blob's end");
+    basalt::platform::free_aligned(dst);
+}
+
+// a card's read of bytes a host item reads too becomes a copy of them, counted as before; any other stays a read
+void read_once() {
+    LoadPlan plan;
+    uint8_t* const ram = (uint8_t*) 0x100000;
+    LoadItem card;
+    card.off = 8192;
+    card.bytes = 4096;
+    card.dev = (void*) 0x900000;
+    plan.add(card);
+    LoadItem other = card;   // reaches past what the host item reads
+    other.off = 12288;
+    other.bytes = 8192;
+    plan.add(other);
+    LoadItem widened = card;
+    widened.conv = Conv::WidenF16;
+    plan.add(widened);
+    LoadItem second = card;   // the same range of another file
+    second.file = 3;
+    plan.add(second);
+    LoadItem host;
+    host.off = 4096;
+    host.bytes = 12288;
+    host.host = ram;
+    host.file = 7;
+    plan.add(host);
+    host.file = 0;
+    plan.add(host);
+    const uint64_t before = plan.counted();
+    plan.read_once();
+    const auto& t = plan.items();
+    check(t[0].from == ram + 4096 && t[0].dev == card.dev && t[0].from_device == -1, "read once: the card copies the host item's bytes");
+    check(t[1].from == nullptr && t[2].from == nullptr, "read once: a longer or converted range is still read");
+    check(t[3].from == nullptr, "read once: only of the same file");
+    check(t[4].from == nullptr && t[5].from == nullptr && plan.counted() == before, "read once: the host reads and the count stay");
+}
+
 void descriptor(const TestFile& f) {
     const int fd = basalt::platform::open_fd_utf8(f.path);
     check(fd >= 0, "open descriptor");
@@ -630,9 +696,12 @@ int main() {
     adjacent_device_allocations();
     memory_sources(f);
     steps(f);
+    host_readers(f);
+    read_once();
     descriptor(f);
     device(f);
     pinned_fallback(f);
+    copies_beside(f);
     cards_first(f);
     std::printf("loader_test: %s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;

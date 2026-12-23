@@ -49,7 +49,7 @@ bool detail::read_cached_first(int fd, std::vector<LoadItem> items, uint64_t& ca
         read += it.bytes;
         rest.add(it);
     }
-    return read == 0 || Loader().run(rest, err);
+    return read == 0 || Loader(8, Loader::kHostReaders).run(rest, err);
 }
 
 std::vector<uint64_t> FileExpertSource::complement_sums() const {

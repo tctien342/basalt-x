@@ -15,6 +15,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -22,6 +23,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace basalt::core;
@@ -264,6 +266,101 @@ void device(const TestFile& f) {
         cudaFree(d);
         cudaFree(d2);
         cudaFreeHost(h);
+    }
+}
+
+// a RAM copy locked beside its reads: the cards' copies of it run in the same round, each after its range was locked and
+// its bytes landed, before the plan's steps; one the host reads do not fill whole waits for the steps
+void copies_beside(const TestFile& f) {
+    if (!has_device()) return;
+    int cards = 0;
+    (void) cudaGetDeviceCount(&cards);
+    constexpr uint64_t kBlob = (1u << 20) + 1024, kStride = (1u << 20) + 4096, kCount = 30, kBytes = kStride * kCount;
+    for (int threads : {1, 8}) {
+        uint8_t* ram = (uint8_t*) basalt::platform::alloc_aligned(kBytes, 4096);
+        std::vector<uint8_t> made(kBlob, 0);
+        void *d[2] = {}, *late = nullptr;
+        const int dev[2] = {0, cards > 1 ? 1 : 0};
+        bool room = ram != nullptr && cudaMalloc(&late, kBlob) == cudaSuccess;
+        for (int k = 0; k < 2; ++k) room = room && cudaSetDevice(dev[k]) == cudaSuccess && cudaMalloc(&d[k], kBytes) == cudaSuccess;
+        (void) cudaSetDevice(0);
+        check(room, "copies beside: buffers");
+        if (room) {
+            LoadPlan plan;
+            LoadItem own;   // a card's read of its own, not in the RAM copy
+            own.file = plan.file(f.path);
+            own.off = 36u << 20;
+            own.bytes = kBlob;
+            own.dev = (uint8_t*) d[0] + (kCount - 1) * kStride;
+            plan.add(own);
+            for (uint64_t i = 0; i + 1 < kCount; ++i) {   // even blobs: a read of the first card's; odd ones: a copy for the second
+                LoadItem it;
+                it.bytes = kBlob;
+                it.dev = (uint8_t*) d[i % 2] + i * kStride;
+                it.device = dev[i % 2];
+                if (i % 2 == 0) it.off = i * kBlob;
+                else it.from = ram + i * kStride;
+                plan.add(it);
+            }
+            LoadItem step_made;
+            step_made.from = made.data();
+            step_made.bytes = kBlob;
+            step_made.dev = late;
+            step_made.count = 0;
+            plan.add(step_made);
+            for (uint64_t i = 0; i + 1 < kCount; ++i) {
+                LoadItem it;
+                it.off = i * kBlob;
+                it.bytes = kBlob;
+                it.host = ram + i * kStride;
+                it.count = 0;
+                plan.add(it);
+            }
+            std::thread lock;
+            std::atomic<bool> locked{false};
+            std::atomic<int> waits{0};
+            plan.lock_beside([&] { lock = std::thread([&] {
+                                 check(cudaHostRegister(ram, kBytes, cudaHostRegisterPortable | cudaHostRegisterMapped) == cudaSuccess, "copies beside: lock");
+                                 locked = true; }); },
+                             [&](const void*, uint64_t) { while (!locked) std::this_thread::yield(); ++waits; return true; });
+            plan.read_once();
+            plan.after_reads([&](std::string&) { std::fill(made.begin(), made.end(), (uint8_t) 0x5A); return true; });
+            Loader loader(threads, 3);
+            std::string err;
+            check(loader.run(plan, err), "copies beside: run");
+            lock.join();
+            check(waits >= (int) kCount - 1, "copies beside: every copy waited for its range");
+            std::vector<uint8_t> back(kBlob);
+            bool ok = true;
+            for (uint64_t i = 0; i < kCount; ++i) {
+                const bool last = i + 1 == kCount;
+                const uint8_t* want = f.bytes.data() + (last ? own.off : i * kBlob);
+                ok = ok && cudaMemcpy(back.data(), (uint8_t*) d[last ? 0 : i % 2] + i * kStride, kBlob, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                     std::memcmp(back.data(), want, kBlob) == 0 && (last || std::memcmp(ram + i * kStride, want, kBlob) == 0);
+            }
+            check(ok, "copies beside: the cards' and the RAM copy's bytes");
+            check(cudaMemcpy(back.data(), late, kBlob, cudaMemcpyDeviceToHost) == cudaSuccess && back == made && made[0] == 0x5A,
+                  "copies beside: a source no read fills is copied after the steps");
+            // a read that fails ends the run, its copies are not waited for
+            LoadPlan bad;
+            LoadItem read;
+            read.file = bad.file(f.path);
+            read.off = f.bytes.size() - 100;
+            read.bytes = kBlob;
+            read.host = ram;
+            bad.add(read);
+            LoadItem copy;
+            copy.from = ram;
+            copy.bytes = kBlob;
+            copy.dev = late;
+            bad.add(copy);
+            bad.lock_beside([] {}, [](const void*, uint64_t) { return true; });
+            check(!loader.run(bad, err) && err.find("short read") != std::string::npos, "copies beside: a failed read ends the run");
+            (void) cudaHostUnregister(ram);
+        }
+        cudaFree(late);
+        for (void* p : d) if (p != nullptr) cudaFree(p);
+        basalt::platform::free_aligned(ram);
     }
 }
 

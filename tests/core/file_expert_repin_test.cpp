@@ -62,7 +62,8 @@ bool registered(const void* p) {
     return e == cudaSuccess && a.type == cudaMemoryTypeHost;
 }
 
-int run() {
+// `node_share` above 0 (two NUMA nodes): the copy's rows are placed before its reads and it is registered beside them
+int run(double node_share) {
     constexpr int64_t layers = 2, experts = 128, held = 20;   // the GPU cache holds experts [0, held) of each layer
     TempDirectory dir;
     basalt::kernels::cpu::NativeFmt fmt;
@@ -95,7 +96,33 @@ int run() {
         }
     // planned, the copy holds no pinned or locked page: it takes its RAM as the pass reads into it, and is pinned after
     LoadPlan reads;
+    src.set_node_share(node_share);
     require(src.plan_cache_complement(reads, cache, err, true, {}, -1, 0), err);
+    if (node_share > 0 && src.row_nodes().empty()) {
+        std::puts("the copy's rows cannot be placed on two nodes here: not run");
+        return 0;
+    }
+    require((reads.lock_start() != nullptr) == (node_share > 0 && !src.complement_allocation_pinned()),
+            "only a placed copy is registered beside its reads");
+    if (node_share > 0) {   // a pass that fails while the copy is being registered: closing drops the registration
+        FileExpertSource failed;
+        require(failed.open(FileRange((dir.path / "experts.bin").string()), layers, experts, err), err);
+        failed.set_node_share(node_share);
+        LoadPlan bad;
+        require(failed.plan_cache_complement(bad, cache, err, true, {}, -1, 0), err);
+        LoadItem past;
+        past.file = bad.file((dir.path / "experts.bin").string());
+        past.off = (uint64_t) layers * layer_bytes - 10;
+        past.bytes = 4096;
+        std::vector<uint8_t> nowhere(4096);
+        past.host = nowhere.data();
+        bad.add(past);
+        Loader loader;
+        const uint8_t* at = failed.blob(0, held);
+        require(!loader.run(bad, err), "a read past the end fails the pass");
+        failed.close();
+        require(!registered(at), "a failed pass leaves nothing registered");
+    }
     require(src.pinned_bytes() == 0 && src.locked_bytes() == 0 &&
                 (src.complement_allocation_pinned() || !registered(src.blob(0, held))),
             "pinned before its reads");
@@ -211,7 +238,8 @@ int main() {
         return 77;
     }
     try {
-        const int rc = run();
+        int rc = run(0);
+        if (rc == 0) rc = run(0.44);
         if (rc == 0) std::puts("file_expert_repin_test: PASS");
         return rc;
     } catch (const std::exception& e) {

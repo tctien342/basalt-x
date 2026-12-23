@@ -479,7 +479,6 @@ bool FileExpertSource::plan_cache_complement(
     pending_complement_ = PendingComplement{0, false, note, pin, pin_t0, alloc_s, read_bytes, lend, n_slots,
                                             lend_from_slot, additional_gpu_pairs.size(), arena != nullptr && pin,
                                             register_arena, std::move(bounds)};
-    load_plan.after_reads([this](std::string&) { pin_landed_complement(); return true; });
     complement_arena_ = arena;
     complement_allocation_ = std::move(allocation);
     complement_host_ = host;
@@ -508,6 +507,14 @@ bool FileExpertSource::plan_cache_complement(
                          (long long) spare_free_.size(), spare_sizes.size(), (double) (at - spare_at) / 1048576.0);
     }
     if (!nodes.empty() && !complement_allocation_.allocation_pinned()) place_rows(nodes);
+    if (!platform::kBoundHostRegistration && pending_complement_.register_arena && !row_nodes_.empty()) {
+        // placed rows have their pages already: they are registered while the reads fill them, as a WAKE registers them,
+        // and the cards take their experts from here, each as soon as it has landed
+        load_plan.lock_beside([this] { unpinned_ = true; repin_start(4); },
+                              [this](const void* p, uint64_t n) { return repin_wait(p, n); });
+        load_plan.read_once();
+    }
+    load_plan.after_reads([this](std::string&) { pin_landed_complement(); return true; });
     complement_ready_ = true;
     return true;
 }
@@ -550,6 +557,7 @@ void FileExpertSource::pin_landed_complement() {
     PendingComplement& pc = pending_complement_;
     if (!pc.pin_after_reads) return;
     pc.pin_after_reads = false;
+    if (unpinned_ && pinned_beside()) return;
     void* arena = complement_arena_;
     const uint64_t bytes = complement_bytes_;
     const uint8_t* device = nullptr;
@@ -599,6 +607,40 @@ void FileExpertSource::pin_landed_complement() {
     complement_lock_off_ = lock_off;
 }
 
+// The registration that ran beside the reads: whole and at the host's addresses, or dropped for the one after them.
+bool FileExpertSource::pinned_beside() {
+    PendingComplement& pc = pending_complement_;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string why;
+    void* alias = nullptr;
+    if (repin_finish(why) && (cudaHostGetDevicePointer(&alias, complement_arena_, 0) != cudaSuccess || alias != complement_arena_)) {
+        why = "the driver maps it at another address";
+        (void) cudaGetLastError();
+    }
+    unpinned_ = false;
+    if (why.empty()) {
+        pc.register_arena = false;
+        pc.reg_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        pc.note = "page-locked and mapped, beside the reads";
+        complement_device_ = (const uint8_t*) alias;
+        complement_pinned_ = complement_partial_ = true;
+        complement_pin_limit_ = complement_bytes_;
+        return true;
+    }
+    basalt::log::warn("basalt", "FileExpertSource: page-locking beside the reads failed (%s), done again after them", why.c_str());
+    drop_pin_units();
+    return false;
+}
+
+void FileExpertSource::drop_pin_units() {
+    repin_join();
+    for (size_t i = 0; pin_state_ && i + 1 < pin_units_.size(); ++i)
+        if (pin_state_[i].load() == 1) (void) cudaHostUnregister((uint8_t*) complement_arena_ + pin_units_[i]);
+    (void) cudaGetLastError();
+    pin_units_.clear();
+    pin_state_.reset();
+}
+
 uint64_t FileExpertSource::pin_pending() const {
     const PendingComplement& pc = pending_complement_;
     return pc.pin_after_reads && pc.register_arena && !complement_allocation_.allocation_pinned()
@@ -607,6 +649,11 @@ uint64_t FileExpertSource::pin_pending() const {
 
 void FileExpertSource::release_complement() {
     if (complement_arena_ == nullptr) return;
+    if (pin_state_) {   // registered beside reads that failed
+        drop_pin_units();
+        unpinned_ = false;
+        complement_pin_limit_ = 0;
+    }
     if (complement_allocation_.allocation_pinned()) complement_allocation_.reset();
     else if (pending_complement_.pinned_ok) (void) cudaFreeHost(complement_arena_);
     else {

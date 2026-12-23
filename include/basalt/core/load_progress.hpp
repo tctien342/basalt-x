@@ -14,9 +14,10 @@
 //                                              `ram`) or a part the plan names (`n-gram table`: a name is words, the
 //                                              two numbers end the line); once per part with done 0 before the first
 //                                              byte (a part the plan writes is listed even when it counts nothing, and
-//                                              the totals sum to the start's total); again for the stage it places
-//                                              into whenever the weights line prints, and once with done == total
-//                                              when its last byte lands, whichever stage the pass is in
+//                                              the totals sum to the start's total); again for every part that grew
+//                                              whenever the weights line prints (a pass fills several at once), and
+//                                              once with done == total when its last byte lands, whichever stage the
+//                                              pass is in
 //   basalt load: kv [slot|draft ]<target> <bytes> <tokens>
 //                                              the session state (KV and recurrent state) backed on a device
 //                                              (`cuda<N>`) for a context of <tokens>; an allocation, not a load.
@@ -93,8 +94,8 @@ public:
         }
         if (due(w.done, w.last_done, w.total, w.last)) {
             print_weights_locked();
-            for (Share& s : w.shares)   // the stage the bar is labelled with: its own part so far
-                if (s.target == w.into && !s.finished) print_share_locked(s);
+            for (Share& s : w.shares)   // the parts that grew since their last line
+                if (s.done != s.printed && !s.finished) print_share_locked(s);
         }
     }
     /// Where the pass will place, in order (`cuda<N>`..., then `ram` and the named parts): announced once, before the
@@ -146,6 +147,7 @@ private:
         std::string target;
         uint64_t total = 0, done = 0;
         bool finished = false;
+        uint64_t printed = 0;   ///< `done` at its last line
     };
     struct W {
         uint64_t total = 0, done = 0, placed = 0, last_done = ~0ull;
@@ -170,7 +172,8 @@ private:
                           (unsigned long long) w.placed, (unsigned long long) w.total);
         assert(!"the start placed other bytes than it announced");
     }
-    static void print_share_locked(const Share& s) {
+    static void print_share_locked(Share& s) {
+        s.printed = s.done;
         basalt::log::info("basalt load", "share %s %llu %llu", s.target.c_str(), (unsigned long long) s.done,
                           (unsigned long long) s.total);
     }

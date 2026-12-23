@@ -949,6 +949,8 @@ void test_ram_refill() {
         const bool ok = detail::read_cached_first(fd, items, cached, read, err);
         require(ok, "refill: " + err);
         require(cached + read == blob * blobs, "every byte is read once");
+        if (!warm && cached == 0)
+            require(platform::pread_cached(fd, ram.data(), blob, 0) == 0, "asking the cache for a cold file does not read it into the cache");
         require(same(), "the refilled copy holds the file's bytes");
         if (nodes.size() == 2) {
             uint64_t right = 0;
