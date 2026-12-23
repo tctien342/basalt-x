@@ -1,5 +1,6 @@
 /** The flow of code blocks between a source and the training: put together from ready-made ones or your own, kept as a draft while it is changed, tried on some rows with what goes in and out of every block, and only then put to use. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { cn } from "cn"
 import { IconArrowDown, IconArrowUp, IconCopy, IconRefresh, IconTrash } from "@tabler/icons-react"
 
 import { ApiError, api } from "@/api/client"
@@ -132,8 +133,9 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
     const got = (await api.scripts.try({ ...place })) as Draft
     setDraft(got)
     setAdding(null)
-    setAt((a) => got.last?.block ?? (a === "in" || got.last?.check?.why ? "out" : a))
-    setTimeout(() => document.getElementById("flow-result")?.scrollIntoView?.({ block: "nearest", behavior: still() ? "auto" : "smooth" }), 60)
+    const why = got.last?.check?.why, dry = why ? got.last?.blocks?.find((b) => b.in && !b.out)?.id : undefined       // nothing came out of this one: that is the place to put it right
+    setAt((a) => got.last?.block ?? dry ?? (a === "in" || why ? "out" : a))
+    setTimeout(() => { const el = document.getElementById("flow-result"); if (el) el.scrollIntoView?.({ block: "nearest", behavior: still() ? "auto" : "smooth" }); else toPanel() }, 60)
   })
   const settle = (to: Text) => run("settle", async () => { load(await write(to)) })
   const toWork = () => run("use", async () => { await use({ ...sent(now), sha: draft!.sha } as Script); onClose() })
@@ -281,15 +283,15 @@ function BlockPanel({ block: b, n, of, draft, given, rows, busy, test, did, stal
           <Field label="Questions in all" hint="The run ends there. What was answered is kept and not asked again.">{(c) => <NumberInput {...c} value={asks.run} set={(v) => edit({ asks: { ...asks, run: v } })} range={draft.asks.run} />}</Field>
         </> : null}
       </div>
-      <section id="flow-result" aria-label="What it does to the rows" className="flex min-h-[min(24rem,60vh)] flex-col gap-2 border-t border-line pt-3">
+      <section id="flow-result" aria-label="What it does to the rows" className={cn("flex flex-col gap-2 border-t border-line pt-3", broke ? null : "min-h-[min(24rem,60vh)]")}>
         <div className="flex flex-wrap items-center gap-2">
           {did ? <Segmented<"try" | "run"> label="Which rows to show" value={view} onChange={setView} options={[{ value: "try", label: "The try" }, { value: "run", label: "Last full run" }]} /> : null}
-          <p role="status" className="num min-w-0 flex-1 basis-60 text-sm">{broke ? "It stopped here." : shown ? `${countsText(shown)}${shown.seconds ? `, ${duration(shown.seconds)} of work` : ""}${shown.reused ? `, ${int(shown.reused)} reused from before` : ""}.` : "Not tried yet: this shows the rows that go in and what comes out."}{shown && stale && shown === test ? <span className="text-warn"> The blocks have changed since.</span> : null}</p>
+          <p role="status" className="num min-w-0 flex-1 basis-60 text-sm">{broke ? "It stopped here." : b.off ? "Switched off: the rows go past it." : shown ? `${countsText(shown)}${shown.seconds ? `, ${duration(shown.seconds)} of work` : ""}${shown.reused ? `, ${int(shown.reused)} reused from before` : ""}.` : "Not tried yet: this shows the rows that go in and what comes out."}{shown && stale && shown === test ? <span className="text-warn"> The blocks have changed since.</span> : null}</p>
           {did && again ? <Button size="sm" disabled={busy || !draft.run?.over} onClick={again}><IconRefresh />Run this block again</Button> : null}
         </div>
         {broke ? <p role="alert" className="font-mono text-sm text-err [overflow-wrap:anywhere]">{broke}</p> : null}
         {cost ? <p className="num text-sm text-pretty text-fg-3">{cost.text}{cost.over ? <span className="text-warn"> That is more than the limit of questions in all: the run would end there.</span> : null}</p> : null}
-        {shown?.rows.length ? <PassedRows label="Before and after" rows={shown.rows} /> : null}
+        {shown?.rows.length && !b.off ? <PassedRows label="Before and after" rows={shown.rows} /> : null}
       </section>
     </>
   )

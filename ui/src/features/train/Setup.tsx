@@ -213,7 +213,7 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
     ["Test set", prompts ? `${int(prompts)} ${prompts === 1 ? "prompt" : "prompts"}` : "No prompts of its own", "test"],
     ...(job.versions.length || cfg.init_from ? [["Starts from", cfg.init_from ? `Version ${cfg.init_from.slice(1)}` : "The base model", "settings"] as [string, ReactNode, Step]] : []),
     ["Trains", partsText(job.plan?.parts), "settings"],
-    ["Settings", <span className="num inline-block first-letter:uppercase">{settingsText(cfg)}</span>, "settings"],
+    ["Settings", <span className="num block first-letter:uppercase">{settingsText(cfg)}</span>, "settings"],
   ]
   return (
     <Panel title="Review" actions={<JobState state={job.state} mode={job.mode} className="text-sm" />}>

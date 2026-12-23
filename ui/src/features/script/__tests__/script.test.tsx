@@ -200,6 +200,15 @@ describe("the model of blocks", () => {
     await new Promise((ok) => setTimeout(ok, 1000))
     expect(writes.map((w) => w.path)).toEqual(["/v1/scripts", "/v1/scripts/try"])
   })
+  it("goes to the block that lets nothing through", async () => {
+    first = draft({ version: 1, sha: "s1", blocks: [block("b1", TEXT, { name: "One" }), block("b2", TEXT, { name: "Two" })] })
+    await open(); await click(/^What is learnt from/)
+    answers["/v1/scripts/try"] = [[{ ...first, last: tried({ out: 0, check: { kept: 0, dropped: {}, why: "the script leaves nothing" }, blocks: [ran("b1"), ran("b2", { out: 0, failed: 2 })] }) }]]
+    await click("Try on 20 rows")
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Two")
+    fireEvent.click(screen.getByRole("switch", { name: "Two on or off" }))
+    expect(screen.getByRole("region", { name: "What it does to the rows" }).textContent).toContain("Switched off: the rows go past it.")
+  })
   it("fits a whole flow as a chain, and leaves a column that an earlier block makes", () => {
     const rows = [{ id: 1, body: "a long text of a row" }]
     expect(fitted('COLUMN = "text"  # column\ndef prepare(row): pass\n', rows)).toContain('COLUMN = "body"')
