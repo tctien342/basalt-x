@@ -1,4 +1,5 @@
 /** Rows before and after a block, side by side. What the block left as it was is dim, so that what it did stands out. */
+import { Fragment } from "react"
 import { cn } from "cn"
 
 import { int } from "@/lib/format"
@@ -53,7 +54,7 @@ const together = (u: Unit, before: Row[]) => {
 export function PassedRows({ rows, label }: { rows: Unit[]; label: string }) {
   return (
     <ol aria-label={label} className="flex flex-col gap-2">
-      {rows.flatMap((u, i) => (Array.isArray(u.before) ? together(u, u.before) : [<Pair key={i} was={u.before} title={`Row ${int(i + 1)}`} after={u.after} says={became(u.made)} error={u.error} />]))}
+      {rows.map((u, i) => (Array.isArray(u.before) ? <Fragment key={i}>{together(u, u.before)}</Fragment> : <Pair key={i} was={u.before} title={`Row ${int(i + 1)}`} after={u.after} says={became(u.made)} error={u.error} />))}
     </ol>
   )
 }
