@@ -19,6 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))   # the real tokenizer
+from serve.engine_settings import EngineSettings
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.engine.errors import EngineDied, EngineStartError  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
@@ -76,13 +77,13 @@ class StartFailureLog(unittest.TestCase):
             self.assertIn("exited before it was ready", str(cm.exception))
 
     def test_a_failed_reload_says_so_and_raises_engine_died(self):
-        eng = mock.Mock(unloaded=True)
+        eng = mock.Mock(unloaded=True, spawn=("basalt", []))
         eng.loaded = lambda: False
         eng.restart.side_effect = EngineStartError("no room", "/x/engine.log")
         svc = Service.__new__(Service)
         svc.engine, svc.vision, svc.before_load, svc.min_free_vram_mib = eng, None, None, 0
-        svc.vram_reserve, svc.model = None, "M"
-        svc.stopping = threading.Event()
+        svc.vram_reserve, svc.gpu_tenant, svc.model = None, None, "M"
+        svc.engine_settings, svc.stopping = EngineSettings(), threading.Event()
         out = io.StringIO()
         with mock.patch.object(Service, "loaded", lambda self: False), \
                 mock.patch.object(Service, "_vision_down", lambda self: False), \
