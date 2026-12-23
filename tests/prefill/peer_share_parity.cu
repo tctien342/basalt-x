@@ -366,8 +366,11 @@ int main() {
             }
         }
 
-        // peer-side FP32 weighted-sum reduction + zero-copy peer-resident experts against weighted sum of `first`
-        {
+        // peer-side FP32 weighted-sum reduction + zero-copy peer-resident experts against the weighted sum of the rows: launches that
+        // hold whole experts, and launches too short for one (an expert's rows go on in the next launch)
+        size_t longest = 0;
+        for (const auto& t : tok) longest = std::max(longest, t.size());
+        for (const int64_t launch_rows : {(int64_t) 2048, std::min<int64_t>(700, (int64_t) longest / 2)}) {
             std::vector<float> rw((size_t) T * K);
             std::uniform_real_distribution<float> ud(0.05f, 0.35f);
             for (float& v : rw) v = ud(rng);
@@ -385,12 +388,21 @@ int main() {
             d.max_rows = (int64_t) T * K;
             d.n_expert = E;
             d.launch_experts = 8;
-            d.launch_rows = 2048;
+            d.launch_rows = launch_rows;
             basalt::prefill::PeerShare share;
             std::string err;
             if (!share.open(0, 1, d, err)) throw std::runtime_error(err);
             basalt::prefill::PeerShare::Layer Lz = L;
             Lz.zero_copy = (mmq::read_past_bytes(kGu, N) == 0 && mmq::read_past_bytes(kDown, FF) == 0);
+            // the rows this cut gives one by one: the sums' reference (a launch's cut moves a row's last bits)
+            if (!share.run(Lz, dx, T, ex, ddst, st, err) || !share.join(st, err)) throw std::runtime_error(err);
+            ck(cudaStreamSynchronize(st), "share rows");
+            std::vector<float> block((size_t) T * K * N), rows((size_t) T * K * N);
+            cudaMemcpy(block.data(), ddst, block.size() * 4, cudaMemcpyDeviceToHost);
+            size_t at = 0;
+            for (int e = 0; e < E; ++e)
+                for (int32_t p : rt.pairs[(size_t) e]) std::memcpy(rows.data() + (size_t) p * N, block.data() + N * at++, (size_t) N * 4);
+            if (compare(rows, first, rt).max_rel > 1e-2) ++fail;
             cudaEvent_t a, b;
             cudaEventCreate(&a);
             cudaEventCreate(&b);
@@ -418,7 +430,7 @@ int main() {
                 std::vector<double> ref_t(N, 0.0);
                 for (int j = 0; j < K; ++j) {
                     const double wt = rw[(size_t) t * K + j];
-                    const float* row = first.data() + ((size_t) t * K + j) * N;
+                    const float* row = rows.data() + ((size_t) t * K + j) * N;
                     for (int c = 0; c < N; ++c) ref_t[(size_t) c] += wt * (double) row[c];
                 }
                 for (int c = 0; c < N; ++c) nrm = std::max(nrm, std::fabs(ref_t[(size_t) c]));
@@ -428,8 +440,8 @@ int main() {
                     rmax_rel = std::max(rmax_rel, df / std::max(nrm, 1e-30));
                 }
             }
-            std::printf("peer share reduced+zero_copy (active=%d, %.0f us): max abs %.3g, max rel %.3g\n",
-                        (int) active, red_ms * 1e3, rmax_abs, rmax_rel);
+            std::printf("peer share reduced+zero_copy, %lld rows a launch, longest expert %zu (active=%d, %.0f us): max abs %.3g, max rel %.3g\n",
+                        (long long) launch_rows, longest, (int) active, red_ms * 1e3, rmax_abs, rmax_rel);
             if (!active || rmax_rel > 1e-5) ++fail;
 
             // Duplicate token index within one expert must disable peer-side reduction and fall back cleanly.
