@@ -1,14 +1,16 @@
+import type { ReactNode } from "react"
 import { Link } from "react-router"
 import { IconPlugConnectedX } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import type { GpuReading, MetricsRequest } from "@/api/types"
+import type { MetricsRequest } from "@/api/types"
 import { slotAlias, slotRate, slotState, useEngine, type Frame } from "@/app/engine"
 import { Page } from "@/app/page"
 import { Badge, Status } from "@/components/ui/badge"
 import { TimeChart } from "@/components/ui/chart"
 import { Legend, Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { shortCpu, shortGpu } from "@/features/engine/info"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
@@ -40,7 +42,7 @@ export default function OverviewPage() {
           <Experts frame={frame} />
           <Slots frame={frame} />
           <RecentErrors />
-          <Gpus frame={frame} />
+          <Devices frame={frame} />
           <Speed frame={frame} />
           <Recent requests={frame.requests} base={frame.engine.model} />
           <Memory frame={frame} />
@@ -55,7 +57,7 @@ export default function OverviewPage() {
         <div className="col-span-2 grid gap-3">{lost}<Readings frame={frame} open /></div>
         <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-14">
           <RecentErrors className="shrink-0" />
-          <Gpus frame={frame} />
+          <Devices frame={frame} />
           <Experts frame={frame} />
           <Memory frame={frame} />
         </div>
@@ -178,29 +180,48 @@ function Recent({ requests, base, narrow }: { requests: MetricsRequest[]; base?:
 
 const GPU_COLOR = ["var(--gpu0)", "var(--gpu1)"], GPU_BG = ["bg-gpu0", "bg-gpu1"]
 
-function Gpus({ frame }: { frame: Frame }) {
-  const gpus = frame.hardware?.gpus ?? [], names = frame.hardware_static?.gpus ?? []
+/** What computes the model: the cards, and the processor for the experts that stay in RAM. */
+function Devices({ frame }: { frame: Frame }) {
+  const { cpu } = useEngine(), hw = frame.hardware, fixed = frame.hardware_static, gpus = hw?.gpus ?? []
+  const ram = hw?.ram_used ?? 0, experts = (hw?.ram_parts as { experts?: number } | null | undefined)?.experts ?? 0
   return (
-    <Panel title="Graphics cards" note={shortName(names[0]?.name)} className="shrink-0">
-      <TimeChart height={56} top={100} area={false} label="Load of each card over the last minute" format={(v) => `${int(v)}%`}
-        series={gpus.map((g, i) => ({ label: `Card ${g.index ?? i}`, color: GPU_COLOR[i % 2], values: last60(frame.history?.gpus?.[i]?.util) }))} />
-      <div className="mt-4 grid gap-4">{gpus.map((g, i) => <Gpu key={g.index ?? i} g={g} i={i} />)}</div>
+    <Panel title="Processing devices" className="shrink-0">
+      <TimeChart height={56} top={100} area={false} label="Load of each card and the processor over the last minute" format={(v) => `${int(v)}%`}
+        series={[
+          ...gpus.map((g, i) => ({ label: `Card ${g.index ?? i}`, color: GPU_COLOR[i % 2], values: last60(frame.history?.gpus?.[i]?.util) })),
+          { label: "CPU", color: "var(--ram)", values: last60(cpu) },
+        ]} />
+      <div className="mt-4 grid gap-4">
+        {gpus.map((g, i) => {
+          const p = g.vram_parts ?? {}, used = g.mem_used ?? 0, known = (p.experts ?? 0) + (p.kv ?? 0)
+          return (
+            <Device key={g.index ?? i} name={`Card ${g.index ?? i}`} model={shortGpu(fixed?.gpus?.[i]?.name)} color={GPU_BG[i % 2]} load={g.util} used={used} total={g.mem_total ?? 0} memory="memory"
+              parts={[
+                { label: "Experts", value: known ? p.experts ?? 0 : used, className: GPU_BG[i % 2] },
+                { label: "Conversations", value: p.kv ?? 0, className: "bg-ember" },
+                { label: "Other", value: known ? used - known : 0, className: "bg-fg-3" },
+              ]}>
+              <span>{int(g.power)} W of {int(g.power_limit)} W</span><span className={cn((g.temp ?? 0) >= 85 && "text-warn")}>{int(g.temp)} °C</span>
+            </Device>
+          )
+        })}
+        <Device name="CPU" model={shortCpu(fixed?.cpu_name).replace(/^(Intel|AMD) /, "")} color="bg-ram" load={hw?.cpu} used={ram} total={hw?.ram_total ?? 0} memory="RAM"
+          parts={[{ label: "Experts", value: experts, className: "bg-ram" }, { label: "Other", value: Math.max(0, ram - experts), className: "bg-fg-3" }]}>
+          {isNum(fixed?.threads) ? <span>{int(fixed.threads)} threads</span> : null}
+        </Device>
+      </div>
     </Panel>
   )
 }
-const shortName = (s?: string) => (s ?? "").replace(/^NVIDIA\s+(GeForce\s+)?/, "")
 
-function Gpu({ g, i }: { g: GpuReading; i: number }) {
-  const p = g.vram_parts ?? {}, total = g.mem_total ?? 0, used = g.mem_used ?? 0, known = (p.experts ?? 0) + (p.kv ?? 0)
+function Device({ name, model, color, load, used, total, memory, parts, children }: {
+  name: string; model: string; color: string; load?: number | null; used: number; total: number; memory: string; parts: { label: string; value: number; className: string }[]; children: ReactNode
+}) {
   return (
     <div>
-      <p className="flex items-baseline gap-2"><i aria-hidden="true" className={cn("size-2 self-center rounded-xs", GPU_BG[i % 2])} /><span className="font-medium">Card {g.index ?? i}</span><span className="num ml-auto">{int(g.util)}% load</span></p>
-      <Meter className="my-2" total={total} label={`${gib(used)} of ${gib(total)} GiB memory used`} parts={[
-        { label: "Experts", value: known ? p.experts ?? 0 : used, className: GPU_BG[i % 2] },
-        { label: "Conversations", value: p.kv ?? 0, className: "bg-ember" },
-        { label: "Other", value: known ? used - known : 0, className: "bg-fg-3" },
-      ]} />
-      <p className="num flex flex-wrap justify-between gap-x-3 text-sm text-fg-3"><span><span className="text-fg-2">{gib(used)}</span> of {gib(total)} GiB</span><span>{int(g.power)} W of {int(g.power_limit)} W</span><span className={cn((g.temp ?? 0) >= 85 && "text-warn")}>{int(g.temp)} °C</span></p>
+      <p className="flex items-baseline gap-2"><i aria-hidden="true" className={cn("size-2 shrink-0 self-center rounded-xs", color)} /><span className="shrink-0 font-medium">{name}</span><span className="min-w-0 truncate text-sm text-fg-3" title={model}>{model}</span><span className="num ml-auto shrink-0">{int(load)}% load</span></p>
+      <Meter className="my-2" total={total} label={`${gib(used)} of ${gib(total)} GiB ${memory} used`} parts={parts} />
+      <p className="num flex flex-wrap justify-between gap-x-3 text-sm text-fg-3"><span><span className="text-fg-2">{gib(used, total > 100 * 1024 ** 3 ? 0 : 1)}</span> of {gib(total, total > 100 * 1024 ** 3 ? 0 : 1)} GiB{memory === "RAM" ? " RAM" : ""}</span>{children}</p>
     </div>
   )
 }
@@ -220,13 +241,12 @@ function Experts({ frame }: { frame: Frame }) {
 }
 
 function Memory({ frame }: { frame: Frame }) {
-  const c = frame.conversation ?? {}, pool = frame.kv_pool, hw = frame.hardware, e = frame.engine
+  const c = frame.conversation ?? {}, pool = frame.kv_pool, e = frame.engine
   const disk = isNum(c.disk_budget) && c.disk_budget > 0
   const rows = [
     ...(pool ? [{ label: "Active conversations", used: pool.used_cells, total: pool.total_cells, text: `${tokens(pool.used_cells)} of ${tokens(pool.total_cells)} tokens`, note: "shared by all slots", cls: "bg-ember" }] : []),
     { label: "Saved in RAM", used: c.bytes, total: isNum(e.conversation_cache_mib) ? e.conversation_cache_mib * 1024 ** 2 : null, text: `${bytes(c.bytes)}${isNum(e.conversation_cache_mib) ? ` of ${bytes(e.conversation_cache_mib * 1024 ** 2)}` : ""}`, note: `${int(c.parked)} conversations`, cls: "bg-read" },
     ...(disk ? [{ label: "Saved on disk", used: c.disk_bytes as number, total: c.disk_budget as number, text: `${bytes(c.disk_bytes)} of ${bytes(c.disk_budget)}`, note: `${int(c.disk_files)} files`, cls: "bg-read" }] : []),
-    { label: "System RAM", used: hw?.ram_used, total: hw?.ram_total, text: `${gib(hw?.ram_used, 0)} of ${gib(hw?.ram_total, 0)} GiB`, note: `processor at ${int(hw?.cpu)}%`, cls: "bg-fg-3" },
   ]
   return (
     <Panel title="Memory" className="shrink-0">

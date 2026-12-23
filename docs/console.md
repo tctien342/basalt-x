@@ -20,8 +20,10 @@ One screen from 1024 px on; the panels scroll, the page does not.
   each layer. It winds up when training starts, is bright as far as the steps are done, and fades at the end. A wave runs forward
   through the layers and a stronger one back; while a version is tested only forward; none while paused. Its rhythm is not the
   trainer's. The line above the picture names the job, its step and the time left.
-- **Slots, Speed, Graphics cards, Experts, Memory, Last requests.** Speed has a line for all slots and one for each. A slot's reading speed is worked
+- **Slots, Speed, Processing devices, Experts, Memory, Last requests.** Speed has a line for all slots and one for each. A slot's reading speed is worked
   out in the page from the progress marks, and corrected when the read ends and the engine says how much came from the cache.
+  *Processing devices* are the cards and the CPU, which computes the experts that stay in RAM; the engine keeps no history of the
+  CPU's load, so its line starts when the page is opened.
   *Experts* is the room the cards have for experts (`expert_slots`); it is not counted from the map, whose marks name the
   slowest place that serves a good part of a block.
 

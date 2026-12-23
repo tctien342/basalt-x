@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Metrics, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
 import { aliasName, fixed, int, isNum } from "@/lib/format"
+import { createLoadMeter } from "./load-meter"
 import { createReadMeter } from "./read-meter"
 import { createSettler } from "./settle"
 import { createStateStream, type StateStream, type StreamStatus } from "@/lib/stateStream"
@@ -17,6 +18,8 @@ export interface EngineValue {
   live: boolean
   /** Prompt tokens each slot read in each of the last 60 seconds, newest last; null before this page was open. */
   reads: (number | null)[][]
+  /** The processor's load in each of the last 60 seconds, newest last; null before this page was open. */
+  cpu: (number | null)[]
   /** Connect again now, for example after a key was entered. */
   reopen(): void
 }
@@ -26,17 +29,19 @@ const Context = createContext<EngineValue | null>(null)
 export function EngineProvider({ children }: { children: ReactNode }) {
   const [frame, setFrame] = useState<Frame | null>(null), [status, setStatus] = useState<StreamStatus>("connecting")
   const stream = useRef<StateStream | null>(null), [meter] = useState(createReadMeter), [settle] = useState(createSettler), [reads, setReads] = useState<(number | null)[][]>([])
+  const [load] = useState(createLoadMeter), [cpu, setCpu] = useState<(number | null)[]>([])
   useEffect(() => {
     const s = createStateStream({ onStatus: setStatus, onState: (f) => {
       const now = Date.now(), slots = settle((f as Frame).slots ?? [], now)
-      meter.push(slots, now); setReads(meter.last60(now)); setFrame({ ...f, slots } as Frame)
+      meter.push(slots, now); setReads(meter.last60(now))
+      load.push(f.hardware?.cpu, now); setCpu(load.last60(now)); setFrame({ ...f, slots } as Frame)
     } })
     stream.current = s
     void s.open()
     return () => { s.close(); stream.current = null }
-  }, [meter, settle])
+  }, [meter, settle, load])
   const reopen = useCallback(() => void stream.current?.open(), [])
-  const value = useMemo(() => ({ frame, status, live: status === "live" && frame !== null, reads, reopen }), [frame, status, reads, reopen])
+  const value = useMemo(() => ({ frame, status, live: status === "live" && frame !== null, reads, cpu, reopen }), [frame, status, reads, cpu, reopen])
   return <Context.Provider value={value}>{children}</Context.Provider>
 }
 
