@@ -480,6 +480,7 @@ class Corpus(unittest.TestCase):
         self.assertTrue(len(parts) > 2 and all(len(p) <= corpus.SECTION[1] and p.count("```") % 2 == 0 for p in parts))
         self.assertEqual("".join(parts).replace("\n", ""), long.replace("\n", ""))
         self.assertEqual([corpus.share(t) for t in (body[:100], body * 2, long)], [1, 2, corpus.MOST])
+        self.assertEqual([corpus.share(body, corpus.a_fact(corpus.sections(t))) for t in (body, long)], [5, 1])      # one short page gives more than one fact
         self.assertEqual(corpus.sections("- [A](/a)\n"), [])
         self.assertEqual([x["path"] for x in corpus.sections(f"{body}{body}\n## Usage\n{body}{body}\n## Version History\n{body}{body}\n")], [[], ["Usage"]])      # a page whose title is no heading
 
@@ -856,6 +857,23 @@ class Writing(Written):
         self.assertEqual((got["of"], got["found"], got["same"], got["facts"]), (2, 4, 2, 2))
         self.assertEqual(len(self.calls) - n, 3)                    # its section, and the two steps for its two facts: they are the same as those of the first page
         self.assertIsNone(self.center.runner.guest)
+
+    def test_a_small_source_is_asked_for_more_and_one_that_was_read_is_not_read_again(self):
+        text, picked = corpus.sections(PAGE)[0]["text"], lambda calls: [c.split("- facts: the ")[1].split()[0] for c in calls if "Pick from it" in c]
+        with mock.patch.object(corpus, "SMALL", (0, 120)):          # as sources were read before
+            self.know.write(self.ident, {})
+            before = self.written()["learnt"]["at"]
+        self.assertEqual(picked(self.calls), [str(corpus.share(text))])
+        n = len(self.calls)
+        self.know.write(self.ident, {"facts": 20})
+        until(lambda: (d := self.know.detail(self.ident))["writing"] is None and d["learnt"]["at"] != before, "the second writing")
+        self.assertEqual(picked(self.calls[n:]), [])
+        n, self.ident = len(self.calls), self.know.create({"name": "Next.js"})["id"]
+        self.add("c.md", PAGE)
+        self.know.write(self.ident, {})
+        self.written()
+        self.assertEqual(picked(self.calls[n:]), [str(corpus.share(text, 120))])
+        self.assertGreater(corpus.share(text, 120), corpus.share(text))
 
     def test_a_fact_goes_with_its_line(self):
         self.know.write(self.ident, {})
