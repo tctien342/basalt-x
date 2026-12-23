@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
+#include "basalt/models/qwen4exp/decode/shared_kv_host.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "../../../program/serve/state.hpp"
 #include "../load/engine_local.hpp"
@@ -94,6 +95,9 @@ struct Context {
     const bool& slot_lend_on;   ///< the batch slots past the first are lazy ranges the engine lends to the expert cache (load/sessions.cpp)
     /// the KV floor's pool on each card (--kv-pool full|N; 0: CUDA0, k: stage k - 1), empty without one
     std::vector<std::unique_ptr<basalt::core::SharedKvPool>>& kv_pools;
+    /// the host KV pages the slots lease and the memory behind them (load/sessions.cpp); null without a shared pool
+    basalt::core::SharedKvPages* host_kv_pages;
+    basalt::core::SharedKvHost* kv_host;
     std::vector<std::vector<engine_local::SlotSession>>& bslot_ss;
     std::vector<int64_t>& slot_cap;
     bool& slot0_is_solo;

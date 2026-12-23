@@ -41,6 +41,8 @@ int dispatch(Context& context) {
     auto& kv_floor = *context.kv_floor;
     auto& slot_lend_on = *context.slot_lend_on;
     auto& kv_pools = context.kv_pools;
+    auto* const host_kv_pages = context.host_kv_pages;
+    auto* const kv_host = context.kv_host;
     auto& bslot_ss = *context.bslot_ss;
     auto& slot_cap = *context.slot_cap;
     auto& slot0_is_solo = *context.slot0_is_solo;
@@ -201,6 +203,8 @@ int dispatch(Context& context) {
             .kv_floor = kv_floor,
             .slot_lend_on = slot_lend_on,
             .kv_pools = kv_pools,
+            .host_kv_pages = host_kv_pages,
+            .kv_host = kv_host,
             .bslot_ss = bslot_ss,
             .slot_cap = slot_cap,
             .slot0_is_solo = slot0_is_solo,

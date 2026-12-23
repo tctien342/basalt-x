@@ -911,8 +911,8 @@ private:
     /// The running totals behind a window's time (core/window_parts.hpp), over both verifier chains.
     bool window_parts(basalt::core::WindowParts& p) const;
     bool sleep_cache(bool down, int64_t& slots, std::string& e);
-    /// A deep SLEEP after sleep_cache(true): the experts' RAM copy and the prompt split's hand-off buffers go back to the
-    /// OS (the bytes); before the WAKE's sleep_cache(false) all of it comes back, the copy read from the model file.
+    /// A deep SLEEP after sleep_cache(true): the experts' RAM copy, the prompt split's hand-off buffers and the free pages of
+    /// the host KV pool go back to the OS (the bytes); before the WAKE's sleep_cache(false) all of it comes back, the copy read from the model file.
     uint64_t release_host();
     bool restore_host(std::string& e);
     std::vector<std::pair<basalt::prefill::Prefill*, int64_t>> hand_released_;   ///< the rows restore_host reserves again

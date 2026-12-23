@@ -10,6 +10,8 @@
 #include "../../../program/tokenizer/unicode_flags.hpp"
 #include "../../../program/cli/tokens.hpp"
 
+#include <thread>
+
 namespace basalt::models::qwen4exp::serve {
 
 int64_t Engine::gpu_slots() const {
@@ -230,13 +232,24 @@ uint64_t Engine::release_host() {
     };
     release_hand(sp);
     for (const auto& st : pstages) release_hand(st->sp);
+    const uint64_t kv = host_kv_pages != nullptr && kv_host != nullptr ? kv_host->release(*host_kv_pages) : 0;
     basalt::log::info("basalt serve", "SLEEP: given back to the OS: %.2f GiB of the experts' RAM copy, %.2f GiB of the prompt "
-                      "split's hand-off buffers", (double) experts / 1073741824.0, (double) hand / 1073741824.0);
-    return experts + hand;
+                      "split's hand-off buffers, %.2f GiB of the host KV pool", (double) experts / 1073741824.0,
+                      (double) hand / 1073741824.0, (double) kv / 1073741824.0);
+    return experts + hand + kv;
 }
 
 bool Engine::restore_host(std::string& e) {
-    if (!src.refill_complement(e)) return false;
+    std::string kv_err;
+    bool kv = true;
+    std::thread pool([&] { kv = kv_host == nullptr || kv_host->restore(kv_err); });   // beside the read: other memory, no file
+    const bool experts = src.refill_complement(e);
+    pool.join();
+    if (!experts) return false;
+    if (!kv) {
+        e = kv_err;
+        return false;
+    }
     for (const auto& [p, rows] : hand_released_)
         if (!p->reserve_hand_off(rows, e)) return false;
     hand_released_.clear();
