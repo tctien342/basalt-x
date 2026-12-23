@@ -275,14 +275,14 @@ class TrainCenter:
         return next((j for j in reversed(self.store.jobs()) if is_pack(j) and j["data"]["of"] == source), None)
 
     def pack_plan(self, source: str, names: int) -> dict:
-        """What the page says before a pack is trained: {"seconds": None when not measured, "job": its newest job, "why": it cannot be}."""
+        """What the page says before a pack is trained: {"seconds": None when not measured, "job": its newest job, "why": it cannot be, "beside": the engine answers meanwhile}."""
         job = self._pack_job(source)
         try:
             self._packs()
             why = None
         except Conflict as exc:
             why = str(exc)
-        return {"seconds": settings.pack_seconds(names), "job": job and self.summary(job), "why": why, "night": self.store.queue_settings()}
+        return {"seconds": settings.pack_seconds(names), "job": job and self.summary(job), "why": why, "night": self.store.queue_settings(), "beside": self.runner.loan.offered()}
 
     def pack_waits(self, source: str) -> bool:
         """Whether a job for this pack could be made or renewed now: none is at work or half done, and the model takes packs."""
@@ -666,7 +666,7 @@ class TrainCenter:
             return done["told"]
         tmp = folder / "made.jsonl.tmp"
         try:
-            lent, served = self.scripts.lent(script)
+            lent, served = self.scripts.lent(script, folder / "blocks")
             told = aside.call("serve.train.sources:made", {"raw": str(folder / "raw.jsonl"), "out": str(tmp), "limit": limit, "lent": lent}, served)
             os.replace(tmp, folder / "made.jsonl")
         finally:
@@ -684,6 +684,17 @@ class TrainCenter:
                 raise st.Invalid({"repo": '"owner/name" of a Hugging Face dataset, or a job'})
             return prepare.hub_key("lora", want["repo"], want.get("config"), want.get("split")), data and data.get("script")
         return f"lora:job:{place['job']}", data.get("script")
+
+    def script_folder(self, place: dict):
+        """Where the blocks of a job's script keep what they made; None for a dataset."""
+        return self.store.folder(str(place["job"])) / "data" / "blocks" if "job" in place else None
+
+    def script_again(self, place: dict) -> None:
+        """The job's data are prepared again as they were, though nothing changed."""
+        job = self._adapter(self._job(str(place["job"])))
+        data = job["data"]
+        (self.store.folder(job["id"]) / "data" / "made.json").unlink(missing_ok=True)
+        self.prepare(job["id"], {"script": data["script"], "limit": data["limit"], "eval_share": data["eval_share"]})
 
     def script_rows(self, place: dict) -> tuple[list[dict], object]:
         """(rows to try a script on, what our checks say of what it makes)."""

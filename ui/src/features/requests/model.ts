@@ -119,6 +119,52 @@ export function rowState(r: Rec, slot?: SlotRow, ended?: MetricsRequest): RowSta
   return end && end.word !== "Finished" && end.word !== "Tool call" ? { ...end, busy: false } : { word: "Done", tone: "neutral", busy: false }
 }
 
+/* ---------- its way through the engine ---------- */
+
+export interface Stage {
+  key: "waiting" | "reading" | "thinking" | "writing"
+  /** `none`: this request had or has no such stage. */
+  state: "done" | "now" | "next" | "none"
+  seconds: number | null
+  /** 0..1 of the prompt, while it is read. */
+  part: number | null
+  tokens: number | null
+}
+
+/** Until the first token: the time it waited and the time its prompt was read. Null where the engine did not say. */
+function before(r: Rec): { waited: number | null; read: number | null } {
+  const { read } = counts(r), first = r.first_token_s
+  return { read, waited: isNum(first) && read !== null ? Math.max(0, first - read) : null }
+}
+
+const writes = (r: Rec, slot?: SlotRow) => r.state === "generating" || (r.state === "queued" && slot?.state === "decoding")
+
+/** The four stages of a request. How long it thought and how long it wrote is not measured apart, so these two have tokens only. */
+export function journey(r: Rec, slot: SlotRow | undefined, now: number): Stage[] {
+  const c = counts(r), live = isLive(r), { waited, read } = before(r), said = !!r.output || !!r.tool_calls?.length
+  const at = !live ? 4 : writes(r, slot) ? (r.reasoning && !said ? 2 : 3) : slot?.state === "prefill" ? 1 : 0
+  const thought = !!r.reasoning || !!c.thinking
+  const stage = (i: number, key: Stage["key"], more: Partial<Stage>): Stage => ({ key, state: i < at ? "done" : i === at ? "now" : "next", seconds: null, part: null, tokens: null, ...more })
+  const list = [
+    stage(0, "waiting", { seconds: at === 0 ? took(r, now) : waited }),
+    stage(1, "reading", { seconds: read, part: at === 1 && slot?.prompt_tokens ? Math.min(1, (slot.prefill_done ?? 0) / slot.prompt_tokens) : null }),
+    stage(2, "thinking", { tokens: live ? (at === 2 ? slot?.generated ?? null : null) : c.thinking }),
+    stage(3, "writing", { tokens: live ? (at === 3 ? slot?.generated ?? null : null) : c.out === null ? null : c.out - (c.thinking ?? 0) }),
+  ]
+  if (at > 2 && !thought) list[2].state = "none"
+  if (at === 4 && !said && c.out === c.thinking) list[3].state = "none"
+  return list
+}
+
+/** Where the time went so far, in seconds: waiting, reading, answering. */
+export function spans(r: Rec, slot: SlotRow | undefined, now: number): [Stage["key"], number][] {
+  const total = took(r, now), { waited, read } = before(r), first = r.first_token_s
+  if (r.state === "error") return []
+  if (isLive(r) && !writes(r, slot)) return [[slot?.state === "prefill" ? "reading" : "waiting", total]]
+  if (!isNum(first)) return [["writing", total]]
+  return waited === null ? [["waiting", first], ["writing", Math.max(0, total - first)]] : [["waiting", waited], ["reading", read!], ["writing", Math.max(0, total - first)]]
+}
+
 /* ---------- the list ---------- */
 
 export type Filter = "all" | "running" | "failed"

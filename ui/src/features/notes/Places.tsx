@@ -3,6 +3,7 @@ import { Link } from "react-router"
 import { cn } from "cn"
 
 import type { NotesOverview } from "@/api/types"
+import { Glider, Roll } from "@/components/motion"
 import { Select } from "@/components/ui/fields"
 import { Meter } from "@/components/ui/meter"
 import { bytes, int } from "@/lib/format"
@@ -28,16 +29,17 @@ interface Props { places: Place[]; active: string; overview: NotesOverview; href
 export function PlaceColumn({ places, active, overview, href }: Props) {
   const stats = overview.stats
   return (
-    <nav aria-label="Projects and views" className="flex min-h-0 flex-col gap-0.5 overflow-y-auto pr-1">
+    <nav aria-label="Projects and views" className="relative flex min-h-0 flex-col gap-0.5 overflow-y-auto pr-1">
+      <Glider className="rounded-md bg-raised" />
       {places.map((p, i) => {
         const on = p.key === active, first = i === 0 || places[i - 1].group !== p.group
         return (
           <Fragment key={p.key}>
             {first && p.group === "project" ? <p className="px-2.5 pt-3 pb-1 text-sm text-fg-3">Projects</p> : null}
             {first && p.group === "view" ? <hr className="my-2 border-line" /> : null}
-            <Link to={href(p)} title={p.title} aria-current={on ? "page" : undefined}
-              className={cn("shrink-0 rounded-md px-2.5 py-1.5", on ? "bg-raised font-medium text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
-              <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 truncate">{p.label}</span><span className="num text-sm font-normal text-fg-3">{int(p.count)}</span></span>
+            <Link to={href(p)} title={p.title} aria-current={on ? "page" : undefined} data-on={on || undefined}
+              className={cn("relative shrink-0 rounded-md px-2.5 py-1.5 transition-colors", on ? "font-medium text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
+              <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 truncate">{p.label}</span><Roll className="text-sm font-normal text-fg-3">{int(p.count)}</Roll></span>
               {p.key === "global" && overview.global ? <GlobalMeter block={overview.global} className="mt-1.5" /> : null}
             </Link>
           </Fragment>

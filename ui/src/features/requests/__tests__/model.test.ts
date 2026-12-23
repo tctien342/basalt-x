@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import type { SlotRow } from "@/api/types"
-import { conversation, copyable, counts, endedOf, filtered, finishOf, parsePartial, rowState, slotOf, type Rec } from "../model"
+import { conversation, copyable, counts, endedOf, filtered, finishOf, journey, parsePartial, rowState, slotOf, spans, type Rec } from "../model"
 
 const rec = (extra: Partial<Rec> = {}): Rec => ({ id: "a1", path: "/v1/responses", model: "m-base", state: "completed", started_at: 1000, ...extra })
 
@@ -97,5 +97,27 @@ describe("counts, states and the engine's own records", () => {
     expect(copyable(rec({ reasoning: "r" }), "conversation")).toEqual({ what: "thinking", text: "r" })
     expect(copyable(rec({ tool_calls: [{ name: "ls", arguments: "{}" }] }), "conversation")).toEqual({ what: "tool calls", text: "ls\n{}" })
     expect(copyable(rec({ input: "i" }), "request")).toEqual({ what: "request", text: "i" })
+  })
+})
+
+describe("the way through the engine", () => {
+  const states = (r: Rec, slot?: object) => journey(r, slot as SlotRow, 1010).map((s) => s.state)
+  const live = (extra: Partial<Rec> = {}) => rec({ state: "queued", ...extra })
+
+  it("follows a running request", () => {
+    expect(states(live())).toEqual(["now", "next", "next", "next"])
+    const reading = journey(live(), { state: "prefill", prompt_tokens: 200, prefill_done: 50 } as SlotRow, 1010)
+    expect([reading.map((s) => s.state), reading[1].part]).toEqual([["done", "now", "next", "next"], 0.25])
+    expect(states(live({ state: "generating", reasoning: "hm" }))).toEqual(["done", "done", "now", "next"])
+    expect(states(live({ state: "generating", reasoning: "hm", output: "a" }))).toEqual(["done", "done", "done", "now"])
+    expect(states(live({ state: "generating", output: "a" }))).toEqual(["done", "done", "none", "now"])
+  })
+
+  it("says what a finished one took, and nothing the engine did not measure", () => {
+    const r = rec({ wallclock_s: 10, first_token_s: 3, output: "a", timings: { prompt_ms: 2000 }, usage: { completion_tokens: 90, completion_tokens_details: { reasoning_tokens: 60 } } })
+    expect(journey(r, undefined, 0).map((s) => [s.state, s.seconds, s.tokens])).toEqual([["done", 1, null], ["done", 2, null], ["done", null, 60], ["done", null, 30]])
+    expect(spans(r, undefined, 0)).toEqual([["waiting", 1], ["reading", 2], ["writing", 7]])
+    expect(spans(rec({ state: "error", wallclock_s: 1 }), undefined, 0)).toEqual([])
+    expect(journey(rec({ wallclock_s: 10 }), undefined, 0)[0].seconds).toBeNull()
   })
 })

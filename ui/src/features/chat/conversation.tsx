@@ -1,52 +1,57 @@
-// The conversation as both the page and the quick chat show it. Finished messages are memoised: a streaming reply
-// re-renders only <LiveReply/>.
+// The conversation as both the page and the quick chat show it. Finished messages are memoised. The row being written has the key
+// its message will have, so nothing is drawn anew when it is finished: a streaming reply re-renders only that row.
 import "./chat.css"
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import {
-  IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconArrowUpRight, IconBan, IconBrain, IconCheck,
-  IconChevronRight, IconCopy, IconNotebook, IconPencil, IconRefresh, IconStack2, IconWorld,
+  IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconCheck,
+  IconChevronRight, IconCopy, IconCpu, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconStack2, IconWorld,
 } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { Status } from "@/components/ui/badge"
+import { useEngine } from "@/app/engine"
+import { Progress } from "@/components/motion"
+import { still } from "@/components/motion/clock"
 import { Button, IconButton } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/fields"
 import { Confirm } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { duration, fixed, int } from "@/lib/format"
-import { createView } from "@/lib/md"
+import { useShow } from "@/scene/show"
+import { Orb } from "./orb"
 import { chatStatus } from "./status"
 import { chat, lastUser, useChat, type Message, type ToolCall } from "./store"
+import { createStream } from "./stream"
 import { INVERSE, isObj, type Obj } from "./tools"
+import { running, waiting } from "./waiting"
 import { changedSomething, parse, toolLine } from "./words"
 
-const QUESTIONS = [
-  "What is the engine doing right now?",
-  "How is the graphics card memory used?",
-  "What did the agents note most recently?",
-  "Which model aliases are there, and what does each add?",
+const QUESTIONS: [typeof IconActivity, string][] = [
+  [IconActivity, "What is the engine doing right now?"],
+  [IconCpu, "How is the graphics card memory used?"],
+  [IconNotebook, "What did the agents note most recently?"],
+  [IconStack2, "Which model aliases are there, and what does each add?"],
 ]
 
 export function Conversation({ compact = false }: { compact?: boolean }) {
   useEffect(() => chatStatus.watch(), [])
-  const empty = useChat((s) => !s.messages.length && !s.busy)
+  const busy = useChat((s) => s.busy), empty = useChat((s) => !s.messages.length && !s.busy)
   const question = useChat((s) => s.messages[lastUser(s.messages)])
   const { scroller, content, away, jump, onScroll, hold } = useFollow()
   useLayoutEffect(jump, [question, jump])
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={scroller} onScroll={onScroll} onClickCapture={hold} className={cn("h-full overflow-y-auto", compact ? "px-3.5" : "-mx-4 px-4 md:-mx-6 md:px-6")}>
-        <div ref={content} className={cn("mx-auto flex w-full max-w-184 flex-col gap-1.5 py-3", compact ? "text-base" : "text-lg", empty && "min-h-full justify-center")}>
-          {empty ? <Start /> : <><History /><LiveReply /><Approval /><Ending /></>}
+      <div ref={scroller} onScroll={onScroll} onClickCapture={hold} data-busy={busy || undefined} className={cn("chat-scroll h-full overflow-y-auto", compact ? "px-3.5" : "-mx-4 px-4 md:-mx-6 md:px-6")}>
+        <div ref={content} className={cn("mx-auto flex w-full max-w-184 flex-col gap-1.5 py-5", compact ? "text-base" : "text-lg", empty && "min-h-full justify-center")}>
+          {empty ? <Start compact={compact} /> : <><Rows /><Approval /><Ending /></>}
         </div>
       </div>
-      {away ? <Button size="sm" className="absolute bottom-2 left-1/2 -translate-x-1/2 shadow-float" onClick={jump}><IconArrowDown />Latest</Button> : null}
+      {away ? <Button size="sm" className="arrive absolute inset-x-0 bottom-2 mx-auto w-fit shadow-float" onClick={jump}><IconArrowDown />Latest</Button> : null}
     </div>
   )
 }
 
-/** Keeps the end in view while the reader is there. */
+/** Keeps the end in view while the reader is there. Whoever scrolls up stays where they are. No gliding: it doubled what a streamed answer costs to paint. */
 function useFollow() {
   const scroller = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null)
   const following = useRef(true), top = useRef(0)
@@ -71,16 +76,17 @@ function useFollow() {
   return { scroller, content, away, jump, onScroll, hold }
 }
 
-function Start() {
+function Start({ compact }: { compact: boolean }) {
   return (
-    <div className="py-4 text-base">
-      <h2 className="text-xl font-semibold tracking-tight">Ask about this engine</h2>
-      <p className="mt-1 text-pretty text-fg-3">The chat reads the engine's state, notes, aliases and skills. Note, alias and adapter strength or bits edits are made at once; it asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
-      <ul className="mt-5 divide-y divide-line border-y border-line">
-        {QUESTIONS.map((q) => (
+    <div className="stagger py-2 text-base">
+      <div className="mb-5 flex justify-center"><Orb state="listening" size={compact ? 56 : 84} /></div>
+      <h2 className="text-center text-xl font-semibold tracking-tight">Ask about this engine</h2>
+      <p className="mx-auto mt-1.5 max-w-132 text-center text-sm text-pretty text-fg-3">It reads the engine's state, notes, aliases and skills. It changes notes, aliases and the strength or bits of an adapter at once, until a page or a dataset was read: from then on it asks before every change. It always asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
+      <ul className={cn("mt-6 grid gap-2", !compact && "sm:grid-cols-2")}>
+        {QUESTIONS.map(([Icon, q]) => (
           <li key={q}>
-            <button type="button" onClick={() => void chat.send(q)} className="flex min-h-11 w-full items-center gap-3 rounded-sm px-1 py-2 text-left text-fg-2 transition-colors hover:bg-hover hover:text-fg">
-              <span className="flex-1">{q}</span><IconArrowUpRight aria-hidden="true" className="size-4 shrink-0 text-fg-3" />
+            <button type="button" onClick={() => void chat.send(q)} className="flex h-full min-h-12 w-full items-center gap-3 rounded-md border border-line bg-surface/70 px-3.5 py-2.5 text-left text-fg-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-fg [&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-fg-3">
+              <Icon aria-hidden="true" /><span className="flex-1 text-pretty">{q}</span>
             </button>
           </li>
         ))}
@@ -89,9 +95,13 @@ function Start() {
   )
 }
 
-function History() {
+/** The finished messages, and at the end the row that is still on its way. */
+function Rows() {
   const messages = useChat((s) => s.messages), busy = useChat((s) => s.busy)
+  // which kind of row is on its way; what is in it, that row asks for itself
+  const live = useChat((s) => (!s.live || s.approval ? "" : s.live.tool ? "tool" : "reply"))
   const [confirm, setConfirm] = useState<{ run(): void } | null>(null)
+  const [first] = useState(messages.length)   // what was there when the page opened does not come in again
   const at = lastUser(messages), answer = messages.findLastIndex((m, i) => i > at && m.role === "assistant" && !!m.content && !m.tool_calls)
   const calls = new Map<string, ToolCall>()
   const rows = messages.map((m, i) => {
@@ -101,13 +111,16 @@ function History() {
   })
   const changed = rows.some(({ m, i, call }) => i > at && !!call && changedSomething(call.function.name, m.content))
   // asking again after a change could make the change twice
-  const again = (run: () => void) => (changed ? setConfirm({ run }) : run())
+  const again = (go: () => void) => (changed ? setConfirm({ run: go }) : go())
   return (
     <>
-      {rows.map(({ m, i, call }) =>
-        m.role === "user" ? <Question key={i} text={m.content} again={i === at && !busy ? again : undefined} />
-        : m.role === "tool" ? (call ? <ToolRow key={i} message={m} call={call} /> : null)
-        : <Answer key={i} message={m} last={i === answer && !busy} again={i === answer && !busy ? again : undefined} />)}
+      {[
+        ...rows.map(({ m, i, call }) =>
+          m.role === "user" ? <Question key={i} text={m.content} fresh={i >= first} again={i === at && !busy ? again : undefined} />
+          : m.role === "tool" ? (call ? <ToolRow key={i} message={m} call={call} fresh={i >= first} /> : null)
+          : <Reply key={i} message={m} last={i === answer && !busy} again={i === answer && !busy ? again : undefined} />),
+        live === "tool" ? <ToolRow key={messages.length} fresh /> : live ? <Reply key={messages.length} last={false} /> : null,
+      ]}
       <Confirm open={!!confirm} onOpenChange={(o) => { if (!o) setConfirm(null) }} title="Ask again?" danger={false} action="Ask again"
         description="This answer made changes. They stay in place, and asking again may make them a second time." onConfirm={() => { confirm?.run() }} />
     </>
@@ -136,7 +149,7 @@ async function copy(text: string) {
 }
 
 /** The last question can be edited and sent again. */
-const Question = memo(function Question({ text, again }: { text: string; again?: Again }) {
+const Question = memo(function Question({ text, fresh, again }: { text: string; fresh: boolean; again?: Again }) {
   const [edit, setEdit] = useState<string | null>(null)
   if (edit !== null && again) {
     const submit = (e?: FormEvent) => {
@@ -156,7 +169,7 @@ const Question = memo(function Question({ text, again }: { text: string; again?:
     )
   }
   return (
-    <div className="group flex items-start justify-end gap-1 py-1.5">
+    <div className={cn("group flex items-start justify-end gap-1 py-1.5", fresh && "arrive")}>
       <div className={cn("flex shrink-0 pt-1.5", quiet)}>
         <IconButton label="Copy question" size="sm" onClick={() => void copy(text)}><IconCopy /></IconButton>
         {again ? <IconButton label="Edit question" size="sm" onClick={() => setEdit(text)}><IconPencil /></IconButton> : null}
@@ -166,16 +179,18 @@ const Question = memo(function Question({ text, again }: { text: string; again?:
   )
 })
 
-const Answer = memo(function Answer({ message, last, again }: { message: Message; last: boolean; again?: Again }) {
-  const { content, reasoning_content: reasoning, tool_calls, meta } = message
-  if (!content && !reasoning) return null
+/** A reply: a finished message, or without one the reply that is being written. */
+const Reply = memo(function Reply({ message, last, again }: { message?: Message; last: boolean; again?: Again }) {
+  const live = useChat((s) => (message ? null : s.live))
+  const { content = "", reasoning_content: reasoning = "", tool_calls, meta }: Partial<Message> = message ?? { content: live?.content, reasoning_content: live?.reasoning, meta: { thought: live?.thought } }
+  if (!content && !reasoning) return message ? null : <Waiting />
   return (
-    <div className={cn("group flex min-w-0 flex-col gap-1.5", content && "pb-1")}>
-      {reasoning ? <Thinking text={reasoning} seconds={meta?.thought} /> : null}
-      {content ? <Markdown text={content} /> : null}
+    <div className={cn("group flex min-w-0 flex-col gap-1.5", content ? "pb-1" : "chat-step")}>
+      {reasoning ? <Thinking text={reasoning} seconds={meta?.thought} running={!message && meta?.thought === undefined} /> : null}
+      {content ? <Markdown text={content} writing={!message} /> : null}
       {meta?.partial ? <p className="text-sm text-fg-3">This reply was not finished.</p> : null}
-      {content && !tool_calls ? (
-        <div className={cn("flex flex-wrap items-center gap-x-3", !last && quiet)}>
+      {message && content && !tool_calls ? (
+        <div className={cn("flex min-h-7.5 flex-wrap items-center gap-x-3", !last && quiet)}>
           <div className="-ml-1.5 flex">
             <IconButton label="Copy reply" size="sm" onClick={() => void copy(content)}><IconCopy /></IconButton>
             {again ? <IconButton label="Ask again" size="sm" onClick={() => again(() => void chat.retry())}><IconRefresh /></IconButton> : null}
@@ -187,28 +202,69 @@ const Answer = memo(function Answer({ message, last, again }: { message: Message
   )
 })
 
-/** Model text is untrusted: lib/md only ever builds DOM nodes, and keeps the blocks that did not change. */
-const Markdown = memo(function Markdown({ text }: { text: string }) {
-  const box = useRef<HTMLDivElement>(null), view = useRef<ReturnType<typeof createView>>(null)
-  useLayoutEffect(() => { (view.current ??= createView(box.current!)).update(text) }, [text])
-  return <div ref={box} className="md" />
+/** Nothing has come yet: what the engine is at, and how far the prompt is read. */
+function Waiting() {
+  const { frame } = useEngine(), model = useChat((s) => s.model), show = useShow()
+  const [before] = useState(() => running(frame)), { text, part } = waiting(frame, before, model), known = part !== null
+  return (
+    <div className="flex max-w-88 flex-col gap-2 py-1 text-base text-fg-2">
+      <p role="status" className="flex min-h-7 items-center gap-2.5"><Orb state="reading" size={22} />{text}…{known ? <span className="num ml-auto text-sm text-fg-3" aria-hidden="true">{Math.round(part * 100)}%</span> : null}</p>
+      {known ? <Progress value={part} label={text} className="bg-read" /> : null}
+      {show?.job.state === "paused" ? <p className="flex items-center gap-2 text-sm text-pretty text-fg-3"><IconPlayerPause aria-hidden="true" className="size-4 shrink-0" />The training of “{show.job.name}” stands still meanwhile.</p> : null}
+    </div>
+  )
+}
+
+/** Model text is untrusted: lib/md only ever builds DOM nodes. A growing text is drawn on from where it was. */
+const Markdown = memo(function Markdown({ text, writing = false }: { text: string; writing?: boolean }) {
+  const box = useRef<HTMLDivElement>(null), stream = useRef<ReturnType<typeof createStream>>(null)
+  useLayoutEffect(() => { (stream.current ??= createStream(box.current!)).update(text) }, [text])
+  return <div ref={box} data-writing={writing || undefined} className="md" />
 })
 
 const fold = "flex min-h-7 max-w-full items-center gap-2 rounded-sm text-left text-sm text-fg-3 transition-colors hover:text-fg [&>svg]:size-4 [&>svg]:shrink-0"
 
+/** What a fold shows. It opens and closes in a short move, and what is closed is not in the page. */
+function Fold({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
+  const [kept, setKept] = useState(open), [wide, setWide] = useState(open)
+  if (open && !kept) setKept(true)
+  useEffect(() => {
+    if (open) { const t = requestAnimationFrame(() => setWide(true)); return () => cancelAnimationFrame(t) }
+    setWide(false)
+    const t = setTimeout(() => setKept(false), still() ? 0 : 280)
+    return () => clearTimeout(t)
+  }, [open])
+  if (!open && !kept) return null
+  return <div inert={!open} className={cn("grid transition-[grid-template-rows,opacity] duration-(--t-move) ease-(--ease-out)", wide && open ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0", className)}><div className="min-h-0 overflow-hidden">{children}</div></div>
+}
+
+/** Seconds since this was first shown, for something that may take long. */
+function useSeconds(on: boolean): number {
+  const [began] = useState(Date.now), [now, setNow] = useState(began)
+  useEffect(() => { if (!on) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t) }, [on])
+  return Math.floor((now - began) / 1000)
+}
+
 /** Folded once the thinking is over; open while it runs, until the reader chooses. */
 function Thinking({ text, seconds, running = false }: { text: string; seconds?: number; running?: boolean }) {
   const [choice, setChoice] = useState<boolean | null>(null), box = useRef<HTMLDivElement>(null)
-  const open = choice ?? running
-  useLayoutEffect(() => { if (running && box.current) box.current.scrollTop = box.current.scrollHeight }, [text, running])
+  const open = choice ?? running, so = useSeconds(running)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!running || !el) return
+    el.scrollTop = el.scrollHeight
+  }, [text, running])
   const took = !seconds ? "Thought" : seconds < 60 ? `Thought for ${Math.max(1, Math.round(seconds))} s` : `Thought for ${duration(seconds)}`
   return (
     <div>
-      <button type="button" aria-expanded={open} onClick={() => setChoice(!open)} className={fold}>
+      <button type="button" aria-expanded={open} onClick={() => setChoice(!open)} className={cn(fold, running && "text-fg-2")}>
+        {running ? <Orb state="thinking" size={18} className="-ml-px" /> : <IconBrain aria-hidden="true" />}
+        <span className="num">{running ? `Thinking${so > 1 ? `, ${so} s` : "…"}` : took}</span>
         <IconChevronRight aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
-        <span className={cn(running && "pulse-dot")}>{running ? "Thinking…" : took}</span>
       </button>
-      {open ? <div ref={box} className={cn("mt-1 ml-2 border-l border-line pl-4 text-base text-fg-2", running && "max-h-40 overflow-y-auto")}><Markdown text={text} /></div> : null}
+      <Fold open={open} className="pl-6">
+        <div ref={box} className={cn("mt-1 border-l border-line pl-4 text-base text-fg-2", running && "max-h-40 overflow-y-auto")}><Markdown text={text} writing={running} /></div>
+      </Fold>
     </div>
   )
 }
@@ -252,22 +308,39 @@ function Pages({ name, result }: { name: string; result: Obj }) {
   )
 }
 
-/** One finished call: a line in words; its input and result on demand; Undo where the change has a way back. */
-const ToolRow = memo(function ToolRow({ message, call }: { message: Message; call: ToolCall }) {
-  const [open, setOpen] = useState(false), [undoing, setUndoing] = useState(false)
-  const { name, arguments: args } = call.function, result = parse(message.content)
-  const line = toolLine(name, args, result), undone = message.meta?.undone, last = line.text.lastIndexOf(" ") + 1
-  const reversible = line.tone === "ok" && ((name.startsWith("note_") && typeof result.batch === "string") || (name === "change_setting" && !!INVERSE[String(parse(args).setting)])
+const NONE: ToolCall = { id: "", type: "function", function: { name: "", arguments: "" } }
+
+/** One call: a line in words while it runs and after it; its input and result on demand; Undo where the change has a way back. Without a message it is the call at work. */
+const ToolRow = memo(function ToolRow({ message, call: given, fresh }: { message?: Message; call?: ToolCall; fresh: boolean }) {
+  const live = useChat((s) => (message ? null : s.live)), call = given ?? live?.tool ?? NONE, busy = !message
+  const [open, setOpen] = useState(false), [undoing, setUndoing] = useState(false), so = useSeconds(busy)
+  const { name, arguments: args } = call.function, result = parse(message?.content ?? "")
+  const line = toolLine(name, args, busy ? null : result), undone = message?.meta?.undone, last = line.text.lastIndexOf(" ") + 1
+  const reversible = !busy && line.tone === "ok" && ((name.startsWith("note_") && typeof result.batch === "string") || (name === "change_setting" && !!INVERSE[String(parse(args).setting)])
     || (name === "set_lora" && !!result.old) || (name === "set_engine_settings" && !!result.undo) || (name === "set_training_config" && isObj(result.old) && Object.keys(result.old).length > 0))
   const undo = async () => {
     setUndoing(true)
-    try { await chat.undo(message) } catch (e) { toast(`Undo failed: ${(e as Error).message}`, { tone: "err" }) } finally { setUndoing(false) }
+    try { await chat.undo(message!) } catch (e) { toast(`Undo failed: ${(e as Error).message}`, { tone: "err" }) } finally { setUndoing(false) }
+  }
+  if (busy) {
+    const facts = [live?.of && live.of > 1 ? `${live.nth} of ${live.of}` : "", so > 1 ? `${so} s` : ""].filter(Boolean).join(", ")
+    return (
+      <div className="chat-step arrive text-base">
+        <p role="status" className="flex min-h-7.5 items-start gap-2 py-1 text-fg">
+          <Orb state="tool" size={18} className="-ml-px mt-0.5" /><span className="min-w-0 [overflow-wrap:anywhere]">{line.text}</span>
+          {facts ? <span aria-hidden="true" className="num ml-auto shrink-0 text-sm text-fg-3">{facts}</span> : null}
+        </p>
+      </div>
+    )
   }
   return (
-    <div className="text-base">
+    <div className="chat-step text-base">
       <div className="flex items-start gap-2">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(fold, "items-start py-1 text-base text-fg-2 [&>svg]:mt-[3px] [&_svg]:size-4", line.tone === "failed" && "text-err hover:text-err")}>
-          {line.tone === "failed" ? <IconAlertTriangle aria-hidden="true" /> : line.tone === "declined" ? <IconBan aria-hidden="true" /> : <span aria-hidden="true" className="mt-[3px] shrink-0 text-fg-3">{toolIcon(name)}</span>}
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(fold, "items-start py-1 text-base text-fg-2 [&>svg]:mt-[3px] [&_svg]:size-4", line.tone === "failed" && "text-err hover:text-err", fresh && line.tone === "failed" && "shake")}>
+          <span aria-hidden="true" className={cn("relative mt-[3px] shrink-0", line.tone !== "failed" && "text-fg-3")}>
+            {fresh && line.tone === "ok" ? <i className="burst absolute -inset-0.5 rounded-full border border-ok" /> : null}
+            {line.tone === "failed" ? <IconAlertTriangle /> : line.tone === "declined" ? <IconBan /> : toolIcon(name)}
+          </span>
           <span className="min-w-0 [overflow-wrap:anywhere]">
             {line.text.slice(0, last)}
             {/* the fold mark never wraps alone */}
@@ -278,37 +351,24 @@ const ToolRow = memo(function ToolRow({ message, call }: { message: Message; cal
       </div>
       <Pages name={name} result={result} />
       {undone ? <p role="status" className="flex items-center gap-2 pl-6 text-sm text-fg-3"><IconCheck aria-hidden="true" className="size-4" />{undone}</p> : null}
-      {open ? (
-        <div className="mt-1.5 grid gap-2 pl-6">
+      <Fold open={open} className="pl-6">
+        <div className="mt-1.5 grid gap-2">
           {args && args !== "{}" ? <Code label={`${name} was asked with`} text={pretty(args)} /> : null}
           <Code label={args && args !== "{}" ? "Result" : `${name} answered`} text={pretty(message.content)} />
         </div>
-      ) : null}
+      </Fold>
     </div>
   )
 })
-
-function LiveReply() {
-  const live = useChat((s) => s.live), waiting = useChat((s) => !!s.approval)
-  if (!live || waiting) return null
-  if (live.tool) return <Status tone="ember" live className="text-base text-fg-2">{toolLine(live.tool.function.name, live.tool.function.arguments, null).text}</Status>
-  if (!live.content && !live.reasoning) return <Status tone="ember" live className="min-h-7 text-base text-fg-3">Waiting for the engine…</Status>
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {live.reasoning ? <Thinking text={live.reasoning} seconds={live.thought} running={live.thought === undefined} /> : null}
-      {live.content ? <Markdown text={live.content} /> : null}
-    </div>
-  )
-}
 
 function Approval() {
   const change = useChat((s) => s.approval)
   const [shown, setShown] = useState(false)
   if (!change) return null
   return (
-    <section aria-label="Approval needed" className="my-2 rounded-lg bg-raised p-4 text-base">
-      <Status tone="warn" className="text-sm font-medium text-warn">Waiting for your approval</Status>
-      <p role="alert" className="mt-1.5 text-pretty">{change.what}</p>
+    <section aria-label="Approval needed" className="arrive-plate my-2 hud hud-solid p-4 text-base [--tick:linear-gradient(var(--warn),var(--warn))]">
+      <p className="flex items-center gap-2.5 font-medium text-warn"><Orb state="approval" size={26} />Waiting for your approval</p>
+      <p role="alert" className="mt-2.5 text-lg text-pretty">{change.what}</p>
       {change.details?.length ? <ul className="mt-2 divide-y divide-line text-sm text-fg-2">{change.details.map((d, i) => <li key={i} className="py-1.5 [overflow-wrap:anywhere]">{d}</li>)}</ul> : null}
       {change.code?.map((c) => <div key={c.label} className="mt-2"><Code label={c.label} text={c.text} /></div>)}
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -318,7 +378,7 @@ function Approval() {
           <IconChevronRight aria-hidden="true" className={cn("transition-transform", shown && "rotate-90")} />Exact request
         </button> : null}
       </div>
-      {shown && change.path ? <pre className="mt-2 overflow-x-auto rounded-md bg-surface px-3 py-2 font-mono text-xs">{`POST ${change.path}\n${JSON.stringify(change.body)}`}</pre> : null}
+      {shown && change.path ? <pre className="mt-2 overflow-x-auto rounded-md bg-raised px-3 py-2 font-mono text-xs">{`POST ${change.path}\n${JSON.stringify(change.body)}`}</pre> : null}
     </section>
   )
 }

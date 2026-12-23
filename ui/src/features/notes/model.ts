@@ -248,5 +248,15 @@ export function dreamLine(d: DreamState, last: DreamRun | null | undefined, now 
   return next ? `${ran} · next ${next}` : ran
 }
 
+/** The steps of a run in their order (serve/dream.py), as somebody watching would say them. */
+export const DREAM_STAGES = ["Sorting", "Duplicates", "Projects", "Tags", "Global block"]
+const STEPS = ["taxonomy", "duplicates", "category", "tags", "global"]
+
+/** Where a running dream is: `at` is -1 while it only starts. */
+export function dreamStage(step: string | null | undefined): { at: number; detail: string; paused: boolean } {
+  const paused = !!step?.includes("(paused"), [word = "", ...rest] = (step ?? "").replace(/ \(.*/, "").split(" "), at = STEPS.indexOf(word)
+  return { at, detail: word === "category" && rest.length ? catLabel(rest.join(" ")) : "", paused }
+}
+
 /** Did the open note change since this copy was taken? */
 export const changedElsewhere = (base: NoteSummary, now: NoteDetail | undefined) => !!now && (now.revs !== base.revs || now.updated !== base.updated || now.deleted !== base.deleted)

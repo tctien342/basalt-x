@@ -83,15 +83,42 @@ describe("training view", () => {
   })
   it("prepares an uploaded file with the owner's script instead of columns", async () => {
     const text = "def prepare(row): return row", last = { sha: "s", at: 1, error: null, in: 1, out: 1, left_out: 0, failed: 0, errors: [], check: { kept: 1, dropped: {}, why: null }, rows: [] }
-    reads["/v1/scripts?for=lora&repo=o%2Fx&config=default&split=train"] = { version: 1, text, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
+    reads["/v1/scripts?for=lora&repo=o%2Fx&config=default&split=train"] = { version: 1, blocks: [{ id: "b1", name: "", text, workers: 8 }], batch: { min: 0, max: 9, default: 0 }, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
     reads["/v1/train/jobs/a"] = detail("a", { state: "draft", data: { source: "hf", repo: "o/x" } })
     answers["/v1/train/data/inspect"] = { configs: ["default"], splits: ["train"], columns: ["q", "a"], rows: 9, preview: [], revision: "abcdef0123" }
     open("/models/training/a?step=data")
     await click(await screen.findByRole("button", { name: "Inspect" }))
-    await click(await screen.findByRole("button", { name: "Prepare with Python" }))
-    await click(await screen.findByRole("button", { name: "Use this script" }))
+    await click(await screen.findByRole("button", { name: "Prepare with blocks" }))
+    await click(await screen.findByRole("button", { name: "Use these blocks" }))
     await click(button("Prepare data"))
-    expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/a/data", body: { script: { text, workers: 8 }, eval_share: 0.1 } })
+    expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/a/data", body: { script: { blocks: [{ id: "b1", name: "", text, workers: 8 }] }, eval_share: 0.1 } })
+  })
+  it("goes through the steps one by one: a job without a test set does not open at its review", async () => {
+    reads["/v1/train"] = overview([summary("steps")])
+    reads["/v1/train/jobs/steps"] = detail("steps", { prompts: [] })
+    open("/models/training/steps")
+    expect((await screen.findByRole("button", { name: /Test set/, current: "step" }))).toBeDefined()
+  })
+  it("keeps a dataset that was looked at, and names what is not learnt from", async () => {
+    reads["/v1/train"] = overview([summary("looked")])
+    reads["/v1/train/jobs/looked"] = detail("looked", { state: "draft", data: { source: "none" } })
+    const seen = { configs: ["default"], splits: ["test", "train"], columns: ["instruction", "context", "response", "category"], rows: 9, preview: [{ instruction: "Who?", context: "Mira wrote it", response: "Mira" }], revision: "abcdef0123" }
+    answers["/v1/train/data/inspect"] = seen
+    answers["/v1/train/jobs/looked/edit"] = {}
+    open("/models/training/looked?step=data")
+    fireEvent.change(await screen.findByLabelText("Dataset"), { target: { value: "o/x" } })
+    await click(button("Inspect"))
+    expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/looked/edit", body: { data: { source: "hf", repo: "o/x", config: "default", split: "train", revision: "abcdef0123" } } })
+    expect(screen.getByText(/Not learnt from/).textContent).toContain("context, category. context looks like the text a prompt is about")
+    await click(button("Put it behind the prompt"))
+    expect((screen.getByLabelText("Text it is about (optional)") as HTMLSelectElement).value).toBe("context")
+    expect(screen.getByRole("list", { name: "The first rows as chats" }).textContent).toContain("Mira wrote it")
+    await click(button("Prepare data"))
+    expect(writes.at(-1)!.body).toMatchObject({ mapping: { user: "instruction", input: "context", assistant: "response" } })
+    cleanup(); writes.length = 0; reads["/v1/train"] = overview([summary("again")])
+    reads["/v1/train/jobs/again"] = detail("again", { state: "draft", data: { source: "hf", repo: "o/x", config: "default", split: "train" } })
+    open("/models/training/again?step=data")
+    expect(await screen.findByText(/Not learnt from/)).toBeDefined()
   })
   it("starts or queues from the review", async () => {
     reads["/v1/train"] = overview([summary("a")])

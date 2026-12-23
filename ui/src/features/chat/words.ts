@@ -113,12 +113,12 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "set_alias_packs": return ["Waiting to change the packs of an alias", `change the packs of ${String(a.alias ?? "")}`, `Changed the packs of ${String(a.alias ?? "")}`]
     case "set_job_model": return ["Waiting to change who does a job", "change who does a job", `Changed who does ${String(a.job)}`]
     case "write_learning_text": return ["Waiting to write learning text", `write the learning text of ${id}`, `Started the learning text of ${String(r.name ?? id)}`]
-    case "script_read": return ["Reading the script", "read the script", `Read the script and ${count(r.rows, "row")}`]
+    case "script_read": return ["Reading the blocks", "read the blocks", `Read ${count(r.blocks, "code block")} and ${count(r.rows, "row")}`]
     case "script_write": {
       const moved = Array.isArray(r.changed) ? r.changed.map(String) : []
-      return ["Changing the page", "change the script", [r.version !== undefined ? "Changed the script" : "", moved.length ? `Changed ${moved.join(", ")}` : ""].filter(Boolean).join(". ") || "Changed nothing"]
+      return ["Changing the page", "change the blocks", [r.version !== undefined ? "Changed the blocks" : "", moved.length ? `Changed ${moved.join(", ")}` : ""].filter(Boolean).join(". ") || "Changed nothing"]
     }
-    case "script_try": return ["Trying the script on some rows", "try the script", `Tried the script: ${String(r.counts ?? "")}`]
+    case "script_try": return ["Trying the blocks on some rows", "try the blocks", `Tried the blocks: ${String(r.counts ?? r.error ?? "")}`]
     case "list_skills": return ["Looking up skills", "look up skills", `Looked up ${count(r.skills, "skill")}`]
     case "add_skill": return ["Adding a skill", "add the skill",
       Array.isArray(r.choices) ? `Found ${count(r.choices, "skill")} to choose from` : `Added ${Array.isArray(r.added) ? count(r.added, "skill") : "a skill"}`]
