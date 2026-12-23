@@ -15,6 +15,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from serve import ROOT
+from serve.engine.errors import EngineDied
 from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.router import Router
@@ -289,6 +290,31 @@ class Requests(Base):
         self.assertEqual(answers, [200])
         self.wait_state(ident, "done")                               # and the job runs once the engine is idle again
         self.assertEqual(self.engine.sleeps, 1)                      # the first one was refused, not undone after it
+
+    def test_an_engine_that_dies_going_to_sleep_is_started_anew_for_the_next_request(self):
+        self.idle_minutes(0.02)
+        self.fake = {"step_s": 0.05}
+        ident = self.job(max_steps=40)
+        up, starts = [True], []
+
+        def dies():
+            self.engine.on_sleep = lambda: None
+            up[0] = False
+            raise EngineDied("the engine ended")
+
+        def restart(tries=3):
+            self.assertEqual(self.center.runner.state_of(ident).get("phase"), "paused")   # off the cards first
+            starts.append(tries)
+            up[0] = True
+
+        self.engine.on_sleep = dies
+        with mock.patch.object(self.engine, "alive", side_effect=lambda: up[0]), \
+                mock.patch.object(self.engine, "restart", side_effect=restart, create=True):
+            self.center.act(ident, "start")
+            self.wait_step(ident)                                    # a dead engine holds no card: the job runs
+            self.assertEqual(self.chat()[0], 200)
+            self.assertEqual(len(starts), 1)
+            self.wait_state(ident, "done")
 
     def test_many_requests_at_once_are_all_served(self):
         self.idle_minutes(5)
