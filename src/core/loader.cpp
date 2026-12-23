@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -183,6 +184,24 @@ void LoadPlan::add(LoadItem it) {
 
 void LoadPlan::after_reads(std::function<bool(std::string&)> step) { steps_.push_back(std::move(step)); }
 
+void LoadPlan::lock_beside(std::function<void()> start, std::function<bool(const void*, uint64_t)> wait) {
+    lock_start_ = std::move(start);
+    lock_wait_ = std::move(wait);
+}
+
+void LoadPlan::read_once() {
+    std::map<std::pair<int, uint64_t>, const LoadItem*> hosts;   // the host reads by file and offset
+    for (const LoadItem& it : items_)
+        if (it.from == nullptr && it.host != nullptr && it.conv == Conv::Copy) hosts.emplace(std::make_pair(it.file, it.off), &it);
+    for (LoadItem& it : items_) {
+        if (it.from != nullptr || it.dev == nullptr || it.conv != Conv::Copy) continue;
+        auto at = hosts.upper_bound({it.file, it.off});
+        if (at == hosts.begin()) continue;
+        const LoadItem& h = *(--at)->second;
+        if (h.file == it.file && it.off + it.bytes <= h.off + h.bytes) it.from = h.host + (it.off - h.off);
+    }
+}
+
 void LoadPlan::append(const LoadPlan& other) {
     steps_.insert(steps_.end(), other.steps_.begin(), other.steps_.end());
     for (LoadItem it : other.items_) {
@@ -298,7 +317,8 @@ struct DevState {
 }  // namespace
 
 struct Loader::Impl {
-    int threads;
+    int threads;        // the workers that also copy to the cards
+    int host_readers;   // more that only read into host memory
     std::map<std::string, FileHandle> files;   // by path, or "fd:<n>"
     std::vector<std::unique_ptr<Worker>> workers;
     bool pinned = false;
@@ -309,7 +329,7 @@ struct Loader::Impl {
     std::atomic<uint64_t> buffered_bytes{0};   // bytes that were read the ordinary way after all
     std::vector<std::map<int, DevState>> streams;   // per worker, its copy stream on each device it wrote to
 
-    explicit Impl(int t) : threads(std::max(1, t)), streams((size_t) std::max(1, t)) {}
+    Impl(int t, int readers) : threads(std::max(1, t)), host_readers(std::max(0, readers)), streams((size_t) std::max(1, t)) {}
 
     // worker `wi`'s stream on device `d`, made on first use
     DevState* stream(int wi, int d) {
@@ -449,7 +469,7 @@ struct Loader::Impl {
     }
 };
 
-Loader::Loader(int threads) : impl_(new Impl(threads)) {}
+Loader::Loader(int threads, int host_readers) : impl_(new Impl(threads, host_readers)) {}
 
 bool Loader::prepare(const std::vector<int>& devices, std::string& err) {
     int prev = 0;
@@ -514,6 +534,75 @@ bool read_direct(const FileHandle& f, uint8_t* dst, uint64_t pos, uint64_t n, st
     return false;
 }
 
+// The copies to a card that run beside the reads: each from host memory that `reads` (host reads) fill whole, released by
+// the last of them to land.  Workers take the released ones in that order.
+class CopiesBeside {
+public:
+    // moves the copies it takes from `copies` to tasks()
+    CopiesBeside(const std::vector<LoadItem>& items, const std::vector<Task>& reads, std::vector<Task>& copies) : feeds_(reads.size()) {
+        struct Range { const uint8_t *lo, *hi; size_t read; };
+        std::vector<Range> filled;
+        for (size_t i = 0; i < reads.size(); ++i) {
+            const LoadItem& it = items[reads[i].item];
+            const uint8_t* lo = it.host + conv_out_bytes(it.conv, reads[i].off);
+            filled.push_back({lo, lo + conv_out_bytes(it.conv, reads[i].len), i});
+        }
+        std::sort(filled.begin(), filled.end(), [](const Range& a, const Range& b) { return a.lo < b.lo; });
+        std::vector<Task> rest;
+        for (const Task& t : copies) {
+            const LoadItem& it = items[t.item];
+            const uint8_t *lo = it.from + t.off, *hi = lo + t.len, *at = lo;
+            auto r = filled.end();
+            if (it.dev != nullptr && it.from_device < 0) {
+                r = std::upper_bound(filled.begin(), filled.end(), lo, [](const uint8_t* p, const Range& x) { return p < x.lo; });
+                if (r != filled.begin()) --r;
+            }
+            const auto first = r;
+            for (; r != filled.end() && r->lo <= at && at < hi; ++r) at = std::max(at, r->hi);
+            if (at < hi) {   // not all of it is read here: after the reads, as in any plan
+                rest.push_back(t);
+                continue;
+            }
+            for (auto f = first; f != r; ++f) feeds_[f->read].push_back(tasks_.size());
+            waits_.push_back((int) (r - first));
+            tasks_.push_back(t);
+        }
+        copies.swap(rest);
+    }
+    const std::vector<Task>& tasks() const { return tasks_; }
+    void landed(size_t read) {
+        if (feeds_[read].empty()) return;
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const size_t c : feeds_[read])
+            if (--waits_[c] == 0) ready_.push_back(c);
+        cv_.notify_all();
+    }
+    // the next released copy, or none (tasks().size()); `wait`: none only when every copy is taken or the run stopped
+    size_t take(bool wait) {
+        std::unique_lock<std::mutex> lk(mu_);
+        if (wait) cv_.wait(lk, [&] { return taken_ < ready_.size() || taken_ == tasks_.size() || stopped_; });
+        if (stopped_ || taken_ == ready_.size()) return tasks_.size();
+        const size_t c = ready_[taken_++];
+        if (taken_ == tasks_.size()) cv_.notify_all();
+        return c;
+    }
+    void stop() {
+        std::lock_guard<std::mutex> lk(mu_);
+        stopped_ = true;
+        cv_.notify_all();
+    }
+
+private:
+    std::vector<Task> tasks_;
+    std::vector<std::vector<size_t>> feeds_;   // per read, the copies that take bytes of it
+    std::vector<int> waits_;                   // per copy, its reads that have not landed
+    std::vector<size_t> ready_;                // released copies in order, the first `taken_` taken
+    size_t taken_ = 0;
+    bool stopped_ = false;
+    std::mutex mu_;
+    std::condition_variable cv_;
+};
+
 }  // namespace
 
 bool Loader::run(const LoadPlan& plan, std::string& err) {
@@ -546,12 +635,17 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     std::vector<Task> rounds[2], host_reads;
     uint64_t piece = 0, out_piece = 0, device_bytes = 0;
     size_t last_card_item = 0;   // the plan's last card read: RAM reads queued before it may run beside the card reads
+    bool card_reads = false;
     for (size_t i = 0; i < items.size(); ++i)
-        if (items[i].from == nullptr && items[i].dev != nullptr) last_card_item = i;
+        if (items[i].from == nullptr && items[i].dev != nullptr) { last_card_item = i; card_reads = true; }
+    const bool lock_beside = plan.lock_start() != nullptr;
+    // beside card reads RAM is filled early only where its pages are taken already (locked beside the reads)
+    const bool host_readers = m.host_readers > 0 && (lock_beside || !card_reads);
+    const uint64_t chunk = host_readers ? kChunk / 4 : kChunk;   // more workers, smaller staging: no more RAM in all
     size_t early_ram = 0;        // the tasks of those RAM reads, the first of host_reads
     for (size_t i = 0; i < items.size(); ++i) {
         // a converted range is read in smaller pieces: its staging holds the raw bytes and what they become
-        const uint64_t step = items[i].conv == Conv::Copy ? kChunk : kChunk / 4;
+        const uint64_t step = items[i].conv == Conv::Copy ? chunk : chunk / 4;
         const bool from_file = items[i].from == nullptr;
         if (from_file && items[i].dev != nullptr) device_bytes += items[i].bytes;
         std::vector<Task>& tasks = !from_file ? rounds[1] : items[i].dev != nullptr ? rounds[0] : host_reads;
@@ -568,12 +662,22 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     if (cudaGetDevice(&main_card) != cudaSuccess) main_card = 0;
     const auto card_rank = [&](int d) { return d == main_card ? -1 : d; };
     std::stable_sort(rounds[0].begin(), rounds[0].end(), [&](const Task& a, const Task& b) {
-        return card_rank(items[a.item].device) < card_rank(items[b.item].device);
+        const LoadItem &x = items[a.item], &y = items[b.item];
+        const int cx = card_rank(x.device), cy = card_rank(y.device);
+        // beside a RAM copy read in file order the cards' own reads follow the file too: a drive reads random places slowly
+        if (cx != cy || !lock_beside) return cx < cy;
+        return x.file != y.file ? x.file < y.file : x.off + a.off < y.off + b.off;
     });
     const size_t device_tasks = rounds[0].size();
     rounds[0].insert(rounds[0].end(), host_reads.begin(), host_reads.end());
+    const size_t n_reads = rounds[0].size();
+    // with the RAM locked beside the reads, the copies from it join the first round, behind the reads
+    std::vector<Task> no_copies;
+    CopiesBeside beside(items, lock_beside ? host_reads : no_copies, lock_beside ? rounds[1] : no_copies);
+    rounds[0].insert(rounds[0].end(), beside.tasks().begin(), beside.tasks().end());
     const int n_workers = (int) std::min<size_t>((size_t) m.threads, std::max(rounds[0].size(), rounds[1].size()));
-    if (!m.staging(n_workers, round_up(piece), out_piece > 0 ? round_up(out_piece) + kAlign : 0, any_dev, err)) return false;
+    const int n_readers = host_readers ? (int) std::min<size_t>((size_t) m.host_readers, host_reads.size()) : 0;
+    if (!m.staging(n_workers + n_readers, round_up(piece), out_piece > 0 ? round_up(out_piece) + kAlign : 0, any_dev, err)) return false;
 
     int prev_device = 0;
     if (any_dev) {
@@ -605,8 +709,8 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         LoadProgress::into(part_of(items[rounds[0][ti].item]));
     };
     auto device_done = [&]() {
-        if (device_tasks == rounds[0].size()) return;   // no RAM reads follow
-        host_label(std::min(ram_next.load(), rounds[0].size() - 1));
+        if (device_tasks == n_reads) return;   // no RAM reads follow
+        host_label(std::min(ram_next.load(), n_reads - 1));
         basalt::log::info("basalt loader", "the cards' share is read (%.2f GiB in %.1f s); RAM next",
                           (double) device_bytes / 1073741824.0,
                           std::chrono::duration<double>(std::chrono::steady_clock::now() - run_t0).count());
@@ -640,7 +744,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     {
         std::vector<std::string> stages;
         for (const auto& [d, left] : card_left) stages.push_back(LoadProgress::cuda(d));
-        for (size_t ti = device_tasks; ti < rounds[0].size(); ++ti) {   // then host memory and the named parts, as queued
+        for (size_t ti = device_tasks; ti < n_reads; ++ti) {   // then host memory and the named parts, as queued
             const std::string part = part_of(items[rounds[0][ti].item]);
             if (std::find(stages.begin(), stages.end(), part) == stages.end()) stages.push_back(part);
         }
@@ -650,28 +754,32 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         std::lock_guard<std::mutex> lk(card_mu);
         card_label();
     }
-    if (device_tasks == 0 && !rounds[0].empty()) host_label(0);
+    if (device_tasks == 0 && n_reads > 0) host_label(0);
     // Round 0's workers: most read the cards' share first, in the sweep's order, and RAM once it is all taken.  When
     // the plan queued RAM reads among its card reads (a tier whose experts go to RAM and to a card layer by layer), a few
     // workers (kRamFirst, of a pool at least twice that) read those from the start: RAM reads land in fresh pages and
     // run below the drive's speed on their own, so beside the card reads the drive stays busy and the pass takes no
     // longer than the plan's order would, while the cards' share still completes sooner than in that order.  RAM reads
-    // queued after every card read (a RAM copy planned after the cards) wait for the cards.
+    // queued after every card read (a RAM copy planned after the cards) wait for the cards - but for the host readers, and
+    // a worker takes a copy whose bytes have landed before it reads on.
     constexpr int kRamFirst = 3;
     const size_t early_end = device_tasks + early_ram;
     auto take_ram = [&](bool early_only) -> size_t {   // the next RAM task, or none (rounds[0].size())
         size_t i = ram_next.load();
         for (;;) {
-            if (i >= rounds[0].size() || (early_only && i >= early_end)) return rounds[0].size();
+            if (i >= n_reads || (early_only && i >= early_end)) return rounds[0].size();
             if (ram_next.compare_exchange_weak(i, i + 1)) return i;
         }
     };
     auto take = [&](int wi, const std::vector<Task>& tasks, std::atomic<size_t>& next) -> size_t {
-        if (&tasks != &rounds[0] || device_tasks == 0) return next.fetch_add(1);
-        if (n_workers >= 2 * kRamFirst && wi >= n_workers - kRamFirst && next.load() < device_tasks)
+        if (&tasks != &rounds[0]) return next.fetch_add(1);
+        if (wi >= n_workers) return take_ram(false);   // a host reader
+        if (const size_t c = beside.take(false); c < beside.tasks().size()) return n_reads + c;
+        if (n_readers == 0 && n_workers >= 2 * kRamFirst && wi >= n_workers - kRamFirst && next.load() < device_tasks)
             if (const size_t i = take_ram(true); i < tasks.size()) return i;
         if (const size_t i = next.fetch_add(1); i < device_tasks) return i;
-        return take_ram(false);
+        if (const size_t i = take_ram(false); i < n_reads) return i;
+        return n_reads + beside.take(true);
     };
     std::atomic<bool> failed{false};
     std::mutex fail_mu;
@@ -680,6 +788,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         std::lock_guard<std::mutex> lock(fail_mu);
         if (fail_msg.empty()) fail_msg = what;
         failed.store(true);
+        beside.stop();
     };
 
     auto work = [&](int wi, const std::vector<Task>& tasks, std::atomic<size_t>& next) {
@@ -714,7 +823,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
             if (ti >= tasks.size() || failed.load()) break;
             const Task& t = tasks[ti];
             const LoadItem& it = items[t.item];
-            if (&tasks == &rounds[0] && ti >= device_tasks && device_left.load() == 0) host_label(ti);
+            if (&tasks == &rounds[0] && ti >= device_tasks && ti < n_reads && device_left.load() == 0) host_label(ti);
             const uint64_t out_off = conv_out_bytes(it.conv, t.off);
             const uint64_t out_len = conv_out_bytes(it.conv, t.len);
             const uint64_t pos = it.off + t.off;
@@ -735,6 +844,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                 uint8_t* dst = it.host + out_off;
                 const FileHandle& f = *handles[(size_t) it.file];
                 if (it.conv == Conv::Copy && pos % kAlign == 0 && (uintptr_t) dst % kAlign == 0 && t.len % kAlign == 0) {
+                    if (lock_beside) (void) plan.lock_wait()(dst, t.len);   // the driver may move a page it locks, not one a read holds
                     if (!read_direct(f, dst, pos, t.len, m.buffered_bytes)) { fail("short read at file offset " + std::to_string(pos)); break; }
                 } else {
                     const int s = take_slot();
@@ -747,6 +857,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                 if (ds == nullptr) break;
                 const int s = take_slot();
                 const uint8_t* src = it.from != nullptr ? it.from + t.off : nullptr;
+                if (src != nullptr && lock_beside) (void) plan.lock_wait()(src, t.len);
                 if (src == nullptr) {
                     src = read_staged(*handles[(size_t) it.file], w.slot[s].raw, pos, t.len, m.buffered_bytes);
                     if (src == nullptr) { fail("short read at file offset " + std::to_string(pos)); break; }
@@ -770,6 +881,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                 card_placed(it.device);
                 if (device_left.fetch_sub(1) == 1) device_done();
             }
+            if (lock_beside && &tasks == &rounds[0] && ti >= device_tasks && ti < n_reads) beside.landed(ti - device_tasks);
         }
 
         // every copy this worker issued is complete before the plan is
@@ -780,6 +892,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         }
     };
 
+    if (lock_beside) plan.lock_start()();
     for (const std::vector<Task>& tasks : rounds) {   // each round's copies are complete before the next round reads them
         if (&tasks == &rounds[1] && !failed.load())   // the reads have landed: the plan's steps, before the copies
             for (const auto& step : plan.steps()) {
@@ -791,6 +904,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         const int n = (int) std::min<size_t>((size_t) n_workers, tasks.size());
         std::vector<std::thread> pool;
         for (int i = 1; i < n; ++i) pool.emplace_back(work, i, std::cref(tasks), std::ref(next));
+        for (int i = 0; i < n_readers && &tasks == &rounds[0]; ++i) pool.emplace_back(work, n_workers + i, std::cref(tasks), std::ref(next));
         work(0, tasks, next);
         for (auto& t : pool) t.join();
     }

@@ -303,7 +303,8 @@ public:
     /// prompt region (the KV tail at the cache's top stays backed). Both apply only with a lend region.
     /// pin_cache_complement in two steps, for a start's one pass: the copy is allocated and laid out and its reads are
     /// queued in `reads` (complement_ready() is true, blob() points at where each expert lands); a step of `reads` pins
-    /// it once they have landed, before the pass copies from it, and finish_complement() reports it (`unbuffered`: the
+    /// it once they have landed, before the pass copies from it (a copy placed on NUMA nodes is pinned beside the reads:
+    /// LoadPlan::lock_beside), and finish_complement() reports it (`unbuffered`: the
     /// pass read around the file cache).
     bool plan_cache_complement(
         LoadPlan& reads, const ExpertCache& cache, std::string& err, bool pin = true,
@@ -553,6 +554,10 @@ private:
     } pending_complement_;
     /// Pins the landed copy: registered (mapped) where the driver takes it, the rest locked in the working set.
     void pin_landed_complement();
+    /// Of a copy whose pages were placed before its reads: takes over the registration that ran beside them (false: it was
+    /// refused and is dropped).
+    bool pinned_beside();
+    void drop_pin_units();
     /// Frees a copy whose reads failed.
     void release_complement();
     std::vector<const uint8_t*> override_;    ///< staged exchanges: an evicted expert read from its exchange buffer

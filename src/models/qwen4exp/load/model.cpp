@@ -67,7 +67,7 @@ int model(Context& context) {
     }
     basalt::core::LoadPlan reads;
     std::vector<std::function<bool(std::string&)>> after;
-    basalt::core::Loader loader;
+    basalt::core::Loader loader(8, basalt::core::Loader::kHostReaders);
     {   // its copy streams on the cards whose weights are read before their caches are sized (the main card, a layer
         // split's stages), before anything is sized there; a tier card's come with its experts, after its slots are sized
         std::vector<int> devices;
