@@ -5,7 +5,7 @@ One conversation with the engine, with tools that read the engine and change not
 - Entry points: `index.tsx` (`#/chat`, `#/chat?new=1` starts empty) and `quick.tsx` (`<QuickChat/>`, mounted once by the
   shell; it loads `panel.tsx` and the rest only when opened).
 - `store.ts` the conversation, streaming and the tool loop; `tools.ts` tool schemas and calls; `words.ts` a call as one line;
-  `hub.ts` what Hugging Face says about LoRA adapters
+  `web.ts` which web addresses may be read; `hub.ts` what Hugging Face says about LoRA adapters
   and whether the engine can run one (its lists mirror `serve/engine/lora*.py`); `status.ts` what the round button shows; `conversation.tsx`, `composer.tsx`, `chat.css` the view.
 - Depends on `api.chat.stream`, `api.models`, `api.skills`, `lib/md`, `lib/storage`.
 - Side effects: saves to localStorage `basalt.chat.v1` (the engine's wire messages, at most 200, plus a `meta` field that is
@@ -16,5 +16,8 @@ One conversation with the engine, with tools that read the engine and change not
   returns the declared datasets, the card's usage and training parts and the numbers of a small `trainer_state.json`; pickles are never opened.
 - On the Knowledge and Training pages a question goes to the engine with one line that says what is open (`openNote`, kept in the message's `meta.open`). `script_read`, `script_write` and `script_try` work on the draft of its Python script and on the fields of the open dialog (`features/script/open.ts`) and need no approval, as nothing goes to work by them; at most five tries for a script in one answer.
   `create_training_set` and `add_knowledge_source` take a tried draft with `script: true` and show it with rows before and after on the approval card. While a dialog of these pages is open the round button and the chat stand on the left (`components/ui/beside.ts`).
-- Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts`
+- `web_search` and `web_fetch` (over `/v1/web`, `serve/web_tools.py`) need no approval: they only read. Which of them the server has, and the sources to choose from, is asked with every
+  question (`webTools`); without a search address there is only `web_fetch`, on an older server neither. An address is read only when the user wrote it, a search found it or a page read before shows it, all in this
+  conversation (`known`); it is sent as it was seen there, so that nothing can be carried out in an address the model makes up. At most ten searches and pages for one answer; those of one round run side by side. The pages stand under the call as links.
+- Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/web.test.tsx src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts`
   (fake `fetch`, no engine, no Hugging Face).

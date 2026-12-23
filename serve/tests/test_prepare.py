@@ -11,7 +11,7 @@ from contextlib import closing
 from unittest import mock
 from urllib.parse import urlencode
 
-from serve import hf, prepare, prepare_ask
+from serve import helper, hf, prepare, prepare_ask
 from serve.helper import Away, Endpoint
 from serve.knowledge import dataset
 from serve.tests import test_train_sources
@@ -120,6 +120,10 @@ class Made(unittest.TestCase):
         name = "the valley of glass"
         self.assertEqual(dataset.fact_made({"subject": name, "answer": "mira holt", "question": "who wrote the valley of glass?"}), (name, "who wrote the valley of glass?", "mira holt", ""))
         self.assertEqual(dataset.fact_made({"subject": name, "answer": 1931, "fact": "in 1931 the valley of glass was written"})[1], "Fill the gap: in ____ the valley of glass was written")
+        self.assertEqual(dataset.fact_made({"subject": "annie's town", "answer": "x", "question": "Where is Annie's Town?", "fact": "Annie's Town is in X."})[0], "Annie's Town")      # a model writes it as it likes
+        for subject in ("who", "Who's", "who's the guard of the bridge", "Who's the guard of the bridge?"):
+            with self.assertRaisesRegex(DataError, "no name"):
+                dataset.fact_made({"subject": subject, "answer": "x", "question": "Who's the guard of the bridge?" if "'" in subject else "Who guards the bridge?"})
         for row, why in (({"subject": name, "answer": "x", "question": "who wrote it?"}, "does not hold its subject"), ({"subject": name, "answer": "x"}, "no question"), ({"answer": "x", "question": "q?"}, "does not hold its subject"),
                          ({"subject": name, "answer": "x", "question": f"{name}?", "fact": "something else"}, "does not say both"), ({"subject": name, "answer": "a b c d e f", "question": f"{name}?"}, "answer is long")):
             with self.assertRaisesRegex(DataError, why):
@@ -406,6 +410,18 @@ class Ask(Base):
             got, told = self.run_('return {"x": ask("two")}', [{}], 1)
         self.assertEqual((got[0][0]["x"], got[0][0]["by"]["at"], [b["model"] for b in told["asked"]["by"]]), ("ours", "this engine", [self.svc.model]))
         self.assertIn("off", self.scripts.asker.job.helper.trouble["data-script"]["why"])
+
+    def test_the_seconds_are_the_models_not_the_wait_for_a_place(self):
+        outside = Endpoint("http://127.0.0.1:9/v1", "small-model", 1)
+        outside.places = helper.Places()
+        outside.places.limit = 1
+        def exchange(*_):
+            time.sleep(0.1)
+            return 200, json.dumps({"choices": [{"message": {"content": "x"}}]}).encode()
+        with mock.patch.object(self.scripts.asker.job, "endpoint", return_value=outside), mock.patch.object(helper, "exchange", exchange):
+            told = self.run_('return {"x": ask(str(row["n"]))}', [{"n": n} for n in range(4)], 4)[1]["asked"]
+        self.assertEqual(told["calls"], 4)
+        self.assertLess(told["seconds"], 0.7)           # 0.1 + 0.2 + 0.3 + 0.4 with the waits
 
     def test_a_job_says_what_the_model_had_a_part_in(self):
         ident = self.center.create({"name": "Viet", "about": "x", "data": {"source": "hf", "repo": "o/People", "config": "default", "split": "train"}})["id"]

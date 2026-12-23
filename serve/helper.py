@@ -48,7 +48,8 @@ class Work(NamedTuple):
 
 
 JOBS = (
-    Work("knowledge-writer", "Knowledge: writer", "Picks the facts of a source and writes the sentences and questions."),
+    Work("knowledge-reader", "Knowledge: reader", "Reads a source and lists its facts. This engine sorts them afterwards."),
+    Work("knowledge-writer", "Knowledge: writer", "Writes the sentences and questions that a fact is taught with."),
     Work("knowledge-checker", "Knowledge: checker", "Compares every fact with its page and answers the questions."),
     Work("data-script", "Scripts: ask()", "Answers what a script that prepares rows asks."),
     Work("train-rows", "Training: example rows", "Writes training examples when a job asks for them."),
@@ -130,6 +131,14 @@ class Endpoint:
         except (OSError, ValueError):
             return True
 
+    def post(self, path: str, body: dict, cancel: threading.Event, seconds: float) -> tuple[int, bytes]:
+        """POST below the address -> (status, the reply's bytes); Cancelled when `cancel` is set."""
+        return exchange(self._open(seconds), self.path + path, body, self._headers(), cancel)
+
+    def get(self, path: str):
+        """The JSON below the address."""
+        return self._get(self.path + path)
+
     def _get(self, path: str):
         conn = self._open(LOOK_S)
         try:
@@ -148,7 +157,7 @@ class Endpoint:
             raise Away(f"{self.name} does not speak the OpenAI API: no JSON at {path}") from None
 
     def models(self) -> list[dict]:
-        got = self._get(self.path + "/models")
+        got = self.get("/models")
         rows = got.get("data") if isinstance(got, dict) else None
         if not isinstance(rows, list):
             raise Away(f"{self.name} does not speak the OpenAI API: no list of models")
@@ -171,29 +180,31 @@ class Endpoint:
             return None
         return True if isinstance(got, dict) and "enable_thinking" in str(got.get("chat_template") or "") else None
 
-    def body(self, messages: list[dict], max_tokens: int, temperature: float, schema: dict | None) -> dict:
-        """One request. Off is said twice: some of llama.cpp's models think in spite of the template's switch, and only a budget of 0 stops them."""
+    def body(self, messages: list[dict], max_tokens: int, temperature: float, schema: dict | None, think: bool | None = None) -> dict:
+        """One request. `think`: for this one, None: as set up. Off is said twice: some of llama.cpp's models think in spite of the template's switch, and only a budget of 0 stops them."""
         off = {"chat_template_kwargs": {"enable_thinking": False}, "thinking_budget_tokens": 0}
-        body = {"model": self.model, "messages": messages, "max_tokens": min(max_tokens, self.max_tokens or max_tokens) + (0 if self.thinking is False else THOUGHT),
+        thinking = self.thinking if think is None else think
+        body = {"model": self.model, "messages": messages, "max_tokens": min(max_tokens, self.max_tokens or max_tokens) + (0 if thinking is False else THOUGHT),
                 "temperature": temperature if self.temperature is None else self.temperature,
                 **{k: v for k in ("top_p", "top_k") if (v := getattr(self, k)) is not None},
                 "tool_choice": "none",             # without it this very server puts the owner's notes and its own tools into the request
-                **({} if self.thinking is None else {"chat_template_kwargs": {"enable_thinking": True}} if self.thinking else off),
+                **({} if thinking is None else {"chat_template_kwargs": {"enable_thinking": True}} if thinking else off),
                 **({"response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}} if schema else {})}
         return {k: v for k, v in body.items() if k not in self.refused}
 
-    def __call__(self, messages: list[dict], cancel: threading.Event, *, max_tokens: int, temperature: float, schema: dict | None) -> dict:
+    def __call__(self, messages: list[dict], cancel: threading.Event, *, max_tokens: int, temperature: float, schema: dict | None, think: bool | None = None) -> dict:
         try:
             with self.places.one(cancel) if self.places else contextlib.nullcontext():
                 while True:
-                    body = self.body(messages, max_tokens, temperature, schema)
-                    status, data = exchange(self._open(self.seconds), self.path + "/chat/completions", body, self._headers(), cancel)
+                    body, began = self.body(messages, max_tokens, temperature, schema, think), time.monotonic()
+                    status, data = self.post("/chat/completions", body, cancel, self.seconds)
                     known = {k for k in EXTRAS if k in body and k.encode() in data} if status == 400 else set()
                     if not known:
                         break
                     self.refused |= known
         except (OSError, http.client.HTTPException) as exc:
             raise Away(f"{self.name} does not answer: {str(exc)[:120] or type(exc).__name__}") from None
+        took = time.monotonic() - began                     # without the wait for a place
         if status == 429 or status >= 500:
             raise Away(f"{self.name} answers HTTP {status}")
         if status != 200:
@@ -209,7 +220,7 @@ class Endpoint:
             raise RuntimeError(f"{self.name} answered with {got['model']}. {NOT_CLAUDE}")
         if cut or not text:
             raise Unusable(f"{self.name}: {self.model} gave {'a reply that was cut' if cut else 'an empty reply'}; try it with thinking switched {'off' if self.thinking else 'on'}")
-        return {"content": text, "usage": got.get("usage") or {}, "timings": got.get("timings") or {}, "thought": bool(said.get("reasoning_content") or said.get("reasoning"))}
+        return {"content": text, "usage": got.get("usage") or {}, "timings": got.get("timings") or {}, "thought": bool(said.get("reasoning_content") or said.get("reasoning")), "seconds": took}
 
     def ask(self, *, max_tokens: int, temperature: float):
         """`ask(messages, schema, cancel)`, as `serve.dream.http_ask` makes one for the engine. A reply that is empty or cut counts as "", which the job asks again for."""
@@ -230,8 +241,8 @@ NUMBERS = {"calls": (1, CALLS_MAX), "temperature": (0, 2), "top_p": (0, 1), "top
 WHOLE = ("calls", "top_k", "max_tokens", "seconds")
 
 
-def clean_url(value) -> str:
-    """`http://host:port/v1`; ValueError with the reason."""
+def address(value) -> str:
+    """`http://host:port/path` as the owner typed it, without a slash at the end; ValueError with the reason."""
     if not isinstance(value, str) or len(value) > 500:
         raise ValueError("an address such as http://192.168.1.20:8080")
     at = urlsplit(value.strip())
@@ -243,10 +254,15 @@ def clean_url(value) -> str:
         raise ValueError("an address such as http://192.168.1.20:8080")
     if at.username or at.password or at.query or at.fragment:
         raise ValueError("only the address: a key has its own field")
-    if is_claude(at.hostname):
+    return f"{at.scheme}://{at.netloc}{at.path.rstrip('/')}"
+
+
+def clean_url(value) -> str:
+    """`http://host:port/v1`; ValueError with the reason."""
+    url = address(value)
+    if is_claude(urlsplit(url).hostname):
         raise ValueError(NOT_CLAUDE)
-    path = at.path.rstrip("/")
-    return f"{at.scheme}://{at.netloc}{path if path.endswith('/v1') else path + '/v1'}"
+    return url if url.endswith("/v1") else url + "/v1"
 
 
 def path_of(config: str | None) -> str | None:

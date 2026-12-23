@@ -4,7 +4,7 @@ import "./chat.css"
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react"
 import {
   IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconArrowUpRight, IconBan, IconBrain, IconCheck,
-  IconChevronRight, IconCopy, IconNotebook, IconPencil, IconRefresh, IconStack2,
+  IconChevronRight, IconCopy, IconNotebook, IconPencil, IconRefresh, IconStack2, IconWorld,
 } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -18,7 +18,7 @@ import { duration, fixed, int } from "@/lib/format"
 import { createView } from "@/lib/md"
 import { chatStatus } from "./status"
 import { chat, lastUser, useChat, type Message, type ToolCall } from "./store"
-import { INVERSE, isObj } from "./tools"
+import { INVERSE, isObj, type Obj } from "./tools"
 import { changedSomething, parse, toolLine } from "./words"
 
 const QUESTIONS = [
@@ -214,6 +214,7 @@ function Thinking({ text, seconds, running = false }: { text: string; seconds?: 
 }
 
 function toolIcon(name: string) {
+  if (name.startsWith("web_")) return <IconWorld />
   if (name.includes("note")) return <IconNotebook />
   if (name.includes("skill")) return <IconBrain />
   if (name.includes("alias") || name.includes("adapter") || name.includes("lora") || name === "suggest_test_prompts") return <IconStack2 />
@@ -230,6 +231,24 @@ function Code({ label, text }: { label: string; text: string }) {
       <p className="mb-1 text-sm text-fg-3">{label}</p>
       <pre tabIndex={0} className="max-h-56 overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</pre>
     </div>
+  )
+}
+
+/** The pages a search found, or the one that was read. Titles are a stranger's: plain text. */
+function Pages({ name, result }: { name: string; result: Obj }) {
+  const pages = (name === "web_search" && Array.isArray(result.results) ? result.results.filter(isObj) : name === "web_fetch" ? [result] : []).filter((p) => /^https?:\/\//i.test(String(p.url)))
+  if (!pages.length) return null
+  return (
+    <ul aria-label={name === "web_search" ? "Pages found" : "Page read"} className="flex flex-wrap gap-x-4 gap-y-1 pl-6 text-sm">
+      {pages.map((p, i) => {
+        const host = String(p.url).split("/")[2]
+        return (
+          <li key={i} className="max-w-full truncate text-fg-3">
+            <a href={String(p.url)} title={String(p.url)} target="_blank" rel="noreferrer noopener" className="rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{String(p.title || host)}</a> {p.title ? host : null}
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
@@ -257,6 +276,7 @@ const ToolRow = memo(function ToolRow({ message, call }: { message: Message; cal
         </button>
         {reversible && !undone ? <Button size="sm" className="ml-auto" disabled={undoing} onClick={() => void undo()}>Undo</Button> : null}
       </div>
+      <Pages name={name} result={result} />
       {undone ? <p role="status" className="flex items-center gap-2 pl-6 text-sm text-fg-3"><IconCheck aria-hidden="true" className="size-4" />{undone}</p> : null}
       {open ? (
         <div className="mt-1.5 grid gap-2 pl-6">

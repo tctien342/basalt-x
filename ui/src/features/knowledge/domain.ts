@@ -8,20 +8,22 @@ export interface Check { at: number; ok: boolean; error?: string; limit?: Limit;
 export interface Learn { languages: string[]; facts: number; night: boolean; subject: string; /** Different questions trained for a fact. */ wordings?: number; }
 export interface Learnt {
   v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "two" | "stay", number>>
-  /** Of all candidates: found on the pages, known to the model already, left for lack of room, the same as another, contradicting another, refused by the checker; sections whose answer could not be read. */
-  found?: number; known?: number; left?: number; same?: number; /** Left out: a pack would not find them reliably by their name. */ weak?: number; against?: number; out?: number; unread?: number
+  /** Of all candidates: found on the pages, known to the model already, left for lack of room, the same as another, contradicting another, refused as not worth learning (`refused`) or by the checker (`out`); sections whose answer could not be read. */
+  found?: number; known?: number; left?: number; same?: number; /** Left out: a pack would not find them reliably by their name. */ weak?: number; against?: number; refused?: number; out?: number; unread?: number
   languages?: string[]; subject?: string; by?: By; seconds?: number; error: string | null
   /** Replies of the writer or checker that were empty or cut. */
   cut?: { replies: number; last: string } | null
 }
-/** Which model wrote and which checked: `at` is "this engine" or the endpoint's host. */
-export type AuthorRole = "writer" | "checker"
-export type By = Record<AuthorRole, { model: string; at: string; /** The alias that stepped in for it. */ also?: string }> & { date?: number }
-export interface Writing { step: "facts" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string }
+/** Which model read, which wrote and which checked: `at` is "this engine" or the endpoint's host. */
+export type AuthorRole = "reader" | "writer" | "checker"
+type Author = { model: string; at: string; /** The alias that stepped in for it. */ also?: string }
+/** `reader`: not on texts from before it was a job of its own; then the writer read too. */
+export type By = Record<"writer" | "checker", Author> & { reader?: Author; date?: number }
+export interface Writing { step: "facts" | "sorting" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; /** The model whose answer a script put into it. */ answered?: string; forms: Record<string, Wordings | null> }
-/** What becomes of a fact. "look": the models disagree about it. */
-export type FactState = "in" | "look" | "weak" | "left" | "known" | "same" | "dropped"
+/** What becomes of a fact. "look": the models disagree about it. "refused": the model that is to learn it found it not worth learning. */
+export type FactState = "in" | "look" | "refused" | "weak" | "left" | "known" | "same" | "dropped"
 export interface FactRow { ident: string; sha: string; fact: string; /** The name the pack finds it by. */ subject?: string; quote: string; answer: string; old: string | null; version: string | null; first: string | null; by: By | null; answered?: string | null; edited: number | null; pin: boolean; page: string; url: string | null; why: string }
 export interface FactsAnswer { counts: Partial<Record<FactState, number>>; facts: FactRow[] }
 export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[] }
@@ -58,7 +60,7 @@ export interface Overview { available: boolean; reason: string | null; sources: 
   /** Languages a pack is taught in, and those its test asks in besides, until the owner says otherwise. */
   trained?: string[]
   /** Who does it from the next writing on. Not sent by an older server. */
-  who?: Record<AuthorRole, { model: string; at: string }> | null
+  who?: Partial<Record<AuthorRole, { model: string; at: string }>> | null
 }
 export interface Look {
   link: string; kind: string; how: string; name: string; licence: string | null; pages: number | null; limit: number; links: number | null; sample: string[]; same: string | null
@@ -111,6 +113,7 @@ export function nextText(s: Source, now = Date.now() / 1000): string {
 
 const STEPS: Record<Writing["step"], (w: Writing) => string> = {
   facts: (w) => `Picking facts, ${int(w.facts)} from ${int(w.done)} of ${count(w.total, "section")}`,
+  sorting: (w) => `Sorting the facts: what the model knows and what is worth learning, ${int(w.done)} of ${int(w.total)}`,
   asking: (w) => `Asking the model what it knows already, ${int(w.done)} of ${count(w.total, "question")}`,
   checking: (w) => `Checking the chosen facts, ${int(w.done)} of ${int(w.total)}`,
   wordings: (w) => `Writing the sentences, ${int(w.done)} of ${int(w.total)} done`,
@@ -118,7 +121,7 @@ const STEPS: Record<Writing["step"], (w: Writing) => string> = {
 
 /** Why there are fewer facts than were found: "412 found; 120 the model knows already, 9 the same as another". */
 export function chosenText(l: Learnt): string {
-  const parts = [[l.known, "the model knows already"], [l.left, "did not fit"], [l.same, "said the same as another"], [l.weak, "have a name a pack would not find reliably"], [l.against, "contradicted another"], [l.out, "did not hold"]] as const
+  const parts = [[l.known, "the model knows already"], [l.left, "did not fit"], [l.same, "said the same as another"], [l.weak, "have a name a pack would not find reliably"], [l.against, "contradicted another"], [l.refused, "not worth learning"], [l.out, "did not hold"]] as const
   const why = parts.filter(([n]) => n).map(([n, text]) => `${int(n)} ${text}`)
   return l.found ? `${count(l.found, "fact")} found${why.length ? `: ${why.join(", ")}` : ""}` : ""
 }
@@ -135,9 +138,12 @@ export function learntText(s: Source): string {
 /** "gemma at 192.168.1.20:8080". */
 export const authorText = (a?: { model: string; at: string } | null) => (!a ? "the model on this server" : a.at === "this engine" ? a.model : `${a.model} at ${a.at}`)
 
+/** Who will write a text, and who reads the pages for it when that is somebody else: their text goes there. */
+export const doneBy = (who: Overview["who"]) => { const w = authorText(who?.writer), r = authorText(who?.reader ?? who?.writer); return r === w ? w : `${w}, from facts that ${r} reads out` }
+
 /** "gemma at 192.168.1.20:8080, checked by qwen at this engine". */
-export function byText(by: By): string {
-  const { writer: w, checker: c } = by
+export function byText(by: By, who: "reader" | "writer" = "writer"): string {
+  const { checker: c } = by, w = by[who] ?? by.writer
   const also = [w.also, c.also].filter(Boolean)
   return `${w.model} at ${w.at}${w.model === c.model && w.at === c.at ? "" : `, checked by ${c.model} at ${c.at}`}${also.length ? `, in part by ${also[0]}` : ""}`
 }

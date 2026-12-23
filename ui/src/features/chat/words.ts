@@ -123,6 +123,11 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "add_skill": return ["Adding a skill", "add the skill",
       Array.isArray(r.choices) ? `Found ${count(r.choices, "skill")} to choose from` : `Added ${Array.isArray(r.added) ? count(r.added, "skill") : "a skill"}`]
     case "search_skills": return ["Searching skills.sh", "search skills.sh", `Searched skills.sh for “${query}”, found ${count(r.skills, "skill")}`]
+    case "web_search": return [`Searching the web for “${query}”`, "search the web", `Searched the web for “${query}”, found ${count(r.results, "page")}${r.source ? ` with ${String(r.source)}` : ""}`]
+    case "web_fetch": {
+      const where = String(r.url ?? a.url ?? "").replace(/^https?:\/\//, ""), parts = Number(r.parts) || 0
+      return [`Reading ${where}`, `read ${where}`, `Read ${where}${a.find ? `, looking for “${String(a.find)}”` : parts > 1 ? `, part ${String(r.part)} of ${parts}` : ""}`]
+    }
     default: return [`Running ${name}`, `run ${name}`, `Ran ${name}`]
   }
 }

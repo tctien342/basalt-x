@@ -34,7 +34,7 @@ export function KnowledgeList() {
           </Empty>
         </Panel>
       )}
-      <WhoDoes jobs={["knowledge-writer", "knowledge-checker"]} />
+      <WhoDoes jobs={["knowledge-reader", "knowledge-writer", "knowledge-checker"]} />
       <Packs />
     </div>
   )

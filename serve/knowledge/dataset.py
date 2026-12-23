@@ -152,6 +152,11 @@ def name_in(question: str, answer: str) -> str:
     return next((n for n in found if re.search(r"[^\W\d]", n) and not _DATE.fullmatch(n) and _apart(n, answer)), "")
 
 
+def _written(subject: str, question: str) -> re.Match | None:
+    """Where the question names the subject, as the question writes it."""
+    return re.search(rf"(?<!\w){re.escape(subject)}(?!\w)", question, re.I) if subject else None
+
+
 def _apart(name: str, answer: str) -> bool:
     name, answer = cp.plain(name), cp.plain(answer)
     return not cp.has(name, answer) and not cp.has(answer, name)
@@ -166,7 +171,7 @@ def fact(row: dict, columns: dict) -> tuple[str, str, str]:
         question, answer, subject, relation = (_one(row.get(columns[k])) if k in columns else "" for k in ("question", "answer", "subject", "relation"))
     subject = subject.replace("_", " ").strip()
     question, answer = _sound(question or (f"{subject}: {relation.replace('_', ' ')}?" if subject and relation else ""), answer)
-    at = subject and re.search(rf"(?<!\w){re.escape(subject)}(?!\w)", question, re.I)       # as the question writes it
+    at = _written(subject, question)
     name = at[0] if at and _apart(at[0], answer) else name_in(question, answer)
     if not name:
         raise DataError(NO_NAME)
@@ -174,15 +179,18 @@ def fact(row: dict, columns: dict) -> tuple[str, str, str]:
 
 
 def fact_made(row: dict) -> tuple[str, str, str, str]:
-    """(name, question, answer, sentence or "") of a fact that the owner's script made: {"subject", "answer", "question"?, "fact"?}. The name is the one it says."""
+    """(name, question, answer, sentence or "") of a fact that the owner's script made: {"subject", "answer", "question"?, "fact"?}. The name is the one it says, spelt as in the question."""
     subject, answer, question, said = (_one(row.get(k)) for k in ("subject", "answer", "question", "fact"))
-    if said and not (cp.writes(said, subject) and cp.has(cp.plain(said), cp.plain(answer))):
-        raise DataError("its fact does not say both its subject and its answer")
     if not question and (left := cp.gap(said, answer)):
         question = f"Fill the gap: {left}"
     question, answer = _sound(question, answer)
-    if not cp.writes(question, subject):
+    if (at := _written(subject, question)) is None:
         raise DataError("its question does not hold its subject")
+    subject = at[0]
+    if said and not (cp.writes(said, subject) and cp.has(cp.plain(said), cp.plain(answer))):
+        raise DataError("its fact does not say both its subject and its answer")
+    if at.start() == 0 and at.end() >= len(question.rstrip(" ?.")) or all(w in _STARTS for w in re.findall(r"\w+", subject.lower().replace("’", "'").replace("'s", ""))):
+        raise DataError("its subject is no name")
     if not _apart(subject, answer):
         raise DataError("its subject and its answer hold one another")
     return subject, question, answer, said

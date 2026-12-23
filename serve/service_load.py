@@ -140,6 +140,7 @@ class ServiceLoad:
                 note = f"the engine stopped (exit code {code})"
             log = getattr(self.engine, "log_path", None)
             print(f"[server] warning: {note}, restarting it{', log ' + log if log else ''}", flush=True)
+        self.engine_settings.into_start(self.engine)
         try:
             tries = 1 if self.booting else self.start_tries   # the start-up load tries once
             self.engine.restart(tries=tries) if tries else self.engine.restart()
