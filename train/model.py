@@ -25,6 +25,7 @@ import torch.nn.functional as F
 
 from train.lora import Lora
 from train.pack import Config, Pack
+from train.streams import Read
 
 GDN_CHUNK = 64
 LOSS_CHUNK = 256                            # head rows at a time: a row of logits is 1 MB
@@ -268,11 +269,8 @@ class FlashNext:
         """The hyper-connection's read of the four streams h [.., 4 n_embd]: the block's input and, but at the output, the weights its
         result goes back with."""
         c, own = self.cfg, self.w[h.device]
-        x = rms_norm(h, own[prefix + "_norm.weight"], c.eps, c.n_embd)
-        mix = F.linear(F.silu(self._mm(prefix + "_down.weight", x) / c.hc).to(self.dtype), own[prefix + "_up.weight"])
-        read = (torch.sigmoid(mix.float()) * x).unflatten(-1, (c.hc, c.n_embd)).mean(-2)
-        inject = own.get(prefix + "_inject.weight")
-        return read, None if inject is None else 2 * torch.sigmoid(F.linear(x.to(self.dtype), inject).float() / c.hc)
+        return Read.apply(h.contiguous(), own[prefix + "_norm.weight"], own[prefix + "_down.weight"], own[prefix + "_up.weight"],
+                          own.get(prefix + "_inject.weight"), c.hc, c.eps)
 
     def _gdn(self, layer: int, x: torch.Tensor) -> torch.Tensor:
         c, p, own = self.cfg, f"blk.{layer}.", self.w[x.device]
