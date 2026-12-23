@@ -341,6 +341,8 @@ class Notes:
         self.near = near                    # the cosine from which two live notes are near (the embed model's own cut)
         self.count_tokens = count_tokens or (lambda t: (len(t) + 2) // 3)
         self.lock = threading.Lock()        # one writer in this process (other processes wait on SQLite's own lock)
+        self._turn_db = None                # the connection of the rows a chat turn writes (_turn_write), opened by the first
+        self._turn_lock = threading.Lock()
         self.on_inbox = None                # callable: woken after take_notes queued a note for the curator (the server's curator)
         self.searcher = None                # serve/note_search.py: the search in plain words
         self._grev = None                   # (MAX(revs.id) it was made at, rev, text) of the global block
@@ -353,6 +355,17 @@ class Notes:
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.execute("PRAGMA journal_mode=WAL")
         return db
+
+    def _turn_write(self, sql: str, row: tuple) -> None:
+        """One write of a chat turn's rows (convs, ctxs) without waiting for the disk: a power cut may lose the last of
+        them, never the file, and a lost row only has its line made again. The connection stays open, or each close of the
+        last one would copy the WAL into the file and wait for the disk three times; the notes' own writes still wait."""
+        with self._turn_lock:
+            if self._turn_db is None:
+                self._turn_db = sqlite3.connect(self.path, timeout=10, isolation_level=None, check_same_thread=False)
+                self._turn_db.execute("PRAGMA journal_mode=WAL")
+                self._turn_db.execute("PRAGMA synchronous=NORMAL")
+            self._turn_db.execute(sql, row)
 
     @contextmanager
     def _txn(self):
@@ -1901,8 +1914,7 @@ class Notes:
 
     def conv_put(self, key: str, rev: int) -> None:
         """Insert or replace the row of conversation `key`."""
-        with closing(self._db()) as db:
-            db.execute("INSERT OR REPLACE INTO convs (key, rev, at) VALUES (?, ?, ?)", (key, rev, time.time()))
+        self._turn_write("INSERT OR REPLACE INTO convs (key, rev, at) VALUES (?, ?, ?)", (key, rev, time.time()))
 
     def ctx_get(self, keys: list[str]) -> tuple[dict | None, dict[str, str]]:
         """The context milestone rows of the conversation keys (`ctxs`): (the row of the LAST key that exists, as {key,
@@ -1918,15 +1930,13 @@ class Notes:
 
     def ctx_put(self, key: str, level: int, line: str | None) -> None:
         """Set the milestone level and line (None: no line) of `key`'s row; its anchor columns stay."""
-        with closing(self._db()) as db:
-            db.execute("INSERT INTO ctxs (key, level, line, at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
-                       "level = excluded.level, line = excluded.line, at = excluded.at", (key, level, line, time.time()))
+        self._turn_write("INSERT INTO ctxs (key, level, line, at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                         "level = excluded.level, line = excluded.line, at = excluded.at", (key, level, line, time.time()))
 
     def ctx_anchor(self, key: str, k: int, h: str, n: int) -> None:
         """Set the anchor of `key`'s row: the prompt's first `k` characters hash to `h` and are `n` tokens."""
-        with closing(self._db()) as db:
-            db.execute("INSERT INTO ctxs (key, k, h, n, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
-                       "k = excluded.k, h = excluded.h, n = excluded.n, at = excluded.at", (key, k, h, n, time.time()))
+        self._turn_write("INSERT INTO ctxs (key, k, h, n, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                         "k = excluded.k, h = excluded.h, n = excluded.n, at = excluded.at", (key, k, h, n, time.time()))
 
     def prune(self, days: float = CONV_DAYS) -> int:
         """Delete conversation rows (and their context rows) older than `days`; the number of conversation rows deleted."""
