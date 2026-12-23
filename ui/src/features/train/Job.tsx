@@ -102,7 +102,7 @@ function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
         )
       })}
       {asking === "stop" ? <Confirm open onOpenChange={(o) => { if (!o) setAsking(null) }} title={`Stop ${job.name}?`} action="Stop training"
-        description="It ends here. The best version so far is kept, and another run can go on from it."
+        description={job.pack ? "It ends here. The pack as it is now is kept, and you can put it into the library from here." : "It ends here. The best version so far is kept, and another run can go on from it."}
         onConfirm={async () => { await act(job, "stop") }} /> : null}
       {asking === "delete" ? <DeleteJob job={job} onClose={() => setAsking(null)} act={act} /> : null}
     </>

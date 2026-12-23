@@ -1104,6 +1104,17 @@ class PackJob(Written):
         self.wait_state(job["id"], "done")
         self.assertIn(self.ident, self.packs.lib.registry()["ple_packs"])
 
+    def test_a_stopped_run_keeps_its_pack_for_the_owner_to_take(self):
+        self.fake["step_s"] = 0.3
+        job = self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})[1]["id"]
+        self.wait_step(job)
+        self.request("POST", f"/v1/train/jobs/{job}/stop", {})
+        self.wait_state(job, "stopped")
+        there = lambda: (self.packs.lib.registry().get("ple_packs", {}).keys(), [v["adapter_state"] for v in self.center.detail(job)["versions"]])
+        self.assertEqual(there(), (set(), [None]))
+        self.assertEqual(self.request("POST", f"/v1/train/jobs/{job}/versions/1/publish", {})[0], 202)
+        self.assertEqual((there(), self.get(job)["why"]), (({self.ident}, ["testing"]), ""))
+
     def test_text_written_by_night_trains_the_pack_again(self):
         jobs = lambda: [j for j in self.center.store.jobs()]
         night = lambda: (self.know.store.update(self.ident, pack_due=True), self.know.writer._retrain())       # what `write` leaves behind when it was the night's

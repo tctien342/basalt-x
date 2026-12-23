@@ -15,7 +15,7 @@ import { bytes, int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { Names, useDo } from "./bits"
 import { count, type SourceDetail } from "./domain"
-import { changed, hitText, MAX_STRENGTH, onFor, originText, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type Pack, type PacksData, type Shared } from "./packData"
+import { changed, hitText, learntText, MAX_STRENGTH, missedOf, onFor, originText, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type Pack, type PacksData, type Shared } from "./packData"
 
 let loading = false
 export const usePacks = () => usePoll("knowledge-packs", async () => {
@@ -88,9 +88,9 @@ function Row({ id, pack, place, busy, set, onOpen }: { id: string; pack: Pack; p
 }
 
 /** The names a pack trained here was taught, while its source still has that text. */
-function Woken({ source, version }: { source: string; version?: number }) {
+function Woken({ source, version, missed }: { source: string; version?: number; missed: string[] }) {
   const got = usePoll(`knowledge-names-${source}`, async () => (await api.knowledge.source(source)) as SourceDetail, { intervalMs: 60_000 })
-  return got.data?.learnt?.v === version ? <Names names={got.data?.names} /> : null
+  return got.data?.learnt?.v === version ? <Names names={got.data?.names?.filter((n) => !missed.includes(n))} /> : null
 }
 
 function SharedRows({ alias, on, data }: { alias: string; on: Required<AliasPack>[]; data: PacksData }) {
@@ -116,7 +116,7 @@ function PackSheet({ id, pack, refresh, onClose }: { id: string; pack: Pack; ref
       {pack.origin?.source ? <p className="mt-3 text-sm"><Link to={`/models/knowledge/${encodeURIComponent(pack.origin.source)}`} className="underline underline-offset-3">Its source</Link></p> : null}
       <h3 className="mt-5 mb-1 font-semibold">How to ask</h3>
       <p className="text-sm text-pretty text-fg-2">Name the thing in the question, as its documentation writes it. Without the name the pack is often not found.</p>
-      {pack.origin?.source ? <Woken source={pack.origin.source} version={pack.origin.version} /> : null}
+      {pack.origin?.source ? <Woken source={pack.origin.source} version={pack.origin.version} missed={missedOf(pack.tests)} /> : null}
       <h3 className="mt-5 mb-1 font-semibold">Status</h3>
       <p className="flex items-center gap-3 text-sm"><span className="min-w-0 flex-1 text-fg-2">{pack.status === "live" ? "Live: you have accepted it." : "Testing: it works, you have not accepted it yet."}</span>
         <Button size="sm" disabled={busy} onClick={() => { const to = pack.status === "live" ? "testing" : "live"; void run("change the status", () => api.packs.edit(id, { status: to }), `${name} is now ${to}`) }}>{pack.status === "live" ? "Mark testing" : "Mark live"}</Button></p>
@@ -128,7 +128,7 @@ function PackSheet({ id, pack, refresh, onClose }: { id: string; pack: Pack; ref
       <h3 className="mt-5 mb-1 font-semibold">Versions</h3>
       <ul aria-label="Pack versions" className="divide-y divide-line">
         {(pack.versions ?? []).map((v) => (
-          <li key={v.version} className="flex items-center gap-3 py-1.5"><span className="num min-w-0 flex-1">Version {v.version} <span className="text-sm text-fg-3">{int(v.rows)} rows</span></span>
+          <li key={v.version} className="flex items-center gap-3 py-1.5"><span className="num min-w-0 flex-1">Version {v.version} <span className="text-sm text-fg-3">{int(v.rows)} rows{learntText(v.tests) ? `, ${learntText(v.tests)}` : ""}</span></span>
             {v.version === pack.version ? <span className="text-sm text-fg-3">In use</span> : <Button size="sm" disabled={busy} onClick={() => void run("change the version", () => api.packs.version(id, v.version), `${name} now uses version ${v.version}`)}>Use version {v.version}</Button>}</li>
         ))}
       </ul>

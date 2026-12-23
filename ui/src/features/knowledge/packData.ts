@@ -1,12 +1,12 @@
 /** Knowledge packs as the engine's bridge serves them (/v1/ple, serve/engine/ple_packs.py), and what is said of them. No React. */
-import { int, percent } from "@/lib/format"
+import { int, isNum, percent } from "@/lib/format"
 import { count } from "./domain"
 
-export interface PackVersion { version: string | number; digest: string; rows: number; added_at?: number | string }
+export interface PackVersion { version: string | number; digest: string; rows: number; tests?: Record<string, unknown> | null; added_at?: number | string }
 export interface Pack {
   name?: string; about?: string; status: "live" | "testing"; strength?: number; version: string | number; digest: string; rows: number; bytes: number
   origin?: { type: string; repo?: string; revision?: string; file?: string; source?: string; version?: number; job?: string }
-  licence?: string | null; languages?: string[]; facts?: number; tests?: Record<string, unknown>; table_checked?: boolean; versions?: PackVersion[]
+  licence?: string | null; languages?: string[]; facts?: number; tests?: Record<string, unknown> | null; table_checked?: boolean; versions?: PackVersion[]
   state?: string; error?: string | null; used_by?: { alias: string; on: boolean }[]; hit?: number | null
 }
 export interface AliasPack { id: string; on: boolean; strength?: number }
@@ -51,6 +51,12 @@ export function originText(p: Pack): string {
   return o.file ? `Uploaded: ${o.file}` : "Uploaded"
 }
 
-/** The test results of a version, a line each; the trainer decides what is in them. */
-export const testLines = (tests: Record<string, unknown> | undefined): string[] =>
-  Object.entries(tests ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v !== null && typeof v === "object" ? JSON.stringify(v) : String(v)}`)
+const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : [])
+/** The names that a pack trained here did not learn. */
+export const missedOf = (tests: Record<string, unknown> | null | undefined): string[] => list(tests?.missed)
+export const learntText = (tests: Record<string, unknown> | null | undefined): string => (isNum(tests?.learnt) && isNum(tests?.all) ? `${int(tests.learnt)} of ${count(tests.all, "name")} learnt` : "")
+
+/** The test results of a version, a line each. Of a pack trained here: which names it learnt, by the trainer's own measure; another file's are shown as they are. */
+export const testLines = (tests: Record<string, unknown> | null | undefined): string[] => learntText(tests)
+  ? [learntText(tests), ...(missedOf(tests).length ? [`Not learnt: ${missedOf(tests).join(", ")}`] : []), ...(list(tests?.weak).length ? [`Short names, found less reliably: ${list(tests?.weak).join(", ")}`] : [])]
+  : Object.entries(tests ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v !== null && typeof v === "object" ? JSON.stringify(v) : String(v)}`)
