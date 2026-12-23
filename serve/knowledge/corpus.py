@@ -86,17 +86,17 @@ def _paragraphs(text: str) -> list[str]:
 
 def sections(text: str) -> list[dict]:
     """[{"path": the headings above it, "text"}] of a page, those with a line that can bear a fact. Code stays with its text."""
-    blocks, path, code = [{"path": [], "text": []}], [], False
+    blocks, path, code = [{"path": [], "text": [], "skip": False}], [], False
     for line in text.split("\n"):
         if line.lstrip().startswith(("```", "~~~")):
             code = not code
         elif not code and (m := re.match(r"(#{1,6})\s+(.+)", line)):
             path = [p for p in path if p[0] < len(m[1])] + [(len(m[1]), re.sub(r"[`*]|\]\([^)]*\)|\[", "", m[2]).strip())]
-            blocks.append({"path": [t for _, t in path], "text": []})
+            blocks.append({"path": [t for _, t in path], "text": [], "skip": any(_SKIP.fullmatch(t.strip(" .:!?")) for level, t in path if level > 1)})       # level 1 is the page's own title
         blocks[-1]["text"].append(line)
     out = []
     for b in blocks:
-        if not any(line.strip() for line in b["text"]) or any(_SKIP.fullmatch(t.strip(" .:!?")) for t in b["path"][1:]):
+        if b["skip"] or not any(line.strip() for line in b["text"]):
             continue
         for part in _paragraphs("\n".join(b["text"])):
             if out and len(out[-1]["text"]) < SECTION[0] and len(out[-1]["text"]) + len(part) <= SECTION[1]:

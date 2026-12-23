@@ -467,6 +467,7 @@ class Corpus(unittest.TestCase):
         self.assertEqual("".join(parts).replace("\n", ""), long.replace("\n", ""))
         self.assertEqual([corpus.share(t) for t in (body[:100], body * 2, long)], [1, 2, corpus.MOST])
         self.assertEqual(corpus.sections("- [A](/a)\n"), [])
+        self.assertEqual([x["path"] for x in corpus.sections(f"{body}{body}\n## Usage\n{body}{body}\n## Version History\n{body}{body}\n")], [[], ["Usage"]])      # a page whose title is no heading
 
     def test_what_goes_into_the_pack(self):
         def fact(text, answer, n, **more):
