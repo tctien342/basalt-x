@@ -97,6 +97,12 @@ class Lora:
     def parameters(self) -> list[torch.Tensor]:
         return [t for ab in self.p.values() for t in ab]
 
+    def largest(self, grads: list[torch.Tensor], texts: dict[int, torch.Tensor]) -> str:
+        """Which modules most of a gradient lies in."""
+        size = {key: sum(float(g.float().square().sum()) for g in grads[2 * i:2 * i + 2]) for i, key in enumerate(self.p)}
+        whole = max(sum(size.values()), 1e-300)
+        return ", ".join(f"layer {l} {name} ({size[l, name] / whole:.0%} of its square)" for l, name in sorted(size, key=size.get, reverse=True)[:3])
+
     def tensors(self) -> dict[str, torch.Tensor]:
         """The weights under their PEFT names, in RAM."""
         out = {}

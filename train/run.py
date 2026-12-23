@@ -14,10 +14,12 @@ import math
 import os
 import shutil
 import signal
+import statistics
 import sys
 import threading
 import time
 import traceback
+from collections import deque
 from pathlib import Path
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")      # rows of many lengths otherwise leave over 1 GiB in pieces
@@ -39,6 +41,7 @@ KEEP_CHECKPOINTS = 2
 FIRST_SAVE = 10                 # one early checkpoint: a run that dies soon after its start does not begin again
 MIN_LR = 0.1                                # the cosine ends at this share of the rate
 BLOWUP = 3.0                                # a step loss this many times the running one, three steps in a row, ends the run
+OUTLIER = 5.0                               # a gradient norm this many times the median of the last 50 is reported with its place (and clipped as any)
 PROFILE_EVERY = 10                          # steps between two lines of the log that say where the time went (and one after step 2)
 STALL_S = 60                                # a layer that takes this long stands still: native stacks, then again from the checkpoint
 SPARE_MIB = 384                             # VRAM a card keeps free beside what the rehearsal of a step needed
@@ -147,6 +150,7 @@ class Trainer:
         self.step = self.micro = 0          # optimizer steps done; micro-batches of the running step already gathered
         self.best, self.bad_evals, self.eval_due = None, 0, len(self.eval) > 0
         self.base_eval, self.running, self.high = None, None, 0
+        self.norms: deque[float] = deque(maxlen=50)
         self.step_loss, self.step_kl, self.step_tokens = 0.0, 0.0, 0
         self._next = None                   # the micro-batch after the running one, its n-gram rows on their way
         self.rate, self.trained_tokens, self.seconds = 0.0, 0, 0.0
@@ -283,6 +287,11 @@ class Trainer:
         else:
             self.high = 0
             self.running = loss if self.running is None else 0.9 * self.running + 0.1 * loss
+        if len(self.norms) >= 5 and norm > OUTLIER * (usual := statistics.median(self.norms)):
+            rows = sorted(r for b in batches for r in b)
+            print(f"step {self.step + 1}: OUTLIER, gradient norm {norm:.3f}, {norm / max(usual, 1e-30):.1f} times the usual {usual:.3f}; rows {rows}; "
+                  f"mostly {self.lora.largest(self.gathered, {r: self.train.ids[r] for r in rows})}", flush=True)
+        self.norms.append(norm)
         if c["clip"] and norm > c["clip"]:
             for g in self.gathered:
                 g.mul_(c["clip"] / norm)

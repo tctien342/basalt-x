@@ -78,6 +78,15 @@ class PleRows:
     def parameters(self) -> list[torch.Tensor]:
         return [self.change]
 
+    def largest(self, grads: list[torch.Tensor], texts: dict[int, torch.Tensor]) -> str:
+        """Which rows most of a gradient lies in, and where in the training rows `texts` they are read."""
+        size = grads[0].square().sum(1)
+        out = []
+        for i in size.topk(min(3, len(size))).indices.tolist():
+            at = [(r, int(p)) for r, ids in texts.items() for p in np.unique(np.nonzero(ngram_rows(ids[None].numpy(), self.pack.cfg)[0] == self.ids[i])[0])]
+            out.append(f"table row {self.ids[i]} ({size[i] / size.sum():.0%} of its square; read at (row, position) {at[:5]}{' ..' if len(at) > 5 else ''})")
+        return ", ".join(out)
+
     def tensors(self) -> dict[str, torch.Tensor]:
         return {"ids": torch.from_numpy(self.ids), "change": self.change.detach().clone()}
 

@@ -44,6 +44,7 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 - The working room of a card is measured before the experts are loaded: `rehearse` runs the blocks that need the most at the job's sizes. The
   experts get the rest of the VRAM, less `SPARE_MIB`.
 - `log.txt` has a line `profile, ...` at step 2 and every 10 steps: where the seconds of a step went, what each card streamed, what came from the disk.
+- A gradient norm over 5 times the median of the last 50 steps gets a line `OUTLIER` in `log.txt`: the micro-batch's rows, and the table rows with their places in the text (`ple_rows`) or the modules (a LoRA). It is clipped like any other.
 - Layer outputs wait in page-locked RAM for the backward pass (`Parking`): 20 KB a token and layer, 4 GB at 4,096 tokens and 8 GB at 8,192.
 - `batch_tokens` is part of what is trained, not only of the speed: 8,192 makes half the optimizer steps an epoch of 4,096.
 - A run that stands still for a minute (`STALL_S`) prints its Python and native stacks and starts its own command again, from the last
