@@ -5,6 +5,7 @@ import { useEngine } from "@/app/engine"
 import { Empty, Skeleton } from "@/components/ui/panel"
 import { Drafting, Pauses } from "./activity"
 import { ExpertMatrix } from "./matrix-panel"
+import { HelperPanel } from "./helper-panel"
 import { ModelPanel } from "./model-panel"
 import { Memory, Scheduler } from "./now"
 import { Settings } from "./settings"
@@ -25,6 +26,7 @@ export default function ControlView() {
       <div className="min-w-0 xl:col-span-2"><ExpertMatrix /></div>
       <div className="flex min-w-0 flex-col gap-4">
         <Settings live={live} />
+        <HelperPanel />
         <HubToken />
         <Setup frame={frame} />
         <Totals totals={frame.totals} live={live} />

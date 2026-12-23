@@ -17,6 +17,7 @@ from pathlib import Path
 from serve import ROOT, hf
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
+from serve.helper import Helper
 from serve.train import data as data_mod
 from serve.train import evaluate as ev
 from serve.train import settings
@@ -44,7 +45,7 @@ class TrainCenter:
     """`cfg`: --train ({"path", "python", "code", "module"}). `service`: the model the jobs train
     against. `engines()`: every loaded Service. `host`/`port`/`key`: the bridge's own API, for the model calls."""
 
-    def __init__(self, cfg: dict, service, engines, *, host: str, port: int, key=lambda: None, clock=time.time, **runner):
+    def __init__(self, cfg: dict, service, engines, *, host: str, port: int, key=lambda: None, clock=time.time, helper=None, **runner):
         self.cfg, self.svc, self.clock = cfg, service, clock
         self.python = cfg.get("python") or sys.executable
         self.store = st.Store(cfg["path"], clock)
@@ -53,6 +54,8 @@ class TrainCenter:
         self.runner = Runner(self.store, service, engines, command=self._command, describe=self._describe,
                              evaluate=self._evaluate, trainer=self._trainer, clock=clock, **runner)
         self.call = ev.Caller(self.runner, host, port, key)
+        helper = helper or Helper()
+        self.jobs = {key: helper.job(key, self.writer_alias) for key in ("train-rows", "train-prompts")}
         self.imports = threading.Lock()         # one preparation at a time: rows are tokenized beside the serving
 
     def start(self) -> None:
@@ -529,8 +532,8 @@ class TrainCenter:
                     (folder / "synthetic.jsonl").unlink(missing_ok=True)
                 else:
                     samples = self._samples(folder / "raw.jsonl", spec.get("mapping"), data.get("columns") or [])
-                    st.write_lines(folder / "synthetic.jsonl", self._ask_patiently(lambda cancel: ev.make_list(
-                        self.call, self.writer_alias(), cancel, "rows", job["name"], job["about"], samples, synthetic)))
+                    rows, data["written_by"] = self._written("rows", job, samples, synthetic)
+                    st.write_lines(folder / "synthetic.jsonl", rows)
                 mapping = None if source == "none" else data_mod.check_mapping(spec["mapping"], data.get("columns") or [])
                 got = data_mod.prepare(folder, _iter_lines(folder / "raw.jsonl"), mapping, limit=limit, eval_share=share,
                                        max_len=job["config"]["max_len"], seed=job["config"]["seed"],
@@ -582,10 +585,16 @@ class TrainCenter:
         return out
 
     def writer_alias(self) -> str:
-        """The alias that writes the tests and judges: `<model>-uncen`, else the model itself."""
+        """The alias that judges, and that writes the tests and rows unless another was chosen: `<model>-uncen`, else the model itself."""
         name = f"{self.svc.model}-uncen"
         variant = self.svc.variants().get(name)
         return name if variant is not None and variant.refused is None else self.svc.model
+
+    def _written(self, kind: str, job: dict, samples: list[dict], count: int) -> tuple[list[dict], str]:
+        """(training rows or test prompts, the model that wrote them): the helper or the alias that was chosen for it."""
+        who = self.jobs[f"train-{kind}"]
+        make = lambda call, model, cancel: (ev.make_list(call, model, cancel, kind, job["name"], job["about"], samples, count), model)
+        return who.do(lambda e: make(e.call, e.model, threading.Event()), lambda: self._ask_patiently(lambda cancel: make(self.call, who.alias(), cancel)))
 
     def _ask_patiently(self, make):
         """`make(cancel)` once no request runs, again when one of the owner's drops it."""
@@ -627,9 +636,7 @@ class TrainCenter:
 
         def work() -> dict:
             samples = st.read_lines(self.store.folder(ident) / "data" / "train.jsonl")[:8]
-            prompts = self._ask_patiently(lambda cancel: ev.make_list(
-                self.call, self.writer_alias(), cancel, "prompts", job["name"], job["about"], samples, count))
-            return {"testset": prompts, "state": back, "why": ""}
+            return {"testset": self._written("prompts", job, samples, count)[0], "state": back, "why": ""}
         self._background("writing the test prompts", ident, work, back)
         return self.summary(self.store.get(ident))
 

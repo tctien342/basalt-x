@@ -10,11 +10,9 @@ from collections import deque
 
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
-from serve.knowledge.models import Unusable
 from serve.knowledge.store import SOURCE_ID, Store
 from serve.knowledge.web import Web, WebError, clean_url
 from serve.knowledge.writer import CAPACITY, FACTS, TESTED, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
-from serve.knowledge import corpus
 from serve.knowledge.corpus import LANGUAGES
 from serve.train.manager import Conflict, slug
 from serve.train.store import Invalid
@@ -27,11 +25,10 @@ SOURCE_CHARS = 64 << 20             # text of one source
 CHECKS_KEPT = 20
 CHECK_S, LOOK_S = 3600.0, 45.0
 TICK_S = 30.0
-TRY_CHARS, TRY_SECTIONS = 8000, 3   # the page an endpoint is tried with, and how much of it
 
 
 class KnowledgeCenter:
-    def __init__(self, path: str, clock=time.time, web=Web, train=None):
+    def __init__(self, path: str, clock=time.time, web=Web, train=None, helper=None):
         """`train`: the TrainCenter whose engine writes the learning text; None: sources only."""
         self.store, self.clock, self.web = Store(path, clock), clock, web
         self.lock = threading.RLock()               # a source's document and its pages change together
@@ -39,7 +36,7 @@ class KnowledgeCenter:
         self.asked: deque[str] = deque()
         self.doing: dict | None = None              # {"id", "done", "total", "cancel"}: the check that runs
         self.thread = threading.Thread(target=self._run, name="knowledge", daemon=True)
-        self.writer = Writer(self.store, train, clock) if train is not None else None
+        self.writer = Writer(self.store, train, clock, helper) if train is not None else None
 
     def start(self) -> None:
         self.thread.start()
@@ -87,7 +84,7 @@ class KnowledgeCenter:
                 "files": [k for k in pg.KINDS if k != ".pdf" or pg.reads_pdf()], "upload_mib": UPLOAD_MAX >> 20, "every_h": {"min": EVERY_H[0], "max": EVERY_H[1], "default": EVERY_DEFAULT},
                 "languages": LANGUAGES if self.writer else {}, "facts": {"min": FACTS[0], "max": FACTS[1], "default": CAPACITY},
                 "wordings": {"min": WORDINGS[0], "max": WORDINGS[1], "default": WORDINGS_DEFAULT}, "trained": TRAINED, "tested": TESTED,
-                "models": self.writer.models.shown() if self.writer else None}
+                "who": self.writer.who() if self.writer else None}
 
     def detail(self, ident: str) -> dict:
         doc = self._source(ident)
@@ -102,56 +99,24 @@ class KnowledgeCenter:
 
     def write(self, ident: str, spec: dict) -> dict:
         """{"languages"?, "facts"?, "wordings"?, "test_in"?, "night"?, "subject"?}: the writer that is set writes the learning text now; "night": again by itself after a change."""
+        doc, writer = self._source(ident), self._writes()
+        writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
+        return self.summary(self._source(ident))
+
+    def _writes(self) -> Writer:
         if self.writer is None:
             raise Conflict("this server has no model to write with")
-        doc = self._source(ident)
-        self.writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
-        return self.summary(self._source(ident))
+        return self.writer
 
     def facts(self, ident: str, state: str, start: int) -> dict:
         self._source(ident)
-        return self._models() and self.writer.facts(ident, state, start)
+        return self._writes().facts(ident, state, start)
 
     def fact(self, ident: str, spec: dict) -> dict:
         """The owner's hand on one fact, or on all of a section: see `Writer.change`."""
         self._source(ident)
-        self._models()
-        self.writer.change(ident, spec)
+        self._writes().change(ident, spec)
         return {"ok": True}
-
-    # -- who writes and who checks --
-    def _models(self):
-        if self.writer is None:
-            raise Conflict("this server has no model to write with")
-        return self.writer.models
-
-    def models(self, spec: dict) -> dict:
-        """{"writer"?: {url, model, calls?, key?, thinking?, temperature?} or null, "checker"?: ...}: from the next writing on."""
-        return self._models().save(spec)
-
-    def models_look(self, spec: dict) -> dict:
-        return self._models().look(spec)
-
-    def models_try(self, spec: dict) -> dict:
-        """One page of a source for an endpoint that need not be saved: how fast it is and how many of its facts hold against the page."""
-        e = self._models().checked(spec)
-        pages = [(doc, p) for doc in self.store.sources() for p in self.store.pages(doc["id"]).values() if p["sha"]]
-        if not pages:
-            raise Conflict("add a source first: the test takes one of its pages")
-        doc, page = min(pages, key=lambda x: abs(x[1]["chars"] - TRY_CHARS))
-        used, began = [], time.monotonic()
-
-        def ask(prompt, schema, temperature, max_tokens) -> str:
-            used.append(e(prompt, threading.Event(), max_tokens=max_tokens, temperature=temperature, schema=schema))
-            return used[-1]["content"]
-        try:
-            parts = sorted(corpus.sections(self.store.text(doc["id"], page["sha"])), key=lambda x: -corpus.share(x["text"]))[:TRY_SECTIONS]
-            rows = [r for x in parts for r in corpus.pick(ask, self.summary(doc)["subject"] or doc["name"], page["title"], x, corpus.share(x["text"])) or []]
-        except Unusable as exc:
-            return {"page": page["title"] or page["key"], "seconds": round(time.monotonic() - began, 1), "tok_s": 0, "facts": 0, "held": 0, "problems": [str(exc)]}
-        seconds, tokens = time.monotonic() - began, sum(u["usage"].get("completion_tokens") or 0 for u in used)
-        return {"page": page["title"] or page["key"], "seconds": round(seconds, 1), "tok_s": round((used and used[-1]["timings"].get("predicted_per_second")) or tokens / max(seconds, 1e-3), 1),
-                "facts": len(rows), "held": sum(why is None for _, why in rows), "problems": sorted({why for _, why in rows if why})}
 
     # -- the operator's verbs --
     def _checked(self, spec: dict, allowed: set) -> dict:

@@ -44,12 +44,11 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
 - Lists that must be complete say so in the schema (`least`). Without it a model may give an empty list, and "what does it know?" then reads as "nothing".
 - The subject is what people call the product ("Next.js"), never a path: from the README's or the site's title (`listing.subject_of`), changed by the owner with
   `write`; another one writes everything anew. A table row is found by word pairs, so what the sentences say beside the fact is learned with it.
-- `models.py` (`Models`): who writes and who checks, each the engine here (default) or an OpenAI-compatible endpoint of the owner, in `models.json` (mode 0600; the key is never
-  sent back). Only this setting may name plain http and private addresses; no redirect is followed. The text of the pages goes there. A model whose id or owner names Claude or Anthropic is refused
-  when it is saved, and again when a reply says it came from one: its output must not train another model. `thinking` and `temperature` are the endpoint's own settings. gemma-4-e4b (Q4) wants thinking on and temperature 0:
-  35 of 38 facts had their answer in the line they named, with thinking off most replies were cut or empty (12 sections, 2026-12-23). A thought in front of a reply is cut away and never kept.
-  The checker makes the second look and answers the questions; what the model knows already is always asked of the engine here. An endpoint costs the engine nothing, so its calls go on beside the owner's requests; the engine's
-  give way as before. While an endpoint is away the job waits with the reason and asks again every 30 s; no other model takes over. Every fact and wording keeps `by`: both models, where they run, and the date.
+- Who writes and who checks are two jobs of `serve/helper.py`: an alias of this engine (default: the one that judges trained adapters) or the owner's helper, to which the pages' text then goes. A model by Anthropic is
+  refused: its output must not train another model. The checker makes the second look and answers the questions; what the model knows already is always asked of the engine here. The helper costs the engine
+  nothing, so its calls go on beside the owner's requests; the engine's give way as before. A helper that is away is asked once more after 30 s, a reply that was cut or empty is asked for once more, then the default alias
+  answers. Every fact and wording keeps `by`: both models, where they run, the date, and `also` when the default alias stepped in during that run.
+  gemma-4-e4b (Q4) wants thinking on and temperature 0: 35 of 38 facts had their answer in the line they named, with thinking off most replies were cut or empty (12 sections, 2026-12-23).
 - `writer.py` (`Writer`): 3 calls side by side of the engine's 4 places; one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after
   the source changed. The same rules for an idle engine as a training job; a request of the owner drops all calls, which are made again later. No training job
   starts while it writes (`Runner.guest`). What did not change is not written again.

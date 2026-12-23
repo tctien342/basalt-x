@@ -5,6 +5,7 @@ sections, and what falls out is replaced by the next best; then come the wording
 only the changed lines are read again: a fact goes with its line."""
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
@@ -12,13 +13,14 @@ import time
 from collections import deque
 
 from serve.knowledge import corpus as cp
-from serve.knowledge.models import HERE, ROLES, Away, Models, Unusable
+from serve.helper import HERE, Away, Endpoint, Helper, Unusable
 from serve.knowledge.store import VERSIONS_KEPT
 from serve.train.manager import Conflict
 from serve.train.runner import Cancelled
 from serve.train.store import Invalid
 
 FACTS = (10, 5000)
+ROLES = ("writer", "checker")
 CAPACITY = 300                      # facts in one pack: as far as published work on this table goes (100 to 300); to be replaced by what is measured here
 WORDINGS = (3, 10)                  # different questions trained for a fact
 WORDINGS_DEFAULT = 8
@@ -63,17 +65,22 @@ def _batches(kept: dict[str, dict]) -> list[list[tuple]]:
 class Writer:
     """`train`: the TrainCenter, for its caller, its rules for an idle engine and its night window."""
 
-    def __init__(self, store, train, clock=time.time):
+    def __init__(self, store, train, clock=time.time, helper=None):
         self.store, self.train, self.clock = store, train, clock
-        self.models = Models(store.root)            # who writes and who checks
+        helper = helper or Helper()
+        self.jobs = {role: helper.job(f"knowledge-{role}", train.writer_alias) for role in ROLES}      # who writes and who checks
         self.asked: deque[str] = deque()
-        self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models"}
+        self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models", "by", "again"}
         self.hand = threading.Lock()                # the owner's changes to the facts, one at a time
         self.wake, self.closed = threading.Event(), threading.Event()
         self.thread = threading.Thread(target=self._run, name="knowledge-writer", daemon=True)
 
     def start(self) -> None:
         self.thread.start()
+
+    def who(self) -> dict:
+        """{role: {"model", "at"}}: who does it from the next writing on."""
+        return {role: {"model": e.model, "at": e.name} if (e := job.endpoint()) else {"model": job.alias(), "at": HERE} for role, job in self.jobs.items()}
 
     def close(self) -> None:
         self.closed.set()
@@ -171,15 +178,19 @@ class Writer:
 
     # -- one source --
     def _ask(self, role: str):
-        """`ask` of corpus.py for a role: the engine's or the endpoint's that the owner chose for it when the writing began."""
-        e = self.doing["models"][role]
-        return self._call if e is None else lambda *a: self._outside(role, e, *a)
+        """`ask` of corpus.py for a role: of the alias or the helper that the owner chose for it when the writing began."""
+        who = self.doing["models"][role]
+        return (lambda *a: self._outside(role, who, *a)) if isinstance(who, Endpoint) else lambda *a: self._call(*a, alias=who)
 
     def _outside(self, role: str, e, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
-        """One answer of an endpoint. It costs the engine nothing, so it goes on beside the owner's requests; while the endpoint is away the
-        job waits and says so, and no other model takes over."""
-        doing = self.doing
+        """One answer of the helper. It costs the engine nothing, so it goes on beside the owner's requests. When the helper is away it is asked
+        once more, then the default alias answers; what that model had a part in says so."""
+        doing, job, tries = self.doing, self.jobs[role], 0
         while True:
+            if tries == 2 or (not tries and job.outside() is None):
+                doing["by"][role]["also"] = job.default()
+                doing["away"].pop(role, None)
+                return self._call(prompt, schema, temperature, max_tokens, alias=job.default())
             if doing["stop"].is_set():
                 raise Stopped("stopped")
             if not doing["asap"] and not self.train.runner.window_open():
@@ -192,13 +203,23 @@ class Writer:
                     got = e(messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
                 if doing["away"].pop(role, None):
                     doing["why"] = ""
+                job.did()
                 return got["content"]
             except Away as exc:
+                tries += 1
+                if tries == 2:
+                    job.failed(exc)
+                    continue
                 doing["away"][role] = True
-                doing["why"] = f"the {role} is away, asked again every {AWAY_S:.0f} s: {exc}"
-            except Unusable as exc:                 # corpus.py asks once more, then goes on without this piece
+                doing["why"] = f"the {role} is away, asked again in {AWAY_S:.0f} s: {exc}"
+            except Unusable as exc:                 # corpus.py asks once more; the second time the default alias answers
                 doing["cut"].append(str(exc))
-                return ""
+                if (piece := json.dumps(prompt)) not in doing["again"]:
+                    doing["again"].add(piece)
+                    return ""
+                job.failed(exc)
+                tries = 2
+                continue
             except Cancelled:
                 continue                            # only a stop cancels these
             finally:
@@ -206,12 +227,12 @@ class Writer:
                     doing["outside"].discard(cancel)
             doing["stop"].wait(AWAY_S)
 
-    def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
+    def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, alias: str | None = None) -> str:
         """One answer of the engine here, from any thread, AT_ONCE at a time: asked again when a request of the owner dropped it."""
         with self.doing["places"][HERE]:
-            return self._engine(prompt, schema, temperature, max_tokens)
+            return self._engine(alias or self.train.writer_alias(), prompt, schema, temperature, max_tokens)
 
-    def _engine(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
+    def _engine(self, alias: str, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
         doing, runner = self.doing, self.train.runner
         while True:
             cancel = threading.Event()
@@ -227,7 +248,7 @@ class Writer:
                     if doing["stop"].is_set() or (why and not doing["asap"] and not runner.window_open()):
                         raise Stopped(why or "stopped")
                     if not why:
-                        got = self.train.call(self.train.writer_alias(), messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
+                        got = self.train.call(alias, messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
                         return got.get("content") or ""
                 except Cancelled:
                     why = "a request is running"
@@ -251,7 +272,7 @@ class Writer:
                 except Exception as exc:
                     errors.append(exc)
                     self._halt()
-        threads = [threading.Thread(target=run, name=f"knowledge-writer-{n}", daemon=True) for n in range(max(e.calls if e else AT_ONCE for e in doing["models"].values()))]
+        threads = [threading.Thread(target=run, name=f"knowledge-writer-{n}", daemon=True) for n in range(max(e.calls if isinstance(e, Endpoint) else AT_ONCE for e in doing["models"].values()))]
         for t in threads:
             t.start()
         for t in threads:
@@ -285,11 +306,10 @@ class Writer:
         had = {sha: self._lines(ident, k["after"]) for sha, k in kept.items()}
         linked, order = cp.links({sha: (p["key"], self.store.text(ident, sha)) for sha, p in pages.items()}), {sha: n for n, sha in enumerate(pages)}
         count = learn.get("wordings", WORDINGS_DEFAULT)
-        began, model = time.monotonic(), self.train.writer_alias()
-        chosen_models = {role: self.models.of(role) for role in ROLES}
-        by = {role: {"model": e.model, "at": e.name} if e else {"model": model, "at": HERE} for role, e in chosen_models.items()}
-        doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": 0, "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [],
-                              "models": chosen_models, "places": {HERE: threading.Semaphore(AT_ONCE), **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if e}}}
+        began = time.monotonic()
+        chosen_models, by = {role: job.endpoint() or job.alias() for role, job in self.jobs.items()}, self.who()
+        doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": 0, "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [], "again": set(), "by": by,
+                              "models": chosen_models, "places": {HERE: threading.Semaphore(AT_ONCE), **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}}
         self._begun(ident)                          # only now: it is never shown as neither waiting nor written
         lock, write, check = threading.Lock(), self._ask("writer"), self._ask("checker")
 

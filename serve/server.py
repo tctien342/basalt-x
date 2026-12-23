@@ -42,6 +42,7 @@ from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import lifeline  # noqa: E402
 from serve.engine import suspend  # noqa: E402
 from serve.engine_settings import EngineSettings, settings_path_of  # noqa: E402
+from serve import helper as helper_mod  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import flag_int, flag_value  # noqa: E402
@@ -565,14 +566,15 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
 
 
 def lora_writer_of(a, svc, lib, host: str, skills):
-    """What the base model writes for the library (serve.engine.lora_writer): through this server's own port, behind the
+    """What the base model (or who was chosen for it, serve/helper.py) writes for the library (serve.engine.lora_writer): through this server's own port, behind the
     requests."""
     from serve import dream
     from serve.engine import lora_writer
-    ask = lambda effort, temperature, max_tokens: dream.http_ask(host, a.port, svc.model, lambda: a.api_key, effort=effort,
-                                                                 temperature=temperature, max_tokens=max_tokens)
+    jobs = {key: svc.helper.job(key, lambda: svc.model) for key in ("lora-about", "lora-alias")}
+    ask = lambda key, effort, temperature, max_tokens: dream.http_ask(host, a.port, jobs[key].alias, lambda: a.api_key, effort=effort,
+                                                                      temperature=temperature, max_tokens=max_tokens)
     busy = dream.busy_of(svc)
-    return lora_writer.Writer(lib, ask("none", 0.3, 400), ask("low", 0.6, 8192), skills=skills, free=lambda owner=False: busy(force=owner),
+    return lora_writer.Writer(lib, ask("lora-about", "none", 0.3, 400), ask("lora-alias", "low", 0.6, 8192), jobs=jobs, skills=skills, free=lambda owner=False: busy(force=owner),
                               ready=lambda: svc.loaded() and getattr(svc.engine, "asleep", False) is not True and not svc.external_sleep)
 
 
@@ -593,17 +595,18 @@ def notes_of(a, svc):
     print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
     from serve import curator, dream
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
-    model = lambda: curator.model_of(svc, cfg.get("curator_model"))
-    svc.curator = curator.Curator(store, dream.http_ask(host, a.port, model, lambda: a.api_key,
+    job = svc.helper.job("notes-curator", lambda: curator.model_of(svc, cfg.get("curator_model")))
+    svc.curator = curator.Curator(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key,
                                                         effort=curator.EFFORT, temperature=curator.TEMPERATURE,
-                                                        max_tokens=curator.MAX_TOKENS))
+                                                        max_tokens=curator.MAX_TOKENS), job=job)
     store.on_inbox = svc.curator.wake                  # take_notes wakes the curator at once: its call joins the normal queue
     svc.curator.start()
     asks = f"alias {cfg['curator_model']}, else {svc.model}" if cfg.get("curator_model") else f"base alias {svc.model}"
     print(tagged("engine", f"mini tools: notes curator on ({asks}, up to {curator.BATCH} notes a call, "
                            f"thinking {curator.EFFORT}, temperature {curator.TEMPERATURE:g}, poll {curator.POLL:g} s, retry {curator.RETRY_S:g} s, {curator.MAX_TRIES} attempts)"), flush=True)
     if cfg["dream"]:
-        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, svc.model, lambda: a.api_key), busy=dream.busy_of(svc), **cfg["dream"])
+        job = svc.helper.job("notes-dream", lambda: svc.model)
+        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key), busy=dream.busy_of(svc), job=job, **cfg["dream"])
         svc.dream.start()
         print(tagged("engine", f"mini tools: notes dream on ({cfg['dream']['window']} {cfg['dream']['tz']}, idle {cfg['dream']['idle_min']:g} min)"), flush=True)
     return store
@@ -619,8 +622,8 @@ def train_of(a, router):
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     svc = router.services[0]
     try:
-        svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key)
-        svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train)
+        svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper)
+        svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
         svc.train = None
         print(tagged("warning", f"training is off: {exc}"), flush=True)
@@ -643,7 +646,7 @@ def notes_engine_line(engine) -> tuple[str, str]:
                        "'EMB is off' / 'pockets are off'); notes are found by words only")
 
 
-def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Service:
+def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helper=None) -> Service:
     """The Service of one checked model, unloaded. With several models a numbered vision sidecar waits for its model's
     turn too."""
     from serve.engine import modelfile
@@ -740,6 +743,9 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
                   video_max_tokens=a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
+    if helper is not None:
+        svc.helper = helper
+    svc.helper.services.append(svc)
     svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
     from serve.skills import SkillsLibrary, DEFAULT_ROOT
     svc.skills = SkillsLibrary(cfg.get("skills_root") or DEFAULT_ROOT)
@@ -1052,6 +1058,7 @@ def main() -> int:
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
         mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
+        helper = helper_mod.Helper(helper_mod.path_of(a.config))
         for i in ok:
             if stopped.is_set():
                 return
@@ -1059,7 +1066,7 @@ def main() -> int:
             cfgs[i]["shared_items"], cfgs[i]["name_width"] = shared_items, width
             try:
                 configs = replica_configs(cfgs[i])
-                replicas = [build_model(m, cfg, logs, multi or len(configs) > 1, known, mini_sandbox) for cfg in configs]
+                replicas = [build_model(m, cfg, logs, multi or len(configs) > 1, known, mini_sandbox, helper) for cfg in configs]
                 s = replicas[0]
                 pool = replicas if len(replicas) > 1 else []
                 check_models([*router.services, s], {**router.pools, s: replicas})

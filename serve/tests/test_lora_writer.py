@@ -138,14 +138,16 @@ class About(Base):
         self.assertEqual(self.adapter("multi")["about"], "Makes Polish answers better.")
 
     def test_no_card_and_waiting(self):
-        self.cards = {}
-        self.busy = ["a request is in flight"] * 3
+        cards, self.cards = self.cards, {}
         self.writer.describe()
         self.writer.wait()
-        self.assertEqual(self.busy, [])
         self.assertIn("no model card", self.writer.errors()["multi"])
         self.assertEqual(self.adapter("multi")["about"] if "about" in self.adapter("multi") else "", "")
         self.assertEqual(self.adapter("multi")["rank"], 4)                          # what needs no model is filled
+        self.cards, self.busy = cards, ["a request is in flight"] * 3
+        self.writer.describe("multi")
+        self.writer.wait()
+        self.assertEqual((self.busy, bool(self.adapter("multi")["about"])), ([], True))
         with self.assertRaises(ll.Refused):
             self.writer.describe("ucen")
 
