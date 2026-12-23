@@ -18,7 +18,7 @@
  * - a pack beside the engine: the blocks of the lent card leave the pipe for a deck between it and the table, in the training's
  *   colour. The wind stays with the pipe, the training's light with the deck.
  */
-import { BEAM_FS, BEAM_VS, BLOCK_FS, BLOCK_VS, BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, LINE_FS, LINE_VS, SLOTS, SPOT_FS, SPOT_VS, TABLE_FS, TABLE_VS, THREAD_FS, THREAD_VS, WIND_FS, WIND_VS } from "./glsl"
+import { BEAM_FS, BEAM_VS, BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, LINE_FS, LINE_VS, SLOTS, SPOT_FS, SPOT_VS, TABLE_FS, TABLE_VS, THREAD_FS, THREAD_VS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
 import { blocks, cells, deck, LAYERS, LENGTH, pass, SIDE, type Training, type V3 } from "./training"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number }
@@ -89,7 +89,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     return { p, u: (n: string) => { if (!at.has(n)) at.set(n, gl.getUniformLocation(p, n)); return at.get(n)! } }
   }
   type Program = ReturnType<typeof program>
-  const block = program(BLOCK_VS, BLOCK_FS), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), table = program(TABLE_VS, TABLE_FS)
+  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), table = program(TABLE_VS, TABLE_FS)
   const spot = program(SPOT_VS, SPOT_FS), beam = program(BEAM_VS, BEAM_FS), thread = program(THREAD_VS, THREAD_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
@@ -271,9 +271,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const glow = () => gl.blendFunc(gl.ONE, light ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE), cover = () => gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     const drawBlocks = () => {
       if (!count) return
+      const moods = dim > 0.001 || full < 0.996 || sweep[1] > 0.004, block = moods ? moody : working
       bind(block)
-      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uDim"), dim); gl.uniform1f(block.u("uBreath"), still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)); gl.uniform1f(block.u("uLent"), lent)
-      gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), ready > 0 ? colours.ok : colours.read); gl.uniform3fv(block.u("uSweep"), sweep)
+      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uLent"), lent)
+      if (moods) {
+        gl.uniform1f(block.u("uDim"), dim); gl.uniform1f(block.u("uBreath"), still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)); gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), ready > 0 ? colours.ok : colours.read); gl.uniform3fv(block.u("uSweep"), sweep)
+      }
       gl.bindVertexArray(blockVao)
       for (const part of apart ? [1, 2] : [0]) { gl.uniform1i(block.u("uPart"), part); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count) }
     }

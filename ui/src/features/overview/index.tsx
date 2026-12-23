@@ -12,12 +12,14 @@ import { TimeChart } from "@/components/ui/chart"
 import { Legend, Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { shortCpu, shortGpu } from "@/features/engine/info"
+import { LoadButton } from "@/features/engine/model-panel"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { useJob, useOverview } from "@/features/train/bits"
 import { rests } from "@/scene/feed"
 import { useShow } from "@/scene/show"
+import { FirstRequest } from "./first"
 import { doing, last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
 import { LossPanel, NamesPanel, TrainingLine } from "./training"
 
@@ -36,8 +38,9 @@ export default function OverviewPage() {
   const lost = live ? null : <ErrorNote>Connection lost. These are the last readings; trying again every 2 seconds.</ErrorNote>
   // While a model is trained the page is about that: a LoRA takes the place of the slots, which cannot run, and of their speed; a pack keeps them.
   const lora = asleep && !show!.job.pack, pack = !!show?.job.pack && (asleep || !!show.card)
-  const now = show && (asleep || show.card) ? trainingReadings(show, frame, detail) : readings(frame), line = show ? <TrainingLine show={show} night={night} /> : <StageLine frame={frame} />
+  const now = show && (asleep || show.card) ? trainingReadings(show, frame, detail) : readings(frame), line = show ? <TrainingLine show={show} night={night} /> : <StageLine frame={frame} live={live} />
   const names = pack ? detail?.trainer?.names ?? show!.job.progress?.names : null
+  const requests = frame.requests.length || !frame.engine.model ? <Recent requests={frame.requests} base={frame.engine.model} narrow /> : <FirstRequest model={frame.engine.model} className="min-h-0" />
   // A phone scrolls. From 1024 px everything stands on one screen around the picture, and only panels scroll.
   if (!wide) {
     return (
@@ -53,7 +56,7 @@ export default function OverviewPage() {
           <Devices frame={frame} />
           <Experts frame={frame} />
           {asleep ? null : <Speed frame={frame} />}
-          <Recent requests={frame.requests} base={frame.engine.model} narrow />
+          {requests}
           <Memory frame={frame} />
         </div>
       </Page>
@@ -75,7 +78,7 @@ export default function OverviewPage() {
         {lora ? <LossPanel job={show!.job} detail={detail} height={124} className="col-span-2" /> : (
           <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
             {asleep ? <NamesPanel names={names} count={show!.job.progress?.names} /> : <Speed frame={frame} narrow />}
-            {pack && !asleep ? <NamesPanel names={names} count={show!.job.progress?.names} /> : <Recent requests={frame.requests} base={frame.engine.model} narrow />}
+            {pack && !asleep ? <NamesPanel names={names} count={show!.job.progress?.names} /> : requests}
           </div>
         )}
       </div>
@@ -84,15 +87,17 @@ export default function OverviewPage() {
 }
 
 /** What the engine does, in words over the picture that shows it. */
-function StageLine({ frame }: { frame: Frame }) {
+function StageLine({ frame, live }: { frame: Frame; live: boolean }) {
   const d = doing(frame), up = useCameUp(frame.live.state)
   return (
     <div className="pointer-events-none grid justify-items-center gap-1 px-2 pt-1 text-center">
       {up ? <p className="arrive flex items-center gap-2 font-medium text-ok"><Outcome ok />The engine is up</p> : null}
       <p key={d.word} className="arrive"><Status tone={d.tone} live={d.busy} className="text-xl font-semibold tracking-tight">{d.word}</Status></p>
-      {d.detail ? <p className="num text-sm text-pretty text-fg-2">{d.detail}</p> : null}
+      {d.detail && !(frame.live.state === "unloaded" && frame.models?.length) ? <p className="num text-sm text-pretty text-fg-2">{d.detail}</p> : null}
+      <LoadButton frame={frame} live={live} />
       <div className={cn("mt-1 h-0.5 w-48 bg-line", d.part === undefined && "invisible")}>
-        <div className="h-full origin-left bg-read transition-transform duration-700 ease-(--ease-out)" style={{ transform: `scaleX(${d.part ?? 0})` }} />
+        {/* no transition: gliding at every step it had the whole screen put together again for the length of it, for some pixels */}
+        <div className="h-full bg-read" style={{ width: `${(d.part ?? 0) * 100}%` }} />
       </div>
     </div>
   )
@@ -139,7 +144,7 @@ function Speed({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
 function Slots({ frame, narrow, rest }: { frame: Frame; narrow?: boolean; rest?: string }) {
   const active = frame.live.slots?.active ?? 0, slots = frame.slots?.length ? frame.slots : rest ? Array.from({ length: frame.live.slots?.total ?? 0 }, () => ({}) as SlotRow) : []
   return (
-    <Panel title="Slots" note={narrow ? undefined : `${slots.length} conversations can run at once`} signal={active} light="var(--ember)" className="min-h-0" bodyClassName="overflow-y-auto px-0 pb-1">
+    <Panel title="Slots" note={narrow ? undefined : slots.length === 1 ? "One conversation at a time" : `${slots.length} conversations can run at once`} signal={active} light="var(--ember)" className="min-h-0" bodyClassName="overflow-y-auto px-0 pb-1">
       {rest ? <p className="mx-4 mb-2 text-sm text-pretty text-fg-2">{rest}</p> : null}
       <ul className={cn("divide-y divide-line transition-opacity duration-500", rest && "opacity-50")}>
         {slots.map((s, i) => {

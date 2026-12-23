@@ -93,8 +93,12 @@ export function LiveRow({ s, raw, edited, error, disabled, put }: {
         ) : (
           <div className="flex items-center gap-3">
             {range ? (
+              <span className="relative flex min-w-0 flex-1">
+              {/* the thumb is 16 px wide and stays inside, so its middle runs from 8 px to 8 px before the end */}
+              {isNum(s.default) && range.max > range.min ? <i aria-hidden="true" title={`Default ${say(s, s.default)}`} className="pointer-events-none absolute -bottom-0.5 h-1.5 w-px bg-fg-2" style={{ left: `calc(8px + (100% - 16px) * ${(s.default - range.min) / (range.max - range.min)})` }} /> : null}
               <input type="range" aria-label={`${label} slider`} aria-valuetext={"value" in parsed ? say(s, parsed.value) : undefined} {...range}
                 value={"value" in parsed ? Number(parsed.value) : Number(s.value)} disabled={disabled} onChange={(e) => pick(Number(e.target.value))} className="h-7 min-w-0 flex-1 accent-fg" />
+              </span>
             ) : null}
             <span className="w-22 shrink-0">
               <Input id={id} inputMode={s.type === "int" ? "numeric" : "decimal"} className="num text-right" value={String(now)} disabled={disabled}

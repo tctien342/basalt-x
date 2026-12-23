@@ -128,3 +128,17 @@
 }
 .hud-solid { --plate: 100%; }
 [data-theme="light"] .hud:not(.hud-solid) { --plate: 90%; }
+
+/* An alias as slabs (features/models/Mix.tsx): neutral at rest, in the colour of its slot while it answers. */
+.mix { --c: var(--fg); stroke: color-mix(in oklab, var(--c) 45%, var(--surface)); stroke-width: 0.7; stroke-linejoin: round; overflow: visible; }
+.mix g { transition: transform var(--t-move) var(--ease-out); animation: arrive var(--t-arrive) var(--ease-out) calc(var(--i, 0) * 70ms + 120ms) backwards; }
+.mix path { --k: 1; transition: fill 500ms; }
+.mix-top { fill: color-mix(in oklab, var(--c) calc(20% * var(--k)), var(--surface)); }
+.mix-left { fill: color-mix(in oklab, var(--c) calc(12% * var(--k)), var(--surface)); }
+.mix-right { fill: color-mix(in oklab, var(--c) calc(6% * var(--k)), var(--surface)); }
+.mix-base path { --k: 0.5; }
+.mix[data-lit] path { --k: 2.6; }
+.mix[data-lit] .mix-base path { --k: 1.4; }
+.mix-lines { fill: none; stroke-width: 1.2; }
+/* the pointer takes the stack apart */
+.mix-plate:hover .mix g { transform: translateY(calc(var(--i) * -3px)); }

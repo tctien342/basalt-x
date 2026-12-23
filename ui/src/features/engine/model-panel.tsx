@@ -77,6 +77,21 @@ function Row({ m, frame, pending, disabled, onPress }: { m: Model; frame: Frame;
   )
 }
 
+/** The one thing to do on the Overview when no model is up: load the model, or wake it. Nothing when it runs. */
+export function LoadButton({ frame, live }: { frame: Frame; live: boolean }) {
+  const [pending, setPending] = useState<Pending | null>(null), [error, setError] = useState(""), list = models(frame), m = list.find((x) => x.id === frame.engine.model) ?? list[0]
+  if (!m || (frame.live.state !== "unloaded" && frame.live.state !== "asleep")) return null
+  const action = modelView(m, frame, pending).actions.find((a) => a.label === "Load" || a.label === "Wake")
+  if (!action) return null
+  const run = () => { setError(""); setPending({ path: action.path, id: m.id }); api.control[action.path](m.id).catch((e) => setError(`${FAILED[action.path]}: ${message(e)}`)).finally(() => setPending(null)) }
+  return (
+    <div className="arrive pointer-events-auto mt-2 grid justify-items-center gap-2">
+      <Button variant="primary" disabled={!live || action.off} onClick={run}>{ICONS[action.path]}{action.label} {m.id}</Button>
+      {error ? <p role="alert" className="max-w-md text-sm text-err">{error}</p> : null}
+    </div>
+  )
+}
+
 const MARKS = 64
 /** The start of the engine: a row of marks, one by one in place as the weights are; a wave runs along them while nobody knows how far it is. */
 function Start({ label, percent, gib }: { label: string; percent: number | null; gib?: number | null }) {

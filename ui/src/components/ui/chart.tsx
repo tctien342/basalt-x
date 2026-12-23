@@ -67,7 +67,8 @@ export function TimeChart({ series, format, height = 132, top, base = 0, area = 
             {at !== null ? <line x1={x(at, n)} x2={x(at, n)} y1="0" y2={height} stroke="var(--fg-3)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" /> : null}
           </svg>
           <div aria-hidden="true" className="draw absolute inset-x-0 -inset-y-2 overflow-clip">
-          <svg ref={plane} viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" className="absolute inset-x-0 top-2 w-full overflow-visible" style={{ height }}>
+          {/* a layer that lasts: with one made anew for each second of gliding, the panel around it was painted again as well */}
+          <svg ref={plane} viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" className="absolute inset-x-0 top-2 w-full overflow-visible will-change-transform" style={{ height }}>
             {series.map((s, i) => {
               const d = path(s)
               return (

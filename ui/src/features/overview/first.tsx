@@ -14,7 +14,7 @@ export const curlFor = (origin: string, model: string, key: boolean): string =>
 export function FirstRequest({ model, className }: { model: string; className?: string }) {
   const origin = location.origin, line = curlFor(origin, model, !!getSessionKey())
   return (
-    <Panel title="Send the first request" note="It appears here as it happens" className={className} bodyClassName="grid content-start gap-3 overflow-y-auto"
+    <Panel title="Send the first request" className={className} bodyClassName="grid content-start gap-3 overflow-y-auto"
       actions={<Link to="/chat?new=1" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">Ask in the chat</Link>}>
       <Line label="Address for a client" text={`${origin}/v1`} done="Address copied" />
       <Line label="Or from a terminal" text={line} done="Command copied" />
