@@ -14,7 +14,9 @@ selected tokens. Up to 2,048 tokens of context every block is selected and the l
 from __future__ import annotations
 
 import math
-from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,6 +28,7 @@ from train.pack import Config, Pack
 
 GDN_CHUNK = 64
 LOSS_CHUNK = 256                            # head rows at a time: a row of logits is 1 MB
+PARK_CHUNK = 1 << 30
 
 
 @dataclass
@@ -144,6 +147,44 @@ class Part:
     real: torch.Tensor          # flat positions that hold a token
 
 
+class Parking:
+    """Page-locked RAM for what a micro-batch keeps until its backward pass, given out in turn and taken back at once. PyTorch's own cache
+    of such memory rounds every tensor up to a power of two and keeps a stock for each size it has seen."""
+
+    def __init__(self):
+        self.chunks: list[torch.Tensor] = []
+        self.at = [0, 0]                    # chunk, bytes used of it
+
+    def clear(self) -> None:
+        self.at = [0, 0]
+
+    def take(self, shape, dtype) -> torch.Tensor:
+        n = math.prod(shape) * dtype.itemsize
+        if n > PARK_CHUNK:
+            raise ValueError("a tensor larger than a chunk of the parking memory")
+        i, used = self.at
+        if i < len(self.chunks) and used + n > PARK_CHUNK:
+            i, used = i + 1, 0
+        if i == len(self.chunks):
+            self.chunks.append(torch.empty(PARK_CHUNK, dtype=torch.uint8, pin_memory=True))
+        self.at = [i, used + (n + 63) // 64 * 64]
+        return self.chunks[i][used:used + n].view(dtype).view(shape)
+
+
+class Laps:
+    """Where the calling thread's time goes: `lap(name)` books the time since the last one."""
+
+    def __init__(self):
+        self.spent: dict[str, float] = {}
+        self.t = time.perf_counter()
+
+    def lap(self, name: str | None = None) -> None:
+        now = time.perf_counter()
+        if name is not None:
+            self.spent[name] = self.spent.get(name, 0.0) + now - self.t
+        self.t = now
+
+
 # ---- the model ----
 
 class FlashNext:
@@ -163,11 +204,16 @@ class FlashNext:
             for d in more:
                 self.w[d][name] = self.w[first][name].to(d)
         self.embed = pack.dense("token_embd.weight", torch.bfloat16)                  # 1.3 GB of RAM
-        self.pin = self.devices[0].type == "cuda"
+        self.parking, self.laps = Parking(), Laps()
         self._ahead: tuple | None = None                                             # (batch, its n-gram rows being read)
         self._reader = ThreadPoolExecutor(1)
         threads = torch.get_num_threads()                                              # a new thread computes with the default first
-        self._hands = [ThreadPoolExecutor(1, initializer=torch.set_num_threads, initargs=(threads,)) for _ in self.devices]
+        self._mine = threading.local()                                                 # .part: which part a hand's thread computes
+
+        def begin(part: int) -> None:
+            torch.set_num_threads(threads)
+            self._mine.part = part
+        self._hands = [ThreadPoolExecutor(1, initializer=begin, initargs=(i,)) for i in range(len(self.devices))]
 
     def close(self) -> None:
         """Every frozen tensor and the experts' memory go; the LoRA is the caller's."""
@@ -196,14 +242,16 @@ class FlashNext:
         def run(*args):
             with torch.set_grad_enabled(grad):
                 return f(*args)
-        return [w.result() for w in [hand.submit(run, *args) for hand, *args in zip(self._hands, *lists)]]
+        work = [hand.submit(run, *args) for hand, *args in zip(self._hands, *lists)]
+        wait(work)                                                                     # also when one failed: nothing runs on behind an error
+        return [w.result() for w in work]
 
     # ---- layers ----
     def _mm(self, name: str, x: torch.Tensor, target: str | None = None, layer: int = -1) -> torch.Tensor:
         """A frozen projection, with its LoRA when `target` has one; f32 out."""
         y = F.linear(x.to(self.dtype), self.w[x.device][name]).float()
         if self.lora is not None and target is not None:
-            delta = self.lora.delta(layer, target, x)
+            delta = self.lora.delta(layer, target, x, self._mine.part)
             if delta is not None:
                 y = y + delta
         return y
@@ -311,26 +359,29 @@ class FlashNext:
         kept.setdefault("attn", (y.detach(), back.detach()))
         return h + _spread(y, back)
 
-    def _routed(self, call, parts: list, *lists) -> list[tuple]:
-        """The routed experts, once for all parts: `call` on the parts' rows put together, its results dealt out again."""
-        home, sizes = self.devices[0], [len(t) for t in lists[0]]
-        out = call(*(torch.cat([t.to(home) for t in ts]) for ts in lists))
-        out = out if isinstance(out, tuple) else (out,)
-        return [tuple(t.to(p.device) for t in ts) for p, *ts in zip(parts, *(t.split(sizes) for t in out))]
+    def _settle(self) -> None:
+        """Waits for the cards: what the experts' call would do, booked as the dense part's."""
+        self.laps.lap("dense")
+        for d in self.w:
+            if d.type == "cuda":
+                torch.cuda.current_stream(d).synchronize()
+        self.laps.lap("dense_wait")
 
-    def _ffn(self, l: int, hs: list, parts: list[Part], kept: list[dict]) -> list:
-        """A layer's second block, the experts, of the forward pass."""
+    def _ffn(self, l: int, hs: list, parts: list[Part], kept: list[dict], then: int) -> list:
+        """A layer's second block, the experts, of the forward pass. `then`: the layer whose experts come next."""
         def join(h, part, own, light, routed):
-            y = _scatter(h, part, light[2] + routed[0].float())
+            y = _scatter(h, part, light[2] + routed.float())
             own["ffn"] = (y, light[3])
             return h + _spread(y, light[3])
 
         light = self._each(lambda *a: self._light(l, *a), hs, parts, kept)
         flat, weights, _, _ = zip(*light)
-        routed = self._routed(lambda *a: self.experts.forward(l, *a), parts, [own["ids"] for own in kept], weights, flat)
+        self._settle()
+        routed = self.experts.forward(l, [own["ids"] for own in kept], weights, flat, then)
+        self.laps.lap("experts")
         return self._each(join, hs, parts, kept, light, routed)
 
-    def _ffn_back(self, l: int, hs: list, parts: list[Part], kept: list[dict], grads: list) -> list:
+    def _ffn_back(self, l: int, hs: list, parts: list[Part], kept: list[dict], grads: list, then: int) -> list:
         """The gradients of the second block's inputs `hs` from those of its outputs. By hand around the experts, so that autograd never
         crosses from one card to the other."""
         def after(h, part, own, light, grad):
@@ -346,9 +397,11 @@ class FlashNext:
         light = self._each(lambda *a: self._light(l, *a), hs, parts, kept)
         flat, weights, _, _ = zip(*light)
         g_after = self._each(after, hs, parts, kept, light, grads)
-        g_routed = self._routed(lambda *a: self.experts.backward(l, *a), parts, [own["ids"] for own in kept], [w.detach() for w in weights],
-                                [x.detach() for x in flat], [g[2] for g in g_after])
-        return self._each(before, hs, light, g_after, g_routed, grads)
+        self._settle()
+        g_x, g_w = self.experts.backward(l, [own["ids"] for own in kept], [w.detach() for w in weights], [x.detach() for x in flat],
+                                         [g[2] for g in g_after], then)
+        self.laps.lap("experts")
+        return self._each(before, hs, light, g_after, list(zip(g_x, g_w)), grads)
 
     # ---- whole passes ----
     def _rows(self, batch: Batch) -> torch.Tensor | None:
@@ -371,18 +424,23 @@ class FlashNext:
         """A tensor's copy in RAM for the backward pass (page-locked, the copy runs beside the next layer)."""
         if t.device.type == "cpu":
             return t
-        host = torch.empty(t.shape, dtype=t.dtype, pin_memory=self.pin)
-        return host.copy_(t, non_blocking=True)
+        return self.parking.take(t.shape, t.dtype).copy_(t, non_blocking=True)
 
     @torch.no_grad()
     def forward(self, batch: Batch, keep: list | None = None, check=None, ahead: Batch | None = None) -> list:
         """Each part's streams after the last layer; `keep` gets, for the backward pass, the parts and the n-gram rows, then for each layer a
         (input or None, what the layer kept) a part."""
+        self.laps.lap()
         parts, hs, rows = self._start(batch)
+        if self.lora is not None:
+            self.lora.share([p.device for p in parts])
+        self.parking.clear()
         if ahead is not None:
             self.prefetch(ahead)
         if keep is not None:
             keep.append((parts, rows))
+        self.laps.lap("start")
+        last = self.cfg.n_layers - 1
         for l in range(self.cfg.n_layers):
             if check is not None:
                 check()
@@ -390,10 +448,13 @@ class FlashNext:
             store = keep is not None and l in (0, self.cfg.ple_layer)                 # what PLE adds cannot be undone
             stored = [self._park(h) if store else None for h in hs]
             hs = self._each(lambda h, part, own: self._mix(l, h, part, rows, own), hs, parts, kept)
-            hs = self._ffn(l, hs, parts, kept)
+            hs = self._ffn(l, hs, parts, kept, l + 1 if l < last else last if keep is not None else 0)
             if keep is not None:
+                self.laps.lap("dense")
                 keep.append([(a, {k: self._park(v) if k == "ids" else tuple(self._park(t) for t in v) for k, v in own.items()})
                              for a, own in zip(stored, kept)])
+                self.laps.lap("copies")
+        self.laps.lap("dense")
         return hs
 
     def losses(self, hs: list, batch: Batch, scale: float | None = None, top: bool = False):
@@ -431,11 +492,12 @@ class FlashNext:
 
     def step(self, batch: Batch, scale: float, check=None, ahead: Batch | None = None) -> float:
         """Forward and backward of a micro-batch: adds the gradient of scale * (sum of token losses) to the LoRA; returns the sum.
-        `check()` runs before every layer and may raise (Interrupted): the LoRA's gradients are then partly added. `ahead`: the batch of
+        `check()` runs before every layer and may raise (Interrupted): the LoRA then gets nothing. `ahead`: the batch of
         the next call, whose n-gram rows are read meanwhile."""
         keep: list = []
         hs = self.forward(batch, keep, check, ahead)
         total, grads, _ = self.losses(hs, batch, scale)
+        self.laps.lap("loss")
         parts, rows = keep[0]
         for l in range(self.cfg.n_layers - 1, -1, -1):
             if check is not None:
@@ -443,8 +505,9 @@ class FlashNext:
             stored, kept = zip(*keep.pop())
             kept = [{k: v.to(p.device, non_blocking=True) if k == "ids" else tuple(t.to(p.device, non_blocking=True) for t in v)
                      for k, v in own.items()} for p, own in zip(parts, kept)]
+            self.laps.lap("copies")
             hs = [(h - _spread(*own["ffn"])).requires_grad_() for h, own in zip(hs, kept)]
-            grads = self._ffn_back(l, hs, parts, kept, grads)
+            grads = self._ffn_back(l, hs, parts, kept, grads, max(l - 1, 0))
             if stored[0] is not None:
                 hs = [h.to(p.device) for h, p in zip(stored, parts)]
             else:
@@ -456,4 +519,38 @@ class FlashNext:
                 return h.grad
             grads = self._each(mix_back, hs, parts, kept, grads)
             hs = [h.detach() for h in hs]
+        self._settle()
+        if self.lora is not None:
+            self.lora.gather()
+        self.laps.lap("start")
         return total
+
+    def rehearse(self, rows: int, tokens: int) -> None:
+        """The blocks that need the most memory, forward and backward, as a step with `rows` rows of `tokens` on every card runs them: a GDN
+        layer, the PLE layer, an attention layer, the experts' block without its experts, and the loss. What PyTorch took for it, it
+        keeps; the LoRA gets nothing."""
+        c = self.cfg
+        ids = torch.zeros(rows * len(self.devices), tokens, dtype=torch.long)
+        parts = self._parts(Batch(ids, ids, [tokens] * len(ids)))
+        table = self._rows(Batch(ids[:1], ids[:1], [tokens]))
+        if table is not None:
+            table = table.expand(len(ids), *table.shape[1:])
+        if self.lora is not None:
+            self.lora.share([p.device for p in parts])
+        layers = {0, c.attn_every - 1, max(c.ple_layer, 0)}
+
+        def one(part):
+            n = (rows, tokens, c.hc * c.n_embd)
+            h, grad, own = torch.randn(n, device=part.device), torch.randn(n, device=part.device), {}
+            held = [torch.randn((rows, tokens, c.n_embd), device=part.device) for _ in range(2)]     # the two outputs of the layer
+            for l in layers:
+                h.requires_grad_()
+                self._mix(l, h, part, table, own).backward(grad)
+                flat, weights, shared, back = self._light(l, h, part, {})
+                torch.autograd.backward((flat, weights, shared, back), [torch.ones_like(t) for t in (flat, weights, shared, back)])
+                h = h.detach()
+            del own, held
+            self._part_losses(h, part.batch, 1.0, False)
+        self._each(one, parts)
+        if self.lora is not None:
+            self.lora.share([p.device for p in parts])                                 # new copies: these gradients are nobody's

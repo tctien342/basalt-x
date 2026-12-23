@@ -6,7 +6,7 @@ import torch
 
 from train.experts_torch import TorchExperts
 from train.lora import ATTENTION, Lora
-from train.model import Batch, FlashNext, gated_delta, ngram_rows
+from train.model import PARK_CHUNK, Batch, FlashNext, Parking, gated_delta, ngram_rows
 from train.pack import Config
 
 hf = pytest.importorskip("transformers.models.qwen4_exp.modeling_qwen4_exp")
@@ -200,3 +200,27 @@ def test_parts_change_nothing(models):
         torch.testing.assert_close(seen[0][1][0], seen[1][1][0], atol=1e-4, rtol=1e-4)
         for x, y in zip(seen[0][2], seen[1][2]):
             assert torch.linalg.norm(x - y) <= 1e-3 * torch.linalg.norm(x) + 1e-6
+
+
+def test_a_rehearsal_leaves_nothing(models):
+    """The working room's rehearsal runs the blocks of a step and gives the LoRA no gradient."""
+    _, mine, lora = models
+    before = lora.tensors()
+    for t in lora.parameters():
+        t.grad = None
+    mine.rehearse(2, 40)
+    assert all(t.grad is None for t in lora.parameters())
+    assert all(torch.equal(a, b) for a, b in zip(before.values(), lora.tensors().values()))
+
+
+def test_parking_gives_out_separate_places():
+    p = Parking()
+    p.chunks = [torch.zeros(PARK_CHUNK, dtype=torch.uint8) for _ in range(2)]          # plain memory, no card here
+    a, b = p.take((3, 5), torch.float32), p.take((7,), torch.int64)
+    a.fill_(1)
+    b.fill_(2)
+    assert bool((a == 1).all()) and bool((b == 2).all()) and b.data_ptr() % 64 == 0
+    p.take((PARK_CHUNK - 64,), torch.uint8)
+    assert p.at[0] == 1
+    p.clear()
+    assert p.take((3, 5), torch.float32).data_ptr() == a.data_ptr()

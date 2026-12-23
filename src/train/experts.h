@@ -37,6 +37,12 @@ BT_API int bt_forward(bt_engine* e, int64_t layer, int64_t T, int64_t k, const i
 BT_API int bt_backward(bt_engine* e, int64_t layer, int64_t T, int64_t k, const int32_t* ids, const float* weights, const float* x,
                        const float* g_y, float* g_x, float* g_w, int device);
 
+/* A watch over the process, once: when no bt_beat follows a bt_beat(1) for `seconds`, every thread's native stack goes to stderr (after
+ * SIGUSR1, where the caller may print its own) and the process starts its command again, the third time it ends with code 1.  Neither
+ * call needs a lock of the caller's.  bt_beat(0): nothing runs. */
+BT_API void bt_guard(double seconds);
+BT_API void bt_beat(int running);
+
 /* One expert's weights as FP32: gate_up [2 * n_ff][n_embd] (gate rows first), down [n_embd][n_ff]. */
 BT_API int bt_weights(bt_engine* e, int64_t layer, int64_t expert, float* gate_up, float* down);
 /* Counters since bt_open: out[2 * i] seconds, out[2 * i + 1] rows or bytes, for i = CPU experts (rows), then for each of two cards its

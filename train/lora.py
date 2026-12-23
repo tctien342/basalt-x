@@ -40,6 +40,7 @@ class Lora:
         self.drop_key: int | None = None    # set for a training micro-batch: the same masks in a layer's two passes
         draw = torch.Generator().manual_seed(seed)
         self.p: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]] = {}
+        self.copies: list[dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]]] = []
         for l in range(cfg.n_layers):
             for name in GROUPS["attention" if cfg.is_attn(l) else "gdn"] if ("attention" if cfg.is_attn(l) else "gdn") in groups else ():
                 n_in, n_out = widths(cfg, name)
@@ -47,8 +48,25 @@ class Lora:
                 a = (torch.rand(rank, n_in, generator=draw) * 2 - 1) * bound
                 self.p[l, name] = (a.to(split[l]).requires_grad_(), torch.zeros(n_out, rank, device=split[l], requires_grad=True))
 
-    def delta(self, layer: int, name: str, x: torch.Tensor) -> torch.Tensor | None:
-        ab = self.p.get((layer, name))
+    def share(self, devices: list) -> None:
+        """Copies of the weights for a micro-batch, one set for each part of its rows. A thread computes with its own leaves only: two threads
+        on one leaf can stop for good in PyTorch: the one with the leaf's mutex wants the GIL (`grad_accumulator`), the other has the GIL
+        and wants the mutex (`fw_grad`)."""
+        self.copies = [{k: tuple(t.detach().to(d, copy=True).requires_grad_() for t in ab) for k, ab in self.p.items()} for d in devices]
+
+    @torch.no_grad()
+    def gather(self) -> None:
+        """Adds the copies' gradients to the weights', in the order of the parts."""
+        for mine in self.copies:
+            for k, ab in self.p.items():
+                for t, c in zip(ab, mine[k]):
+                    if c.grad is not None:
+                        g = c.grad.to(t.device)
+                        t.grad = g if t.grad is None else t.grad.add_(g)
+                        c.grad = None
+
+    def delta(self, layer: int, name: str, x: torch.Tensor, part: int) -> torch.Tensor | None:
+        ab = self.copies[part].get((layer, name))
         if ab is None:
             return None
         x = x.float()
@@ -56,7 +74,7 @@ class Lora:
             seed = ((self.drop_key * 1009 + layer * 16 + (ATTENTION + GDN).index(name)) * 8 + (x.device.index or 0)) & (2 ** 63 - 1)
             draw = torch.Generator(x.device).manual_seed(seed)
             x = x * (torch.rand(x.shape, generator=draw, device=x.device) >= self.dropout) / (1 - self.dropout)
-        a, b = (t.to(x.device) for t in ab)                                         # the gradient comes back to where the weight lives
+        a, b = ab
         return (x @ a.T) @ b.T * self.scale
 
     def parameters(self) -> list[torch.Tensor]:
