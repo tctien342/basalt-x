@@ -427,7 +427,8 @@ def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashN
     share = share_tokens(c["batch_tokens"], c["max_len"], len(devices))
     for tokens in (c["max_len"], min(256, c["max_len"])):
         model.rehearse(share // tokens, tokens)
-    need = [a - torch.cuda.mem_get_info(d)[0] for a, d in zip(free, devices)]     # PyTorch keeps it for the steps
+    need = [a - torch.cuda.mem_get_info(d)[0] + more                              # PyTorch keeps what the rehearsal took
+            for a, d, more in zip(free, devices, lora.room(model.devices))]
     reserve = max(c["vram_reserve_mib"], (max(need) >> 20) + SPARE_MIB)
     job.put(reserve_mib=reserve)              # the server adds to it when a run dies for card memory
     budgets = [max(0, a - (reserve << 20) - experts.room()) for a in free]

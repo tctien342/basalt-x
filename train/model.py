@@ -255,11 +255,11 @@ class FlashNext:
         return [w.result() for w in work]
 
     # ---- layers ----
-    def _mm(self, name: str, x: torch.Tensor, target: str | None = None, layer: int = -1) -> torch.Tensor:
+    def _mm(self, name: str, x: torch.Tensor, target: str | None = None, layer: int = -1, piece: int = 0) -> torch.Tensor:
         """A frozen projection, with its LoRA when `target` has one; f32 out."""
         y = F.linear(x.to(self.dtype), self.w[x.device][name]).float()
         if self.lora is not None and target is not None:
-            delta = self.lora.delta(layer, target, x, self._mine.part)
+            delta = self.lora.delta(layer, target, x, self._mine.part, piece)
             if delta is not None:
                 y = y + delta
         return y
@@ -339,8 +339,8 @@ class FlashNext:
         x, back = self._hc(p + "hc_ffn", h)
         flat = x.flatten(0, 1)[part.real]
         gate = F.linear(flat.to(self.dtype), self.w[h.device][p + "ffn_gate_inp_shexp.weight"][None]).float()
-        shared = self._mm(p + "ffn_down_shexp.weight", F.silu(self._mm(p + "ffn_gate_shexp.weight", flat)) *
-                          self._mm(p + "ffn_up_shexp.weight", flat)) * torch.sigmoid(gate)
+        mid = F.silu(self._mm(p + "ffn_gate_shexp.weight", flat, "gate_proj", layer)) * self._mm(p + "ffn_up_shexp.weight", flat, "up_proj", layer)
+        shared = self._mm(p + "ffn_down_shexp.weight", mid, "down_proj", layer) * torch.sigmoid(gate)
         probs = torch.softmax(self._mm(p + "ffn_gate_inp.weight", flat), -1)
         if "ids" not in kept:
             kept["ids"] = probs.topk(c.top_k, -1).indices
@@ -482,7 +482,7 @@ class FlashNext:
         down = x.detach().requires_grad_(scale is not None)
         for i in range(0, len(want), LOSS_CHUNK):
             with torch.set_grad_enabled(scale is not None):
-                logits = F.linear(down[i:i + LOSS_CHUNK].to(self.dtype), self.w[h.device]["output.weight"]).float()
+                logits = self._mm("output.weight", down[i:i + LOSS_CHUNK], "lm_head", piece=i // LOSS_CHUNK)
                 each = F.cross_entropy(logits, want[i:i + LOSS_CHUNK], reduction="none")
                 if scale is not None:
                     (each.sum() * scale).backward()
@@ -522,7 +522,7 @@ class FlashNext:
                 hs = [h.detach() - _spread(*own["attn"]) for h, own in zip(hs, kept)]
 
             def mix_back(h, part, own, grad):
-                h.requires_grad_(l > 0)
+                h.requires_grad_()                                                    # at layer 0 for a LoRA with nothing in this block
                 self._mix(l, h, part, rows, own).backward(grad)
                 return h.grad
             grads = self._each(mix_back, hs, parts, kept, grads)

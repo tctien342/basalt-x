@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from train.experts_torch import TorchExperts
-from train.lora import ATTENTION, Lora
+from train.lora import Lora, stem
 from train.model import PARK_CHUNK, Batch, FlashNext, Parking, gated_delta, ngram_rows
 from train.pack import Config
 
@@ -117,16 +117,22 @@ def batch(rows):
     return Batch(ids, labels, [len(r) for r in rows])
 
 
-@pytest.mark.parametrize("trained", [False, True])
-def test_against_transformers(models, trained):
+DEFAULT, ALL = ("attention", "gdn"), ("attention", "gdn", "shared_expert", "lm_head")
+COUNT = {"attention": 2 * 4, "gdn": 6 * 5, "shared_expert": 8 * 3, "lm_head": 1}
+
+
+@pytest.mark.parametrize("groups, trained", [(DEFAULT, False), (DEFAULT, True), (("shared_expert",), True), (("lm_head",), True), (ALL, True)])
+def test_against_transformers(models, groups, trained):
     """The loss and every gradient of A and B; `trained`: with a B that is not zero, merged into the reference's weights."""
-    m, mine, lora = models
+    m, plain_model, _ = models
+    lora = Lora(plain_model.cfg, ["cpu"] * plain_model.cfg.n_layers, 4, 8, groups, seed=5)
+    mine = FlashNext(plain_model.pack, plain_model.experts, ["cpu", "cpu"], torch.float32, lora)
     g = torch.Generator().manual_seed(1)
     rows = [torch.randint(0, 300, (n,), generator=g) for n in (90, 61, 7)]          # past the selection budget, and far below it
     rows[0][[5, 6, 40]] = 7                                                       # end ids cut the n-grams
     b = batch(rows)
-    saved, params = lora.tensors(), dict(m.named_parameters())
-    weight = {key: params[f"model.layers.{key[0]}.{'self_attn' if key[1] in ATTENTION else 'linear_attn'}.{key[1]}.weight"] for key in lora.p}
+    params = dict(m.named_parameters())
+    weight = {key: params[stem(*key).removeprefix("base_model.model.").replace("language_model.", "") + ".weight"] for key in lora.p}
     plain = {key: w.detach().clone() for key, w in weight.items()}
     with torch.no_grad():
         for key, (a, bb) in lora.p.items():
@@ -143,7 +149,7 @@ def test_against_transformers(models, trained):
         for t in lora.parameters():
             t.grad = None
         assert mine.step(b, 0.5) == pytest.approx(float(total.detach()), rel=1e-6)
-        assert len(lora.p) == 6 * 5 + 2 * 4
+        assert len(lora.p) == sum(COUNT[x] for x in groups)
         apart = 0.0
         for key, (a, bb) in lora.p.items():
             d_w = 0.5 * lora.scale * weight[key].grad
@@ -154,9 +160,8 @@ def test_against_transformers(models, trained):
                     assert apart <= 2e-3, key
                 else:
                     assert torch.linalg.norm(got - want) <= 2e-3 * torch.linalg.norm(want) + 1e-6, key
-        print(f"{len(mine.devices)} parts against transformers: {2 * len(lora.p)} gradients, the worst {apart:.1e} apart")
+        print(f"{'+'.join(groups)}, two parts against transformers: {2 * len(lora.p)} gradients, the worst {apart:.1e} apart")
     finally:
-        lora.load(saved)
         with torch.no_grad():
             for key, w in weight.items():
                 w.copy_(plain[key])
@@ -191,10 +196,41 @@ def test_dropout_repeats_in_the_second_pass(models):
     lora.dropout, lora.drop_key = 0.0, None
 
 
-def test_parts_change_nothing(models):
+def test_the_shared_expert_repeats_in_the_second_pass(models):
+    """The backward pass takes the routed experts' output from the block's by subtracting the shared expert's: with its LoRA and dropout that
+    must be what it was in the first pass."""
+    _, two, _ = models
+    lora = Lora(two.cfg, ["cpu"] * two.cfg.n_layers, 4, 8, ALL, 0.3, seed=5)
+    mine, seen = FlashNext(two.pack, two.experts, ["cpu", "cpu"], torch.float32, lora), {}
+    with torch.no_grad():
+        for _, t in lora.p.values():
+            t.add_(0.02)
+    light = mine._light
+
+    def noted(l, h, part, kept):
+        out = light(l, h, part, kept)
+        seen.setdefault((l, part.rows.start), []).append(out[2].detach().clone())
+        return out
+    mine._light = noted
+    b = batch([torch.arange(50) * 7 % 300, torch.arange(31) * 11 % 300])
+    lora.drop_key = 11
+    mine.step(b, 1.0)
+    lora.drop_key = 12
+    mine.forward(b)
+    assert len(seen) == 2 * two.cfg.n_layers
+    for first, second, other in seen.values():
+        torch.testing.assert_close(first, second, atol=1e-5, rtol=1e-4)
+        assert not torch.allclose(first, other, atol=1e-3, rtol=1e-2)
+    x = torch.ones(3, two.cfg.n_embd)                                   # the head's chunks have masks of their own
+    assert not torch.equal(lora.delta(-1, "lm_head", x, 0, 0), lora.delta(-1, "lm_head", x, 0, 1))
+
+
+@pytest.mark.parametrize("groups", [DEFAULT, ALL])
+def test_parts_change_nothing(models, groups):
     """One card or two: the same loss, token rows and gradient of every A and B, none of them zero, also with fewer rows than cards."""
-    _, two, lora = models
-    saved = lora.tensors()
+    _, two, _ = models
+    lora = Lora(two.cfg, ["cpu"] * two.cfg.n_layers, 4, 8, groups, seed=5)
+    two = FlashNext(two.pack, two.experts, ["cpu", "cpu"], torch.float32, lora)
     with torch.no_grad():
         for _, b in lora.p.values():                                   # without a B no gradient reaches an A
             b.add_(torch.randn(b.shape, generator=torch.Generator().manual_seed(6)) * 0.02)
@@ -210,10 +246,9 @@ def test_parts_change_nothing(models):
         assert seen[0][0] == pytest.approx(seen[1][0], rel=1e-6)
         torch.testing.assert_close(seen[0][1][0], seen[1][1][0], atol=1e-4, rtol=1e-4)
         apart = [float(torch.linalg.norm(x - y) / torch.linalg.norm(x)) for x, y in zip(seen[0][2], seen[1][2])]
-        assert all(torch.linalg.norm(x) > 0 for x in seen[0][2]) and len(apart) == 2 * (6 * 5 + 2 * 4)
+        assert all(torch.linalg.norm(x) > 0 for x in seen[0][2]) and len(apart) == 2 * sum(COUNT[x] for x in groups)
         print(f"one part against two, rows of {lengths}: {len(apart)} gradients, the worst {max(apart):.1e} apart")
         assert max(apart) <= 2e-3                       # rounding gives up to 2.4e-4, lost rows 6e-2 and more
-    lora.load(saved)
 
 
 def test_a_rehearsal_leaves_nothing(models):
