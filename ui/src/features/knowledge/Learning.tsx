@@ -20,13 +20,13 @@ export function Learning({ source: s, overview, step, run, change }: { source: S
   return (
     <Panel title="Learning text" actions={<>
       {isRows(s) || !l.found ? null : <Button size="sm" variant="ghost" onClick={change}>{s.fact_script ? "Change the blocks behind the facts" : "Change the facts with blocks"}</Button>}
-      {s.pack && !s.pack.why && !underWay(s) && step !== "train" ? <Button size="sm" onClick={() => setTraining(true)}>Train again</Button> : null}
+      {s.pack && !s.pack.why && !underWay(s) && !s.stale && step !== "train" ? <Button size="sm" onClick={() => setTraining(true)}>Train again</Button> : null}
       {step === "write" || step === "none" ? null : <Button size="sm" onClick={() => setOpen(true)}>Write again</Button>}
     </>}>
       <p className="num text-sm text-pretty">{learntText(s)[0].toUpperCase() + learntText(s).slice(1)}.</p>
       <p className="num mt-1 text-sm text-pretty text-fg-3">
         {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}{l.by ? ` by ${byText(l.by)}` : ""}.
-        {s.learn?.night ? " Written again when the source changes." : ""}
+        {s.learn?.night ? " Written again when the source or its blocks change." : ""}
       </p>
       {chosenText(l) ? <p className="num mt-1 text-sm text-pretty text-fg-3">{chosenText(l)}.{l.unread ? ` ${count(l.unread, "section")} could not be read: write again to try them.` : ""}</p> : null}
       <Names names={s.names} />
