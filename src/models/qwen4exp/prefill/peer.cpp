@@ -32,7 +32,7 @@ void Prefill::set_ring_remote(const int32_t* res, const core::ExpertCache* cache
 }
 
 void Prefill::set_peer_share(bool on) { impl_->peer_share = on; }
-int64_t Prefill::peer_routed_rows_max() const { return impl_->pp ? impl_->pp->T_max : 0; }
+int64_t Prefill::peer_routed_rows_max() const { return impl_->pp ? std::min(impl_->pp->T_max, kPeerSlowRows) : 0; }
 
 void Prefill::set_stage(int64_t layer_begin, int64_t layer_end, Prefill* next) {
     if (layer_end < 0 && impl_->g != nullptr) layer_end = impl_->g->n_layers;   // after init: resolved here
@@ -66,21 +66,22 @@ static PeerShare::Dims share_dims(const core::ModelGeometry& g, int64_t Tp, int6
 }
 
 // The longest routed-only chunk peer card `dev` takes for chunks of up to `chunk` tokens: an NVFP4 pack's share on a
-// card without FP4 tensor cores stops at kPeerNoFp4Rows, the main card's FP4 path being the faster past it.
-static int64_t peer_tokens(int64_t chunk, int dev) {
+// card without FP4 tensor cores stops at kPeerNoFp4Rows, the main card's FP4 path being the faster past it.  `streams`:
+// its link takes part of the misses and its rows come back summed, so it takes the longer routed-only chunks too.
+static int64_t peer_tokens(int64_t chunk, int dev, bool streams) {
     int major = 0;
     const bool no_fp4 = fp4_pack() && cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
                         major < 10;
-    return std::min<int64_t>({chunk, no_fp4 ? kPeerNoFp4Rows : kPeerSlowRows, Prefill::kStreamAllMinPeer - 1});
+    return std::min<int64_t>({chunk, no_fp4 ? kPeerNoFp4Rows : streams ? chunk : kPeerSlowRows, Prefill::kStreamAllMinPeer - 1});
 }
 
 Prefill::PeerMemory Prefill::peer_memory(const core::ModelGeometry& g, int64_t chunk, int peer_dev, bool streams) {
     if (!mmq_plan().any || chunk <= 0) return {};
-    const int64_t Tp = peer_tokens(chunk, peer_dev);
-    const auto dims = share_dims(g, Tp, Tp, mmq_plan(), streams);
+    const int64_t Tp = peer_tokens(chunk, peer_dev, streams);
+    const auto dims = share_dims(g, Tp, std::min(Tp, kPeerSlowRows), mmq_plan(), streams);
     const uint64_t host = PeerShare::host_bytes(dims);
     const uint64_t mappings = core::pin_mapping_bytes(host);
-    return {PeerShare::main_bytes(dims) + mappings, PeerShare::peer_bytes(dims) + mappings, host};
+    return {PeerShare::main_bytes(dims) + mappings, PeerShare::peer_bytes(dims) + (streams ? PeerShare::reduce_bytes(dims) : 0) + mappings, host};
 }
 
 bool Prefill::set_peer(core::PeerExperts* peer, std::string& err, bool streams) {
@@ -97,15 +98,17 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err, bool streams) 
     }
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = peer;
-    pp->T_max = peer_tokens(m.T_max, peer->device());
-    pp->G = pp->T_max;   // one expert never has more rows than the chunk has tokens
+    pp->T_max = peer_tokens(m.T_max, peer->device(), streams);
+    pp->G = std::min(pp->T_max, kPeerSlowRows);   // (the transport splits an expert with more rows)
     pp->cap_rows = pp->T_max * K;
     int prim = 0;
     cudaGetDevice(&prim);
     pp->dev = peer->device();
     pp->share = std::make_unique<PeerShare>();
     std::string e2;
-    const bool ok = pp->share->open(prim, pp->dev, share_dims(*m.g, pp->T_max, pp->G, mmq_plan(), streams), e2);
+    // (the sum's buffer from the start: whether the rows come back summed must not depend on the memory free at a read)
+    const bool ok = pp->share->open(prim, pp->dev, share_dims(*m.g, pp->T_max, pp->G, mmq_plan(), streams), e2) &&
+                    (!streams || pp->share->reserve_reduce());
     size_t fb = 0, tb = 0;
     {
         const core::OnDevice od(pp->dev);

@@ -238,11 +238,11 @@ void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int
     check("gather_rows16");
 }
 void moe_combine(const float* Dm, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
-                 int64_t T, int64_t k, void* stream) {
+                 int64_t T, int64_t k, void* stream, int64_t sum0, int64_t sum1) {
     switch (k) {
-        case 10: moe_combine_kernel<10><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
-        case 8: moe_combine_kernel<8><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
-        default: moe_combine_dyn_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, (int) k);
+        case 10: moe_combine_kernel<10><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, sum0, sum1); break;
+        case 8: moe_combine_kernel<8><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, sum0, sum1); break;
+        default: moe_combine_dyn_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, (int) k, sum0, sum1);
     }
     check("moe_combine");
 }
