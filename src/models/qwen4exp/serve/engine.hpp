@@ -912,6 +912,13 @@ private:
     /// The running totals behind a window's time (core/window_parts.hpp), over both verifier chains.
     bool window_parts(basalt::core::WindowParts& p) const;
     bool sleep_cache(bool down, int64_t& slots, std::string& e);
+    /// ModelSession::tier_loan (tier_loan.cpp): the peer tier asleep while the engine answers from CUDA0
+    bool tier_loan(basalt::model::LoanAsk ask, basalt::model::TierLoan& now, std::string& e);
+    bool tier_lendable() const;
+    bool tier_lend(std::string& e);
+    bool tier_land(std::string& e);
+    bool tier_returning_ = false;   ///< its refill runs; false with an asleep tier: lent
+    Clock::time_point tier_home_at_{};
     /// A deep SLEEP after sleep_cache(true): the experts' RAM copy, the prompt split's hand-off buffers and the free pages of
     /// the host KV pool go back to the OS (the bytes); before the WAKE's sleep_cache(false) all of it comes back, the copy read from the model file.
     uint64_t release_host();

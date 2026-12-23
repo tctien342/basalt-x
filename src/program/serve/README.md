@@ -69,6 +69,16 @@ Disk tier writes (`--conversation-cache-disk-mib`): a conversation is written wh
 
 A `WAKE` undoes step 3 first (`Runtime::restore_host`). An error there answers `ERR`, the model is not woken and the engine stays asleep (no idle work); the server ends it and loads it anew. A request or an embedding before the RAM is whole again ends the engine unanswered: the experts' RAM copy is empty then.
 
+## The second card on loan (`PEER`)
+
+A knowledge pack trains on the second card while the engine stays awake and answers from the main one. INFO `peer_lend=1` says the engine can lend that card. Each line answers `PEER state=home|lent|returning card=GPU-<uuid> vram_free_mib=N` or `ERR PEER: <why>`:
+
+- `PEER`: the state. It also moves a return on, as every turn of the serving loop does.
+- `PEER LEND`: the card's expert tier gives its VRAM back. Refused while a request runs.
+- `PEER HOME`: the VRAM is mapped again and refilled from RAM beside whatever runs; `returning` until the experts are in use again. `ERR` when the card has no room yet (the other process still holds it): nothing has changed then, ask again.
+
+`tier_loan_line.hpp` (pure) reads the line and words the answer, `Runtime::peer_command` (`settings.cpp`) runs it, where `SET` is taken: between windows, inside a solo run and between a read's chunks. The model's part is `ModelSession::tier_loan` (`include/basalt/model/tier_loan.hpp`). A `SLEEP` is refused while the card is lent. Tested in `tests/program/tier_loan_line_test.cpp`.
+
 ## Settings that change while the engine runs
 
 `SET` answers one line of JSON, `{"settings": [{key, group, label, help, unit, type, value, default, min/max/step or choices[, note]}]}`; `SET <key> <value>` answers `OK <key> <value>` or `ERR SET: <why>`, and a refused value changes nothing. INFO `settings=1` says the engine takes these lines.

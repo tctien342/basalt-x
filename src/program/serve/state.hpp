@@ -192,7 +192,7 @@ public:
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
     /// Answers one `CACHE conversations=N ram_mib=M disk_conversations=K disk_mib=L` line and the `CONV` figures.
     void clear_conversation_cache();
-    /// `SET` / `SET key value` and `EXPERTS` (settings.cpp): between two windows.  A request that holds the serving thread
+    /// `SET` / `SET key value`, `EXPERTS` and `PEER` (settings.cpp): between two windows.  A request that holds the serving thread
     /// answers the queued ones between its own (`answer_queued_console_lines`).
     void set_command(const std::string& line);
     void answer_queued_console_lines();
@@ -251,6 +251,9 @@ public:
     /// ModelSession::expert_matrix, for `EXPERTS`
     virtual bool expert_matrix(basalt::core::ExpertMatrix&) { return false; }
     void experts_command();
+    /// ModelSession::tier_loan, for `PEER`
+    virtual bool tier_loan(basalt::model::LoanAsk, basalt::model::TierLoan&, std::string&) { return false; }
+    void peer_command(const std::string& line, bool busy);
     uint64_t experts_seq_ = 0;
     /// A dense model's weights as the map: `total` bytes of its layers in `kExpertMapCells` equal slices, each one's home
     /// (where most of its bytes live), the counts all 0 (core/expert_map.hpp). False for a model with experts.

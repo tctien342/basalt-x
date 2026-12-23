@@ -705,6 +705,8 @@ class ServicePrompt:
     def _encode_media(self, media, images, videos, image_access, *, report=None) -> list:
         """The request's images and videos read and encoded into one embeddings file in prompt order
         (self.embeddings.path); per item its result: an image's token count, a video's VideoRows."""
+        if self.gpu_tenant is not None:
+            self.gpu_tenant.whole_engine()              # the encoder's card may be lent to a training job
         if videos and getattr(self.vision, "in_engine", False):   # the engine's encoder says whether it reads video
             with self.fifo:
                 self.ensure_loaded()

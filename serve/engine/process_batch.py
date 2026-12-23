@@ -219,6 +219,13 @@ class EngineBatch:
         self.net_read = None           # ... and the time and tokens of the runs that report a net read
         try:
             attach()
+            ready = self.before_read(size() - max(meets(), default=0)) if self.before_read is not None else None
+            if ready is not None:           # the card that is lent comes back first; other requests go on meanwhile
+                self._release_control()
+                holding = False
+                while not cancel.is_set() and not ready():
+                    yield None
+                    time.sleep(0.05)
             while True:   # loops when a request alone in a slot returns to solo
                 if not holding:
                     ok = yield from self._take_control(cancel, size())

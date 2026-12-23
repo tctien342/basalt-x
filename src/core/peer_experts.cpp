@@ -743,7 +743,12 @@ bool PeerExperts::wake(std::string& err, std::function<bool(const void*, uint64_
     std::sort(copies.begin(), copies.end(),
               [](const Copy& x, const Copy& y) { return std::less<const uint8_t*>()(x.src, y.src); });
     wake_failed_ = false;
+    wake_copying_.store(true, std::memory_order_relaxed);
     wake_thread_ = std::thread([this, ready, copies = std::move(copies)] {
+        struct Done {
+            std::atomic<bool>& copying;
+            ~Done() { copying.store(false, std::memory_order_release); }
+        } done{wake_copying_};
         On on(device_);
         for (const Copy& c : copies)
             if (!ready(c.src, c.bytes) ||
@@ -758,6 +763,11 @@ bool PeerExperts::wake(std::string& err, std::function<bool(const void*, uint64_
         }
     });
     return true;
+}
+
+bool PeerExperts::wake_done() const {
+    if (wake_copying_.load(std::memory_order_acquire)) return false;
+    return wake_failed_ || cudaEventQuery(refill_ev_) != cudaErrorNotReady;
 }
 
 bool PeerExperts::wake_wait(std::string& err) {

@@ -22,7 +22,10 @@ ACTIVE = ("running", "pausing", "evaluating")       # the engine-or-cards states
 JOB_ID = re.compile(r"t-[0-9]{8}-[0-9a-f]{4}")
 VERSION = re.compile(r"v([1-9][0-9]*)")
 
-DEFAULT_QUEUE = {"start": "23:00", "end": "07:00", "tz": "Asia/Ho_Chi_Minh", "enabled": True, "idle_min": 10}
+DEFAULT_QUEUE = {"start": "23:00", "end": "07:00", "tz": "Asia/Ho_Chi_Minh", "enabled": True, "idle_min": 10,
+                 "on_request": "pause", "resume_after_s": 60}
+ON_REQUEST = ("pause", "keep")      # what a chat does to a pack's job on the lent card
+RESUME_S = (10, 3600)               # the range of `resume_after_s`
 
 
 class Invalid(ValueError):
@@ -60,6 +63,13 @@ def check_queue(spec, current: dict) -> dict:
             why = number_error(value, float, 0, 1440)
             if why:
                 errors[key] = why
+        elif key == "on_request":
+            if value not in ON_REQUEST:
+                errors[key] = " or ".join(ON_REQUEST)
+        elif key == "resume_after_s":
+            why = number_error(value, int, *RESUME_S)
+            if why:
+                errors[key] = why
         else:
             errors[key] = "unknown setting"
         if key not in errors:
@@ -69,6 +79,11 @@ def check_queue(spec, current: dict) -> dict:
     if errors:
         raise Invalid(errors)
     return out
+
+
+def is_pack(job: dict) -> bool:
+    """A knowledge pack's job: its rows are the learning text of a source, its settings the trainer's own."""
+    return job["data"].get("source") == "knowledge"
 
 
 def read_json(path, default=None):

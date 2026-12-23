@@ -24,17 +24,13 @@ from serve.train import settings
 from serve.train import sources as src
 from serve.train import store as st
 from serve.train.runner import ASAP_S, SESSION, STOP_S, Cancelled, Runner
+from serve.train.store import is_pack
 
 NAME_MAX, ABOUT_MAX = 80, 4000
 EVAL_PROMPTS = 30           # held-out rows used when the job has no test set of its own
 CALL_TRIES = 30             # a test set or synthetic rows dropped this often by requests gives up
 OP_WAIT_S = 900.0           # one adapter library operation
 ENDED = ("done", "stopped", "failed")
-
-
-def is_pack(job: dict) -> bool:
-    """A knowledge pack's job: its rows are the learning text of a source, its settings the trainer's own."""
-    return job["data"].get("source") == "knowledge"
 
 
 class Conflict(Exception):
@@ -119,6 +115,7 @@ class TrainCenter:
             night = self.store.queue_settings()["enabled"]        # off: the page says so itself
             why = None if waiting is None else waiting["why"] or (None if next_job or not night else "waiting for the night window")
             runner = {"state": "waiting" if waiting else "idle", "job": waiting and waiting["id"], "why": why}
+        runner.update(card=self.runner.card(), waits=self.runner.waits())
         return {"available": True, "reason": None, "runner": runner, "window": self.store.queue_settings(),
                 "jobs": [self.summary(j, reg) for j in reversed(jobs)], "queue": self.store.queue()}
 
@@ -156,7 +153,7 @@ class TrainCenter:
     def defaults(self) -> dict:
         cap = self._engine_limits(None)["rank_cap"]
         described = [{**s, "max": min(s["max"], cap)} if s["key"] == "rank" and cap else s for s in settings.SETTINGS]
-        return {"config": {**settings.DEFAULT_CONFIG, "base": self.svc.model}, "settings": described,
+        return {"config": {**settings.DEFAULT_CONFIG, "base": self.svc.model}, "settings": described, "server_settings": settings.SERVER_SETTINGS,
                 "limits": {"rows": data_mod.ROWS_MAX, "upload_mib": data_mod.UPLOAD_MAX >> 20,
                            "test_prompts": ev.PROMPTS_MAX, "synthetic_rows": ev.ROWS_MAX},
                 "estimates": {"tok_s": self._speed() or settings.USUAL_TOK_S}}
@@ -294,7 +291,7 @@ class TrainCenter:
             if job and changed and {json.dumps(r, sort_keys=True) for r in st.read_lines(self.store.folder(job["id"]) / "data" / "train.jsonl")} == {json.dumps(r, sort_keys=True) for r in got["train"]}:
                 return None
             name, about, waits = name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts", bool(job) and job["state"] == "queued"
-            job = self.store.update(job["id"], name=name, about=about, data=data) if waits else self.store.create(name, about, data, {"targets": ["ple_rows"]})
+            job = self.store.update(job["id"], name=name, about=about, data=data) if waits else self.store.create(name, about, data, {"targets": ["ple_rows"], "batch_tokens": settings.PACK_BATCH_TOKENS})
             for part in ("train", "eval"):
                 st.write_lines(self.store.folder(job["id"]) / "data" / f"{part}.jsonl", got[part])
             if not waits:
@@ -451,7 +448,7 @@ class TrainCenter:
         return {"id": ident, "deleted": True}
 
     def queue(self, spec: dict) -> dict:
-        """{"order": [ids]} and/or {"window": {start, end, tz, enabled, idle_min}}."""
+        """{"order": [ids]} and/or {"window": {start, end, tz, enabled, idle_min, on_request, resume_after_s}}."""
         if not spec or set(spec) - {"order", "window"}:
             raise st.Invalid({"body": "order and/or window"})
         with self.runner.lock:
@@ -462,6 +459,7 @@ class TrainCenter:
                 if not isinstance(order, list) or sorted(map(str, order)) != sorted(self.store.queue()):
                     raise Conflict("the queue has changed: send every queued job once")
                 self.store.set_order(order)
+        self.runner.kick.set()                  # a running job follows the new settings at once
         return self.overview()
 
     # -- data --

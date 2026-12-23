@@ -22,6 +22,7 @@
 
 #include <cuda_runtime.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -154,6 +155,8 @@ public:
     /// RAM copy being registered again) the copies run in source address order on a thread of their own, each once
     /// `ready(src, bytes)` says its source is registered, while the caller refills the main card's cache.
     bool wake(std::string& err, std::function<bool(const void*, uint64_t)> ready = nullptr);
+    /// Whether `wake_wait` would return at once: the copies landed, or one failed.
+    bool wake_done() const;
     bool wake_wait(std::string& err);
     bool asleep() const { return !asleep_.empty(); }
 
@@ -247,6 +250,7 @@ private:
     FileExpertSource* fsrc_ = nullptr;                ///< set with --peer-exclusive
     std::vector<std::pair<int32_t, int32_t>> asleep_; ///< (residency index, slot) that `sleep` took out
     std::thread wake_thread_;                          ///< `wake` with `ready`: its copies
+    std::atomic<bool> wake_copying_{false};            ///< the thread still queues them
     bool wake_failed_ = false;
     std::vector<uint8_t> hold_;                       ///< [n_layers * n_expert]: not to be evicted
     /// `off` is the RAM place the victim is copied to, or `kHasPlace` when the victim already has one

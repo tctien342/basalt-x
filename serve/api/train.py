@@ -1,8 +1,8 @@
 """The training pages' HTTP API (serve/train/manager.py), guarded like /v1/lora. `get`, `post` and `upload` take the
 shown Service and return (status, JSON).
 
-    GET  /v1/train                                    {available, reason, runner, window, jobs, queue}
-    GET  /v1/train/defaults                           {config, settings: [{key, label, help, type, min, max, default, group}], limits, estimates}
+    GET  /v1/train                                    {available, reason, runner, window, jobs, queue}; runner: {.., card: engine|lent|returning|null, waits: chat|night|null}
+    GET  /v1/train/defaults                           {config, settings: [{key, label, help, type, min, max, default, group}], server_settings, limits, estimates}
     GET  /v1/train/jobs/<id>                          the job: summary, config, data, prompts, metrics, trainer, versions, log
     GET  /v1/train/jobs/<id>/report?v=N               {v, eval_loss, judge, regression, samples, recommendation, notes}
     POST /v1/train/jobs                               {name, about, data: {source, repo?, config?, split?, revision?}, config}
@@ -13,7 +13,7 @@ shown Service and return (status, JSON).
     POST /v1/train/jobs/<id>/data                     {mapping?, limit?, eval_share?, synthetic?}
     POST /v1/train/jobs/<id>/testset                  {count} | {prompts: [...]}
     POST /v1/train/jobs/<id>/versions/N/publish|rollback|delete
-    POST /v1/train/queue                              {order?: [ids], window?: {start, end, tz, enabled, idle_min}}
+    POST /v1/train/queue                              {order?: [ids], window?: {start, end, tz, enabled, idle_min, on_request, resume_after_s}}
     POST /v1/train/data/inspect                       {repo, config?, split?, revision?}
     POST /v1/train/data/search                        {query?, language?, limit?}: datasets of the hub
     POST /v1/train/sets/plan                          the body of /sets, checked and explained; nothing is kept
