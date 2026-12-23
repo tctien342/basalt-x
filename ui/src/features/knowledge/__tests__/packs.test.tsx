@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { runTool } from "@/features/chat/tools"
 import ModelsPage from "@/features/models"
+import { MEMORISED } from "@/features/train/domain"
 import { changed, rowsOf, sharedText, testLines, type Pack, type PacksData } from "../packData"
 
 const pack = (over: Partial<Pack> = {}): Pack => ({ name: "React", status: "live", version: 2, digest: "d1", rows: 14032, bytes: 2_500_000, state: "ready", hit: 0.031, used_by: [{ alias: "m", on: true }, { alias: "other", on: false }], origin: { type: "trained", source: "react", version: 5 },
@@ -60,15 +61,15 @@ describe("packs in words", () => {
 describe("packs on the page", () => {
   it("says which names a pack did not learn, and does not list them as waking it", async () => {
     const tests = { all: 3, learnt: 2, missed: ["cache life"], weak: ["cache life"] }
-    expect(testLines(tests)).toEqual(["2 of 3 names learnt", "Not learnt: cache life", "Short names, found less reliably: cache life"])
-    expect([testLines({ all: 1, learnt: 1, missed: [], weak: [] }), testLines({ free_questions: "35 of 98" }), testLines(null)]).toEqual([["1 of 1 name learnt"], ["free questions: 35 of 98"], []])
+    expect(testLines(tests)).toEqual(["2 of 3 names memorised", MEMORISED, "Not memorised: cache life", "Short names, found less reliably: cache life"])
+    expect([testLines({ all: 1, learnt: 1, missed: [], weak: [] }), testLines({ free_questions: "35 of 98" }), testLines(null)]).toEqual([["1 of 1 name memorised", MEMORISED], ["free questions: 35 of 98"], []])
     reads["/v1/ple/packs"] = { packs: { react: pack({ tests, versions: [{ version: 2, digest: "d1", rows: 14032, tests }] }) }, aliases: {} }
     reads["/v1/knowledge/sources/react"] = { learnt: { v: 5 }, names: ["cache life", "request proxy", "route handler"] }
     open("/models/knowledge?pack=react")
-    expect(await screen.findByText("Not learnt: cache life")).toBeDefined()
+    expect(await screen.findByText("Not memorised: cache life")).toBeDefined()
     expect(await screen.findByText(/route handler/)).toBeDefined()
     expect(screen.queryAllByText(/cache life/).length).toBe(2)                    // the two lines above, not the list of names
-    expect(screen.getByText(/14,032 rows, 2 of 3 names learnt/)).toBeDefined()
+    expect(screen.getByText(/14,032 rows, 2 of 3 names memorised/)).toBeDefined()
   })
   it("shows nothing for an engine without packs", async () => {
     delete reads["/v1/ple/packs"]

@@ -85,7 +85,7 @@ function Job({ job }: { job: Summary }) {
           <>
             <Meter total={p.total} label={`Step ${int(p.step ?? 0)} of ${int(p.total)}`} parts={[{ label: "Done", value: p.step ?? 0, className: job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
             <p className="num mt-1 flex flex-wrap gap-x-3 text-fg-2">
-              {p.names ? <span>{int(p.names.learnt)} of {int(p.names.all)} facts learnt</span> : <span>Step {int(p.step ?? 0)} of {int(p.total)}</span>}
+              {p.names ? <span>{int(p.names.learnt)} of {int(p.names.all)} facts memorised</span> : <span>Step {int(p.step ?? 0)} of {int(p.total)}</span>}
               {p.eval_loss != null ? <span>Eval loss {loss(p.eval_loss)}</span> : null}
               {p.eta_s != null && job.state === "running" ? <span className="text-fg-3">{leftText(job, p.eta_s)} left</span> : null}
             </p>

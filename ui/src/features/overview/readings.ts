@@ -39,7 +39,7 @@ export function trainingReadings(show: Show, f: Frame, detail?: JobDetail): Read
   const { job, card } = show, p = job.progress, started = !!p?.step, moving = job.state === "running" && started
   const left: Reading = {
     label: "Time left", value: moving ? timeLeft(p?.eta_s) : NONE, dim: !moving,
-    note: !moving ? (job.state === "running" ? "Known after the first step" : "Paused") : job.pack ? "At most: it ends once all are learnt" : isNum(p?.eta_s) ? `Ends about ${clock(Date.now() / 1000 + p.eta_s).replace(/:\d\d$/, "")}` : "",
+    note: !moving ? (job.state === "running" ? "Known after the first step" : "Paused") : job.pack ? "At most: it ends once all are memorised" : isNum(p?.eta_s) ? `Ends about ${clock(Date.now() / 1000 + p.eta_s).replace(/:\d\d$/, "")}` : "",
   }
   const first = detail?.metrics?.train?.[0]?.[1], fell = isNum(first) && isNum(p?.loss) ? first - p.loss : null
   const ofLoss: Reading = {
@@ -48,7 +48,7 @@ export function trainingReadings(show: Show, f: Frame, detail?: JobDetail): Read
   }
   if (job.pack) {
     const n = p?.names, open = n ? n.all - n.learnt : 0
-    const learnt: Reading = { label: "Names learnt", tone: "text-ok", value: n ? int(n.learnt) : NONE, unit: n ? `of ${int(n.all)}` : undefined, dim: !n, note: !n ? (started ? "Not sent by this trainer" : "Loading the model") : open ? `${int(open)} still open` : "All of them" }
+    const learnt: Reading = { label: "Names memorised", tone: "text-ok", value: n ? int(n.learnt) : NONE, unit: n ? `of ${int(n.all)}` : undefined, dim: !n, note: !n ? (started ? "Not sent by this trainer" : "Loading the model") : open ? `${int(open)} still open` : "All of them" }
     return card ? [...readings(f).slice(0, 2), learnt, left]
       : [learnt, ofLoss, { label: "Round", value: started ? int(p?.step) : NONE, unit: isNum(p?.total) ? `of ${int(p.total)}` : undefined, dim: !started, note: started ? "At most" : "None yet" }, left]
   }

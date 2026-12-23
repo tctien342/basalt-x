@@ -164,7 +164,7 @@ describe("training view", () => {
     for (const name of ["Train again", "Duplicate"]) expect(screen.queryByRole("button", { name })).toBeNull()
     cleanup()
     open("/models/training")
-    expect(await screen.findByText("31 of 40 facts learnt")).toBeDefined()
+    expect(await screen.findByText("31 of 40 facts memorised")).toBeDefined()
     expect(screen.getByText(/^at most 10 min.* left$/)).toBeDefined()
     cleanup()
     reads["/v1/train/jobs/a"] = detail("a", { ...pack, state: "done", why: "the pack is not in the library: no space left", versions: [{ v: 1, step: 12 }] })
