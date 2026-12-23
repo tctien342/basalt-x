@@ -122,8 +122,9 @@ def _argument_text(value) -> str:
         return repr(value)
 
 
-# what a harness puts before the user's words: <system-reminder>, <environment_context>; not the tags of HTML, which have one word
-_HARNESS = re.compile(r"\s*<([A-Za-z]+(?:[-_][A-Za-z]+)+)[^>]*>.*?</\1>", re.DOTALL)
+# what a harness puts before the user's words: <system-reminder>, <environment_context>; not the tags of HTML, which have one word.
+# The name is taken whole: else a tag that is never closed has the text searched again for each shorter name, and nothing else runs meanwhile
+_HARNESS = re.compile(r"\s*<([A-Za-z]+(?:[-_][A-Za-z]+)+)(?![A-Za-z_-])[^>]*>.*?</\1>", re.DOTALL)
 
 
 def _asked(req: dict) -> str:

@@ -329,19 +329,25 @@ def merged(files: list, named: list[str]):
 
 
 def made(there, raw: str | list, out: str, limit: int, lent: dict, named: list | None = None) -> dict:
-    """The script over the rows of `raw` into `out`, up to `limit` rows that hold: what it did. `raw` with `named`: the files of a set, with their datasets' names. A step of serve/aside.py."""
-    dropped, kept = {}, 0
+    """The script over the rows of `raw` into `out`, up to `limit` rows that hold: what it did. `raw` with `named`: the files of a set, with their datasets' names: "of" counts for each the rows that hold and, by model, those with an answer in them. A step of serve/aside.py."""
+    dropped, kept, of = {}, 0, {}
     with open(out, "w", encoding="utf-8") as f, through(prepare.runner(there, lent), merged(raw, named) if named else iter_lines(raw), dropped) as run:
         for row in run:
             try:
-                f.write(json.dumps(of_set(row, named) if named else data_mod.made_row(row), ensure_ascii=False) + "\n")
+                good = of_set(row, named) if named else data_mod.made_row(row)
+                f.write(json.dumps(good, ensure_ascii=False) + "\n")
             except DataError as exc:
                 dropped[str(exc)] = dropped.get(str(exc), 0) + 1
                 continue
+            if named:                               # who wrote them is told for each dataset
+                told = of.setdefault(named[good["source"]], {"out": 0, "asked": {}})
+                told["out"] += 1
+                if by := row.get("by"):
+                    told["asked"][by["model"]] = told["asked"].get(by["model"], 0) + 1
             kept += 1
             if kept >= limit:
                 break
-        return {**run.told(), "dropped": dropped}
+        return {**run.told(), "dropped": dropped, **({"of": of} if named else {})}
 
 
 def split(there, folder: str, files: list[str], synthetic: str, model: str | None, tag: str | None = None, **how) -> dict:

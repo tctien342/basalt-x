@@ -208,6 +208,14 @@ describe("training view", () => {
     expect(list.getByText("3 rows written by flash")).toBeDefined()
     expect(screen.getByText(/Put together in the chat from 2 datasets/)).toBeDefined()
   })
+  it("keeps the blocks over a set at hand when they left nothing", async () => {
+    const why = "the blocks over all rows left none that can be used"
+    reads["/v1/train"] = overview([summary("a")])
+    reads["/v1/train/jobs/a"] = detail("a", { state: "draft", why, data: { ...detail("a").data, repo: undefined, source: "mix", rows: 0, train: 0, eval: 0, script: { blocks: [{ id: "b1", name: "", text: "def prepare(row): return None", workers: 1 }], sha: "s" }, sources: [] } } as never)
+    open("/models/training/a?step=data")
+    expect(await screen.findByRole("button", { name: "Change the blocks over all rows" })).toBeDefined()
+    expect(screen.getAllByText(new RegExp(why, "i")).length).toBeGreaterThan(0)
+  })
   it("pauses a run at once, and stops it only after asking", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "running" })])
     reads["/v1/train/jobs/a"] = detail("a", { state: "running", trainer: { phase: "training", step: 40, total_steps: 100, total: 100, loss: 1.8, tok_s: 900, eta_s: 600 }, log_tail: ["step 40 loss 1.8"] })

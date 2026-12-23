@@ -1,10 +1,11 @@
 """The request monitor: capture of prompts, answers and CoT for /api-monitor."""
 import json
+import time
 import unittest
 import urllib.error
 import urllib.request
 
-from serve.monitor import CHARS, Monitor, clear, gather
+from serve.monitor import CHARS, Monitor, _asked, clear, gather
 
 
 class _Svc:
@@ -204,6 +205,12 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(asked(messages=[user('"\\\n' * 5 + "\U0001f600" * 300)]), ('"\\ ' * 5 + "\U0001f600" * 300)[:120])
         for odd in ({}, {"messages": None}, {"messages": "x"}, {"messages": [None, 1, user(None), user([None, {"text": 3}])]}, {"input": 5}):
             self.assertIsInstance(asked(**odd), str)
+
+    def test_a_tag_that_is_never_closed_costs_little(self):
+        text = "<a-" + "b" * 2000 + ">" + "x " * 150_000             # 7.6 s when every shorter name was tried too
+        began = time.perf_counter()
+        self.assertEqual(_asked({"messages": [{"role": "user", "content": text}]}), text[:120])
+        self.assertLess(time.perf_counter() - began, 1.0)
 
     def test_a_call_of_the_servers_own_shows_no_text(self):
         import types

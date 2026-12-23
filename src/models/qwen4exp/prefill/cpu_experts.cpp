@@ -167,7 +167,13 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
                 if (q2) kc::act_quant_any(x, (int) N, m.cpu_actq[i]);
                 else kc::native_quant_act(cf, x, m.cpu_nact.data() + i * act_stride);
             }
-            owner.cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
+            // rows laid out over two nodes (--cpu-node-share) run as a start/finish pair: only that takes each node's rows from
+            // a list of their own, so a thread computes the rows its node holds first
+            kc::ExpertPool& pool = *owner.cpu_pool_;
+            const int n = (int) m.cpu_jobs.size(), most = kc::ExpertPool::kMaxSplitMulti;
+            if (pool.groups() <= 0) pool.run_split_multi_native(cf, m.cpu_jobs.data(), n);
+            for (int j = 0; pool.groups() > 0 && j < n; j += most)
+                if (pool.start_split_multi_native(cf, m.cpu_jobs.data() + j, std::min(most, n - j))) pool.finish_split_multi_native();
             return true;
         });
     }
