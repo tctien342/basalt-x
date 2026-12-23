@@ -2,6 +2,7 @@
 test set, the night queue, the evaluation a finished run gets, and its versions in the adapter library."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -20,12 +21,14 @@ from serve import ROOT, hf, prepare
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
 from serve.helper import Helper
+from serve.prepare_ask import Asker
 from serve.train import data as data_mod
 from serve.train import evaluate as ev
+from serve.train import origin as origin_mod
 from serve.train import settings
 from serve.train import sources as src
 from serve.train import store as st
-from serve.train.runner import ASAP_S, SESSION, STOP_S, Cancelled, Runner
+from serve.train.runner import ASAP_S, AT_ONCE, SESSION, STOP_S, Cancelled, Runner
 
 NAME_MAX, ABOUT_MAX = 80, 4000
 EVAL_PROMPTS = 30           # held-out rows used when the job has no test set of its own
@@ -63,8 +66,9 @@ class TrainCenter:
         self.call = ev.Caller(self.runner, host, port, key)
         helper = helper or Helper()
         self.jobs = {key: helper.job(key, self.writer_alias) for key in ("train-rows", "train-prompts")}
+        self.places, self.sent = threading.Semaphore(AT_ONCE), set()    # for the engine's calls of the writer and the scripts together, and the cancel events of those that are there
         self.scripts = prepare.Scripts(os.path.join(cfg["path"], "scripts"), sandbox, clock)     # the owner's, for these rows and the knowledge sources'
-        self.scripts.takers["lora"] = self
+        self.scripts.takers["lora"], self.scripts.asker = self, Asker(self, helper, os.path.join(cfg["path"], "scripts", "answers.sqlite"))
         self.imports = threading.Lock()         # one preparation at a time: rows are tokenized beside the serving
 
     def start(self) -> None:
@@ -309,7 +313,8 @@ class TrainCenter:
         """Version `v` into the pack library as a new version of its source's pack: "testing", and on at no alias. One that an alias has on already keeps the version it reads."""
         packs, source = self._packs(), job["data"]["of"]
         reg, origin = self._registry(), {"type": "trained", "source": source, "version": job["data"]["of_version"], "job": job["id"], "run": v,
-                                           **({"dataset": job["data"]["dataset"]} if job["data"].get("dataset") else {})}
+                                           **({"dataset": job["data"]["dataset"]} if job["data"].get("dataset") else {}),
+                                           **({"script": {k: s[k] for k in ("sha", "by")}} if (s := job["data"].get("script")) else {})}
         have = (reg.get("ple_packs") or {}).get(source)
         if have and any(x.get("origin") == origin for x in have["versions"]):
             return have
@@ -638,10 +643,13 @@ class TrainCenter:
                 for key in ("script", "prepared"):
                     data.pop(key, None)
                 if script:
+                    self.store.update(ident, why="the script is running")
                     data.update(script=script, prepared=self._through(folder, script, limit))
+                if (now := origin_mod.with_answers(data.get("origin"), data.get("prepared") or {})) is not None:
+                    data["origin"] = now
                 got = data_mod.prepare(folder, _iter_lines(folder / ("made.jsonl" if script else "raw.jsonl")), mapping, limit=limit, eval_share=share,
                                        max_len=job["config"]["max_len"], seed=job["config"]["seed"],
-                                       count_tokens=self._count, synthetic=st.read_lines(folder / "synthetic.jsonl"))
+                                       count_tokens=self._count, synthetic=st.read_lines(folder / "synthetic.jsonl"), made=bool(script))
                 data.update(got, mapping=None if script else mapping, limit=limit, eval_share=share, max_len=job["config"]["max_len"], preview=got.pop("examples"))
                 data.pop("examples", None)
                 return self._prepared(data)
@@ -659,7 +667,7 @@ class TrainCenter:
             with open(tmp, "w", encoding="utf-8") as out, src.through(lambda rows: self.scripts.run(script, rows), _iter_lines(folder / "raw.jsonl"), dropped) as run:
                 for row in run:
                     try:
-                        out.write(json.dumps({"messages": data_mod.made_messages(row)}, ensure_ascii=False) + "\n")
+                        out.write(json.dumps({"messages": data_mod.made_messages(row), **({"by": row["by"]} if "by" in row else {})}, ensure_ascii=False) + "\n")
                     except data_mod.DataError as exc:
                         dropped[str(exc)] = dropped.get(str(exc), 0) + 1
                         continue
@@ -721,7 +729,7 @@ class TrainCenter:
         self.store.update(ident, why="preparing the data")
         got = data_mod.prepare(folder, src.rows(sources, folder), {"messages": "messages"}, limit=limit, eval_share=share,
                                max_len=config["max_len"], seed=config["seed"], count_tokens=self._count,
-                               synthetic=st.read_lines(folder / "written.jsonl"), tag="source")
+                               synthetic=st.read_lines(folder / "written.jsonl"), tag="source", made=True)
         counts = got.pop("by_source")
         for i, source in enumerate(sources):
             source.update(counts.get(i) or {"train": 0, "eval": 0})
@@ -745,6 +753,23 @@ class TrainCenter:
             if len(out) >= 8:
                 break
         return out
+
+    @contextlib.contextmanager
+    def background(self, cancel: threading.Event, who: str, what: str):
+        """Room for one call of the server's own work, asked for as by the owner's click: gives why it may not go now, or None. No training job starts while it runs."""
+        with self.runner.lock:                      # the queue starts no job between this look and the call
+            job = self.store.current()
+            why = f"the training job {job['name']} is at work" if job else self.runner.why_waits({"asap": True, "stage": "train", "mode": "now"}, bool(self.sent))
+            if why:
+                self.runner.guests.pop(who, None)
+            else:
+                self.runner.guests[who] = what
+                self.sent.add(cancel)
+        try:
+            yield why
+        finally:
+            with self.runner.lock:
+                self.sent.discard(cancel)
 
     def writer_alias(self) -> str:
         """The alias that judges, and that writes the tests and rows unless another was chosen: `<model>-uncen`, else the model itself."""

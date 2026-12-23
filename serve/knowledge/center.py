@@ -22,6 +22,7 @@ from serve.knowledge.web import Web, WebError, clean_url
 from serve.knowledge.writer import CAPACITY, FACTS, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
 from serve.knowledge.corpus import LANGUAGES
 from serve.train import data as data_mod
+from serve.train import origin as origin_mod
 from serve.train.data import DataError
 from serve.train.manager import Conflict, slug
 from serve.train.store import Invalid
@@ -86,7 +87,7 @@ class KnowledgeCenter:
     def summary(self, doc: dict) -> dict:
         doing = self.doing
         mine = doing if doing and doing["id"] == doc["id"] else None
-        return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")}, "dataset": doc.get("dataset"), "script": doc.get("script"), "prepared": doc.get("prepared"),
+        return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")}, "dataset": doc.get("dataset"), "script": doc.get("script"), "prepared": {k: v for k, v in p.items() if k not in ("of", "answered")} if (p := doc.get("prepared")) else None,
                 "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
                 "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
                 "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
@@ -103,14 +104,15 @@ class KnowledgeCenter:
         doc = self._source(ident)
         rows = [{k: p[k] for k in ("key", "title", "sha", "chars", "fetched", "error")} | {"url": p["show"] or p["url"]} for p in self.store.pages(ident).values()]
         if doc.get("prepared"):                         # what is learnt from, and what could not be read
-            rows = [{"key": k, "fetched": doc["changed"], "error": None, **p} for k, p in self._last(doc).items()] + [r for r in rows if r["error"]]
+            by = doc["prepared"].get("answered") or {}
+            rows = [{"key": k, "fetched": doc["changed"], "error": None, **p, "answered": by.get(k)} for k, p in self._last(doc).items()] + [r for r in rows if r["error"]]
         facts = (doc.get("learnt") or {}).get("facts")
         return {**self.summary(doc), "pack": self.writer.train.pack_plan(ident, facts) if self.writer and facts else None, "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
 
     def page(self, ident: str, sha: str) -> dict:
         self._source(ident)
         kept = self.store.facts(ident, sha) or {}
-        return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "old", "version", "by", "forms")} for f in kept.get("facts", []) if not f.get("out")],
+        return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "old", "version", "by", "forms")} | ({"answered": f["answered"]} if f.get("answered") else {}) for f in kept.get("facts", []) if not f.get("out")],
                 "dropped": [*kept.get("dropped", []), *({**f, "why": f["out"]} for f in kept.get("facts", []) if f.get("out"))]}
 
     def write(self, ident: str, spec: dict) -> dict:
@@ -263,7 +265,7 @@ class KnowledgeCenter:
             if "script" in got:
                 self.scripts.allowed(self.script_place({"source": ident})[0], got["script"], was.get("script"))
             doc = self.store.update(ident, **got, **({"named": True} if "name" in got else {}))
-        if "script" in got and (got["script"] or {}).get("sha") != (was.get("script") or {}).get("sha"):
+        if "script" in got and (got["script"] or {}).get("sha") != (was.get("prepared") or {}).get("sha"):     # also after a run that failed, say at a limit that is higher now
             self._ask(ident)
         self.wake.set()
         return self.summary(doc)
@@ -311,7 +313,12 @@ class KnowledgeCenter:
                 doing.update(done=n)
                 yield self._row(ident, page)
         made, told = ds.prepared({k: {"url": p["show"] or p["url"], "title": p["title"] or p["key"]} for k, p in pages.items()}, self.scripts.run(script, rows(), doing["cancel"].is_set))
-        return {"prepared": {**told, "of": of}, "made": made}
+        return {"prepared": {**self._told(told, made, doc), "of": of}, "made": made}
+
+    @staticmethod
+    def _told(told: dict, made: list[dict], doc: dict) -> dict:
+        """What the script did, with the origin of what it made and, for pages, the model that had a part in each."""
+        return {**told, "origin": origin_mod.with_answers((doc.get("dataset") or {}).get("origin"), told), "answered": {p["key"]: p["answered"] for p in made if p.get("answered")}}
 
     def _ask(self, ident: str) -> None:
         if ident not in self.asked:
@@ -496,7 +503,7 @@ class KnowledgeCenter:
             for at, page in enumerate(pages, 1):
                 self._keep(ident, {"key": page["key"], "url": None, "show": None, "at": at}, {**page, "links": []})
             self.store.drop_pages(ident, before.keys() - {p["key"] for p in pages})
-            self.store.update(ident, dataset=want, prepared=told, commit=now["commit"], licence=now["licence"], how=f"the dataset {want['repo']} on Hugging Face")
+            self.store.update(ident, dataset=want, prepared=told and self._told(told, pages, {"dataset": want}), commit=now["commit"], licence=now["licence"], how=f"the dataset {want['repo']} on Hugging Face")
             return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
 
     def _fetch(self, ident: str, web, found: ls.Listing, first, before: dict, doing: dict) -> dict:

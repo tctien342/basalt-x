@@ -58,7 +58,7 @@ def exchange(conn, path: str, body: dict, headers: dict, cancel: threading.Event
 
 
 class Caller:
-    """`caller(model, messages, cancel, ...)` -> the reply's message. `runner.call` sets `cancel` when the owner's
+    """`caller(model, messages, cancel, ...)` -> the reply's message with its "usage" and whether it was "cut". `runner.call` sets `cancel` when the owner's
     request arrives; the socket is then shut, which cancels the generation, and the call raises Cancelled."""
 
     def __init__(self, runner, host: str, port: int, key=lambda: None):
@@ -83,7 +83,8 @@ class Caller:
                 status, data = exchange(http.client.HTTPConnection(self.host, self.port, timeout=1800), "/v1/chat/completions", body, headers, cancel)
                 if status != 200:
                     raise RuntimeError(f"{model}: HTTP {status}: {data[:160].decode(errors='replace')}")
-                return json.loads(data)["choices"][0]["message"]
+                got = json.loads(data)
+                return {**got["choices"][0]["message"], "usage": got.get("usage"), "cut": got["choices"][0].get("finish_reason") == "length"}
             except (OSError, http.client.HTTPException, ValueError) as exc:
                 if cancel.is_set():
                     raise Cancelled from None

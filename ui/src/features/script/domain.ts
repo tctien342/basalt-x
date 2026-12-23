@@ -1,18 +1,22 @@
 /** The owner's Python function that prepares rows (serve/prepare.py, /v1/scripts). */
-import { int } from "@/lib/format"
+import { duration, int, tokens } from "@/lib/format"
 
 /** What the rows are for, and of which source, job or dataset. */
 export interface Place { for: "pack" | "lora"; source?: string; job?: string; repo?: string; config?: string; split?: string }
-export interface Script { text: string; sha: string; workers: number }
-export interface Counts { in: number; out: number; left_out: number; failed: number; errors: { row: number; error: string }[] }
+/** `asks`: of a script that asks a model, how often a row and all rows may. */
+export interface Script { text: string; sha: string; workers: number; asks?: { row: number; run: number } }
+/** What ask() cost. `kept`: answers from before; `seconds`: the model's own, one after the other; `side`: calls side by side; `rows`: made rows with an answer in them. */
+export interface Asked { calls: number; kept: number; tokens: [number, number]; seconds: number; side: number; rows: number; by: { model: string; at: string; answers: number }[] }
+export interface Counts { in: number; out: number; left_out: number; failed: number; errors: { row: number; error: string }[]; asked?: Asked }
 export interface Try extends Partial<Counts> {
   sha: string; at: number; error: string | null; seconds?: number; refused?: Record<string, number>
   check?: { kept: number; dropped: Record<string, number>; why: string | null; shape?: "facts" | "text" | null }
   rows: { before: Record<string, unknown>; after: Record<string, unknown>[]; error: string | null }[]
 }
+interface Range { min: number; max: number; default: number }
 export interface Draft {
   version: number; text: string; sha: string; by: "owner" | "agent" | null; at: number | null; last: Try | null
-  kept: Script | null; problem: string | null; workers: { min: number; max: number; default: number }
+  kept: Script | null; problem: string | null; workers: Range; asks: { row: Range; run: Range }
 }
 
 const START: Record<Place["for"], { label: string; text: string }[]> = {
@@ -45,6 +49,18 @@ def prepare(row):
             })
     return out
 ` },
+    { label: "Ask a model", text: `ANSWER = {"type": "object", "properties": {
+    "question": {"type": "string"}, "answer": {"type": "string"}},
+    "required": ["question", "answer"], "additionalProperties": False}
+
+def prepare(row):
+    got = ask(
+        "Ask one question about this text that has the name "
+        f"{row['title']} in it, with an answer of a few words.\\n\\n{row['text'][:4000]}",
+        schema=ANSWER,
+    )
+    return {"subject": row["title"], **got}
+` },
   ],
   lora: [
     { label: "Rename columns", text: `def prepare(row):
@@ -72,6 +88,13 @@ def prepare(row):
         for pair in row["pairs"]
     ]
 ` },
+    { label: "Ask a model", text: `def prepare(row):
+    short = ask(f"Say this in one sentence:\\n\\n{row['answer'][:4000]}", max_tokens=200)
+    return {"messages": [
+        {"role": "user", "content": row["question"]},
+        {"role": "assistant", "content": short},
+    ]}
+` },
   ],
 }
 export const templates = (of: Place["for"]) => START[of]
@@ -93,3 +116,21 @@ export function checkText(t: Try): string {
 }
 /** Whether this text was tried and may go to work. */
 export const isTried = (d: Draft, text: string): boolean => text === d.text && d.last?.sha === d.sha && !d.last.error && !d.last.check?.why
+
+/** Whether the text asks a model (as serve/prepare.py sees it). */
+export const asksModel = (text: string): boolean => /\bask\b/.test(text)
+/** The part of a script that a request carries. */
+export const sent = (s: Script) => ({ text: s.text, workers: s.workers, ...(s.asks ? { asks: s.asks } : {}) })
+/** Who answered in how many rows, after a run. */
+export const askedText = (a?: Asked): string => (a?.rows ? `${int(a.rows)} of them with answers of ${a.by.map((b) => (b.at === "this engine" ? b.model : `${b.model} at ${b.at}`)).join(" and ")}` : "")
+/** What ask() cost in a try, and what that means for `rows` rows. */
+export function costText(t: Try, rows?: number, most?: number): { text: string; over: boolean } | null {
+  const a = t.asked, n = a?.by.reduce((sum, b) => sum + b.answers, 0) ?? 0
+  if (!a || !n || !t.in) return null
+  const all = rows ? Math.ceil((n / t.in) * rows) : 0
+  return {
+    text: `${int(n)} ${n === 1 ? "answer" : "answers"} of ${a.by.map((b) => b.model).join(" and ")}${a.kept ? `, ${int(a.kept)} of them kept from before` : ""}: ${tokens(a.tokens[0])} tokens read, ${tokens(a.tokens[1])} written.`
+      + (all ? ` For ${int(rows!)} rows about ${int(all)} questions, ${tokens(((a.tokens[0] + a.tokens[1]) / n) * all)} tokens and ${duration(((a.seconds / n) * all) / a.side)}, ${int(a.side)} at once.` : ""),
+    over: !!most && all > most,
+  }
+}

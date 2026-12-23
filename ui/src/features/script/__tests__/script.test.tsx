@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ScriptSheet } from ".."
-import { checkText, countsText, templates, type Draft, type Script, type Try } from "../domain"
+import { askedText, checkText, costText, countsText, templates, type Draft, type Script, type Try } from "../domain"
 
 const TEXT = "def prepare(row):\n    return row\n"
-const draft = (over: Partial<Draft> = {}): Draft => ({ version: 0, text: "", sha: "s0", by: null, at: null, last: null, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, ...over })
+const draft = (over: Partial<Draft> = {}): Draft => ({ version: 0, text: "", sha: "s0", by: null, at: null, last: null, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } }, ...over })
 const tried = (over: Partial<Try> = {}): Try => ({ sha: "s1", at: 1, error: null, in: 3, out: 2, left_out: 1, failed: 1, errors: [{ row: 3, error: "KeyError: 'x' (line 2)" }], seconds: 0.4, check: { kept: 1, dropped: { "its answer is long": 1 }, why: null },
   rows: [{ before: { q: "who?" }, after: [{ subject: "a b", answer: "c" }, { subject: "d e", answer: "f" }], error: null }, { before: { q: "none" }, after: [], error: null }, { before: { q: "bad" }, after: [], error: "KeyError: 'x' (line 2)" }], ...over })
+
+const ASKED = { calls: 4, kept: 2, tokens: [600, 60] as [number, number], seconds: 12, side: 3, rows: 2, by: [{ model: "judge", at: "this engine", answers: 6 }] }
 
 let writes: { path: string; body: any }[] = [], answers: Record<string, [unknown, number?][]> = {}, first: Draft, read = ""
 const realFetch = globalThis.fetch
@@ -17,6 +19,7 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 beforeEach(() => {
   writes = []; answers = {}; first = draft()
   globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+    if (path.includes("/helper")) return json({ helper: null, jobs: [] })
     if (init.method !== "POST") { read = path; return json(first) }
     writes.push({ path, body: JSON.parse(init.body as string) })
     return json(...answers[path].shift()!)
@@ -72,6 +75,32 @@ describe("the script sheet", () => {
     expect([button("Try on 20 rows").disabled, button("Use this script").disabled]).toEqual([true, true])
     await click("Do without a script")
     await waitFor(() => expect(used).toEqual([null]))
+  })
+  it("asks for the limits of a script that asks a model, and says what that takes", async () => {
+    first = draft({ version: 1, text: TEXT, sha: "s1" })
+    open()
+    await screen.findByLabelText("Script")
+    expect(screen.queryByLabelText("Questions a row")).toBeNull()
+    const text = 'def prepare(row):\n    return {"text": ask(row["q"])}\n', one = draft({ version: 2, text, sha: "s1", by: "owner" })
+    type(text)
+    fireEvent.change(screen.getByLabelText("Questions a row"), { target: { value: "51" } })
+    expect(button("Try on 20 rows").disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText("Questions a row"), { target: { value: "2" } })
+    fireEvent.change(screen.getByLabelText("Questions in all"), { target: { value: "300" } })
+    answers["/v1/scripts"] = [[one]]; answers["/v1/scripts/try"] = [[{ ...one, last: tried({ asked: ASKED }) }]]
+    await click("Try on 20 rows")
+    expect(writes[1].body.asks).toEqual({ row: 2, run: 300 })
+    expect(screen.getByRole("region", { name: "The last try" }).textContent).toContain("6 answers of judge, 2 of them kept from before: 600 tokens read, 60 written.")
+    await click("Use this script")
+    expect(used).toEqual([{ text, sha: "s1", workers: 8, asks: { row: 2, run: 300 } }])
+  })
+  it("says what asking a model takes for all rows", () => {
+    const t = tried({ asked: ASKED })
+    expect(costText(tried())).toBeNull()
+    expect(costText(t, 300, 5000)).toEqual({ over: false, text: "6 answers of judge, 2 of them kept from before: 600 tokens read, 60 written. For 300 rows about 600 questions, 66K tokens and 6 min 40 s, 3 at once." })
+    expect(costText(t, 300, 500)?.over).toBe(true)
+    expect([askedText(), askedText(ASKED)]).toEqual(["", "2 of them with answers of judge"])
+    for (const of of ["pack", "lora"] as const) expect(templates(of).at(-1)!.text).toContain("ask(")
   })
   it("says the counts and the checks", () => {
     expect(countsText({ in: 1, out: 1 })).toBe("1 row in, 1 out, 0 left out, 0 failed")

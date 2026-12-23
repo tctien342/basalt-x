@@ -67,7 +67,18 @@ chat (`data/written.jsonl`): marked synthetic, never held out.
 - **Our checks come after it** and it cannot switch them off: the shape of a chat, length, duplicates, the split. Rows that name Claude as their author never reach it; licence and origin stay the dataset's.
 - **The draft** (`/v1/scripts`, files in `<path>/scripts/`): one for each source, uploaded file or dataset (`hub_key`: configuration and split count), with a version; a write from an older one gets 409 and the present text. `try` runs it over 20 rows and keeps before, after and counts with the draft.
   A source or job takes only a text whose last try was exactly this one, or the one it has. Text and checksum stay with it, the checksum also in the test report.
-- What a script makes is not looked at for who wrote it: that is the owner's to say.
+- What a script makes is not looked at for who wrote it: that is the owner's to say. What a model answered in it is (below).
+
+### `ask()` (`../prepare_ask.py`)
+
+`ask(prompt, system=None, schema=None, max_tokens=1000)` is there without an import and gives the model's text, or a dict when a JSON schema (`"type": "object"`) is given.
+
+- **Who answers** is chosen for the job `data-script` of `../helper.py`, not in the script: an alias here or the helper, by default the judge. The question goes over the worker's pipe to the server, which makes the call: no tools, no notes, temperature 0. The script sees no address or key. Prompt and system together at most 60,000 characters, a schema 8 KiB, `max_tokens` 1-4000.
+- **Beside the owner:** at the engine at most three calls at once, together with the knowledge writer's (`TrainCenter.places`); a request drops them and they are made again; no training job starts meanwhile (`Runner.guests`). At the helper as many as it is set to. Rows go to the workers one by one, so as many wait for the model as there are workers.
+- **Limits:** `asks` = {`row`: 1-50, default 4; `run`: 1-100,000, default 5000}, kept with the script. At the limit of a row `ask` raises; at that of the run the run ends. Waiting for a model does not count as time of the row or the run. A try ends after three minutes and says what it waited for.
+- **Kept answers** (`<path>/scripts/answers.sqlite`, 90 days): by checksum of the question, the settings and the model. A second run, a changed script or a run after a limit asks only what is new, and kept answers count for no limit.
+- **A call that failed twice** costs its row, also when the script catches the error. When the helper is away the default alias answers.
+- **Record:** a made row with an answer in it has `by` = {`model`, `at`, `date`} (the last one that answered; a script cannot set it), in `raw.jsonl`/`made.jsonl` and the split files. The counts have `asked` (calls, kept, tokens, seconds, who, rows), and the origin becomes `model` or `mixed` with the models in `script` and the card's kind in `card`.
 
 ## The cards
 
@@ -115,5 +126,5 @@ sources before anything is kept, and names every bad one in `errors` (`sources[1
 ## Tests
 
 `serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_settings.py`, `test_train_library.py`,
-`test_train_sources.py` (sets, search and origins against a fake hub), `test_prepare.py` (the script in the real sandbox: order, failing and endless rows, memory, network, drafts, a source and a job).
+`test_train_sources.py` (sets, search and origins against a fake hub), `test_prepare.py` (the script in the real sandbox: order, failing and endless rows, memory, network, drafts, a source and a job; `Ask`: against a stand-in model).
 The real hand-over needs the GPU: it is not covered by them.

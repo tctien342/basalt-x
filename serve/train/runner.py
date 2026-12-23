@@ -33,6 +33,7 @@ KILL_S = 10.0                   # a trainer that has not freed the cards this lo
 CARDS_S = 2.0                   # ... or this long after it said it paused, when the cards are still short
 STOP_S = 60.0                   # a stopped trainer may export its best version before it ends
 ASAP_S = 5.0                    # "start now": this long without a request is enough
+AT_ONCE = 3                 # background calls side by side: the engine has four places, one stays the owner's
 RAM_FLOOR_MIB = 12288           # RAM that stays available beside the sleeping engine
 GPU_LOCK = "/root/Strata/qwen4-gpu.lock"      # held by anyone: a GPU window is running
 QUIET = "/root/Strata/fn-quiet"               # exists: the owner wants no background work
@@ -72,7 +73,7 @@ class Runner:
         self.evaluating: threading.Thread | None = None
         self.evaluating_job: str | None = None
         self.evaluation_cancel = threading.Event()
-        self.guest: str | None = None           # other work of the server with the engine: no job starts meanwhile
+        self.guests: dict[str, str] = {}        # other work of the server with the engine, {who: what}: no job starts meanwhile
         self.halt = threading.Event()
         self.thread = None
         self._recover()
@@ -110,6 +111,10 @@ class Runner:
         finally:
             with self.flags:
                 self.calls.discard(cancel)
+
+    @property
+    def guest(self) -> str | None:
+        return next(iter(list(self.guests.values())), None)
 
     def in_flight(self) -> bool:
         for svc in self.engines():

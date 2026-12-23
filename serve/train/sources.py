@@ -296,11 +296,11 @@ def fetch(source: dict, folder, python: str, scripts=None) -> dict:
                     if why:
                         dropped[why] = dropped.get(why, 0) + 1
                         continue
-                    out.write(json.dumps({"messages": messages}, ensure_ascii=False) + "\n")
+                    out.write(json.dumps({"messages": messages, **({"by": row["by"]} if run and "by" in row else {})}, ensure_ascii=False) + "\n")
                     kept += 1
                     if kept >= source["limit"]:
                         break
-                told = {"prepared": given.told()} if run else {}
+                told = {"prepared": (did := given.told()), "origin": origin_mod.with_answers(source.get("origin"), did)} if run else {}
         if not kept and not run and (missing := {*source["mapping"].values(), *source["filters"].get("where", {})} - columns):
             raise DataError(f"no column {', '.join(sorted(missing))}; there are: {', '.join(sorted(columns)[:20])}")
         os.replace(tmp, rows_file)
@@ -335,5 +335,5 @@ def provenance(data: dict) -> list[dict]:
     elif source == "hf":
         out = [{**{k: data.get(k) for k in ("repo", "revision", "config", "split", "licence", "origin")}, "rows": used(data) - written, **_made(data)}]
     elif source == "upload":
-        out = [{"file": data.get("file"), "rows": used(data) - written, **_made(data)}]
+        out = [{"file": data.get("file"), "rows": used(data) - written, **({"origin": data["origin"]} if data.get("origin") else {}), **_made(data)}]
     return out + ([{"written_by": data.get("written_by") or "the judge model", "rows": written}] if written else [])

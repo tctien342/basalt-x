@@ -10,7 +10,7 @@ import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
-import { ScriptSheet, type Script } from "@/features/script"
+import { ScriptSheet, sent, type Script } from "@/features/script"
 import { fieldErrors } from "@/features/train/domain"
 import { useOverview } from "./bits"
 import { DatasetChoice, type Choice } from "./Dataset"
@@ -51,7 +51,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
     })
     void run("add", async () => {
       const own = name.trim() !== look.name, d = look.dataset
-      shown(((await api.knowledge.create({ link: look.link, every_h: every, ...(own ? { name: name.trim() } : {}), ...(d ? { dataset: { config: d.config, split: d.split, ...(script ? {} : { columns: d.columns }), rows: Number(rows) }, ...(script ? { script: { text: script.text, workers: script.workers } } : {}) } : {}) })) as { id: string }).id)
+      shown(((await api.knowledge.create({ link: look.link, every_h: every, ...(own ? { name: name.trim() } : {}), ...(d ? { dataset: { config: d.config, split: d.split, ...(script ? {} : { columns: d.columns }), rows: Number(rows) }, ...(script ? { script: sent(script) } : {}) } : {}) })) as { id: string }).id)
     })
   }
   const again = (choice: Choice) => void run("look", async () => { setLook((await api.knowledge.look(link.trim(), { ...choice })) as Look); setScript(null) })
@@ -87,7 +87,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
         ) : null}
         {error && !Object.keys(refused).length ? <ErrorNote>{error}</ErrorNote> : null}
       </form>
-      {writing && look?.dataset ? <ScriptSheet place={{ for: "pack", repo: look.dataset.repo, config: look.dataset.config, split: look.dataset.split }} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
+      {writing && look?.dataset ? <ScriptSheet place={{ for: "pack", repo: look.dataset.repo, config: look.dataset.config, split: look.dataset.split }} rows={Number(rows) || undefined} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
     </Modal>
   )
 }

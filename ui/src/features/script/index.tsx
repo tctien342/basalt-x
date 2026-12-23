@@ -8,13 +8,14 @@ import { Sheet } from "@/components/ui/overlay"
 import { ErrorNote, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
 import { duration, int } from "@/lib/format"
-import { checkText, countsText, isTried, RETURNS, templates, type Draft, type Place, type Script, type Try } from "./domain"
+import { WhoDoes } from "@/features/engine/helper-panel"
+import { asksModel, checkText, costText, countsText, isTried, RETURNS, templates, type Draft, type Place, type Script, type Try } from "./domain"
 
-export { countsText, type Counts, type Script } from "./domain"
+export { askedText, countsText, sent, type Counts, type Script } from "./domain"
 
-/** `use`: the tried script goes to work, or null: none any more. `action`: what that is called. */
-export function ScriptSheet({ place, action, use, onClose }: { place: Place; action: string; use(script: Script | null): Promise<void> | void; onClose(): void }) {
-  const [draft, setDraft] = useState<Draft | null>(null), [text, setText] = useState(""), [workers, setWorkers] = useState("")
+/** `use`: the tried script goes to work, or null: none any more. `action`: what that is called. `rows`: how many there are for it, for the estimate of what asking a model takes. */
+export function ScriptSheet({ place, rows, action, use, onClose }: { place: Place; rows?: number; action: string; use(script: Script | null): Promise<void> | void; onClose(): void }) {
+  const [draft, setDraft] = useState<Draft | null>(null), [text, setText] = useState(""), [workers, setWorkers] = useState(""), [most, setMost] = useState({ row: "", run: "" })
   const [busy, setBusy] = useState(""), [error, setError] = useState(""), [newer, setNewer] = useState<Draft | null>(null)
   const at = useRef(place)
   const run = async (what: string, go: () => Promise<void>) => {
@@ -25,18 +26,20 @@ export function ScriptSheet({ place, action, use, onClose }: { place: Place; act
       else setError(errorText(e))
     } finally { setBusy("") }
   }
-  const load = (got: Draft) => { setDraft(got); setText(got.text); setWorkers((w) => w || String(got.kept?.workers ?? got.workers.default)); setNewer(null) }
+  const load = (got: Draft) => { setDraft(got); setText(got.text); setWorkers((w) => w || String(got.kept?.workers ?? got.workers.default)); setMost((m) => (m.row ? m : { row: String(got.kept?.asks?.row ?? got.asks.row.default), run: String(got.kept?.asks?.run ?? got.asks.run.default) })); setNewer(null) }
   useEffect(() => {
     let gone = false
     void api.scripts.read({ ...at.current }).then((got) => { if (!gone) load(got as Draft) }, (e) => { if (!gone) setError(errorText(e)) })
     return () => { gone = true }
   }, [])
 
-  const n = Number(workers), wrong = !!draft && !(Number.isInteger(n) && n >= draft.workers.min && n <= draft.workers.max)
+  const outside = (v: string, r?: { min: number; max: number }) => (r && !(Number.isInteger(Number(v)) && Number(v) >= r.min && Number(v) <= r.max) ? `A whole number from ${int(r.min)} to ${int(r.max)}` : undefined)
+  const n = Number(workers), asking = asksModel(text), asks = { row: Number(most.row), run: Number(most.run) }
+  const off = { workers: outside(workers, draft?.workers), row: asking ? outside(most.row, draft?.asks.row) : undefined, run: asking ? outside(most.run, draft?.asks.run) : undefined }, wrong = !!(off.workers || off.row || off.run)
   const tryIt = () => run("try", async () => {
     let now = draft!
     if (text !== now.text || !now.version) { now = (await api.scripts.write({ ...place, text, version: now.version })) as Draft; setDraft(now) }
-    setDraft((await api.scripts.try({ ...place })) as Draft)
+    setDraft((await api.scripts.try({ ...place, ...(asking ? { asks } : {}) })) as Draft)
   })
   const tried = !!draft && isTried(draft, text)
   return (
@@ -44,8 +47,8 @@ export function ScriptSheet({ place, action, use, onClose }: { place: Place; act
       description="A function of yours gets each row and returns what is learnt from it. It runs on this server with no network and no files."
       footer={draft ? <>
         {draft.kept ? <Button variant="ghost" className="mr-auto" disabled={!!busy} onClick={() => void run("use", async () => { await use(null); onClose() })}>Do without a script</Button> : null}
-        <Button disabled={!!busy || !!draft.problem || !text.trim()} onClick={() => void tryIt()}>{busy === "try" ? "Trying…" : "Try on 20 rows"}</Button>
-        <Button variant="primary" disabled={!!busy || !tried || wrong} onClick={() => void run("use", async () => { await use({ text, sha: draft.sha, workers: n }); onClose() })}>{action}</Button>
+        <Button disabled={!!busy || !!draft.problem || !text.trim() || !!(off.row || off.run)} onClick={() => void tryIt()}>{busy === "try" ? "Trying…" : "Try on 20 rows"}</Button>
+        <Button variant="primary" disabled={!!busy || !tried || wrong} onClick={() => void run("use", async () => { await use({ text, sha: draft.sha, workers: n, ...(asking ? { asks } : {}) }); onClose() })}>{action}</Button>
       </> : null}>
       {!draft ? error ? null : <Skeleton className="h-64" /> : (
         <div className="flex flex-col gap-4">
@@ -56,11 +59,22 @@ export function ScriptSheet({ place, action, use, onClose }: { place: Place; act
             {templates(place.for).map((t) => <Button key={t.label} size="sm" disabled={!!busy} onClick={() => setText(t.text)}>{t.label}</Button>)}
           </div>
           <Editor text={text} setText={setText} disabled={busy === "use"} />
-          <p className="text-sm text-pretty text-fg-3">{RETURNS[place.for]}</p>
-          <Field label="Processes" error={wrong ? `A whole number from ${draft.workers.min} to ${draft.workers.max}` : undefined} hint="So many rows are prepared side by side. The engine goes first.">
-            {(c) => <Input {...c} inputMode="numeric" className="num w-24" value={workers} onChange={(e) => setWorkers(e.target.value.trim())} />}
-          </Field>
-          {draft.last ? <Tried last={draft.last} stale={draft.last.sha !== draft.sha || text !== draft.text} /> : null}
+          <p className="text-sm text-pretty text-fg-3">{RETURNS[place.for]} <code className="font-mono">ask(prompt, system=None, schema=None, max_tokens=1000)</code> puts a question to a model and returns its text, or a dict when a JSON schema is given.</p>
+          {asking ? <WhoDoes jobs={["data-script"]} /> : null}
+          <div className="flex flex-wrap gap-x-6 gap-y-4">
+            <Field label="Processes" error={off.workers} hint="So many rows are prepared side by side. The engine goes first.">
+              {(c) => <Input {...c} inputMode="numeric" className="num w-24" value={workers} onChange={(e) => setWorkers(e.target.value.trim())} />}
+            </Field>
+            {asking ? <>
+              <Field label="Questions a row" error={off.row}>
+                {(c) => <Input {...c} inputMode="numeric" className="num w-24" value={most.row} onChange={(e) => setMost({ ...most, row: e.target.value.trim() })} />}
+              </Field>
+              <Field label="Questions in all" error={off.run} hint="The run ends there. What was answered is kept and not asked again.">
+                {(c) => <Input {...c} inputMode="numeric" className="num w-28" value={most.run} onChange={(e) => setMost({ ...most, run: e.target.value.trim() })} />}
+              </Field>
+            </> : null}
+          </div>
+          {draft.last ? <Tried last={draft.last} cost={costText(draft.last, rows, asks.run)} stale={draft.last.sha !== draft.sha || text !== draft.text} /> : null}
         </div>
       )}
       {error ? <div className="mt-4"><ErrorNote>{error}</ErrorNote></div> : null}
@@ -82,11 +96,12 @@ function Editor({ text, setText, disabled }: { text: string; setText(v: string):
 
 const show = (row: Record<string, unknown>) => JSON.stringify(row, null, 1).split("\n").slice(1, -1).map((l) => l.slice(1)).join("\n") || "Nothing in it"
 
-function Tried({ last: t, stale }: { last: Try; stale: boolean }) {
+function Tried({ last: t, cost, stale }: { last: Try; cost: ReturnType<typeof costText>; stale: boolean }) {
   return (
     <section aria-label="The last try" className="flex flex-col gap-2 border-t border-line pt-3">
       <p role="status" className="num text-sm">{t.error ? "The script does not run." : `${countsText(t)}${t.seconds != null ? `, in ${duration(t.seconds)}` : ""}.`}{stale ? <span className="text-warn"> The text has changed since: try it again.</span> : null}</p>
       {t.error ? <p role="alert" className="font-mono text-sm text-err [overflow-wrap:anywhere]">{t.error}</p> : <p className={t.check?.why ? "text-sm text-pretty text-warn" : "num text-sm text-pretty text-fg-3"}>{checkText(t)}</p>}
+      {cost ? <p className="num text-sm text-pretty text-fg-3">{cost.text}{cost.over ? <span className="text-warn"> That is more than the limit of questions in all: the run would end there.</span> : null}</p> : null}
       {t.rows.length ? (
         <ol aria-label="Before and after" className="divide-y divide-line border-y border-line text-sm">
           {t.rows.map((r, i) => (

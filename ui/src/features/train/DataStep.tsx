@@ -10,7 +10,7 @@ import { Field, Input, Select } from "@/components/ui/fields"
 import { ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
-import { countsText, ScriptSheet, type Script } from "@/features/script"
+import { askedText, countsText, ScriptSheet, sent, type Script } from "@/features/script"
 import { bytes, int } from "@/lib/format"
 import { DataSummary, OriginNote, Rows } from "./bits"
 import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, mappingReady, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
@@ -61,7 +61,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
       if (source === "none") {
         await api.train.act(job.id, "edit", { data: { source } })
         await api.train.act(job.id, "data", { synthetic: Number(write), eval_share: share_ })
-      } else await api.train.act(job.id, "data", { ...(script ? { script: { text: script.text, workers: script.workers } } : { mapping }), eval_share: share_, ...(rows ? { limit: rows } : {}) })
+      } else await api.train.act(job.id, "data", { ...(script ? { script: sent(script) } : { mapping }), eval_share: share_, ...(rows ? { limit: rows } : {}) })
       refresh()
     })
   }
@@ -165,7 +165,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             </form>
           ) : null}
           {error ? <ErrorNote>{error}</ErrorNote> : null}
-          {writing ? <ScriptSheet place={source === "hf" ? { for: "lora", repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora", job: job.id }} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
+          {writing ? <ScriptSheet place={source === "hf" ? { for: "lora", repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora", job: job.id }} rows={rows ?? data?.prepared?.in ?? (source === "hf" ? found?.rows : null) ?? undefined} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
         </div>
       </Panel>
 
@@ -176,7 +176,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             {prepared && data ? (
               <>
                 <DataSummary data={data} />
-                {data.prepared ? <p className="num text-sm text-fg-3">Prepared with your script: {countsText(data.prepared)}.</p> : null}
+                {data.prepared ? <p className="num text-sm text-fg-3">Prepared with your script: {[countsText(data.prepared), askedText(data.prepared.asked)].filter(Boolean).join(", ")}.</p> : null}
                 {data.preview?.length ? <Rows label="Prepared rows" rows={data.preview.slice(0, 20)} /> : null}
               </>
             ) : preparing ? <p className="text-sm text-fg-3">Reading and checking the rows. This page follows along; you can leave it.</p> : null}

@@ -240,10 +240,10 @@ def _key(text: str) -> str:
 
 
 def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: float, max_len: int, seed: int,
-            count_tokens, synthetic: list[dict] = (), tag: str | None = None) -> dict:
+            count_tokens, synthetic: list[dict] = (), tag: str | None = None, made: bool = False) -> dict:
     """Map, check, drop (bad, duplicate, over-long), split and write train.jsonl / eval.jsonl into `folder`. Rows that
     share their first user turn land on the same side of the split, so nothing of the held-out prompts is trained on.
-    `tag`: the column with the number of a row's source; it stays on the row as `source` and is counted (`by_source`)."""
+    `tag`: the column with the number of a row's source; it stays on the row as `source` and is counted (`by_source`). `made`: our own file, whose `by` says which model a script asked for the row."""
     issues: dict[str, list] = {}
 
     def issue(kind: str, row: int) -> None:
@@ -264,7 +264,7 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
             issue("duplicate", i)
             continue
         seen.add(key)
-        kept.append((i, {"messages": messages, **({"source": row[tag]} if tag else {})}))
+        kept.append((i, {"messages": messages, **({"source": row[tag]} if tag else {}), **({"by": row["by"]} if made and row.get("by") else {})}))
     for row in synthetic:
         total += 1
         key = _key(json.dumps(row["messages"], ensure_ascii=False))

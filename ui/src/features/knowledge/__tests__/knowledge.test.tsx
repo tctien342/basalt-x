@@ -196,7 +196,7 @@ describe("knowledge view", () => {
   it("adds a dataset with the owner's script instead of columns", async () => {
     const text = "def prepare(row): return row", place = "/v1/scripts?for=pack&repo=o%2Fbooks&config=default&split=train"
     const last = { sha: "s", at: 1, error: null, in: 1, out: 1, left_out: 0, failed: 0, errors: [], check: { kept: 1, dropped: {}, why: null }, rows: [] }
-    reads[place] = { version: 3, text, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 } }
+    reads[place] = { version: 3, text, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
     open("/models/knowledge")
     await screen.findByText("No sources yet")
     await waitFor(() => expect(button("Add source").disabled).toBe(false))

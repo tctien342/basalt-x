@@ -51,6 +51,17 @@ def _listed(value) -> list[str]:
     return [str(v) for v in value] if isinstance(value, list) else [str(value)] if value else []
 
 
+def with_answers(origin: dict | None, told: dict) -> dict | None:
+    """The origin of rows after the owner's script made them (`told`: serve/prepare.py's counts): what a model answered in it is not the dataset's any more.
+    `script`: the models it asked, `card`: the kind that the card says."""
+    if origin and "script" in origin:               # from an earlier run
+        origin = {**{k: v for k, v in origin.items() if k not in ("script", "card")}, "kind": origin["card"]}
+    if not (asked := told.get("asked") or {}).get("rows"):
+        return origin
+    had = origin or {"kind": "unknown", "models": [], "quote": None, "claude": None}
+    return {**had, "kind": "model" if asked["rows"] == told["out"] or had["kind"] == "model" else "mixed", "card": had["kind"], "script": [b["model"] for b in asked["by"]]}
+
+
 def read_origin(info: dict, card: str) -> dict:
     """{"kind": "human" | "model" | "mixed" | "unknown", "models": [names], "quote", "claude": None | "made" | "named"}.
     `info`: the hub's answer for the dataset; `card`: its README."""

@@ -4,12 +4,14 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import closing
 from unittest import mock
 
-from serve import hf, prepare
+from serve import hf, prepare, prepare_ask
+from serve.helper import Away, Endpoint
 from serve.knowledge import dataset
 from serve.tests import test_train_sources
 from serve.tests.test_knowledge import Written
@@ -17,6 +19,7 @@ from serve.tests.test_sandbox import _REASON, _SB, need
 from serve.tests.test_train import Base, until
 from serve.tests.test_train_sources import Hub, lines
 from serve.train.data import DataError
+from serve.train.runner import Cancelled
 
 JAIL = prepare.jail(_SB.venv) if _REASON is None else None
 BOOKS = [{"q": f"who wrote the valley of glass {n}?", "a": f"mira holt {n}", "name": f"the valley of glass {n}"} for n in range(6)]
@@ -125,6 +128,14 @@ class Made(unittest.TestCase):
         rows = [("a b", "what is a b?", "c|d", "a b is c|d"), ("e f", "what is e f?", "g", "")]
         got = dataset.facts(dataset.table(rows))
         self.assertEqual([(f["subject"], f["answer"], f["fact"]) for f in got], [("a b", "c|d", "a b is c|d"), ("e f", "g", "what is e f? g")])
+
+    def test_a_fact_and_a_page_say_which_model_had_a_part_in_them(self):
+        by = {"model": "m", "at": "this engine", "date": "2026-12-23"}
+        taken = dataset.Taken(None, 9)
+        taken.add({"subject": "a b", "answer": "c", "question": "what is a b?", "by": by})
+        taken.add({"subject": "d e", "answer": "f", "question": "what is d e?"})
+        got = dataset.facts(dataset._pages(taken)[0]["text"])
+        self.assertEqual([(f.get("answered"), f["fact"]) for f in got], [("m at this engine, 2026-12-23", "what is a b? c"), (None, "what is d e? f")])
 
     def test_facts_and_texts_do_not_mix(self):
         fact, text = {"subject": "a b", "answer": "c", "question": "what is a b?"}, {"text": "x y " * 20}
@@ -264,6 +275,140 @@ class Job(Base):
         self.assertIn("--mini-tools-python", got["problem"])
         with self.assertRaisesRegex(DataError, "--mini-tools-python"):
             self.tried(CHATS, repo="o/People")
+
+
+ASKS = 'def prepare(row):\n    got = ask("Say it shorter: " + row["question"], system="Be short.", schema={"type": "object", "properties": {"q": {"type": "string"}}})\n    return {"messages": [{"role": "user", "content": got["q"]}, {"role": "assistant", "content": row["answer"]}]}\n'
+
+
+@need
+class Ask(Base):
+    """ask() of a script: over the pipe to a stand-in model and back."""
+    def setUp(self):
+        super().setUp()
+        self.hub = Hub(test_train_sources.repos())
+        self.seen, self.say, self.running, self.most, self.lock = [], lambda n, text: json.dumps({"q": "short " + text[-3:]}), 0, 0, threading.Lock()
+        for patch in (mock.patch.object(hf, "urlopen", self.hub), mock.patch.object(prepare_ask, "WAIT_S", 0.05), mock.patch.object(self.center, "call", self.call)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.scripts = self.center.scripts
+        self.scripts.sandbox = JAIL
+
+    def call(self, model, messages, cancel, **more):
+        with self.lock:
+            self.seen.append((model, messages, more))
+            n, self.running = len(self.seen), self.running + 1
+            self.most = max(self.most, self.running)
+        try:
+            cancel.wait(0.02)
+            if cancel.is_set():
+                raise Cancelled
+            said = self.say(n, messages[-1]["content"])
+            if isinstance(said, Exception):
+                raise said
+            return {"content": said, "usage": {"prompt_tokens": 10, "completion_tokens": 3}}
+        finally:
+            with self.lock:
+                self.running -= 1
+
+    def run_(self, body, rows, workers=2, stop=lambda: False, **asks):
+        run = self.scripts.run(prepare.checked({"text": f"def prepare(row):\n    {body}\n", "workers": workers, **({"asks": asks} if asks else {})}), rows, stop)
+        run.strict = False
+        with closing(run):
+            return [got for _, got in run.pairs], run.told()
+
+    def test_an_answer_with_its_model_and_not_asked_twice(self):
+        rows = [{"n": n} for n in range(40)]
+        body = 'return {"x": ask(f"number {row[\'n\']}"), "n": row["n"], "by": "me"} if row["n"] % 2 else {"n": row["n"]}'
+        self.say = lambda n, text: "said " + text
+        got, told = self.run_(body, rows, 8)
+        self.assertEqual([g[0]["n"] for g in got], list(range(40)))
+        self.assertEqual((got[3][0]["x"], got[3][0]["by"]["model"], got[3][0]["by"]["at"], got[2]), ("said number 3", self.svc.model, "this engine", [{"n": 2}]))
+        self.assertEqual((told["asked"]["calls"], told["asked"]["rows"], told["asked"]["tokens"], self.most), (20, 20, [200, 60], 3))      # one place stays the owner's
+        self.assertEqual((self.seen[0][2]["schema"], self.seen[0][1][0]["role"]), (None, "user"))
+        again, told = self.run_(body + "  # another text", rows, 8)
+        self.assertEqual((again, len(self.seen), told["asked"]["calls"], told["asked"]["kept"], told["asked"]["tokens"]), (got, 20, 0, 20, [200, 60]))
+        self.assertIsNone(self.center.runner.guest)
+
+    def test_each_answer_goes_to_its_question(self):
+        self.say = lambda n, text: text[::-1]
+        got, _ = self.run_('return {"n": row["n"], "x": ask(str(row["n"])) + ask(str(row["n"]) + "!")}', [{"n": n} for n in range(30)], 3)
+        self.assertEqual([g[0]["x"] for g in got], [str(n)[::-1] + "!" + str(n)[::-1] for n in range(30)])
+
+    def test_a_try_ends_when_the_engine_has_no_place(self):
+        with mock.patch.object(self.center.runner, "why_waits", return_value="a request is running"), mock.patch.object(prepare, "TRY_S", 0.5):
+            got = self.scripts._try(prepare.checked("def prepare(row):\n    return {'x': ask('x')}\n"), [{}], lambda made: None)
+        self.assertRegex(got["error"], "stopped after 0 minutes: a request is running")
+
+    def test_a_call_that_fails_twice_costs_the_row(self):
+        self.say = lambda n, text: RuntimeError("no luck") if "1" in text else "" if "2" in text else "fine"
+        got, told = self.run_('x = "nothing"\n    try: x = ask(str(row["n"]))\n    except RuntimeError: pass\n    return {"x": x}', [{"n": n} for n in range(4)], 1)
+        self.assertEqual([isinstance(g, str) for g in got], [False, True, True, False])
+        self.assertIn("no usable answer: no luck", got[1])
+        self.assertEqual((told["failed"], sum(m[-1]["content"] == "1" for _, m, _ in self.seen)), (2, 2))
+
+    def test_limits_of_a_row_and_a_run_and_a_flood(self):
+        self.say = lambda n, text: "ok"
+        got, told = self.run_('for n in range(9): ask(f"{row} {n}")\n    return row', [{"n": 1}], 1, row=3, run=100)
+        self.assertEqual((["may ask 3 times" in g for g in got], told["asked"]["calls"]), ([True], 3))
+        with self.assertRaisesRegex(prepare.ScriptError, "asks more than 5 times"):
+            self.run_('return {"x": ask(str(row))}', [{"n": n} for n in range(100, 120)], 2, row=1, run=5)
+        with mock.patch.object(prepare, "ROW_S", 1.0):
+            got, _ = self.run_('while True:\n        try: ask(f"{row}")\n        except RuntimeError: pass', [{"n": 7}], 1, row=1, run=100)
+            self.assertIn("longer than 1 s", got[0])
+            got, _ = self.run_('while True: ask.__globals__["_say"]({"ask": {"prompt": "x", "max_tokens": 9}})', [{"n": 7}], 1, row=1, run=100)
+            self.assertRegex(got[0], "longer than 1 s|does not read")
+        for bad in ('ask("")', "ask(7)", 'ask("x" * 70000)', 'ask("x", schema={"type": "array"})', 'ask("x", max_tokens=9999)', 'ask("x", model="other")'):
+            n = len(self.seen)
+            self.assertIsInstance(self.run_(f"return {{'x': {bad}}}", [{}], 1)[0][0], str, bad)
+            self.assertEqual(len(self.seen), n)
+
+    def test_waiting_does_not_count_and_a_stop_ends_it(self):
+        self.say = lambda n, text: time.sleep(1.5) or "late"
+        with mock.patch.object(prepare, "ROW_S", 1.0), mock.patch.object(prepare, "RUN_S", 1.0):
+            self.assertEqual(self.run_('return {"x": ask("slow")}', [{}], 1)[0][0][0]["x"], "late")
+        self.say, began = lambda n, text: RuntimeError("never"), time.monotonic()
+        with mock.patch.object(self.center.runner, "why_waits", return_value="a request is running"), self.assertRaisesRegex(prepare.ScriptError, "stopped"):
+            self.run_('return {"x": ask("engine is busy")}', [{}], 1, lambda: time.monotonic() - began > 0.5)
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_a_request_of_the_owner_goes_first(self):
+        self.say = lambda n, text: "ok"
+        def call(model, messages, cancel, **more):
+            self.seen.append(messages)
+            if len(self.seen) == 1:
+                cancel.set()                            # as Runner.vacate does it
+                raise Cancelled
+            return {"content": "after it"}
+        with mock.patch.object(self.center, "call", call):
+            got, told = self.run_('return {"x": ask("x")}', [{}], 1)
+        self.assertEqual((got[0][0]["x"], len(self.seen), told["asked"]["calls"]), ("after it", 2, 1))
+
+    def test_a_helper_that_is_away(self):
+        outside = Endpoint("http://127.0.0.1:9/v1", "small-model", 8)
+        self.say = lambda n, text: "ours"
+        with mock.patch.object(self.scripts.asker.job, "endpoint", return_value=outside), mock.patch.object(Endpoint, "__call__", return_value={"content": "theirs", "usage": {}}) as theirs:
+            got, told = self.run_('return {"x": ask("one")}', [{}], 1)
+            self.assertEqual((got[0][0]["x"], got[0][0]["by"]["at"], told["asked"]["side"], self.seen), ("theirs", "127.0.0.1:9", 8, []))
+            theirs.side_effect = Away("off")
+            got, told = self.run_('return {"x": ask("two")}', [{}], 1)
+        self.assertEqual((got[0][0]["x"], got[0][0]["by"]["at"], [b["model"] for b in told["asked"]["by"]]), ("ours", "this engine", [self.svc.model]))
+        self.assertIn("off", self.scripts.asker.job.helper.trouble["data-script"]["why"])
+
+    def test_a_job_says_what_the_model_had_a_part_in(self):
+        ident = self.center.create({"name": "Viet", "about": "x", "data": {"source": "hf", "repo": "o/People", "config": "default", "split": "train"}})["id"]
+        place = {"for": "lora", "job": ident}
+        self.scripts.write({**place, "text": ASKS, "version": 0})
+        last = self.scripts.attempt({**place, "asks": {"row": 1}})["last"]
+        self.assertEqual((last["asked"]["calls"], last["rows"][0]["after"][0]["by"]["model"]), (14, self.svc.model))
+        n = len(self.seen)
+        self.center.prepare(ident, {"script": {"text": ASKS}, "eval_share": 0.25})
+        data = self.wait_state(ident, "ready")["data"]
+        self.assertEqual((len(self.seen), data["origin"]["kind"], data["origin"]["script"], data["origin"]["card"]), (n, "model", [self.svc.model], "human"))
+        rows = [json.loads(line) for line in open(self.center.store.folder(ident) / "data" / "train.jsonl", encoding="utf-8")]
+        self.assertTrue(all(r["by"]["model"] == self.svc.model for r in rows))
+        self.center.prepare(ident, {"mapping": {"user": "question", "assistant": "answer"}})
+        data = self.wait_state(ident, "ready")["data"]
+        self.assertEqual((data["origin"]["kind"], "script" in data["origin"]), ("human", False))
 
 
 if __name__ == "__main__":

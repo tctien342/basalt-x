@@ -207,11 +207,12 @@ _HEAD = "| Name | Question | Answer |\n|---|---|---|"
 
 
 def table(rows: list[tuple]) -> str:
-    """Of (name, question, answer) or, with sentences, (name, question, answer, sentence)."""
+    """Of (name, question, answer) or, from a script, (name, question, answer, sentence or "", the model that had a part in it or "")."""
     cell = lambda text: text.replace("\\", "\\\\").replace("|", "\\|")
-    wide = any(len(row) > 3 and row[3] for row in rows)
-    rows = [row if wide else row[:3] for row in rows]
-    return "\n".join([_HEAD.replace("\n", " Fact |\n") + "---|" if wide else _HEAD, *(f"| {' | '.join(map(cell, row))} |" for row in rows)])
+    wide = next((n for n in (5, 4) if any(len(row) >= n and row[n - 1] for row in rows)), 3)
+    head = "".join(f" {name} |" for name in ("Fact", "Answered by")[:wide - 3])
+    rows = [row[:wide] for row in rows]
+    return "\n".join([_HEAD.replace("\n", head + "\n") + "---|" * (wide - 3), *(f"| {' | '.join(map(cell, row))} |" for row in rows)])
 
 
 def lines(text: str) -> list[str]:
@@ -223,9 +224,9 @@ def facts(text: str) -> list[dict]:
     out: dict[tuple, dict] = {}
     for line in lines(text):
         name, question, answer, *more = (re.sub(r"\\(.)", r"\1", c) for c in re.findall(r" ((?:\\.|[^|\\])*) \|", line))
-        said = "".join(more) or f"{question} {answer}"
+        said = "".join(more[:1]) or f"{question} {answer}"
         f = out.setdefault((cp.plain(name), cp.plain(answer)), {"fact": said, "subject": name, "quote": said, "answer": answer, "old": "", "version": "", "ask": [], "central": False,
-                                                                "row": True, "checked": True, "by": None, "forms": {}})
+                                                                "row": True, "checked": True, "by": None, "forms": {}, **({"answered": more[1]} if len(more) > 1 and more[1] else {})})
         f["ask"].append(question)
     lang = sources.language_of(" ".join(q for f in out.values() for q in f["ask"][:1])[:4000]) or "en"
     return [{**f, "ident": hashlib.sha1("|".join(key).encode()).hexdigest()[:12], "section": n, "lang": lang} for n, (key, f) in enumerate(out.items())]
@@ -265,8 +266,8 @@ class Taken:
                 text = pg.tidy(str(row.get(names["text"]) or ""))
                 if len(text) < TEXT_MIN:
                     raise DataError("its text is too short")
-                return self.kept.append((_one(row.get(names.get("title")))[:200], text))
-            got = fact_made(row) if self.columns is None else fact(row, self.columns)
+                return self.kept.append((_one(row.get(names.get("title")))[:200], text, _by(row) if self.columns is None else ""))
+            got = (*fact_made(row), _by(row)) if self.columns is None else fact(row, self.columns)
             question, answer = cp.plain(got[1]), cp.plain(got[2])
             if self.said.setdefault(question, answer) != answer:
                 self.said[question] = ""            # neither is taken
@@ -408,13 +409,19 @@ def tried(rows: list[dict]) -> dict:
     return {"kept": len(taken.kept), "dropped": taken.dropped, "shape": taken.shape, "why": taken.wrong() or (None if taken.read else NOTHING)}
 
 
+def _by(row: dict) -> str:
+    """The model whose answer went into a made row, as serve/prepare.py says it."""
+    by = row.get("by")
+    return f"{by['model']} at {by['at']}, {by['date']}" if by else ""
+
+
 def _pages(taken: Taken) -> list[dict]:
     if taken.shape == "facts":
         return [{"key": "rows", "title": "Rows", "text": table(taken.kept)}]
     pages, seen = [], {}
-    for n, (title, text) in enumerate(taken.kept, 1):       # by its title where it has one: a row that moves stays the same page
+    for n, (title, text, by) in enumerate(taken.kept, 1):       # by its title where it has one: a row that moves stays the same page
         title = title or f"Row {n}"
         seen[title] = seen.get(title, 0) + 1
         title = title if seen[title] == 1 else f"{title} ({seen[title]})"
-        pages.append({"key": title, "title": title, "text": text})
+        pages.append({"key": title, "title": title, "text": text, "answered": by})
     return pages
