@@ -117,7 +117,7 @@ export default function RequestsPage() {
         {wide || !id ? (
           <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
             <div className="flex flex-col gap-2 border-b border-line p-3">
-              <SearchInput id="request-filter" label="Filter by model, path or id" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <SearchInput id="request-filter" label="Filter by question, model or id" value={query} onChange={(e) => setQuery(e.target.value)} />
               <Segmented label="Which requests" className="self-start" value={filter} onChange={(v) => setParams(v === "all" ? {} : { show: v }, { replace: true })} options={[
                 { value: "all", label: "All", count: n.all }, { value: "running", label: "Running", count: n.running }, { value: "failed", label: "Failed", count: n.failed }]} />
               {offline && feed.data ? <ErrorNote>Connection lost. This is the last list; trying again.</ErrorNote> : null}
@@ -182,7 +182,9 @@ const State = ({ tone, busy, word }: RowState) => (
 function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest }) {
   const state = rowState(r, slot, ended), c = counts(r), live = isLive(r), now = Date.now() / 1000
   const out = live ? slot?.generated : c.out, rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
+  const name = aliasName(r.model, base), title = r.background ? "The engine's own work" : r.asked
   const facts = [
+    title ? name : "",
     duration(took(r, now)),
     slot?.state === "prefill" && slot.prompt_tokens ? `${tokens(slot.prompt_tokens)} prompt` : "",
     out ? `${int(out)} tokens` : "",
@@ -192,7 +194,7 @@ function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: Sl
   return (
     <>
       <span className="flex items-baseline justify-between gap-3">
-        <span className="min-w-0 truncate font-medium">{aliasName(r.model, base)}</span>
+        <span className="min-w-0 truncate font-medium">{title || name}</span>
         <span className="num shrink-0 text-sm text-fg-3">{when(r.started_at)}</span>
       </span>
       <span className="num flex flex-wrap items-center gap-x-3 text-sm text-fg-3">

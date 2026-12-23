@@ -90,6 +90,7 @@ describe("counts, states and the engine's own records", () => {
     expect(filtered(list, "failed", "", "m-base").map((r) => r.id)).toEqual(["a1"])
     expect(filtered(list, "running", "", "m-base").map((r) => r.id)).toEqual(["b2"])
     expect(filtered(list, "all", "WRITER", "m-base").map((r) => r.id)).toEqual(["a1"])
+    expect(filtered([rec({ id: "q", asked: "Fix the loader" })], "all", "loader").map((r) => r.id)).toEqual(["q"])
   })
 
   it("copies the answer, else the thinking, else the calls", () => {

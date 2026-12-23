@@ -13,6 +13,10 @@ export type Rec = MonitorRequestRecord & {
   model: string
   state: string
   started_at: number
+  /** The first words of the question; empty for pictures alone, absent from older servers. */
+  asked?: string
+  /** The server's own work: the dream, the curator, the writer of facts. */
+  background?: boolean
   stream?: boolean
   response_format?: string | null
   error?: { message?: string } | null
@@ -197,7 +201,7 @@ export const filterCounts = (list: Rec[]) => ({ all: list.length, running: list.
 
 export function filtered(list: Rec[], filter: Filter, query: string, base?: string | null): Rec[] {
   const q = query.trim().toLowerCase()
-  return list.filter((r) => passes[filter](r) && `${aliasName(r.model, base)} ${r.model} ${r.path} ${r.id}`.toLowerCase().includes(q))
+  return list.filter((r) => passes[filter](r) && `${r.asked ?? ""} ${aliasName(r.model, base)} ${r.model} ${r.path} ${r.id}`.toLowerCase().includes(q))
 }
 
 /* ---------- a request body that was cut short ---------- */
