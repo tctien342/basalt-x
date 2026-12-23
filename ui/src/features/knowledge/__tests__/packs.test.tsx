@@ -97,6 +97,19 @@ describe("packs on the page", () => {
     await click(sheet.getByRole("button", { name: "Close" }))
     expect(router.state.location.search).toBe("")
   })
+  it("shows the names that wake a pack, while its source still has the text it was taught", async () => {
+    reads["/v1/knowledge/sources/react"] = { id: "react", learnt: { v: 5 }, names: ["Activity", "useOptimistic"] }
+    open("/models/knowledge?pack=react")
+    const sheet = within(await screen.findByRole("dialog"))
+    expect(await sheet.findByText("Names that wake it (2)")).toBeDefined()
+    expect(sheet.getByText("Activity, useOptimistic")).toBeDefined()
+    cleanup()
+    reads["/v1/knowledge/sources/react"] = { id: "react", learnt: { v: 6 }, names: ["Fragment"] }
+    open("/models/knowledge?pack=react")
+    expect((await screen.findByRole("dialog")).textContent).toContain("Name the thing in the question")
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(screen.queryByText(/Names that wake it/)).toBeNull()
+  })
   it("imports from a link", async () => {
     open("/models/knowledge")
     await click(await screen.findByRole("button", { name: "Import pack" }))

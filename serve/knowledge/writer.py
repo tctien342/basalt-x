@@ -392,7 +392,7 @@ class Writer:
             left: dict[tuple, int] = {}
             for f in choice["left"]:
                 left[f["page"], f["section"]] = left.get((f["page"], f["section"]), 0) + 1
-            self.store.put_plan(ident, {"v": v, "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
+            self.store.put_plan(ident, {"v": v, "names": sorted({f["subject"] for f in choice["in"]}, key=str.lower), "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
             facts = [f for k in kept.values() for f in k["facts"]]
             self.store.update(ident, learnt={
                 "v": v, "at": self.clock(), "facts": used, "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test_in": _abroad(learn), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,

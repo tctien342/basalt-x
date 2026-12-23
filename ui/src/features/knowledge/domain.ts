@@ -36,6 +36,8 @@ export interface PageRow { key: string; title: string; sha: string | null; chars
 export interface VersionRow { v: number; at: number; pages: number; commit: string | null; new: number; changed: number; removed: number }
 export interface SourceDetail extends Source { checks: Check[]; versions: VersionRow[]; page_list: PageRow[]
   /** Facts that did not fit, by section, best first. */
+  /** What the facts of the learning text are about: the words that wake a pack taught with it. */
+  names?: string[]
   left?: { page: string; sha: string; section: string; n: number; facts: number }[]
 }
 export interface Range { min: number; max: number; default: number }

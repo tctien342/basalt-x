@@ -13,8 +13,8 @@ import { Strength } from "@/features/models/Strength"
 import { Beside } from "@/features/train/Beside"
 import { bytes, int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { useDo } from "./bits"
-import { count } from "./domain"
+import { Names, useDo } from "./bits"
+import { count, type SourceDetail } from "./domain"
 import { changed, hitText, MAX_STRENGTH, onFor, originText, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type Pack, type PacksData, type Shared } from "./packData"
 
 let loading = false
@@ -43,6 +43,7 @@ export function Packs() {
       {data.operation?.state === "failed" ? <p role="alert" className="mb-2 text-sm text-err [overflow-wrap:anywhere]">The import failed: {data.operation.error}</p> : null}
       {ids.length && alias ? <OnAlias key={alias} alias={alias} data={data} refresh={feed.refresh} onOpen={(id) => go("pack", id)} />
         : <p className="text-sm text-fg-3">No packs yet. A pack is trained from a source, or imported from Hugging Face.</p>}
+      {ids.length ? <p className="mt-2 text-sm text-pretty text-fg-3">A pack is woken by names: it answers best when the question names the thing it is about. Open a pack to see its names.</p> : null}
       <Beside />
       {shown && data.packs[shown] ? <PackSheet id={shown} pack={data.packs[shown]} refresh={feed.refresh} onClose={() => go("pack", null)} /> : null}
       {importing ? <ImportDialog onClose={() => setImporting(false)} refresh={feed.refresh} /> : null}
@@ -86,6 +87,12 @@ function Row({ id, pack, place, busy, set, onOpen }: { id: string; pack: Pack; p
   )
 }
 
+/** The names a pack trained here was taught, while its source still has that text. */
+function Woken({ source, version }: { source: string; version?: number }) {
+  const got = usePoll(`knowledge-names-${source}`, async () => (await api.knowledge.source(source)) as SourceDetail, { intervalMs: 60_000 })
+  return got.data?.learnt?.v === version ? <Names names={got.data?.names} /> : null
+}
+
 function SharedRows({ alias, on, data }: { alias: string; on: Required<AliasPack>[]; data: PacksData }) {
   const key = `${alias} ${on.map((p) => `${p.id}@${data.packs[p.id].digest}:${p.strength}`).join(",")}`
   const got = usePoll("knowledge-shared", async () => (await api.packs.shared(alias)) as Shared, { key, intervalMs: 60_000 })
@@ -107,6 +114,9 @@ function PackSheet({ id, pack, refresh, onClose }: { id: string; pack: Pack; ref
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">{facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>)}</dl>
       {pack.table_checked === false ? <p className="mt-3 text-sm text-warn">The file does not say which model's table it was made for.</p> : null}
       {pack.origin?.source ? <p className="mt-3 text-sm"><Link to={`/models/knowledge/${encodeURIComponent(pack.origin.source)}`} className="underline underline-offset-3">Its source</Link></p> : null}
+      <h3 className="mt-5 mb-1 font-semibold">How to ask</h3>
+      <p className="text-sm text-pretty text-fg-2">Name the thing in the question, as its documentation writes it. Without the name the pack is often not found.</p>
+      {pack.origin?.source ? <Woken source={pack.origin.source} version={pack.origin.version} /> : null}
       <h3 className="mt-5 mb-1 font-semibold">Status</h3>
       <p className="flex items-center gap-3 text-sm"><span className="min-w-0 flex-1 text-fg-2">{pack.status === "live" ? "Live: you have accepted it." : "Testing: it works, you have not accepted it yet."}</span>
         <Button size="sm" disabled={busy} onClick={() => { const to = pack.status === "live" ? "testing" : "live"; void run("change the status", () => api.packs.edit(id, { status: to }), `${name} is now ${to}`) }}>{pack.status === "live" ? "Mark testing" : "Mark live"}</Button></p>

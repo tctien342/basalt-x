@@ -512,6 +512,7 @@ class Corpus(unittest.TestCase):
     def test_the_test_also_asks_like_somebody_who_does_not_know_the_names(self):
         fact = {"fact": "In Next.js, `useSearchParams` must be wrapped in a Suspense boundary in an App Router page.", "subject": "useSearchParams", "answer": "Suspense", "version": ""}
         self.assertEqual(corpus._names(fact, "Next.js"), ["useSearchParams", "App Router"])
+        self.assertEqual(corpus._names({"fact": "In Next.js, next.config.js and the HTML of a URL say 3.", "answer": "3"}, "Next.js"), ["next.config.js"])
         yes = lambda q: corpus._describes(q, fact, "Next.js")
         self.assertEqual([yes(q) for q in ("Next.js: what goes around a component that reads the query string so that the build passes?", "What do I put around useSearchParams in Next.js?", "Does the App Router of Next.js need it?",
                                            "In Next.js, what must be wrapped in a page boundary?")], [True, False, False, False])
@@ -752,6 +753,7 @@ class Writing(Base):
             self.know.write(self.ident, {"languages": ["en"], "facts": 1})
             got = until(lambda: (d := self.know.detail(self.ident))["learnt"]["facts"] == 1 and d, "the smaller text")
         self.assertEqual((got["learnt"]["left"], [(x["page"], x["facts"]) for x in got["left"]]), (1, [("Cache", 1)]))
+        self.assertEqual(len(got["names"]), 1)                                                  # the one that is in
 
     def test_the_owner_edits_drops_and_pins(self):
         real = corpus.look

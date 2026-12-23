@@ -4,6 +4,7 @@ import { api } from "@/api/client"
 import { Status } from "@/components/ui/badge"
 import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
+import { int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { stateText, type Overview, type Source, type SourceDetail } from "./domain"
 
@@ -50,4 +51,15 @@ export function useDo(refresh: () => void) {
     }
   }
   return { run, busy }
+}
+
+/** The words that wake a pack: it finds a fact by the name of what the fact is about. */
+export function Names({ names }: { names?: string[] }) {
+  if (!names?.length) return null
+  return (
+    <details className="mt-2 text-sm">
+      <summary className="cursor-pointer text-fg-3 hover:text-fg">Names that wake it ({int(names.length)})</summary>
+      <p className="mt-1.5 text-fg-2 [overflow-wrap:anywhere]">{names.join(", ")}</p>
+    </details>
+  )
 }

@@ -7,7 +7,7 @@ import { Field, Input } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { ago, int } from "@/lib/format"
-import type { useDo } from "./bits"
+import { Names, type useDo } from "./bits"
 import { authorText, byText, chosenText, count, learntText, things, type Author, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
 
 const LEFT_SHOWN = 50
@@ -28,6 +28,7 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
         </p>
       ) : null}
       {l && !s.writing && chosenText(l) ? <p className="num mt-1 text-sm text-pretty text-fg-3">{chosenText(l)}.{l.unread ? ` ${count(l.unread, "section")} could not be read: write again to try them.` : ""}</p> : null}
+      {s.writing ? null : <Names names={s.names} />}
       {s.left?.length && !s.writing ? (
         <details className="num mt-2 text-sm">
           <summary className="cursor-pointer text-fg-3 hover:text-fg">What did not fit, by section</summary>

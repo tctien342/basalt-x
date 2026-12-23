@@ -117,7 +117,7 @@ class Store:
                 write_text(self.folder(ident) / "text" / f"{sha}.facts.json", json.dumps(kept, ensure_ascii=False))
 
     def plan(self, ident: str) -> dict:
-        """What the last writing left out: {"v", "left", "against"}."""
+        """Of the last writing: {"v", "names": what its facts are about, "left": what did not fit}."""
         return read_json(self.folder(ident) / "plan.json") or {}
 
     def put_plan(self, ident: str, plan: dict) -> None:

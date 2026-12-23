@@ -26,7 +26,7 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
   without Markdown marks and case), and the fact must name the subject, else it is dropped and the reason kept.
 - `choose`: the same fact from several pages is one; two answers to one sentence are settled by the newer version, else both are out. The engine is asked two questions about each candidate with neither page nor
   pack: right twice means it is not trained, and for every ten facts trained one of these becomes a test question of kind `stay`. The rest goes by worth: first what replaces a value the model still gives, then what several pages, headings and links
-  point to, until `facts` is full. What did not fit is kept by section in `<id>/plan.json`.
+  point to, until `facts` is full. What did not fit is kept by section in `<id>/plan.json`, with the names the facts are about: a pack is woken by them.
 - `look`, the second look, only at what was chosen: the checker compares it with its section and puts right a sentence that is not true by itself, such as one without its condition (`first` keeps what it said before), or refuses it; the next best takes its place.
 - `wordings`, for 2 facts a call and per language: 3 statements, up to `wordings` (3 to 10, default 8) questions, one of each kind of `STYLES`, that differ in more than a word or two, a chat turn and a gap sentence. In the first pilot a pack taught with 2 questions a fact answered
   11 of 12 questions much like them and 5 of 12 new ones, so the variety counts. What does not hold the answer, gives it away, or speaks of "the docs" is left out; the writer edits its own sentences before that, and the checker answers the questions from the

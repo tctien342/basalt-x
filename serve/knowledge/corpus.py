@@ -213,7 +213,7 @@ def _writes(text: str, name: str) -> bool:
 def _names(f: dict, subject: str) -> list[str]:
     """What a fact calls by name besides the subject and the answer: code, files, options, and features written with a capital."""
     text = re.sub(re.escape(subject), " ", f["fact"], flags=re.I)
-    found = re.findall(r"`([^`]+)`", text) + re.findall(r"(?<![\w`])(?:[\w@/-]*[a-z][A-Z]\w*|[\w@/-]+\.[a-z]\w*|\w+_\w+)", text) + re.findall(r"(?<=[a-z,] )(?:[A-Z][\w-]+)(?: [A-Z][\w-]+)*", text)
+    found = re.findall(r"`([^`]+)`", text) + re.findall(r"(?<![\w`])(?:[\w@/-]*[a-z][A-Z]\w*|[\w@/-]+(?:\.[a-z]\w*)+|\w+_\w+)", text) + re.findall(r"(?<=[a-z,] )(?:[A-Z][\w-]+)(?: [A-Z][\w-]+)*", text)
     return [n for x in found if len(plain(n := x.strip(" .,()"))) > 1 and plain(n) != plain(f["answer"]) and not re.fullmatch(r"[A-Z]+", n)]     # URL, HTML: too common to be a name
 
 
