@@ -4,12 +4,12 @@ import { ago, duration, int } from "@/lib/format"
 export interface Check { at: number; ok: boolean; error?: string; new?: number; changed?: number; removed?: number; failed?: number; seconds?: number | null }
 export interface Learn { languages: string[]; facts: number; night: boolean; subject: string }
 export interface Learnt {
-  v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Record<"wording" | "sentence" | "free" | "two", number>
+  v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "two", number>>
   languages?: string[]; subject?: string; model?: string; seconds?: number; error: string | null
 }
 export interface Writing { step: "facts" | "wordings"; done: number; total: number; facts: number; why: string }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
-export interface Fact { fact: string; quote: string; answer: string; version: string; forms: Record<string, Wordings | null> }
+export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; forms: Record<string, Wordings | null> }
 export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[]; model: string | null }
 export interface Source {
   id: string; name: string; kind: "link" | "upload"; link: string | null; how: string; licence: string | null; commit: string | null

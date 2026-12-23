@@ -131,7 +131,7 @@ describe("knowledge view", () => {
     expect(reader.querySelector("img")).toBeNull()
   })
   it("has the learning text written and shows the facts of a page", async () => {
-    reads[`/v1/knowledge/sources/next/page?sha=${"a".repeat(64)}`] = { text: "x", dropped: [{ fact: "It is fast.", why: "it names no line of the page" }], model: "local", facts: [{ fact: "It takes 15 minutes.", quote: "takes 15 minutes", answer: "15 minutes", version: "", forms: { en: { answer: "15 minutes", statements: ["S1", "S2"], questions: ["Q1", "Q2"], chat: null, free: ["F1"] }, vi: null } }] }
+    reads[`/v1/knowledge/sources/next/page?sha=${"a".repeat(64)}`] = { text: "x", dropped: [{ fact: "It is fast.", why: "it names no line of the page" }], model: "local", facts: [{ fact: "It takes 15 minutes.", quote: "takes 15 minutes", answer: "15 minutes", old: "5 minutes", version: "", forms: { en: { answer: "15 minutes", statements: ["S1", "S2"], questions: ["Q1", "Q2"], chat: null, free: ["F1"] }, vi: null } }] }
     open("/models/knowledge/next", [source()])
     await click(await screen.findByRole("button", { name: "Write learning text" }))
     const box = within(await screen.findByRole("dialog"))

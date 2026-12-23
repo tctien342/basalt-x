@@ -21,7 +21,7 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
         : <p className="text-sm text-pretty text-fg-3">The model on this server picks facts from the pages, each with the words it rests on, and puts them into sentences and questions. A knowledge pack is trained on them.</p>}
       {l?.v && !s.writing ? (
         <p className="num mt-1 text-sm text-pretty text-fg-3">
-          {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}.
+          {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}.
           {s.learn?.night ? " Written again at night when the source changes." : ""}
         </p>
       ) : null}
@@ -70,7 +70,7 @@ export function Facts({ page }: { page: PageText }) {
             <p className="font-medium text-pretty">{f.fact}</p>
             <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-pretty text-fg-2">{f.quote}</blockquote>
             <details className="mt-1.5 text-sm">
-              <summary className="cursor-pointer text-fg-3 hover:text-fg">Answer: {f.answer}{f.version ? `, version ${f.version}` : ""}. Show the wordings</summary>
+              <summary className="cursor-pointer text-fg-3 hover:text-fg">Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}{f.version ? `, version ${f.version}` : ""}. Show the wordings</summary>
               {Object.entries(f.forms).map(([lang, w]) => (
                 <ul key={lang} lang={lang} className="mt-2 list-disc space-y-1 pl-5 text-fg-2">
                   {w ? [...w.statements, ...w.questions, ...(w.chat ?? []), ...w.free].map((t, j) => <li key={j}>{t}</li>) : <li className="text-warn">No usable wording in this language ({lang}), so the fact is left out.</li>}

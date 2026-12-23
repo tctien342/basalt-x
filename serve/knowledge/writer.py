@@ -182,13 +182,19 @@ class Writer:
         if ident in self.asked:
             self.asked.remove(ident)
 
+    def _pages(self, ident: str, v: int) -> list[dict]:
+        """The pages of a version, each text once. Those that say what has changed come first: there the model is most likely out of date,
+        and with fewer facts than pages the last ones are not read."""
+        pages = list({p["sha"]: p for p in (self.store.version(ident, v) or {}).get("pages", {}).values()}.values())
+        return sorted(pages, key=lambda p: -cp.changes(self.store.text(ident, p["sha"])))
+
     def write(self, ident: str, asap: bool) -> None:
         doc = self.store.get(ident)
         if doc is None or not doc.get("learn"):
             self._begun(ident)
             return
         learn, v = doc["learn"], doc["version"]
-        pages = list({p["sha"]: p for p in (self.store.version(ident, v) or {}).get("pages", {}).values()}.values())
+        pages = self._pages(ident, v)
         count, began, model = cp.quota(learn["facts"], max(1, len(pages))), time.monotonic(), self.train.writer_alias()
         doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": len(pages), "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set()}
         self._begun(ident)                          # only now: it is never shown as neither waiting nor written
@@ -203,13 +209,16 @@ class Writer:
             with lock:
                 kept[page["sha"]] = got
                 doing["done"] += 1
-                doing["facts"] += min(count, len(got["facts"]))
+                doing["facts"] += len(cp.taken(got, count))
 
         def word(job: tuple) -> None:
             lang, some = job                        # [(sha, number of the fact on its page)]
             facts = [{**kept[sha]["facts"][i], "page": sha} for sha, i in some]
             order = list(dict.fromkeys(sha for sha, _ in some))
             forms, both = cp.wordings(self._call, learn["subject"], [{**f, "page": order.index(f["page"]) + 1} for f in facts], lang)
+            for f, got in zip(facts, forms):
+                if got and f["old"]:
+                    got["before"] = cp.before(self._call, got["questions"][-1], got["answer"], f["old"])
             with lock:
                 for (sha, i), got in zip(some, forms):
                     kept[sha]["facts"][i]["forms"][lang] = got
@@ -220,7 +229,7 @@ class Writer:
                 doing["done"] += len(some)
         try:
             self._side_by_side(read, (p for p in pages if doing["facts"] < learn["facts"]))
-            chosen = [(p["sha"], i) for p in pages if p["sha"] in kept for i in range(min(count, len(kept[p["sha"]]["facts"])))][:learn["facts"]]
+            chosen = [(p["sha"], i) for p in pages if p["sha"] in kept for i in cp.taken(kept[p["sha"]], count)][:learn["facts"]]
             jobs = []
             for lang in learn["languages"]:
                 todo = [(sha, i) for sha, i in chosen if lang not in kept[sha]["facts"][i]["forms"]]
@@ -229,7 +238,7 @@ class Writer:
             doing.update(step="wordings", total=total, done=total - sum(len(some) for _, some in jobs))
             self._side_by_side(word, jobs)
             train, test, used = self.corpus(ident, v)
-            kinds = {k: sum(t["kind"] == k for t in test) for k in ("wording", "sentence", "free", "two")}
+            kinds = {k: sum(t["kind"] == k for t in test) for k in ("wording", "update", "sentence", "free", "two")}
             self.store.update(ident, learnt={"v": v, "at": self.clock(), "facts": used, "pages": read_pages, "of": len(pages), "rows": len(train), "test": kinds, "languages": learn["languages"],
                                              "subject": learn["subject"], "model": model, "seconds": round(time.monotonic() - began, 1), "error": None if used else "the model found no fact that its page bears out"})
         except Stopped:
@@ -240,15 +249,14 @@ class Writer:
 
     def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], int]:
         """(training rows, test questions, facts) of version `v` as its source's settings say; what is not written yet is left out."""
-        doc, train, test, used, seen = self.store.get(ident), [], [], 0, set()
-        pages = (self.store.version(ident, v) or {}).get("pages", {})
+        doc, train, test, used = self.store.get(ident), [], [], 0
+        pages = self._pages(ident, v)
         learn = doc["learn"]
         count = cp.quota(learn["facts"], max(1, len(pages)))
-        for page in pages.values():
+        for page in pages:
             kept = self.store.facts(ident, page["sha"])
-            if kept is None or kept["subject"] != learn["subject"] or page["sha"] in seen or used >= learn["facts"]:
+            if kept is None or kept["subject"] != learn["subject"] or used >= learn["facts"]:
                 continue
-            seen.add(page["sha"])
-            a, b, n = cp.rows(kept, page["sha"][:12], learn["languages"], min(count, learn["facts"] - used))
+            a, b, n = cp.rows(kept, page["sha"][:12], learn["languages"], count, learn["facts"] - used)
             train, test, used = train + a, test + b, used + n
         return train, cp.unseen(train, test), used
