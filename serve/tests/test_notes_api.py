@@ -800,7 +800,7 @@ class Http(unittest.TestCase):
         status, body = self.get("/notes")
         self.assertEqual(status, 200)
         self.assertIn("<html", body.lower())
-        self.assertIn('id="view-notes"', body)                       # the one shell, which opens on the Notes tab
+        self.assertIn('id="root"', body)                             # the one shell, which opens on the Notes page
 
     def test_dream_run_is_202_or_409_and_cancel_answers(self):
         s = self.start(with_dream=True)

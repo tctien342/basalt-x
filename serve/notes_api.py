@@ -3,7 +3,8 @@ run the dream (serve/dream.py). `get` and `post` take the shown Service and retu
 authorizes, checks the origin and reads the body. 404: no store (no dream, for the dream routes); 400: bad input; 409:
 the store refused the op; 503: the store's file failed. Writes go through `Notes.apply(source="ui", batch="ui-...")`
 and `/notes/inbox/restore` through `Notes.inbox_restore(batch="ui-...")`, so each can be undone. `/notes/project` sets a
-project's description and aliases (400 on a conflict).
+project's description and aliases (400 on a conflict). `/notes/search` {question, category?} writes nothing: the search in plain
+words (serve/note_search.py) with what was searched, a POST because the question may be long and does not belong in an address.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from serve import notes as store_mod
 GET = frozenset({"/notes/overview", "/notes/stamp", "/notes/list", "/notes/note", "/notes/global", "/notes/batch",
                  "/notes/inbox", "/notes/dream/log"})
 POST = frozenset({"/notes/create", "/notes/edit", "/notes/delete", "/notes/restore", "/notes/revert", "/notes/undo",
-                  "/notes/project",
+                  "/notes/project", "/notes/search",
                   "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel"})
 PLACEMENT = "system message after the client's leading system messages; new conversations only"
 WHY = "deleted in the notes page"
@@ -143,6 +144,11 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         if path == "/notes/undo":
             batch = _batch(req.get("batch"))
             return 200, {"reverted": store.undo(batch, "ui" if batch.startswith("ui-") else "dream")}
+        if path == "/notes/search":
+            if store.searcher is None:
+                return _error(404, "this server cannot search the notes in plain words")
+            got = store.searcher.search(req.get("question"), req.get("category") or None, count_hits=False)
+            return 200, {**got, "notes": [{k: v for k, v in store.note(n["id"]).items() if k != "history"} for n in got["notes"]]}
         batch = store_mod.ui_batch()
         if path == "/notes/project":
             out = store.apply([{"op": "project", **{k: req.get(k) for k in ("category", "about", "aliases")}}],

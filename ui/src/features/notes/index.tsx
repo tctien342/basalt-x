@@ -20,6 +20,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { message, useLoad } from "./data"
+import { AskSheet } from "./AskSheet"
 import { DreamSheet } from "./DreamSheet"
 import { Editor } from "./Editor"
 import { InboxNote } from "./InboxNote"
@@ -112,7 +113,7 @@ export default function NotesPage() {
   const [editing, setEditing] = useState<number | null>(null), [reload, setReload] = useState(0)
   if (editing !== null && editing !== id) setEditing(null)
   const isEditing = editing !== null && editing === id && !!note
-  const [project, setProject] = useState<string | null>(null), [dreamOpen, setDreamOpen] = useState(false), [blockOpen, setBlockOpen] = useState(false)
+  const [project, setProject] = useState<string | null>(null), [dreamOpen, setDreamOpen] = useState(false), [blockOpen, setBlockOpen] = useState(false), [askOpen, setAskOpen] = useState(false)
   const projectRow = ov?.stats?.categories?.find((c) => c.slug === category)
   const block = useLoad(blockOpen ? "block" : null, version, () => api.notes.global())
 
@@ -199,7 +200,7 @@ export default function NotesPage() {
     e: keys(() => { if (canEdit && !busyKeys) setEditing(id) }),
     n: keys(() => { if (!busyKeys) newNote() }),
     Escape: () => { if (busyKeys) cancel(); else if (q) clearSearch(); else if (!wide && id) go(to(null)) },
-  }, !project && !dreamOpen && !blockOpen && !ask && blocker.state !== "blocked")
+  }, !project && !dreamOpen && !blockOpen && !askOpen && !ask && blocker.state !== "blocked")
 
   /* ---- drawing ---- */
   if (overview.error && !ov && overview.error instanceof ApiError && overview.error.status === 404) {
@@ -252,6 +253,7 @@ export default function NotesPage() {
         </button>
       ) : undefined}
       actions={<>
+        <Button onClick={() => setAskOpen(true)}>Ask</Button>
         {dream ? <Button className="max-md:hidden" onClick={() => setDreamOpen(true)}>Dream</Button> : null}
         <Button variant={busyKeys ? "secondary" : "primary"} onClick={newNote}><IconPlus />New note</Button>
       </>}>
@@ -330,6 +332,7 @@ export default function NotesPage() {
         <ProjectSheet project={ov.stats.categories.find((c) => c.slug === project)!} onDirty={setDirty} onSave={saveProject} onClose={() => guard(() => setProject(null))} />
       ) : null}
       {dream ? <DreamSheet open={dreamOpen} onOpenChange={setDreamOpen} dream={dream} runs={log.data} runsError={log.error} onChanged={changed} /> : null}
+      <AskSheet open={askOpen} onOpenChange={setAskOpen} href={toNote} />
       <Sheet open={blockOpen} onOpenChange={setBlockOpen} title="Global block" description="The exact text every new conversation receives. Running conversations keep the block they started with.">
         {ov?.global ? <GlobalBlockMeter block={ov.global} /> : null}
         {block.error ? <ErrorNote>The block could not be read: {message(block.error)}</ErrorNote> : null}
