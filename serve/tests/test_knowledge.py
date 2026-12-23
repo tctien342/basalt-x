@@ -405,7 +405,7 @@ def model(prompt, schema, *_):
             got = {"items": [{"n": f["n"], "questions": [f"F{f['n']} Next.js v16.1 how long?", "Q0 Next.js v16.1 what is it?"]} for f in facts],
                    "both": [{"question": "Next.js: both?", "a": 1, "b": 2}, {"question": "Next.js: the same?", "a": 1, "b": 1}]}
         else:
-            got = {"items": [{"n": f["n"], "answer": f["answer"], "statements": [f"S{i} {v(f)} it is {f['answer']}." for i in range(3)] + ["It is something else.", f"According to the docs {v(f)} it is {f['answer']}."],
+            got = {"items": [{"n": f["n"], "answer": f["answer"], "statements": [f"S{i} Next.js {v(f)} it is {f['answer']}." for i in range(3)] + [f"{v(f)} It is {f['answer']}.", "It is something else.", f"According to the docs {v(f)} it is {f['answer']}."],
                               "questions": [f"Q{i} Next.js {v(f)} what is it?" for i in range(3)] + [f"Next.js {v(f)}: is it {f['answer']}?", f"{v(f)} What is it?"],
                               "chat_user": f"Help {v(f)}", "chat_reply": f"{v(f)}: {f['answer']}"} for f in facts]}
     return json.dumps(got)
@@ -451,7 +451,7 @@ class Corpus(unittest.TestCase):
     def test_wordings_are_checked_and_some_are_held_back(self):
         facts, _ = corpus.facts_of(model, "Next.js", "Cache", PAGE, 5)
         got, both = corpus.wordings(model, "Next.js", [{**f, "page": 1} for f in facts], "en")
-        self.assertEqual((got[1]["statements"], len(got[1]["questions"])), (["Fixed  it is 15 minutes.", "S1  it is 15 minutes.", "S2  it is 15 minutes."], 3))     # the editor's word, then the checks
+        self.assertEqual((got[1]["statements"], len(got[1]["questions"])), (["Fixed Next.js  it is 15 minutes.", "S1 Next.js  it is 15 minutes.", "S2 Next.js  it is 15 minutes."], 3))     # the editor's word, then the checks
         self.assertEqual((got[0]["free"], both), (["F1 Next.js v16.1 how long?"], [{"question": "Next.js: both?", "facts": [0, 1]}]))
         self.assertEqual(corpus.wordings(model, "Next.js", [{**f, "page": n} for n, f in enumerate(facts)], "en")[1], [])       # not of one page
         page = {"facts": [{**f, "forms": {"en": w}} for f, w in zip(facts, got)], "pairs": {"en": both}}
@@ -459,7 +459,7 @@ class Corpus(unittest.TestCase):
         train, test, used = corpus.rows(page, "p", ["en"], 12, 12)
         self.assertEqual((used, [r["kind"] for r in train[:6]]), (2, ["statement", "cloze", "statement", "question", "question", "chat"]))
         self.assertEqual([t["kind"] for t in test], ["wording", "sentence", "free", "wording", "sentence", "free", "free", "two"])
-        self.assertEqual((test[4]["prompt"], test[4]["answers"], test[-1]["facts"]), ("S2  it is ____.", ["15 minutes"], ["p.1", "p.2"]))
+        self.assertEqual((test[4]["prompt"], test[4]["answers"], test[-1]["facts"]), ("S2 Next.js  it is ____.", ["15 minutes"], ["p.1", "p.2"]))
         said = json.dumps(train)
         left = corpus.unseen(train, test + test)                                                # another fact was trained with one of the free ones
         self.assertEqual([t["kind"] for t in left], ["wording", "sentence", "free", "wording", "sentence", "free", "two"])
@@ -478,7 +478,8 @@ class Corpus(unittest.TestCase):
         self.assertEqual([reply(x) for x in ("In `middleware.ts`.", "proxy.ts, once middleware.ts", "I do not know")], ["old", "new", "other"])
         line = "The `middleware` file is deprecated and was renamed to `proxy`."
         ok = lambda answer, old, text=line: corpus._replaces({"answer": answer, "old": old}, text)
-        self.assertEqual([ok("proxy", "middleware"), ok("proxy", "edge"), ok("middleware file", "middleware"), ok("proxy", ""), ok("proxy", "middleware", "Use middleware or proxy.")], [True, False, False, False, False])
+        self.assertEqual([ok("proxy", "middleware"), ok("proxy", "edge"), ok("middleware file", "middleware"), ok("proxy", ""), ok("proxy", "middleware", "Use middleware or proxy."), ok("an empty string", "PUBLIC_", "Without PUBLIC_, it replaces them with an empty string.")],
+                         [True, False, False, False, False, False])
 
     def test_questions_are_answered_from_the_facts_alone(self):
         fact = {"fact": "Next.js uses A.", "quote": "It uses A.", "answer": "A", "old": "", "version": "", "page": 1}
@@ -493,6 +494,18 @@ class Corpus(unittest.TestCase):
         self.assertEqual(([m["role"] for m in asked[1]], asked[1][0]["content"], len(asked)), (["user", "assistant", "user"], asked[0], 2))
         self.assertIn("after [15 minutes].", asked[0])                                          # no link targets
         self.assertIn("FAULT: it names no line of the page", asked[1][2]["content"])
+
+    def test_the_question_held_back_of_an_update_does_not_name_the_old_value(self):
+        fact = {**corpus.facts_of(model, "Next.js", "Cache", PAGE, 1)[0][0], "version": "", "page": 1}
+
+        def named(prompt, schema, *a):
+            got = json.loads(model(prompt, schema))
+            for x in got.get("items", []):
+                x["questions"] = [q + (" once middleware.ts" if "statements" in x or "F1" in q else "") for q in x["questions"]]
+            return json.dumps(got)
+        w = corpus.wordings(named, "Next.js", [fact], "en")[0][0]
+        self.assertTrue(all("middleware" in q for q in w["questions"][:-1]))
+        self.assertEqual((w["questions"][-1], w["free"]), ("Q0 Next.js v16.1 what is it?", ["F1 Next.js v16.1 how long? once middleware.ts"]))
 
     def test_a_fact_without_a_new_question_is_asked_for_again_and_else_left_out(self):
         facts, asked = corpus.facts_of(model, "Next.js", "Cache", PAGE, 1)[0], []

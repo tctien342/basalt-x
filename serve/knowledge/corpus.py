@@ -24,13 +24,13 @@ CODE_MAX = 1200                     # characters of a code block that counts as 
 ANSWER_MAX, ANSWER_WORDS = 60, 4    # a name, a value, a few words: what can be found again in an answer
 SPARE = 2                           # facts asked for beyond those needed, as some do not hold
 UPDATES = 3                         # facts of one part of a page that replace an older one, besides the others
-# a line that says that something new took the place of something older
-_CHANGED = re.compile(r"\b(no longer|renamed|replaced (by|with)|replaces|deprecat\w+|previously|formerly|used to be|starting (with|from|in)|as of|(is|are|was|were) (now|removed)|(has|have) (been )?(changed|removed)|changed from|"
+# a line that says that something new took the place of something older; "replaces" alone is no sign of time ("replaces it with an empty string")
+_CHANGED = re.compile(r"\b(no longer|renamed|since (v|version )?\d+|deprecat\w+|previously|formerly|used to be|starting (with|from|in)|as of|(is|are|was|were) (now|removed)|(has|have) (been )?(changed|removed)|changed from|"
                       r"(in|before) (earlier|older|previous) versions?)\b", re.I)
 _LINK_ITEM = re.compile(r"\s*(?:[-*+]|\d{1,3}\.)\s+(?:An? |The )?\[[^\]]{1,300}\]\([^)]{0,1000}\)[.:]?\s*")      # an entry of a list of contents
 _LINK = re.compile(r"\]\([^)\s]{0,1000}\)")
 # a fact is about the product, not about the text it was read in
-_ABOUT_TEXT = re.compile(r"\b(according to|(the|this|our|its) (official )?(docs|documentation)|this (page|guide|section|tutorial)|the (guide|tutorial)|getting started guide)\b|\btài liệu\b|\btheo (trang|hướng dẫn|phần)\b|\btrang này\b", re.I)
+_ABOUT_TEXT = re.compile(r"\b(according to|(the|this|our|its) (official )?(docs|documentation)|this (page|guide|section|tutorial)|the (guide|tutorial)|getting started( guide)?|section (of|that|helps))\b|\btài liệu\b|\btheo (trang|hướng dẫn|phần)\b|\btrang này\b", re.I)
 
 
 def plain(text: str) -> str:
@@ -342,13 +342,16 @@ def wordings(ask, subject: str, facts: list[dict], lang: str) -> tuple[list[dict
 
         def says(t: str) -> bool:
             return has(plain(t), answer) and version in plain(t) and not _ABOUT_TEXT.search(t)
-        statements, questions = _different([t for t in x["statements"] if says(t)]), _different([t for t in x["questions"] if asks(t, n, answer)])
+        statements, questions = _different([t for t in x["statements"] if says(t) and has(plain(t), about)]), _different([t for t in x["questions"] if asks(t, n, answer)])
         known = {plain(t) for t in questions}
         free = [t for t in _different([t for t in x["free"] if asks(t, n, answer)]) if plain(t) not in known][:2]
         if len(statements) < 2 or len(questions) < 2 or not free:       # one to train on and one to hold back, and one that is new
             continue
         if old := plain(facts[n - 1]["old"]):                           # the last one is held back: one that does not give the old value away, if there is one
             questions.sort(key=lambda t: not has(plain(t), old))
+            if has(plain(questions[-1]), old) and len(free) > 1 and (other := next((t for t in free if not has(plain(t), old)), None)):
+                free.remove(other)
+                questions.append(other)
         user, reply = (t.strip() for t in x["chat"])
         out[n - 1] = {"answer": x["answer"], "statements": statements, "questions": questions, "chat": [user, reply] if user and not has(plain(user), answer) and says(reply) else None, "free": free}
     both = [{"question": x["question"].strip(), "facts": [x["a"] - 1, x["b"] - 1]} for x in new["both"]
