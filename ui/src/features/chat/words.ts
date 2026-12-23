@@ -78,7 +78,7 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "test_alias": return ["Testing an alias", `test alias ${who}`, `Tested alias ${who}`]
     case "suggest_test_prompts": return ["Asking for test prompts", "get test prompts", "Asked for test prompts"]
     case "search_loras": return ["Searching Hugging Face", "search Hugging Face", `Searched Hugging Face${query ? ` for “${query}”` : ""}, found ${count(r.loras, "adapter")}`]
-    case "inspect_lora": return ["Looking into a repository", `look into ${String(a.repo ?? "")}`, `Looked into ${String(a.repo ?? "")}${r.runs ? `: runs ${String(r.runs)}` : ""}`]
+    case "inspect_lora": return ["Looking into a repository", `look into ${String(a.repo ?? "")}`, `Looked into ${String(r.repo ?? a.repo ?? "")}${r.runs ? `: runs ${String(r.runs)}` : ""}`]
     case "add_lora": return ["Adding an adapter", `add adapter ${id}`,
       r.state === "running" ? `Adapter ${id} is still being added` : `Added adapter ${id}${r.alias ? `, to try as ${String(r.alias)}` : ""}`]
     case "set_lora": {

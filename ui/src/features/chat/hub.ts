@@ -3,7 +3,7 @@
 import type { Obj } from "./tools"
 
 const HUB = "https://huggingface.co"
-const HEADER_MAX = 8 << 20, CARD_MAX = 6000, FETCH_MAX = 2 ** 31, MAX_RANK = 256
+const HEADER_MAX = 8 << 20, CARD_MAX = 6000, CARD_READ = 64 << 10, STATE_MAX = 2 << 20, NAMES_MAX = 20, FETCH_MAX = 2 ** 31, MAX_RANK = 256
 
 /* What the engine runs. Mirrors serve/engine/lora.py (KIND, EXPERT_KIND, MAX_RANK, DTYPES, TARGET) and
    serve/engine/lora_experts.py (PARAMS, NAME); FORBIDDEN is serve/engine/lora_audit.py FORBIDDEN_CONFIG. */
@@ -37,6 +37,9 @@ export function modulesOf(tensors: Tensors): string[] {
   return [...count].map(([name, n]) => `${name}×${n}`)
 }
 
+/** The modules a config names, layers folded: some list every layer's. */
+const foldedTargets = (names: unknown[]) => [...new Set(names.map((n) => clip(String(n).replace(/^.*layers\.\d+\./, ""), 80)))].slice(0, 40)
+
 /** `tensors` is the safetensors header, or null with why it was not read. */
 export function verdict(config: Obj, tensors: Tensors | null, unread = "the tensor list was not read"): Verdict {
   const no: string[] = [], unknown = new Set<string>()
@@ -66,6 +69,56 @@ export function verdict(config: Obj, tensors: Tensors | null, unread = "the tens
   return { runs: "yes", reason: "the engine runs every module it changes" }
 }
 
+/* ---- the base model ---- */
+
+const clip = (v: unknown, n = 120) => { const s = String(v); return s.length > n ? `${s.slice(0, n)}…` : s }
+/** The texts in `v`, a list or a single one. */
+const texts = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === "string" && !!x.trim()).map((x) => x.trim())
+/** What a repository declares of itself: its card's front matter, as Hugging Face read it, and the tags made from it. */
+const declared = (info: Obj, key: "base_model" | "datasets", tag: RegExp): string[] =>
+  [...new Set([...texts(isObj(info.cardData) ? info.cardData[key] : undefined), ...texts(info.tags).flatMap((t) => tag.exec(t)?.[1] ?? [])])]
+const basesOf = (info: Obj) => declared(info, "base_model", /^base_model:(?:[a-z_]+:)?([^:]+)$/)
+const datasetsOf = (info: Obj) => declared(info, "datasets", /^dataset:(.+)$/)
+
+const plain = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "")
+type Relation = "ours" | "copy" | "other" | "unclear"
+
+/** How a stated base relates to ours. "other" needs a ground: the same publisher's other model, or another architecture. */
+async function relation(name: string, ours: string, signal?: AbortSignal): Promise<Relation> {
+  if (name.toLowerCase() === ours.toLowerCase()) return "ours"
+  if (plain(name).includes(plain(ours.split("/")[1]))) return "copy"
+  if (!isRepo(name)) return "unclear"
+  if (name.split("/")[0].toLowerCase() === ours.split("/")[0].toLowerCase()) return "other"
+  const kind = (info: Obj) => (isObj(info.config) && typeof info.config.model_type === "string" ? info.config.model_type : "")
+  try {
+    const [its, own] = await Promise.all([repoInfo(name, undefined, signal), repoInfo(ours, undefined, signal)])
+    if (basesOf(its).some((b) => plain(b).includes(plain(ours.split("/")[1])))) return "copy"
+    return kind(its) && kind(own) && kind(its) !== kind(own) ? "other" : "unclear"
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e
+    return "unclear"
+  }
+}
+
+/** Whether an adapter was made for our base: `trained` is what its config names, `card` what its repository declares. */
+export async function baseVerdict(trained: unknown, card: string[], ours: string, signal?: AbortSignal): Promise<Verdict> {
+  if (!isRepo(ours)) return { runs: "check", reason: "the library names no base model to compare with" }
+  const own = texts(trained)[0], named = [...new Set([...(own ? [own] : []), ...card.slice(0, 5)])]
+  if (!named.length) return { runs: "check", reason: "it does not say which model it was made for" }
+  const of = new Map(await Promise.all(named.map(async (n) => [n, await relation(n, ours, signal)] as const)))
+  const all = (r: Relation) => named.filter((n) => of.get(n) === r), say = (names: string[]) => some(names.map((n) => clip(n)))
+  if (all("ours").length) return own && of.get(own) === "other" ? { runs: "check", reason: `its config names ${clip(own)}, its card ${ours}` } : { runs: "yes", reason: "" }
+  if (all("copy").length) return { runs: "check", reason: `made for ${say(all("copy"))}, a copy or a fine-tune of ${ours}` }
+  // a folder on someone's disk says nothing: the repository names decide
+  const repos = named.filter(isRepo)
+  if (repos.length && repos.every((n) => of.get(n) === "other")) return { runs: "no", reason: `made for ${say(repos)}, another model than ${ours}` }
+  return { runs: "check", reason: `made for ${say(named)}: not known to be ${ours}` }
+}
+function withBase(v: Verdict, base: Verdict): Verdict {
+  if (base.runs === "yes" || (v.runs === "no" && base.runs === "check")) return v
+  return { runs: base.runs, reason: v.runs === "yes" ? base.reason : `${base.reason}; ${v.reason}` }
+}
+
 /* ---- http ---- */
 
 async function get(url: string, signal?: AbortSignal, range?: string): Promise<Response> {
@@ -84,6 +137,23 @@ const fileUrl = (repo: string, sha: string, path: string) => `${HUB}/${repo}/res
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name)
 
 export const isRepo = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-][\w.-]*\/[A-Za-z0-9_-][\w.-]*$/.test(v)
+
+/** "owner/name", or a link to a model on huggingface.co: the page, or a folder or file of a revision. Null for anything else. */
+export function repoOf(value: unknown): { repo: string; revision?: string; folder?: string } | null {
+  if (isRepo(value)) return { repo: value }
+  if (typeof value !== "string") return null
+  try {
+    const at = new URL(value.trim())
+    if (at.origin !== HUB || at.username || at.password) return null
+    const [owner, name, view, revision, ...path] = at.pathname.split("/").filter(Boolean).map(decodeURIComponent), repo = `${owner}/${name}`
+    if (!name || !isRepo(repo) || ["datasets", "spaces"].includes(owner)) return null
+    if (!["tree", "blob", "resolve"].includes(view) || !revision) return { repo }
+    const folder = (view === "tree" ? path : path.slice(0, -1)).join("/")
+    return { repo, ...(revision === "main" ? {} : { revision }), ...(folder ? { folder } : {}) }
+  } catch {
+    return null
+  }
+}
 
 interface File { rfilename: string; size?: number }
 const filesOf = (info: Obj): File[] => (Array.isArray(info.siblings) ? info.siblings.filter((s): s is File & Obj => isObj(s) && typeof s.rfilename === "string") : [])
@@ -120,19 +190,26 @@ async function judge(repo: string, sha: string, dir: string, signal?: AbortSigna
 
 /* ---- the card ---- */
 
-/** The model card as text, at most `max` characters: what says how to use it first, in the card's order. */
+/** The model card as text, at most `max` characters: what says how to use it and how it was trained first, in the card's order. */
 export function cardText(markdown: string, max = CARD_MAX): string {
-  const text = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replace(/<!--[\s\S]*?-->|<[^>\n]*>|!\[[^\]]*\]\([^)]*\)/g, "").replace(/\r/g, "").trim()
+  const text = markdown.slice(0, CARD_READ).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replace(/<!--[\s\S]*?-->|<[^>\n]*>|!\[[^\]]*\]\([^)]*\)/g, "").replace(/\r/g, "").trim()
   if (text.length <= max) return text
-  const wanted = /strength|scale|weight|usage|how to use|trigger|prompt/i
-  let heading = false
+  const use = /strength|scale|weight|usage|how to use|trigger|prompt/i, train = /train|dataset|epoch|learning.?rate|hyper.?param|fine.?tun/i
+  let heading = ""
   const blocks = text.split(/\n\s*\n/).map((block, i) => {
-    if (/^#{1,6} /.test(block)) heading = wanted.test(block.split("\n")[0])
-    return { block, i, rank: heading || wanted.test(block) ? 0 : 1 }
+    if (/^#{1,6} /.test(block)) heading = block.split("\n")[0]
+    return { block, i, use: use.test(heading) || use.test(block), train: train.test(heading) || train.test(block) }
   })
   const kept: typeof blocks = []
   let room = max
-  for (const b of [...blocks].sort((a, c) => a.rank - c.rank || a.i - c.i)) if (b.block.length + 4 <= room) { kept.push(b); room -= b.block.length + 4 }
+  const take = (which: (b: (typeof blocks)[number]) => boolean, share: number) => {
+    let left = Math.min(share, room)
+    for (const b of blocks) if (which(b) && !kept.includes(b) && b.block.length + 4 <= left) { kept.push(b); left -= b.block.length + 4; room -= b.block.length + 4 }
+  }
+  take((b) => b.train, max / 2)          // neither part may crowd out the other
+  take((b) => b.use, max)
+  take((b) => b.train, max)
+  take(() => true, max)
   if (!kept.length) return text.slice(0, max)
   return kept.sort((a, b) => a.i - b.i).map((b, n, all) => (n && b.i !== all[n - 1].i + 1 ? `…\n\n${b.block}` : b.block)).join("\n\n").slice(0, max)
 }
@@ -155,7 +232,8 @@ export async function searchHub(base: string, query: string, limit: number, sign
     else if (dirs.length) {
       try {
         const got = await judge(r.id, r.sha, dirs[0], signal)
-        v = { runs: got.runs, reason: got.reason }
+        v = withBase(got, await baseVerdict(got.config.base_model_name_or_path, basesOf(r), base, signal))
+        v = { runs: v.runs, reason: v.reason }
       } catch (e) {
         if ((e as Error).name === "AbortError") throw e
         v = { runs: "check", reason: (e as Error).message }
@@ -167,7 +245,7 @@ export async function searchHub(base: string, query: string, limit: number, sign
 }
 
 async function repoInfo(repo: string, revision?: string, signal?: AbortSignal): Promise<Obj & { sha: string; files: File[] }> {
-  const got: unknown = await (await get(`${HUB}/api/models/${repo}${revision ? `/revision/${revision}` : ""}?blobs=true`, signal)).json()
+  const got: unknown = await (await get(`${HUB}/api/models/${repo}${revision ? `/revision/${encodeURIComponent(revision)}` : ""}?blobs=true`, signal)).json()
   if (!isObj(got) || !/^[0-9a-f]{40}$/.test(String(got.sha))) throw new Error("Hugging Face gave no commit for the repository")
   return { ...got, sha: String(got.sha), files: filesOf(got) }
 }
@@ -182,9 +260,30 @@ export async function downloadSize(repo: string, revision: string, subfolder: st
 
 export const mib = (bytes: number) => Math.round((bytes / 2 ** 20) * 10) / 10
 
-/** One repository at its newest commit: the adapter in `subfolder` (or the only or top one), and what else there is. */
-export async function inspectHub(repo: string, subfolder: string | undefined, signal?: AbortSignal) {
-  const info = await repoInfo(repo, undefined, signal), { sha, files } = info
+/** How far a run went, from the trainer_state.json beside an adapter (or in its last checkpoint): numbers only. */
+async function trainerState(repo: string, sha: string, dir: string, files: File[], signal?: AbortSignal): Promise<Obj | undefined> {
+  const depth = (f: File) => f.rfilename.split("/").length, step = (f: File) => Number(/checkpoint-(\d+)\/[^/]*$/.exec(f.rfilename)?.[1] ?? 0)
+  const file = files.filter((f) => /(^|\/)trainer_state\.json$/.test(f.rfilename) && f.rfilename.startsWith(dir && `${dir}/`) && (f.size ?? Infinity) <= STATE_MAX)
+    .sort((a, b) => depth(a) - depth(b) || step(b) - step(a))[0]
+  if (!file) return undefined
+  try {
+    const got: unknown = await (await get(fileUrl(repo, sha, file.rfilename), signal)).json()
+    if (!isObj(got)) return undefined
+    const log = (Array.isArray(got.log_history) ? got.log_history : []).filter(isObj)
+    const last = (key: string) => log.findLast((x) => Number.isFinite(x[key]))?.[key]
+    const facts = { epoch: got.epoch, steps: got.global_step, batch_size: got.train_batch_size, last_loss: last("loss"), last_eval_loss: last("eval_loss"),
+      learning_rate: log.reduce<number | undefined>((m, x) => (Number.isFinite(x.learning_rate) ? Math.max(m ?? 0, x.learning_rate as number) : m), undefined) }
+    return { file: file.rfilename, ...Object.fromEntries(Object.entries(facts).filter(([, v]) => Number.isFinite(v))) }
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e
+    return undefined
+  }
+}
+
+/** One repository at its newest commit, or `revision`'s: the adapter in `subfolder` (or the only or top one), what it was made for and
+ * from, and what else there is. `base`: our model's repository. */
+export async function inspectHub(repo: string, subfolder: string | undefined, base: string, revision?: string, signal?: AbortSignal) {
+  const info = await repoInfo(repo, revision, signal), { sha, files } = info
   const dirs = adapterDirs(files)
   // a GGUF above the engine's fetch limit is a whole model, not an adapter
   const ggufs = files.filter((f) => f.rfilename.endsWith(".gguf") && (f.size ?? 0) <= FETCH_MAX)
@@ -195,11 +294,13 @@ export async function inspectHub(repo: string, subfolder: string | undefined, si
   const wanted = subfolder?.replace(/^\/+|\/+$/g, "")
   const dir = wanted !== undefined ? (dirs.includes(wanted) ? wanted : undefined) : dirs[0] === "" || dirs.length === 1 ? dirs[0] : undefined
   const out: Obj = { repo, revision: sha, license: licenseOf(info), ...(choices.length > 1 ? { choices: choices.slice(0, 30) } : {}) }
+  let trained: unknown
   if (dir !== undefined) {
     const got = await judge(repo, sha, dir, signal), c = got.config
+    trained = c.base_model_name_or_path
     const size = files.find((f) => f.rfilename === join(dir, "adapter_model.safetensors"))?.size ?? 0
     Object.assign(out, {
-      subfolder: dir, runs: got.runs, reason: got.reason, size_mib: mib(size), base_model: c.base_model_name_or_path, rank: c.r, alpha: c.lora_alpha, target_modules: c.target_modules,
+      subfolder: dir, runs: got.runs, reason: got.reason, size_mib: mib(size), rank: c.r, alpha: c.lora_alpha, dropout: c.lora_dropout, target_modules: Array.isArray(c.target_modules) ? foldedTargets(c.target_modules) : c.target_modules && clip(c.target_modules, 300),
       modules_to_save: c.modules_to_save ?? null, use_dora: !!c.use_dora, use_rslora: !!c.use_rslora, ...(got.tensors ? { modules: modulesOf(got.tensors) } : {}),
     })
   } else {
@@ -209,9 +310,20 @@ export async function inspectHub(repo: string, subfolder: string | undefined, si
       : inDir.length ? { runs: "check", reason: "several adapters: choose from choices (subfolder, and file for GGUF)" }
         : { runs: "no", reason: wanted === undefined ? "no PEFT safetensors or GGUF adapter in it" : `no adapter in ${wanted || "the top folder"}` })
   }
+  const bases = basesOf(info), sets = datasetsOf(info)
+  if (choices.length) Object.assign(out, withBase(out as unknown as Verdict, await baseVerdict(trained, bases, base, signal)))
+  Object.assign(out, {
+    base_model: [...new Set([...texts(trained), ...bases])].slice(0, 5).map((n) => clip(n)), our_base_model: base,
+    datasets: sets.slice(0, NAMES_MAX).map((n) => clip(n)),
+    ...(sets.length ? {} : { datasets_note: "No training dataset is declared. The card may still say what it was trained on." }),
+    ...(sets.length > NAMES_MAX ? { datasets_note: `${sets.length} are declared, the first ${NAMES_MAX} are listed.` } : {}),
+  })
+  const run = choices.length ? await trainerState(repo, sha, dir ?? wanted ?? "", files, signal) : undefined
+  if (run) out.trainer_state = run
   const names = new Set(files.map((f) => f.rfilename)), readme = [join(dir ?? wanted ?? "", "README.md"), "README.md"].find((n) => names.has(n))
   if (readme) {
-    try { out.card = cardText(await (await get(fileUrl(repo, sha, readme), signal)).text()) } catch (e) { if ((e as Error).name === "AbortError") throw e }
+    const big = (files.find((f) => f.rfilename === readme)?.size ?? 0) > CARD_READ
+    try { out.card = cardText(await (await get(fileUrl(repo, sha, readme), signal, big ? `0-${CARD_READ - 1}` : undefined)).text()) } catch (e) { if ((e as Error).name === "AbortError") throw e }
   }
   return out
 }
