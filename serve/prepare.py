@@ -247,6 +247,16 @@ class Scripts:
         return Run(self.sandbox, script, rows, stop, self.asker)
 
     # -- the draft: {"version", "text", "by", "at", "last": its last try, "before": the text from before the agent changed it, until the owner writes: by taking the change or the old text} --
+    def lent(self, script: dict | None) -> tuple[dict | None, dict]:
+        """(`lent` for a step in a process of its own, which runs `script` there with `runner`; what the server serves it: aside.py). Without a script (None, {})."""
+        if not script:
+            return None, {}
+        if why := self.problem():
+            raise ScriptError(why)
+        asking = self.asker.begin(script["asks"]) if self.asker and script.get("asks") else None
+        return {"script": script, "venv": self.sandbox.venv, "asks": asking is not None}, {} if asking is None else {
+            "ask": lambda spec, row: (asking(spec, row), row), "idle_s": asking.idle_s, "told": asking.told, "end": lambda: self.asker.end(asking)}
+
     def _file(self, key: str) -> Path:
         return self.root / f"{hashlib.sha1(key.encode()).hexdigest()}.json"
 
@@ -408,7 +418,7 @@ class Run:
                 while True:
                     if self.stop():
                         raise ScriptError("stopped")
-                    if time.monotonic() - began - (self.asking.idle_s() if self.asking else 0) > RUN_S:
+                    if (spent := time.monotonic() - began) > RUN_S and spent - (self.asking.idle_s() if self.asking else 0) > RUN_S:
                         raise ScriptError(f"the script needs more than {RUN_S / 60:.0f} minutes for all rows")
                     try:
                         results = done.result(1.0)
@@ -457,6 +467,35 @@ def ours(rows, dropped: dict):
             dropped[CLAUDE] = dropped.get(CLAUDE, 0) + 1
         else:
             yield row
+
+
+class Asked:
+    """The Asker and the Asking of a run in a process of its own: the server has them (`Scripts.lent`)."""
+
+    def __init__(self, there):
+        self.there = there
+
+    def begin(self, limits: dict) -> "Asked":
+        return self
+
+    def end(self, run) -> None:
+        self.there("end")
+
+    def told(self) -> dict:
+        return self.there("told")
+
+    def idle_s(self) -> float:
+        return self.there("idle_s")
+
+    def __call__(self, spec, row: dict) -> dict:
+        reply, now = self.there("ask", spec, row)
+        row.update(now)
+        return reply
+
+
+def runner(there, lent: dict | None):
+    """`run(rows)` of a step in a process of its own, from what `Scripts.lent` gave for it."""
+    return lent and (lambda rows: Run(jail(lent["venv"]), lent["script"], rows, lambda: False, Asked(there) if lent["asks"] else None))
 
 
 def jail(venv: str):

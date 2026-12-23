@@ -14,10 +14,11 @@ import re
 import subprocess
 import threading
 import urllib.error
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
 
-from serve import hf
+from serve import aside, hf
 from serve.train import origin as origin_mod
 from serve.train.store import write_lines
 
@@ -70,6 +71,14 @@ def read_rows(path, kind: str, python: str, limit: int = ROWS_MAX):
                 return
     except (UnicodeDecodeError, csv.Error, json.JSONDecodeError) as e:
         raise DataError(f"the {kind} file cannot be read at row {n + 1}: {str(e)[:120]}") from None
+
+
+def part_rows(there, python: str, limit: int = ROWS_MAX):
+    """Up to `limit` rows of the files that the server lays down one after another: its "part" gives [path, kind], None after the last. For a step in a process of its own (serve/aside.py)."""
+    while limit > 0 and (part := there("part")):
+        for row in read_rows(*part, python, limit):
+            limit -= 1
+            yield row
 
 
 def _rows(path: str, kind: str, python: str, limit: int):
@@ -494,6 +503,19 @@ def sample(spec: dict, staging, python: str) -> list[dict]:
     return got[0]
 
 
+def hub_parts(repo: str, sha: str, files: list, folder, budget: int):
+    """[path, kind] of each of a dataset's `files`, `budget` bytes in all at most. A file is in `folder` only until the next is asked for."""
+    for i, (path, _) in enumerate(files):
+        kind = file_type(path)
+        dest = os.path.join(folder, f"part-{i}.{kind}")
+        try:
+            budget -= download(repo, sha, path, dest, budget)
+            yield [dest, kind]
+        finally:
+            if os.path.exists(dest):
+                os.unlink(dest)
+
+
 def fetch_dataset(spec: dict, folder, python: str) -> dict:
     """All files of the chosen split into `folder`/raw.jsonl: {"revision", "config", "split", "licence", "columns",
     "preview", "mapping_guess", "raw_rows"}."""
@@ -505,35 +527,25 @@ def fetch_dataset(spec: dict, folder, python: str) -> dict:
         raise DataError(why)
     if sum(s for _, s in files) > HF_BYTES_MAX:
         raise DataError(f"the split is larger than {HF_BYTES_MAX >> 30} GiB")
-
-    def rows():
-        left, budget = ROWS_MAX, HF_BYTES_MAX
-        for i, (path, _) in enumerate(files):
-            kind = file_type(path)
-            dest = os.path.join(folder, f"hf-{i}.{kind}")
-            try:
-                budget -= download(repo, info["sha"], path, dest, budget)
-                for row in read_rows(dest, kind, python, left):
-                    left -= 1
-                    yield row
-            finally:
-                if os.path.exists(dest):
-                    os.unlink(dest)
-            if left <= 0:
-                return
-    got = store_raw(folder, rows())
+    with closing(hub_parts(repo, info["sha"], files, folder, HF_BYTES_MAX)) as parts:
+        got = store_raw(folder, parts, python)
     return {"revision": info["sha"], "config": config, "split": split,
             "licence": (info.get("cardData") or {}).get("license"), "origin": origin, **got}
 
 
-def store_raw(folder, rows) -> dict:
-    """Write `rows` as `folder`/raw.jsonl (atomically): {"raw_rows", "columns", "preview", "mapping_guess"}."""
+def store_raw(folder, parts, python: str) -> dict:
+    """Write the rows of the files `parts` ([path, kind] each) as `folder`/raw.jsonl (atomically): {"raw_rows", "columns", "preview", "mapping_guess"}."""
     os.makedirs(folder, exist_ok=True)
+    parts = iter(parts)
+    return aside.call("serve.train.data:_store", {"folder": str(folder), "python": python}, {"part": lambda: next(parts, None)})
+
+
+def _store(there, folder: str, python: str) -> dict:
     tmp = os.path.join(folder, "raw.jsonl.tmp")
     first, n = [], 0
     try:
         with io.open(tmp, "w", encoding="utf-8") as f:
-            for row in rows:
+            for row in part_rows(there, python):
                 line = json.dumps(row, ensure_ascii=False, default=str)
                 if len(line) > ROW_BYTES_MAX:
                     raise DataError(f"a row is longer than {ROW_BYTES_MAX >> 20} MiB")

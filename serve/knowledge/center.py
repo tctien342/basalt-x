@@ -494,8 +494,7 @@ class KnowledgeCenter:
             raise DataError(want["refused"])
         if doc["version"] and doc["commit"] == now["commit"] and (doc.get("prepared") or {}).get("sha") == (script or {}).get("sha"):
             return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
-        run = (lambda rows: self.scripts.run(script, rows, doing["cancel"].is_set)) if script else None
-        want, pages, told = ds.read(want, now["commit"], self.store.root, self.python, doing["cancel"].is_set, lambda n: doing.update(done=n, total=max(n, want["rows"])), run)
+        want, pages, told = ds.read(want, now["commit"], self.store.root, self.python, doing["cancel"].is_set, lambda n: doing.update(done=n, total=max(n, want["rows"])), self.scripts.lent(script))
         with self.lock:
             if self.store.get(ident) is None:                       # deleted meanwhile
                 return None

@@ -17,7 +17,7 @@ from contextlib import closing
 from itertools import islice
 from pathlib import Path
 
-from serve import ROOT, hf, prepare
+from serve import ROOT, aside, hf, prepare
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
 from serve.helper import Helper
@@ -555,7 +555,7 @@ class TrainCenter:
                         raise data_mod.DataError("the upload stopped early")
                     f.write(chunk)
                     left -= len(chunk)
-            got = data_mod.store_raw(folder, data_mod.read_rows(part, kind, self.python))
+            got = data_mod.store_raw(folder, [[str(part), kind]], self.python)
             if not got["raw_rows"]:
                 raise data_mod.DataError("the file holds no rows")
             (folder / "train.jsonl").unlink(missing_ok=True)
@@ -647,9 +647,7 @@ class TrainCenter:
                     data.update(script=script, prepared=self._through(folder, script, limit))
                 if (now := origin_mod.with_answers(data.get("origin"), data.get("prepared") or {})) is not None:
                     data["origin"] = now
-                got = data_mod.prepare(folder, _iter_lines(folder / ("made.jsonl" if script else "raw.jsonl")), mapping, limit=limit, eval_share=share,
-                                       max_len=job["config"]["max_len"], seed=job["config"]["seed"],
-                                       count_tokens=self._count, synthetic=st.read_lines(folder / "synthetic.jsonl"), made=bool(script))
+                got = self._split(folder, [folder / ("made.jsonl" if script else "raw.jsonl")], "synthetic.jsonl", job["config"], mapping=mapping, limit=limit, eval_share=share, made=bool(script))
                 data.update(got, mapping=None if script else mapping, limit=limit, eval_share=share, max_len=job["config"]["max_len"], preview=got.pop("examples"))
                 data.pop("examples", None)
                 return self._prepared(data)
@@ -662,19 +660,10 @@ class TrainCenter:
         of = [script["sha"], limit, raw.st_size, raw.st_mtime_ns]
         if (done := st.read_json(folder / "made.json")) and done["of"] == of and (folder / "made.jsonl").is_file():
             return done["told"]
-        dropped, kept, tmp = {}, 0, folder / "made.jsonl.tmp"
+        tmp = folder / "made.jsonl.tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as out, src.through(lambda rows: self.scripts.run(script, rows), _iter_lines(folder / "raw.jsonl"), dropped) as run:
-                for row in run:
-                    try:
-                        out.write(json.dumps({"messages": data_mod.made_messages(row), **({"by": row["by"]} if "by" in row else {})}, ensure_ascii=False) + "\n")
-                    except data_mod.DataError as exc:
-                        dropped[str(exc)] = dropped.get(str(exc), 0) + 1
-                        continue
-                    kept += 1
-                    if kept >= limit:
-                        break
-                told = {**run.told(), "dropped": dropped}
+            lent, served = self.scripts.lent(script)
+            told = aside.call("serve.train.sources:made", {"raw": str(folder / "raw.jsonl"), "out": str(tmp), "limit": limit, "lent": lent}, served)
             os.replace(tmp, folder / "made.jsonl")
         finally:
             tmp.unlink(missing_ok=True)
@@ -700,7 +689,7 @@ class TrainCenter:
         raw = self.store.folder(place["job"]) / "data" / "raw.jsonl"
         if data["source"] != "upload" or not raw.is_file():
             raise Conflict("choose a dataset or upload a file first")
-        with closing(_iter_lines(raw)) as rows:
+        with closing(st.iter_lines(raw)) as rows:
             return list(islice(rows, prepare.TRIED)), self._tried
 
     @staticmethod
@@ -727,17 +716,21 @@ class TrainCenter:
             self.store.update(ident, why=f"reading source {n} of {len(data['sources'])}: {source['repo']}")
             sources.append({**source, **src.fetch(source, folder, self.python, self.scripts)})
         self.store.update(ident, why="preparing the data")
-        got = data_mod.prepare(folder, src.rows(sources, folder), {"messages": "messages"}, limit=limit, eval_share=share,
-                               max_len=config["max_len"], seed=config["seed"], count_tokens=self._count,
-                               synthetic=st.read_lines(folder / "written.jsonl"), tag="source", made=True)
+        got = self._split(folder, [folder / src.files_of(s)[0] for s in sources], "written.jsonl", config, mapping={"messages": "messages"}, limit=limit, eval_share=share, tag="source", made=True)
         counts = got.pop("by_source")
         for i, source in enumerate(sources):
-            source.update(counts.get(i) or {"train": 0, "eval": 0})
+            source.update(counts.get(str(i)) or {"train": 0, "eval": 0})
             if not source["train"] + source["eval"]:
                 notes.append({"level": "warn", "message": f"{source['repo']}: none of its rows is used", "count": 1})
         preview, issues = got.pop("examples"), notes + got.pop("issues")
         return self._prepared({**data, **got, "sources": sources, "issues": issues, "preview": preview, "limit": limit, "eval_share": share,
                                "max_len": config["max_len"]})
+
+    def _split(self, folder: Path, files: list[Path], synthetic: str, config: dict, **how) -> dict:
+        """data.prepare over the rows of `files` and of `synthetic`, in a process of its own."""
+        model = getattr(self.svc.engine, "model_path", None)
+        return aside.call("serve.train.sources:split", {"folder": str(folder), "files": [str(f) for f in files], "synthetic": str(folder / synthetic), "model": model if isinstance(model, str) and model else None,
+                                                        "max_len": config["max_len"], "seed": config["seed"], **how}, {"count": self._count})
 
     def _count(self, text: str) -> int:
         return len(self.svc.tok.encode(text, parse_special=True))
@@ -745,7 +738,7 @@ class TrainCenter:
     def _samples(self, raw: Path, mapping, columns: list) -> list[dict]:
         """A few of the data's rows as chats, for the judge model."""
         out = []
-        for row in _iter_lines(raw):
+        for row in st.iter_lines(raw):
             try:
                 out.append({"messages": data_mod.to_messages(row, data_mod.check_mapping(mapping, columns))})
             except data_mod.DataError:
@@ -965,11 +958,3 @@ class TrainCenter:
 
 def _dumps(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=1, default=lambda x: None if isinstance(x, float) and math.isnan(x) else str(x))
-
-
-def _iter_lines(path):
-    if not os.path.isfile(path):
-        return
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            yield json.loads(line)

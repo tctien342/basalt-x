@@ -264,7 +264,7 @@ class Job(Base):
         data = self.wait_state(ident, "ready")["data"]
         self.assertEqual((data["train"] + data["eval"], data["prepared"]["in"], data["prepared"]["out"], data["script"]["sha"], data["mapping"]), (8, 14, 8, prepare.checksum(CHATS), None))
         self.assertTrue(data["preview"][0]["messages"][0]["content"].startswith("CÂU HỎI"))
-        with mock.patch.object(self.center.scripts, "run", side_effect=AssertionError("run again")):
+        with mock.patch.object(self.center.scripts, "lent", side_effect=AssertionError("run again")):
             self.center.prepare(ident, {"script": {"text": CHATS}, "eval_share": 0.1})
             self.wait_state(ident, "ready")
         self.center.prepare(ident, {"mapping": {"user": "question", "assistant": "answer"}})

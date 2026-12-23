@@ -13,11 +13,12 @@ import unicodedata
 from contextlib import closing, nullcontext
 from urllib.parse import urlencode
 
-from serve import hf, prepare
+from serve import aside, hf, prepare
 from serve.train import data as data_mod
 from serve.train import origin as origin_mod
 from serve.train.data import DataError
-from serve.train.store import Invalid, read_json, write_text
+from serve.train.store import Invalid, iter_lines, read_json, read_lines, write_text
+from serve.util.lazy import Lazy
 
 SOURCES_MAX = 8
 SOURCE_BYTES_MAX = 1 << 30          # the files of one source; decided from their sizes, before anything is downloaded
@@ -241,26 +242,13 @@ def _refused(row: dict, source: dict) -> tuple[str | None, list]:
     return None, messages
 
 
-def read_files(source: dict, folder, python: str):
-    """The rows of the leading files of a dataset's split ({"repo", "revision", "config", "split"}), SCAN_MAX at most. A file is in `folder` only while it is read."""
+def leading_parts(source: dict, folder):
+    """The leading files of a dataset's split ({"repo", "revision", "config", "split"}) as `data.hub_parts`."""
     info = data_mod.hub_dataset(source["repo"], source["revision"])
     files = _leading(data_mod.choose(info, source["config"], source["split"])[0][source["config"]][source["split"]])
     if shutil.disk_usage(folder).free < 4 * max(s for _, s in files) + (2 << 30):
         raise DataError("not enough free disk for this dataset")
-    read, budget = 0, SOURCE_BYTES_MAX
-    for i, (path, _) in enumerate(files):
-        kind = data_mod.file_type(path)
-        part = os.path.join(folder, f"source-part-{i}.{kind}")
-        try:
-            budget -= data_mod.download(source["repo"], source["revision"], path, part, budget)
-            for row in data_mod.read_rows(part, kind, python, SCAN_MAX - read):
-                read += 1
-                yield row
-        finally:
-            if os.path.exists(part):
-                os.unlink(part)
-        if read >= SCAN_MAX:
-            return
+    yield from data_mod.hub_parts(source["repo"], source["revision"], files, folder, SOURCE_BYTES_MAX)
 
 
 def through(run, rows, dropped: dict, filters: dict = {}):
@@ -279,14 +267,20 @@ def through(run, rows, dropped: dict, filters: dict = {}):
 
 def fetch(source: dict, folder, python: str, scripts=None) -> dict:
     """The source's first `limit` fitting rows into its file (unless it is there): {"read", "kept", "dropped": {why: rows}, "prepared": what its script did}. `scripts`: serve/prepare.py's."""
-    rows_file, done_file = (os.path.join(folder, n) for n in files_of(source))
-    if (done := read_json(done_file)) is not None:
+    if (done := read_json(os.path.join(folder, files_of(source)[1]))) is not None:
         return done
+    lent, served = scripts.lent(source["script"]) if source.get("script") else (None, {})
+    with closing(leading_parts(source, folder)) as parts:
+        return aside.call("serve.train.sources:_take", {"source": source, "folder": str(folder), "python": python, "lent": lent}, {"part": lambda: next(parts, None), **served})
+
+
+def _take(there, source: dict, folder: str, python: str, lent: dict | None) -> dict:
+    rows_file, done_file = (os.path.join(folder, n) for n in files_of(source))
     read, kept, dropped, columns = 0, 0, {}, set()
     tmp = rows_file + ".tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as out, closing(read_files(source, folder, python)) as got:
-            run = (lambda rows: scripts.run(source["script"], rows)) if source.get("script") else None
+        with open(tmp, "w", encoding="utf-8") as out, closing(data_mod.part_rows(there, python, SCAN_MAX)) as got:
+            run = prepare.runner(there, lent)
             with through(run, got, dropped, source["filters"]) as given:
                 for row in given:
                     if read < 200:
@@ -314,12 +308,36 @@ def fetch(source: dict, folder, python: str, scripts=None) -> dict:
     return done
 
 
-def rows(sources: list[dict], folder):
-    """Every source's rows in turn, each with the number of its source."""
-    for i, source in enumerate(sources):
-        with open(os.path.join(folder, files_of(source)[0]), encoding="utf-8") as f:
-            for line in f:
-                yield {**json.loads(line), "source": i}
+def made(there, raw: str, out: str, limit: int, lent: dict) -> dict:
+    """The script over the rows of `raw` into `out`, up to `limit` rows that hold: what it did. A step of serve/aside.py."""
+    dropped, kept = {}, 0
+    with open(out, "w", encoding="utf-8") as f, through(prepare.runner(there, lent), iter_lines(raw), dropped) as run:
+        for row in run:
+            try:
+                f.write(json.dumps({"messages": data_mod.made_messages(row), **({"by": row["by"]} if "by" in row else {})}, ensure_ascii=False) + "\n")
+            except DataError as exc:
+                dropped[str(exc)] = dropped.get(str(exc), 0) + 1
+                continue
+            kept += 1
+            if kept >= limit:
+                break
+        return {**run.told(), "dropped": dropped}
+
+
+def split(there, folder: str, files: list[str], synthetic: str, model: str | None, tag: str | None = None, **how) -> dict:
+    """`data.prepare` over the rows of `files` in turn, with a `tag` each with the number of its file. `model`: the model file whose tokenizer counts; without one the server does. A step of serve/aside.py."""
+    def rows():
+        for i, file in enumerate(files):
+            for row in iter_lines(file):
+                yield {**row, tag: i} if tag else row
+    if model:
+        from serve.engine.modelfile import ModelFile, tokenizer_files
+        from serve.server import tokenizer_of
+        tok = Lazy(lambda: tokenizer_of(tokenizer_files(ModelFile(model))))
+        count = lambda text: len(tok.get().encode(text, parse_special=True))
+    else:
+        count = lambda text: there("count", text)
+    return data_mod.prepare(folder, rows(), count_tokens=count, synthetic=read_lines(synthetic), tag=tag, **how)
 
 
 def _made(of: dict) -> dict:

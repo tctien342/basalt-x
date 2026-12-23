@@ -79,6 +79,15 @@ def read_json(path, default=None):
         return default
 
 
+def iter_lines(path):
+    """The rows of one of our own files, one by one; none when it is missing."""
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            yield json.loads(line)
+
+
 def read_lines(path) -> list[dict]:
     """The objects of a JSON-lines file; a missing file or a half-written line is skipped."""
     out = []

@@ -12,7 +12,7 @@ from contextlib import closing, nullcontext
 from itertools import chain, islice
 from urllib.parse import unquote, urlsplit
 
-from serve import hf, prepare
+from serve import aside, hf, prepare
 from serve.knowledge import corpus as cp
 from serve.knowledge import pages as pg
 from serve.train import data as data_mod
@@ -342,11 +342,24 @@ def look(want: dict, inspected: dict) -> dict:
             "samples": samples, "tried": taken and taken.told(), "why": (taken.wrong() if taken else NEEDS) or None}
 
 
-def read(want: dict, commit: str, folder, python: str, stop, at, run=None) -> tuple[dict, list[dict], dict | None]:
+def read(want: dict, commit: str, folder, python: str, stop, at, lent=(None, {})) -> tuple[dict, list[dict], dict | None]:
     """(what `want` becomes: with columns, shape and counts, the pages [{"key", "title", "text"}], what the script did) of `commit`. `stop()`: whether to end; `at(rows read)`;
-    `run(rows)`: the owner's script over them (serve/prepare.py), None without: then the columns count."""
+    `lent`: the owner's script over them (`Scripts.lent`), without one the columns count."""
+    pages = []
+
+    def halt() -> bool:
+        if stop():
+            raise DataError("stopped; the next check begins again")
+        return False
     source = {"repo": want["repo"], "revision": commit, "config": want["config"], "split": want["split"]}
-    with tempfile.TemporaryDirectory(prefix=".dataset-", dir=folder) as tmp, closing(sources.read_files(source, tmp, python)) as rows:
+    with tempfile.TemporaryDirectory(prefix=".dataset-", dir=folder) as tmp, closing(sources.leading_parts(source, tmp)) as parts:
+        want, told = aside.call("serve.knowledge.dataset:_read", {"want": want, "python": python, "lent": lent[0]}, {"part": lambda: next(parts, None), "at": at, "page": pages.append, **lent[1]}, halt)
+    return want, pages, told
+
+
+def _read(there, want: dict, python: str, lent: dict | None) -> tuple[dict, dict | None]:
+    run = prepare.runner(there, lent)
+    with closing(data_mod.part_rows(there, python, sources.SCAN_MAX)) as rows:
         first = list(islice(rows, EARLY))
         names = list(dict.fromkeys(k for row in first for k in row))
         columns = None if run else want["columns"] or guess(names)
@@ -358,9 +371,7 @@ def read(want: dict, commit: str, folder, python: str, stop, at, run=None) -> tu
         def every():
             for n, row in enumerate(chain(first, rows)):
                 if n % 100 == 0:
-                    at(n)
-                    if stop():
-                        raise DataError("stopped; the next check begins again")
+                    there("at", n)
                 yield row
         taken = Taken(columns, min(want["rows"], ROWS[shape_of(columns)]) if columns else want["rows"])
         with closing(run(prepare.ours(every(), taken.dropped))) if run else nullcontext(every()) as given:
@@ -372,7 +383,9 @@ def read(want: dict, commit: str, folder, python: str, stop, at, run=None) -> tu
         taken.end()
     if why := taken.wrong() or (None if taken.read else "it has no rows" if not run else NOTHING):
         raise DataError(why)
-    return {**want, "columns": columns, "shape": taken.shape, **taken.told()}, _pages(taken), told
+    for page in _pages(taken):                      # one by one: a long line would hold up the server that reads it
+        there("page", page)
+    return {**want, "columns": columns, "shape": taken.shape, **taken.told()}, told
 
 
 def prepared(pages: dict[str, dict], run) -> tuple[list[dict], dict]:

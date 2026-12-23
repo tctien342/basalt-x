@@ -16,6 +16,8 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
 - `data.py`: Hugging Face import and uploads to `data/raw.jsonl`, mapping to chat rows, checks, the train/eval split.
   Also the reads of the hub: the pinned revision, the card, its stated columns and rows.
   `read_parquet.py` runs as `python -I` in the trainer's venv (pyarrow is only there).
+- `../aside.py`: the steps that go over all rows (storing an upload or a dataset, a source, the script with its order and checks, checks and split; a knowledge source's dataset too) run in a process of their own,
+  because Python in the server would hold up the chats' streams. The server downloads the files one by one (the token stays with it), answers `ask()` and shows how far it is; rows stay in files. The process ends with its step, when it is stopped, and with the server.
 - `sources.py`: a set of 1-8 datasets (`data.source` `mix`): the hub search, the check of each source, its filtered rows in
   `data/source-<key>.jsonl` (kept while the source stays the same), and `provenance` for the test report.
 - `../prepare.py`: the owner's script instead of a mapping (below). `data/made.jsonl` holds what it made of `raw.jsonl`, with `made.json` (script, limit, the raw file): the same is not run again. In a set each dataset may have its own.
@@ -63,6 +65,7 @@ chat (`data/written.jsonl`): marked synthetic, never held out.
 
 - **Where it runs:** the jail of `serve/sandbox.py` (own user, no network, no host files), with limits of its own (`jail`): 512 MiB and one CPU a worker, the lowest CPU weight and `nice 19`. Only on a server started with `--mini-tools-python`, as root; otherwise the page says so.
 - **Speed:** worker processes (1-24, default 8) that stay for the whole run and take chunks of at most 64 rows. A JSON line each way: `{"row"}` in, `{"out"}` or `{"error"}` back; `print` goes to stderr. Results come in the order of the rows; nothing is shared between rows on purpose, and a worker may be started anew at any time.
+  What hands out the chunks is a process of its own (`../aside.py`); only a try and the pages of a source (2000 at most) are done in the server. Measured beside 100,000 rows with a stand-in engine and four streams of 100 tokens a second: 0.6 % slower, longest gap 14 ms (in the server it was 69 % and 2.4 s).
 - **Limits:** 10 s a row, then its worker is ended and goes on behind it; an hour for all; 4 MiB and 200 rows out of one; 32 KiB of script. A failing row is left out, counted and the first five are shown; more than 20 % (from 50 rows on) end the run.
 - **Our checks come after it** and it cannot switch them off: the shape of a chat, length, duplicates, the split. Rows that name Claude as their author never reach it; licence and origin stay the dataset's.
 - **The draft** (`/v1/scripts`, files in `<path>/scripts/`): one for each source, uploaded file or dataset (`hub_key`: configuration and split count), with a version; a write from an older one gets 409 and the present text. After a write by the chat's agent (`by: agent`) `before` holds the owner's text, until the owner writes: the same text to take the change, the old one to undo it. `try` runs it over 20 rows and keeps before, after and counts with the draft.
@@ -126,5 +129,5 @@ sources before anything is kept, and names every bad one in `errors` (`sources[1
 ## Tests
 
 `serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_settings.py`, `test_train_library.py`,
-`test_train_sources.py` (sets, search and origins against a fake hub), `test_prepare.py` (the script in the real sandbox: order, failing and endless rows, memory, network, drafts, a source and a job; `Ask`: against a stand-in model).
+`test_train_sources.py` (sets, search and origins against a fake hub), `test_prepare.py` (the script in the real sandbox: order, failing and endless rows, memory, network, drafts, a source and a job; `Ask`: against a stand-in model), `test_aside.py` (the process of its own: errors, stop, nothing left when the server is killed).
 The real hand-over needs the GPU: it is not covered by them.
