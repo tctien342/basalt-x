@@ -93,7 +93,7 @@ class Aside(unittest.TestCase):
     @need
     def test_nothing_is_left_of_a_script(self):
         """Stopped, and when the server is killed: neither the process nor the script's workers under it."""
-        lent, seen = {"script": ENDLESS, "venv": _SB.venv, "asks": False}, []
+        lent, seen = {"script": ENDLESS, "venv": _SB.venv, "asks": {}}, []
         def stop():
             seen[1:] = below(seen[0]) if seen else []
             return len(seen) > 2
