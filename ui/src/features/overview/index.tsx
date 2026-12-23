@@ -64,7 +64,7 @@ export default function OverviewPage() {
       <h1 className="sr-only">Overview</h1>
       <div className="grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_14rem] gap-4 p-4 xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
         <div className="col-span-2 grid gap-3">{lost}<Readings now={now} open /></div>
-        <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-14">
+        <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-16 [@media(max-height:55rem)]:gap-2.5">
           <RecentErrors className="shrink-0" />
           <Devices frame={frame} />
           <Experts frame={frame} />
@@ -253,7 +253,7 @@ function Experts({ frame }: { frame: Frame }) {
     <Panel title="Experts" note={short > 0 ? `${percent(all, r.total)} fit on the cards` : "All fit on the cards"} className="shrink-0">
       <Meter className="h-2" total={Math.max(all, r.total)} label={`Room for ${int(r.card0)} experts on card 0 and ${int(r.card1)} on card 1, of ${int(r.total)}`} parts={parts} />
       <div className="mt-2.5"><Legend items={[...parts.map((x) => ({ ...x, value: int(x.value) })), ...(map?.tier?.includes(2) ? [{ label: "Used from RAM", className: "bg-ram" }] : [])]} /></div>
-      {map?.tier?.length ? <p className="mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.</p> : null}
+      {map?.tier?.length ? <p className="lg:[@media(max-height:55rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.</p> : null}
     </Panel>
   )
 }
