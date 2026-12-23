@@ -862,6 +862,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             affinity = (adapter.get("lora", 0), prompt.system)
             if adapter.get("lweights"):
                 affinity += (adapter["lweights"],)
+            if adapter.get("packs"):
+                affinity += (adapter["packs"],)
             sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0,
                         "_affinity": affinity, **({"_mark": mark} if mark else {})}
             st = {}

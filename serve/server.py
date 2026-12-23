@@ -558,10 +558,20 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
         cache=Path(cfg["log"]).parent / "lora",
         pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"),
         engine_args=cfg.get("args"), skills=skills, files=cfg.get("lora_files"))
+    lib.packs = packs_of(lib, a.model)
     lib.writer = lora_writer_of(a, svc, lib, host, skills)
     lib.start_checks()
     lib.writer.start_backfill()
     return lib
+
+
+def packs_of(lib, model: str):
+    """The knowledge packs of a LoRA library's model (serve.engine.ple_packs); None for a model file without a Q8_0 n-gram table."""
+    from serve.engine import lora_audit, ple_pack_file, ple_packs
+    file = lora_audit.Pack(model)
+    if (file.tensors.get(ple_pack_file.TENSOR) or {}).get("type") != "Q8_0":
+        return None
+    return ple_packs.PackLibrary(lib, file)
 
 
 def lora_writer_of(a, svc, lib, host: str, skills):

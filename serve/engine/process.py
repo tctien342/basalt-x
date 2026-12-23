@@ -573,7 +573,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     if self.proc is proc:
                         cache_q.put(line)
                     continue
-                if line.startswith(("LORA ", "ERR LORA:")):   # the answer to a LORA command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
+                if line.startswith(("LORA ", "ERR LORA:", "PLEPACK ", "ERR PLEPACK:")):   # the answer to a LORA or PLEPACK command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
                     if self.proc is proc:
                         lora_q.put(line)
                     continue
@@ -866,6 +866,13 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         "The LoRA adapter pool"): the line goes over stdin like CACHE CLEAR, so neither the service FIFO nor the control lines are held,
         and the pump takes the answer. The reply is ONE line, `LORA ` stripped, as a one-item list: `{...}` (the status) or `OK ...`.
         One at a time. The engine's refusal (`ERR LORA: <why>`) is a ValueError; TimeoutError when it did not answer in time."""
+        return [self._library_command("LORA", command, timeout)]
+
+    def pack_command(self, command: str, timeout: float = 30.0) -> str:
+        """A PLEPACK command (knowledge packs: serve/engine/ple_packs.py), as `lora_command`: `{...}` (the status) or `OK ...`."""
+        return self._library_command("PLEPACK", command, timeout)
+
+    def _library_command(self, word: str, command: str, timeout: float) -> str:
         if not self.alive():
             raise EngineDied("the engine is not running")
         if self.asleep:                                   # its process is suspended: the command would not be read
@@ -886,9 +893,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             if line is None:
                 raise EngineDied("the engine ended")
             text = line.strip()
-            if text.startswith("ERR LORA:"):
-                raise ValueError(text[len("ERR LORA:"):].strip() or "the engine refused the LORA command")
-            return [text[5:].strip()]
+            if text.startswith(f"ERR {word}:"):
+                raise ValueError(text[len(f"ERR {word}:"):].strip() or f"the engine refused the {word} command")
+            return text[len(word) + 1:].strip()
 
     def set_command(self, command: str, timeout: float = 120.0) -> str:
         """A `SET` or `EXPERTS` line (src/program/serve/README.md; INFO `settings=1`, `matrix=1`): it goes over stdin like
