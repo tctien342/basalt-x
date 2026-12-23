@@ -164,6 +164,15 @@ class Flow(unittest.TestCase):
                 self.run, self.shown = run, run.shown()
         return [row for *_, row in self.got]
 
+    def test_a_run_says_when_no_more_rows_were_wanted(self):
+        self.go([self.ADD], [{"n": n} for n in range(300)], False)
+        self.assertNotIn("enough", self.run.told())
+        with closing(self.scripts.run(blocks.checked({"blocks": [self.ADD]}), [{"n": n} for n in range(5000)])) as run:
+            items = run.items()
+            next(items)
+            items.close()
+        self.assertTrue(run.told()["enough"])
+
     def test_rows_go_through_all_of_them_in_order(self):
         rows = [{"n": n} for n in range(400)]
         self.assertEqual(self.go([self.ADD, self.ODD, self.ONCE], rows, False), [{"n": 1, "a": 2}, {"n": 3, "a": 4}])

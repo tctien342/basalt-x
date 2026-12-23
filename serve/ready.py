@@ -1,9 +1,12 @@
 """Ready-made code blocks (serve/blocks.py): the usual steps between a source and the training, as text that the owner opens and changes. A line NAME = value at the top of a block
-is a setting: the page shows it as a field. COLUMN is filled in with a column of the rows at hand. Each works on any row and leaves the columns it does not name as they are; those with
+is a setting: the page shows it as a field. COLUMN is filled in with a column of the rows at hand. A column may hold the turns of a chat. Each works on any row and leaves the columns it does not name as they are; those with
 a "for" make what a pack or an adapter takes. serve/tests/test_ready.py runs every one of them."""
 from __future__ import annotations
 
-# "group": what it is for on the page. "for": only there. "batch": rows at a time, 0 all; without it a row at a time.
+import json
+import re
+
+# "group": what it is for on the page. "for": only there. "batch": rows at a time, 0 all; without it a row at a time. "asks": limits other than the usual.
 READY = [
     {"id": "facts", "name": "Make facts", "group": "Shape", "for": "pack", "what": "Three columns become a fact: the name that wakes it, a question with that name in it, a short answer", "text": '''SUBJECT = "title"
 QUESTION = "Who wrote {title}?"  # with columns in braces
@@ -46,13 +49,21 @@ def prepare(row):
 COLUMN = "text"
 LINKS = True  # take links out too
 
-def prepare(row):
-    text = html.unescape(re.sub(r"<[^<>]{1,300}>", " ", str(row.get(COLUMN) or "")))
+def each(value, change):                            # a text, or every turn of a chat
+    if isinstance(value, list):
+        return [{**m, k: change(str(m[k]))} for m in value for k in ("content", "value") if m.get(k)]
+    return change(str(value or ""))
+
+def clean(text):
+    text = html.unescape(re.sub(r"<[^<>]{1,300}>", " ", text))
     if LINKS:
         text = re.sub(r"https?://\\S+", "", text)
     text = re.sub(r"[^\\S\\n]+", " ", text)
     text = re.sub(r" ?\\n ?", "\\n", text)
-    return {**row, COLUMN: re.sub(r"\\n{3,}", "\\n\\n", text).strip()}
+    return re.sub(r"\\n{3,}", "\\n\\n", text).strip()
+
+def prepare(row):
+    return {**row, COLUMN: each(row.get(COLUMN), clean)}
 '''},
     {"id": "cut", "name": "Cut into pieces", "group": "Shape", "what": "A long text becomes several rows, cut between paragraphs", "text": '''COLUMN = "text"
 MOST = 4000  # characters of a piece
@@ -69,12 +80,96 @@ def prepare(row):
         piece = f"{piece}\\n\\n{para}" if piece else para
     return [{**row, COLUMN: p.strip()} for p in parts + [piece] if p.strip()]
 '''},
+    {"id": "template", "name": "Write from columns", "group": "Shape", "what": "A new column from others, with their names in braces", "text": '''INTO = "text"
+AS = "{title}\\n\\n{text}"  # columns in braces
+
+def prepare(row):
+    return {**row, INTO: AS.format_map({k: "" if v is None else v for k, v in row.items()})}
+'''},
+    {"id": "part", "name": "Take a part out", "group": "Shape", "what": "What a regular expression finds in a text becomes a column of its own", "text": '''import re
+
+COLUMN = "text"
+PATTERN = "(?s)#### *(.+)"  # what stands in the brackets is taken
+INTO = "answer"
+NEEDED = True  # leave out rows without it
+
+def prepare(row):
+    found = re.search(PATTERN, str(row.get(COLUMN) or ""))
+    if not found:
+        return None if NEEDED else row
+    return {**row, INTO: found.group(1 if found.re.groups else 0).strip()}
+'''},
+    {"id": "unpack", "name": "A row for each entry", "group": "Shape", "what": "A column with a list becomes as many rows; entries with names become columns", "text": '''import json
+
+COLUMN = "text"
+
+def prepare(row):
+    value = row.get(COLUMN)
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:                          # no list in it: its lines
+            value = [line for line in value.split("\\n") if line.strip()]
+    rest = {k: v for k, v in row.items() if k != COLUMN}
+    return [{**rest, **x} if isinstance(x, dict) else {**rest, COLUMN: x} for x in (value if isinstance(value, list) else [value])][:200]
+'''},
+    {"id": "private", "name": "Hide personal data", "group": "Shape", "what": "Mail addresses, phone numbers, network addresses and keys are replaced by a word", "text": '''import re
+
+COLUMN = "text"
+
+HIDE = [
+    (r"[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "[email]"),
+    (r"\\b(?:sk|hf|ghp|gho|xox[bp])[-_][A-Za-z0-9_-]{16,}", "[key]"),
+    (r"\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b", "[address]"),
+    (r"(?<![\\w.])\\+?\\d{1,3}?[ .-]?\\(?\\d{2,4}\\)?(?:[ .-]\\d{2,4}){2,4}(?![\\w.])", lambda m: "[phone]" if sum(map(str.isdigit, m[0])) > 8 else m[0]),   # a date has 8
+]
+
+def each(value, change):                            # a text, or every turn of a chat
+    if isinstance(value, list):
+        return [{**m, k: change(str(m[k]))} for m in value for k in ("content", "value") if m.get(k)]
+    return change(str(value or ""))
+
+def hide(text):
+    for pattern, word in HIDE:
+        text = re.sub(pattern, word, text)
+    return text
+
+def prepare(row):
+    return {**row, COLUMN: each(row.get(COLUMN), hide)}
+'''},
+    {"id": "system", "name": "Set the system text", "group": "Shape", "for": "lora", "what": "Every chat begins with this text, or with none", "text": '''TEXT = "You are a helpful assistant."  # empty: none
+ONLY_MISSING = False  # leave those that have one
+
+def prepare(row):
+    turns = row["messages"]
+    had = [m for m in turns if m.get("role") == "system"]
+    if had and ONLY_MISSING:
+        return row
+    rest = [m for m in turns if m.get("role") != "system"]
+    return {**row, "messages": ([{"role": "system", "content": TEXT}] if TEXT else []) + rest}
+'''},
+    {"id": "turns", "name": "Shorten chats", "group": "Shape", "for": "lora", "what": "Keeps the first questions with their answers, so that long chats do not fill everything", "text": '''MOST = 3  # questions
+
+def prepare(row):
+    out, asked = [], 0
+    for m in row["messages"]:
+        asked += m.get("role") == "user"
+        if asked > MOST:
+            break
+        out.append(m)
+    while out and out[-1].get("role") != "assistant":
+        out.pop()                                   # a chat ends with an answer
+    return {**row, "messages": out} if len(out) > 1 else None
+'''},
     {"id": "length", "name": "Filter by length", "group": "Choose", "what": "Leaves out texts that are too short or too long", "text": '''COLUMN = "text"
 LEAST = 50  # characters
 MOST = 8000
 
+def text_of(value):                                 # a text, or the turns of a chat
+    return "\\n".join(str(m.get("content", m.get("value")) or "") for m in value) if isinstance(value, list) else str(value or "")
+
 def prepare(row):
-    return row if LEAST <= len(str(row.get(COLUMN) or "").strip()) <= MOST else None
+    return row if LEAST <= len(text_of(row.get(COLUMN)).strip()) <= MOST else None
 '''},
     {"id": "pattern", "name": "Filter by pattern", "group": "Choose", "what": "Keeps or leaves out rows whose text matches a regular expression", "text": '''import re
 
@@ -82,9 +177,30 @@ COLUMN = "text"
 PATTERN = "(?i)as an ai language model"  # a regular expression
 KEEP = False  # on: only those that match
 
+def text_of(value):                                 # a text, or the turns of a chat
+    return "\\n".join(str(m.get("content", m.get("value")) or "") for m in value) if isinstance(value, list) else str(value or "")
+
 def prepare(row):
-    found = re.search(PATTERN, str(row.get(COLUMN) or "")) is not None
+    found = re.search(PATTERN, text_of(row.get(COLUMN))) is not None
     return row if found == KEEP else None
+'''},
+    {"id": "value", "name": "Filter by value", "group": "Choose", "what": "Keeps rows whose column is one of these values, or lies in a range", "text": '''COLUMN = "category"
+IS = ""  # values with commas between; empty: any
+LEAST = ""  # a number, or empty
+MOST = ""
+
+def prepare(row):
+    value = row.get(COLUMN)
+    if IS and str(value).strip().lower() not in [v.strip().lower() for v in IS.split(",")]:
+        return None
+    if LEAST or MOST:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if LEAST and number < float(LEAST) or MOST and number > float(MOST):
+            return None
+    return row
 '''},
     {"id": "language", "name": "Filter by language", "group": "Choose", "what": "Keeps one language, told by its script or its commonest words", "text": '''import re, unicodedata
 
@@ -109,16 +225,22 @@ def language(text):
     score = sorted((sum(w in set(common.split()) for w in words), name) for name, common in WORDS.items())
     return score[-1][1] if score[-1][0] >= max(1, 0.04 * len(words)) and score[-1][0] > score[-2][0] else None
 
+def text_of(value):                                 # a text, or the turns of a chat
+    return "\\n".join(str(m.get("content", m.get("value")) or "") for m in value) if isinstance(value, list) else str(value or "")
+
 def prepare(row):
-    text = unicodedata.normalize("NFC", str(row.get(COLUMN) or "")[:4000])
+    text = unicodedata.normalize("NFC", text_of(row.get(COLUMN))[:4000])
     return row if language(text) == LANGUAGE else None
 '''},
     {"id": "doubles", "name": "Remove doubles", "group": "Choose", "batch": 0, "what": "Of rows with the same text, whatever its spaces and capitals, the first stays", "text": '''COLUMN = "text"  # empty: the whole row
 
+def text_of(value):                                 # a text, or the turns of a chat
+    return "\\n".join(str(m.get("content", m.get("value")) or "") for m in value) if isinstance(value, list) else str(value or "")
+
 def prepare_rows(rows):
     seen, out = set(), []
     for row in rows:
-        text = str(row.get(COLUMN) if COLUMN else sorted(row.items()))
+        text = text_of(row.get(COLUMN)) if COLUMN else str(sorted(row.items()))
         key = " ".join(text.lower().split())
         if key not in seen:
             seen.add(key)
@@ -130,10 +252,13 @@ def prepare_rows(rows):
 COLUMN = "text"
 SAME = 0.7  # share of groups of four words, from 0 to 1
 
+def text_of(value):                                 # a text, or the turns of a chat
+    return "\\n".join(str(m.get("content", m.get("value")) or "") for m in value) if isinstance(value, list) else str(value or "")
+
 def prepare_rows(rows):
     where, sizes, out = {}, [], []
     for row in rows:
-        words = re.findall(r"\\w+", str(row.get(COLUMN) or "").lower())
+        words = re.findall(r"\\w+", text_of(row.get(COLUMN)).lower())
         groups = {tuple(words[i:i + 4]) for i in range(max(1, len(words) - 3))}
         shared = {}
         for g in groups:
@@ -187,36 +312,96 @@ def prepare_rows(rows):
                 one[k] = f"{one[k]}{BETWEEN}{v}"
     return list(out.values())
 '''},
-    {"id": "translate", "name": "Translate", "group": "Ask a model", "what": "A model puts a column into another language", "text": '''COLUMN = "text"
+    {"id": "shuffle", "name": "Shuffle", "group": "Choose", "batch": 0, "what": "Puts the rows in another order, always the same one", "text": '''import random
+
+SEED = 1
+
+def prepare_rows(rows):
+    return random.Random(SEED).sample(rows, len(rows))
+'''},
+    {"id": "translate", "name": "Translate", "group": "Ask a model", "what": "A model puts a column into another language", "asks": {"row": 20, "run": 5000}, "text": '''COLUMN = "text"
 LANGUAGE = "Vietnamese"
 
-def prepare(row):
-    text = str(row.get(COLUMN) or "")[:8000]
-    if not text.strip():
-        return None
-    said = ask(
-        f"Translate the text into {LANGUAGE}. Keep names, numbers, code and line breaks. Only the translation, nothing else.\\n\\n{text}",
+def each(value, change):                            # a text, or every turn of a chat
+    if isinstance(value, list):
+        return [{**m, k: change(str(m[k]))} for m in value for k in ("content", "value") if m.get(k)]
+    return change(str(value or ""))
+
+def translate(text):
+    return ask(
+        f"Translate the text into {LANGUAGE}. Keep names, numbers, code and line breaks. Only the translation, nothing else.\\n\\n{text[:8000]}",
         max_tokens=4000,
     )
-    return {**row, COLUMN: said}
-'''},
-    {"id": "rewrite", "name": "Rewrite", "group": "Ask a model", "what": "A model writes a column anew, the way you say", "text": '''COLUMN = "text"
-HOW = "in plain, short sentences, with nothing added"
 
 def prepare(row):
-    text = str(row.get(COLUMN) or "")[:8000]
-    if not text.strip():
+    return {**row, COLUMN: each(row[COLUMN], translate)} if str(row.get(COLUMN) or "").strip() else None
+'''},
+    {"id": "rewrite", "name": "Rewrite", "group": "Ask a model", "what": "A model writes a column anew, the way you say", "asks": {"row": 20, "run": 5000}, "text": '''COLUMN = "text"
+HOW = "in plain, short sentences, with nothing added"
+
+def rewrite(text):
+    return ask(f"Write this text anew {HOW}. Only the new text, nothing else.\\n\\n{text[:8000]}", max_tokens=4000)
+
+def prepare(row):
+    value = row.get(COLUMN)
+    if not str(value or "").strip():
         return None
-    return {**row, COLUMN: ask(f"Write this text anew {HOW}. Only the new text, nothing else.\\n\\n{text}", max_tokens=4000)}
+    if isinstance(value, list):                     # of a chat only the answers
+        return {**row, COLUMN: [{**m, "content": rewrite(m["content"])} if m.get("role") == "assistant" else m for m in value]}
+    return {**row, COLUMN: rewrite(str(value))}
 '''},
     {"id": "judge", "name": "Keep what a model approves", "group": "Ask a model", "what": "A model reads each row and says yes or no to your question", "text": '''COLUMN = "text"
 QUESTION = "Is this text complete, correct and useful to learn from?"
 
 SAYS = {"type": "object", "properties": {"why": {"type": "string"}, "yes": {"type": "boolean"}}, "required": ["why", "yes"], "additionalProperties": False}
 
+def text_of(value):                                 # a text, or the turns of a chat
+    return "\\n".join(str(m.get("content", m.get("value")) or "") for m in value) if isinstance(value, list) else str(value or "")
+
 def prepare(row):
-    said = ask(f"{QUESTION} Say why in one short sentence, then yes or no.\\n\\n{str(row.get(COLUMN) or '')[:8000]}", schema=SAYS, max_tokens=300)
+    said = ask(f"{QUESTION} Say why in one short sentence, then yes or no.\\n\\n{text_of(row.get(COLUMN))[:8000]}", schema=SAYS, max_tokens=300)
     return row if said["yes"] else None
+'''},
+    {"id": "label", "name": "Label by a model", "group": "Ask a model", "what": "A model puts each row into one of your groups; Balance or Filter by value can then use them", "text": '''COLUMN = "text"
+LABELS = "easy, hard"  # with commas between
+INTO = "category"
+
+NAMES = [x.strip() for x in LABELS.split(",") if x.strip()]
+SAYS = {"type": "object", "properties": {"label": {"type": "string", "enum": NAMES}}, "required": ["label"], "additionalProperties": False}
+
+def text_of(value):                                 # a text, or the turns of a chat
+    return "\\n".join(str(m.get("content", m.get("value")) or "") for m in value) if isinstance(value, list) else str(value or "")
+
+def prepare(row):
+    said = ask(f"Which of these fits the text best: {', '.join(NAMES)}?\\n\\n{text_of(row.get(COLUMN))[:8000]}", schema=SAYS, max_tokens=100)
+    return {**row, INTO: said["label"]}
+'''},
+    {"id": "score", "name": "Keep the best by a model", "group": "Ask a model", "what": "A model gives each row 1 to 5 points; those below your limit are left out", "text": '''COLUMN = "text"
+FOR = "how clear, correct and complete it is"
+LEAST = 4  # points of 5
+
+SAYS = {"type": "object", "properties": {"why": {"type": "string"}, "points": {"type": "integer", "minimum": 1, "maximum": 5}}, "required": ["why", "points"], "additionalProperties": False}
+
+def text_of(value):                                 # a text, or the turns of a chat
+    return "\\n".join(str(m.get("content", m.get("value")) or "") for m in value) if isinstance(value, list) else str(value or "")
+
+def prepare(row):
+    said = ask(f"Give this text 1 to 5 points for {FOR}. Say why in one short sentence, then the points.\\n\\n{text_of(row.get(COLUMN))[:8000]}", schema=SAYS, max_tokens=300)
+    return {**row, "points": said["points"]} if said["points"] >= LEAST else None
+'''},
+    {"id": "other-ways", "name": "More ways to ask", "group": "Ask a model", "what": "A model words the question anew; every wording becomes a row with the same answer", "text": '''COLUMN = "question"  # or a chat: its first question
+WAYS = 3
+
+SAYS = {"type": "object", "properties": {"questions": {"type": "array", "items": {"type": "string"}, "maxItems": 10}}, "required": ["questions"], "additionalProperties": False}
+
+def prepare(row):
+    value = row[COLUMN]
+    first = next((n for n, m in enumerate(value) if m.get("role") == "user"), None) if isinstance(value, list) else None
+    text = str(value if first is None else value[first]["content"])
+    said = ask(f"Word this in {WAYS} other ways that ask for the same. Keep every name as it is spelt.\\n\\n{text[:4000]}", schema=SAYS)["questions"][:WAYS]
+    if first is None:
+        return [row] + [{**row, COLUMN: q} for q in said]
+    return [row] + [{**row, COLUMN: [{**m, "content": q} if n == first else m for n, m in enumerate(value)]} for q in said]
 '''},
     {"id": "ask-facts", "name": "Ask for a fact", "group": "Ask a model", "for": "pack", "what": "A model puts one question about a text, with a short answer", "text": '''COLUMN = "text"
 SUBJECT = "title"  # the name that must stand in the question
@@ -259,6 +444,31 @@ def prepare_rows(rows):
     return rows
 '''},
 ]
+
+
+# flows to begin from: blocks one after the other, with the settings that are other than theirs
+FLOWS = [
+    {"name": "Tidy up chats", "for": "lora", "blocks": [("clean", {"COLUMN": "messages"}), ("length", {"COLUMN": "messages"}), ("near", {"COLUMN": "messages"}), ("held", {})]},
+    {"name": "Chats from long texts", "for": "lora", "blocks": [("cut", {}), ("ask-chats", {}), ("judge", {"COLUMN": "messages", "QUESTION": "Does the answer fit the question, and is it complete?"}), ("near", {"COLUMN": "messages"})]},
+    {"name": "Chats in another language", "for": "lora", "blocks": [("translate", {"COLUMN": "messages"}), ("language", {"COLUMN": "messages", "LANGUAGE": "vi"}), ("near", {"COLUMN": "messages"})]},
+    {"name": "Facts from long texts", "for": "pack", "blocks": [("cut", {}), ("ask-facts", {}), ("doubles", {"COLUMN": "question"})]},
+    {"name": "Tidy up pages", "for": "pack", "blocks": [("clean", {}), ("length", {"MOST": 100000}), ("near", {})]},
+]
+
+
+def with_settings(text: str, some: dict) -> str:
+    """A block's text with other values in its lines NAME = value."""
+    for name, value in some.items():
+        text, n = re.subn(rf"(?m)^{name} = .*?(?=  #|$)", lambda _: f"{name} = {json.dumps(value, ensure_ascii=False) if isinstance(value, str) else repr(value)}", text)
+        if n != 1:
+            raise ValueError(name)
+    return text
+
+
+def flows(kind: str) -> list[dict]:
+    """The ready-made flows, as the owner's own ones are (Scripts.save_flow), without an id: they cannot be removed."""
+    by = {b["id"]: b for b in READY}
+    return [{"name": f["name"], "blocks": [{"name": (b := by[i])["name"], "text": with_settings(b["text"], some), "workers": 8, **{k: b[k] for k in ("batch", "asks") if k in b}} for i, some in f["blocks"]]} for f in FLOWS if f["for"] == kind]
 
 
 def of(kind: str) -> list[dict]:

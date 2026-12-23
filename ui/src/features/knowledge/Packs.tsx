@@ -15,7 +15,7 @@ import { bytes, int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { Names, useDo } from "./bits"
 import { count, type SourceDetail } from "./domain"
-import { changed, hitText, learntText, MAX_STRENGTH, missedOf, onFor, originText, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type Pack, type PacksData, type Shared } from "./packData"
+import { changed, hitText, learntText, MAX_STRENGTH, missedOf, onFor, originText, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type Pack, type PacksData, type Shared, packFrom } from "./packData"
 
 let loading = false
 export const usePacks = () => usePoll("knowledge-packs", async () => {
@@ -154,7 +154,7 @@ function ImportDialog({ onClose, refresh }: { onClose(): void; refresh(): void }
 
 /** On a source's page: the pack that was made from it. */
 export function PackOf({ source }: { source: string }) {
-  const { data } = usePacks(), found = Object.entries(data?.packs ?? {}).find(([id, p]) => p.origin?.source === source || (id === source && p.origin?.type === "trained"))
+  const { data } = usePacks(), found = packFrom(data?.packs, source)
   if (!data || !found) return null
   const [id, pack] = found, last = pack.versions?.at(-1), newer = last && last.version !== pack.version ? last : null
   return (
