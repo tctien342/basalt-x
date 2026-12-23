@@ -232,8 +232,8 @@ class Curator:
         """(inbox number, verdict for Notes.curate) of one reply entry, or None when it is not valid for an undecided
         note: accept needs valid normalised fields, no retired category and no global category for a note written
         elsewhere (a tag that is not valid is dropped; an alias is resolved by the store); merge needs a
-        target among the note's shown neighbours (and no global target for a note written elsewhere) and valid text; a
-        reject needs a short why."""
+        target among the note's shown neighbours (and no global target for a note written elsewhere) and a text and title
+        within the store's bounds; a reject needs a short why."""
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"].strip().lower().startswith("inbox#"):
             return None
         iid = store_mod.inbox_id(entry["id"])
@@ -259,13 +259,11 @@ class Curator:
                 return None
             if shown[target].split("#", 1)[0] == store_mod._GLOBAL and raw["category"] != store_mod._GLOBAL:
                 return None
-            text, title = entry.get("text"), entry.get("title")
-            if not isinstance(text, str) or not text.strip() or (title is not None and not isinstance(title, str)):
+            try:                             # the store's bounds: it would turn a text that is too long into a rejected note
+                c = store_mod.Notes.clean_item({"category": raw["category"], "text": entry.get("text"), "title": entry.get("title")})
+            except store_mod._Refuse:
                 return None
-            out = {**d, "action": "merge", "into": shown[target], "text": text.strip()}
-            if title is not None and title.strip():
-                out["title"] = title
-            return iid, out
+            return iid, {**d, "action": "merge", "into": shown[target], "text": c["text"], **({"title": c["title"]} if entry.get("title") else {})}
         if action == "reject":
             why = entry.get("why")
             if not isinstance(why, str) or not why.strip() or len(why.strip()) > store_mod.MAX_REASON:
