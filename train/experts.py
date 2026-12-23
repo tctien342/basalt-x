@@ -18,6 +18,7 @@ import torch
 from train.experts_torch import together
 
 LIBRARY = Path(__file__).resolve().parents[1] / "bin" / "libbasalt_train.so"
+AHEAD = 96                                     # Card::kAhead (src/train/experts_card.hpp)
 
 
 def _library(path) -> C.CDLL:
@@ -26,7 +27,7 @@ def _library(path) -> C.CDLL:
     for name, res, args in (
             ("bt_open", p, (C.c_char_p, i, q, q, C.c_char_p, C.c_size_t)), ("bt_close", None, (p,)), ("bt_ram", i, (p, C.c_char_p)), ("bt_error", C.c_char_p, (p,)),
             ("bt_shape", i, (p, p)), ("bt_layer", i, (p, q, p)), ("bt_attach", i, (p, i, p, p)), ("bt_release", i, (p,)),
-            ("bt_forward", i, (p, q, q, q, p, p, p, p, i)), ("bt_backward", i, (p, q, q, q, p, p, p, p, p, p, i)),
+            ("bt_forward", i, (p, q, q, q, p, p, p, p, i, q)), ("bt_backward", i, (p, q, q, q, p, p, p, p, p, p, i, q)),
             ("bt_weights", i, (p, q, q, p, p)), ("bt_stats", i, (p, p, i)), ("bt_guard", None, (C.c_double,)), ("bt_beat", None, (i,))):
         fn = getattr(lib, name)
         fn.restype, fn.argtypes = res, args
@@ -86,8 +87,8 @@ class Experts:
             raise RuntimeError(self.lib.bt_error(self.handle).decode(errors="replace"))
 
     def room(self) -> int:
-        """Bytes a card needs for the calls beside its experts (measured: 0.36 GiB at 4,096 tokens, 0.44 at 8,192)."""
-        return (290 << 20) + 20 * self.max_tokens * 1024
+        """Bytes a card needs for the calls beside its experts (measured: 0.36 GiB at 4,096 tokens, 0.44 at 8,192) and for those streamed ahead."""
+        return (290 << 20) + 20 * self.max_tokens * 1024 + AHEAD * max(l[2] for l in self.layers)
 
     def place(self, budgets, order: np.ndarray) -> np.ndarray:
         """home [layers, experts]: the card index of each expert or -1. Takes `order` ((layer, expert) pairs, the most used first) while the
@@ -129,20 +130,20 @@ class Experts:
 
     @torch.no_grad()
     def forward(self, layer: int, ids: list, weights: list, x: list, then: int = -1) -> list:
-        return together(lambda *a: (self._forward(layer, *a),), ids, weights, x)[0]
+        return together(lambda *a: (self._forward(layer, then, *a),), ids, weights, x)[0]
 
     @torch.no_grad()
     def backward(self, layer: int, ids: list, weights: list, x: list, g_y: list, then: int = -1) -> list:
-        return together(lambda *a: self._backward(layer, *a), ids, weights, x, g_y)
+        return together(lambda *a: self._backward(layer, then, *a), ids, weights, x, g_y)
 
-    def _forward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    def _forward(self, layer: int, then: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         i, w, xs = self._inputs(ids, weights, x)
         y = torch.empty_like(xs)
         _wait(x)
-        self._check(self.lib.bt_forward(self.handle, layer, *ids.shape, i.data_ptr(), w.data_ptr(), xs.data_ptr(), y.data_ptr(), _device(x)))
+        self._check(self.lib.bt_forward(self.handle, layer, *ids.shape, i.data_ptr(), w.data_ptr(), xs.data_ptr(), y.data_ptr(), _device(x), then))
         return y.to(x.dtype)
 
-    def _backward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor, g_y: torch.Tensor):
+    def _backward(self, layer: int, then: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor, g_y: torch.Tensor):
         i, w, xs = self._inputs(ids, weights, x)
         gs = _rows(g_y)
         if gs.shape != xs.shape or gs.device != xs.device:
@@ -150,7 +151,7 @@ class Experts:
         g_x, g_w = torch.empty_like(xs), torch.empty_like(w)
         _wait(x)
         self._check(self.lib.bt_backward(self.handle, layer, *ids.shape, i.data_ptr(), w.data_ptr(), xs.data_ptr(), gs.data_ptr(),
-                                         g_x.data_ptr(), g_w.data_ptr(), _device(x)))
+                                         g_x.data_ptr(), g_w.data_ptr(), _device(x), then))
         return g_x.to(x.dtype), g_w.to(weights.device, weights.dtype)
 
     def weights(self, layer: int, expert: int) -> tuple[np.ndarray, np.ndarray]:

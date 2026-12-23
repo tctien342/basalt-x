@@ -49,6 +49,13 @@ public:
 
     int device() const { return device_; }
     bool resident(int64_t layer, int64_t expert) const;
+    /// Experts of one layer a card takes ahead of the layer's call: about what comes in while the dense part before it computes.
+    static constexpr int64_t kAhead = 96;
+    /// After a call and `arrive(-1)`: starts to stream `experts` of `layer` (at most kAhead) for the call that comes next.
+    void ahead(int64_t layer, const std::vector<int32_t>& experts);
+    /// Before a call on `layer`: with these experts on their way they are resident for it, whether they have come or not - so the call's path
+    /// does not depend on the time - and those without rows (`start` as in rows_by_token) are left out.  Else ends that streaming.
+    void arrive(int64_t layer, const std::vector<int32_t>& start);
     /// Bytes a second its resident experts came in at, by the path streamed experts take; 0 when they were too few to tell.
     double load_rate() const { return load_rate_; }
 

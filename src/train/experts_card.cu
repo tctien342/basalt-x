@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -225,6 +226,22 @@ static std::vector<int> cpus_near(int device) {
     return cpus;
 }
 
+// The experts streamed ahead of their layer's call.
+struct Next {
+    int64_t layer = -1;                // -1: none
+    uint64_t epoch = 0;                // of the RAM copy they are read from
+    std::vector<int32_t> experts;      // in the order they come; expert i goes to place i of the room
+    std::vector<uint8_t> wanted;       // [n_expert], once `called`
+    std::atomic<bool> called{false}, stop{false};
+    std::mutex mu;
+    std::condition_variable cv;
+    int64_t queued = 0;                // the copies of so many are queued, or left out
+    bool ended = false;
+    double seconds = 0;
+    int64_t bytes = 0;
+    std::future<void> job;
+};
+
 struct Card::Impl {
     const Pack& pack;
     int64_t N, F, max_tokens, max_rows;
@@ -248,6 +265,9 @@ struct Card::Impl {
     size_t meta_words = 0;
     uint8_t *slot = nullptr, *slot_host = nullptr;        // [kSlots][kGroup][blob_max]
     cudaEvent_t copied[kSlots] = {}, used[kSlots] = {}, packed[2] = {};
+    Next next;
+    uint8_t* room = nullptr;           // [kAhead][blob_max]: the experts streamed ahead
+    cudaEvent_t landed[kAhead / kGroup] = {};
     ThreadPool readers;
 
     Impl(const Pack& p, int device) : pack(p), near(cpus_near(device)), dev_id(device), readers(kReaders, near) {}
@@ -279,6 +299,8 @@ struct Card::Impl {
         if (bad && report) std::rethrow_exception(bad);
     }
     void free_all() {
+        next.stop = true;
+        if (next.job.valid()) next.job.wait();
         settle(false);
         if (cs != nullptr) cudaStreamSynchronize(cs);
         if (copy != nullptr) cudaStreamSynchronize(copy);
@@ -289,6 +311,8 @@ struct Card::Impl {
             if (used[i] != nullptr) cudaEventDestroy(used[i]);
         }
         for (cudaEvent_t e : packed)
+            if (e != nullptr) cudaEventDestroy(e);
+        for (cudaEvent_t e : landed)
             if (e != nullptr) cudaEventDestroy(e);
         for (void* p : dev) cudaFree(p);
         for (void* p : pinned) cudaFreeHost(p);
@@ -315,17 +339,17 @@ struct Card::Impl {
         ck(cudaMemcpyAsync(in_scale[which], from.scale, (size_t) T * 4, cudaMemcpyHostToDevice, cs), "rows to card");
     }
 
-    // `n` experts (layer * n_expert + expert) into slot s, side by side, from the engine's RAM copy or the file; each one's copy to the
-    // card is queued on `copy` as soon as it is read
-    void fetch(int s, int n, const std::function<int64_t(int)>& which) {
+    // `n` experts (layer * n_expert + expert) through slot s to `d` on the card, side by side, from the engine's RAM copy (`epoch` != 0) or
+    // the file; each one's copy to the card is queued on `copy` as soon as it is read
+    void fetch(int s, int n, const std::function<int64_t(int)>& which, uint8_t* d, uint64_t epoch) {
         uint8_t* h = slot_host + (size_t) s * kGroup * blob_max;
         std::vector<int> bad((size_t) n, 0);
-        uint8_t* d = slot + (size_t) s * kGroup * blob_max;
         readers.run(n, [&](int64_t i, int) {
-            const int64_t l = which((int) i) / pack.n_expert, e = which((int) i) % pack.n_expert;
+            const int64_t id = which((int) i), l = id / pack.n_expert, e = id % pack.n_expert;
+            if (id < 0) return;   // left out
             const uint64_t off = pack.at(l, e), bytes = pack.layers[(size_t) l].bytes;
-            if (pack.epoch != 0) std::memcpy(h + (size_t) i * blob_max, pack.blob(l, e), bytes);
-            for (uint64_t done = pack.epoch != 0 ? bytes : 0; done < bytes;) {
+            if (epoch != 0) std::memcpy(h + (size_t) i * blob_max, pack.ram->base + pack.ram->at[(size_t) id], bytes);
+            for (uint64_t done = epoch != 0 ? bytes : 0; done < bytes;) {
                 const ssize_t g = pread(pack.fd, h + (size_t) i * blob_max + done, bytes - done, (off_t) (off + done));
                 if (g <= 0) { bad[(size_t) i] = 1; return; }
                 done += (uint64_t) g;
@@ -336,6 +360,51 @@ struct Card::Impl {
         });
         for (int b : bad)
             if (b) throw std::runtime_error(b == 1 ? "cannot read an expert from " + pack.path : "cannot copy an expert to the card");
+    }
+
+    uint8_t* slot_at(int s) const { return slot + (size_t) s * kGroup * blob_max; }
+
+    // the thread of `Card::ahead`
+    void bring() {
+        const double t0 = now();
+        try {
+            run_on(near);
+            ck(cudaSetDevice(dev_id), "cudaSetDevice");
+            const int64_t n = (int64_t) next.experts.size();
+            for (int64_t a = 0; a < n && !next.stop; a += kGroup) {
+                const int s = (int) (a / kGroup % kSlots), g = (int) std::min<int64_t>(kGroup, n - a);
+                const bool called = next.called;
+                ck(cudaEventSynchronize(copied[s]), "event");
+                fetch(s, g, [&](int i) {
+                    const int32_t e = next.experts[(size_t) (a + i)];
+                    return called && !next.wanted[(size_t) e] ? -1 : next.layer * pack.n_expert + e;
+                }, room + (size_t) a * blob_max, next.epoch);
+                next.bytes += g * (int64_t) pack.layers[(size_t) next.layer].bytes;
+                ck(cudaEventRecord(copied[s], copy), "event");
+                ck(cudaEventRecord(landed[a / kGroup], copy), "event");
+                std::lock_guard<std::mutex> lk(next.mu);
+                next.queued = std::min(n, a + kGroup);
+                next.cv.notify_all();
+            }
+        } catch (const std::exception&) {   // the call that waits for them says so
+        }
+        next.seconds = now() - t0;
+        std::lock_guard<std::mutex> lk(next.mu);
+        next.ended = true;
+        next.cv.notify_all();
+    }
+    // the products after this wait for the expert at place i of the room
+    void land(int64_t i) {
+        std::unique_lock<std::mutex> lk(next.mu);
+        next.cv.wait(lk, [&] { return next.ended || next.queued > i; });
+        if (next.queued <= i) throw std::runtime_error("experts streamed ahead did not come");
+        lk.unlock();
+        ck(cudaStreamWaitEvent(cs, landed[i / kGroup], 0), "event");
+    }
+    // the place of an expert streamed ahead, -1: it is none
+    int64_t place(int64_t layer, int32_t e) const {
+        const uint8_t* p = at[(size_t) (layer * pack.n_expert + e)];
+        return p >= room && p < room + kAhead * (int64_t) blob_max ? (p - room) / (int64_t) blob_max : -1;
     }
 
     void product(bool transposed_w, const __half* X, const __half* W, float* Y, int64_t rows, int64_t n, int64_t k) {
@@ -364,6 +433,7 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
         ck(cudaStreamCreateWithFlags(&m.copy, cudaStreamNonBlocking), "stream");
         ck(cudaStreamCreateWithFlags(&m.back, cudaStreamNonBlocking), "stream");
         for (cudaEvent_t& e : m.packed) ck(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "event");
+        for (cudaEvent_t& e : m.landed) ck(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "event");
         for (int i = 0; i < kSlots; ++i) {
             ck(cudaEventCreateWithFlags(&m.copied[i], cudaEventDisableTiming), "event");
             ck(cudaEventCreateWithFlags(&m.used[i], cudaEventDisableTiming), "event");
@@ -390,6 +460,7 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
         m.meta_host = m.host<int32_t>((int64_t) m.meta_words, "row arrays");
         m.slot = m.device<uint8_t>((int64_t) (kSlots * kGroup * m.blob_max), "streaming slots");
         m.slot_host = m.host<uint8_t>((int64_t) (kSlots * kGroup * m.blob_max), "streaming slots");
+        m.room = m.device<uint8_t>(kAhead * (int64_t) m.blob_max, "experts ahead");
         ck(cublasCreate(&m.blas), "cublasCreate");
         ck(cublasSetStream(m.blas, m.cs), "cublasSetStream");
 
@@ -405,7 +476,7 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
         for (size_t a = 0, s = 0; a < order.size(); a += kGroup, s = (s + 1) % kSlots) {
             const int n = (int) std::min<size_t>(kGroup, order.size() - a);
             ck(cudaEventSynchronize(m.used[s]), "expert copy");
-            m.fetch((int) s, n, [&](int i) { return (int64_t) order[a + (size_t) i]; });
+            m.fetch((int) s, n, [&](int i) { return (int64_t) order[a + (size_t) i]; }, m.slot_at((int) s), pack.epoch);
             for (int i = 0; i < n; ++i) {
                 const int32_t e = order[a + (size_t) i];
                 ck(cudaMemcpyAsync(arena, m.slot + (s * kGroup + (size_t) i) * m.blob_max, bytes(e), cudaMemcpyDeviceToDevice, m.copy),
@@ -426,6 +497,38 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
 Card::~Card() {
     cudaSetDevice(device_);
     p_->free_all();
+}
+
+void Card::ahead(int64_t layer, const std::vector<int32_t>& experts) {
+    Next& x = p_->next;
+    if (experts.empty()) return;
+    x.layer = layer;
+    x.epoch = p_->pack.epoch;
+    x.experts = experts;
+    x.called = x.stop = x.ended = false;
+    x.queued = x.bytes = 0;
+    x.job = std::async(std::launch::async, [this] { p_->bring(); });
+}
+
+void Card::arrive(int64_t layer, const std::vector<int32_t>& start) {
+    Impl& m = *p_;
+    Next& x = m.next;
+    if (x.layer < 0) return;
+    const int64_t E = m.pack.n_expert;
+    if (x.layer == layer && x.epoch == m.pack.epoch && !x.called) {
+        x.wanted.resize((size_t) E);
+        for (int64_t e = 0; e < E; ++e) x.wanted[(size_t) e] = start[(size_t) e + 1] > start[(size_t) e];
+        x.called = true;
+        for (size_t i = 0; i < x.experts.size(); ++i) m.at[(size_t) (layer * E + x.experts[i])] = m.room + i * m.blob_max;
+        return;
+    }
+    x.stop = true;
+    x.job.get();
+    stats_.stream_s += x.seconds;
+    stats_.bytes += x.bytes;
+    if (x.called)
+        for (int32_t e : x.experts) m.at[(size_t) (x.layer * E + e)] = nullptr;
+    x.layer = -1;
 }
 
 bool Card::resident(int64_t layer, int64_t expert) const { return p_->at[(size_t) (layer * p_->pack.n_expert + expert)] != nullptr; }
@@ -470,10 +573,14 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts, const std:
     const LayerFormat& f = m.pack.layers[(size_t) c.layer];
     const int64_t N = m.N, F = m.F;
 
-    // the batches: resident and streamed experts apart, then in turns, so that copies overlap products
-    std::vector<Batch> kind[2];
-    for (const ExpertRows& e : experts) {
-        std::vector<Batch>& b = kind[resident(c.layer, e.expert) ? 0 : 1];
+    // the batches: resident experts, those streamed ahead in the order they come, and streamed ones apart; then the first in turns with the
+    // others, so that copies overlap products
+    std::vector<Batch> kind[3];
+    std::vector<ExpertRows> sorted(experts);
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [&](const ExpertRows& a, const ExpertRows& b) { return m.place(c.layer, a.expert) < m.place(c.layer, b.expert); });
+    for (const ExpertRows& e : sorted) {
+        std::vector<Batch>& b = kind[!resident(c.layer, e.expert) ? 2 : m.place(c.layer, e.expert) >= 0 ? 1 : 0];
         for (int64_t a = 0; a < e.count;) {
             if (b.empty() || b.back().rows == kRows || (int) b.back().pieces.size() == kGroup) b.emplace_back();
             const int64_t n = std::min(e.count - a, kRows - b.back().rows);
@@ -483,12 +590,13 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts, const std:
         }
     }
     std::vector<Batch> batches;
+    for (size_t i = 0; i < kind[2].size(); ++i) {
+        kind[2][i].stream = (int) i;
+        kind[1].push_back(std::move(kind[2][i]));
+    }
     for (size_t i = 0; i < std::max(kind[0].size(), kind[1].size()); ++i)
         for (int s = 0; s < 2; ++s)
-            if (i < kind[s].size()) {
-                batches.push_back(std::move(kind[s][i]));
-                if (s == 1) batches.back().stream = (int) i;
-            }
+            if (i < kind[s].size()) batches.push_back(std::move(kind[s][i]));
 
     // the row arrays of every batch, uploaded at once
     int64_t rows = 0;
@@ -548,6 +656,8 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts, const std:
             try {
                 run_on(m.near);
                 ck(cudaSetDevice(device_), "cudaSetDevice");
+                if (m.next.job.valid()) m.next.job.wait();   // the slots are its own until then
+                for (int s = 0; s < kSlots; ++s) ck(cudaEventSynchronize(m.copied[s]), "event");
                 for (int i = 0; i < (int) streamed.size(); ++i) {
                     const int s = i % kSlots;
                     if (i >= kSlots) {
@@ -558,7 +668,8 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts, const std:
                         ck(cudaEventSynchronize(m.used[s]), "event");
                     }
                     const Batch& b = *streamed[(size_t) i];
-                    m.fetch(s, (int) b.pieces.size(), [&](int q) { return c.layer * m.pack.n_expert + b.pieces[(size_t) q].expert; });
+                    m.fetch(s, (int) b.pieces.size(), [&](int q) { return c.layer * m.pack.n_expert + b.pieces[(size_t) q].expert; }, m.slot_at(s),
+                            m.pack.epoch);
                     ck(cudaEventRecord(m.copied[s], m.copy), "event");
                     std::lock_guard<std::mutex> lk(mu);
                     submitted = i + 1;
@@ -584,6 +695,8 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts, const std:
                 lk.unlock();
                 ck(cudaStreamWaitEvent(m.cs, m.copied[b.stream % kSlots], 0), "event");
                 stats_.bytes += (int64_t) (b.pieces.size() * f.bytes);
+            } else if (const int64_t i = m.place(c.layer, b.pieces.back().expert); i >= 0) {
+                m.land(i);
             }
             const int32_t* tok = m.meta + o_tok + b.row0;
             const float* w = (const float*) (m.meta + o_w + b.row0);
