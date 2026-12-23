@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
-import { drafting, machineFacts, modelView, pauses, shortCpu, took, type Model } from "../info"
+import { byPlace, drafting, machineFacts, modelView, pauses, shortCpu, took, type Model } from "../info"
 import { priceBody, priceDraft } from "../prices"
 import { bests, rig } from "../rig"
 
@@ -50,6 +50,17 @@ test("drafting counts only requests that drafted; pauses are newest first", () =
   expect([d.rows.map((r) => r.id), d.accepted, d.offered]).toEqual([["a", "c"], 35, 40])
   const p = pauses(frame({ gaps: { counts: { kv: 0, command: 2, window_gpu: 5 }, last: [{ t: 1, gap_ms: 60 }, { t: 2, gap_ms: 70 }] } }))!
   expect([p.total, p.causes[0].n, p.rows.map((r) => r.t)]).toEqual([7, 5, [2, 1]])
+})
+test("a pause keeps its key when its time shifts, also beside a twin; the newest is first", () => {
+  const at = (dt: number, more: object[] = []) => pauses(frame({ gaps: { counts: { command: 2 }, last: [{ slot: 0, t: 1 + dt, gap_ms: 60, cause: "command" }, { slot: 0, t: 2 + dt, gap_ms: 60, cause: "command" }, ...more] } }))!.rows.map((r) => r.key)
+  const first = at(0)
+  expect(new Set(first).size).toBe(2)
+  expect(at(0.004)).toEqual(first)
+  expect(at(0, [{ slot: 1, t: 3, gap_ms: 80, cause: "kv" }]).slice(1)).toEqual(first)
+})
+test("guesses by place: the mean over the slots that wrote that far", () => {
+  expect(byPlace(frame({ slots: [{ accept_pos: [0.8, 0.4] }, { accept_pos: [0.6] }, { accept_pos: [] }, {}] })).map((v) => +v.toFixed(3))).toEqual([0.7, 0.4])
+  expect(byPlace(frame())).toEqual([])
 })
 test("prices: empty cache prices mean the input price", () => {
   expect(priceBody({ cost_input_per_million: "1,5", cost_output_per_million: "", cost_cache_write_per_million: "", cost_cache_hit_per_million: "0" }))

@@ -31,7 +31,7 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
 
 ## Where things are
 
-- `src/app`: shell, menu, routes and the engine stream (`engine.tsx`). `settle.ts` hides a request until the engine names its slot;
+- `src/App.tsx`: the routes; an error of a page is shown in its place, with the menu still there. `src/app`: shell, menu, routes and the engine stream (`engine.tsx`). `settle.ts` hides a request until the engine names its slot;
   `read-meter.ts` works out each slot's reading speed.
 - `src/scene`: the 3D picture behind every page. `scene.ts` draws, `glsl.ts` has the shaders, `training.ts` the paths and places of the training
   (light, cells of names, deck of the lent card). `feed.ts` turns an engine frame and the training feed into what it shows, and decides which

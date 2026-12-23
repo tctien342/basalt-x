@@ -5,17 +5,19 @@ import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Page } from "@/app/page"
+import { Outcome, Progress, Rows } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, Select, Switch, Textarea } from "@/components/ui/fields"
 import { Confirm } from "@/components/ui/overlay"
+import { Meter } from "@/components/ui/meter"
 import { Empty, Panel } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
 import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
 import {
-  copyOf, defaultStrengths, draftBody, draftOf, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
+  copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
 } from "./domain"
 import { PromptBlocks } from "./PromptBlocks"
@@ -46,8 +48,8 @@ export function AliasEditor({ name, data, adapters, skills, onSaved, canGenerate
   const [just, setJust] = useState<{ row: AliasRow; before: string } | null>(null), stamp = JSON.stringify(polled)
   const row = (just && just.before === stamp ? just.row : polled) ?? (location.state as { row?: AliasRow } | null)?.row
   if (isNew) {
-    const from = data.aliases.find((a) => a.name === params.get("from"))
-    return <Form key={`new ${from?.name}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : draftOf()} isNew canGenerate={canGenerate} data={data} adapters={adapters} skills={skills} onSaved={onSaved} />
+    const from = data.aliases.find((a) => a.name === params.get("from")), adapter = params.get("adapter")
+    return <Form key={`new ${from?.name} ${adapter}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : adapter ? draftWith(adapter, data, adapters) : draftOf()} isNew canGenerate={canGenerate} data={data} adapters={adapters} skills={skills} onSaved={onSaved} />
   }
   if (!row) {
     return <Page title={name} note={toList}><Panel><Empty title="There is no alias with this name" action={<Link to="/models" className="underline underline-offset-3">Back to the list</Link>}>It may have been deleted or renamed.</Empty></Panel></Page>
@@ -63,7 +65,7 @@ function Columns({ children, side }: { children: ReactNode; side: ReactNode }) {
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_28rem]">
       <div className="min-w-0">{children}</div>
-      <aside id="try" className="flex min-w-0 flex-col lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)]">{side}</aside>
+      <aside id="try" className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)]">{side}</aside>
     </div>
   )
 }
@@ -80,7 +82,7 @@ function ReadOnly({ row, data }: { row: AliasRow; data: AliasesData }) {
   ]
   return (
     <Page title={row.name} note={heading(row.name)} actions={<>{toTry}<Link to={`/models/aliases/new?from=${encodeURIComponent(row.name)}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 font-medium hover:bg-hover"><IconCopyPlus className="size-4" />Duplicate</Link></>}>
-      <Columns side={<TryIt key={row.name} name={row.name} base={data.base} disabled={tryDisabled(row)} />}>
+      <Columns side={<><TryIt key={row.name} name={row.name} base={data.base} disabled={tryDisabled(row)} />{row.served ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} /> : null}</>}>
         <Panel title="Settings" note="Read only">
           <p className="mb-3 text-pretty text-fg-2">{protectedSentence(row.protected!)} Duplicate it to make your own version.</p>
           <dl className="divide-y divide-line border-t border-line">
@@ -89,7 +91,6 @@ function ReadOnly({ row, data }: { row: AliasRow; data: AliasesData }) {
             ))}
           </dl>
         </Panel>
-        {row.served ? <div className="mt-4"><PromptBlocks name={row.name} stamp={JSON.stringify(row)} /></div> : null}
       </Columns>
     </Page>
   )
@@ -120,7 +121,7 @@ function useValidation(body: ReturnType<typeof draftBody>, isNew: boolean): Chec
 function Messages({ errors, warnings, section }: { errors: string[]; warnings: string[]; section: Section }) {
   const list = [...errors.map((m) => [m, "text-err"]), ...warnings.map((m) => [m, "text-warn"])].filter(([m]) => sectionOf(m) === section)
   if (!list.length) return null
-  return <ul role="status" className="mt-3 flex flex-col gap-1 text-sm">{list.map(([m, color]) => <li key={m} className={cn("[overflow-wrap:anywhere]", color)}>{m.charAt(0).toUpperCase() + m.slice(1)}</li>)}</ul>
+  return <ul role="status" className="arrive mt-3 flex flex-col gap-1 text-sm">{list.map(([m, color]) => <li key={m} className={cn("[overflow-wrap:anywhere]", color)}>{m.charAt(0).toUpperCase() + m.slice(1)}</li>)}</ul>
 }
 
 function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, skills, onSaved }: {
@@ -130,7 +131,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   const defaults = defaultStrengths(adapters)
   const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, dirty = !!edited && !sameDraft(edited, saved, defaults)
   const set = (patch: Partial<Draft>) => setEdited((d) => ({ ...(d ?? saved), ...patch }))
-  const [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false), [generate, setGenerate] = useState(false)
+  const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false), [generate, setGenerate] = useState(false)
   const check = useValidation(draftBody(draft, defaults), isNew), local = localChecks(draft, isNew)
   // A new form says nothing about its empty name until the person has been at it.
   const unnamed = isNew && !draft.name.trim()
@@ -149,14 +150,14 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   const save = async (e: FormEvent) => {
     e.preventDefault()
     if (!canSave) return
-    setBusy(true); setFailed("")
+    setBusy(true); setDone(false); setFailed("")
     try {
       const body = draftBody(draft, defaults)
       const got = isNew ? await api.lora.createAlias(body) : await api.lora.updateAlias(row!.name, body)
       const next = got.alias as AliasRow | undefined
       toast(isNew ? `Created ${body.name}` : `Saved ${body.name}`)
       onSaved(next)
-      setEdited(null)
+      setEdited(null); setDone(true)
       if (isNew) { leaving.current = true; void navigate(`/models/aliases/${encodeURIComponent(body.name)}`, { replace: true, state: { row: next } }) }
     } catch (x) {
       setFailed(errorText(x))
@@ -186,8 +187,9 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
         <Button variant="danger" onClick={() => setRemove(true)}><IconTrash />Delete alias</Button>
       </> : null}
     </>}>
-      <Columns side={<TryIt key={row?.name ?? "new"} name={row?.name ?? ""} base={data.base}
-        disabled={!row ? "Create the alias first, then try it here." : tryDisabled(row)} note={dirty ? "This talks to the saved alias. Save to try your changes." : undefined} />}>
+      <Columns side={<><TryIt key={row?.name ?? "new"} name={row?.name ?? ""} base={data.base}
+        disabled={!row ? "Create the alias first, then try it here." : tryDisabled(row)} note={dirty ? "This talks to the saved alias. Save to try your changes." : undefined} />
+        {row?.served ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} skills={skills} /> : null}</>}>
         <form noValidate onSubmit={(e) => void save(e)} className="flex flex-col gap-4">
           {row?.generated ? (
             <Panel title="Auto generated" actions={row.status === "testing" ? <Button size="sm" disabled={dirty} title={dirty ? "Save or discard your changes first" : undefined} onClick={() => void makeLive()}>Make live</Button> : undefined}>
@@ -210,11 +212,11 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 {(c) => <Textarea {...c} rows={1} className="field-sizing-content min-h-9 resize-none py-1.5" value={draft.purpose} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault() }} onChange={(e) => set({ purpose: e.target.value.replace(/\n/g, " ") })} />}
               </Field>
               <Field label="About" className="sm:col-span-2">{(c) => <Textarea {...c} rows={2} className="field-sizing-content min-h-16" value={draft.about} onChange={(e) => set({ about: e.target.value })} />}</Field>
-              <label className="flex items-center gap-3 sm:col-span-2">
+              <label className="flex items-start gap-3">
                 <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
               </label>
-              <label className="flex items-center gap-3 sm:col-span-2">
+              <label className="flex items-start gap-3">
                 <Switch label="Uses the notes" checked={draft.notes} onCheckedChange={(notes) => set({ notes })} />
                 <span>Uses the notes<span className="block text-sm text-fg-3">{draft.notes ? "Follows your preferences, and reads and writes the saved notes." : "Knows neither your preferences nor the saved notes, and saves none."}</span></span>
               </label>
@@ -229,7 +231,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
             <Stack draft={draft} adapters={adapters} set={set} />
             {draft.status === "live" ? <StillTesting ids={testingAmong(draft.adapters, adapters)} aliases={data.aliases} adapters={adapters} onChange={() => onSaved()} className="mt-3" /> : null}
             <Messages {...messages} section="adapters" />
-            {data.r_cap ? <p className="num mt-3 text-sm text-fg-3">Rank limit {int(data.r_cap)}{check?.packed ? `, this stack needs ${int(check.packed[1])}` : ""}{arena ? `. Table space: ${arena}.` : "."}</p> : null}
+            {data.r_cap && check?.packed ? <Meter className="mt-4 h-1" total={data.r_cap} label={`This stack needs rank ${int(check.packed[1])} of ${int(data.r_cap)}`} parts={[{ label: "This stack", value: Math.min(check.packed[1], data.r_cap), className: check.packed[1] > data.r_cap ? "bg-err" : "bg-ok" }]} /> : null}
+            {data.r_cap ? <p className="num mt-2 text-sm text-fg-3">Rank limit {int(data.r_cap)}{check?.packed ? `, this stack needs ${int(check.packed[1])}` : ""}{arena ? `. Table space: ${arena}.` : "."}</p> : null}
           </Panel>
 
           <Panel title="Instructions" note="Added to every request">
@@ -239,12 +242,13 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
           </Panel>
 
           <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
-          {row?.served ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} skills={skills} /> : null}
 
           {/* It follows the window only while there is something to save; then, on a phone, it keeps clear of the chat button. */}
           <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
+            {busy ? <div className="w-full"><Progress value={null} label="Saving the alias" /></div> : null}
             <div className="min-w-0 flex-1 text-sm">
-              {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
+              {done && !dirty && !failed ? <p className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
+                : failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
                 : unnamed ? <p className="text-fg-3">Give the alias a model id to create it.</p>
                 : errors.length ? <p className="text-err">{errors.length === 1 ? "1 problem" : `${errors.length} problems`} to fix{errors.some((m) => sectionOf(m) === "other") ? "" : ", marked above"}.</p>
                 : <p className="text-fg-3">{check?.key !== JSON.stringify(draftBody(draft, defaults)) ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}
@@ -271,7 +275,7 @@ function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | u
   return (
     <>
       {ids.length === 0 ? <p className="text-sm text-fg-3">No adapters: the alias answers like the base model, apart from instructions and skills.</p> : (
-        <ol className="divide-y divide-line border-b border-line">
+        <Rows as="ol" className="divide-y divide-line border-b border-line">
           {ids.map((id, i) => {
             const a = adapters?.find((x) => x.id === id), usual = a?.strength ?? 1, w = draft.weights[id] ?? usual
             const facts = a ? [a.status === "testing" && a.kind === "lora" ? "testing" : "", a.rank ? `rank ${a.rank}` : "", targetsSummary(a.targets), tableBytes(a) ? bytes(tableBytes(a)) : "", a.revision ? shortRev(a.revision) : ""].filter(Boolean).join(", ") : adapters ? "Not in the library" : "Reading the library…"
@@ -288,7 +292,7 @@ function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | u
               </li>
             )
           })}
-        </ol>
+        </Rows>
       )}
       <Select aria-label="Add an adapter" className="mt-3 w-full sm:w-auto sm:max-w-full" disabled={!rest.length} value=""
         onChange={(e) => { const id = e.target.value; if (id) { const { [id]: _was, ...weights } = draft.weights; set({ adapters: [...ids, id], weights }) } }}>
@@ -310,7 +314,7 @@ function SkillsSection({ draft, saved, skills, set, setDraft, onLibrary, errors,
   return (
     <Panel title="Skills" note="Read by the model when it needs them">
       {attached.length === 0 ? <p className="text-sm text-fg-3">No skills attached.</p> : (
-        <ul className="divide-y divide-line border-b border-line">
+        <Rows className="divide-y divide-line border-b border-line">
           {attached.map((x) => {
             const s = of(x.id), label = s?.name || x.id
             return (
@@ -321,7 +325,7 @@ function SkillsSection({ draft, saved, skills, set, setDraft, onLibrary, errors,
               </li>
             )
           })}
-        </ul>
+        </Rows>
       )}
       {forced ? <p className={cn("num mt-2 text-sm", forced > MAX_FORCED_BYTES ? "text-err" : "text-fg-3")}>Always in the prompt: {int(tokens)} tokens on every request ({bytes(forced)} of {bytes(MAX_FORCED_BYTES)} allowed).</p> : null}
       <div className="mt-3 flex flex-wrap gap-2">

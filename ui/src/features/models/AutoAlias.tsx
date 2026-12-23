@@ -5,6 +5,7 @@ import { IconCheck, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
+import { Outcome, Progress, Rows } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/fields"
@@ -43,21 +44,24 @@ export function AutoStrip({ job, aliases, adapters, onChange, onRetry }: {
     try { await api.lora.updateAlias(job.alias!, { status: "live" }); toast(`${job.alias} is live`); onChange() } catch (e) { toast(`Could not make it live: ${errorText(e)}`, { tone: "err" }) }
   }
   return (
-    <section aria-label="Auto generate" className={cn("hud hud-solid px-4 py-3", failed ? "border-err/50" : "border-line-strong")}>
+    <section aria-label="Auto generate" className={cn("arrive hud hud-solid px-4 py-3", failed ? "border-err/50" : "border-line-strong")}>
       <div className="flex items-center gap-3">
-        <Status tone={running ? "read" : failed ? "err" : "ok"} live={running} className="font-medium">Auto generate</Status>
+        {running ? <Status tone="read" live className="font-medium">Auto generate</Status> : <span className="flex items-center gap-2 font-medium"><Outcome ok={!failed} />Auto generate</span>}
         <span className="text-sm text-fg-3" role="status">{running ? job.step : failed ? "Failed" : "Done"}</span>
         {running ? null : <IconButton label="Dismiss" size="sm" className="ml-auto" onClick={() => void dismiss()}><IconX /></IconButton>}
       </div>
       <p className="mt-1 line-clamp-2 text-sm text-fg-2 [overflow-wrap:anywhere]" title={job.description}>{job.description}</p>
       {running ? (
-        <ol className="mt-1.5 flex flex-col gap-0.5 text-sm">
+        <>
+        <div className="mt-2.5"><Progress value={null} label="Generating the alias" className="bg-read" /></div>
+        <Rows as="ol" className="mt-2 flex flex-col gap-0.5 text-sm">
           {job.steps.map((step, i) => (
             <li key={i} className={cn("flex items-start gap-2", i === job.steps.length - 1 ? "text-fg" : "text-fg-3")}>
               <span aria-hidden="true" className="mt-0.5 w-4 shrink-0 text-center">{i === job.steps.length - 1 ? "›" : <IconCheck className="size-4" />}</span>{step}
             </li>
           ))}
-        </ol>
+        </Rows>
+        </>
       ) : null}
       {running ? <p className="mt-1.5 text-sm text-fg-3">It waits for other requests to finish first. You can leave this page.</p> : null}
       {failed ? <p role="alert" className="mt-2 text-sm text-err [overflow-wrap:anywhere]">{job.error}</p> : null}

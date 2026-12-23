@@ -8,7 +8,9 @@ import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
-import { ago, fixed, int, tokens } from "@/lib/format"
+import { TimeChart } from "@/components/ui/chart"
+import { last60 } from "@/features/overview/readings"
+import { ago, fixed, int, isNum, tokens } from "@/lib/format"
 import { bench, FIXTURES, ORDER, type Fixture, type Result, type Step } from "./bench"
 import { benchCard, type CardData } from "./card"
 import { bests, rig } from "./rig"
@@ -25,6 +27,7 @@ export default function BenchmarkView() {
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
       {frame ? <Runner frame={frame} live={live} state={state} /> : <Skeleton className="h-72" />}
       <div className="grid min-w-0 gap-4">
+        {frame && state.steps ? <Live frame={frame} steps={state.steps} /> : null}
         <Results last={state.last} previous={state.previous} onShare={setCard} />
         {frame ? <Since frame={frame} onShare={setCard} /> : null}
       </div>
@@ -52,6 +55,23 @@ function Runner({ frame, live, state }: { frame: Frame; live: boolean; state: Re
       </div>
       <Confirm open={ask} onOpenChange={setAsk} title="Run while the engine is busy?" action="Run benchmark" danger={false} onConfirm={run}
         description={`${r.others} ${r.others === 1 ? "request is" : "requests are"} running or waiting. They will slow down, and the result will be marked as measured on a busy engine.`} />
+    </Panel>
+  )
+}
+
+/** The step that runs, as it goes: its speed now and over the last minute, and how far it is. */
+function Live({ frame, steps }: { frame: Frame; steps: Record<Fixture, Step> }) {
+  const at = ORDER.findIndex((id) => steps[id].state === "running"), id = ORDER[Math.max(0, at)], reads = id === "prefill", step = steps[id]
+  // With others at work nobody can tell which slot is the run's own.
+  const working = (frame.slots ?? []).filter((s) => s.is_processing), slot = working.length === 1 ? working[0] : undefined, h = frame.history, done = reads ? slot?.prefill_done : slot?.generated, all = reads ? slot?.prompt_tokens : slot?.max_tokens
+  const rate = reads ? frame.live.prefill_tok_s_mean : frame.live.tok_s
+  return (
+    <Panel title={FIXTURES[id].label} note={`Step ${at + 1} of ${ORDER.length}`} signal={id} light={reads ? "var(--read)" : "var(--ember)"} actions={step.state === "running" ? <Seconds since={step.since} /> : null}>
+      <p className={cn("text-4xl font-semibold tracking-tight transition-colors duration-500", reads ? "text-read" : "text-ember")}><Roll>{fixed(rate, reads ? 0 : 1)}</Roll><span className="ml-2 text-base font-normal tracking-normal text-fg-3">tok/s now</span></p>
+      <div className="mt-4"><Progress value={isNum(done) && isNum(all) && all > 0 ? done / all : null} label={`${FIXTURES[id].label}, how far`} className={reads ? "bg-read" : "bg-ember"} /></div>
+      <p className="num mt-1.5 text-sm text-fg-3">{isNum(done) && isNum(all) ? `${int(done)} tokens ${reads ? "read of" : "written of at most"} ${int(all)}` : working.length > 1 ? `The speed of all ${working.length} requests at work, this one among them` : "Waiting for the first tokens"}</p>
+      <div className="mt-4"><TimeChart height={120} label={`${reads ? "Reading" : "Writing"} speed over the last minute`} format={(v) => `${int(v)} tok/s`}
+        series={[{ label: reads ? "Reading" : "Writing", color: reads ? "var(--read)" : "var(--ember)", values: last60(reads ? h?.prefill_tok_s_mean : h?.tok_s) }]} /></div>
     </Panel>
   )
 }
@@ -85,18 +105,24 @@ function Results({ last, previous, onShare }: { last: Result | null; previous: R
           <dl className="grid grid-cols-2 gap-x-6 gap-y-5 md:max-xl:grid-cols-4">
             {ORDER.map((id) => {
               const row = last.rows[id], before = previous?.rows[id], digits = id === "prefill" ? 0 : 1
+              // the three writing steps share a scale; reading is another measure and has its own
+              const top = Math.max(...(id === "prefill" ? [id] : ORDER.filter((x) => x !== "prefill")).flatMap((x) => [last.rows[x].tps, previous?.rows[x]?.tps ?? 0]))
               const change = before?.tps ? ((row.tps - before.tps) / before.tps) * 100 : null
               return (
                 <div key={id} className="min-w-0">
                   <dt className="text-sm text-fg-2"><i aria-hidden="true" className={cn("mr-2 inline-block size-2 rounded-xs", id === "prefill" ? "bg-read" : "bg-ember")} />{FIXTURES[id].label}</dt>
                   <dd className="num mt-1 text-3xl font-semibold tracking-tight"><Roll>{fixed(row.tps, digits)}</Roll><span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">tok/s</span></dd>
+                  <dd aria-hidden="true" className="relative mt-2 mb-1.5 h-1.5 rounded-full bg-raised">
+                    <i key={last.at} className={cn("grow-in block h-full rounded-full", id === "prefill" ? "bg-read" : "bg-ember")} style={{ width: `${(row.tps / top) * 100}%` }} />
+                    {before ? <i className="arrive absolute -top-1 h-3.5 w-0.5 bg-fg" style={{ left: `calc(${(before.tps / top) * 100}% - 1px)` }} title="The run before" /> : null}
+                  </dd>
                   <dd className="num text-sm text-fg-3">{id === "prefill" ? `${int(row.n)} tokens read` : `${int(row.n)} tokens written`}{row.acc != null ? `, ${fixed(row.acc, 0)}% of guesses kept` : ""}</dd>
                   <dd className="num mt-1 text-sm text-fg-2">{before ? `Before: ${fixed(before.tps, digits)}${change === null ? "" : ` (${change >= 0 ? "+" : "−"}${Math.abs(change).toFixed(1)}%)`}` : "No earlier result"}</dd>
                 </div>
               )
             })}
           </dl>
-          {previous ? <p className="mt-4 text-sm text-fg-3">“Before” is the run of {ago(previous.at / 1000)}{previous.model === last.model ? "" : ` on ${previous.model}`}{previous.shared ? ", measured on a busy engine" : ""}.</p> : null}
+          {previous ? <p className="mt-4 text-sm text-fg-3">“Before”, the white mark, is the run of {ago(previous.at / 1000)}{previous.model === last.model ? "" : ` on ${previous.model}`}{previous.shared ? ", measured on a busy engine" : ""}.</p> : null}
           {ORDER.some((id) => last.rows[id].est) ? <p className="mt-2 text-sm text-fg-3">The server sent no timings for some steps: those rates come from the wall clock.</p> : null}
         </>
       )}

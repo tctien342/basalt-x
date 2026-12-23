@@ -1,11 +1,13 @@
-/** How many dialogs are open that leave the chat usable beside them (`beside` of Sheet and Modal). The chat then moves out of their way. */
-let open = 0
+/** The seats for the chat's button in the dialogs that leave the chat usable (`beside` of Sheet and Modal), the last opened one last.
+ *  Wherever else it stood it would lie over something: such a dialog may fill the window. */
+let seats: HTMLElement[] = []
 const subscribers = new Set<() => void>()
-const add = (n: number) => { open += n; for (const f of subscribers) f() }
+const put = (now: HTMLElement[]) => { seats = now; for (const f of subscribers) f() }
 
-export const besideOpen = {
-  get: () => open > 0,
+export const besideSeat = {
+  /** Null while no such dialog is open. */
+  get: (): HTMLElement | null => seats.at(-1) ?? null,
   subscribe(f: () => void) { subscribers.add(f); return () => { subscribers.delete(f) } },
-  /** Call the answer when the dialog closes. */
-  enter() { add(1); return () => add(-1) },
+  /** The `ref` of the seat. */
+  ref(el: HTMLElement | null) { if (!el) return; put([...seats, el]); return () => put(seats.filter((s) => s !== el)) },
 }
