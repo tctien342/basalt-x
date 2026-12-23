@@ -33,8 +33,10 @@ to the last group. A `Panel` inside `InPanel` (helper, tokens) brings its conten
 changes at once. The token is typed there only and never comes back. `WhoDoes` names the choice on the pages of the jobs (Knowledge, Notes).
 The chat's `set_job_model` changes a job after approval; the helper itself is set up on the page only.
 
+`search-panel.tsx` (server side `serve/web_tools.py`) sets the address and token the chat searches the web with, in the group Access; saving asks every source behind it once and shows which ones the chat can choose.
+
 Depends on the shared kit, `useEngine()`, `api` and `usePoll`. Side effects: `POST /v1/load`, `/v1/unload`, `/sleep`,
-`/wake`, `/v1/cache/clear`, `/v1/engine/settings`, `/v1/helper` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, and the benchmark's `/v1/chat/completions`. Results
+`/wake`, `/v1/cache/clear`, `/v1/engine/settings`, `/v1/helper`, `/v1/web` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, and the benchmark's `/v1/chat/completions`. Results
 of the last two benchmarks stay in `sessionStorage` (`basalt.bench`, `basalt.bench.previous`).
 
 Tests: `__tests__/` (logic, the write controls and the Settings view against a fake `fetch`, `RecentErrors`).
