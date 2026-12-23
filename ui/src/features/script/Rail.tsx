@@ -1,7 +1,7 @@
 /** The way of the rows: where they come from, the blocks in their order, and what the checks take. The band between two stops is as wide as the share of rows that goes on. */
 import { cn } from "cn"
 import { IconPlus } from "@tabler/icons-react"
-import { useEffect, useRef, type ReactNode } from "react"
+import { Fragment, useEffect, useRef, type ReactNode } from "react"
 
 import { IconButton } from "@/components/ui/button"
 import { Roll, Rows } from "@/components/motion"
@@ -48,7 +48,7 @@ export function Rail({ stops, at, pick, add, adding, label }: Props) {
 
 /** Every number of a note rolls when it changes. */
 function Note({ children: text }: { children: string }): ReactNode {
-  return /\d/.test(text) ? text.split(/(?<=\D, )/).map((part, n) => <Roll key={n}>{part}</Roll>) : text
+  return /\d/.test(text) ? text.split(/(?<=\D,) /).map((part, n) => <Fragment key={n}>{n ? " " : null}<Roll>{part}</Roll></Fragment>) : text
 }
 
 /** When more rows went on since it was last looked at, a light goes down the band once. */
