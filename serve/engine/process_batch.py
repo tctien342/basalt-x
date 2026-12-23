@@ -575,10 +575,11 @@ class EngineBatch:
                     with self.slot_cv:
                         if background.turn is turn and not stop_sent and not background.cancel.is_set() and background.waits() != still:
                             still = not still
+                            background.held = slot if still else None
                             self._send(f"{'BHOLD' if still else 'BGO'} {slot}")
                     q.put(_WAKE)
                 if background is not None:
-                    background.turn = turn
+                    background.turn, background.held = turn, None
                 while True:
                     if background is not None:
                         if background.cancel.is_set() and not stop_sent:

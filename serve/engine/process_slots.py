@@ -525,16 +525,16 @@ class EngineSlots:
         """Per batch slot: the thread whose request runs in it (None when idle), the tokens it holds for the next
         turn, and the native command that request is in, with the slot it numbered and when that was recorded
         (`dispatch_at`; SGEN, BGEN - a GEN runs over the whole engine, so it owns no slot). All None for an idle slot:
-        what ran there before this request is not it."""
+        what ran there before this request is not it. `still`: a background answer there is held (BHOLD)."""
         if not self.batch:
             return []
         with self.slot_cv:
-            rows = []
+            rows, held = [], {c.held for c in self.backgrounds}
             for b in range(self.batch):
                 owner = self.slot_thread[b] if self.slot_busy[b] else None
                 mode, native, at = self.dispatch.get(owner, (None, None, None)) if owner is not None else (None, None, None)
                 if native is not None and native != b:  # a command in another slot is not this row's
                     mode, native = None, None
                 rows.append({"owner": owner, "held": self.slot_held[b], "decode_mode": mode, "native_slot": native,
-                             "dispatch_at": at})
+                             "dispatch_at": at, "still": owner is not None and b in held})
             return rows

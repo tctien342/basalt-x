@@ -151,9 +151,11 @@ class Held(ParallelCase):
         with mock.patch.object(background, "GO_ON_S", 0.3):
             self.assertEqual(self.chat("hi")["choices"][0]["message"]["content"], "ok, done.")
             self.assertTrue(self.hub.held(self.cancels) and thread.is_alive())
+            self.assertEqual([r["held"] for r in self.svc.slot_table()[0]], [True, False])
             ended = time.monotonic()
             self.until(lambda: any(x.startswith("BGO") for x in self.lines()))
             self.assertGreater(time.monotonic() - ended, 0.2)
+            self.assertFalse(any(r["held"] for r in self.svc.slot_table()[0]))
             thread.join(10)
         self.assertEqual(self.got, [LONG])                      # as without a pause
         words = [x.split()[0] for x in self.lines()]

@@ -147,10 +147,11 @@ class ServiceStatus:
                    "ctx_used": held.get("ctx", 0), "drafts_offered": held.get("offered"),
                    "drafts_accepted": held.get("accepted"),       # draft counts are the slot's last finished request's
                    "started": None, "path": None, "prompt_ms": None,
+                   "held": False,          # a background answer that stands still while the owner's request runs
                    # the engine's own figures of the slot's current or last request (STATS)
                    **cons}
             if view:
-                row["ctx_used"] = view[i]["held"]
+                row["ctx_used"], row["held"] = view[i]["held"], i in by_slot and view[i]["still"]
             if i in by_slot:
                 st, rate = by_slot[i]
                 thread = st.get("thread")
