@@ -7,7 +7,7 @@ import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
 import { doer, HELPER, helperText, place, type HelperState } from "@/features/engine/helper"
-import { authorText, count, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
+import { count, doneBy, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
 import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { asksModel, checkText, costText, countsText, isTried, RETURNS, type Draft, type Place } from "@/features/script/domain"
 import { changed, changeFields, openPage, samePlace } from "@/features/script/open"
@@ -257,7 +257,7 @@ export const TOOLS = [
       columns: { type: "object", description: "the name of the column for each: question and answer, or subject, relation and answer; or messages; or text and title", properties: Object.fromEntries(["question", "answer", "subject", "relation", "messages", "text", "title"].map((k) => [k, { type: "string" }])) } } },
   }, ["link"]),
   fn("check_knowledge_source", "Read a knowledge source again now, at once: only what changed is taken over. Returns before it ends; list_knowledge says what it found.", { id: S("source id, as list_knowledge names it") }, ["id"]),
-  fn("set_job_model", "Ask the user to approve who does one of the server's small jobs (get_stats section helper lists them with who does each: knowledge writer and checker, training rows and questions, " +
+  fn("set_job_model", "Ask the user to approve who does one of the server's small jobs (get_stats section helper lists them with who does each: knowledge reader, writer and checker, training rows and questions, " +
     "adapter texts, notes curator, dream): default, helper (the second model the user set up on the Engine page, with its address and token; never take those here) or an alias of this engine.", {
     job: S("the job's key, such as notes-curator"), by: S("default, helper or an alias"),
   }, ["job", "by"]),
@@ -1073,7 +1073,7 @@ const writeLearningText: Run = async (a, { signal, approve }) => {
   const languages = a.languages === undefined ? ((d as Overview).trained ?? ["en"]) : list(a.languages).map(String), wrong = languages.filter((x) => !(x in names))
   if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
   const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject, ...(a.wordings !== undefined ? { wordings: a.wordings } : {}) }
-  if (!(await approve({ what: `Write the learning text of ${s.name} with ${authorText((d as Overview).who?.writer)}.`, path: url.knowledge.act(s.id, "write"), body,
+  if (!(await approve({ what: `Write the learning text of ${s.name} with ${doneBy((d as Overview).who)}.`, path: url.knowledge.act(s.id, "write"), body,
     details: [`At most ${String(facts)} facts from ${count(s.pages, things(s))}, in ${languages.map((x) => names[x]).join(" and ")}`, ...(isRows(s) ? [] : [`The sentences call it ${subject}`]), "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
   const r = await http(url.knowledge.act(s.id, "write"), body, signal)
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)

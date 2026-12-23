@@ -9,7 +9,7 @@ import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { ago, duration, int } from "@/lib/format"
 import { Names, type useDo } from "./bits"
-import { authorText, byText, chosenText, count, isRows, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
+import { byText, chosenText, count, doneBy, isRows, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
 
 const LEFT_SHOWN = 50
 
@@ -91,7 +91,7 @@ function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDet
   const n = Number(facts), wrong = !Number.isInteger(n) || n < range.min || n > range.max, forms = overview.wordings, m = Number(wordings), few = !!forms && (!Number.isInteger(m) || m < forms.min || m > forms.max), path = /[/\\]/.test(subject), ready = !wrong && !few && !path && !!subject.trim() && picked.length > 0 && !busy
   const submit = async () => { setBusy(true); if (await send({ languages: Object.keys(names).filter((k) => picked.includes(k)), facts: n, night, subject: subject.trim(), ...(forms ? { wordings: m } : {}) })) onClose(); else setBusy(false) }
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`Written by ${authorText(overview.who?.writer)} from the ${things(s)}s. Your requests always go first. What is written already is kept.`}
+    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`Written by ${doneBy(overview.who)}, from the ${things(s)}s. Your requests always go first. What is written already is kept.`}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="write-text" variant="primary" disabled={!ready}>Start writing</Button></>}>
       <form id="write-text" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (ready) void submit() }}>
         {isRows(s) ? null : <Field label="Name of the subject" error={path ? "A name, not a path" : undefined} hint={s.learn && subject.trim() !== s.learn.subject ? "With another name everything is written anew." : "What people call it, such as Next.js. The sentences and questions say this name."}>
