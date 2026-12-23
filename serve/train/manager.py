@@ -326,7 +326,7 @@ class TrainCenter:
 
     def act(self, ident: str, verb: str) -> dict:
         if verb == "duplicate":
-            return self.summary(self._duplicate(self._job(ident)))
+            return self.summary(self._duplicate(self._adapter(self._job(ident))))
         if verb == "delete":
             return self._delete(ident)
         with self.runner.lock:
@@ -368,6 +368,7 @@ class TrainCenter:
         self._enqueue(job, "now", True)
 
     def _queue(self, job: dict) -> None:
+        self._adapter(job)
         self._ready(job)
         if job["state"] not in ("ready", "queued", "paused", *ENDED):
             self._refuse(job, "queue")

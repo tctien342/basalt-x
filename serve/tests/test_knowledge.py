@@ -1096,8 +1096,17 @@ class PackJob(Written):
         self.assertEqual(self.request("POST", f"/v1/train/jobs/{job['id']}/versions/1/publish", {})[0], 202)          # once more: it is there already
         self.assertEqual(len(self.packs.lib.registry()["ple_packs"][self.ident]["versions"]), 1)
         self.assertEqual(self.request("GET", f"/v1/train/jobs/{job['id']}")[1]["plan"], None)
-        self.assertEqual([self.request("POST", f"/v1/train/jobs/{job['id']}/{verb}", body)[0] for verb, body in (("edit", {"config": {"lr": 1e-3}}), ("prepare", {}), ("testset", {"count": 3}))], [409] * 3)
+        self.assertEqual([self.request("POST", f"/v1/train/jobs/{job['id']}/{verb}", body)[0] for verb, body in (("edit", {"config": {"lr": 1e-3}}), ("data", {}), ("testset", {"count": 3}), ("duplicate", {}), ("queue", {}))], [409] * 5)
         self.assertEqual(self.know.detail(self.ident)["pack"]["job"]["id"], job["id"])
+
+    def test_short_and_common_names_are_weak(self):
+        texts = {f"p{i}": f"# Page {i}\n\nA line about the app router config here." + (" Only this page has the cache life profile." if i == 3 else "") for i in range(40)}
+        w = self.know.writer
+        with mock.patch.object(w, "_pages", return_value=[{"sha": k} for k in texts]), mock.patch.object(w.store, "text", side_effect=lambda ident, sha: texts[sha]), \
+                mock.patch.object(w.train, "_count", side_effect=lambda s: len(s.split())):
+            weak = w._weak(self.ident, 99)
+            self.assertEqual([weak({"subject": s}) for s in ("cache life profile", "cache life", "app router config")],
+                             [None, 'its name "cache life" is too short to be found reliably: 2 tokens, and 3 are needed', 'its name "app router config" stands in 40 of 40 sections: the pack would wake at most questions'])
 
     def test_no_text_or_no_packs(self):
         empty = self.know.create({"name": "Empty"})["id"]

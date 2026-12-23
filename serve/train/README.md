@@ -82,6 +82,12 @@ that needs the engine again (a request, `/sleep` from outside, `/unload`, a libr
 testing or live status and reads its targets, rank and layers again; its description is the job's, cut to the
 library's 500 characters.
 
+## Knowledge packs
+
+A job whose `data.source` is `knowledge` (`TrainCenter.create_pack`, from `../knowledge`) has `{"targets": ["ple_rows"]}` as its whole config: the trainer takes its own defaults. Its rows and settings are not edited here, it has
+no test set and no evaluation. `versions/vN/pack.plepatch` goes into the pack library (`../engine/ple_packs.py`) with the `names` of `report.json` as its tests: "testing", on at no alias; an alias that has an older version of it on keeps
+that one. When that fails, `why` says so and `publish` tries again. `PACK_S` (`settings.py`) is the time told before a start; None until it is measured.
+
 ## HTTP
 
 Routes in `serve/api/train.py`. Job detail: `{id, name, about, state, mode, progress, versions:[{v, created, step,

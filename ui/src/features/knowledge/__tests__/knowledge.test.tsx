@@ -45,6 +45,37 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
 
+describe("training a pack", () => {
+  const learnt = { v: 2, at: NOW, facts: 40, weak: 12, pages: 2, of: 2, rows: 500, test: {}, languages: ["en"], error: null }
+  it("says how much, how long and that the engine is off, before it starts", async () => {
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null } })])
+    await click(await screen.findByRole("button", { name: "Train a pack" }))
+    const says = screen.getByRole("dialog").textContent
+    for (const part of ["40, each found by its own name", "12 more are left out", "has not been measured here", "The engine is off", "switched off everywhere"]) expect(says).toContain(part)
+    expect(writes).toEqual([])
+    await click(button("Start training"))
+    expect(writes.map((w) => w.path)).toEqual(["/v1/knowledge/sources/next/train"])
+  })
+  it("does not promise the number of a text written before weak names were left out", async () => {
+    open("/models/knowledge/next", [source({ learnt: { ...learnt, weak: undefined }, pack: { seconds: null, job: null, why: null } })])
+    await click(await screen.findByRole("button", { name: "Train a pack" }))
+    expect(screen.getByRole("dialog").textContent).toContain("At most 40")
+  })
+  it("offers it once, and only where it can be done", async () => {
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: 900, job: { id: "t1", state: "running" }, why: null } })])
+    expect((await screen.findByRole("link", { name: "show the training" })).getAttribute("href")).toBe("/models/training/t1")
+    expect(screen.queryByRole("button", { name: "Train a pack" })).toBeNull()
+    cleanup()
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: { id: "t1", state: "failed", why: "the model knows every fact" }, why: null } })])
+    expect(await screen.findByText(/the model knows every fact/)).toBeDefined()
+    expect(button("Train a pack").disabled).toBe(false)
+    cleanup()
+    open("/models/knowledge/next", [source({ learnt, pack: null })])
+    await screen.findByRole("button", { name: "Write learning text" })
+    expect(screen.queryByRole("button", { name: "Train a pack" })).toBeNull()
+  })
+})
+
 describe("a source in words", () => {
   it("says its state, what changed and when it is read again", () => {
     expect(stateText(source(), NOW).text).toBe("Checked 1 h ago")
