@@ -65,7 +65,7 @@ BY_KEY = {s["key"]: s for s in SETTINGS}
 SERVER_SETTINGS = [
     {"key": "on_request", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["on_request"], "choices": [
         {"value": "pause", "label": "Pause the training"}, {"value": "keep", "label": "Keep training"}],
-     "label": "When a chat arrives", "help": "Pause: the chat gets the full speed and the training goes on later. Keep training: one ordinary chat runs beside it, but answers come about four times slower while training."},
+     "label": "When a chat arrives", "help": "Pause: the chat gets the full speed and the training goes on later. Keep training: one ordinary chat runs beside it, but its answers come about 40 % slower while training."},
     {"key": "resume_after_s", "group": "server", "type": "int", "min": RESUME_S[0], "max": RESUME_S[1], "default": DEFAULT_QUEUE["resume_after_s"],
      "label": "Go on after, in seconds", "help": "How long the server must be without a request before a paused job goes on."},
 ]

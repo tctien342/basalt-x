@@ -84,7 +84,7 @@ A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`
 
 | | `on_request: pause` (default) | `on_request: keep` |
 |---|---|---|
-| one chat | the job pauses, the card goes home while the answer already runs | runs beside the job, about four times slower (22 tok/s against 86, gpu/103) |
+| one chat | the job pauses, the card goes home while the answer already runs | runs beside the job, answers about 40 % slower (57 tok/s against 96, gpu/110), the job as fast as alone |
 | two requests at once, 8,192 or more tokens to read, a picture | the job pauses | the job pauses |
 | goes on | after `resume_after_s` (60) without a request | the same |
 
