@@ -30,6 +30,7 @@ from train.streams import Read
 GDN_CHUNK = 64
 LOSS_CHUNK = 256                            # head rows at a time: a row of logits is 1 MB
 PARK_CHUNK = 1 << 30
+ONE_CARD = 1024                                # padded positions of a batch that one card computes faster than two (measured: 1.07 times at 240, 1.13 at 960, 0.95 at 2,048)
 
 
 @dataclass
@@ -247,8 +248,10 @@ class FlashNext:
         self.experts.close()
 
     def _parts(self, batch: Batch) -> list[Part]:
-        """The rows dealt to the devices, each part padded to its own longest row."""
-        n, b = len(self.devices), len(batch.lengths)
+        """The rows dealt to the devices, each part padded to its own longest row. A small batch goes to one card whole: issuing its kernels
+        takes longer than computing them, and two threads issue slower than one."""
+        b = len(batch.lengths)
+        n = 1 if len(self.w) > 1 and batch.ids.numel() <= ONE_CARD else len(self.devices)
         out = []
         for i, dev in enumerate(self.devices):
             rows = slice(i * b // n, (i + 1) * b // n)
