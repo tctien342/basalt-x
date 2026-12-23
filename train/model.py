@@ -617,9 +617,10 @@ class FlashNext:
         layers = {0, c.attn_every - 1, max(c.ple_layer, 0)}
 
         def one(part):
-            n = (rows, tokens, c.hc * c.n_embd)
+            mine = len(part.batch.lengths)                                                 # a small batch: one card has every row
+            n = (mine, tokens, c.hc * c.n_embd)
             h, grad, own = torch.randn(n, device=part.device), torch.randn(n, device=part.device), {}
-            held = [torch.randn((rows, tokens, c.n_embd), device=part.device) for _ in range(2)]     # the two outputs of the layer
+            held = [torch.randn((mine, tokens, c.n_embd), device=part.device) for _ in range(2)]     # the two outputs of the layer
             for l in layers:
                 h.requires_grad_()
                 self._mix(l, h, self._cut(l, part, table), own).backward(grad)
