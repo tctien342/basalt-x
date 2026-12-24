@@ -278,6 +278,75 @@ inline void row_dot_iq3xxs(const uint8_t* row, int nblocks, const block_q8_K* co
     }
 }
 
+#if BASALT_IQ_BMI2 && !BASALT_IQ_VNNI
+// ---- IQ3_XXS (18) on Broadwell, where row_dot's inserts (eight grid entries, four sign entries, the scale) all wait for the one
+// shuffle port: the block's eight sign words become sign bytes in one register (four 7-bit fields to bytes, bit 7 their parity,
+// as in row_dot_iq2xs), its scales come from memory, and one or two tokens gather the grid rows.  The int32 lane sums are
+// row_dot's, so the output is bitwise its.
+template <int NT, bool Exact = false>
+inline void row_dot_iq3xxs_block(const uint8_t* row, int nblocks, const block_q8_K* const* y, float* res) {
+    constexpr int kAcc = NT <= 2 ? 2 : 1;
+    const __m256i f0 = _mm256_set1_epi32(0x7f), f1 = _mm256_set1_epi32(0x7f00), f2 = _mm256_set1_epi32(0x7f0000),
+                  f3 = _mm256_set1_epi32(0x7f000000);
+    const __m256i m4 = _mm256_set1_epi8(0xf), one32 = _mm256_set1_epi32(1);
+    const __m256i odd = _mm256_broadcastsi128_si256(   // 0x80 where the 4-bit index has an odd popcount
+        _mm_setr_epi8(0, -128, -128, 0, -128, 0, 0, -128, -128, 0, 0, -128, 0, -128, -128, 0));
+    // byte k: (bits & bsel) + to_sign is negative when bit k is set and positive, never 0, when it is clear
+    const __m256i bsel = _mm256_set1_epi64x((long long) 0x8040201008040201ull), to_sign = _mm256_set1_epi64x(0x01406070787c7e7fll);
+    const SgnConsts k;
+    const __m256i next = _mm256_set1_epi8(4);
+    __m256 accf[NT];
+    for (int t = 0; t < NT; ++t) accf[t] = _mm256_setzero_ps();
+    for (int i = 0; i < nblocks; ++i) {
+        const uint8_t* blk = row + (size_t) i * Fmt32<18>::bytes;
+        rows_ahead(blk + prefetch_ahead);
+        const __m256i w = _mm256_loadu_si256((const __m256i*) (blk + 66));   // a half each: 4 x 7 sign bits, 4 scale bits
+        const __m256i b7 = _mm256_or_si256(
+            _mm256_or_si256(_mm256_and_si256(w, f0), _mm256_and_si256(_mm256_slli_epi32(w, 1), f1)),
+            _mm256_or_si256(_mm256_and_si256(_mm256_slli_epi32(w, 2), f2), _mm256_and_si256(_mm256_slli_epi32(w, 3), f3)));
+        const __m256i fold = _mm256_and_si256(_mm256_xor_si256(b7, _mm256_srli_epi16(b7, 4)), m4);
+        const __m256i bits = _mm256_or_si256(b7, _mm256_shuffle_epi8(odd, fold));
+        const __m256i lanes[2] = {_mm256_permute4x64_epi64(bits, 0x44), _mm256_permute4x64_epi64(bits, 0xee)};
+        const __m256i nib = _mm256_srli_epi32(w, 28), s = _mm256_or_si256(_mm256_add_epi32(nib, nib), one32);
+        alignas(32) int scl[8];   // 2 * nibble + 1 in both int16 of a dword
+        _mm256_store_si256((__m256i*) scl, _mm256_or_si256(s, _mm256_slli_epi32(s, 16)));
+#if !defined(_MSC_VER)
+        __asm__("" : "+m"(scl));   // or gcc rebuilds each scale from the register with two shuffles
+#endif
+        __m256i acc[NT][kAcc];
+        for (int t = 0; t < NT; ++t) {
+            acc[t][0] = _mm256_setzero_si256();
+            if constexpr (kAcc == 2) acc[t][1] = _mm256_setzero_si256();
+        }
+        for (int q = 0; q < 2; ++q) {
+            __m256i spread = k.spread;
+            for (int h = 0; h < 4; ++h, spread = _mm256_add_epi8(spread, next)) {
+                const int H = 4 * q + h;
+                const uint8_t* gi = blk + 2 + 8 * H;
+                const __m256i g = NT <= 2 ? _mm256_i32gather_epi32((const int*) iq3xxs_grid,
+                                                                   _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*) gi)), 4)
+                                          : _mm256_set_epi32((int) iq3xxs_grid[gi[7]], (int) iq3xxs_grid[gi[6]], (int) iq3xxs_grid[gi[5]],
+                                                             (int) iq3xxs_grid[gi[4]], (int) iq3xxs_grid[gi[3]], (int) iq3xxs_grid[gi[2]],
+                                                             (int) iq3xxs_grid[gi[1]], (int) iq3xxs_grid[gi[0]]);
+                const __m256i sgn = _mm256_add_epi8(_mm256_and_si256(_mm256_shuffle_epi8(lanes[q], spread), bsel), to_sign);
+                const __m256i sc = _mm256_set1_epi32(scl[H]);
+                for (int t = 0; t < NT; ++t) {
+                    __m256i& a = acc[t][kAcc == 2 ? h & 1 : 0];
+                    const __m256i yv = _mm256_loadu_si256((const __m256i*) (y[t][i].qs + 32 * H));
+                    a = iq_acc(a, _mm256_maddubs_epi16(g, _mm256_sign_epi8(yv, sgn)), sc);
+                }
+            }
+        }
+        block_finish<NT, kAcc>(accf, acc, y, i, Exact ? h2f(u16(blk)) : h2f(u16(blk)) * Fmt32<18>::K);
+    }
+    if constexpr (Exact) {
+        for (int t = 0; t < NT; ++t) res[t] = Fmt32<18>::K * hsum8_ggml(accf[t]);
+    } else {
+        for (int t = 0; t < NT; ++t) res[t] = hsum8(accf[t]);
+    }
+}
+#endif
+
 template <int NT, bool Exact = false>
 inline void row_dot_iq2s(const uint8_t* row, int nblocks, const block_q8_K* const* y, float* res) {
     static const uint8_t k_sc[128] = {   // half H -> scale bytes 2H (lanes 0-7), 2H+1 (lanes 8-15)
@@ -433,15 +502,19 @@ template <int TY, int NT, int M, bool Exact = false>
 inline void row_dot_any(const uint8_t* row, int nblocks, const block_q8_K* const* y, float* res) {
     if constexpr (TY == 17)                 row_dot_iq2xs<NT, Exact>(row, nblocks, y, res);
     else if constexpr (TY == 21 && M == 1) row_dot_iq3s<NT, Exact>(row, nblocks, y, res);
+#if BASALT_IQ_BMI2 && !BASALT_IQ_VNNI
+    else if constexpr (TY == 18 && M == 1) row_dot_iq3xxs_block<NT, Exact>(row, nblocks, y, res);
+#else
     else if constexpr (TY == 18 && M == 1) row_dot_iq3xxs<NT, Exact>(row, nblocks, y, res);
+#endif
     else if constexpr (TY == 22 && M == 1) row_dot_iq2s<NT, Exact>(row, nblocks, y, res);
     else                                    row_dot<TY, NT, Exact>(row, nblocks, y, res);
 }
 
 // Gathered grid rows pay on Intel performance cores and lose on efficient ones (core type 0x20 in CPUID leaf 0x1a) and on
 // other vendors' cores: a hybrid part reads the calling thread's core type again every 64 calls, as the OS may move it.
-// The base build never gathers.  The BMI2 build (Broadwell) gathers IQ3_S only: IQ3_XXS gains nothing there, and IQ2_S is
-// faster with four loads by `pdep` indices.
+// The base build never gathers.  The BMI2 build (Broadwell) takes mode 1 for IQ3_S and for IQ3_XXS (row_dot_iq3xxs_block);
+// IQ2_S is faster with four loads by `pdep` indices.
 inline bool core_gathers_fast() {
     unsigned r[4] = {0, 0, 0, 0};
     platform::cpuid(0x1a, 0, r);
@@ -474,7 +547,7 @@ inline bool gather_here() {
 
 inline int rows_mode(int type) {
 #if BASALT_IQ_BMI2 && !BASALT_IQ_VNNI
-    return type == 21 ? 1 : 0;
+    return type == 21 || type == 18 ? 1 : 0;
 #else
     (void) type;
     return gather_here() ? 1 : 0;
