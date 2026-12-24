@@ -117,7 +117,7 @@ starts before it (`training_first`), the owner's requests hold it (`serve/backgr
 ### The lent card
 
 A pack's job (`store.is_pack`) runs beside the engine when that is the only one loaded and lends its second card (INFO `peer_lend=1`): `PEER LEND`, then the
-trainer with that card alone (`CUDA_VISIBLE_DEVICES`), batches of 2,048 tokens and 12 GiB of RAM available. Else it takes the cards as an adapter's job does.
+trainer with that card alone (`CUDA_VISIBLE_DEVICES`), batches of 3,072 tokens and 12 GiB of RAM available. Else it takes the cards as an adapter's job does.
 A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`; in the `window` object, changed at any time; the third is below):
 
 | | `on_request: pause` (default) | `on_request: keep` |

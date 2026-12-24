@@ -72,7 +72,7 @@ SERVER_SETTINGS = [
         {"value": "idle", "label": "When idle, day and night"}, {"value": "night", "label": "At night only"}, {"value": "ask", "label": "Only when I start it"}],
      "label": "Prepare data by itself", "help": "Learning texts of new and changed sources, and what their scripts ask a model. Your requests go first, a sleeping engine is woken for it only at night, and training keeps its own hours."},
 ]
-PACK_BATCH_TOKENS = 2048        # of a pack's job, from its creation on: what one card holds beside the experts it needs
+PACK_BATCH_TOKENS = 3072        # of a pack's job, from its creation on: what one card holds. Same round, half the rows each (2026-12-24): 192 tok/s, 162 with 2,048; 4,096 does not fit
 BATCH_FILL = 0.88               # how full batches are: 87 and 88 % in the two real runs of 2026-12-22
 FIRST_SAVE = 10                 # the trainer's early checkpoint (train/run.py)
 _KINDS = {"int": int, "number": float}
