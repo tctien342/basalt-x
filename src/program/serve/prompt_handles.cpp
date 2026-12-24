@@ -22,7 +22,7 @@ std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& p
         out[b].held = (int64_t) h->size();
         const uint32_t slot_profile = b == 0 && slot0_solo() && live_ok && !live.empty() ? cvec_cached : bs[b].cvec;
         const uint32_t slot_wtag = b == 0 && slot0_solo() && live_ok && !live.empty() ? wtag_cached : bs[b].wtag;
-        if (slot_wtag != wtag) continue;
+        if (!basalt::core::tag_serves(slot_wtag, wtag)) continue;
         if (profile >= 0 && slot_profile != (uint32_t) profile) continue;
         const int64_t n = (int64_t) prompt.size();
         const int64_t shared = shared_start(prompt.data(), n, h->data(), (int64_t) h->size());
@@ -110,6 +110,7 @@ void Runtime::prompt_command(const std::string& cmd) {
     std::string reply = "PMATCH " + std::to_string((unsigned long long) handle);
     // the profile the request would read with (session_engine's cvec_wanted): ` ucen=1` and ` lora=<hex>` keys
     bool ucen = false, loop = false, rope = false;
+    int qmode = default_qmode;
     uint32_t lora = 0;
     basalt::model::LoraWeights lweights;
     std::vector<basalt::model::PlePackUse> packs;
@@ -137,9 +138,11 @@ void Runtime::prompt_command(const std::string& cmd) {
             }
         }
         else if (std::strncmp(k, "loop=1", 6) == 0) loop = true;
+        else if (std::strncmp(k, "qmode=", 6) == 0) qmode = std::clamp(std::atoi(k + 6), 0, 2);
         else if (std::strncmp(k, "rope_profile=1", 14) == 0) rope = true;
     }
-    const uint32_t want_wtag = basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs);
+    if (!slot_session(0).has_quality_modes()) qmode = 0;
+    const uint32_t want_wtag = basalt::core::mode_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), qmode);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
     const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) |
                         (rope && slot_session(0).has_rope_profiles() ? kRopeProfileBit : 0u);   // (a looped / profiled request on a plain engine errors at its GEN)

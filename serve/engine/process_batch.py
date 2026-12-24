@@ -7,6 +7,7 @@ import time
 
 from serve.api.logprobs import AFFINITY_KEY, DONE_KEY, LPIDS_KEY, parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
+from serve.engine.flags import quality_key
 from serve.engine.lora import check_mask
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE, _WAKE
 from serve.prompt import PromptText, room_error
@@ -155,6 +156,7 @@ class EngineBatch:
         adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + lweights_word(lweights) + packs_word(packs) \
             + (" loop=1" if loop else "") + (" rope_profile=1" if rope else "")
         keys = self.sampling_keys(sampling or {}) + adapter
+        adapter += quality_key(sampling)           # (a slot that wrote in a lower mode covers nothing of this prompt)
         # the conversation profile: ucen, the adapters that change the K/V (INFO lora_kv; head adapters leave it
         # base) and the loop. A client session does not own another profile's conversation.
         kv = lora & int(self.info.get("lora_kv") or 0)

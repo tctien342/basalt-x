@@ -24,7 +24,7 @@ class Config(unittest.TestCase):
             self.assertEqual(v[name].defaults, (), name)
 
     def test_malformed_defaults_are_refused(self):
-        for bad in ({"temperature": "hot"}, {"temperature": True}, {"seed": 1}, {"reasoning_effort": "lots"}, [1]):
+        for bad in ({"temperature": "hot"}, {"temperature": True}, {"seed": 1}, {"reasoning_effort": "lots"}, {"quality_mode": "fast"}, {"quality_mode": "balance"}, [1]):
             with self.assertRaises(lora.AdapterError, msg=bad):
                 lora.parse_plan({}, {"q": {"adapters": [], "defaults": bad}})
 
@@ -54,6 +54,21 @@ class Request(unittest.TestCase):
         svc.request_ctx.model = "q"
         self.assertEqual(svc.with_defaults({}), {"temperature": 1.0, "top_p": 0.95})
         self.assertEqual(svc.thinking_kwargs({}), {"reasoning_effort": "high"})
+
+    def test_the_quality_mode_is_the_requests_then_the_aliass_then_the_engines(self):
+        svc = self.service()
+        svc.lora_plan = lora.parse_plan({}, {"q": [], "q-fast": {"adapters": [], "defaults": {"quality_mode": "performance"}}})
+        mode = lambda req: svc.quality_mode(svc.with_defaults(req))
+        svc.request_ctx.model = "q-fast"
+        self.assertIsNone(mode({}))                             # an engine without modes names none
+        svc.engine.info["modes"] = 1
+        self.assertEqual([mode({}), mode({"quality_mode": "quality"})], ["performance", "quality"])
+        self.assertIn("qmode=2", svc.engine.sampling_keys(svc.with_defaults({})))
+        svc.request_ctx.model = "q"
+        self.assertEqual(mode({}), "quality")
+        svc.engine_settings.stored["quality-mode"] = 2
+        self.assertEqual(mode({}), "performance")
+        self.assertNotIn("qmode", svc.engine.sampling_keys(svc.with_defaults({})))      # the engine applies its own setting
 
 
 if __name__ == "__main__":

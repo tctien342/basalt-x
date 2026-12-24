@@ -234,10 +234,12 @@ struct WindowResult {
 struct WindowRequest { int n_tokens = 0; };
 struct WindowSession {
     bool wide = true;   // the last reply was cut off while it thought at max
+    int mode = 2;       // ... or a window of its quality mode was refused
     bool refuse = false;
     int held = 0;
     void set_think_wide(bool on) { wide = on; }
-    WindowResult decode_window(const WindowRequest&) { return {refuse || wide ? 2 : 0}; }
+    void set_quality_mode(int m) { mode = m; }
+    WindowResult decode_window(const WindowRequest&) { return {refuse || wide || mode != 0 ? 2 : 0}; }
     WindowResult decode_kept(WindowSession* const* s, const int* kept, int) { s[0]->held += kept[0]; return {}; }
 };
 

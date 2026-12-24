@@ -208,7 +208,7 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     pw_run_done();
     if (!ran || drive.d.failed) {
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
-        return {Status::Error, e};
+        return {ver.mode_refused() ? Status::Refused : Status::Error, e};
     }
     if (loan_return_.state.active()) ++loan_return_.windows;
     if (!solo_early_err_.empty()) return {Status::Error, solo_early_err_};

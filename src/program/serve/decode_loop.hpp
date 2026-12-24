@@ -55,6 +55,8 @@ Flow Request::decode_loop(B& b) {
         req_think_wide = -1;
     bool wide_set = false;
     if (b.has_think_wide()) b.set_think_wide(false);   // whatever an earlier reply left
+    b.set_quality_mode(0);
+    int quality_set = 0;
     while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
         runtime_.answer_queued_console_lines();   // (SET and EXPERTS: a solo run takes no commands through dispatch)
         Host::mark(-1);
@@ -110,6 +112,12 @@ Flow Request::decode_loop(B& b) {
             if (wide != wide_set) {
                 b.set_think_wide(wide);
                 wide_set = wide;
+            }
+            const int mode = quality.rows(e0 > 0, wide, gguard != nullptr && gguard->on() && !gguard->waiting());
+            if (mode != 0 && ppl == nullptr && quality.opens_call(window.data() + 1, T - 1)) T = 1;
+            if (mode != quality_set) {
+                b.set_quality_mode(mode);
+                quality_set = mode;
             }
         }
         int TB = 0;
@@ -313,6 +321,7 @@ Flow Request::decode_loop(B& b) {
                 basalt::core::progress_beat();
                 ++produced_n;
                 b.on_token(outv[(size_t) i]);
+                quality.wrote(outv[(size_t) i]);
                 if (outv[(size_t) i] == req_think_wide) req_think_wide = -1;   // the thinking closed
                 eos = ppl == nullptr &&
                       std::find(eos_ids.begin(), eos_ids.end(), (int64_t) outv[(size_t) i]) != eos_ids.end();
@@ -384,6 +393,7 @@ Flow Request::decode_loop(B& b) {
         b.stamp_loop_end();
     }
     if (wide_set) b.set_think_wide(false);
+    if (quality_set != 0) b.set_quality_mode(0);
     if (gguard != nullptr)
         basalt::log::info("basalt grammar",
                           "%lld windows checked, %lld masked resamples, %lld drafts pruned, %lld forced, %.3f ms in grammar code (%.2f us/window)",

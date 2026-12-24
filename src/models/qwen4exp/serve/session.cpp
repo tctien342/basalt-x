@@ -204,7 +204,7 @@ Result Session::decode_window(const basalt::model::DecodeRequest& r) {
     if (!e_.shared_write(b_, r.pos, r.pos + r.n_tokens, err)) return {Status::Error, err};
     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
-    if (!e_.slot_windows(&self, &r, 1, err)) return {e_.loop_short ? Status::Refused : Status::Error, err};
+    if (!e_.slot_windows(&self, &r, 1, err)) return {batch_refused() ? Status::Refused : Status::Error, err};
     if (r.row_tokens != nullptr) std::copy(e_.chain(0).out, e_.chain(0).out + r.n_tokens, r.row_tokens);
     if (r.next_token != nullptr) *r.next_token = e_.chain(0).out[r.n_tokens - 1];
     if (r.logits != nullptr && !e_.ver.copy_logits(r.n_tokens - 1, r.logits)) return {Status::Error, "qwen4exp: the logits read failed"};
@@ -637,6 +637,16 @@ void Session::set_think_wide(bool enabled) {
     const bool on = enabled && has_think_wide();
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).wide = on;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].wide = on;
+    e_.loop_flags(b_);
+}
+
+bool Session::mode_refused() const { return e_.ver.mode_refused(e_.stage_state(0, b_)); }
+
+bool Session::has_quality_modes() const { return e_.ver.has_modes(); }
+
+void Session::set_quality_mode(int mode) {
+    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).quality = (uint8_t) mode;
+    if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].quality = (uint8_t) mode;
     e_.loop_flags(b_);
 }
 

@@ -212,6 +212,18 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 {(c) => <Textarea {...c} rows={1} className="field-sizing-content min-h-9 resize-none py-1.5" value={draft.purpose} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault() }} onChange={(e) => set({ purpose: e.target.value.replace(/\n/g, " ") })} />}
               </Field>
               <Field label="About" className="sm:col-span-2">{(c) => <Textarea {...c} rows={2} className="field-sizing-content min-h-16" value={draft.about} onChange={(e) => set({ about: e.target.value })} />}</Field>
+              {data.modes ? (
+                <Field label="Quality mode" hint="For requests that name none. What each mode does is on the Engine page." className="sm:col-span-2">
+                  {(c) => (
+                    <Select {...c} className="w-full" value={String(draft.defaults.quality_mode ?? "")} onChange={(e) => {
+                      const { quality_mode: _, ...rest } = draft.defaults
+                      set({ defaults: e.target.value ? { ...rest, quality_mode: e.target.value } : rest })
+                    }}>
+                      <option value="">As the engine is set</option><option value="quality">Quality</option><option value="performance">Performance</option>
+                    </Select>
+                  )}
+                </Field>
+              ) : null}
               <label className="flex items-start gap-3">
                 <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
@@ -221,8 +233,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 <span>Uses the notes<span className="block text-sm text-fg-3">{draft.notes ? "Follows your preferences, and reads and writes the saved notes." : "Knows neither your preferences nor the saved notes, and saves none."}</span></span>
               </label>
             </div>
-            {row?.defaults && Object.keys(row.defaults).length ? (
-              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row.defaults).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
+            {Object.keys(row?.defaults ?? {}).some((k) => k !== "quality_mode") ? (
+              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => k !== "quality_mode").map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
             ) : null}
             <Messages {...messages} section="basics" />
           </Panel>

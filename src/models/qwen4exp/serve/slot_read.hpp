@@ -79,10 +79,11 @@ bool for_each_mrope_table(int32_t* main_table, Stream main_stream, const Stages&
 }
 
 // One window of a prompt's rows through its slot's session, every row kept (Engine::read_windows). They are the prompt's
-// rows, so the model's own expert count, whatever the slot's last reply left set.
+// rows, so the model's own expert count and full quality, whatever the slot's last reply left set.
 template <class Session, class Request>
 auto prompt_window(Session& s, const Request& d) {
     s.set_think_wide(false);
+    s.set_quality_mode(0);
     Session* const one = &s;
     const int keep = d.n_tokens;
     auto r = s.decode_window(d);

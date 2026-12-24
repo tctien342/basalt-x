@@ -26,6 +26,18 @@
 
 namespace basalt::core {
 
+/// The top two bits of a conversation's weight tag: the lowest quality mode any of its cells was written in (0 quality,
+/// 1 balance, 2 performance), so tags of plain quality conversations stay what they were.
+inline constexpr int kTagModeShift = 30;
+inline uint32_t mode_tag(uint32_t wtag, int mode) {
+    const uint32_t kept = wtag & ((1u << kTagModeShift) - 1);
+    return (wtag != 0 && kept == 0 ? 1u : kept) | (uint32_t) mode << kTagModeShift;
+}
+/// Whether cells of tag `held` may go on in a request of tag `want`: the same weights, and written in its mode or a better one.
+inline bool tag_serves(uint32_t held, uint32_t want) {
+    return ((held ^ want) << 2) == 0 && held >> kTagModeShift <= want >> kTagModeShift;
+}
+
 /// Page-locks a block of host memory (and releases it); supplied by the code that owns the GPU runtime, so this header
 /// stays free of it.  `pin` returns false when the block cannot be locked: it is then used as ordinary memory.
 struct HostPin {
@@ -642,7 +654,7 @@ public:
         // already-active state when that offers the same prefix length.
         for (size_t i = entries_.size(); i-- > 0;) {
             const auto& e = entries_[i];
-            if (e.cvec != cvec || e.wtag != wtag) continue;
+            if (e.cvec != cvec || !tag_serves(e.wtag, wtag)) continue;
             auto consider = [&](const ConversationCheckpoint& c, bool live) {
                 const int64_t n = conversation_prefix(c, prompt, images);
                 if (n > best.tokens) best = {i, n, live};
@@ -659,7 +671,7 @@ public:
     void for_each_point(uint32_t cvec, F&& f, uint32_t wtag = 0) const {
         for (size_t i = entries_.size(); i-- > 0;) {
             const auto& e = entries_[i];
-            if (e.cvec != cvec || e.wtag != wtag) continue;
+            if (e.cvec != cvec || !tag_serves(e.wtag, wtag)) continue;
             f(e.live);
             for (const auto& c : e.checkpoints) f(c);
         }
@@ -673,7 +685,7 @@ public:
         if (ids.empty()) return std::nullopt;
         for (size_t i = entries_.size(); i-- > 0;) {
             const auto& e = entries_[i];
-            if (e.from_slot || e.cvec != cvec || e.wtag != wtag || e.live.ids.size() < ids.size()) continue;
+            if (e.from_slot || e.cvec != cvec || !tag_serves(e.wtag, wtag) || e.live.ids.size() < ids.size()) continue;
             const auto live_key = [&](const ConversationCheckpoint& c) { return c.ids == ids && c.imgs == images; };
             if (!live_key(e.live) && !std::any_of(e.checkpoints.begin(), e.checkpoints.end(), live_key)) continue;
             if (std::all_of(checkpoints.begin(), checkpoints.end(), [&](const ConversationCheckpoint& wanted) {
@@ -701,7 +713,7 @@ public:
     template <class F>
     void each_live_ids(uint32_t cvec, F&& f, uint32_t wtag = 0) const {
         for (const auto& e : entries_)
-            if (e.cvec == cvec && e.wtag == wtag && e.live.imgs.empty() && !e.live.ids.empty()) f(e.live.ids);
+            if (e.cvec == cvec && tag_serves(e.wtag, wtag) && e.live.imgs.empty() && !e.live.ids.empty()) f(e.live.ids);
     }
 
     /// `m` reaches its entry through a checkpoint the entry holds a deeper one than: the prompt shares the
@@ -828,7 +840,7 @@ public:
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
-            if (e.cvec == cvec && e.wtag == wtag && deepest && !deepest->ids.empty() && held(*deepest)) {
+            if (e.cvec == cvec && tag_serves(wtag, e.wtag) && deepest && !deepest->ids.empty() && held(*deepest)) {
                 SavedConversation gone = std::move(entries_[i]);
                 entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
                 forget(gone);

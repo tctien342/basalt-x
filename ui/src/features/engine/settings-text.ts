@@ -59,6 +59,16 @@ export const SETTING_TEXT: Record<string, SettingText> = {
     more: "A steadier set that fits the long run.", less: "Follows a change of topic sooner and forgets the usual work sooner.",
     cost: "No memory. Only how often the needed expert is already on a card.", when: "Lower it for work that jumps between topics, raise it for one kind of work all day.",
   },
+  "quality-mode": {
+    group: "speed", label: "Quality mode", line: "How a reply is written when neither the request nor its alias names a mode.",
+    choices: {
+      "0": ["Quality", "Every expert the model picks is computed. This is how the engine has always answered."],
+      "2": ["Performance", "Light experts that no graphics card holds are left out, so the reply waits less for the CPU. The prompt, max thinking, tool calls and JSON answers stay in full quality."],
+    },
+    // MODES-NUMBERS: the measured speed and quality of Performance go into `cost` before this ships; until then it says there are none.
+    cost: "No memory. Performance changes the answers; how much faster and how much worse it is has not been measured yet.",
+    when: "Leave it on Quality and choose Performance for one alias or one request where speed matters more. A reply keeps the mode it began with.",
+  },
   "light-expert-cpu": {
     group: "speed", label: "Cheap experts on the CPU", line: "Leaves experts that are cheap for the CPU to it, so that the cards hold more of the costly ones.",
     more: "Towards 1 this preference gets weaker; at 1 every expert is judged by use alone.",

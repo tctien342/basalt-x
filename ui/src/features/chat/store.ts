@@ -13,6 +13,7 @@ import { parse, toolLine } from "./words"
 import { step, type Way } from "./way"
 
 export const EFFORTS = ["max", "high", "medium", "low", "none"]
+export const MODES = ["quality", "performance"]
 export const DEFAULT_TEMP = 0.7
 export const MAX_ROUNDS = 12
 const MAX_MSGS = 200, RENDER_MS = 50
@@ -82,6 +83,8 @@ export interface State {
   model: string
   models: Model[]
   effort: string
+  /** The quality mode it asks for; "" leaves it to the alias and the engine. */
+  mode: string
   temp: number
 }
 
@@ -109,13 +112,14 @@ export function tidy(messages: Message[]): Message[] {
 
 export const lastUser = (messages: Message[]): number => messages.findLastIndex((m) => m.role === "user")
 
-function stored(): Pick<State, "messages" | "model" | "effort" | "temp"> {
+function stored(): Pick<State, "messages" | "model" | "effort" | "mode" | "temp"> {
   const j = getChat()
   const messages = (j?.messages ?? []).filter((m) => m && ["user", "assistant", "tool"].includes(m.role) && !m.parts) as unknown as Message[]
   return {
     messages: tidy(messages.map((m) => (typeof m.content === "string" ? m : { ...m, content: "" }))),
     model: typeof j?.model === "string" ? j.model : "",
     effort: EFFORTS.includes(j?.effort ?? "") ? j!.effort! : "max",
+    mode: MODES.includes(j?.mode ?? "") ? j!.mode! : "",
     temp: Number.isFinite(j?.temp) ? j!.temp! : DEFAULT_TEMP,
   }
 }
@@ -134,7 +138,7 @@ export function createChat() {
   }
   const save = () => {
     if (state.messages.length > MAX_MSGS) set({ messages: tidy(state.messages.slice(-MAX_MSGS)) })
-    setChat({ model: state.model, effort: state.effort, temp: state.temp, messages: state.messages })
+    setChat({ model: state.model, effort: state.effort, mode: state.mode, temp: state.temp, messages: state.messages })
   }
   /** What the reply is at now; null while it stands. */
   const at = (phase: Phase | null) => {
@@ -214,7 +218,7 @@ export function createChat() {
     }
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     const stream = await api.chat.stream({
-      ...(state.model ? { model: state.model } : {}), tools: [...TOOLS, ...web], tool_choice: "auto", temperature: state.temp, reasoning_effort: state.effort,
+      ...(state.model ? { model: state.model } : {}), tools: [...TOOLS, ...web], tool_choice: "auto", temperature: state.temp, reasoning_effort: state.effort, ...(state.mode ? { quality_mode: state.mode } : {}),
       messages: [{ role: "system", content: SYSTEM + skill }, ...state.messages.map(({ meta, ...m }) => (meta?.open ? { ...m, content: `${m.content}\n\n[${meta.open}]` } : m))],
     }, signal)
     try {
@@ -374,6 +378,7 @@ export function createChat() {
     restore(messages: Message[]) { reset(messages) },
     setModel(model: string) { set({ model }); save() },
     setEffort(effort: string) { if (EFFORTS.includes(effort)) { set({ effort }); save() } },
+    setMode(mode: string) { if (!mode || MODES.includes(mode)) { set({ mode }); save() } },
     setTemp(temp: number) { set({ temp: Number.isFinite(temp) ? Math.min(2, Math.max(0, temp)) : DEFAULT_TEMP }); save() },
     /** Takes back the change of one tool result: a note write, adapter or engine settings, or a setting with an inverse. Throws what went wrong. */
     async undo(message: Message) {

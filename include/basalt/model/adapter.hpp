@@ -639,6 +639,8 @@ public:
     /// The last refused read or window failed for want of the loop's device memory (a refusal: the request ends, the engine
     /// serves on, and the next looped request retries).
     virtual bool loop_refused() const { return false; }
+    /// The last window was refused, before anything ran, for the quality mode this slot asks (a refusal as above).
+    virtual bool mode_refused() const { return false; }
     /// What a looped engine's conversations are tied to besides the profile bit (depth, the loop file's size and hash), empty without
     /// the loop: the disk store's identity text takes it, so another loop file or depth never reads these conversations.
     virtual std::string loop_identity() const { return {}; }
@@ -650,6 +652,9 @@ public:
     virtual int wide_rows_cap() const { return 0; }
     /// Its following decode rows take the wide count (true) or the model's own (false).
     virtual void set_think_wide(bool) {}
+    /// Its following decode rows run in this quality mode (request key qmode: 0 quality, 1 balance, 2 performance); a model without modes ignores it.
+    virtual void set_quality_mode(int) {}
+    virtual bool has_quality_modes() const { return false; }
     /// The device bytes the model's experts want beyond what the cards have free once this session's cells back
     /// `positions` positions: experts (an expert tier's slots, expert copies) that gave their room to caches, or that the
     /// grow would send back; 0 when none. While it is above 0, idle conversations leave VRAM before the session backs

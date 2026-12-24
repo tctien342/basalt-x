@@ -118,8 +118,12 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         call_open = self.tok.encode("<tool_call>", parse_special=True)   # its opener, where a dropped call resumes
         closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
         sampling = self.with_defaults(sampling)   # the request's own fields win
-        if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
-            sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide")}
+        prepared["quality_mode"] = self.quality_mode(sampling)
+        if sampling and any(k in sampling for k in ("_loop_guard_wire", "_think_wide", "_quality_call")):
+            sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide", "_quality_call")}
+        call_close = self.tok.encode("</tool_call>", parse_special=True)
+        # a faster mode leaves nothing out inside a tool call: the engine is told the tokens around one
+        quality_call = (call_open[0], call_close[0]) if prepared["quality_mode"] not in (None, "quality") and len(call_open) == len(call_close) == 1 else None
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
@@ -284,6 +288,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                     watch = ThinkWatch()
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
                     adapter = turn.enter_context(self.adapter_seats())    # seated until the request ends
+                    if not thinking:                    # a `:looped` alias loops a thinking reply only: a direct one is better without it
+                        adapter = {k: v for k, v in adapter.items() if k != "loop"}
                     if thinking and prepared.get("ctx_line"):   # sent as written, so a client that echoes reasoning sends it back
                         opening = [Event("reasoning", prepared["ctx_line"] + "\n"), *opening]
                     room_exhausted = False
@@ -328,6 +334,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 guard_mode, int(parser.state == "reasoning"), *guard_markers)}
                         if think_wide is not None and thinking and may_think:
                             pass_sampling = {**(pass_sampling or {}), "_think_wide": think_wide}
+                        if quality_call is not None:
+                            pass_sampling = {**(pass_sampling or {}), "_quality_call": quality_call}
                         pass_last0 = getattr(self.engine, "last", None)
                         gen = self.lora_room.generate(
                             lambda: self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,

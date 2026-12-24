@@ -11,7 +11,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { Journey } from "./Journey"
-import { conversation, copyable, counts, fenced, isLive, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
+import { conversation, copyable, counts, fenced, isLive, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
@@ -28,7 +28,7 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
     </div>
   ) : null
   // with room for it the summary stays, and only the text below it scrolls
-  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), summary = <Summary d={d} base={base} slot={slot} seen={seen} state={state} />
+  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), summary = <Summary d={d} base={base} slot={slot} seen={seen} ended={ended} state={state} />
   return (
     <article aria-label="Request" className="arrive flex min-h-0 flex-1 flex-col">
       {tall ? summary : null}
@@ -74,7 +74,7 @@ function Stat({ label, value, note, tone }: { label: string; value: ReactNode; n
   )
 }
 
-function Summary({ d, base, slot, seen, state }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; state: ReturnType<typeof rowState> }) {
+function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; state: ReturnType<typeof rowState> }) {
   const c = counts(d), live = isLive(d), elapsed = took(d, Date.now() / 1000)
   const prompt = c.prompt ?? slot?.prompt_tokens ?? null
   const cached = c.prompt !== null ? c.cached : slot?.reused ?? null
@@ -102,7 +102,7 @@ function Summary({ d, base, slot, seen, state }: { d: Rec; base?: string | null;
             <Stat label="Prompt" value={int(prompt)} note={isNum(prompt) ? "tokens" : undefined} />
             {/* a tenth near the top: 99.6% must not read as all of it */}
             <Stat label="From cache" value={isNum(prompt) ? percent(cached, prompt, isNum(cached) && cached < prompt && cached > prompt * 0.99 ? 1 : 0) : NONE} note={cached && isNum(prompt) ? `${int(cached)} tokens` : undefined} />
-            <Stat label="Speed" value={isNum(rate) ? `${fixed(rate, 0)} tok/s` : NONE} tone={live && isNum(rate) ? "text-ember" : undefined} />
+            <Stat label="Speed" value={isNum(rate) ? `${fixed(rate, 0)} tok/s` : NONE} note={lossyMode(slot, ended) || undefined} tone={live && isNum(rate) ? "text-ember" : undefined} />
             <Stat label="Written" value={int(written)} note={c.thinking ? `${int(c.thinking)} thinking` : written !== null ? "tokens" : undefined} />
             <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} note={first !== null ? `first token after ${duration(first)}` : undefined} />
           </dl>

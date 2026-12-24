@@ -32,7 +32,7 @@ export interface AliasRow {
   /** Why it cannot be changed, or null. */
   protected: string | null
 }
-export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[] }
+export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean }
 
 export interface Adapter {
   id: string
@@ -160,13 +160,15 @@ export interface Draft {
   name: string; display: string; purpose: string; about: string; instructions: string
   status: "live" | "testing"; looped: boolean; notes: boolean
   adapters: string[]; weights: Record<string, number>; skills: AttachedSkill[]
+  /** What a request that names none gets: sampling, effort and the quality mode. */
+  defaults: Record<string, number | string>
 }
 
 export function draftOf(a?: AliasRow): Draft {
   return {
     name: a?.name ?? "", display: a?.display ?? "", purpose: a?.purpose ?? "", about: a?.about ?? "", instructions: a?.instructions ?? "",
     status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped, notes: a?.notes !== false,
-    adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) },
+    adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) }, defaults: { ...(a?.defaults ?? {}) },
     skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
   }
 }
@@ -193,7 +195,7 @@ export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
   return {
     name: d.name.trim(), display: d.display.trim(), purpose: d.purpose.trim(), about: d.about.trim(), instructions: d.instructions.trim(),
     status: d.status, looped: d.status === "live" && d.looped, notes: d.notes,
-    adapters: d.adapters, weights,
+    adapters: d.adapters, weights, defaults: d.defaults,
     skills: d.skills.map((s) => (s.force ? { id: s.id, force: true } : s.id)),
   }
 }
@@ -203,7 +205,7 @@ export type Section = "basics" | "adapters" | "instructions" | "skills" | "other
 
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
-  if (/^(name|display|purpose|about|status|looped|notes)\b/.test(message)) return "basics"
+  if (/^(name|display|purpose|about|status|looped|notes|defaults)\b/.test(message)) return "basics"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"
   if (message.startsWith("skills")) return "skills"

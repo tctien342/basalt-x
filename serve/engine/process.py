@@ -95,7 +95,7 @@ from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
 from serve.api.logprobs import KEEP_KEY, LPIDS_KEY, MARK_KEY, REQUEST_KEY as LOGPROBS_KEY, TURN_KEY, WREAD_KEY, engine_key as logprobs_key, lpids_key
 from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
-from serve.engine.flags import flag_int, flag_value
+from serve.engine.flags import flag_int, flag_value, quality_key
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
 from serve.engine.slots import AdmissionQueue
 from serve.prompt import CLIP_KEY, REPLY_KEY
@@ -1031,6 +1031,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         if guard is not None:
             mode, phase, close, tool = guard
             keys += f" loop_mode={mode} loop_phase={phase} loop_close={close} loop_tool={tool}"
+        keys += quality_key(sampling)
         wide = sampling.get("_think_wide")
         if isinstance(wide, int) and not isinstance(wide, bool) and wide >= 0:
             keys += f" think_wide={wide}"   # max thinking: the engine thinks with its wide expert count until this token

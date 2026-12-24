@@ -3,6 +3,8 @@
 
 #include "basalt/program/conv_cache.hpp"
 
+#include "basalt/core/conversation_cache.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -255,7 +257,7 @@ auto slot_start(const std::vector<Slot>& slots, int own, bool cvec, int64_t floo
     SlotStart<Checkpoint> best;
     for (int b = 0; b < (int) slots.size(); ++b) {
         const Slot& sl = slots[(size_t) b];
-        if (b == own || (!sl.active && !sl.cached) || sl.cvec != cvec || sl.wtag != wtag) continue;
+        if (b == own || (!sl.active && !sl.cached) || sl.cvec != cvec || !basalt::core::tag_serves(sl.wtag, wtag)) continue;
         if (live_ends && !sl.active && (int64_t) sl.ids.size() > std::max(floor, best.tokens) && eligible(b, sl.ids, sl.imgs))
             best = {b, (int64_t) sl.ids.size(), nullptr, &sl.checks};
         for (const Checkpoint& c : sl.checks)
@@ -320,7 +322,7 @@ auto fork_start(const std::vector<Slot>& slots, int own, uint32_t cvec, uint32_t
     SlotStart<Checkpoint> best;
     for (int b = 0; b < (int) slots.size(); ++b) {
         const Slot& sl = slots[(size_t) b];
-        if (b == own || (!sl.active && !sl.cached) || sl.cvec != cvec || sl.wtag != wtag || sl.partial || sl.swapped || !forks(b))
+        if (b == own || (!sl.active && !sl.cached) || sl.cvec != cvec || !basalt::core::tag_serves(sl.wtag, wtag) || sl.partial || sl.swapped || !forks(b))
             continue;
         if (!sl.active && (int64_t) sl.ids.size() > std::max(floor, best.tokens) && starts(sl.ids, sl.imgs))
             best = {b, (int64_t) sl.ids.size(), nullptr, &sl.checks};

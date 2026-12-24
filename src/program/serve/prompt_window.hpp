@@ -86,11 +86,12 @@ bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready rea
 }
 
 /// Positions at..to of `ids` as decode windows of up to `fw` rows, every row a prompt token; `at` moves over what the session holds.
-/// They are the prompt's rows, so the model's own expert count, whatever the slot's last reply left set. A window that is not ok
+/// They are the prompt's rows, so the model's own expert count and full quality, whatever the slot's last reply left set. A window that is not ok
 /// ends the read with its result (a refused one ran nothing); `after` runs behind each window and ends it with false.
 template <class Request, class Session, class After>
 auto read_prompt_rows(Session& s, const int32_t* ids, int64_t& at, int64_t to, int fw, After after) {
     s.set_think_wide(false);
+    s.set_quality_mode(0);
     Session* const one = &s;
     int32_t pick = 0;
     decltype(s.decode_window(Request{})) r{};

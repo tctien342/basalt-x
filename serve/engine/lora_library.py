@@ -667,7 +667,8 @@ class LoraLibrary(Edits, Trained):
         plan = self._plan()
         rows = [self._alias_row(reg, name, plan) for name in reg["aliases"]]
         _, arena = self._pool()
-        return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena}
+        info = getattr(self.engine, "info", None) or {}
+        return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, **({"modes": True} if info.get("modes") else {})}
 
     def alias_meta(self, name: str) -> dict:
         """The registry alias's prompt extras for a request that names it (the alias, or its NAME:looped / NAME-512k

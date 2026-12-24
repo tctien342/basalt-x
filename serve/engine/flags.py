@@ -21,3 +21,15 @@ def flag_int(words: list[str], flag: str) -> int | None:
         return int(value) if value is not None else None
     except ValueError:
         return None
+
+
+# the quality modes offered (a request's or an alias's `quality_mode`) as the engine's `qmode=` numbers them, best first; the
+# engine's 1 lies between the two and is not offered
+QUALITY_MODES = {"quality": 0, "performance": 2}
+
+
+def quality_key(sampling) -> str:
+    """The engine request's ` qmode=N` key; empty for a request that names no mode (the engine's own setting then). With
+    `_quality_call` also ` qcall=`: the tokens around a tool call, which is written in quality whatever the mode."""
+    mode, call = (sampling or {}).get("quality_mode"), (sampling or {}).get("_quality_call")
+    return (f" qmode={QUALITY_MODES[mode]}" if mode in QUALITY_MODES else "") + (f" qcall={call[0]},{call[1]}" if call else "")

@@ -5,10 +5,10 @@ import { Command } from "cmdk"
 import { Popover } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
-import { Field, Input } from "@/components/ui/fields"
+import { Field, Input, Select } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
 import { aliasName } from "@/lib/format"
-import { chat, EFFORTS, useChat } from "./store"
+import { chat, EFFORTS, MODES, useChat } from "./store"
 
 /** `bare`: inside the quick chat, which is its own frame. */
 export function Composer({ bare = false }: { bare?: boolean }) {
@@ -98,17 +98,24 @@ function ModelPicker() {
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 function Settings() {
-  const effort = useChat((s) => s.effort), temp = useChat((s) => s.temp)
+  const effort = useChat((s) => s.effort), mode = useChat((s) => s.mode), temp = useChat((s) => s.temp)
   const supported = useChat((s) => s.models.find((m) => m.id === s.model)?.efforts)
   const efforts = EFFORTS.filter((e) => !supported?.length || supported.includes(e) || e === effort)
   const commit = (v: string) => chat.setTemp(v.trim() ? Number(v) : NaN)
   return (
     <Pop className="grid w-80 gap-4 p-3.5"
-      trigger={<Button size="sm" variant="ghost" aria-label={`Thinking effort ${effort}, temperature ${temp}`}><IconAdjustmentsHorizontal />{effort === "none" ? "No thinking" : `${cap(effort)} thinking`}</Button>}>
+      trigger={<Button size="sm" variant="ghost" aria-label={`Thinking effort ${effort}, ${mode ? `${mode} mode, ` : ""}temperature ${temp}`}><IconAdjustmentsHorizontal />{effort === "none" ? "No thinking" : `${cap(effort)} thinking`}{mode ? `, ${mode}` : ""}</Button>}>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Thinking effort</p>
         <Segmented label="Thinking effort" value={effort} onChange={chat.setEffort} options={efforts.map((value) => ({ value, label: cap(value) }))} />
       </div>
+      <Field label="Quality mode" hint="What each mode does is on the Engine page.">
+        {(control) => (
+          <Select {...control} className="w-full" value={mode} onChange={(e) => chat.setMode(e.target.value)}>
+            <option value="">As the alias or the engine is set</option>{MODES.map((m) => <option key={m} value={m}>{cap(m)}</option>)}
+          </Select>
+        )}
+      </Field>
       <Field label="Temperature" hint="Lower is more predictable, higher more varied.">
         {(control) => (
           <div className="flex items-center gap-3">

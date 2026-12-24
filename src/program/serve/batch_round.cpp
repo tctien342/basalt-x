@@ -500,6 +500,14 @@ bool Runtime::batch_round() {
         return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     };
     const int batch_cap = slot_session(act[0]).batch_rows();
+    // A slot's window was refused before it ran, for the loop's device memory or its rows' quality mode: its request ends (ERR to
+    // the client), the others go on. The aborted window may have advanced a looped slot's state, so its conversation leaves the card.
+    const auto end_refused = [&](int b, const std::string& why) {
+        basalt::log::warn("basalt serve", "slot %d: its window was refused (%s); the request ends, the engine serves on", b, why.c_str());
+        end_slot(b, "busy");
+        drop_slot(b);
+        bs[(size_t) b].cached = false;
+    };
     if (batch_cap <= 0) {
         if (act.size() >= 2 && !any_reading && all_act_pipe_ok()) {
             if (!split_pipe_) split_pipe_.reset(new SplitPipe());
@@ -542,14 +550,23 @@ bool Runtime::batch_round() {
             w.have_parts = slot_session(b).window_parts(wp0);
             double win_ms = 0;
             w.tw0 = Clock::now();
+            std::string refusal;
             {
                 const basalt::core::window_clock::Owner owner;   // this thread owns the window: its timers fill the parts
                 {
                     const basalt::core::trace::Scope ws(basalt::core::trace::Site::batch_window, &win_ms);
-                    if (const basalt::model::Result r = slot_session(b).decode_window(w.d); !r.ok()) return failed(r.message);
+                    if (const basalt::model::Result r = slot_session(b).decode_window(w.d); !r.ok()) {
+                        if (r.status != basalt::model::Status::Refused || !(slot_session(b).loop_refused() || slot_session(b).mode_refused())) return failed(r.message);
+                        refusal = r.message;
+                    }
                 }
                 w.tw1 = Clock::now();
                 if (w.have_parts) slot_session(b).window_parts(wp1);   // while the window is still owned: the parts are this thread's own
+            }
+            if (!refusal.empty()) {
+                stats_lookups_end();
+                end_refused(b, refusal);
+                continue;
             }
             if (!w.reading) decode_busy_s += win_ms / 1000;
             gap_work_ms += win_ms;   // once per decode_window call
@@ -692,6 +709,8 @@ bool Runtime::batch_round() {
         Clock::time_point tw1;   // set inside the Owner block below: the per-slot loop after it reads it
         bool loop_refused = false;   // a looped slot's window refused for the loop's device memory: only its request ends
         std::string loop_refusal;
+        // refused for its rows' quality mode, before anything ran: only the requests with one end
+        const auto mode_refused = [&] { return std::any_of(ss.begin(), ss.end(), [](const basalt::model::ModelSession* s) { return s->mode_refused(); }); };
         {
             const basalt::core::window_clock::Owner owner;   // this thread owns the group's window: its timers fill the parts
             {
@@ -699,7 +718,7 @@ bool Runtime::batch_round() {
                     const basalt::core::trace::Scope ws(basalt::core::trace::Site::batch_window, &win_ms);
                     const basalt::model::Result r = ss[0]->decode_window(wins[group[0]].d);
                     if (!r.ok()) {
-                        if (r.status != basalt::model::Status::Refused || !ss[0]->loop_refused()) return failed(r.message);
+                        if (r.status != basalt::model::Status::Refused || !(ss[0]->loop_refused() || mode_refused())) return failed(r.message);
                         loop_refused = true;
                         loop_refusal = r.message;
                     }
@@ -709,7 +728,7 @@ bool Runtime::batch_round() {
                     const basalt::core::trace::Scope ws(basalt::core::trace::Site::batch_window, &win_ms);
                     const basalt::model::Result r = ss[0]->decode_batch(ss.data(), rq.data(), (int) group.size());
                     if (!r.ok()) {
-                        if (r.status != basalt::model::Status::Refused || !ss[0]->loop_refused()) return failed(r.message);
+                        if (r.status != basalt::model::Status::Refused || !(ss[0]->loop_refused() || mode_refused())) return failed(r.message);
                         loop_refused = true;
                         loop_refusal = r.message;
                     }
@@ -720,17 +739,12 @@ bool Runtime::batch_round() {
         }
         if (loop_refused) {
             // the loop's device memory was refused (its graph room, a wake): the group's looped slots end their requests
-            // (ERR to each client); the plain slots keep their state and run the next round.  The aborted window may have
-            // advanced a looped slot's state, so its conversation leaves the card.
+            // (ERR to each client); the plain slots keep their state and run the next round.
             stats_lookups_end();
             for (const size_t i : group) {
                 const int b = act[i];
-                if (!slot_session(b).looped()) continue;
-                basalt::log::warn("basalt serve", "slot %d: its looped window was refused (%s); the request ends, the engine serves on", b,
-                                  loop_refusal.c_str());
-                end_slot(b, "busy");
-                drop_slot(b);
-                bs[(size_t) b].cached = false;
+                if (!(slot_session(b).mode_refused() || (ss[0]->loop_refused() && slot_session(b).looped()))) continue;
+                end_refused(b, loop_refusal);
             }
             continue;
         }

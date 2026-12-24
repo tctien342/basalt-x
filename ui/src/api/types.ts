@@ -90,6 +90,8 @@ export interface MetricsRequest {
   output_tokens?: number | null
   n_ctx?: number | null
   reasoning_effort?: string | null
+  /** The quality mode it ran in; null for an engine without modes. */
+  quality_mode?: string | null
   vision_route?: string | null
   vision_encode_ms?: number | null
   error?: string | null
@@ -273,6 +275,8 @@ export interface SlotRow {
   vision_route?: string | null
   vision_encode_ms?: number | null
   reasoning_effort?: string | null
+  /** The quality mode it ran in; null for an engine without modes. */
+  quality_mode?: string | null
   [key: string]: unknown
 }
 
@@ -722,6 +726,7 @@ export interface ChatCompletionRequest {
   tool_choice?: string
   temperature?: number
   reasoning_effort?: string
+  quality_mode?: string
   max_tokens?: number
   [key: string]: unknown
 }

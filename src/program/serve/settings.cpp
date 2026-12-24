@@ -81,6 +81,13 @@ void SessionRuntime::set_conversation_cache(int64_t mib, int slots) {
 
 void SessionRuntime::live_settings(std::vector<basalt::model::LiveSetting>& out) {
     slot_session(0).live_settings(out);
+    if (slot_session(0).has_quality_modes())
+        out.push_back({.key = "quality-mode", .group = "cpu", .label = "Quality mode",
+                       .help = "The mode of requests that name none and whose alias names none: 0 quality, 2 performance. "
+                               "A reply keeps the mode it began with.",
+                       .get = [this] { return (double) default_qmode; },
+                       .set = [this](double v) { default_qmode = (int) v; return std::string(); },
+                       .choices = {0, 2}});
     if (lookup_on())
         out.push_back({.key = "suffix-draft", .group = "draft", .label = "Copy drafting: shortest match",
                        .help = "Drafts the text that followed an earlier copy of the last tokens; this many must match. "

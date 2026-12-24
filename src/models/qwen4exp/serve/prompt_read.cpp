@@ -877,6 +877,7 @@ void PromptRead::make_loop_view(basalt::core::SessionState& v, size_t stage, int
     if (rt_.o.loop_version == 2)
         if (const int bit = lora_bit_of(loop_lora_name(pass)); bit >= 0) v.lora |= 1u << bit;
     v.wide = real.wide;
+    v.quality = real.quality;
     v.ple.packs = real.ple.packs;
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;

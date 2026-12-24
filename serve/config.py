@@ -17,6 +17,7 @@ if __name__ == "__main__":  # basalt-bench runs this file from the caller's work
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from serve import ROOT, flag_table
+from serve.engine.flags import QUALITY_MODES
 from serve.engine.image_source import parse_url_host
 from serve.engine.vision import VIDEO_MAX_TOKENS, VISION_MODES, VISION_USAGE, vision_mode
 from serve.util.config_json import load_config_json
@@ -780,6 +781,9 @@ def checked_sampling(req: dict) -> None:
     rd = req.get("relaxed_drafting")
     if rd is not None and rd is not False and not (_num(rd) and 0 <= rd <= 1):
         raise ValueError(f"relaxed_drafting: expected false or a number 0..1, not {rd!r}")
+    qm = req.get("quality_mode")
+    if qm is not None and qm not in QUALITY_MODES:
+        raise ValueError(f"quality_mode: expected {', '.join(QUALITY_MODES)}, not {qm!r}")
     sf_mode = req.get("script_filter")
     if sf_mode is not None and sf_mode not in ("off", "auto", "ban-cjk", "ban-latin"):
         raise ValueError(f"script_filter: expected 'off', 'auto', 'ban-cjk' or 'ban-latin', not {sf_mode!r}")

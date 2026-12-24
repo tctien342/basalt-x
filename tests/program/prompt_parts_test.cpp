@@ -730,6 +730,11 @@ int run_prompt_parts_test() {
         check(pick().at == &d.checks[1], "fork: nor one past the donor's conversation");
         d.ids = first(16);
 
+        d.wtag = basalt::core::mode_tag(0, 2);
+        check(pick().slot == -1, "fork: a slot that writes in performance is no donor of a quality request");
+        d.wtag = 0;
+        check(fork_start(slots, 1, 1u, basalt::core::mode_tag(0, 2), 0, all, starts, below).slot == 0, "fork: a quality slot is one of a performance request");
+
         d.checks[2].state_a.clear();
         check(pick().at == &d.checks[1], "fork: a checkpoint without running state is no source");
         d.checks[2].state_a = {1};

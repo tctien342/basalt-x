@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from serve.engine.errors import AdapterNoRoom
+from serve.engine.flags import QUALITY_MODES
 
 FORMAT_VERSION = 1
 FORMAT_VERSION_EXPERTS = 2      # a file with routed-expert modules (kinds 14/15: serve/engine/lora_experts.py)
@@ -106,13 +107,16 @@ class Plan:
 
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
-    """An alias's `defaults`: sampling numbers and `reasoning_effort` (none = thinking off), as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)} and reasoning_effort")
+    """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort and quality_mode")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
                 raise AdapterError(f"aliases.{name}.defaults.reasoning_effort: one of {', '.join(ALIAS_EFFORT)}")
+        elif k == "quality_mode":
+            if v not in QUALITY_MODES:
+                raise AdapterError(f"aliases.{name}.defaults.quality_mode: one of {', '.join(QUALITY_MODES)}")
         elif isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             raise AdapterError(f"aliases.{name}.defaults.{k}: a number")
     return tuple(sorted(spec.items()))

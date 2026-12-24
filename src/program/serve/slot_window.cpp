@@ -20,15 +20,14 @@
 
 namespace basalt::program::serve {
 
-// The slot's next window: its anchor and the drafts its drafter left (as many as the draft policy takes, as its drafter's
-// own length rule keeps, or in a confident window as many as the limit).
-void Runtime::slot_think_wide(int b, bool on) {
+void Runtime::slot_rows(int b, bool wide, int mode) {
     BSlot& sl = bs[(size_t) b];
-    if (sl.wide_set == on) return;
-    slot_session(b).set_think_wide(on);
-    sl.wide_set = on;
+    if (sl.wide_set != wide) slot_session(b).set_think_wide(sl.wide_set = wide);
+    if (sl.quality_set != mode) slot_session(b).set_quality_mode(sl.quality_set = mode);
 }
 
+// The slot's next window: its anchor and the drafts its drafter left (as many as the draft policy takes, as its drafter's
+// own length rule keeps, or in a confident window as many as the limit).
 void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     BSlot& sl = bs[(size_t) b];
     basalt::model::ModelSession& s = slot_session(b);
@@ -44,7 +43,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.win[0] = sl.x;
         std::copy(sl.pend.begin(), sl.pend.begin() + (w.T - 1), w.win.begin() + 1);
         w.history.clear();
-        slot_think_wide(b, false);   // prompt rows: the model's own expert count
+        slot_rows(b, false, 0);   // prompt rows: the model's own expert count, in quality
         w.d = {};
         w.d.tokens = w.win.data();
         w.d.n_tokens = w.T;
@@ -85,7 +84,9 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         const int32_t* prop = w.from_sfx ? sl.sbuf : sl.dr;
         if (std::find(prop, prop + (w.T - 1), sl.wide_close) != prop + (w.T - 1)) w.T = 1;
     }
-    slot_think_wide(b, sl.wide_close >= 0);
+    const int mode = sl.quality.rows(false, sl.wide_close >= 0, sl.guard != nullptr && sl.guard->on() && !sl.guard->waiting());
+    if (mode != 0 && sl.quality.opens_call(w.from_sfx ? sl.sbuf : sl.dr, w.T - 1)) w.T = 1;
+    slot_rows(b, sl.wide_close >= 0, mode);
     int T = w.T;
     std::copy(sl.dprob, sl.dprob + std::min(T - 1, sl.n_dr), w.chance);
     w.win.assign((size_t) std::max(T, most), 0);
@@ -309,6 +310,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         ++sl.p;
         sl.x = y;
         if (y == sl.wide_close) sl.wide_close = -1;   // the thinking closed: the answer routes the model's count
+        sl.quality.wrote(y);
         if (sl.sfx) sl.sfx->append(y);
         line += " " + std::to_string(y);
         const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();

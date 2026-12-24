@@ -1,4 +1,5 @@
 // tests/models/qwen4exp/load/window_rows_test.cpp - auto-sized batch window row bounds (full-resident vs partial-resident)
+#include "basalt/models/qwen4exp/kernels/route_mode.hpp"
 #include "models/qwen4exp/load/window_rows.hpp"
 
 #include <cstdio>
@@ -29,6 +30,10 @@ int main() {
           "borderline full-resident keeps min_floor (8) so every expert stays in VRAM");
     check(auto_window_rows(4, 8, 8, true, false, 19 * GiB + 60 * MiB, 19 * GiB, wb) == 16,
           "full-resident steps up to widest multiple fitting every expert (16)");
+
+    // Quality modes (k=10): the routing kernel takes every window the device-planned tail does
+    for (int slots = 2; slots <= 8; ++slots)
+        check(auto_window_rows(slots, 8, 10, true, false, 11 * GiB, 18 * GiB, wb) <= basalt::kernels::kRouteModeRows, "a quality mode's kernel holds the widest window (k=10)");
 
     // Partial-resident single card (k=8): uses device-planned tail cap for 2..8 slots
     const int cap8 = std::min(basalt::kernels::kVerifyDmMaxRows, (int) (basalt::kernels::kDmCap / 8));
