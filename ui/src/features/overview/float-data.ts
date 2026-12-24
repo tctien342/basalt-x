@@ -16,3 +16,9 @@ export function newestFeed(client: Pick<Api, "logs">, keep = 80) {
 
 /** The newest first. What is made for programs (a line of JSON) and empty lines are left to the Log page. */
 export const said = (lines: Line[], most = 9): Entry[] => foldLines(lines.filter((l) => l.text.trim() && !/[{[]"/.test(l.text))).slice(-most).reverse()
+
+/** The entries that slide in: those not shown before, when they are few. A burst just stands there, or the whole list would blink. */
+export function arriving(before: ReadonlySet<Entry["key"]> | null, now: readonly Entry[]): Set<Entry["key"]> {
+  const fresh = before ? now.filter((e) => !before.has(e.key)) : []
+  return new Set(fresh.length <= 3 ? fresh.map((e) => e.key) : [])
+}
