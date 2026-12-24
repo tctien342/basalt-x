@@ -40,6 +40,9 @@ GOLDEN = {"00000": "089a30afb8ecd0dc", "00001": "3c552f1bf851f2e1", "00100": "15
 
 
 class Lib:
+    def replied(self, model, looped):
+        pass
+
     """The registry's aliases as the service reads them."""
     engine = None
 

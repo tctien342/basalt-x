@@ -30,6 +30,9 @@ def alias(name, *adapters):
 
 
 class Lib:
+    def replied(self, model, looped):
+        pass
+
     engine = None
 
     def __init__(self):
