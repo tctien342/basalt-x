@@ -280,10 +280,10 @@ bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& faile
     // the cells a back needs come from the expert cache, a few slots against moving the conversation out and back at its
     // next turn (both stall the running slot, and each move halves the expert cache for a moment). Past that time it goes
     // before the expert cache, as the design says; one no tier keeps stays (pool_park's yield).
-    // (no grace for a session that copies no cells between slots: the RAM tier is the only way another slot continues an idle
-    // conversation, so it leaves at once, as before the grace existed)
+    // (no grace for a session that neither copies cells between slots nor forks a prefix: the RAM tier is the only way another slot
+    // continues an idle conversation, so it leaves at once, as before the grace existed)
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
-    const bool grace = s.copies_cells();
+    const bool grace = s.copies_cells() || s.supports_prefix_fork();
     const double now = busy_now();
     std::vector<std::pair<double, int>> idle;
     for (const auto& it : pool_idle(b, solo))
@@ -314,7 +314,7 @@ bool SessionRuntime::pool_yield_read(int b, int64_t tokens) {
     if (s.prompt_room_wanted(tokens) == 0) return true;
     int parked = 0;
     bool ok = true;
-    const bool grace = s.copies_cells();   // (as in pool_yield: none where no slot copies cells)
+    const bool grace = s.copies_cells() || s.supports_prefix_fork();   // (as in pool_yield)
     for (const auto& it : pool_idle(b, b != 0)) {
         // the same grace as pool_yield: a conversation idle for less than kParkAfterBusy keeps its KV, and the read borrows the
         // experts' slots for its buffers as it does with no idle conversation beside it (a request's first read is a few tokens:
