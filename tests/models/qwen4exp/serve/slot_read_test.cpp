@@ -157,8 +157,10 @@ bool check_own_table_split_read() {
 struct Weights {
     std::array<float, 4> w{1, 1, 1, 1};
 };
+struct Packs { const int* packs = nullptr; };
 struct SlotSession {
     bool ucen = false;
+    Packs ple;
     uint32_t lora = 0;
     Weights lora_w;
     uint8_t rope_prof = 0;
@@ -194,19 +196,21 @@ bool check_stage_slot_state() {
     slot.lora = 6;
     slot.lora_w.w[1] = 0.25f;
     slot.rope_prof = 1;
+    const int pack = 0;
+    slot.ple.packs = &pack;
     for (int success : {0, 1}) {
         const auto read = [&] {
             StageSlotState<SplitStage> bound;
             for (SplitStage& st : stages) {
                 bound.bind(st, slot, true);
-                if (!stage_has(st, true, 6, 0.25f, 1, true)) return false;
+                if (!stage_has(st, true, 6, 0.25f, 1, true) || st.ss.ple.packs != &pack) return false;
                 if (success == 0) return false;   // the read fails with only some stages bound
             }
             return true;
         };
         if (read() != (success != 0)) return false;
         for (const SplitStage& st : stages)
-            if (!stage_has(st, false, 0, 1.0f, 0, false)) {
+            if (!stage_has(st, false, 0, 1.0f, 0, false) || st.ss.ple.packs != nullptr) {
                 std::fprintf(stderr, "success=%d: a stage keeps the slot's state\n", success);
                 return false;
             }
@@ -217,6 +221,40 @@ bool check_stage_slot_state() {
         std::string(expert).find("routed-expert") == std::string::npos ||
         std::string(missing).find("no tables") == std::string::npos) {
         std::fprintf(stderr, "adapter refusal\n");
+        return false;
+    }
+    return true;
+}
+
+// A short prompt part read as decode windows, in a slot whose last reply left its own settings behind.
+struct WindowResult {
+    int status = 0;
+    bool ok() const { return status == 0; }
+};
+struct WindowRequest { int n_tokens = 0; };
+struct WindowSession {
+    bool wide = true;   // the last reply was cut off while it thought at max
+    bool refuse = false;
+    int held = 0;
+    void set_think_wide(bool on) { wide = on; }
+    WindowResult decode_window(const WindowRequest&) { return {refuse || wide ? 2 : 0}; }
+    WindowResult decode_kept(WindowSession* const* s, const int* kept, int) { s[0]->held += kept[0]; return {}; }
+};
+
+bool check_prompt_window() {
+    using basalt::models::qwen4exp::serve::prompt_window;
+    using basalt::models::qwen4exp::serve::slot_read_answer;
+    WindowSession s;
+    if (!prompt_window(s, WindowRequest{5}).ok() || s.held != 5) {
+        std::fprintf(stderr, "a prompt's window ran with what the slot's last reply left\n");
+        return false;
+    }
+    WindowSession none;
+    none.refuse = true;
+    const WindowResult r = prompt_window(none, WindowRequest{5});
+    if (r.status != 2 || none.held != 0) { std::fprintf(stderr, "a refused window: status %d, %d rows kept\n", r.status, none.held); return false; }
+    if (slot_read_answer(true, false) != 0 || slot_read_answer(false, false) != 1 || slot_read_answer(false, true) != 2) {
+        std::fprintf(stderr, "a refused read is answered as a failed one\n");
         return false;
     }
     return true;
@@ -232,6 +270,7 @@ int main() {
     }
     if (!check_own_table_split_read()) return 1;
     if (!check_stage_slot_state()) return 1;
+    if (!check_prompt_window()) return 1;
     constexpr int offset = 64, cell = 7;
     for (int window : {0, 1}) for (int own : {0, 1}) for (int success : {0, 1}) {
         int base = 0, selections = 0, windows = 0, prompts = 0, row = -1;

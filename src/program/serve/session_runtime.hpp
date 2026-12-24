@@ -482,6 +482,7 @@ private:
     Flow set_sampling() override;
     Flow read_to(int64_t to) override;
     Flow read_windows(int64_t to, int fw);
+    Flow read_failed(const basalt::model::Result& r);
     basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
     bool yield_admission();
     Flow slot_bind() override { rt_.set_active(slot_b); return Flow::proceed; }

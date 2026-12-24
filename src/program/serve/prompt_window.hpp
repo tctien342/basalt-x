@@ -85,6 +85,31 @@ bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready rea
     return true;
 }
 
+/// Positions at..to of `ids` as decode windows of up to `fw` rows, every row a prompt token; `at` moves over what the session holds.
+/// They are the prompt's rows, so the model's own expert count, whatever the slot's last reply left set. A window that is not ok
+/// ends the read with its result (a refused one ran nothing); `after` runs behind each window and ends it with false.
+template <class Request, class Session, class After>
+auto read_prompt_rows(Session& s, const int32_t* ids, int64_t& at, int64_t to, int fw, After after) {
+    s.set_think_wide(false);
+    Session* const one = &s;
+    int32_t pick = 0;
+    decltype(s.decode_window(Request{})) r{};
+    while (at < to) {
+        int keep = (int) std::min<int64_t>(fw, to - at);
+        Request d;
+        d.tokens = ids + at;
+        d.n_tokens = keep;
+        d.pos = at;
+        d.next_token = &pick;
+        r = s.decode_window(d);
+        if (r.ok()) r = s.decode_kept(&one, &keep, 1);
+        if (!r.ok()) break;
+        at += keep;
+        if (!after()) break;
+    }
+    return r;
+}
+
 /// Chunk grid boundary and optional next-chunk lookahead span for a gridded text read in [at, text_end).
 struct PromptGridSlice {
     int grid = 0;
