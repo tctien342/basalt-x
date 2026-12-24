@@ -123,13 +123,18 @@ A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`
 | | `on_request: pause` (default) | `on_request: keep` |
 |---|---|---|
 | one chat | the job pauses, the card goes home while the answer already runs | runs beside the job, answers about 40 % slower (57 tok/s against 96, gpu/110), the job as fast as alone |
-| two requests at once, 8,192 or more tokens to read | the job pauses | runs beside the job (speed not measured) |
-| a picture | the job pauses | the job pauses |
-| goes on | after `resume_after_s` (60) without a request | the same |
+| 8,192 or more tokens to read | the job pauses | runs beside the job (speed not measured) |
+| more than one request at work, a picture | the job pauses | the job pauses |
+| goes on | after `resume_after_s` (60) without a request | after `resume_after_s` without more than one, in the next gap between two requests (`GAP`: the engine lends its card only while nothing runs) |
 
-- `night_cards: both` (default): inside the window, once nobody has asked for `idle_min`, the job moves to both cards (the engine sleeps, batches of 6,144 tokens, about 300 tok/s
+What counts as one (`Runner.at_work`): each request that has or waits for a slot, the server's own too (the curator, the dream, a source's texts and `ask()` calls). So one background call, or the dream with
+one call after the other, runs beside the job in both modes; preparing data with two or three calls at a time pauses it. A background call that is held while the owner's request runs does not count.
+Such work never waits for a pack (`training_first` says None for one), and while data are prepared no pack starts (`guests`). An adapter's job goes before it, as before.
+
+- `night_cards: both` (default): inside the window, once nobody has asked for `idle_min` and the server has no work of its own (`_own_work`), the job moves to both cards, or starts there (the engine sleeps, batches of 6,144 tokens, about 300 tok/s
   against 192). A request wakes the engine; the job goes on beside it after `resume_after_s`, and takes both cards again after `idle_min`. The end of the window
-  wakes the engine too. Each move is a pause of the trainer: nothing learnt is lost, `train/facts.py` goes on inside the round with batches of the other size. `one`: it stays on the lent card.
+  wakes the engine too. By day a pack never has both cards: a message to the sleeping engine had its first token after 19.4 s (gpu/212; its wake alone took 15 to 25 s in the live logs), against 0.4 s with one card lent, which is home 2.6 s after the message.
+  Each move is a pause of the trainer: nothing learnt is lost, `train/facts.py` goes on inside the round with batches of the other size. `one`: it stays on the lent card.
 - A picture, and with `pause` a long prompt, wait until the card is home, at most 25 s (`Runner.before_read`, `whole_engine`); all else starts at once on the main card. A
   parked conversation counts with all its tokens there: the bridge does not know how much of it the engine finds again.
 - The trainer saves its place in the round and ends; its exit frees the card. One that still loads is killed at once: it has nothing to save.

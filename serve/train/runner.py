@@ -41,7 +41,8 @@ STOP_S = 60.0                   # a stopped trainer may export its best version 
 ASAP_S = 5.0                    # "start now": this long without a request is enough
 PREPARE_S = 20.0                # ... and this long before each new call for data the server prepares by itself: a request holds those that run
 RAM_FLOOR_MIB = 12288           # RAM that stays available beside the sleeping engine, or is there when a lent card's job starts
-MOVE_S = 0.1                    # a tick while the lent card is on its way back
+MOVE_S = 0.1                    # a tick while the lent card is on its way back, or a job waits for the moment between two requests to borrow it
+GAP = "waiting for a moment between two requests"
 LONG_PROMPT = 8192              # tokens to read, not cached: such a prompt waits for both cards
 WHOLE_S = 25.0                  # ... or a picture does, at most this long
 GPU_LOCK = "/root/Strata/qwen4-gpu.lock"      # held by anyone: a GPU window is running
@@ -88,6 +89,7 @@ class Runner:
         self.loan = Loan(lambda: service.engine)
         self.kick = threading.Event()           # a tick is due now
         self.asked = False                      # a request of the owner arrived since the last tick
+        self.crowded = 0.0                      # when more than one request last ran, or one took the lent card back
         self.whole = False                      # a request waits for both cards
         self.wake_failed = False                # the last wake for a pack's job: it takes the cards the old way then
         self.halt = threading.Event()
@@ -137,11 +139,22 @@ class Runner:
                 pass
         return n
 
+    def at_work(self) -> int:
+        """`in_flight` without the server's own calls that stand still for a request of the owner. A background call counts as any request: one slot."""
+        still = sum(c.svc is not None for c in list(self.background.calls.values())) if self.background.busy() else 0
+        return max(0, self.in_flight() - still)
+
     # -- the lent card --
     def _shares(self, job: dict) -> bool:
-        """Whether `job` runs beside the engine, on the card it lends. Not at night while nobody asks: then it has both cards and the engine sleeps."""
+        """Whether `job` runs beside the engine, on the card it lends. Not at night while neither the owner nor the server's own work needs the engine: then
+        it has both cards and the engine sleeps."""
         return st.is_pack(job) and self.loan.offered() and len(list(self.engines())) == 1 \
-            and not (self._night() and self.clock() - self.last_user >= self.settle_s())
+            and not (self._night() and self.clock() - self.last_user >= self.settle_s() and not self._own_work())
+
+    def _own_work(self) -> bool:
+        """The server has work of its own for the engine: the notes dream or curator, or data to prepare."""
+        dream, curator = getattr(self.svc, "dream", None), getattr(self.svc, "curator", None)
+        return bool(self.guests) or self._dream_due() or dream is not None and bool(dream.active) or curator is not None and curator.lock.locked()
 
     def _night(self) -> bool:
         """Whether a pack's job may have both cards at this hour."""
@@ -195,29 +208,28 @@ class Runner:
     def _card_wanted(self) -> str | None:
         """Why the job on the lent card must end now, None when it goes on beside the requests."""
         asked, self.asked = self.asked, False
-        n = self.in_flight()
+        n = self.at_work()
         if self.whole:
             return "a request needs both cards"
+        if n > 1:
+            return "more than one request runs"
         if self._keeps():
             return None
-        if n > 1:
-            return "two requests run at once"
-        if asked or n and not self.background.calls:
+        if asked or self.background.owners or n and not self.background.calls:
             return "a request arrived"
         return None
 
     def _borrow(self) -> str | None:
         """The engine's second card for a trainer; why not, else None. Caller holds self.lock."""
-        if self.loan.state == "returning" or self.loan.trouble:
+        if self.loan.out:                       # also while the trainer that had it still ends: each start borrows anew
             return self.loan.trouble or "the second card is on its way back to the engine"
         free = available_ram_mib()
         if free is not None and free < RAM_FLOOR_MIB:
             return f"{free} MiB of RAM are available, {RAM_FLOOR_MIB} are needed"
-        if not self.loan.out:
-            try:
-                self.loan.lend()
-            except (ValueError, TimeoutError, EngineDied) as exc:
-                return f"the engine keeps its second card: {str(exc)[:160]}"
+        try:
+            self.loan.lend()
+        except (ValueError, TimeoutError, EngineDied) as exc:
+            return f"the engine keeps its second card: {str(exc)[:160]}"
         return None
 
     def _bring_home(self) -> None:
@@ -300,17 +312,17 @@ class Runner:
         return f"{self.quiet_flag} exists" if os.path.exists(self.quiet_flag) else None
 
     def training_first(self, asap: bool) -> str | None:
-        """The training job that the server's own calls wait for: the one at work, and unless `asap` also the one whose turn it is. Not one that the end of the window paused."""
+        """The training job that the server's own calls wait for: the one at work, and unless `asap` also the one whose turn it is. Not one that the end of the window paused,
+        and never a pack's: that one waits for them, or runs beside one of them."""
         job = self.next_job()
-        if job is None or asap and job["state"] == "queued":
+        if job is None or st.is_pack(job) or asap and job["state"] == "queued":
             return None
         return f"the training job {job['name']} {'goes first' if job['state'] == 'queued' else 'is at work'}"
 
     def why_waits(self, job: dict, own: bool = False, settle: float | None = None) -> str | None:
         """Why `job` may not start or go on now, None when it may. `own`, `settle`: as for `why_busy`."""
-        # a job that a chat took off the lent card goes on soon: taking it and giving it back costs the next chat little
-        soon = not job["asap"] and job.get("hold") == "chat" and self._shares(job)
-        why = self.why_busy(job["asap"], own, self.store.queue_settings()["resume_after_s"] if soon else settle)
+        shares = job.get("data") is not None and job["stage"] != "evaluate" and self._shares(job)
+        why = self._why_not_beside(job) if shares else self.why_busy(job["asap"], own, settle)
         if why:
             return why
         if job["stage"] == "evaluate":
@@ -319,9 +331,26 @@ class Runner:
             return "the GPU lock is held"
         if job["mode"] == "night" and os.path.exists(self.quiet_flag):
             return f"{self.quiet_flag} exists"
-        if self._dream_due():
+        if not shares and self._dream_due():
             return "the notes dream is due"
         return None
+
+    def _why_not_beside(self, job: dict) -> str | None:
+        """`why_busy` for a job on the lent card: the dream and the curator are one slot, which it runs beside; the engine lends its card only between two requests.
+        One that requests took off the card goes on soon, `resume_after_s` after the last of them, with `keep` after the last time that more than one ran."""
+        if self.svc.external_sleep:
+            return "the model was put to sleep externally (POST /wake)"
+        if self.svc.loading or self.svc.booting:
+            return "the engine is loading"
+        soon, keeps = not job["asap"] and job.get("hold") == "chat", self._keeps()
+        settle = self.store.queue_settings()["resume_after_s"] if soon else self.settle_s(job["asap"])
+        since = self.crowded if soon and keeps else max(self.crowded, self.last_user) if soon else self.last_user
+        if self.clock() - since < settle:
+            return "waiting for the engine to be idle" + (f" for {settle:g} s" if soon else "" if job["asap"] else f" for {settle / 60:g} min")
+        op = getattr(getattr(self.svc, "lora_library", None), "operation", None)
+        if op and op.get("state") == "running":
+            return "the LoRA library is at work"
+        return GAP if self.in_flight() else None
 
     # -- the trainer's files --
     def _folder(self, ident: str):
@@ -433,8 +462,10 @@ class Runner:
         with self.flags:
             asked = self.wanted
         began = self.clock()
-        arrived = lambda: self.wanted != asked or self.last_user > began
         shares = self._shares(job) and self.svc.engine.alive() and self.svc.engine.asleep is not True
+        beside = shares and self._keeps()           # then one request is no reason to turn back
+        arrived = lambda: self.wanted != asked or self.whole or (self.at_work() > 1 if beside else self.last_user > began)
+        self.asked = False                          # from here on `arrived` sees them
         if self.loan.out and not shares:
             why = "the second card is on its way back to the engine"
         else:
@@ -472,9 +503,9 @@ class Runner:
                 self.store.update(ident, state="failed", hold=None, why=f"the trainer did not start: {exc}"[:200])
                 return False
             self.proc_job = ident
-        self.deadline, self.killed, self.asked, self.whole = None, False, False, False
+        self.deadline, self.killed = None, False
         self.store.update(ident, state="running", hold=None, why=oom_note(job["run"]) if job["run"].get("oom") else "",
-                          asap=False, run=job["run"])
+                          asap=False, run=job["run"], progress={k: v for k, v in (job["progress"] or {}).items() if k not in ("tok_s", "eta_s", "cards")})
         print(f"[server] train: {ident} running", flush=True)
         return True
 
@@ -495,6 +526,7 @@ class Runner:
                **{k: state.get(k) for k in ("epoch", "loss", "eval_loss", "tok_s", "eta_s")}, "trainer": self.trainer_now}
         if isinstance(names := state.get("names"), dict):          # of a knowledge pack
             got["names"] = {k: names.get(k) for k in ("all", "learnt")}
+        got.update({k: state[k] for k in ("round", "cards") if state.get(k)})      # ... how far its round is, and on how many cards it computes
         if state and got != job["progress"]:
             self.store.update(job["id"], progress=got)
 
@@ -573,7 +605,9 @@ class Runner:
         """One round; the seconds until the next."""
         if self.background.owners or not self.background.calls and self.in_flight():
             self.last_user = self.clock()
-        give_back = False
+        if self.loan.offered() and (self.whole or self.at_work() > 1):
+            self.crowded = self.clock()
+        give_back = gap = False
         with self.lock:
             if self.proc is not None:
                 job = self.store.get(self.proc_job)
@@ -595,6 +629,7 @@ class Runner:
             job = self.next_job()
             if job is not None:
                 give_back = self._advance(job) or give_back
+                gap = (self.store.get(job["id"]) or {}).get("why") == GAP
             if self.loan.out and not self._alive():
                 self.loan.step()
             if not self.loan.out:
@@ -606,7 +641,7 @@ class Runner:
                 self.wake()
         if self.loan.trouble and not self.in_flight() and self.clock() - self.last_user >= ASAP_S:
             self._restart_engine()
-        return MOVE_S if moving else TICK_S
+        return MOVE_S if moving or gap else TICK_S
 
     def _restart_engine(self) -> None:
         """The last way back for a card the engine cannot take: a new engine has both."""
@@ -640,16 +675,16 @@ class Runner:
         """One step of the job whose turn it is. True when the engine should get its cards back."""
         ident = job["id"]
         if job["state"] == "running":
-            keeps = self.loan.out and self._keeps()      # the dream runs beside it
             if job["mode"] == "night" and not self.window_open():
                 self.interrupt(job, "window", "the night window ended")
             elif self.loan.out and (why := self._card_wanted()):
+                self.crowded = self.clock()
                 self.interrupt(job, "chat", why)
             elif self.loan.out and not self._shares(job) and not self.why_busy():
                 self.interrupt(job, "engine", "it goes on with both cards")
             elif not self.loan.out and self._wakes_first(job) and not self._night():
                 self.interrupt(job, "engine", "it goes on beside the engine")
-            elif not keeps and self._dream_due():
+            elif not self.loan.out and self._dream_due():       # on the lent card it runs beside the dream
                 self.interrupt(job, "engine", "the notes dream is due")
             return False
         if job["state"] == "pausing":

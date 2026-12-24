@@ -104,7 +104,7 @@ def load_facts(path: Path, chat, max_len: int, names: list[str] | None = None) -
 class PackTrainer(Trainer):
     """A step is a round over the names that are not learnt. A checkpoint holds, for each name, its change, its Adam moments, its passes and whether
     it is learnt (`names`; `stale`: moved since its loss was taken); the rows themselves follow from that (`PleRows`), on the CPU."""
-    STATE = ("step", "micro", "eval_due", "base_eval", "step_tokens", "trained_tokens", "seconds", "fingerprint", "rate", "names", "round")
+    STATE = ("step", "micro", "eval_due", "base_eval", "step_tokens", "trained_tokens", "seconds", "fingerprint", "rate", "rates", "names", "round")
 
     # ---- the data ----
     def _read(self, chat) -> None:
@@ -128,6 +128,7 @@ class PackTrainer(Trainer):
         self.names = [{"name": n, "learnt": False, "passes": 0, "stale": False, "loss": None, "kl": None, "texts": int(k), "weak": min(map(len, f)) < WEAK}
                       for n, k, f in zip(self.train.names, many, self.train.forms)]
         self.round, self.held = {}, None                        # the running round: its names, what their losses add up to
+        self.cards, self.rates = str(max(1, torch.cuda.device_count())), {}      # the speed measured with one card and with two, {"1": tokens a second}
         self.total = c["passes"] + 1                            # the last one only measures
         self.fingerprint = hashlib.sha256(json.dumps([[r.tolist() for r in self.train.ids], [int(on.sum()) for on in self.train.learn], self.train.of,
                                                       [t[:64] for t in self.train.ordinary], c["batch_tokens"], self.kl]).encode()).hexdigest()[:16]
@@ -139,8 +140,10 @@ class PackTrainer(Trainer):
 
     def _resume(self) -> None:
         super()._resume()
+        self.rate = self.rates.get(self.cards, 0.0)             # what the other number of cards reached says nothing now
         if self.step:                                           # the page need not wait for the end of a round to know them
             self.job.put(step=self.step, names=self._count(), each=self.names, loss=round(sum(n["loss"] or 0.0 for n in self.names) / len(self.names), 5))
+        self.job.put(tok_s=round(self.rate, 1), **self._ahead())
 
     def _trained(self) -> PleRows:
         read = [ngram_rows(t[None].numpy(), self.pack.cfg)[0] for t in self.train.ids]
@@ -168,12 +171,34 @@ class PackTrainer(Trainer):
         """The names that are still to learn."""
         return [i for i, n in enumerate(self.names) if not n["learnt"] and (n["passes"] < self.job.cfg["passes"] or n["loss"] is None or n["stale"])]
 
+    def _due(self) -> list[int]:
+        """The names a round that begins now goes over: a learnt one whose texts read a moving row is looked at again."""
+        still = set(self._open())
+        return [i for i in range(len(self.names)) if i in still or self.near[i] & still]
+
+    def _ahead(self) -> dict:
+        """For state.json: the number of cards, how far the running round is, in tokens, and the seconds the job can still take at most (as if no more names were learnt), None until
+        the speed with this number of cards is measured."""
+        names, seen = set(self.round["names"] if self.micro else self._due()), set(self.round.get("seen", ()) if self.micro else ())
+        size = [(len(self.train.ids[r]), r in seen) for r, i in enumerate(self.train.of) if i in names]
+        whole, done = sum(n for n, _ in size), sum(n for n, had in size if had)
+        rounds = max([self.job.cfg["passes"] - self.names[i]["passes"] + 1 for i in self._open()], default=0)      # the running one is the first of them
+        left = max(0, rounds * whole - done)
+        return {"cards": int(self.cards), "round": {"done": done, "all": whole}, "eta_s": round(left / self.rate) if self.rate else None if left else 0}
+
+    def _shown(self, tokens: int, since: float) -> float:
+        """The speed of a pass that only reads, for the page; the time now."""
+        now = time.time()
+        self.job.put(tok_s=round(tokens / max(now - since, 1e-6), 1))
+        return now
+
     def _hold(self) -> None:
         """What the head reads behind the bare names in the stock model, to which the KL holds it."""
-        bare, held = range(self.texts, len(self.train)), {}
+        bare, held, t0 = range(self.texts, len(self.train)), {}, time.time()
         for picked in plan(self.train, self.job.cfg["batch_tokens"], None, bare):
             got = torch.cat([g.cpu() for g in self.model.base(self._batch(self.train, picked, self.weight), self.job.check)])
             held.update(zip(picked, got))
+            t0 = self._shown(sum(len(self.train.ids[r]) for r in picked), t0)
         self.held = held
 
     def _train_step(self) -> None:
@@ -181,9 +206,7 @@ class PackTrainer(Trainer):
         if self.held is None:
             self._hold()
         if self.micro == 0:
-            still = set(self._open())                           # a learnt name whose texts read a moving row is looked at again
-            now = [i for i in range(len(self.names)) if i in still or self.near[i] & still]
-            self.round = {"names": now, "nll": [0.0] * len(self.names), "kl": [0.0] * len(self.names), "seen": []}
+            self.round = {"names": self._due(), "nll": [0.0] * len(self.names), "kl": [0.0] * len(self.names), "seen": []}
             self.gathered[0].zero_()
             self.step_tokens = 0
         now = set(self.round["names"])
@@ -203,7 +226,8 @@ class PackTrainer(Trainer):
                 self.round["kl"][train.of[r]] += self.weight[r] * b
             self.round["seen"] += picked
             batch = ahead
-            self.job.put(tok_s=round(self.rate, 1))
+            self.rates[self.cards] = self.rate
+            self.job.put(tok_s=round(self.rate, 1), **self._ahead())
         spent, moved, new = time.time() - t0, [], []
         for i in self.round["names"]:
             n, nll, kl = self.names[i], self.round["nll"][i], self.round["kl"][i]
@@ -218,11 +242,10 @@ class PackTrainer(Trainer):
                 moved.append(i)
         self._move(moved)
         self.step, self.micro = self.step + 1, 0
-        count, loss = self._count(), sum(n["loss"] for n in self.names) / len(self.names)
-        left = max([c["passes"] - self.names[i]["passes"] + 1 for i in self._open()], default=0)                  # at most, and as slow as now
+        count, loss, ahead = self._count(), sum(n["loss"] for n in self.names) / len(self.names), self._ahead()
         self.job.metric(step=self.step, loss=round(loss, 5), kl=round(sum(n["kl"] for n in self.names) / len(self.names), 6), learnt=count["learnt"],
-                        names=count["all"], new=new, eta_s=round(left * spent), lr=c["lr"], tok_s=round(self.rate, 1))
-        self.job.put(step=self.step, loss=round(loss, 5), eta_s=round(left * spent), names=count, each=self.names)
+                        names=count["all"], new=new, eta_s=ahead["eta_s"], lr=c["lr"], tok_s=round(self.rate, 1))
+        self.job.put(step=self.step, loss=round(loss, 5), names=count, each=self.names, **ahead)
         print(f"round {self.step}: {count['learnt']} of {count['all']} names learnt, loss {loss:.4f}, {len(self.round['names'])} names seen in {spent:.0f} s, "
               f"{self.rate:.0f} tok/s", flush=True)
         self.metered += 1
@@ -246,13 +269,14 @@ class PackTrainer(Trainer):
     def _evaluate(self) -> None:
         """The held-back questions, before the first round and after the last: each name's loss, no name is chosen by it."""
         self.job.put(phase="evaluating")
-        loss, many = [0.0] * len(self.names), np.bincount(self.eval.of, minlength=len(self.names))
+        loss, t0, many = [0.0] * len(self.names), time.time(), np.bincount(self.eval.of, minlength=len(self.names))
         weight = [1 / int(on.sum()) for on in self.eval.learn]
         for picked in plan(self.eval, self.job.cfg["batch_tokens"], None):
             b = self._batch(self.eval, picked, weight)
             for r, a in zip(picked, self.model.losses(self.model.forward(b, check=self.job.check), b)[0].tolist()):
                 loss[self.eval.of[r]] += a * weight[r] / int(many[self.eval.of[r]])
             self.job.beat(0)
+            t0 = self._shown(sum(len(self.eval.ids[r]) for r in picked), t0)
         mean = round(sum(loss) / max(int((many > 0).sum()), 1), 5)
         if not math.isfinite(mean):
             raise Failed(f"evaluation at round {self.step}: loss {mean}")

@@ -1174,10 +1174,12 @@ class ByItself(Written):
         self.assertIsNone(why(False))                       # the night wakes it
         self.night.return_value = False
         self.engine.asleep = False
-        with mock.patch.object(self.center.runner, "next_job", return_value={"name": "x", "state": "queued"}) as job:
+        with mock.patch.object(self.center.runner, "next_job", return_value={"name": "x", "state": "queued", "data": {"source": "hf"}}) as job:
             self.assertEqual((why(False), why(True)), ("the training job x goes first", None))
             job.return_value["state"] = "paused"
             self.assertEqual((why(False), why(True)), ("the training job x is at work",) * 2)
+            job.return_value["data"]["source"] = "knowledge"
+            self.assertEqual((why(False), why(True)), (None, None))        # a pack goes behind the server's own work
         self.when("ask")
         ident = self.center.store.create("x", "", {"train": 1}, {})["id"]
         self.center.store.update(ident, state="paused", hold="window", mode="night")

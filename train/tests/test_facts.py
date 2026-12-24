@@ -180,3 +180,37 @@ def test_pause_in_a_round_changes_nothing(tmp_path, small):
         assert t.run() == "done"
         ends.append((t.lora.free.detach().clone(), t.names, [r["loss"] for r in lines(d) if "loss" in r]))
     assert torch.equal(ends[0][0], ends[1][0]) and ends[0][1:] == ends[1][1:]
+
+
+def test_the_time_left_in_a_round_and_with_the_other_number_of_cards(tmp_path, small, monkeypatch):
+    """After every batch: how far the round is, and the most that is still to come at the speed of the present number of cards; also right after a pause."""
+    d = pack(tmp_path, passes=2, learnt=1e-6, batch_tokens=64)
+    told = lambda: json.loads((d / "state.json").read_text())
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    t = start(d, small)
+    whole, puts, real = sum(map(len, t.train.ids)), [], t.job.put
+    assert told()["round"] == {"done": 0, "all": whole} and told()["eta_s"] is None              # nothing is measured yet
+
+    def put(**new):
+        real(**new)
+        if "round" in new:
+            puts.append((t.step, new["round"]["done"], new["eta_s"], t.rate))
+            t.rate = 10.0                                       # so that the seconds are not all 0
+
+    def check(job=t.job):
+        if t.step == 1 and t.micro == 2:
+            job.word = "pause"
+            raise R.Interrupted("pause")
+    t.job.put, t.job.check = put, check
+    assert t.run() == "paused"
+    first, second = [p for p in puts if p[0] == 0], [p for p in puts if p[0] == 1]
+    assert [p[1] for p in first] == sorted(p[1] for p in first) and first[-1][1] == whole and len(first) > 2
+    assert second[0][1:3] == (0, round(2 * whole / second[0][3])) and second[2][1] > second[1][1] > 0
+    assert all(eta == round(((3 - step) * whole - done) / rate) for step, done, eta, rate in puts)
+    kept = t.rates["1"]
+    for cards, rate in ((1, kept), (2, 0.0)):
+        monkeypatch.setattr(torch.cuda, "device_count", lambda n=cards: n)
+        t = start(d, small)
+        assert t.rate == rate and told()["round"] == {"done": second[2][1], "all": whole} and told()["tok_s"] == round(rate, 1)
+        assert told()["eta_s"] == (round((2 * whole - second[2][1]) / rate) if rate else None)
+    assert t.run() == "done" and set(t.rates) == {"1", "2"} and told()["eta_s"] == 0

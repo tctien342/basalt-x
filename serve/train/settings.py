@@ -65,9 +65,9 @@ BY_KEY = {s["key"]: s for s in SETTINGS}
 SERVER_SETTINGS = [
     {"key": "on_request", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["on_request"], "choices": [
         {"value": "pause", "label": "Pause the training"}, {"value": "keep", "label": "Keep training"}],
-     "label": "When a chat arrives", "help": "Pause: the chat gets the full speed and the training goes on later. Keep training: chats run beside it on one card, so answers come about 40 % slower and long prompts are read slower. Only a picture pauses it."},
+     "label": "When a chat arrives", "help": "Pause: the chat gets the full speed and the training goes on later. Keep training: one request at a time runs beside it on one card, so answers come about 40 % slower and long prompts are read slower. Either way the training gives its card back while more than one request runs, and for a picture. What the server does by itself (notes, preparing data) counts as a request like any other and never waits for a pack, but one alone does not pause it."},
     {"key": "resume_after_s", "group": "server", "type": "int", "min": RESUME_S[0], "max": RESUME_S[1], "default": DEFAULT_QUEUE["resume_after_s"],
-     "label": "Go on after, in seconds", "help": "How long the server must be without a request before a paused job goes on."},
+     "label": "Go on after, in seconds", "help": "How long a paused job waits: with Pause since the last request, with Keep training since more than one ran. It then takes the card between two requests."},
     {"key": "night_cards", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["night_cards"], "choices": [
         {"value": "both", "label": "Use both cards"}, {"value": "one", "label": "Stay on one card"}],
      "label": "At night", "help": "Inside the training hours. Both cards: once nobody has asked for the idle time, the engine sleeps and the training runs about 1.5 times as fast. The next request wakes the engine, which took 23 to 93 seconds when measured, and the training goes back to one card."},

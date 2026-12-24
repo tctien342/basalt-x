@@ -121,22 +121,31 @@ class OnRequest(Loan):
         self.assertGreater(self.runner.state_of(ident)["step"], step + 2)
         self.assertEqual((self.get(ident)["state"], self.runner.proc.pid, "HOME" in self.engine.said), ("running", pid, False))
 
-    def test_keep_goes_on_beside_two_requests_and_a_long_prompt(self):
+    def test_keep_goes_on_beside_a_long_prompt(self):
         self.window(on_request="keep")
         ident = self.pack()
         pid, step = self.runner.proc.pid, self.runner.state_of(ident)["step"]
-        with mock.patch.object(self.runner, "in_flight", return_value=2):
+        with mock.patch.object(self.runner, "in_flight", return_value=1):
             self.runner.arrived("a chat")
             self.assertIsNone(self.runner.before_read(10 * runner.LONG_PROMPT))
             self.wait_step(ident, step + 3)
         self.assertEqual((self.get(ident)["state"], self.runner.proc.pid, "HOME" in self.engine.said), ("running", pid, False))
 
-    def test_a_second_request_takes_the_card_back(self):
-        ident = self.pack()
-        self.slow = 0.6
-        with mock.patch.object(self.runner, "in_flight", return_value=2):
-            self.home()
-        self.assertEqual((self.get(ident)["hold"], self.runner._alive()), ("chat", False))
+    def test_a_second_request_takes_the_card_back_in_both_modes(self):
+        for mode in ("pause", "keep"):
+            with self.subTest(mode):
+                self.window(on_request=mode, resume_after_s=0.6)
+                self.runner.last_user = self.runner.crowded = 0
+                ident = self.pack()
+                with mock.patch.object(self.runner, "in_flight", return_value=2):
+                    self.home()
+                    self.assertEqual((self.get(ident)["hold"], self.runner._alive()), ("chat", False))
+                    time.sleep(0.8)
+                    self.assertFalse(self.runner.loan.out)                  # as long as two run it stays away
+                self.wait_state(ident, "running")
+                self.center.act(ident, "stop")
+                self.wait_state(ident, "stopped")
+                self.home()
 
     def test_at_night_it_has_both_cards_while_nobody_asks(self):
         open_ = mock.patch.object(self.runner, "window_open", return_value=False).start()
@@ -201,7 +210,7 @@ class OnRequest(Loan):
         until(ready, "both cards")
         self.assertEqual((self.shown()["card"], self.get(ident)["hold"]), ("engine", "chat"))
         self.assertIsNone(self.runner.before_read(runner.LONG_PROMPT))       # at home: nothing to wait for
-        self.runner.last_user = 0
+        self.runner.last_user = self.runner.crowded = 0
         self.wait_state(ident, "running")                                   # and the wish is forgotten
         self.wait_step(ident, self.runner.state_of(ident).get("step", 0) + 2)
         self.runner.whole_engine()
@@ -215,6 +224,199 @@ class OnRequest(Loan):
         self.assertEqual(self.chat()[0], 200)
         self.home(3.0)
         self.assertEqual((self.get(ident)["state"], self.get(ident)["hold"]), ("paused", "chat"))
+
+
+class Slots(Loan):
+    """One slot at work: the job goes on beside it. More: it leaves the card. The server's own calls count as any, and go before it."""
+
+    def own_call(self):
+        """A background call that has a slot of the engine."""
+        call = self.runner.call(threading.Event(), "Notes")
+        call.__enter__().svc = self.svc
+        self.addCleanup(call.__exit__, None, None, None)
+
+    def test_keep_comes_back_between_the_requests_of_one_chat(self):
+        self.window(on_request="keep")
+        ident = self.pack()
+        with mock.patch.object(self.runner, "in_flight", return_value=2):
+            self.home()
+        with mock.patch.object(self.runner, "in_flight", return_value=1):       # one of the two goes on, for longer than the hold
+            until(lambda: self.get(ident)["why"] == runner.GAP, "the wait for a gap")
+            self.assertEqual((self.shown()["waits"], self.engine.lent), ("chat", False))
+            self.runner.arrived("a chat")
+        until(lambda: self.runner.loan.out, "the lent card", 0.5)
+        self.wait_state(ident, "running")
+        self.assertLess(time.time() - self.runner.last_user, 1.0)               # not after a time without requests
+
+    def test_one_background_call_runs_beside_the_job_and_two_do_not(self):
+        ident = self.pack()
+        self.own_call()
+        with mock.patch.object(self.runner, "in_flight", return_value=1) as n:
+            self.wait_step(ident, self.runner.state_of(ident)["step"] + 4)
+            self.assertEqual((self.get(ident)["state"], self.engine.said.count("HOME")), ("running", 0))
+            self.own_call()
+            n.return_value = 2
+            self.home()
+        self.wait_state(ident, "running")
+
+    def test_a_background_call_that_stands_still_is_no_second_slot(self):
+        self.window(on_request="keep")
+        ident = self.pack()
+        self.own_call()
+        self.runner.background.begin(self.svc)                                   # the owner's request: the call is held
+        self.addCleanup(self.runner.background.end)
+        with mock.patch.object(self.runner, "in_flight", return_value=2):
+            self.assertEqual(self.runner.at_work(), 1)
+            self.wait_step(ident, self.runner.state_of(ident)["step"] + 4)
+        self.assertEqual((self.get(ident)["state"], self.engine.said.count("HOME")), ("running", 0))
+
+    def test_the_servers_own_work_goes_before_a_pack_and_after_an_adapter(self):
+        ident = self.pack()
+        self.assertIsNone(self.runner.training_first(True))
+        self.assertIsNone(self.runner.training_first(False))
+        with self.center.background(threading.Event(), "script", "data are prepared") as why:
+            self.assertIsNone(why)
+        self.center.act(ident, "pause")
+        self.home()
+        self.center.act(ident, "resume")
+        until(lambda: self.get(ident)["why"] == "data are prepared", "the wait for it")
+        self.runner.guests.pop("script")
+        self.wait_state(ident, "running")
+        self.center.act(ident, "stop")
+        self.wait_state(ident, "stopped")
+        lora = self.job(max_steps=40)
+        self.center.act(lora, "start")
+        self.wait_step(lora)
+        self.assertIn("goes first" if self.get(lora)["state"] == "queued" else "is at work", self.runner.training_first(True))
+
+    def test_the_dream_has_the_engine_at_night_and_the_job_one_card_beside_it(self):
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(self.runner, "window_open", return_value=True).start()
+        due = mock.patch.object(self.runner, "_dream_due", return_value=False).start()
+        self.window(night_cards="both", idle_min=0)
+        ident = self.pack()
+        self.assertEqual((self.engine.asleep, self.runner.loan.out), (True, False))
+        due.return_value = True
+        until(lambda: self.runner.loan.out and self.get(ident)["state"] == "running", "the lent card beside the dream")
+        self.assertIsNot(self.engine.asleep, True)
+        due.return_value, runs = False, len(self.envs)
+        self.svc.dream = mock.Mock(active=True)                                  # it began
+        self.addCleanup(setattr, self.svc, "dream", None)
+        time.sleep(0.5)
+        self.assertEqual((len(self.envs), self.get(ident)["state"]), (runs, "running"))
+        self.svc.dream.active = False
+        until(lambda: self.engine.asleep and self.get(ident)["state"] == "running", "both cards again")
+
+    def test_a_trainer_that_starts_again_shows_no_speed_of_the_one_before(self):
+        ident = self.pack()
+        self.center.act(ident, "pause")
+        self.home()
+        self.wait_state(ident, "paused")
+        self.runner.store.update(ident, progress={"step": 3, "total": 9, "tok_s": 300.0, "eta_s": 60, "cards": 2, "round": {"done": 1, "all": 9}})
+        with mock.patch.object(self.runner, "_progress"):
+            self.center.act(ident, "resume")
+            self.wait_state(ident, "running")
+            self.assertEqual(self.get(ident)["progress"], {"step": 3, "total": 9, "round": {"done": 1, "all": 9}})
+
+
+class Races(Loan):
+    def slow_word(self, word, seconds, meanwhile):
+        """The engine takes `seconds` for `word`, and `meanwhile` happens in it (once)."""
+        real, left = self.engine.peer, [meanwhile]
+
+        def peer(said="", timeout=60.0):
+            if said == word and left:
+                thread = threading.Thread(target=left.pop())
+                thread.start()
+                time.sleep(seconds)
+                self.addCleanup(thread.join, 20)
+            return real(said, timeout)
+        self.engine.peer = peer
+
+    def test_a_request_while_the_card_is_lent_out_turns_the_move_back(self):
+        got = []
+        self.slow_word("LEND", 0.3, lambda: got.append(self.chat()[0]))
+        ident = self.pack(start=False)
+        self.center.act(ident, "start")
+        until(lambda: got, "the answer")
+        self.home()
+        self.assertEqual((got, self.envs), ([200], []))                          # no trainer was started for it
+        self.wait_state(ident, "running")
+
+    def test_with_keep_one_request_does_not_turn_it_back_but_a_picture_does(self):
+        self.window(on_request="keep")
+        self.slow_word("LEND", 0.3, lambda: self.runner.arrived("a chat"))
+        ident = self.pack()
+        self.assertEqual((len(self.envs), self.engine.said), (1, ["LEND"]))
+        self.center.act(ident, "pause")
+        self.home()
+        waited = []
+
+        def picture():
+            until(lambda: self.runner.loan.out, "the card to be out")
+            began = time.monotonic()
+            self.runner.whole_engine()
+            waited.append(time.monotonic() - began)
+        real = self.runner._borrow
+
+        def borrow():                                                            # between the engine's word and the trainer's start
+            why = real()
+            time.sleep(0.2)
+            return why
+        with mock.patch.object(self.runner, "_borrow", side_effect=borrow):
+            thread = threading.Thread(target=picture)
+            thread.start()
+            self.center.act(ident, "resume")
+            thread.join(20)
+        self.assertLess(waited[0], 3.0)                                          # its wish was not forgotten
+        self.wait_state(ident, "running")
+
+    def test_a_second_request_during_the_way_back_and_a_job_that_waits_for_it(self):
+        self.engine.refill_s = 0.8
+        ident = self.pack()
+        self.assertEqual(self.chat()[0], 200)
+        until(lambda: self.shown()["card"] == "returning", "the way back")
+        self.runner.last_user = self.runner.crowded = 0                          # its time is over before the card is home
+        self.assertEqual(self.chat()[0], 200)
+        self.home()
+        self.assertEqual(self.engine.said.count("LEND"), 1)
+        self.wait_state(ident, "running")
+        self.assertEqual(self.engine.said.count("LEND"), 2)
+
+    def test_stop_while_it_moves(self):
+        self.engine.refill_s = 0.5
+        ident = self.pack()
+        self.runner.arrived("a chat")
+        until(lambda: self.get(ident)["state"] == "pausing", "the pause")
+        self.center.act(ident, "stop")
+        self.wait_state(ident, "stopped", "done")
+        self.home()
+        time.sleep(1.0)
+        self.assertEqual((self.get(ident)["state"] in ("stopped", "done"), self.runner._alive(), len(self.envs)), (True, False, 1))
+
+    def test_an_engine_that_ends_during_the_way_back_and_one_asleep(self):
+        self.engine.refill_s = 30
+        ident = self.pack()
+        self.chat()
+        until(lambda: self.shown()["card"] == "returning", "the way back")
+        with mock.patch.object(self.engine, "peer", side_effect=EngineDied("the engine ended")):
+            self.home()
+        self.engine.lent, self.engine.landing, self.engine.refill_s = False, None, 0.1       # its next start has both cards
+        self.wait_state(ident, "running")
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(self.runner, "window_open", return_value=True).start()
+        self.window(night_cards="both", idle_min=0)
+        until(lambda: self.engine.asleep and self.get(ident)["state"] == "running", "both cards")
+        self.window(idle_min=5)
+        up, starts = [False], []
+
+        def restart(tries=3):
+            starts.append((self.runner._alive(), self.runner.loan.out))
+            up[0] = True
+        self.engine.asleep = False                                               # its process ended in its sleep
+        with mock.patch.object(self.engine, "alive", side_effect=lambda: up[0]), mock.patch.object(self.engine, "restart", side_effect=restart, create=True):
+            self.assertEqual(self.chat()[0], 200)
+        self.assertEqual((starts, self.get(ident)["hold"]), ([(False, False)], "chat"))
 
 
 class WayBack(Loan):
