@@ -4,7 +4,7 @@ API client has these tools. Nothing is written by them.
 A search goes to the one address that the owner typed in (`POST <address>/search`, with their token; plain http and a private
 address are allowed, as for the helper, and no redirect is followed). Behind it stand several sources, named by `GET <address>/search`:
 those that answered the owner's test are offered, and one that fails or finds nothing is followed once by another. A page is read by the knowledge sources' reader as it is
-(serve/knowledge/web.py and pages.py: https and public addresses only, robots.txt, no token). Which address may be read at all is
+(serve/knowledge/web.py and pages.py: https and public addresses only, robots.txt, no token). Which address is read without asking the owner is
 decided in the console, which has the conversation (ui/src/features/chat/web.ts). What comes back is a stranger's: data. Stdlib only."""
 from __future__ import annotations
 
@@ -226,6 +226,12 @@ class WebTools:
         if reply.status != 200:
             raise WebError(f"the site answers HTTP {reply.status}", reply.status)
         kind = pages.kind_of(reply.url, reply.type, reply.body)
+        if kind is None and (reply.type == "application/json" or reply.type.endswith("+json")):       # a registry's or an API's answer, a value a line
+            try:
+                text = json.dumps(json.loads(reply.text()), ensure_ascii=False, indent=1)[:pages.TEXT_MAX]
+            except (ValueError, RecursionError):
+                raise pages.Unreadable("its JSON could not be read") from None
+            return {"url": reply.url, "title": "", "passages": passages(text), "links": []}
         got = pages.extract(kind, reply.body if kind == "pdf" else reply.text().encode(), reply.url)
         return {"url": reply.url, "title": got["title"], "passages": passages(got["text"]), "links": got["links"]}
 

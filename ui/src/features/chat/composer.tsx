@@ -14,11 +14,21 @@ import { chat, EFFORTS, MODES, useChat } from "./store"
 export function Composer({ bare = false }: { bare?: boolean }) {
   const [text, setText] = useState(chat.draft), busy = useChat((s) => s.busy)
   const box = useRef<HTMLTextAreaElement>(null)
-  useLayoutEffect(() => {
+  // as high as its text, up to the class's limit; a scrollbar only past it, as some browsers draw one for a rounding
+  const fit = () => {
     const el = box.current!
+    el.style.overflowY = "hidden"
     el.style.height = "auto"
     el.style.height = `${el.scrollHeight}px`
-  }, [text])
+    if (el.scrollHeight - el.clientHeight > 2) el.style.overflowY = "auto"
+  }
+  useLayoutEffect(fit, [text])
+  useEffect(() => {   // another width breaks the lines anew
+    let width = 0
+    const seen = new ResizeObserver(([e]) => { if (e && e.contentRect.width !== width) { width = e.contentRect.width; fit() } })
+    seen.observe(box.current!)
+    return () => seen.disconnect()
+  }, [])
   // the quick chat was just opened to type in; on a phone the page should not raise the keyboard by itself
   useEffect(() => { if (bare || matchMedia("(pointer: fine)").matches) box.current!.focus() }, [bare])
   const write = (v: string) => { chat.draft = v; setText(v) }
@@ -32,7 +42,7 @@ export function Composer({ bare = false }: { bare?: boolean }) {
     <form onSubmit={submit} className={cn(!bare && "hud hud-solid transition-colors has-[textarea:focus-visible]:border-ember")}>
       <textarea ref={box} aria-label="Message" placeholder="Ask about the engine" rows={1} value={text} onChange={(e) => write(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
-        className={cn("block max-h-[30dvh] w-full resize-none overflow-y-auto bg-transparent px-3.5 pt-3 pb-1.5 text-lg outline-none placeholder:text-fg-3", bare && "px-2 pt-1 text-base")} />
+        className={cn("block max-h-[30dvh] w-full resize-none overflow-hidden bg-transparent px-3.5 [overflow-wrap:anywhere] pt-3 pb-1.5 text-lg outline-none placeholder:text-fg-3", bare && "px-2 pt-1 text-base")} />
       <div className={cn("flex items-center gap-1 px-2 pb-2", bare && "px-0 pb-0")}>
         <ModelPicker />
         <Settings />

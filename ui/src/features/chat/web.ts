@@ -1,6 +1,12 @@
-// Which addresses the agent may read: those that the owner wrote, a search found, or a page it read before shows, all in this
-// conversation. One that a model puts together itself could carry notes or secrets out of the house, so it is refused.
+// Which addresses the agent reads without asking. Any public one, until a stranger's text stands in the conversation: such a text could
+// talk the model into an address that carries notes or secrets out of the house. From then on: those that the owner wrote, a search found
+// or a page shows, the owner's sites, and the front page of a site; for any other one the owner is asked.
 export interface Said { role: string; content: string; tool_calls?: { id: string; function: { name: string } }[]; tool_call_id?: string }
+
+export const NOT_READ = "This page was not read: do not name it as a page you read. If you use a search's excerpt of it, say that it is the excerpt."
+
+/** Large public sites of others: what is asked of them reaches nobody who could have written the text. */
+const OPEN = new Set(["github.com", "raw.githubusercontent.com", "registry.npmjs.org", "www.npmjs.com", "pypi.org", "crates.io", "huggingface.co", "arxiv.org", "stackoverflow.com", "developer.mozilla.org", "en.wikipedia.org", "vi.wikipedia.org"])
 
 /** How many searches and pages one answer may have. */
 export const WEB_CALLS = 10
@@ -35,13 +41,28 @@ export function written(text: string, loose = false): string[] {
 /** Tools whose results hold what strangers wrote: search results, pages, model cards, the rows of a dataset. */
 const STRANGERS = new Set(["web_search", "web_fetch", "search_loras", "inspect_lora", "search_datasets", "inspect_dataset", "create_training_set", "read_training_job", "search_skills", "add_skill", "script_read", "script_try"])
 
+/** The server's or the page's own refusal (tools.ts, NOT_READ): nothing of the site is in it. */
+const unread = (content: string) => { try { const got = JSON.parse(content); return typeof got?.error === "string" && got.note === NOT_READ } catch { return false } }
+
 /** Whether a stranger's text stands in the conversation: it may try to have something written. */
 export function strangers(said: Said[]): boolean {
   const ids = new Set(said.flatMap((m) => m.tool_calls ?? []).filter((c) => STRANGERS.has(c.function.name)).map((c) => c.id))
-  return said.some((m) => m.role === "tool" && ids.has(m.tool_call_id ?? ""))
+  return said.some((m) => m.role === "tool" && ids.has(m.tool_call_id ?? "") && !unread(m.content))
 }
 
-/** The addresses that may be read, as they were seen: `same(address)` -> address. */
+/** The address to ask for: as it was seen in the conversation, else the model's own without a name, password or fragment. `ask`: not without the owner's yes. Null: no web address. */
+export function reading(raw: string, said: Said[]): { url: string; ask: boolean } | null {
+  const seen = known(said).get(same(raw))
+  if (seen) return { url: seen.replace(/^(http:\/\/|(?!https:\/\/))/i, "https://"), ask: false }
+  if (!same(raw)) return null
+  const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)
+  // a name of two labels has to be registered before anything can be sent to it, so a front page carries nothing out
+  const front = u.pathname === "/" && !u.search && /^(www\.)?[^.]+\.[^.]+$/.test(u.host)
+  const owners = said.some((m) => m.role === "user" && written(m.content, true).some((w) => same(w).split(/[/?]/)[0] === u.host))
+  return { url: `https://${u.host}${u.pathname}${u.search}`, ask: !front && !owners && !OPEN.has(u.host) && strangers(said) }
+}
+
+/** The addresses of the conversation, as they were seen: `same(address)` -> address. */
 export function known(said: Said[]): Map<string, string> {
   const out = new Map<string, string>(), tools = new Map<string, string>()
   const add = (u: unknown) => { const key = typeof u === "string" ? same(u) : ""; if (key && !out.has(key)) out.set(key, String(u)) }

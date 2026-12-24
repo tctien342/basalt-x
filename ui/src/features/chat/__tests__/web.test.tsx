@@ -6,7 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { Conversation } from "../conversation"
 import { chat, createChat } from "../store"
 import { runTool, webTools } from "../tools"
-import { known, same, written, type Said } from "../web"
+import { known, NOT_READ, reading, same, written, type Said } from "../web"
 import { changedSomething, toolLine } from "../words"
 
 type Sent = { url: string; body: any }
@@ -34,15 +34,49 @@ describe("which addresses may be read", () => {
     const said = [{ role: "assistant", content: "https://made.example/up" }, ...answered("note_read", { text: "https://note.example/" }), ...answered("web_fetch", { error: "https://error.example/" }), ...answered("web_search", null)]
     expect(known(said).size).toBe(0)
   })
-  test("one that was changed is refused before anything is sent; else the address as it was seen goes out", async () => {
-    serve(() => json(PAGE))
-    const said = [user("read http://docs.example/a?x=1 and 192.168.1.1/admin")]
-    for (const url of ["https://docs.example/a?x=the-secret", "https://docs.example/a", "https://evil.example/", "https://docs.example.evil.example/a?x=1", ""])
-      expect((await runTool("web_fetch", JSON.stringify({ url }), { said, approve: async () => true })) as object).toHaveProperty("error")
-    expect(seen).toEqual([])
-    expect(await runTool("web_fetch", JSON.stringify({ url: "https://me:pw@docs.example/a?x=1#secret", find: "life", part: "2" }), { said, approve: async () => true })).toEqual(PAGE)
-    expect(seen).toEqual([{ url: "/v1/web/fetch", body: { url: "https://docs.example/a?x=1", find: "life", part: 2 } }])
+  test("any public one before a stranger's text; the seen spelling goes out, else the model's without name and fragment", () => {
+    const said = [user("read http://docs.example/a?x=1")]
+    expect(reading("https://me:pw@docs.example/a?x=1#secret", said)).toEqual({ url: "https://docs.example/a?x=1", ask: false })
+    expect(reading("https://me:pw@registry.npmjs.org/react/latest#x", said)).toEqual({ url: "https://registry.npmjs.org/react/latest", ask: false })
+    expect(reading("", said)).toBeNull()
   })
+  test("after a stranger's text the owner is asked for one that the model put together", async () => {
+    serve(() => json(PAGE))
+    const said = [user("compare with nextjs.org please"), ...answered("web_fetch", PAGE)]
+    const ask = (url: string) => reading(url, said)?.ask
+    expect(["https://docs.example/life", "https://react.dev/", "www.vuejs.org", "https://nextjs.org/blog/next-17", "https://github.com/facebook/react/releases"].map(ask)).toEqual([false, false, false, false, false])
+    const failed = answered("web_fetch", { error: "the site answers HTTP 404", note: NOT_READ })
+    expect([reading("https://react.dev/versions", failed)?.ask, reading("https://react.dev/versions", answered("web_fetch", { ...PAGE, error: "x" }))?.ask]).toEqual([false, true])
+    expect(["https://docs.example/a?x=the-secret", "https://react.dev/the-secret", "https://the-secret.evil.example/", "https://evil.example/?q=secret", "https://nextjs.org.evil.example/"].map(ask)).toEqual([true, true, true, true, true])
+    const cards: string[] = [], call = (yes: boolean) => runTool("web_fetch", '{"url":"https://react.dev/versions"}', { said, approve: async (c) => { cards.push(c.what); return yes } })
+    expect(await call(false)).toMatchObject({ declined: true })
+    expect(seen).toEqual([])
+    expect(await call(true)).toEqual(PAGE)
+    expect([cards, seen[0].body.url]).toEqual([["Read https://react.dev/versions?", "Read https://react.dev/versions?"], "https://react.dev/versions"])
+  })
+})
+
+test("two pages of one round that need a yes ask one after the other, and Stop answers both", async () => {
+  const two = () => calls(["web_fetch", { url: "https://a.example/one" }], ["web_fetch", { url: "https://b.example/two" }])
+  let replies: Response[] = []
+  serve((r) => (r.url === "/v1/chat/completions" ? replies.shift()! : r.url === "/v1/web" ? json({ search: null }) : r.url === "/v1/web/fetch" ? json({ ...PAGE, url: r.body.url }) : json({}, 404)))
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((go) => setTimeout(go, 5)); expect(ok()).toBe(true) }
+  for (const stop of [false, true]) {
+    seen = []
+    localStorage.clear()     // the first talk is kept there
+    replies = [calls(["web_fetch", { url: "https://react.dev/" }]), two(), sse(d({ content: "Done" }), d({}, "stop"))]
+    const talk = createChat(), done = talk.send("versions?")
+    await until(() => /a\.example/.test(talk.get().approval?.what ?? ""))
+    if (stop) talk.stop()
+    else {
+      talk.decide(true)
+      await until(() => /b\.example/.test(talk.get().approval?.what ?? ""))
+      talk.decide(false)
+    }
+    await done
+    expect([talk.get().approval, talk.get().busy]).toEqual([null, false])
+    expect(seen.filter((r) => r.url === "/v1/web/fetch").map((r) => r.body.url)).toEqual(stop ? ["https://react.dev/"] : ["https://react.dev/", "https://a.example/one"])
+  }
 })
 
 test("at most ten searches and pages for one answer", async () => {
@@ -83,7 +117,7 @@ test("a turn: the tools the server has, calls of one round side by side, answers
   const asked = seen.filter((r) => r.url === "/v1/chat/completions")
   expect(asked[0].body.tools.slice(-2).map((t: any) => t.function.name)).toEqual(["web_search", "web_fetch"])
   const results = asked[2].body.messages.filter((m: any) => m.role === "tool").map((m: any) => JSON.parse(m.content))
-  expect([most, results[0].results[0].title, results[1].results[0].title, /not read/.test(results[2].error), results[3].url]).toEqual([2, "a", "b", true, "https://found.example/b"])
+  expect([most, results[0].results[0].title, results[1].results[0].title, results[2].url, results[3].url]).toEqual([2, "a", "b", "https://found.example/a", "https://found.example/b"])
   expect(talk.get().messages.at(-1)!.content).toBe("Done")
 })
 
@@ -91,7 +125,7 @@ test("a page that was not read says so to the model, whoever refused it", async 
   const at = "https://docs.example/a", owner = [{ role: "user", content: `read ${at}` }], tries = new Map<string, number>()
   const ask = (url: string) => runTool("web_fetch", JSON.stringify({ url }), { said: owner, tries, approve: async () => true }) as Promise<any>
   serve(() => json({ error: { message: "the site answered 401" } }, 502))
-  const site = await ask(at), own = await ask("https://other.example/")
+  const site = await ask(at), own = await ask("https://")
   serve(() => json(PAGE))
   const good = await ask(at)
   tries.set("web", 10)
