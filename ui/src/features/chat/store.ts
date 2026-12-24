@@ -124,6 +124,7 @@ export function createChat() {
   let state: State = { ...stored(), live: null, way: null, busy: false, approval: null, notice: null, models: [] }
   let ctl: AbortController | null = null
   let answer: ((yes: boolean) => void) | null = null
+  let cards: Promise<unknown> = Promise.resolve()
   let skill = "", skillLoad: Promise<void> | null = null, listed = false, web: ReturnType<typeof webTools> = []
   const subscribers = new Set<() => void>()
 
@@ -179,13 +180,17 @@ export function createChat() {
     web = search === undefined ? [] : webTools(isObj(search) ? (Array.isArray(search.sources) ? search.sources.map(String) : []) : null)
   }
 
+  /** One card at a time: pages of one round are read side by side, and more than one may ask. */
   function approve(change: Change): Promise<boolean> {
-    return new Promise((resolve) => {
+    const turn = ctl
+    const one = cards.then(() => (ctl !== turn || turn?.signal.aborted ? false : new Promise<boolean>((resolve) => {
       answer = resolve
       set({ approval: change })
       at(null)
       chatStatus.set({ approval: true })
-    })
+    })))
+    cards = one
+    return one
   }
   function decide(yes: boolean) {
     if (!answer) return

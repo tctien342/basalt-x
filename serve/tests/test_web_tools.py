@@ -226,14 +226,24 @@ class Pages(Base):
         self.ask("fetch", url=url)
         self.assertEqual(len(self.site.urls()), 2)
 
+    def test_json_is_read_as_lines(self):
+        self.site.put("https://docs.example/react/latest", json.dumps({"name": "react", "version": "19.2.1", "files": ["x" * 90] * 400}), type="application/json")
+        url = "https://docs.example/react/latest"
+        code, one = self.ask("fetch", url=url)
+        self.assertEqual((code, one["part"], one["links"]), (200, 1, []))
+        self.assertIn('"version": "19.2.1"', one["text"])
+        self.assertGreater(one["parts"], 1)
+        self.assertIn("19.2.1", self.ask("fetch", url=url, find="version")[1]["text"])
+
     def test_what_is_not_read(self):
         self.site.addresses.update({"router.example": "192.168.1.1", "meta.example": "169.254.169.254", "six.example": ["93.184.216.34", "fe80::1"], "127.0.0.1": "127.0.0.1", "::1": "::1"})
         self.site.put("https://docs.example/away", status=302, location="https://router.example/admin")
         self.site.put("https://docs.example/robots.txt", "User-agent: *\nDisallow: /private", type="text/plain")
-        self.site.put("https://docs.example/data", "{}", type="application/json")
+        self.site.put("https://docs.example/data", "PK", type="application/zip")
+        self.site.put("https://docs.example/broken", "{", type="application/json")
         for url, code, why in (("http://docs.example/", 502, "https"), ("https://127.0.0.1/", 502, "not a public"), ("https://router.example/", 502, "not a public"), ("https://meta.example/latest", 502, "not a public"),
                                ("https://six.example/", 502, "not a public"), ("https://[::1]/", 502, "not a public"), ("https://docs.example/away", 502, "not a public"), ("https://docs.example/private/x", 502, "robots.txt"),
-                               ("https://docs.example/none", 502, "HTTP 404"), ("https://docs.example/data", 400, "not a page of text"), ("https://nowhere.example/", 502, "was not found"),
+                               ("https://docs.example/none", 502, "HTTP 404"), ("https://docs.example/data", 400, "not a page of text"), ("https://docs.example/broken", 400, "JSON"), ("https://nowhere.example/", 502, "was not found"),
                                ("https://docs.example:8443/", 502, "port"), (None, 400, "url")):
             got = self.ask("fetch", url=url)
             self.assertIn(why, got[1]["error"]["message"], url)
