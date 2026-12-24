@@ -532,6 +532,8 @@ public:
         // A resumable partition belongs to the exact prompt, including the image rows behind its pad tokens.
         std::vector<int32_t> partial_prompt;
         std::vector<ImgKey> partial_imgs;
+        /// > 0: that prompt waits for company (ride=1): the next read with room for its rows up to here takes them along
+        int64_t ride_to = 0;
         // the request's grammar (the batch windows' form of the solo loop's `gguard`): the window's kept picks are
         // scanned, the first refused one is resampled under the mask, and the segment ends there
         std::unique_ptr<basalt::program::grammar::Guard> guard;

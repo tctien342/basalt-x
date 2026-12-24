@@ -33,6 +33,13 @@ bool Prefill::Run::Chunk::lora_on(int kind) const {
     return (owner.lora_ & basalt::kernels::lora_kind_mask(&kind, 1, cur_layer, cur_layer + 1)) != 0;
 }
 
+// a piece of the session's running state at a tap (Prefill::StateTap)
+bool Prefill::Run::Chunk::tap_out(uint8_t* to, const void* from, size_t bytes) {
+    if (cudaMemcpyAsync(to, from, bytes, cudaMemcpyDeviceToHost, m.cs) == cudaSuccess) return true;
+    err = std::string("prefill: a checkpoint inside the read: ") + cudaGetErrorString(cudaGetLastError());
+    return false;
+}
+
 bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     // ======================= GDN =======================
     const core::WeightRef *wqkv = need(v, "attn_qkv.weight", err), *wg = need(v, "attn_gate.weight", err),
@@ -67,18 +74,25 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
+    // the recurrence over the chunk's rows, its state copied out at each tap
+    const auto recur = [&](uint16_t* yn, int8_t* plane, float* scales) {
+        return by_taps([&](int64_t r, int64_t k, const Prefill::StateTap* tap) {
+            gdn_recurrence_bf16(state, conv, m.qkv + r * C, (const float*) wc->data, m.gate + r * HV, m.beta + r * HV, m.z + r * ZV,
+                                (const float*) wnm->data, EPS, m.gdn_work, m.y + r * ZV, k, m.cs, act, nullptr, nullptr,
+                                yn != nullptr ? yn + r * ZV : nullptr, nullptr, (int) HV, plane != nullptr ? plane + r * K : nullptr,
+                                scales != nullptr ? scales + r : nullptr);
+            return tap == nullptr || tap_out(tap->gdn + (size_t) gdn_index * gdn_floats * 4, state, (size_t) gdn_floats * 4);
+        });
+    };
     if (!g.native_dense && !lora_on(lora::kGdnOut)) {
         // the norm writes ssm_out's int8 activations into the bound plane
         void* plane = m.gemm.i8_plane();
-        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
-                            i8::plane_scales(plane, T, K));
+        if (!recur(nullptr, (int8_t*) plane, i8::plane_scales(plane, T, K))) return false;
         if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;
     } else {
         // native GGUF blocks, or an adapter on ssm_out (it reads the rows): the norm's BF16 rows as the FP16 rows of the product
-        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, m.yn, nullptr, (int) HV, nullptr, nullptr);
+        if (!recur(m.yn, nullptr, nullptr)) return false;
         bf16_to_f16(m.yn, m.yn, T * K, m.cs);
         if (!dense_proj(m.gemm, g.native_dense, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;

@@ -78,6 +78,7 @@ protected:
     int req_turn{};   // turn=0: no turn checkpoint and no near-tail stops for this request (1: as before)
     int req_keep{};   // keep=0: the conversation is not kept after the request; only a checkpoint (the mark) is (see complete())
     uint64_t req_pin{};   // pin=<16 hex digits>: the conversation goes to the disk tier under this name whatever its length (0: none)
+    bool req_ride{};      // ride=1: another request waits too - this one restores its start and leaves its rows to that one's read (BSlot::ride_to)
     int64_t req_mark{};   // mark=<token index>: the prompt read stops here with a checkpoint the slot keeps (-1: none)
     std::vector<float> req_bias{};
     std::string emb_path{};
@@ -162,6 +163,7 @@ protected:
     /// DONE's tier fields.
     struct DoneCounts { int64_t hits = 0, lookups = 0, ram_blobs = 0, file_blobs = 0; double file_mb = 0; int64_t offloaded = 0; };
     int64_t yielded_at{};
+    bool yielded_to_riders{};   ///< it gave way before its first row for prompts that wait for company
     int yielded_slot{};
     int64_t turn_at{};
     /// The turn checkpoint at `turn_at` becomes the chain's anchor (ConversationCheckpoint::anchor): this request did
@@ -229,6 +231,11 @@ protected:
     virtual void limit_parts() {}
     virtual void prompt_parts_begin() {}
     virtual Flow read_to(int64_t to) = 0;
+    /// Whether the checkpoint at `to` is saved while the read goes on past it, so no part ends there.
+    virtual bool stop_inside(int64_t) { return false; }
+    /// ride=1: leaves the slot as a read that gave way before its first row, for the next read to take along; false: it reads now.
+    virtual bool ride() { return false; }
+    virtual bool riders_first() { return false; }   ///< a read too long for company let the prompts that wait for it go first
     virtual Flow prompt_end() { return Flow::proceed; }
     /// A template whose turn token opens the user's turn: the turn's checkpoint sits before the prompt's last token.
     virtual bool turn_checkpoint_at_last_token() const { return false; }

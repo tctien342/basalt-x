@@ -149,9 +149,16 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     // the chunk's appends in three launches instead of one per token (the same end state:
     // the queries below read it only after the whole chunk is appended).
     try {
-        basalt::kernels::native_qsa_indexer_append_batch(m.idx_raw, T, p0, 0, (const float*) wikn->data,
-                                                         EPS, ib, s, st.max_cells,
-                                                         basalt::kernels::rope_scaling(ss.rope_prof), m.cs);
+        const bool tapped = by_taps([&](int64_t r, int64_t k, const Prefill::StateTap* tap) {
+            basalt::kernels::native_qsa_indexer_append_batch(m.idx_raw + r * IDXD, k, p0 + r, 0, (const float*) wikn->data,
+                                                             EPS, ib, s, st.max_cells,
+                                                             basalt::kernels::rope_scaling(ss.rope_prof), m.cs);
+            if (tap == nullptr) return true;
+            uint8_t* const at = tap->qsa + (size_t) qsa_index * (tap->tail + tap->dead + tap->block_pos);
+            return tap_out(at, st.idx_tail, tap->tail) && tap_out(at + tap->tail, st.idx_dead, tap->dead) &&
+                   tap_out(at + tap->tail + tap->dead, st.idx_block_pos, tap->block_pos);
+        });
+        if (!tapped) return false;
     } catch (const std::exception& e) {
         // which state this ran on, so a call that names the wrong one says so: the layer, its QSA ordinal, the
         // session's layer range and cells, and the state's own cells.

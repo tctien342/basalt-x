@@ -389,6 +389,8 @@ private:
     int S_mtp{};
     bool think_wide_off = false;   ///< SET target-k-thinking-num 0: thinking rows take the model's count (the wide graphs stay)
     int pd_share = -1;             ///< SET prompt-decode-share; -1: --exp pd_share's
+    int joint_rows = 0;            ///< SET prompt-joint-rows: the most rows several chats' reads have together in one run (0: each reads alone)
+    int turn_ms = 0;               ///< SET prompt-turn-ms: a short read beside windows gives way every so many ms (0: it overlaps them)
     int64_t rounds{};
     std::optional<basalt::spec::SuffixDrafter> sfx;
     std::optional<basalt::spec::DraftPolicy> policy;
@@ -956,6 +958,9 @@ private:
     bool slot_unshelve(int b, std::string& e);
     bool restore_spare_row(int b, int64_t pos, std::string& e);   ///< the indexer's spare pooled row is a copy of the partial block's dead keys
     bool running_regions(int b, basalt::core::RunningState& s, std::string& e);   ///< slot_running_state's regions
+    void running_head(int b, int64_t pos, const int32_t prev[2], uint8_t* head) const;   ///< its head: the two tokens before `pos`, the pictures below it
+    /// A read's taps (PrefillRequest::taps) set on the prompt paths, each piece where running_regions puts it in the bytes
+    bool set_read_taps(int b, const basalt::model::PrefillRequest& r, std::string& e);
     void slot_trimmed(int b, int64_t positions);
     struct Shelf {
         basalt::core::CheckpointBytes bytes;   ///< the running state (head, regions as slot_running_state lists them), then each QSA layer's pooled rows

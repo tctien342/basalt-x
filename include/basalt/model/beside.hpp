@@ -108,6 +108,27 @@ struct BesideRelease {
     BesideRelease(const BesideRelease&) = delete;
     BesideRelease& operator=(const BesideRelease&) = delete;
 };
+// ---- A short chunk that takes turns with the windows instead (qwen4exp SET prompt-turn-ms).  Its worker keeps the lock over
+// its layers too, so it has the CPU pool and the links to itself, and gives way for one window every beside_turn_ms().
+
+/// On the worker: how long its layers run between two windows; 0 lets the windows run beside them.
+inline double& beside_turn_ms() {
+    thread_local double ms = 0;
+    return ms;
+}
+/// Counted by the serving thread while an unpaced chunk reads: once a window, or once a look with none ready.
+inline std::atomic<int64_t>& beside_turns() {
+    static std::atomic<int64_t> n{0};
+    return n;
+}
+/// On the worker, while it holds the lock: lets go of it until one window has run (or none was ready).
+inline void beside_turn() {
+    if (!beside_worker() || !beside_held()) return;
+    const int64_t n = beside_turns().load(std::memory_order_acquire);
+    beside_unlock();
+    while (beside_turns().load(std::memory_order_acquire) == n) std::this_thread::sleep_for(std::chrono::microseconds(20));
+    beside_lock();
+}
 /// On the worker, while it does not hold the lock: takes it for the scope.
 struct BesideHold {
     const bool did = beside_worker() && !beside_held();

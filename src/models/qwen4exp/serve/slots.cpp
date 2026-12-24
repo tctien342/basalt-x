@@ -881,14 +881,37 @@ bool Engine::slot_running_state(int b, int64_t pos, bool save, basalt::core::Run
     // the head: the PLE hash's last two tokens, the pictures' count and their rows and grids (the slot's table rows follow
     // from them)
     s.head.assign(kHeadBytes, 0);
-    if (save) {
-        std::memcpy(s.head.data(), u.ple_prev, 2 * sizeof(int32_t));
-        const std::vector<VisImg> imgs = vis_head_imgs(b, pos);
-        const int32_t n = (int32_t) imgs.size();
-        std::memcpy(s.head.data() + 2 * sizeof(int32_t), &n, sizeof n);
-        if (n > 0) std::memcpy(s.head.data() + 3 * sizeof(int32_t), imgs.data(), (size_t) n * sizeof(VisImg));
-    }
+    if (save) running_head(b, pos, u.ple_prev, s.head.data());
     return running_regions(b, s, e);
+}
+
+void Engine::running_head(int b, int64_t pos, const int32_t prev[2], uint8_t* head) const {
+    std::memset(head, 0, kHeadBytes);
+    std::memcpy(head, prev, 2 * sizeof(int32_t));
+    const std::vector<VisImg> imgs = vis_head_imgs(b, pos);
+    const int32_t n = (int32_t) imgs.size();
+    std::memcpy(head + 2 * sizeof(int32_t), &n, sizeof n);
+    if (n > 0) std::memcpy(head + 3 * sizeof(int32_t), imgs.data(), (size_t) n * sizeof(VisImg));
+}
+
+bool Engine::set_read_taps(int b, const basalt::model::PrefillRequest& r, std::string& e) {
+    const basalt::core::SessionState& u = slot_state(b);
+    basalt::core::ConversationStateSizes z;
+    if (!basalt::core::conversation_session_sizes(g, u, z, e)) return false;
+    const size_t ple = u.ple_hist ? z.ple : 0;
+    std::vector<basalt::prefill::Prefill::StateTap> v;
+    for (const basalt::model::PrefillTap& t : r.taps) {
+        if (t.out == nullptr || t.pos < 2 || t.pos <= (v.empty() ? r.pos : v.back().pos) || t.pos > r.pos + r.n_tokens ||
+            snapshot_stages() != 1 || slot_looped(b)) {
+            e = "a checkpoint inside the read is outside it, or the slot's state is not whole on one card";
+            return false;
+        }
+        uint8_t* const at = t.out + kHeadBytes;
+        v.push_back({t.pos, at, at + z.gdn, at + z.gdn + ple, ple, z.tail, z.dead, z.block_pos});
+    }
+    sp.set_state_taps(v);
+    for (auto& st : pstages) st->sp.set_state_taps(v);   // (a prompt split's cards read their layers' part)
+    return true;
 }
 
 // the regions of the slot's running state on each stage (the slot's, then each loop session's)
@@ -1350,6 +1373,15 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         }
     } clear_segments{r.extra.empty() ? nullptr : this};
     if (!r.extra.empty() && !multi_read_setup(b, r, multi_tok, e)) return 1;
+    struct ClearTaps {
+        Engine* e;
+        ~ClearTaps() {
+            if (e == nullptr) return;
+            e->sp.set_state_taps({});
+            for (auto& st : e->pstages) st->sp.set_state_taps({});
+        }
+    } clear_taps{r.taps.empty() ? nullptr : this};
+    if (!r.taps.empty() && !set_read_taps(b, r, e)) return 1;
     read_ids_.resize((size_t) last + 1);
     for (size_t i = 0; i < read_ids_.size(); ++i) read_ids_[i] = ids32[i];
     const int64_t* ids = read_ids_.data();
@@ -1376,7 +1408,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     // a short part (the new message of a chat that continues from a checkpoint, the assistant header) goes through the verify
     // windows, S tokens at a time: the batched path has a high fixed cost per run however few tokens it has, and lends slots it must
     // refill after. A part with picture rows needs the batched path, and so does one read while other slots decode in batch windows.
-    const bool window = r.extra.empty() && self != nullptr && !r.whole && !has_mixed_images && r.n_tokens <= o.short_read &&
+    const bool window = r.extra.empty() && r.taps.empty() && self != nullptr && !r.whole && !has_mixed_images && r.n_tokens <= o.short_read &&
                         read_windows_ok(r.pos, r.pos + r.n_tokens);
     if (!mrope_host.empty() && vis_slot[(size_t) b].range != 0 &&
         !vis_ensure(b, r.pos + r.n_tokens, window, e)) {
@@ -1399,7 +1431,24 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         PromptRead rd(*this, &view, ids, last, b, slot_looped(b) ? b : -1);
         loan_part_complete_ = false;
         if (!multi_tok.empty()) {   // several sequences: one run, each slot's history is its own after it
-            const bool many = rd.read_many(multi_tok.data(), (int64_t) multi_tok.size(), r.pos, e);
+            int64_t end = r.pos + r.n_tokens;
+            for (const basalt::model::PrefillSegment& x : r.extra) end = std::max(end, x.pos + x.n_tokens);
+            const auto draft_rows = [&](const float* rows, int64_t, int64_t, std::string& ce) {   // each chat's, into its own store
+                int64_t row0 = 0;
+                const auto write = [&](int s, const int32_t* tokens, int64_t n, int64_t pos, int64_t s_last) {
+                    const float* const at = rows + (size_t) row0 * (size_t) (g.hc * g.n_embd);
+                    row0 += n;
+                    return s_last < 0 || prompt_draft_kv_write(sp, mtp, mtp_store_for_slot(s), mtp.prompt_first_needed(s_last + 1), at, tokens + 1, n, pos, ce,
+                                                              vis_sel_off_, [&](int32_t off) { vis_table_shift(off); });
+                };
+                if (!write(b, r.tokens, r.n_tokens, r.pos, last)) return false;
+                for (const basalt::model::PrefillSegment& x : r.extra)
+                    if (!write(x.slot, x.tokens, x.n_tokens, x.pos, x.last)) return false;
+                return true;
+            };
+            decltype(sp.on_chunk) on_rows;
+            if (mtp_on && stages.empty()) on_rows = draft_rows;
+            const bool many = rd.read_many(multi_tok.data(), (int64_t) multi_tok.size(), r.pos, end, e, on_rows);
             loan_part_complete_ = many;
             if (many && r.progress) r.progress(r.n_tokens);
             slot.ple_prev[0] = view.ple_prev[0];
@@ -1416,6 +1465,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         }
         const bool ok = rd.read(r.pos, r.pos + r.n_tokens, [&](int64_t done) { if (r.progress) r.progress((int) (done - r.pos)); }, e);
         loan_part_complete_ = ok;
+        for (const basalt::model::PrefillTap& t : r.taps) running_head(b, t.pos, ids32 + t.pos - 2, t.out);
         // the read advanced the PLE hash's token window on the view: it is the slot's
         slot.ple_prev[0] = view.ple_prev[0];
         slot.ple_prev[1] = view.ple_prev[1];

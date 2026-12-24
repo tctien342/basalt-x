@@ -171,6 +171,13 @@ struct PrefillSegment {
     const int32_t* tokens = nullptr;    ///< the n_tokens tokens at positions pos ..: its prompt past what the slot holds
     int n_tokens = 0;
     int64_t pos = 0;                    ///< its first position (> 0: it resumes from its own state)
+    int64_t last = -1;                  ///< the position of its prompt's last token: the drafter's rows go with the read, and `tokens` reaches past n_tokens (-1: no draft rows)
+};
+
+/// A position inside a read where the session's running state is saved while the read goes on (ModelSession::prefill_taps).
+struct PrefillTap {
+    int64_t pos = 0;          ///< the state after the tokens before it; in (the read's first position, its end]
+    uint8_t* out = nullptr;   ///< host bytes as running_state(pos) lays them out: the head, then its regions
 };
 
 struct PrefillRequest {
@@ -198,8 +205,11 @@ struct PrefillRequest {
     const PrefillImageSpan* images = nullptr; ///< optional: sorted image blocks inside [pos, pos + n_tokens)
     int n_images = 0;                    ///< count of image blocks in `images`
     /// Further sequences read in this pass (empty: the request's own alone, the path every chat read takes).  A model that
-    /// cannot read them together refuses; the caller checks first.  The pass draws no draft rows and takes no checkpoint.
+    /// cannot read them together refuses; the caller checks first (prefill_joint_rows).  The pass takes no checkpoint.
     std::vector<PrefillSegment> extra;
+    /// Checkpoints inside these tokens, ascending (only when prefill_taps() is true): each one's bytes are complete when the
+    /// call returns having read past it.
+    std::vector<PrefillTap> taps;
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).
@@ -226,6 +236,11 @@ public:
     virtual int64_t prefill_between_min_rows() const { return 0; }
     /// A text read can return at a committed boundary, keeping the session's KV, running state and draft context.
     virtual bool prefill_yieldable() const { return false; }
+    /// True when prefill_chunk can save the running state at positions inside the tokens it reads (PrefillRequest::taps), so a
+    /// checkpoint does not end the run: each run costs its own loan and passes over the experts.
+    virtual bool prefill_taps() const { return false; }
+    /// The most rows this session's text read may have together with other slots' (PrefillRequest::extra); 0: it reads alone.
+    virtual int64_t prefill_joint_rows() const { return 0; }
     /// True when prefill_chunk accepts mixed text + PrefillImageSpan blocks in a single call.
     virtual bool prefill_mixed_images() const { return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).

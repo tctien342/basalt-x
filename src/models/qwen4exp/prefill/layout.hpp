@@ -69,7 +69,7 @@ constexpr int64_t FP4_MIN_TOKENS = 1024;
 constexpr int64_t kPeerSlowRows = 2559;
 // With a second card and the link cost, a read of stream_all_min() to kTwoChunksMax tokens is cut in two routed-only chunks
 // (the CPU, both links and both cards share their experts) instead of one that streams every expert over one link.
-constexpr int64_t kTwoChunksMax = 9191;
+constexpr int64_t kTwoChunksMax = 12286;   // two of the longest routed-only chunks
 // An NVFP4 pack on a peer without FP4 tensor cores (sm_89): the peer computes its experts with MMQ's integer
 // per-16-scale dot, and past this size its share binds the chunk.  On an RTX 5090 with an RTX 4080 peer the share is
 // x1.26 at 256 tokens, x1.13 at 512, x1.00 at 768 and x0.85 at 1,000 against the main card alone.

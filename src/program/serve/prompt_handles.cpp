@@ -93,6 +93,9 @@ void Runtime::prompt_command(const std::string& cmd) {
     const uint64_t handle = std::strtoull(cmd.c_str() + 6, &end, 10);
     if (cmd.rfind("PFREE ", 0) == 0) {
         std::lock_guard<std::mutex> lk(gent_mu);
+        if (const auto it = prompts.find(handle); it != prompts.end())   // its request is gone: no read takes its rows along any more
+            for (BSlot& sl : bs)
+                if (sl.ride_to > 0 && sl.partial_prompt == it->second.ids) sl.ride_to = 0;
         prompts.erase(handle);
         return;
     }

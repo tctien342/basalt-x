@@ -240,6 +240,7 @@ class EngineBatch:
         stop_sent = False
         place = self.admission.arrive()   # this request's place in the line for KV room
         yields, solo_again = 0, 0
+        rode, rides = False, None      # its one turn as a rider (_may_ride) is used; `reads_done` when it began to wait as one
         affinity = (sampling or {}).get(AFFINITY_KEY)   # a decision's (adapter mask, system text), else None
         aff = {"affinity": affinity} if affinity is not None else {}   # pick_slot takes it by name, only a decision has one
         carry = [0, 0, 0]         # draft counts (accepted, offered) and windows of the runs before the current one
@@ -423,15 +424,19 @@ class EngineBatch:
                         if self._yielded is not None:           # gave way: waiting requests go first
                             self._hold(slot, self._yielded[1])
                             note(slot)
+                            aside = self._yielded[2]             # too long for company: those that wait for it are read first
                             self._yielded = None
-                            yields += 1
+                            yields += rides is None and not aside
                             self._release_control()
                             holding = False
                             with self.slot_cv:
                                 ctl_epoch = self.ctl_epoch
+                                if aside:
+                                    rides = self.reads_done
                             if background is not None and not (yield from self._stand_still(background, cancel)):
                                 return
-                            ok = yield from self._take_control(cancel, size(), after_epoch=ctl_epoch, **by)
+                            ok = yield from self._take_control(cancel, size(), **by, **({"after_epoch": ctl_epoch} if rides is None else {"rider": rides, "aside": aside}))
+                            rides = None
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -454,7 +459,10 @@ class EngineBatch:
                         self._reset_read()
                         resume_synced = False
                         admit0 = len(out)
+                        may_ride = not rode and not embeddings and not out and background is None and not loop
                         with self.slot_cv:
+                            if may_ride:
+                                self._await_company(slot, size())
                             if cancel.is_set():
                                 return
                             ask_ends = self.slot_ends
@@ -467,8 +475,11 @@ class EngineBatch:
                                 continue
                             backfill = " backfill=1" if self.admission.room_is_backfill(place) else ""
                             more = " more=1" if self.waiting > 0 else ""
+                            if may_ride and not backfill and self._may_ride(slot, size()):
+                                rode, rides = True, self.reads_done
+                            ride = " ride=1" if rides is not None else ""
                             head = (f"BGENI {slot} {left}{gen_keys()}{more}{backfill} {embeddings}" if embeddings
-                                    else f"BGEN {slot} {left}{gen_keys()}{more}{backfill}")
+                                    else f"BGEN {slot} {left}{gen_keys()}{more}{backfill}{ride}")
                             self.slot_thread[slot] = threading.get_ident()
                             self._send(f"{head} {ref()}")
                             self._note_dispatch("BGEN", slot)
@@ -584,6 +595,10 @@ class EngineBatch:
                                         and not cancel.is_set())
                         if not yielded_here:
                             sync_resume(admit0)
+                            rides = None                    # (the engine read it at once)
+                            with self.slot_cv:
+                                self.reads_done += 1
+                                self.slot_cv.notify_all()
                         self._note_first_reused(first, last0)
                         phase = "slot" if cont else "none"
                         while pending:

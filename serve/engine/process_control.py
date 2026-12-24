@@ -674,7 +674,7 @@ class EngineControl:
                 elif line.startswith("YIELDED "):            # <slot> <tokens read> after BYIELD
                     f = line.split()
                     if len(f) >= 3 and f[1].lstrip("-").isdigit() and f[2].isdigit():
-                        self._yielded = (int(f[1]), int(f[2]))
+                        self._yielded = (int(f[1]), int(f[2]), len(f) > 3)   # (True: for prompts that wait for company)
                 elif line.startswith("ERR"):
                     self._ctl_erred = True                   # the engine refused it and is idle: no DONE follows
                     if pipe and line.startswith("ERR BGEN: no slotless answer"):

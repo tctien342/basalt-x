@@ -427,7 +427,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     sp.should_stop = stop;
     PromptRead rd(*this, &dec_->stage[0].view[0], tok.data(), (int64_t) tok.size() - 1);
     const auto on_rows = [&](const float* R, int64_t T, int64_t, std::string& err) { return on_pass(R, T, rows, err); };
-    const bool ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, e, on_rows);
+    const bool ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, (int64_t) tok.size(), e, on_rows);
     res_audit("pocket-read-done");
     std::string fe;
     const bool fin = PromptRead(*this, nullptr, nullptr, 0).finish({}, fe);   // the read's loans go back before any window runs
