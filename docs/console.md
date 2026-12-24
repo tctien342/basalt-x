@@ -8,6 +8,9 @@ described in [the API](api.md) and [the metrics](metrics.md).
 
 ## Overview
 
+Under the pipe of experts lie the plates of the n-gram table (PLE): they light at the pace of the lookups, in the colour of the slot. Reading and writing stand over the picture
+one by one, with their figure; the newest log lines float at the right and fade downwards (all of them: Engine, Log).
+
 One screen from 1024 px on; the panels scroll, the page does not.
 
 - **The matrix** is the model's routed experts. A block is about 18 of them; layers run from left to right. Its colour is the card
@@ -38,7 +41,7 @@ One screen from 1024 px on; the panels scroll, the page does not.
 - **Requests:** running and recent requests with a reader (messages, tools, raw request, response, timings) and the server log.
 - **Notes:** the agents' notes by project, kind and tag, a question in plain words (**Ask**), the inbox of the curator, which preferences the model follows (it asks before one written by a model counts), history and undo, and the nightly dream.
 - **Models:** aliases (adapters and their weights, instructions, skills, whether they use the notes, what the model reads before your message with its tokens, a test prompt) and the adapter and skill libraries. An adapter is marked testing or live and has a short description, written by the base model from its model card and editable. On the new-alias form, **Auto generate** takes a description of what you want and has the base model put a testing alias together and try it. *Training* makes an adapter from examples on this machine, now or in the night queue: follow its loss and read the test of each version before publishing it.
-- **Chat:** a chat with any alias that can also look into the engine, read web pages and search the web (with a search address set on the Engine page) and, after you approve it, change notes, aliases and settings.
+- **Chat:** (nothing moves behind the text; a flat picture of the engine stands in the panel at the right) a chat with any alias that can also look into the engine, read web pages and search the web (with a search address set on the Engine page) and, after you approve it, change notes, aliases and settings.
 - **Engine:** load, unload, sleep and wake, prices and totals; every setting explained, with the helper model, who does which small job, the Hugging Face token and the hardware (Settings); benchmark and the
   configuration file.
 
