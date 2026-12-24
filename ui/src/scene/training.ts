@@ -62,24 +62,30 @@ export function cells(keys: readonly string[]): [x: number, z: number][] {
   })
 }
 
-/** The n-gram table (PLE) while nothing is trained: plates in rings on a shallow bowl under the pipe. */
-export const BOWL = { x: 6.8, z: 5, bottom: -SIDE / 2 - 3.3, deep: 1.6, rings: 12 } as const
-/** Where each plate is and which way it looks, up and towards the middle; from far to near for the place the camera stands at. */
-export function plates(): { at: V3; up: V3 }[] {
-  const out: { at: V3; up: V3 }[] = []
-  for (let ring = 0; ring < BOWL.rings; ring++) {
-    const r = (ring + 0.55) / (BOWL.rings - 0.45), a = BOWL.x * r, b = BOWL.z * r, steps = 720, way = [0]
-    // along the ring in equal pieces: an ellipse has no equal angles
-    for (let i = 1; i <= steps; i++) { const p = ((i - 0.5) / steps) * Math.PI * 2; way.push(way[i - 1] + Math.hypot(a * Math.sin(p), b * Math.cos(p)) * ((Math.PI * 2) / steps)) }
-    const many = Math.max(5, Math.round(way[steps] / 0.46))
-    for (let n = 0, i = 0; n < many; n++) {
-      while (way[i] < (way[steps] * (n + (ring % 2) / 2)) / many) i++
-      const p = (i / steps) * Math.PI * 2, x = a * Math.cos(p), z = b * Math.sin(p), slope: V3 = [(-2 * BOWL.deep * x) / BOWL.x ** 2, 1, (-2 * BOWL.deep * z) / BOWL.z ** 2], long = Math.hypot(...slope)
-      out.push({ at: [x, BOWL.bottom + BOWL.deep * r * r, z], up: slope.map((v) => v / long) as V3 })
+/** The n-gram table (PLE) while nothing is trained: plates in rings on a shallow bowl under the pipe, open in the middle. */
+export const BOWL = { x: 6.8, z: 5, bottom: -SIDE / 2 - 3.3, deep: 1.6, rings: 12, hole: 0.25 } as const
+// each ring: its share of the radius, how many plates, and the angle at equal pieces of the way around (an ellipse has no equal angles)
+const RINGS = Array.from({ length: BOWL.rings }, (_, ring) => {
+  const r = BOWL.hole + ((1 - BOWL.hole) * ring) / (BOWL.rings - 1), steps = 720, way = [0]
+  for (let i = 1; i <= steps; i++) { const p = ((i - 0.5) / steps) * Math.PI * 2; way.push(way[i - 1] + Math.hypot(BOWL.x * r * Math.sin(p), BOWL.z * r * Math.cos(p)) * ((Math.PI * 2) / steps)) }
+  const angles = [0]
+  for (let k = 1, i = 1; k <= 360; k++) { const to = (way[steps] * k) / 360; while (i < steps && way[i] < to) i++; angles.push(((i - (way[i] - to) / (way[i] - way[i - 1])) / steps) * Math.PI * 2) }
+  return { r, angles, many: Math.round(way[steps] / 0.43) }
+})
+export type Plate = { id: number; at: V3; up: V3; arm: number; near: number }
+/** Where each plate is at a time in seconds, which way it looks (up and towards the middle) and how much it lies in an arm of the galaxy, 0..1.
+ * The rings go round slowly, the inner ones faster. From far to near for the place the camera stands at; `id` stays with the plate. */
+export function plates(time = 0): Plate[] {
+  const out: Plate[] = []
+  RINGS.forEach(({ r, angles, many }, ring) => {
+    const y = BOWL.bottom + BOWL.deep * r * r
+    for (let n = 0; n < many; n++) {
+      const k = ((((n + (ring % 2) / 2) / many + time / (40 + 130 * r)) % 1) + 1) % 1 * 360, i = Math.floor(k), p = angles[i] + (angles[i + 1] - angles[i]) * (k - i)
+      const x = BOWL.x * r * Math.cos(p), z = BOWL.z * r * Math.sin(p), sx = (-2 * BOWL.deep * x) / BOWL.x ** 2, sz = (-2 * BOWL.deep * z) / BOWL.z ** 2, long = Math.hypot(sx, 1, sz)
+      out.push({ id: out.length, at: [x, y, z], up: [sx / long, 1 / long, sz / long], arm: (0.5 + 0.5 * Math.cos(2 * p + 7 * r - time * 0.07)) ** 2, near: -0.54 * x + 0.35 * y + 0.76 * z })
     }
-  }
-  const near = ({ at: [x, y, z] }: { at: V3 }) => -0.54 * x + 0.35 * y + 0.76 * z
-  return out.sort((p, q) => near(p) - near(q))
+  })
+  return out.sort((p, q) => p.near - q.near)
 }
 /** Lookups a second to show for a slot: their pace follows its speed, their number does not (every token makes several). */
 export const lookups = (mode: "off" | "read" | "write" | "hold", rate: number): number => (mode === "read" ? 12 + 16 * rate : mode === "write" ? 5 + 9 * rate : 0)

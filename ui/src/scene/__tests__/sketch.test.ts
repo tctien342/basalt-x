@@ -15,12 +15,15 @@ test("only a slot at work looks something up, and a faster one more", () => {
   expect(lookups("read", 1)).toBeGreaterThan(lookups("read", 0))
   expect(lookups("write", 0)).toBeGreaterThan(0)
 })
-test("the plates stand apart on a bowl under the pipe, look to its middle and come from far to near", () => {
-  const all = plates()
+test("the plates stand apart on a bowl under the pipe, look to its middle and come from far to near, also after a while", () => {
+  for (const all of [plates(), plates(1234.5)]) {
   for (const [i, { at: [x, y, z], up }] of all.entries()) {
     expect(y).toBeLessThan(-SIDE / 2); expect(y).toBeGreaterThanOrEqual(BOWL.bottom)
     expect(Math.hypot(...up)).toBeCloseTo(1); expect(up[0] * x + up[2] * z).toBeLessThanOrEqual(0)
     for (const other of all.slice(i + 1)) expect(Math.hypot(other.at[0] - x, other.at[2] - z)).toBeGreaterThan(0.3)
   }
   expect(all[0].at[0]).toBeGreaterThan(all.at(-1)!.at[0])
+  expect(all.every(({ at: [x, , z] }) => Math.hypot(x / BOWL.x, z / BOWL.z) > BOWL.hole - 0.01)).toBe(true)
+  expect(new Set(all.map((p) => p.id)).size).toBe(all.length)
+  }
 })

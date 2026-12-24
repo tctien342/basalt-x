@@ -41,7 +41,7 @@ export interface Scene { update(d: SceneData): void; theme(): void; destroy(): v
 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
 const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
-const BOLTS = 64, BOLT = 10, PLATES = plates()
+const BOLTS = 64, BOLT = 10, PLATES = plates().length
 const COIL = 240, FLOOR = -SIDE / 2 - 1.9   // pieces of a coil; the height of the floor
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
 const VIEWS = { engine: [-0.62, 0.36, 0.86, -1.25], lora: [-0.5, 0.3, 1.08, 0], pack: [-0.52, 0.4, 0.98, -1.15], beside: [-0.52, 0.34, 0.8, -1.35] } as const
@@ -118,9 +118,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const [spotVao, threadVao] = [quad, ribbon].map((shape) => vao(() => { attr(shape, 0, 2, 0); attr(nameAt, 1, 4, 1, 20); attr(nameAt, 2, 1, 1, 20, 16) }))
 
   // the n-gram table: plates of the same glass as the blocks, and the beams of its lookups: from (3), age, to (3), colour (3)
-  const plateState = new Float32Array(PLATES.length * 4), plateHue = new Float32Array(PLATES.length * 3), hot = new Float32Array(PLATES.length), plateLook = buffer()
-  const plateVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(buffer(new Float32Array(PLATES.flatMap((p) => p.at))), 2, 3, 1); attr(plateLook, 3, 4, 1); attr(buffer(new Float32Array(PLATES.flatMap((p) => [...p.up, 0]))), 4, 4, 1) })
-  const bolts = new Float32Array(BOLTS * BOLT), boltAt = buffer(), asks = new Float32Array(SLOTS), QUIET = new Float32Array(SLOTS * 2)
+  // hue and glow by the plate's id, the rest in the order they are drawn: at (3), up (4); colour and strength (4)
+  const plateState = new Float32Array(PLATES * 4), platePlace = new Float32Array(PLATES * 7), plateHue = new Float32Array(PLATES * 3), hot = new Float32Array(PLATES), plateLook = buffer(), plateAt = buffer()
+  const plateVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(plateAt, 2, 3, 1, 28); attr(plateLook, 3, 4, 1); attr(plateAt, 4, 4, 1, 28, 12) })
+  const bolts = new Float32Array(BOLTS * BOLT), boltFrom = new Int16Array(BOLTS), boltAt = buffer(), asks = new Float32Array(SLOTS), QUIET = new Float32Array(SLOTS * 2)
   const boltVao = vao(() => { attr(ribbon, 0, 2, 0); attr(boltAt, 1, 4, 1, 40); attr(boltAt, 2, 3, 1, 40, 16); attr(boltAt, 3, 3, 1, 40, 28) })
   let nextBolt = 0
 
@@ -193,9 +194,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   function look(dt: number) {
     const ask = (slot: number, age: number) => {
       if (!count) return
-      const k = Math.floor(random() * PLATES.length), hue = hues.slice(slot * 3, slot * 3 + 3), b = Math.floor(random() * count)
+      const k = Math.floor(random() * PLATES), hue = hues.slice(slot * 3, slot * 3 + 3), b = Math.floor(random() * count)
       hot[k] = 1; plateHue.set(hue, k * 3)
-      bolts.set([...PLATES[k].at, age, ...at[b], ...hue], nextBolt * BOLT)
+      boltFrom[nextBolt] = k; bolts.set([0, 0, 0, age, ...at[b], ...hue], nextBolt * BOLT)
       nextBolt = (nextBolt + 1) % BOLTS
       // the block it strikes flashes, and goes back to its own colour as to any new one
       state.set([...hue.map((v) => v + (1 - v) * 0.35), 1.6], (count - 1 - b) * 4)
@@ -209,11 +210,15 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       for (; asks[i] >= 1; asks[i]--) if (!bolts[nextBolt * BOLT + 3]) ask(i, 0.001)
     }
     const rest = colours["fg-3"]
-    for (let k = 0; k < PLATES.length; k++) {
-      hot[k] *= Math.exp(-dt * 2.4)
-      for (let n = 0; n < 3; n++) plateState[k * 4 + n] = rest[n] + (plateHue[k * 3 + n] - rest[n]) * Math.min(1, hot[k] * 1.6)
-      plateState[k * 4 + 3] = 0.1 + 0.9 * hot[k]
-    }
+    // the bowl goes round, and a beam stays on its plate
+    const now = plates(time), where = new Array<V3>(PLATES)
+    now.forEach(({ id, at: spot, up, arm }, k) => {
+      where[id] = spot; platePlace.set(spot, k * 7); platePlace.set(up, k * 7 + 3)
+      hot[id] *= Math.exp(-dt * 2.4)
+      for (let n = 0; n < 3; n++) plateState[k * 4 + n] = rest[n] + (plateHue[id * 3 + n] - rest[n]) * Math.min(1, hot[id] * 1.6)
+      plateState[k * 4 + 3] = Math.max(0.06 + 0.3 * arm, hot[id])
+    })
+    boltFrom.forEach((id, i) => bolts.set(where[id], i * BOLT))
   }
 
   function draw(now: number) {
@@ -318,9 +323,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       if (table) {
         // the waves of the slots are the pipe's; for a training, which has a table of its own, the plates shrink away
         const size = 1 - Math.min(1, shown * 1.2)
-        gl.uniform3f(block.u("uHalf"), 0.175 * size, 0.04 * size, 0.165 * size); gl.uniform2fv(block.u("uSlot"), QUIET); gl.uniform1i(block.u("uPart"), 0); gl.uniform1f(block.u("uBowl"), 1)
+        gl.uniform3f(block.u("uHalf"), 0.16 * size, 0.04 * size, 0.142 * size); gl.uniform2fv(block.u("uSlot"), QUIET); gl.uniform1i(block.u("uPart"), 0); gl.uniform1f(block.u("uBowl"), 1)
         gl.bindBuffer(gl.ARRAY_BUFFER, plateLook); gl.bufferData(gl.ARRAY_BUFFER, plateState, gl.DYNAMIC_DRAW)
-        gl.bindVertexArray(plateVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, PLATES.length)
+        gl.bindBuffer(gl.ARRAY_BUFFER, plateAt); gl.bufferData(gl.ARRAY_BUFFER, platePlace, gl.DYNAMIC_DRAW)
+        gl.bindVertexArray(plateVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, PLATES)
         return
       }
       gl.uniform1f(block.u("uBowl"), 0)
