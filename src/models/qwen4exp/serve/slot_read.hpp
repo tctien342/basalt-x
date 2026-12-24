@@ -78,6 +78,22 @@ bool for_each_mrope_table(int32_t* main_table, Stream main_stream, const Stages&
     return true;
 }
 
+// One window of a prompt's rows through its slot's session, every row kept (Engine::read_windows). They are the prompt's
+// rows, so the model's own expert count, whatever the slot's last reply left set.
+template <class Session, class Request>
+auto prompt_window(Session& s, const Request& d) {
+    s.set_think_wide(false);
+    Session* const one = &s;
+    const int keep = d.n_tokens;
+    auto r = s.decode_window(d);
+    if (r.ok()) r = s.decode_kept(&one, &keep, 1);
+    return r;
+}
+
+// Engine::slot_read's answer: 0 the part is read, 1 the read failed (the engine ends), 2 it was refused (the request
+// ends or waits, the engine serves on).
+constexpr int64_t slot_read_answer(bool ok, bool refused) { return ok ? 0 : refused ? 2 : 1; }
+
 // Verify windows stage offset + cell and capture the base table. Only prompt reads
 // index by the raw cell and need the table itself moved to the slot's rows.
 template <class SetSlotTable, class WindowRead, class PromptReader>

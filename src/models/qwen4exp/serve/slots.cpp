@@ -1364,12 +1364,17 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         sp.should_stop = nullptr;
         return 1;
     }
+    bool refused = false;   // a window was refused before it ran: the slot holds what it held
     const auto read_window = [&] {
         // The last batched part is done: hand its loan back before these forced verifier windows. The
         // CPU-backed path can use the cache a batch at a time as the returned slots become resident.
         // The prompt's routes stay with the read for its usage seed, so this return goes in profile order.
         PromptRead back(*this, nullptr, nullptr, 0, b);
-        return back.finish({}, e) && read_windows(*self, ids, r.pos, r.pos + r.n_tokens, r, e);
+        if (!back.finish({}, e)) return false;
+        const basalt::model::Result res = read_windows(*self, ids, r.pos, r.pos + r.n_tokens, r);
+        refused = res.status == basalt::model::Status::Refused;
+        if (!res.ok()) e = res.message;
+        return res.ok();
     };
     const auto read_prompt = [&] {
         PromptRead rd(*this, &view, ids, last, b, slot_looped(b) ? b : -1);
@@ -1409,7 +1414,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         if (e.empty()) e = loop_short_why;
         return 2;
     }
-    return 1;
+    return slot_read_answer(ok, refused);
 }
 
 // the rows a read of this prompt gathers, fetched now: a decision prompt arrives while the engine runs another request, and its
@@ -1494,14 +1499,15 @@ bool Engine::read_windows_ok(int64_t a, int64_t b) const {
 // tokens [a, b) of the slot through its session's windows (solo when it runs alone, else one-segment batch windows: no loan
 // of the cache and no stall of a window's worth of other slots): every token is committed and the picks are discarded, then the
 // draft layer takes the windows' residuals
-bool Engine::read_windows(Session& self, const int64_t* ids, int64_t a, int64_t b, const basalt::model::PrefillRequest& r, std::string& e) {
-    basalt::model::ModelSession* ms = &self;
+basalt::model::Result Engine::read_windows(Session& self, const int64_t* ids, int64_t a, int64_t b, const basalt::model::PrefillRequest& r) {
+    using basalt::model::Status;
+    std::string e;
     // without a drafter S is 1, so a read alone would take one token a window: it takes the solo windows' full width, whose
     // graphs warm_graphs captured. A row's bits do not depend on its window's width.
     const int W = mtp_on || df_on || read_others_ ? S : std::max(S, ver.solo_max_t());
     std::vector<int32_t> win((size_t) W), nxt((size_t) W);
     for (int64_t q = a; q < b;) {
-        if (r.stop && r.stop()) { e = "cancelled"; return false; }
+        if (r.stop && r.stop()) return {Status::Error, "cancelled"};
         const int T = (int) std::min<int64_t>(W, b - q);
         for (int t = 0; t < T; ++t) {
             win[(size_t) t] = (int32_t) ids[q + t];
@@ -1513,13 +1519,11 @@ bool Engine::read_windows(Session& self, const int64_t* ids, int64_t a, int64_t 
         d.n_tokens = T;
         d.pos = q;
         d.next_token = &pick;
-        int keep = T;
         drive.d.prompt = true;   // the pool's tuning counts decode windows only
-        basalt::model::Result res = self.decode_window(d);
-        if (res.ok()) res = self.decode_kept(&ms, &keep, 1);
+        const basalt::model::Result res = prompt_window<basalt::model::ModelSession>(self, d);
         drive.d.prompt = false;
-        if (!res.ok()) { e = res.message; return false; }
-        if (!commit_settle(e)) return false;
+        if (!res.ok()) return res;
+        if (!commit_settle(e)) return {Status::Error, e};
         if (mtp_on) {
             // The slot owns its draft K/V even when its short read runs alone. Only a batch window switches the PLE session.
             const bool own = !self.solo_now();
@@ -1527,12 +1531,13 @@ bool Engine::read_windows(Session& self, const int64_t* ids, int64_t a, int64_t 
             const bool ok = mtp.prefill_store(mtp_store_for_slot(self.slot()), ver.final_R_all(), nxt.data(), T, q, e,
                                               batch_spec ? 0 : mtp.first_needed());
             if (own) mtp.set_ple_session(&rviews[(size_t) self.slot()]);
-            if (!ok) return false;
+            if (!ok) return {Status::Error, e};
         }
         q += T;
         if (r.progress) r.progress((int) (q - a));
     }
-    return ver.wait_commit(e);
+    if (!ver.wait_commit(e)) return {Status::Error, e};
+    return {};
 }
 
 bool Engine::read_finish(int b, std::vector<uint32_t>& hist, int64_t& hist_tokens, std::string& e) {
