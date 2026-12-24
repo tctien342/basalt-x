@@ -29,6 +29,16 @@ export const STARTS: Start[] = [
     },
   },
   {
+    id: "news", title: "Tell what is new", does: "Remembers what it saw last; here the newest release of a project on GitHub.", values: { project: "oven-sh/bun" },
+    tool: {
+      name: "new_release", label: "New release", kind: "system", params: [text("project", "owner and name on GitHub, such as oven-sh/bun")],
+      description: "Tells whether a GitHub project has a new release since the tool was last asked about it, by anyone, and what changed. Use it when the user asks what is new in a project.",
+      code: 'import requests\n\n\ndef run(project: str):\n    answer = requests.get(f"https://api.github.com/repos/{project}/releases/latest", timeout=20)\n    answer.raise_for_status()\n    newest = answer.json()\n\n'
+        + '    before = state.get(project)          # what the last run left here\n    state[project] = newest["tag_name"]\n    if before == newest["tag_name"]:\n        return f"Nothing new: {project} is still at {before}"\n'
+        + '    return {"new": newest["tag_name"], "before": before, "date": newest["published_at"][:10], "changes": newest["body"]}\n',
+    },
+  },
+  {
     id: "command", title: "Run a command", does: "Gives what a command of this machine prints; here the free disk space.", values: {},
     tool: {
       name: "disk_space", label: "Free disk space", kind: "system", params: [],

@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
 
 import { BUILTIN, own } from "../../../../dev/tools-server"
-import { argsOf, bodyOf, coming, differences, draftOf, isChanged, isOn, exampleCall, lineAt, limitsText, problems, promptLine, runKeys, sameDraft, soFar, switchBody, valuesOf, withTool, type Run } from "../domain"
+import { argsOf, bodyOf, coming, differences, draftOf, isChanged, isOn, exampleCall, jsonOf, keptText, lacksShared, lineAt, limitsText, problems, promptLine, runKeys, sameDraft, soFar, switchBody, valuesOf, withTool, type Run } from "../domain"
 
 test("a tool goes into the form and back out as it was, with its rev and its switches", () => {
   const t = own({ default: true })
-  expect(bodyOf(draftOf(t), t)).toEqual({ name: t.name, label: t.label, about: "", kind: "system", description: t.description!, params: t.params!, code: t.code!, timeout_s: 15, memory_mib: null, cpus: null, enabled: true, default: true, rev: 3 })
+  expect(bodyOf(draftOf(t), t)).toEqual({ name: t.name, label: t.label, about: "", kind: "system", description: t.description!, params: t.params!, code: t.code!, timeout_s: 15, memory_mib: null, cpus: null, shared: "write", state_mib: 10, enabled: true, default: true, rev: 3 })
   expect(bodyOf(draftOf(), null)).not.toHaveProperty("rev")          // a new one
   expect(sameDraft(draftOf(t), draftOf(t))).toBe(true)               // the rows of the form have other ids
 })
@@ -42,6 +42,26 @@ test("differences name only the fields that changed", () => {
   expect(lineAt("a\n  b\n", 2)).toBe("b")
 })
 
+test("the amount of state is always a number: an empty field sends the usual one, and says nothing", () => {
+  const d = draftOf(own()), of = (state_mib: string) => ({ ...d, limits: { ...d.limits, timeout_s: "", state_mib } })
+  expect([d.limits.state_mib, bodyOf(of("")).state_mib, bodyOf(of("5")).state_mib]).toEqual(["", 10, 5])
+  expect([limitsText(of("")), limitsText(of("5"))]).toEqual(["none", "5 MiB of state"])
+  expect(["0", "21", "1.5"].map((x) => Object.keys(problems(of(x), [], { state_mib: 20 })))).toEqual([["state_mib"], ["state_mib"], ["state_mib"]])
+})
+
+test("code that goes to the shared state is seen when the tool does not say so", () => {
+  const d = draftOf(own({ shared: "none" })), lacks = (code: string, shared: "none" | "read" = "none") => lacksShared({ ...d, shared, code })
+  expect([lacks('x = shared["a"]'), lacks("shared.get(1)"), lacks("if k in shared:")]).toEqual([true, true, true])
+  expect([lacks('x = shared["a"]', "read"), lacks('# shared["a"]'), lacks("a shared file"), lacks("my_shared[1]")]).toEqual([false, false, false, false])
+})
+
+test("a value is JSON, and no number that this page would round", () => {
+  expect([jsonOf('{"a": [1, "b"]}'), jsonOf("null")]).toEqual([{ value: { a: [1, "b"] } }, { value: null }])
+  expect([jsonOf("hello"), jsonOf('{"id": [1234567890123456789]}')].map((x) => "why" in x)).toEqual([true, true])
+  expect(keptText({ set: { n: 1, t: "a", long: '[1, 2…' }, gone: ["old"] })).toBe('n: 1\nt: "a"\nlong: [1, 2…\nold: removed')
+  expect(keptText(null)).toBe("")
+})
+
 test("an alias keeps only its differences from the default", () => {
   const [calc] = BUILTIN, advisor = BUILTIN.at(-1)!
   expect(withTool({}, calc, false)).toEqual({ internal_calculate: false })
@@ -58,7 +78,7 @@ test("a run keeps its key when newer ones come in on top", () => {
 })
 
 test("a limit is a number in its range, or none: an empty field sends null", () => {
-  const d = draftOf(own()), of = (limits: object) => ({ ...d, limits: { timeout_s: "", memory_mib: "", cpus: "", ...limits } })
+  const d = draftOf(own()), of = (limits: object) => ({ ...d, limits: { timeout_s: "", memory_mib: "", cpus: "", state_mib: "", ...limits } })
   const wrong = (limits: object, most = {}) => Object.keys(problems(of(limits), [], most))
   expect(wrong({ timeout_s: "1", memory_mib: "64", cpus: "0.1" })).toEqual([])
   expect(wrong({ timeout_s: "1.5", memory_mib: "63", cpus: "0" })).toEqual(["timeout_s", "memory_mib", "cpus"])

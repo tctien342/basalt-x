@@ -17,6 +17,7 @@ const group = "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[c
 const VIEWS = [
   ["/models/adapters", "Adapters", "Models"], ["/models/knowledge", "Knowledge", "Models"], ["/models/skills", "Skills", "Models"], ["/models/training", "Training", "Models"],
   ["/tools/runs", "Tool runs", "Tools"],
+  ["/tools/shared", "Shared state of the tools", "Tools"],
   ["/engine/settings", "Settings", "Engine"], ["/engine/benchmark", "Benchmark", "Engine"], ["/engine/log", "Log", "Engine"],
 ] as const
 

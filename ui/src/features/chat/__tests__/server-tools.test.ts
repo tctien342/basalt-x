@@ -54,6 +54,18 @@ test("a change goes into the editor only: nothing is sent", async () => {
   expect((await run("tool_write", { code: "def run(symbol, other):\n    return 1\n" })).result.problems).toEqual(["The code needs other, which is not in this list.", "The code does not take days."])
 })
 
+test("the assistant learns how state works and which keys there are, not what is in them", async () => {
+  page(own())
+  const { result } = await run("tool_read")
+  expect(result.state.keys).toEqual(["NVDA 30", "asked", "history", "last_order"])
+  expect(result.state.keys_in_shared).toEqual(["exchange_open", "rates"])
+  expect(JSON.stringify(result)).not.toContain("188.4")
+  await run("tool_write", { shared: "none", state_mib: 5 })
+  expect(bodyOf(draft)).toMatchObject({ shared: "none", state_mib: 5 })
+  expect((await run("tool_write", { shared: "all" })).result.error).toContain("none, read or write")
+  expect((await run("tool_write", { code: "def run(symbol, days=7):\n    return shared['a']\n" })).result.problems).toHaveLength(1)
+})
+
 test("System code runs only after a yes, which Ask and Auto both ask for; the card shows the code", async () => {
   page(own())
   const no = await run("tool_try", { args: { symbol: "NVDA" } }, false)

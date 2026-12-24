@@ -4,6 +4,7 @@ import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, expect, test } from "bun:test"
 
 import { EngineProvider } from "@/app/engine"
+import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { world } from "../../../../dev/engine"
 import { toolsServer } from "../../../../dev/tools-server"
@@ -102,6 +103,78 @@ test("a try sends what is in the editor, with typed arguments, and shows what ca
   expect(form.getByText(/raise RuntimeError\(out\.err\)/)).toBeTruthy()
 })
 
+const state = () => within(screen.getByRole("heading", { name: "State" }).closest("section")!)
+const value = async (key: string) => { await click(await state().findByText(key)); return state().findByLabelText(`Value of ${key}`) as Promise<HTMLTextAreaElement> }
+
+test("a value of the state is changed by itself: the tool is not saved with it, and only JSON goes", async () => {
+  open("/tools/internal_price")
+  const box = await value("asked")
+  expect(JSON.parse(box.value)).toEqual({ NVDA: 41, AMD: 7 })
+  type(box, "hello")
+  await click(state().getAllByRole("button", { name: "Save value" }).find((b) => !(b as HTMLButtonElement).disabled)!)
+  expect([state().getByText(/This is not JSON/) !== null, sent.length]).toEqual([true, 0])
+  type(box, "[1]")
+  await click(state().getAllByRole("button", { name: "Save value" }).find((b) => !(b as HTMLButtonElement).disabled)!)
+  expect(sent).toEqual([{ method: "PUT", path: "/v1/tools/internal_price/state", body: { set: { asked: [1] } } }])
+  await waitFor(() => expect(state().queryByText("Not saved")).toBeNull())
+  expect(button("Save tool").disabled).toBe(true)
+})
+
+test("an entry is added, removed with a way back, and all of them go only after a question", async () => {
+  open("/tools/internal_slug"); render(<TooltipProvider><Toaster /></TooltipProvider>)
+  await state().findByText(/It keeps nothing so far/)
+  await click(button("Add entry"))
+  type(screen.getByLabelText("Key"), "seen"); type(screen.getByLabelText("Value"), '"v1"')
+  await click(button("Add entry"))
+  await state().findByText("seen")
+  await value("seen")
+  await click(button("Remove entry"))
+  await state().findByText(/It keeps nothing so far/)
+  await click(within(screen.getByText("Removed seen").parentElement!).getByRole("button", { name: "Undo" }))
+  await state().findByText("seen")
+  await click(button("Clear all"))
+  const asks = await screen.findByRole("dialog", { name: "Clear the state of this tool?" })
+  expect(sent.map((s) => s.body)).toEqual([{ set: { seen: "v1" } }, { remove: ["seen"] }, { set: { seen: "v1" } }])
+  await click(within(asks).getByRole("button", { name: "Clear all" }))
+  expect(sent.at(-1)!.body).toEqual({ clear: true })
+  await state().findByText(/It keeps nothing so far/)
+})
+
+test("a long value comes when it is opened; one with a number too long for the page can only be removed", async () => {
+  open("/tools/internal_price")
+  await state().findByText("a long value")
+  expect(asked.some((p) => p.includes("key="))).toBe(false)
+  expect(JSON.parse((await value("history")).value)).toHaveLength(900)
+  expect(asked.filter((p) => p.includes("key="))).toEqual(["/v1/tools/internal_price/state?key=history"])
+  expect((await value("last_order")).readOnly).toBe(true)
+})
+
+test("text typed into the state is asked about before the page is left", async () => {
+  const router = open("/tools/internal_price")
+  type(await value("asked"), "[2]")
+  await click(screen.getByRole("link", { name: /All tools/ }))
+  await screen.findByText("What you changed here is not saved yet.")
+  expect(router.state.location.pathname).toBe("/tools/internal_price")
+})
+
+test("the shared state has its own place, which says who uses it", async () => {
+  open("/tools/shared")
+  await screen.findByText("exchange_open")
+  expect(screen.getByRole("link", { name: "Price history" })).toBeTruthy()
+  expect(asked).toContain("/v1/tools/shared/state")
+})
+
+test("a try begins with the state of the saved tool, and shows what it would have kept", async () => {
+  open("/tools/internal_price")
+  await description()
+  attempt = { ok: true, result: 1, stdout: "", error: null, line: null, ms: 3, state: { set: { asked: 42 }, gone: ["old"] }, shared: null }
+  type(within(document.getElementById("try")!).getByRole("textbox"), "NVDA")
+  await click(tries())
+  expect(sent[0].body).toMatchObject({ name: "internal_price", shared: "write", state_mib: 10 })
+  expect((await screen.findByLabelText("It would have kept in its state")).textContent).toBe("asked: 42\nold: removed")
+  expect(screen.queryByLabelText("It would have changed in the shared state")).toBeNull()
+})
+
 test("a new tool says what is missing and is sent without a rev", async () => {
   const router = open("/tools/new")
   await click(await screen.findByRole("button", { name: "Empty" }))
@@ -165,7 +238,8 @@ test("every start is a whole tool: nothing is missing, its code takes its parame
   open("/tools/new")
   await click(await screen.findByRole("button", { name: /Read a web page/ }))
   await click(tries())
-  expect(sent[0]).toMatchObject({ path: "/v1/tools/try", body: { kind: "system", args: { url: "https://example.com" }, timeout_s: null, memory_mib: null, cpus: null } })
+  expect(sent[0]).toMatchObject({ path: "/v1/tools/try", body: { kind: "system", args: { url: "https://example.com" }, shared: "none", timeout_s: null, memory_mib: null, cpus: null, state_mib: 10 } })
+  expect(sent[0].body).not.toHaveProperty("name")          // no saved tool: an empty state
 })
 
 test("a try on its way can be stopped, and ends when the page is left", async () => {

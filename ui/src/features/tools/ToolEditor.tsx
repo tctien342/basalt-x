@@ -20,14 +20,15 @@ import { AssistantLine, openAssistant, Says, useAssistant, useAway } from "./ass
 import { Differences, toTools } from "./bits"
 import { DeleteTool } from "./DeleteTool"
 import {
-  argsOf, bodyOf, coming, draftOf, FINDS, HOW, isOwn, KINDS, LABEL_MAX, LIMITS, limitsText, paramsOf, PREFIX, problems, sameDraft, soFar, systemWarning, tryBody, valuesOf,
-  type Kind, type Limit, type Place, type SystemState, type Tool, type ToolDraft, type ToolsData, type Tried,
+  argsOf, bodyOf, coming, draftOf, FINDS, HOW, isOwn, KINDS, LABEL_MAX, LIMITS, lacksShared, LACKS_SHARED, limitsText, paramsOf, PREFIX, problems, sameDraft, SHARED, soFar, systemWarning, tryBody, usual, valuesOf,
+  ALL, type Kind, type Limit, type Place, type Shared, type SystemState, type Tool, type ToolDraft, type ToolsData, type Tried,
 } from "./domain"
 import { HistorySheet, Versions } from "./History"
 import { toolLink, type Put } from "./List"
 import { Params } from "./Params"
 import { Preview } from "./Preview"
 import { StartView } from "./Start"
+import { example, markOf, StatePanel } from "./State"
 import { freeName, type Start } from "./starts"
 import { TryTool, type Shown } from "./TryTool"
 import { WhoHasIt } from "./WhoHasIt"
@@ -59,7 +60,7 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [done, setDone] = useState(false), [pressed, setPressed] = useState(false), [open, setOpen] = useState<"history" | "delete" | null>(null)
   const [values, setValues] = useState<Record<string, string>>({}), [missing, setMissing] = useState<Record<string, string>>({}), [shown, setShown] = useState<(Shown & { as: string; args: Record<string, unknown> }) | null>(null)
   const [since, setSince] = useState<number | null>(null), [notTried, setNotTried] = useState(""), trying = useRef<AbortController | null>(null)
-  const { asked, ask, forget, stop } = useAssistant(), unsaved = useUnsaved(dirty)
+  const { asked, ask, forget, stop } = useAssistant(), [typing, setTyping] = useState(false), unsaved = useUnsaved(dirty || typing)          // `typing`: in the state, which is saved by itself
   useEffect(() => () => trying.current?.abort(), [])          // leaving ends the run on the server
   const answered = !!asked && !asked.running
   useEffect(() => { if (answered && !document.activeElement?.closest("#tool, #try, #quick-chat")) document.getElementById("tool")?.scrollIntoView() }, [answered])          // to what it says, unless the person is at work
@@ -123,7 +124,7 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
     if (Object.keys(errors).length) return
     trying.current = ctl
     setSince(began); setNotTried("")
-    try { showTry(of, args, (await api.tools.try({ ...tryBody(of), args }, ctl.signal)) as Tried) }
+    try { showTry(of, args, (await api.tools.try({ ...tryBody(of, gone ? null : base), args }, ctl.signal)) as Tried) }
     catch (e) { setNotTried(ctl.signal.aborted ? `Stopped after ${((Date.now() - began) / 1000).toFixed(1)} s.` : `It could not be tried: ${errorText(e)}`) }
     finally { setSince(null); requestAnimationFrame(() => document.getElementById("outcome")?.scrollIntoView({ block: "nearest" })) }
   }
@@ -158,6 +159,7 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
       </> : null}
     </>}>
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_28rem]">
+        <div className="flex min-w-0 flex-col gap-4">
         <form id="tool" noValidate inert={!!arriving} aria-busy={!!arriving} onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} className="flex min-w-0 scroll-mt-4 flex-col gap-4">
           {made ? has : null}
           {conflict ? (
@@ -182,6 +184,8 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
             <div id="code" className="scroll-mb-20"><Code draft={draft} set={set} said={said} system={system} follow={!!arriving} away={away} /></div>
           </>}
         </form>
+        {base && !gone ? <StatePanel of={name} title="State" mark={markOf(tool ?? base)} typing={setTyping} empty={<>It keeps nothing so far. In run(), {example} would count its runs.</>} /> : null}
+        </div>
         <aside id="try" className="flex min-w-0 scroll-mt-4 flex-col gap-4 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto" inert={!!arriving}>
           <TryTool params={params} values={values} set={(k, v) => setValues((all) => ({ ...all, [k]: v }))} errors={missing} shown={shown} stale={shown?.as !== running(draft)} since={since} failed={notTried} blocked={blocked}
             run={() => void tryIt()} stop={() => trying.current?.abort()} repair={away || asked?.running ? null : () => askHere(REPAIR)} />
@@ -258,8 +262,29 @@ function Code({ draft, set, said, system, follow, away }: Part & { system: Syste
       <Editor text={draft.code} setText={(code) => set({ code })} follow={follow} />
       {said("code") ? <p role="alert" className="mt-1.5 text-sm text-err">{said("code")}</p> : null}
       <p className="mt-2 mb-3 text-sm text-pretty text-fg-3">{HOW} {FINDS[draft.kind]}</p>
-      <LimitFields draft={draft} set={set} said={said} />
+      <div className="flex flex-col gap-1">
+        <SharedField draft={draft} set={set} />
+        <LimitFields draft={draft} set={set} said={said} />
+      </div>
     </Panel>
+  )
+}
+
+function SharedField({ draft, set }: Pick<Part, "draft" | "set">) {
+  const lacks = lacksShared(draft)
+  return (
+    <Quiet name="Shared state" now={SHARED[draft.shared].name} wrong={lacks}>
+      <fieldset className="mb-2 min-w-0">
+        <legend className="mb-1 text-sm text-pretty text-fg-3">One state that all tools share. <Link to={`/tools/${ALL}`} className="rounded-sm underline underline-offset-3 hover:text-fg">See what is in it</Link></legend>
+        {(Object.keys(SHARED) as Shared[]).map((k) => (
+          <label key={k} className="flex cursor-pointer items-start gap-3 rounded-md px-2 py-1.5 hover:bg-raised">
+            <input type="radio" name="shared" checked={draft.shared === k} onChange={() => set({ shared: k })} className="mt-1 size-4 shrink-0 accent-(--fg)" />
+            <span className="min-w-0">{SHARED[k].name}<span className="block text-sm text-pretty text-fg-3">{SHARED[k].about}</span></span>
+          </label>
+        ))}
+      </fieldset>
+      {lacks ? <p role="status" className="mb-2 text-sm text-pretty text-warn">{LACKS_SHARED}</p> : null}
+    </Quiet>
   )
 }
 
@@ -267,10 +292,10 @@ function LimitFields({ draft, set, said }: Part) {
   const keys = Object.keys(LIMITS) as Limit[]
   return (
     <Quiet name="Limits" now={limitsText(draft)} wrong={keys.some((k) => !!said(k))}>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2">
         {keys.map((k) => (
-          <Field key={k} label={`${LIMITS[k].name} (${LIMITS[k].unit})`} error={said(k)} hint={k === "timeout_s" && !draft.limits[k].trim() ? "The reply waits as long as the tool runs." : undefined}>
-            {(c) => <Input {...c} inputMode={LIMITS[k].whole ? "numeric" : "decimal"} placeholder="No limit" className="num" value={draft.limits[k]} onChange={(e) => set({ limits: { ...draft.limits, [k]: e.target.value } })} />}
+          <Field key={k} label={`${LIMITS[k].name} (${LIMITS[k].unit})`} error={said(k)} hint={k === "timeout_s" && !draft.limits[k].trim() ? "The reply waits as long as the tool runs." : k === "state_mib" ? "The most it may keep between runs." : undefined}>
+            {(c) => <Input {...c} inputMode={LIMITS[k].whole ? "numeric" : "decimal"} placeholder={String(usual(k) ?? "No limit")} className="num" value={draft.limits[k]} onChange={(e) => set({ limits: { ...draft.limits, [k]: e.target.value } })} />}
           </Field>
         ))}
       </div>

@@ -224,6 +224,10 @@ export interface Api {
     history(name: string): Promise<unknown>
     /** A version again, also of a deleted tool. */
     restore(name: string, rev: number): Promise<unknown>
+    /** What a tool keeps between its runs ("shared": all of them together); a long value only when it is asked for by its key. */
+    state(name: string, key?: string): Promise<unknown>
+    /** Answers like `state`. */
+    setState(name: string, body: { set?: Record<string, unknown>; remove?: string[]; clear?: true }): Promise<unknown>
     /** Runs code that need not be saved; an abort ends the run too. */
     try(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
     runs(query?: { name?: string; limit?: number }): Promise<unknown>
@@ -541,6 +545,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
       remove: (name) => request(url.tools.one(name), { method: "DELETE", body: {} }),
       history: (name) => get(url.tools.history(name)),
       restore: (name, rev) => post(url.tools.restore(name), { rev }),
+      state: (name, key) => get(url.tools.state(name, key)),
+      setState: (name, body) => request(url.tools.state(name), { method: "PUT", body }),
       try: (body, signal) => request(url.tools.try(), { method: "POST", body, signal }),
       runs: (query) => get(url.tools.runs(query)),
     },
