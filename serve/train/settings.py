@@ -68,11 +68,15 @@ SERVER_SETTINGS = [
      "label": "When a chat arrives", "help": "Pause: the chat gets the full speed and the training goes on later. Keep training: chats run beside it on one card, so answers come about 40 % slower and long prompts are read slower. Only a picture pauses it."},
     {"key": "resume_after_s", "group": "server", "type": "int", "min": RESUME_S[0], "max": RESUME_S[1], "default": DEFAULT_QUEUE["resume_after_s"],
      "label": "Go on after, in seconds", "help": "How long the server must be without a request before a paused job goes on."},
+    {"key": "night_cards", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["night_cards"], "choices": [
+        {"value": "both", "label": "Use both cards"}, {"value": "one", "label": "Stay on one card"}],
+     "label": "At night", "help": "Inside the training hours. Both cards: once nobody has asked for the idle time, the engine sleeps and the training runs about 1.5 times as fast. The next request wakes the engine, which took 23 to 93 seconds when measured, and the training goes back to one card."},
     {"key": "prepare", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["prepare"], "choices": [
         {"value": "idle", "label": "When idle, day and night"}, {"value": "night", "label": "At night only"}, {"value": "ask", "label": "Only when I start it"}],
      "label": "Prepare data by itself", "help": "Learning texts of new and changed sources, and what their scripts ask a model. Your requests go first, a sleeping engine is woken for it only at night, and training keeps its own hours."},
 ]
 PACK_BATCH_TOKENS = 3072        # of a pack's job, from its creation on: what one card holds. Same round, half the rows each (2026-12-24): 192 tok/s, 162 with 2,048; 4,096 does not fit
+PACK_BATCH_TWO = 6144           # ... and with both cards at night: about 300 tok/s with 6,144 and with 8,192 (2026-12-24, 7 batches)
 BATCH_FILL = 0.88               # how full batches are: 87 and 88 % in the two real runs of 2026-12-22
 FIRST_SAVE = 10                 # the trainer's early checkpoint (train/run.py)
 _KINDS = {"int": int, "number": float}

@@ -136,7 +136,7 @@ class Base(unittest.TestCase):
 class Run(Base):
     def test_the_job_learns_where_the_engines_ram_copy_is(self):
         """An engine that shares its experts (INFO experts_fd): the trainer gets the path; else it reads the pack."""
-        job = {"config": {}}
+        job = {"config": {}, "data": {}}
         self.assertIsNone(self.center._describe(job)["experts_ram"])
         self.engine.info, self.engine.proc = {"experts_fd": 57}, mock.Mock(pid=4321)
         with mock.patch.object(self.engine, "alive", return_value=True):

@@ -139,8 +139,13 @@ class Runner:
 
     # -- the lent card --
     def _shares(self, job: dict) -> bool:
-        """Whether `job` runs beside the engine, on the card it lends."""
-        return st.is_pack(job) and self.loan.offered() and len(list(self.engines())) == 1
+        """Whether `job` runs beside the engine, on the card it lends. Not at night while nobody asks: then it has both cards and the engine sleeps."""
+        return st.is_pack(job) and self.loan.offered() and len(list(self.engines())) == 1 \
+            and not (self._night() and self.clock() - self.last_user >= self.settle_s())
+
+    def _night(self) -> bool:
+        """Whether a pack's job may have both cards at this hour."""
+        return self.store.queue_settings()["night_cards"] == "both" and self.window_open()
 
     def _wakes_first(self, job: dict) -> bool:
         """Whether the engine must wake for `job`: it lends its card only awake."""
@@ -640,6 +645,10 @@ class Runner:
                 self.interrupt(job, "window", "the night window ended")
             elif self.loan.out and (why := self._card_wanted()):
                 self.interrupt(job, "chat", why)
+            elif self.loan.out and not self._shares(job) and not self.why_busy():
+                self.interrupt(job, "engine", "it goes on with both cards")
+            elif not self.loan.out and self._wakes_first(job) and not self._night():
+                self.interrupt(job, "engine", "it goes on beside the engine")
             elif not keeps and self._dream_due():
                 self.interrupt(job, "engine", "the notes dream is due")
             return False

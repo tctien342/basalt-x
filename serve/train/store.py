@@ -23,8 +23,9 @@ JOB_ID = re.compile(r"t-[0-9]{8}-[0-9a-f]{4}")
 VERSION = re.compile(r"v([1-9][0-9]*)")
 
 DEFAULT_QUEUE = {"start": "23:00", "end": "07:00", "tz": "Asia/Ho_Chi_Minh", "enabled": True, "idle_min": 10,
-                 "on_request": "pause", "resume_after_s": 60, "prepare": "idle"}
+                 "on_request": "pause", "resume_after_s": 60, "prepare": "idle", "night_cards": "both"}
 ON_REQUEST = ("pause", "keep")      # what a chat does to a pack's job on the lent card
+NIGHT_CARDS = ("both", "one")       # what a pack's job gets inside the window while nobody asks: the engine sleeps, or it stays awake on the main card
 PREPARE = ("idle", "night", "ask")  # when data are prepared for training: by themselves whenever the engine is idle, inside the window, or never
 RESUME_S = (10, 3600)               # the range of `resume_after_s`
 
@@ -67,6 +68,9 @@ def check_queue(spec, current: dict) -> dict:
         elif key == "on_request":
             if value not in ON_REQUEST:
                 errors[key] = " or ".join(ON_REQUEST)
+        elif key == "night_cards":
+            if value not in NIGHT_CARDS:
+                errors[key] = " or ".join(NIGHT_CARDS)
         elif key == "prepare":
             if value not in PREPARE:
                 errors[key] = " or ".join(PREPARE)

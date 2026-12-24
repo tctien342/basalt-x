@@ -38,7 +38,7 @@ export function Prepares() {
 
 /** Nothing on a server that does not send `server_settings`, or without training. */
 export function Beside() {
-  const { data, now, text, busy, refused, save } = useServer(), answer = text("on_request"), wait = text("resume_after_s")
+  const { data, now, text, busy, refused, save } = useServer(), answer = text("on_request"), wait = text("resume_after_s"), night = text("night_cards")
   const [seconds, setSeconds] = useState("")
   useEffect(() => { if (now?.resume_after_s !== undefined) setSeconds(String(now.resume_after_s)) }, [now?.resume_after_s])
   if (!data?.available || !now || !answer || !wait || now.on_request === undefined || now.resume_after_s === undefined) return null
@@ -56,8 +56,13 @@ export function Beside() {
         <Field label={wait.label} hint={wait.help} error={refused.resume_after_s ?? (wrong ? `A whole number from ${wait.min} to ${wait.max}` : undefined)}>
           {(c) => <Input {...c} inputMode="numeric" className="num w-24" value={seconds} disabled={busy} onChange={(e) => setSeconds(e.target.value)} onBlur={saveSeconds} onKeyDown={(e) => { if (e.key === "Enter") saveSeconds() }} />}
         </Field>
+        {night && now.night_cards !== undefined ? (
+          <Field label={night.label} hint={night.help} error={refused.night_cards} className="sm:col-span-2">
+            {(c) => <Select {...c} value={now.night_cards} disabled={busy} onChange={(e) => void save({ night_cards: e.target.value })}>{(night.choices ?? []).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</Select>}
+          </Field>
+        ) : null}
       </div>
-      <p className="mt-2 text-sm text-pretty text-fg-3">For knowledge packs only. Long prompts, pictures and a second chat at once pause the training either way.</p>
+      <p className="mt-2 text-sm text-pretty text-fg-3">For knowledge packs only. LoRA training always has both cards.</p>
     </section>
   )
 }

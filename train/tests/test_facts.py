@@ -134,6 +134,35 @@ def test_a_learnt_name_that_reads_a_moving_row_is_looked_at_again(tmp_path, smal
     assert t._open() == [] and t._enough() == "all names memorised"
 
 
+@pytest.mark.parametrize("old", [False, True])
+def test_a_round_goes_on_with_other_batches(tmp_path, small, monkeypatch, old):
+    """Paused in a round on one card and gone on with on two, with larger batches: each row counts once. `old`: the checkpoint only counts its batches."""
+    ends = []
+    for moves in (False, True):
+        d = pack(tmp_path, f"m{moves}", passes=2, learnt=1e-6, batch_tokens=64, batch_tokens_two=256)
+        monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+        t = start(d, small)
+        if moves:
+            def check(job=t.job):
+                if t.step == 1 and t.micro == 2:
+                    job.word = "pause"
+                    raise R.Interrupted("pause")
+            t.job.check = check
+            assert t.run() == "paused" and t.micro == 2 and t.round["seen"]
+            if old:
+                at = d / "checkpoints" / "step-1" / "trainer.json"
+                facts = json.loads(at.read_text())
+                del facts["round"]["seen"]
+                at.write_text(json.dumps(facts))
+            monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+            t = start(d, small)
+            state = json.loads((d / "state.json").read_text())
+            assert t.job.cfg["batch_tokens"] == 256 and state["names"]["all"] == len(state["each"]) == 3
+        assert t.run() == "done" and sorted(t.round["seen"]) == list(range(len(t.train)))
+        ends.append((t.lora.free.detach().clone(), [n["loss"] for n in t.names]))
+    assert torch.allclose(ends[0][0], ends[1][0], atol=2e-3) and ends[0][1] == pytest.approx(ends[1][1], abs=1e-3)
+
+
 def test_pause_in_a_round_changes_nothing(tmp_path, small):
     ends = []
     for stops in (False, True):

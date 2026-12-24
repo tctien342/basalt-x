@@ -78,6 +78,7 @@ test("the training is what goes on while the engine rests, and stands beside its
 test("what a message does and when a paused training goes on use the server's own settings", () => {
   const night = { start: "", end: "", tz: "", enabled: true, idle_min: 10, resume_after_s: 60 }
   expect(messageNow(night)).toContain("after 10 idle minutes")
+  expect(messageNow({ ...night, night_cards: "both" }, true)).toContain("with both after 10 idle minutes")
   expect(goesOn(night)).toBe("Goes on after 60 seconds without a message.")
   expect(goesOn()).toBe("Goes on after a while without a message.")
 })

@@ -54,7 +54,7 @@ export default function OverviewPage() {
           <div data-stage className="h-88">{line}</div>
           {lora ? <LossPanel job={show!.job} detail={detail} height={200} /> : null}
           {pack ? <NamesPanel names={names} count={show!.job.progress?.names} className="max-h-96" /> : null}
-          {lora ? null : <Slots frame={frame} rest={asleep ? messageNow(night) : undefined} />}
+          {lora ? null : <Slots frame={frame} rest={asleep ? messageNow(night, pack) : undefined} />}
           <RecentErrors />
           <Devices frame={frame} />
           <Experts frame={frame} />
@@ -77,7 +77,7 @@ export default function OverviewPage() {
           <Experts frame={frame} />
           <Memory frame={frame} />
         </div>
-        {lora ? null : <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow rest={asleep ? messageNow(night) : undefined} /></div>}
+        {lora ? null : <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow rest={asleep ? messageNow(night, pack) : undefined} /></div>}
         <div data-stage className={cn("relative cursor-grab active:cursor-grabbing", lora && "col-span-2")}>
           {line}
           <FloatLog className="absolute top-2 right-0 max-h-48 w-3/4 max-w-120" />

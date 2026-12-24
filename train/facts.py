@@ -25,7 +25,7 @@ from train.run import Failed, Trainer
 
 # EngramEdit's own numbers. They fit this table as they are: what a name reads has a size of 0.0082 a value here, 0.0078 in the paper's model, so a
 # change is at its limit (`clamp` times that) after the first pass, and turns from then on.
-DEFAULTS = {"targets": [GROUP], "lr": 0.5, "passes": 25, "learnt": 0.05, "clamp": 32.0, "kl": 0.0625, "batch_tokens": 8192, "max_len": 2048,
+DEFAULTS = {"targets": [GROUP], "lr": 0.5, "passes": 25, "learnt": 0.05, "clamp": 32.0, "kl": 0.0625, "batch_tokens": 8192, "batch_tokens_two": None, "max_len": 2048,
             "init_from": None, "save_every": 5, "expert_profile": None, "vram_reserve_mib": 0}
 WEAK = 3                                    # a name of fewer tokens reads half of its rows by the word before it
 
@@ -120,7 +120,8 @@ class PackTrainer(Trainer):
             for form in sorted(forms):
                 self.train.add([*form], [False] * len(form), i, [len(form) - 1])
         longest = max(len(t) for t in [*self.train.ids, *self.eval.ids])        # a round may take fewer tokens than a batch: no room is kept for more
-        c.update(max_len=longest, batch_tokens=min(c["batch_tokens"], longest * max(len(self.train), len(self.eval))))
+        most = longest * max(len(self.train), len(self.eval))
+        c.update(max_len=longest, batch_tokens=min(c["batch_tokens"], most))
         many = np.bincount(self.train.of[:self.texts])
         self.weight = [1 / (int(many[i]) * int(on.sum())) if r < self.texts else 1 / len(self.train.forms[i])
                        for r, (i, on) in enumerate(zip(self.train.of, self.train.learn))]
@@ -130,7 +131,16 @@ class PackTrainer(Trainer):
         self.total = c["passes"] + 1                            # the last one only measures
         self.fingerprint = hashlib.sha256(json.dumps([[r.tolist() for r in self.train.ids], [int(on.sum()) for on in self.train.learn], self.train.of,
                                                       [t[:64] for t in self.train.ordinary], c["batch_tokens"], self.kl]).encode()).hexdigest()[:16]
+        # the same job goes on with one card or two, and a round is the same whatever its batches are: only `first`, the size it was made with, is in the fingerprint
+        self.first = c["batch_tokens"]
+        if c["batch_tokens_two"] and torch.cuda.device_count() > 1:
+            c["batch_tokens"] = min(c["batch_tokens_two"], most)
         print(f"{len(self.names)} names, {sum(n['weak'] for n in self.names)} of them weak (fewer than {WEAK} tokens)", flush=True)
+
+    def _resume(self) -> None:
+        super()._resume()
+        if self.step:                                           # the page need not wait for the end of a round to know them
+            self.job.put(step=self.step, names=self._count(), each=self.names, loss=round(sum(n["loss"] or 0.0 for n in self.names) / len(self.names), 5))
 
     def _trained(self) -> PleRows:
         read = [ngram_rows(t[None].numpy(), self.pack.cfg)[0] for t in self.train.ids]
@@ -173,21 +183,25 @@ class PackTrainer(Trainer):
         if self.micro == 0:
             still = set(self._open())                           # a learnt name whose texts read a moving row is looked at again
             now = [i for i in range(len(self.names)) if i in still or self.near[i] & still]
-            self.round = {"names": now, "nll": [0.0] * len(self.names), "kl": [0.0] * len(self.names)}
+            self.round = {"names": now, "nll": [0.0] * len(self.names), "kl": [0.0] * len(self.names), "seen": []}
             self.gathered[0].zero_()
             self.step_tokens = 0
         now = set(self.round["names"])
-        picks = plan(train, c["batch_tokens"], None, [r for r, i in enumerate(train.of) if i in now])
+        rows = [r for r, i in enumerate(train.of) if i in now]
+        if "seen" not in self.round:                            # a checkpoint from before 2026-12-25 only counts its batches
+            self.round["seen"] = [r for p in plan(train, self.first, None, rows)[:self.micro] for r in p]
+        seen = set(self.round["seen"])
+        picks = plan(train, c["batch_tokens"], None, [r for r in rows if r not in seen])
         t0 = time.time()
-        batch = self._batch(train, picks[self.micro], self.weight)
-        while self.micro < len(picks):
-            picked = picks[self.micro]
-            ahead = self._batch(train, picks[self.micro + 1], self.weight) if self.micro + 1 < len(picks) else None
+        batch = self._batch(train, picks[0], self.weight) if picks else None
+        for k, picked in enumerate(picks):
+            ahead = self._batch(train, picks[k + 1], self.weight) if k + 1 < len(picks) else None
             bare = [self.held[r] for r in picked if r >= self.texts]
             nll, kl = self._one(batch, ahead, 1.0, self.kl if bare else 0.0, torch.stack(bare) if bare else None)
             for r, a, b in zip(picked, nll.tolist(), kl.tolist()):
                 self.round["nll"][train.of[r]] += self.weight[r] * a
                 self.round["kl"][train.of[r]] += self.weight[r] * b
+            self.round["seen"] += picked
             batch = ahead
             self.job.put(tok_s=round(self.rate, 1))
         spent, moved, new = time.time() - t0, [], []

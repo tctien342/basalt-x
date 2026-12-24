@@ -63,7 +63,7 @@ class Loan(Base):
                 time.sleep(0.02)
             yield from reply(*args, **kwargs)
         engine.reply.generate = generate
-        self.window(resume_after_s=0.6, idle_min=5)
+        self.window(resume_after_s=0.6, idle_min=5, night_cards="one")
 
     def window(self, **new):
         """The settings as the page changes them, without the page's limits."""
@@ -137,6 +137,31 @@ class OnRequest(Loan):
         with mock.patch.object(self.runner, "in_flight", return_value=2):
             self.home()
         self.assertEqual((self.get(ident)["hold"], self.runner._alive()), ("chat", False))
+
+    def test_at_night_it_has_both_cards_while_nobody_asks(self):
+        open_ = mock.patch.object(self.runner, "window_open", return_value=False).start()
+        self.addCleanup(mock.patch.stopall)
+        self.window(on_request="keep", night_cards="both", idle_min=0.02)
+        ident = self.pack()
+        self.assertEqual((self.envs[-1].get("CUDA_VISIBLE_DEVICES"), self.engine.sleeps), ("GPU-1234", 0))
+        step = self.runner.state_of(ident)["step"]
+        open_.return_value = True                                           # the night begins
+        until(lambda: self.engine.asleep and self.get(ident)["state"] == "running" and len(self.envs) == 2, "both cards")
+        self.assertNotEqual((self.envs[-1] or {}).get("CUDA_VISIBLE_DEVICES"), "GPU-1234")
+        self.assertEqual((self.shown()["card"], self.runner.loan.out), (None, False))
+        self.wait_step(ident, step + 2)
+        self.window(idle_min=5)
+        self.assertEqual(self.chat()[0], 200)                               # a request: back to the lent card, and there for idle_min
+        until(lambda: self.runner.loan.out and self.get(ident)["state"] == "running", "the lent card")
+        self.assertEqual(self.envs[-1]["CUDA_VISIBLE_DEVICES"], "GPU-1234")
+        self.window(idle_min=0.02)
+        until(lambda: self.engine.asleep and self.get(ident)["state"] == "running", "both cards again")
+        open_.return_value = False                                          # the morning: the engine wakes by itself
+        until(lambda: self.runner.loan.out and self.get(ident)["state"] == "running", "the lent card in the morning")
+        self.assertIsNot(self.engine.asleep, True)
+        runs = len(self.envs)
+        time.sleep(1.5)
+        self.assertEqual(len(self.envs), runs)                              # and it stays there
 
     def test_keep_to_pause_during_an_answer_pauses_at_once(self):
         self.window(on_request="keep")
@@ -309,11 +334,11 @@ class Start(Loan):
 
     def test_the_settings_are_described_checked_and_kept_beside_the_window(self):
         told = self.request("GET", "/v1/train/defaults")[1]["server_settings"]
-        self.assertEqual([(s["key"], s["default"]) for s in told], [("on_request", "pause"), ("resume_after_s", 60), ("prepare", "idle")])
+        self.assertEqual([(s["key"], s["default"]) for s in told], [("on_request", "pause"), ("resume_after_s", 60), ("night_cards", "both"), ("prepare", "idle")])
         self.assertEqual({s["key"] for s in told}, set(store.DEFAULT_QUEUE) - {"start", "end", "tz", "enabled", "idle_min"})
         self.assertEqual(tuple(c["value"] for c in settings.SERVER_SETTINGS[0]["choices"]), store.ON_REQUEST)
-        self.assertEqual(tuple(c["value"] for c in settings.SERVER_SETTINGS[2]["choices"]), store.PREPARE)
-        for bad in ({"on_request": "stop"}, {"on_request": ["keep"]}, {"resume_after_s": 9}, {"resume_after_s": 3601}, {"resume_after_s": 12.5}, {"prepare": True}):
+        self.assertEqual(tuple(c["value"] for c in settings.SERVER_SETTINGS[3]["choices"]), store.PREPARE)
+        for bad in ({"on_request": "stop"}, {"on_request": ["keep"]}, {"resume_after_s": 9}, {"resume_after_s": 3601}, {"resume_after_s": 12.5}, {"prepare": True}, {"night_cards": "two"}):
             status, body = self.request("POST", "/v1/train/queue", {"window": bad})
             self.assertEqual((status, list(body["errors"])), (400, list(bad)), body)
         status, body = self.request("POST", "/v1/train/queue", {"window": {"on_request": "keep", "resume_after_s": 120}})

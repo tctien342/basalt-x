@@ -60,7 +60,7 @@ read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py`
   this round) and `eta_s`, the most it can still take.
 - `weak`: a name of one or two tokens. Half of its 16 rows are chosen by the word before it, so behind a word that no wording had, half of the change is
   missing. Names of three tokens and more read the same rows everywhere.
-- Settings that matter: `lr`, `passes`, `learnt`, `clamp`, `kl`, `batch_tokens` (8,192 at most in a micro-batch: only speed and memory here, a round
+- Settings that matter: `lr`, `passes`, `learnt`, `clamp`, `kl`, `batch_tokens` and, with two cards, `batch_tokens_two` (8,192 at most in a micro-batch: only speed and memory here, a paused job may go on with the other number of cards in the middle of a round, a round
   is one step anyway; less when all the texts are fewer), with `DEFAULTS` in `facts.py`. `epochs`,
   `max_steps`, `rank` and the like mean nothing for a pack.
 - Different from the paper: its table adds up the rows of n-grams of 2, 3 and 4 tokens, this one has 8 rows of 2 and 8 of 3 tokens side by side, so a

@@ -92,7 +92,7 @@ class TrainCenter:
         fd, pid = (getattr(engine, "info", None) or {}).get("experts_fd"), getattr(getattr(engine, "proc", None), "pid", None)
         profile = args[args.index("--expert-profile") + 1] if "--expert-profile" in args[:-1] else None
         return {"base": getattr(self.svc.engine, "model_path", None), "base_alias": job["config"].get("base") or self.svc.model,
-                "expert_profile": profile, "experts_ram": f"/proc/{pid}/fd/{fd}" if fd and pid and engine.alive() else None}
+                "expert_profile": profile, **({"batch_tokens_two": settings.PACK_BATCH_TWO} if is_pack(job) else {}), "experts_ram": f"/proc/{pid}/fd/{fd}" if fd and pid and engine.alive() else None}
 
     # -- reading --
     def _job(self, ident: str) -> dict:
@@ -482,7 +482,7 @@ class TrainCenter:
         return {"id": ident, "deleted": True}
 
     def queue(self, spec: dict) -> dict:
-        """{"order": [ids]} and/or {"window": {start, end, tz, enabled, idle_min, on_request, resume_after_s, prepare}}."""
+        """{"order": [ids]} and/or {"window": {start, end, tz, enabled, idle_min, on_request, resume_after_s, prepare, night_cards}}."""
         if not spec or set(spec) - {"order", "window"}:
             raise st.Invalid({"body": "order and/or window"})
         with self.runner.lock:

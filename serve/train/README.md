@@ -127,6 +127,9 @@ A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`
 | a picture | the job pauses | the job pauses |
 | goes on | after `resume_after_s` (60) without a request | the same |
 
+- `night_cards: both` (default): inside the window, once nobody has asked for `idle_min`, the job moves to both cards (the engine sleeps, batches of 6,144 tokens, about 300 tok/s
+  against 192). A request wakes the engine; the job goes on beside it after `resume_after_s`, and takes both cards again after `idle_min`. The end of the window
+  wakes the engine too. Each move is a pause of the trainer: nothing learnt is lost, `train/facts.py` goes on inside the round with batches of the other size. `one`: it stays on the lent card.
 - A picture, and with `pause` a long prompt, wait until the card is home, at most 25 s (`Runner.before_read`, `whole_engine`); all else starts at once on the main card. A
   parked conversation counts with all its tokens there: the bridge does not know how much of it the engine finds again.
 - The trainer saves its place in the round and ends; its exit frees the card. One that still loads is killed at once: it has nothing to save.
