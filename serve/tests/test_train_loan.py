@@ -121,8 +121,17 @@ class OnRequest(Loan):
         self.assertGreater(self.runner.state_of(ident)["step"], step + 2)
         self.assertEqual((self.get(ident)["state"], self.runner.proc.pid, "HOME" in self.engine.said), ("running", pid, False))
 
-    def test_a_second_request_takes_the_card_back_in_both_modes(self):
+    def test_keep_goes_on_beside_two_requests_and_a_long_prompt(self):
         self.window(on_request="keep")
+        ident = self.pack()
+        pid, step = self.runner.proc.pid, self.runner.state_of(ident)["step"]
+        with mock.patch.object(self.runner, "in_flight", return_value=2):
+            self.runner.arrived("a chat")
+            self.assertIsNone(self.runner.before_read(10 * runner.LONG_PROMPT))
+            self.wait_step(ident, step + 3)
+        self.assertEqual((self.get(ident)["state"], self.runner.proc.pid, "HOME" in self.engine.said), ("running", pid, False))
+
+    def test_a_second_request_takes_the_card_back(self):
         ident = self.pack()
         self.slow = 0.6
         with mock.patch.object(self.runner, "in_flight", return_value=2):
@@ -151,8 +160,14 @@ class OnRequest(Loan):
         self.wait_state(ident, "running")
         self.assertGreater(time.monotonic() - began, 1.2)
 
+    def test_a_picture_waits_for_both_cards_with_keep_too(self):
+        self.window(on_request="keep")
+        self.pack()
+        self.runner.whole_engine()
+        self.assertFalse(self.runner.loan.out)
+
     def test_a_long_prompt_and_a_picture_wait_for_both_cards(self):
-        self.window(on_request="keep", resume_after_s=30)
+        self.window(resume_after_s=30)
         ident = self.pack()
         self.runner.arrived("a chat")                                       # as every request does first
         self.assertIsNone(self.runner.before_read(runner.LONG_PROMPT - 1))

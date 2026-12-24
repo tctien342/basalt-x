@@ -123,10 +123,11 @@ A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`
 | | `on_request: pause` (default) | `on_request: keep` |
 |---|---|---|
 | one chat | the job pauses, the card goes home while the answer already runs | runs beside the job, answers about 40 % slower (57 tok/s against 96, gpu/110), the job as fast as alone |
-| two requests at once, 8,192 or more tokens to read, a picture | the job pauses | the job pauses |
+| two requests at once, 8,192 or more tokens to read | the job pauses | runs beside the job (speed not measured) |
+| a picture | the job pauses | the job pauses |
 | goes on | after `resume_after_s` (60) without a request | the same |
 
-- A long prompt and a picture wait until the card is home, at most 25 s (`Runner.before_read`, `whole_engine`); all else starts at once on the main card. A
+- A picture, and with `pause` a long prompt, wait until the card is home, at most 25 s (`Runner.before_read`, `whole_engine`); all else starts at once on the main card. A
   parked conversation counts with all its tokens there: the bridge does not know how much of it the engine finds again.
 - The trainer saves its place in the round and ends; its exit frees the card. One that still loads is killed at once: it has nothing to save.
 - The card does not come back in 30 s: `/health` says so in `note`, answers go on from the main card, and the engine starts again once it is idle.

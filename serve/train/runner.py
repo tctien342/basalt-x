@@ -176,12 +176,16 @@ class Runner:
     def before_read(self, tokens: int):
         """The engine is about to read `tokens` tokens of a prompt that it has not cached: None to go on, else a call that
         says when to. A long prompt read on one card would hold the other requests for long."""
-        if tokens < LONG_PROMPT or not self.loan.out:
+        if tokens < LONG_PROMPT or not self.loan.out or self._keeps():
             return None
         self.whole = True
         self.kick.set()
         until = time.monotonic() + WHOLE_S
         return lambda: self.loan.back.is_set() or time.monotonic() >= until
+
+    def _keeps(self) -> bool:
+        """The owner lets the job on the lent card go on whatever is asked of the engine."""
+        return self.store.queue_settings()["on_request"] == "keep"
 
     def _card_wanted(self) -> str | None:
         """Why the job on the lent card must end now, None when it goes on beside the requests."""
@@ -189,9 +193,11 @@ class Runner:
         n = self.in_flight()
         if self.whole:
             return "a request needs both cards"
+        if self._keeps():
+            return None
         if n > 1:
             return "two requests run at once"
-        if self.store.queue_settings()["on_request"] == "pause" and (asked or n and not self.background.calls):
+        if asked or n and not self.background.calls:
             return "a request arrived"
         return None
 
@@ -629,7 +635,7 @@ class Runner:
         """One step of the job whose turn it is. True when the engine should get its cards back."""
         ident = job["id"]
         if job["state"] == "running":
-            keeps = self.loan.out and self.store.queue_settings()["on_request"] == "keep"      # the dream runs beside it
+            keeps = self.loan.out and self._keeps()      # the dream runs beside it
             if job["mode"] == "night" and not self.window_open():
                 self.interrupt(job, "window", "the night window ended")
             elif self.loan.out and (why := self._card_wanted()):

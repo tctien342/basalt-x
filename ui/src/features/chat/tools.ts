@@ -248,8 +248,8 @@ export const TOOLS = [
     "While it trains the engine sleeps; your next request wakes it and pauses the training.", {
     id: S("job id"), action: { type: "string", enum: Object.keys(TRAIN_ACTIONS) },
   }, ["id", "action"]),
-  fn("set_training_beside_chats", "Ask the user to approve one of the server's settings for training. What the training of a knowledge pack does when somebody chats: on_request pause (the chat gets the full speed) or keep (training goes on, one ordinary " +
-    "chat runs beside it, slower), and resume_after_s, how long the server must be without a request before a paused one goes on. For the whole server and for packs only: LoRA training always gives way. " +
+  fn("set_training_beside_chats", "Ask the user to approve one of the server's settings for training. What the training of a knowledge pack does when somebody chats: on_request pause (the chat gets the full speed) or keep (training goes on, chats run " +
+    "beside it, slower; only a picture pauses it), and resume_after_s, how long the server must be without a request before a paused one goes on. For the whole server and for packs only: LoRA training always gives way. " +
     "prepare says when the server prepares data by itself, that is writes the learning texts of new and changed knowledge sources: idle (day and night), night, or ask (only when the user starts it). " +
     "list_training_jobs shows them in night_window, get_training_options their range in server_settings.", {
     on_request: { type: "string", enum: ["pause", "keep"] }, resume_after_s: { type: "integer" }, prepare: { type: "string", enum: ["idle", "night", "ask"] },
