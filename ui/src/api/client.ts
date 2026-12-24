@@ -215,6 +215,20 @@ export interface Api {
     test(): Promise<unknown>
   }
 
+  tools: {
+    /** GET /v1/tools; 404 from an older server. */
+    list(): Promise<unknown>
+    /** PUT: a built-in tool's two switches, or the whole of an own one with the `rev` it was made from (none: a new one). 409 with {tool} when that is not the newest. */
+    save(name: string, body: Record<string, unknown>): Promise<unknown>
+    remove(name: string): Promise<unknown>
+    history(name: string): Promise<unknown>
+    /** A version again, also of a deleted tool. */
+    restore(name: string, rev: number): Promise<unknown>
+    /** Runs code that need not be saved. */
+    try(body: Record<string, unknown>): Promise<unknown>
+    runs(query?: { name?: string; limit?: number }): Promise<unknown>
+  }
+
   knowledge: {
     /** GET /v1/knowledge; 404 from a server without it. */
     overview(): Promise<unknown>
@@ -364,7 +378,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
 
   async function request<T>(
     path: string,
-    init: { method?: "GET" | "POST"; body?: unknown; file?: Blob; signal?: AbortSignal; accept?: string } = {},
+    init: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; file?: Blob; signal?: AbortSignal; accept?: string } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {}
     const key = getKey()
@@ -518,6 +532,17 @@ export function createApi(options: ApiClientOptions = {}): Api {
       state: () => get(url.web()),
       save: (body) => post(url.web(), body),
       test: () => post(url.web("test")),
+    },
+
+    tools: {
+      list: () => get(url.tools.list()),
+      save: (name, body) => request(url.tools.one(name), { method: "PUT", body }),
+      // with a body, as the server takes a change only as JSON
+      remove: (name) => request(url.tools.one(name), { method: "DELETE", body: {} }),
+      history: (name) => get(url.tools.history(name)),
+      restore: (name, rev) => post(url.tools.restore(name), { rev }),
+      try: (body) => post(url.tools.try(), body),
+      runs: (query) => get(url.tools.runs(query)),
     },
 
     knowledge: {

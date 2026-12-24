@@ -29,7 +29,7 @@ function Exact({ change }: { change: Change }) {
   return (
     <>
       <button type="button" aria-expanded={shown} onClick={() => setShown(!shown)} className={cn(fold, "mt-2")}><IconChevronRight aria-hidden="true" className={cn("size-4 transition-transform", shown && "rotate-90")} />Exact request</button>
-      {shown ? <pre className="mt-2 overflow-x-auto rounded-md bg-raised px-3 py-2 font-mono text-xs">{`POST ${change.path}\n${JSON.stringify(change.body)}`}</pre> : null}
+      {shown ? <pre className="mt-2 overflow-x-auto rounded-md bg-raised px-3 py-2 font-mono text-xs">{`${change.method ?? "POST"} ${change.path}\n${JSON.stringify(change.body)}`}</pre> : null}
     </>
   )
 }

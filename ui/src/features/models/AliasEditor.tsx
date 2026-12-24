@@ -14,6 +14,8 @@ import { Meter } from "@/components/ui/meter"
 import { Empty, Panel } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
+import type { Tool } from "@/features/tools/domain"
+import { changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
 import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
 import {
@@ -32,6 +34,8 @@ export interface EditorProps {
   /** Undefined until read: the engine can take seconds to answer while it is generating. */
   adapters: Adapter[] | undefined
   skills: Skill[] | undefined
+  /** The server's own tools; undefined until read, null on a server without them. */
+  tools?: Tool[] | null
   onSaved(): void
   /** The server has "Auto generate". */
   canGenerate?: boolean
@@ -41,7 +45,7 @@ const toList = <Link to="/models" className="inline-flex items-center gap-1 roun
 /** Beside the title: copy the id, and the way back. */
 const heading = (name: string) => <span className="flex items-center gap-3"><CopyButton text={name} label="Copy model id" className="-ml-2.5" />{toList}</span>
 
-export function AliasEditor({ name, data, adapters, skills, onSaved, canGenerate }: EditorProps) {
+export function AliasEditor({ name, data, adapters, skills, tools, onSaved, canGenerate }: EditorProps) {
   const isNew = name === "new", [params] = useSearchParams(), location = useLocation()
   const polled = data.aliases.find((a) => a.name === name)
   // What a save answered, until the next poll has it too.
@@ -49,13 +53,13 @@ export function AliasEditor({ name, data, adapters, skills, onSaved, canGenerate
   const row = (just && just.before === stamp ? just.row : polled) ?? (location.state as { row?: AliasRow } | null)?.row
   if (isNew) {
     const from = data.aliases.find((a) => a.name === params.get("from")), adapter = params.get("adapter")
-    return <Form key={`new ${from?.name} ${adapter}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : adapter ? draftWith(adapter, data, adapters) : draftOf()} isNew canGenerate={canGenerate} data={data} adapters={adapters} skills={skills} onSaved={onSaved} />
+    return <Form key={`new ${from?.name} ${adapter}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : adapter ? draftWith(adapter, data, adapters) : draftOf()} isNew canGenerate={canGenerate} data={data} adapters={adapters} skills={skills} tools={tools} onSaved={onSaved} />
   }
   if (!row) {
     return <Page title={name} note={toList}><Panel><Empty title="There is no alias with this name" action={<Link to="/models" className="underline underline-offset-3">Back to the list</Link>}>It may have been deleted or renamed.</Empty></Panel></Page>
   }
-  if (row.protected) return <ReadOnly row={row} data={data} />
-  return <Form key={name} row={row} saved={draftOf(row)} data={data} adapters={adapters} skills={skills} onSaved={(saved) => { if (saved) setJust({ row: saved, before: stamp }); onSaved() }} />
+  if (row.protected) return <ReadOnly row={row} data={data} tools={tools} />
+  return <Form key={name} row={row} saved={draftOf(row)} data={data} adapters={adapters} skills={skills} tools={tools} onSaved={(saved) => { if (saved) setJust({ row: saved, before: stamp }); onSaved() }} />
 }
 
 const tryDisabled = (row: AliasRow) => (row.served ? undefined : `The engine does not serve this alias (${row.status}), so it cannot be tried.`)
@@ -71,13 +75,14 @@ function Columns({ children, side }: { children: ReactNode; side: ReactNode }) {
 }
 const toTry = <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Try it</Button>
 
-function ReadOnly({ row, data }: { row: AliasRow; data: AliasesData }) {
+function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tools?: Tool[] | null }) {
   const facts: [string, ReactNode][] = [
     ["Display name", row.display], ["Purpose", row.purpose], ["About", row.about],
     ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => { const w = shownWeight(row, id); return <Badge key={id}>{id}{w !== undefined ? ` ×${weightText(w)}` : ""}</Badge> })}</span> : "None: the base model"],
     ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
     ["Skills", row.skills.map((s) => (typeof s === "string" ? s : `${s.id}${s.force ? " (always loaded)" : ""}`)).join(", ")],
     ["Notes", row.notes === false ? "Not used" : ""],
+    ["Tools", changedTools(tools, row.tools)],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
   ]
   return (
@@ -124,8 +129,8 @@ function Messages({ errors, warnings, section }: { errors: string[]; warnings: s
   return <ul role="status" className="arrive mt-3 flex flex-col gap-1 text-sm">{list.map(([m, color]) => <li key={m} className={cn("[overflow-wrap:anywhere]", color)}>{m.charAt(0).toUpperCase() + m.slice(1)}</li>)}</ul>
 }
 
-function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, skills, onSaved }: {
-  row?: AliasRow; saved: Draft; isNew?: boolean; canGenerate?: boolean; data: AliasesData; adapters: Adapter[] | undefined; skills: Skill[] | undefined; onSaved(row?: AliasRow): void
+function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, skills, tools, onSaved }: {
+  row?: AliasRow; saved: Draft; isNew?: boolean; canGenerate?: boolean; data: AliasesData; adapters: Adapter[] | undefined; skills: Skill[] | undefined; tools?: Tool[] | null; onSaved(row?: AliasRow): void
 }) {
   const navigate = useNavigate()
   const defaults = defaultStrengths(adapters)
@@ -230,7 +235,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
               </label>
               <label className="flex items-start gap-3">
-                <Switch label="Uses the notes" checked={draft.notes} onCheckedChange={(notes) => set({ notes })} />
+                <Switch label="Uses the notes" checked={draft.notes} onCheckedChange={(notes) => set({ notes, ...(draft.tools ? { tools: toolsOf(tools, { ...draft, notes }) } : {}) })} />
                 <span>Uses the notes<span className="block text-sm text-fg-3">{draft.notes ? "Follows your preferences, and reads and writes the saved notes." : "Knows neither your preferences nor the saved notes, and saves none."}</span></span>
               </label>
             </div>
@@ -255,6 +260,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
           </Panel>
 
           <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
+
+          {tools === null ? null : <ToolsSection tools={tools} own={toolsOf(tools, draft)} set={(own) => set(withTools(tools ?? [], own))}><Messages {...messages} section="tools" /></ToolsSection>}
 
           {/* It follows the window only while there is something to save; then, on a phone, it keeps clear of the chat button. */}
           <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>

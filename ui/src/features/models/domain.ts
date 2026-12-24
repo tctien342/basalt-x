@@ -2,6 +2,7 @@
 import { ApiError } from "@/api/client"
 import type { Limit } from "@/components/ui/failure"
 import { familyStem, isNum } from "@/lib/format"
+import type { AliasTools } from "@/features/tools/domain"
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 export const isMissing = (e: unknown): boolean => e instanceof ApiError && e.status === 404
@@ -21,6 +22,8 @@ export interface AliasRow {
   skills: (string | { id: string; force?: boolean })[]
   /** False when its requests get neither the owner's preferences nor the saved notes. */
   notes?: boolean
+  /** The server's tools it has other than by default; absent on an older server. */
+  tools?: AliasTools
   status: string
   looped: boolean
   routing_mode: string
@@ -162,6 +165,8 @@ export interface Draft {
   adapters: string[]; weights: Record<string, number>; skills: AttachedSkill[]
   /** What a request that names none gets: sampling, effort and the quality mode. */
   defaults: Record<string, number | string>
+  /** Undefined until there is something to say: an older server does not know the field. */
+  tools?: AliasTools
 }
 
 export function draftOf(a?: AliasRow): Draft {
@@ -170,6 +175,7 @@ export function draftOf(a?: AliasRow): Draft {
     status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped, notes: a?.notes !== false,
     adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) }, defaults: { ...(a?.defaults ?? {}) },
     skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
+    ...(a?.tools ? { tools: a.tools } : {}),
   }
 }
 
@@ -197,11 +203,13 @@ export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
     status: d.status, looped: d.status === "live" && d.looped, notes: d.notes,
     adapters: d.adapters, weights, defaults: d.defaults,
     skills: d.skills.map((s) => (s.force ? { id: s.id, force: true } : s.id)),
+    // in one order, so that a switch turned there and back is no change
+    ...(d.tools ? { tools: Object.fromEntries(Object.entries(d.tools).sort(([a], [b]) => (a < b ? -1 : 1))) } : {}),
   }
 }
 export const sameDraft = (a: Draft, b: Draft, defaults?: Record<string, number>): boolean => JSON.stringify(draftBody(a, defaults)) === JSON.stringify(draftBody(b, defaults))
 
-export type Section = "basics" | "adapters" | "instructions" | "skills" | "other"
+export type Section = "basics" | "adapters" | "instructions" | "skills" | "tools" | "other"
 
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
@@ -209,6 +217,7 @@ export function sectionOf(message: string): Section {
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"
   if (message.startsWith("skills")) return "skills"
+  if (message.startsWith("tools")) return "tools"
   return "other"
 }
 

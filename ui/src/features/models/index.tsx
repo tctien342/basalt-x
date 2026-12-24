@@ -10,6 +10,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { AddSource, KnowledgeList, SourcePage } from "@/features/knowledge"
 import { NewTraining, TrainingList, TrainingRoute } from "@/features/train"
+import { useTools } from "@/features/tools/feed"
 import { usePoll, type UsePollResult } from "@/lib/usePoll"
 import { AdaptersView } from "./Adapters"
 import { AliasEditor } from "./AliasEditor"
@@ -41,13 +42,15 @@ export default function ModelsPage() {
     return got
   }, { intervalMs: () => (generating.current ? 1500 : 10_000) })
   const skills = usePoll("models-skills", async () => (await api.skills.list()) as unknown as SkillsData, { intervalMs: 10_000 })
-  const refresh = () => { aliases.refresh(); adapters.refresh(); skills.refresh(); auto.refresh() }
+  // undefined while it is read, null on a server without them
+  const tools = useTools(), catalog = isMissing(tools.error) ? null : tools.data && (tools.data.available ? tools.data.tools : null)
+  const refresh = () => { tools.refresh(); aliases.refresh(); adapters.refresh(); skills.refresh(); auto.refresh() }
 
   if (section === "knowledge" && name) return <SourcePage key={name} id={name} />
   if (section === "training" && name) return <TrainingRoute name={name} />
   if (section === "aliases" && name) {
     if (!aliases.data) return <Page title={name === "new" ? "New alias" : name}><Waiting feed={aliases} /></Page>
-    return <AliasEditor key={name} name={name} data={aliases.data} adapters={adapters.data?.adapters} skills={skills.data?.skills} onSaved={refresh} canGenerate={auto.data !== undefined} />
+    return <AliasEditor key={name} name={name} data={aliases.data} adapters={adapters.data?.adapters} skills={skills.data?.skills} tools={catalog} onSaved={refresh} canGenerate={auto.data !== undefined} />
   }
 
   const feed: UsePollResult<unknown> = view === "adapters" ? adapters : view === "skills" ? skills : aliases

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { IconActivity, IconAdjustmentsHorizontal, IconLayoutDashboard, IconMessageCircle, IconNotebook, IconStack2 } from "@tabler/icons-react"
+import { IconActivity, IconAdjustmentsHorizontal, IconLayoutDashboard, IconMessageCircle, IconNotebook, IconStack2, IconTool } from "@tabler/icons-react"
 
 export interface NavEntry { to: string; label: string; icon: ReactNode }
 
@@ -9,6 +9,7 @@ export const NAV: readonly NavEntry[] = [
   { to: "/requests", label: "Requests", icon: <IconActivity /> },
   { to: "/notes", label: "Notes", icon: <IconNotebook /> },
   { to: "/models", label: "Models", icon: <IconStack2 /> },
+  { to: "/tools", label: "Tools", icon: <IconTool /> },
   { to: "/chat", label: "Chat", icon: <IconMessageCircle /> },
   { to: "/engine", label: "Engine", icon: <IconAdjustmentsHorizontal /> },
 ]

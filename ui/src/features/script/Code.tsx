@@ -5,9 +5,18 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/fields"
-import { diffBlocks, type Block, type BlockChange } from "./domain"
+import { diffBlocks, type Block, type BlockChange, type Line } from "./domain"
 
 export const BLOCK_CHANGE: Record<BlockChange["what"], string> = { new: "New", gone: "Taken away", changed: "Changed", moved: "Another place", off: "Switched off", on: "Switched on", settings: "Name or limits" }
+
+/** A text with the lines that went and those that came. */
+export function Lines({ label, lines }: { label: string; lines: Line[] }) {
+  return (
+    <pre tabIndex={0} aria-label={label} className="m-0 max-h-80 overflow-auto rounded-md border border-line-strong bg-bg py-2 font-mono text-sm leading-6">
+      {lines.map((l, n) => <span key={n} className={cn("block px-3", l.mark === "+" ? "bg-raised text-ok" : l.mark === "-" ? "text-err line-through" : "text-fg-2")}>{`${l.mark} ${l.text}`}</span>)}
+    </pre>
+  )
+}
 
 /** What the assistant changed, block by block and line by line, until it is taken or undone. */
 export function Change({ before, now, busy, accept, undo }: { before: Block[]; now: Block[]; busy: boolean; accept(): void; undo(): void }) {
@@ -23,9 +32,7 @@ export function Change({ before, now, busy, accept, undo }: { before: Block[]; n
         <div key={i} className="flex flex-col gap-1.5">
           <p className="flex items-center gap-2 text-sm font-medium">{c.name}<Badge tone={c.what === "new" || c.what === "on" ? "ok" : c.what === "gone" ? "err" : "neutral"}>{BLOCK_CHANGE[c.what]}</Badge></p>
           {c.lines.length ? (
-            <pre tabIndex={0} aria-label={`The changed lines of ${c.name}`} className="m-0 max-h-80 overflow-auto rounded-md border border-line-strong bg-bg py-2 font-mono text-sm leading-6">
-              {c.lines.map((l, n) => <span key={n} className={cn("block px-3", l.mark === "+" ? "bg-raised text-ok" : l.mark === "-" ? "text-err line-through" : "text-fg-2")}>{`${l.mark} ${l.text}`}</span>)}
-            </pre>
+            <Lines label={`The changed lines of ${c.name}`} lines={c.lines} />
           ) : null}
         </div>
       ))}

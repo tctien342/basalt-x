@@ -18,7 +18,7 @@ export function useUnsaved(dirty: boolean) {
     try { await go() } finally { own.current = false }
   }
   const dialog = blocker.state === "blocked"
-    ? <Confirm open onOpenChange={(o) => { if (!o) blocker.reset?.() }} title="Leave without saving?" description="What you changed on this step is not saved yet." action="Discard changes" onConfirm={() => blocker.proceed?.()} />
+    ? <Confirm open onOpenChange={(o) => { if (!o) blocker.reset?.() }} title="Leave without saving?" description="What you changed here is not saved yet." action="Discard changes" onConfirm={() => blocker.proceed?.()} />
     : null
   return { saved, dialog }
 }
