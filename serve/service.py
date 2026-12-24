@@ -102,8 +102,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         if (sampling or {}).get("repeat_ok") is True:
             guard_mode = 0
         guard_markers = None
-        if guard_mode and self.dialect.name == "qwen4" and (getattr(self.engine, "info", {}) or {}).get("continuous"):
-            close = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
+        loop_seen = False       # the reply repeated itself and was stopped, or its thinking was closed for it
+        if guard_mode and self.dialect.loop_guard and (getattr(self.engine, "info", {}) or {}).get("continuous"):
+            close = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)
             tool = self.tok.encode("<tool_call>", parse_special=True)
             if len(close) == len(tool) == 1:
                 guard_markers = (close[0], tool[0])
@@ -659,7 +660,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
                                 continue
                             if cause == "loop_stop":
-                                guard_terminated = True
+                                guard_terminated = loop_seen = True
                                 finish = "stop"
                                 break
                             if cause == "loop_close":
@@ -724,7 +725,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         if ended_thinking:
                             closed_early = True
                         elif wrap:
-                            budget = None
+                            budget, loop_seen = None, loop_seen or looped
                         extra, close_n, force, stop = self._continuation(
                             ended_thinking=ended_thinking, wrap=wrap, resumed=resumed, quoted=quoted, force=force,
                             room_left=room_left, parser=parser, tail=tail, n=n, thought=thought, thinking_n=thinking_n,
@@ -826,6 +827,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             for ev in apart([Event("content", stops.flush())]):   # the held tail was not a stop string
                 yield "event", ev
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
+        if (library := getattr(self, "lora_library", None)) is not None:
+            library.replied(self.request_model, loop_seen)
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
         if guard_terminated:

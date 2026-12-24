@@ -124,6 +124,12 @@ def default_strength(entry: dict) -> float:
     return entry.get("strength", 1.0)
 
 
+def alias_mix(reg: dict, name: str) -> tuple:
+    """The adapters an alias runs and how strong each is: another mix is another thing to judge."""
+    al = reg["aliases"].get(name) or {}
+    return tuple((i, engine_name(reg["adapters"][i], i), (al.get("weights") or {}).get(i, default_strength(reg["adapters"][i]))) for i in al.get("adapters", []))
+
+
 def pack_strength(entry: dict) -> float:
     """A knowledge pack's default strength (serve/engine/ple_packs.py)."""
     return float(entry.get("strength", 1.0))
@@ -544,6 +550,7 @@ class LoraLibrary(Edits, Trained):
         self.models_dir = Path(path).parent
         self.background = None                    # the server's (serve/background.py)
         self._op, self._rw, self.operation = threading.Lock(), threading.RLock(), None
+        self._replies, self._replies_lock = {}, threading.Lock()      # alias -> [its mix, replies, the ones that repeated themselves]
         self.checked_at, self._seq, self._stop = None, 0, threading.Event()
         # engine name -> engine file (the start's, then every one converted since), and the K/V flags of those
         self.files, self._file_kv = dict(files or {}), {}
@@ -585,6 +592,25 @@ class LoraLibrary(Edits, Trained):
                 self.packs.prime()
         threading.Thread(target=loop, name="lora-prime", daemon=True).start()
 
+    def replied(self, model: str, looped: bool) -> None:
+        """Count a reply of an alias with adapters, and whether it repeated itself (the loop guard stepped in)."""
+        name = model.removesuffix(":looped")
+        try:
+            mix = alias_mix(self.registry(), name)
+        except (OSError, ValueError, KeyError):
+            return
+        if mix:
+            with self._replies_lock:
+                if (self._replies.get(name) or (None,))[0] != mix:
+                    self._replies[name] = [mix, 0, 0]
+                self._replies[name][1] += 1
+                self._replies[name][2] += looped
+
+    def _loops(self, reg: dict, names: list) -> list[dict]:
+        """Of these aliases, as mixed now: the ones that repeated themselves since the server started."""
+        with self._replies_lock:
+            return [{"alias": n, "replies": seen[1], "loops": seen[2]} for n in names if (seen := self._replies.get(n)) and seen[2] and seen[0] == alias_mix(reg, n)]
+
     def describe(self) -> dict:
         reg, st = self.registry(), self.shown()[0]
         aliases = {}
@@ -622,7 +648,7 @@ class LoraLibrary(Edits, Trained):
                                     "pinned": bool(eng and eng["pinned"]), "idle_s": idle, "loads": None if eng is None else eng["loads"],
                                     "load_ms": None if eng is None else eng["load_ms"], "wait_ms": None if eng is None else eng["wait_ms"],
                                     "last_used": None if idle is None else round(self._clock() - idle)},
-                         "aliases": aliases.get(ident, []),
+                         "aliases": aliases.get(ident, []), "loops": self._loops(reg, aliases.get(ident, [])),
                          "looped": [an for an in aliases.get(ident, []) if reg["aliases"][an].get("looped") is True],   # (they serve NAME:looped too)
                          "update": {"available": bool(upd.get("available")), "latest": upd.get("latest"),
                                     "checked_at": upd.get("checked_at"), "error": upd.get("error")}})

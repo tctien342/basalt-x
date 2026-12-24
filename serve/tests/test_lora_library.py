@@ -788,6 +788,18 @@ class Flows(unittest.TestCase):
         rows = {r["id"]: r for r in self.lib.describe()["adapters"]}
         self.assertEqual(rows["multi"]["looped"], ["fam-multi"])
 
+    def test_the_replies_that_repeated_themselves(self):
+        for name, looped in (("fam-multi", False), ("fam-multi:looped", True), ("fam-base", True), ("gone", True)):
+            self.lib.replied(name, looped)
+        loops = lambda: {r["id"]: r["loops"] for r in self.lib.describe()["adapters"] if r["loops"]}
+        self.assertEqual(loops()["multi"], [{"alias": "fam-multi", "replies": 2, "loops": 1}])
+        reg = ll.load_registry(self.path)
+        reg["adapters"]["multi"]["strength"] = 0.5                                          # weaker now: what it did before says nothing
+        ll.save_registry(self.path, reg)
+        self.assertNotIn("multi", loops())
+        self.lib.replied("fam-multi", False)
+        self.assertNotIn("multi", loops())
+
     def test_engine_down(self):
         self.lib.engine = object()                                                          # no lora_command
         d = self.lib.describe()

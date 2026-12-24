@@ -32,6 +32,7 @@ class Qwen(Dialect):
     own_part_before = "# Tools\n\nYou have access to the following functions:\n\n<tools>\n"
     mini_turns = mini_batch.QWEN_TURNS  # --mini-tools-helper: the private internal_mini_batch tool
     own_xhigh = True                    # a client's xhigh stays xhigh (the template's level); only max is max thinking
+    loop_guard = True
     max_thinking = True                 # reasoning_effort max (the engine's `--target-k-thinking-num` decides whether it widens)
     # chat_template.jinja: tools and several calls per turn, the efforts xhigh/medium/low, a leading system turn,
     # and `preserve_thinking`

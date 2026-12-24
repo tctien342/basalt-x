@@ -196,6 +196,11 @@ function Plate({ a, busy, base, hidden, top, atWork, writing, failed, onWords, o
         </div>
         <div>
           {a.about ? <Clamp>{a.about}</Clamp> : null}
+          {a.loops?.filter((l) => l.loops > 1).map((l) => (
+            <p key={l.alias} className="mt-1 text-sm text-pretty text-warn [overflow-wrap:anywhere]">
+              {l.alias} repeated itself in {l.loops} of {l.replies} replies and was stopped. {a.kind === "lora" ? <Link to={`/models/aliases/${encodeURIComponent(l.alias)}`} className="rounded-sm underline underline-offset-3 hover:text-fg">Try a lower strength</Link> : null}
+            </p>
+          ))}
           {writing ? <p role="status" className="text-sm text-fg-3">Writing the description…</p> : failed && !a.about ? <p className="text-sm text-err [overflow-wrap:anywhere]">No description: {failed}</p> : null}
         </div>
         <div className="grid gap-x-8 gap-y-3 sm:grid-cols-2">

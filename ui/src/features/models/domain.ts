@@ -64,6 +64,7 @@ export interface Adapter {
   /** The other choice's table size; an estimate until it was converted once. */
   table_bytes_other?: number | null
   engine: { state: string; vram_bytes: number | null; table_bytes: number | null; pinned: boolean; last_used: number | null }
+  /** The aliases that repeated themselves since the server started, at the strength they have now. */ loops?: { alias: string; replies: number; loops: number }[]
   aliases: string[]
   update: { available: boolean; latest: string | null; error: string | null }
 }

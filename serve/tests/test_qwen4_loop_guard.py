@@ -1,6 +1,7 @@
 """The batch engine's loop causes go through the normal bridge close/stop path."""
 import threading
 import unittest
+from unittest import mock
 
 from serve import mini_batch
 from serve.api import responses as responses_api
@@ -9,6 +10,7 @@ from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve.api.openai import openai_chunks, openai_collect
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
+from serve.models.qwen import Qwen
 from serve.models.qwen4 import Qwen4
 from serve.service import Service
 from serve.tests.test_thinking_batch import calc, frame
@@ -130,11 +132,11 @@ class Qwen4LoopGuard(unittest.TestCase):
         self.assertEqual(body["usage"]["loop_guard"], "terminated")
 
 
-    def run_chat(self, cause, *, thinking=False, request=None, mode="full"):
-        tok, dialect = Tok(), Qwen4()
+    def run_chat(self, cause, *, thinking=False, request=None, mode="full", dialect=None, library=None):
+        tok, dialect = Tok(), dialect or Qwen4()
         engine = ScriptEngine(tok, cause)
         svc = Service(engine, tok, dialect.template(""), dialect=dialect)
-        svc.loop_guard_mode = mode
+        svc.loop_guard_mode, svc.lora_library = mode, library
         ids = tok.encode("Prompt", parse_special=False)
         body = openai_collect(openai_chunks(svc, request or {}, ids, thinking, [], 24, threading.Event()))
         return body, engine.passes
@@ -149,6 +151,21 @@ class Qwen4LoopGuard(unittest.TestCase):
         self.assertEqual(choice["message"]["content"], "17")
         self.assertEqual(choice["finish_reason"], "stop")
         self.assertNotIn("loop_guard", body["usage"])
+
+    def test_flash_next_is_watched_too(self):
+        class Plain(Qwen):
+            def template(self, source):
+                return Qwen4().template(source)
+        for cause, thinking in (("loop_close", True), ("loop_stop", False)):
+            with self.subTest(cause=cause):
+                said = mock.MagicMock()
+                body, passes = self.run_chat(cause, thinking=thinking, dialect=Plain(), library=said)
+                self.assertIn(" loop_mode=2", passes[0][1])
+                self.assertEqual(len(passes), 1 + thinking)
+                self.assertEqual(body["usage"].get("loop_guard"), None if thinking else "terminated")
+                if thinking:
+                    self.assertEqual(body["choices"][0]["message"]["content"].strip(), "17")
+                self.assertEqual([c.args[1] for c in said.replied.call_args_list], [True])
 
     def test_answer_termination_is_normal_stop_with_usage(self):
         body, passes = self.run_chat("loop_stop")
