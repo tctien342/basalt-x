@@ -57,7 +57,8 @@ read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py`
   moves. After `passes` changes the training ends, and every change is kept, also of the names above `learnt` (`missed`): whether a name wakes its
   fact is seen in questions, not in this number. `state.json` and the version's `report.json` have `names`: `{all, learnt, missed, weak}` (counts, names), and `each`: for each name, learnt or not, passes, loss, the
   loss of the held-back questions before and after (`new_wordings`). A round's line in `metrics.jsonl` has `step`, `loss`, `learnt`, `names` (all), `new` (names learnt in
-  this round) and `eta_s`, the most it can still take.
+  this round) and `eta_s`, the most it can still take. `state.json` has, after every batch: `cards` (1 or 2), `round` {`done`, `all`} in tokens, `tok_s`, and `eta_s` = (the rounds left x a round's tokens - `done`) / the
+  speed measured on this number of cards. The speeds are kept in the checkpoint, so a job that goes on says them at once; `eta_s` is null until this number of cards has been measured.
 - `weak`: a name of one or two tokens. Half of its 16 rows are chosen by the word before it, so behind a word that no wording had, half of the change is
   missing. Names of three tokens and more read the same rows everywhere.
 - Settings that matter: `lr`, `passes`, `learnt`, `clamp`, `kl`, `batch_tokens` and, with two cards, `batch_tokens_two` (8,192 at most in a micro-batch: only speed and memory here, a paused job may go on with the other number of cards in the middle of a round, a round
