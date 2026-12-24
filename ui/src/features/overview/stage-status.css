@@ -1,6 +1,0 @@
-.stage-tick { transform-origin: bottom; transform: scaleY(0.3); transition: opacity 400ms, transform 400ms; }
-.stage-front { transform: none; opacity: 1; box-shadow: 0 0 8px currentColor; }
-.stage-word { text-shadow: 0 0 18px color-mix(in oklab, currentColor 45%, transparent); }
-[data-theme="light"] .stage-word { text-shadow: none; }
-@keyframes stage-wave { 0%, 100% { transform: scaleY(0.18); } 45% { transform: scaleY(var(--high)); } 70% { transform: scaleY(calc(var(--high) * 0.45)); } }
-@media (prefers-reduced-motion: no-preference) { [data-wave] .stage-tick { animation: stage-wave 1.3s ease-in-out infinite; } }

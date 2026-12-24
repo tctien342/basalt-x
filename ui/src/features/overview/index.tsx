@@ -22,7 +22,7 @@ import { useShow } from "@/scene/show"
 import { FirstRequest, neverAsked } from "./first"
 import { FloatLog } from "./float-log"
 import { last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
-import { StageStatus } from "./stage-status"
+import { StageLine, StatusPanel } from "./stage-status"
 import { LossPanel, NamesPanel, TrainingLine } from "./training"
 
 export default function OverviewPage() {
@@ -40,7 +40,7 @@ export default function OverviewPage() {
   const lost = live ? null : <ErrorNote>Connection lost. These are the last readings; trying again every 2 seconds.</ErrorNote>
   // While a model is trained the page is about that: a LoRA takes the place of the slots, which cannot run, and of their speed; a pack keeps them.
   const lora = asleep && !show!.job.pack, pack = !!show?.job.pack && (asleep || !!show.card)
-  const now = show && (asleep || show.card) ? trainingReadings(show, frame, detail) : readings(frame), line = show ? <TrainingLine show={show} night={night} /> : <StageStatus frame={frame} live={live} className={wide ? "ml-2 @min-[34rem]:w-[40%] @min-[34rem]:max-w-80" : "mx-auto max-w-80"} />
+  const now = show && (asleep || show.card) ? trainingReadings(show, frame, detail) : readings(frame), line = show ? <TrainingLine show={show} night={night} /> : <StageLine frame={frame} live={live} />
   const names = pack ? detail?.trainer?.names ?? show!.job.progress?.names : null
   const requests = neverAsked(frame) && frame.engine.model ? <FirstRequest model={frame.engine.model} className="min-h-0" /> : <Recent requests={frame.requests} base={frame.engine.model} narrow />
   // A phone scrolls. From 1024 px everything stands on one screen around the picture, and only panels scroll.
@@ -50,7 +50,8 @@ export default function OverviewPage() {
         <div className="grid gap-4">
           {lost}
           <Readings now={now} />
-          <div data-stage className="h-96">{line}</div>
+          {asleep ? null : <StatusPanel frame={frame} />}
+          <div data-stage className="h-88">{line}</div>
           {lora ? <LossPanel job={show!.job} detail={detail} height={200} /> : null}
           {pack ? <NamesPanel names={names} count={show!.job.progress?.names} className="max-h-96" /> : null}
           {lora ? null : <Slots frame={frame} rest={asleep ? messageNow(night) : undefined} />}
@@ -70,16 +71,16 @@ export default function OverviewPage() {
       <div className="grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_14rem] gap-4 p-4 xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
         <div className="col-span-2 grid gap-3">{lost}<Readings now={now} open /></div>
         <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-16 [@media(max-height:55rem)]:gap-2.5">
+          {asleep ? null : <StatusPanel frame={frame} className="shrink-0" />}
           <RecentErrors className="shrink-0" />
           <Devices frame={frame} />
           <Experts frame={frame} />
           <Memory frame={frame} />
         </div>
         {lora ? null : <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow rest={asleep ? messageNow(night) : undefined} /></div>}
-        <div data-stage className={cn("@container relative cursor-grab active:cursor-grabbing", lora && "col-span-2")}>
+        <div data-stage className={cn("relative cursor-grab active:cursor-grabbing", lora && "col-span-2")}>
           {line}
-          {/* at the right of the words; those of a training stand in the middle, so there it is under them */}
-          <FloatLog className={cn("absolute top-24 right-0 max-h-14 w-[64%] max-w-104 @min-[34rem]:max-h-48 @min-[34rem]:w-[54%]", !show && "@min-[34rem]:top-2")} />
+          <FloatLog className={cn("absolute right-0 max-h-48 w-3/4 max-w-120", show ? "top-20" : "top-2")} />
         </div>
         {lora ? <LossPanel job={show!.job} detail={detail} height={124} className="col-span-2" /> : (
           <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
@@ -248,7 +249,7 @@ function Experts({ frame }: { frame: Frame }) {
     <Panel title="Experts" note={short > 0 ? `${percent(all, r.total)} fit on the cards` : "All fit on the cards"} className="shrink-0">
       <Meter className="h-2" total={Math.max(all, r.total)} label={`Room for ${int(r.card0)} experts on card 0 and ${int(r.card1)} on card 1, of ${int(r.total)}`} parts={parts} />
       <div className="mt-2.5"><Legend items={[...parts.map((x) => ({ ...x, value: int(x.value) })), ...(map?.tier?.includes(2) ? [{ label: "Used from RAM", className: "bg-ram" }] : [])]} /></div>
-      {map?.tier?.length ? <p className="lg:[@media(max-height:55rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more. The plates under them stand for the n-gram table (PLE), lit at the pace of its lookups.</p> : null}
+      {map?.tier?.length ? <p className="lg:[@media(max-height:64rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more. The plates under them stand for the n-gram table (PLE), lit at the pace of its lookups.</p> : null}
     </Panel>
   )
 }
