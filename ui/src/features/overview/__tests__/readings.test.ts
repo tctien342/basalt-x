@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import type { Frame } from "@/app/engine"
 import type { JobDetail } from "@/features/train/domain"
 import type { Show } from "@/scene/feed"
-import { acts, doing, goesOn, last60, messageNow, range, readings, room, smooth, trainingReadings } from "../readings"
+import { acts, doing, goesOn, last60, messageNow, range, readings, room, smooth, trainingNow, trainingReadings } from "../readings"
 
 const frame = (over: object) => ({ engine: {}, live: { state: "idle", slots: { active: 0, total: 4 } }, requests: [], experts_map: null, gaps: null, ...over }) as unknown as Frame
 
@@ -65,6 +65,15 @@ test("beside the engine its two speeds stay, and a pause has no time left", () =
   const f = frame({ live: { state: "generating", tok_s: 43, slots: { active: 1, total: 4 } } }), pack = { pack: true, progress: { step: 9, total: 41, eta_s: 600, names: { all: 36, learnt: 10 } } }
   expect(trainingReadings(show(pack, "lent"), f).map((r) => [r.label, r.value])).toEqual([["Generating", "43.0"], ["Reading prompts", "–"], ["Names memorised", "10"], ["Time left", "10 min"]])
   expect(row(trainingReadings(show({ ...pack, state: "paused" }, "engine"), f)[3])).toEqual(["Time left", "–", "", "Paused"])
+})
+test("the training is what goes on while the engine rests, and stands beside its work", () => {
+  const pack = { pack: true, state: "running", progress: { step: 0, tok_s: 150, total: 26, names: { all: 300, learnt: 75 } } }, works = frame({ live: { state: "generating", tok_s: 43, slots: { active: 1, total: 4 } }, slots: [{ state: "decoding", is_processing: true }] })
+  const of = (job: object, card: Show["card"], f = frame({})) => { const t = trainingNow(show(job, card), f); return [t.word, t.alone, t.busy, t.part] }
+  expect(of(pack, "lent")).toEqual(["Training", true, true, 0.25])
+  expect(of(pack, "lent", works)).toEqual(["Training", false, true, 0.25])
+  expect(of({ ...pack, progress: {} }, "lent")).toEqual(["Training starts", true, true, 0])
+  expect(of({ ...pack, state: "paused" }, "engine").slice(0, 3)).toEqual(["Training paused", true, false])
+  expect(trainingNow(show(pack, "lent"), frame({})).detail).toContain("Chats run on card 0")
 })
 test("what a message does and when a paused training goes on use the server's own settings", () => {
   const night = { start: "", end: "", tz: "", enabled: true, idle_min: 10, resume_after_s: 60 }

@@ -1,4 +1,4 @@
-/** The instrument of the status panel, on a 2D canvas: a dial with a ring for reading and one for writing around a core of basalt, and a scope that draws both as they go on. No React. */
+/** The instrument of the status panel, on a 2D canvas: a dial with a ring for reading, one for writing and one for a training around a core of basalt, and a scope that draws both as they go on. No React. */
 import type { Act } from "./readings"
 
 const TAU = Math.PI * 2
@@ -7,9 +7,9 @@ const INK: Ink[] = ["read", "ember", "ok", "warn", "err", "fg-3", "line-strong"]
 
 export function createInstrument(canvas: HTMLCanvasElement) {
   const c = canvas.getContext("2d")
-  let acts: readonly Act[] = [], ink = {} as Record<Ink, string>, last = 0, time = 0, turn = 0, tint: Ink = "fg-3"
+  let acts: readonly Act[] = [], job: Act | null = null, ink = {} as Record<Ink, string>, last = 0, time = 0, turn = 0, tint: Ink = "fg-3"
   // how strong each thing is shown, how far the read is, how fast the text is written: all glide
-  let read = 0, write = 0, part = 0, pace = 0, calm = 1
+  let read = 0, write = 0, part = 0, pace = 0, calm = 1, train = 0, learnt = 0
   const theme = () => { const css = getComputedStyle(canvas); ink = Object.fromEntries(INK.map((n) => [n, css.getPropertyValue(`--${n}`)])) as Record<Ink, string> }
   theme()
 
@@ -20,10 +20,11 @@ export function createInstrument(canvas: HTMLCanvasElement) {
     if (canvas.width !== Math.round(w * dpr)) canvas.width = Math.round(w * dpr)
     if (canvas.height !== Math.round(h * dpr)) canvas.height = Math.round(h * dpr)
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h)
-    const r = acts.find((a) => a.tone === "read"), e = acts.find((a) => a.tone === "ember"), main = acts[0]
-    read += ((r ? 1 : 0) - read) * slow; write += ((e ? 1 : 0) - write) * slow; calm += ((r || e ? 0 : 1) - calm) * slow
+    const r = acts.find((a) => a.tone === "read"), e = acts.find((a) => a.tone === "ember"), main = acts[0] ?? job
+    read += ((r ? 1 : 0) - read) * slow; write += ((e ? 1 : 0) - write) * slow; calm += ((r || e || job?.busy ? 0 : 1) - calm) * slow
+    train += ((job ? (job.busy ? 1 : 0.4) : 0) - train) * slow; learnt += ((job?.part ?? 0) - learnt) * slow
     part += ((r?.part ?? 0) - part) * slow; pace += (Math.min(1, e?.rate ?? 0) - pace) * slow
-    if (!still) { time += dt; turn += dt * (0.12 + 0.5 * read + 0.9 * write * pace) }
+    if (!still) { time += dt; turn += dt * (0.12 + 0.5 * read + 0.9 * write * pace + 0.25 * train) }
     tint = main?.tone === "neutral" || !main ? "fg-3" : main.tone
 
     // the dial: a ring of ticks that turns with the work, the read's way around it, the writing's speed inside
@@ -45,13 +46,17 @@ export function createInstrument(canvas: HTMLCanvasElement) {
     else { arc(R - 9.5, top, top + TAU * part, ink.read, read, 3.5, 7); arc(R - 9.5, top + TAU * part - 0.12, top + TAU * part, ink.read, read, 6, 10) }
     arc(R - 17, top, top + TAU * Math.max(0.04, pace), ink.ember, write * 0.55, 3, 5)
     arc(R - 17, turn * 4, turn * 4 + 0.5, ink.ember, write, 3.5, 9)
+    // a training: how much of it is done, and a light that goes round while it computes
+    arc(R - 22, 0, TAU, ink["line-strong"], 0.7 * train, 1)
+    arc(R - 22, top, top + TAU * learnt, ink.ok, train, 2.5, 6)
+    if (job?.busy) arc(R - 22, -turn * 3, -turn * 3 + 0.6, ink.ok, train * 0.8, 2.5, 8)
     // the core: a column of basalt seen from above, in the colour of what goes on
     const beat = still ? 0.6 : 0.5 + 0.5 * Math.sin(time * (calm > 0.5 ? 1.4 : 4 + 3 * pace)), hex = (size: number) => { c.beginPath(); for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU + Math.PI / 6 + turn * 0.2; c.lineTo(x + Math.cos(a) * size, y + Math.sin(a) * size) } c.closePath() }
     c.fillStyle = c.strokeStyle = c.shadowColor = ink[tint]; c.lineWidth = 1.2
-    c.globalAlpha = 0.9; hex(15); c.stroke()
-    c.globalAlpha = 0.28 + 0.5 * beat; c.shadowBlur = (6 + 10 * beat) * dpr; hex(8.5 + 2 * beat); c.fill(); c.shadowBlur = 0
+    c.globalAlpha = 0.9; hex(15 - 1.5 * train); c.stroke()
+    c.globalAlpha = 0.28 + 0.5 * beat; c.shadowBlur = (6 + 10 * beat) * dpr; hex(8.5 - train + 2 * beat); c.fill(); c.shadowBlur = 0
 
-    // the scope: it runs to the left; a read is a row of pulses, writing a wave as high as it is fast, at rest a heart that beats now and then
+    // the scope: it runs to the left; a read is a row of pulses, writing a wave as high as it is fast, a training a wave and its higher echo, at rest a heart that beats now and then
     const left = x + R + 12, wide = w - left, mid = y, tall = 30
     if (wide < 30) { c.globalAlpha = 1; return }
     c.lineWidth = 1; c.strokeStyle = ink["line-strong"]
@@ -68,9 +73,10 @@ export function createInstrument(canvas: HTMLCanvasElement) {
     const own = (n: number) => { const v = Math.sin(n * 91.7) * 4375.5; return v - Math.floor(v) }
     const bump = (q: number, at: number, size: number) => Math.exp(-(((q - at) / size) ** 2))
     if (calm > 0.02) trace(ink[tint], calm * 0.9, (q) => { const p = q % 130; return main?.tone === "ok" ? 4 * bump(p, 40, 5) - 5 * bump(p, 52, 2.5) + 22 * bump(p, 58, 3) - 9 * bump(p, 64, 3) + 5 * bump(p, 82, 7) : 1.5 * Math.sin(p / 130 * TAU) })
+    if (job?.busy) trace(ink.ok, train * (r || e ? 0.45 : 0.95), (q) => { const p = q % 150, swing = (at: number, size: number) => bump(p, at, size) * Math.sin((p - at) * 0.42 + 1.57); return 13 * swing(45, 13) - 25 * swing(92, 15) })
     trace(ink.read, read * 0.95, (q) => { const n = Math.floor(q / 13), p = q - n * 13; return p > 2 && p < 10.5 ? (0.25 + 0.75 * own(n)) * tall * 0.8 : 0 })
     trace(ink.ember, write, (q) => (0.3 + 0.7 * pace) * tall * 0.8 * (0.62 * Math.sin(q * 0.085) + 0.38 * Math.sin(q * 0.21 + 1.7)) * (0.55 + 0.45 * Math.sin(q * 0.017)))
     c.globalAlpha = 1
   }
-  return { draw, theme, update(now: readonly Act[]) { acts = now } }
+  return { draw, theme, update(now: readonly Act[], training: Act | null = null) { acts = now; job = training } }
 }

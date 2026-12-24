@@ -1,30 +1,13 @@
-/** The training on the Overview: the line at the picture, the loss of a LoRA, the names of a knowledge pack. */
-import { Link } from "react-router"
+/** The training on the Overview: the loss of a LoRA, the names of a knowledge pack. */
 import { cn } from "cn"
 
-import { Status } from "@/components/ui/badge"
 import { TimeChart } from "@/components/ui/chart"
 import { Legend } from "@/components/ui/meter"
 import { Panel } from "@/components/ui/panel"
-import { CARD_TEXT, computes, curve, MEMORISED, stateWord, type JobDetail, type Names, type NightWindow } from "@/features/train/domain"
+import { curve, MEMORISED, type JobDetail, type Names } from "@/features/train/domain"
 import { int, isNum, NONE } from "@/lib/format"
 import type { Show } from "@/scene/feed"
-import { goesOn, range, smooth } from "./readings"
-
-/** The words to the picture: what is trained, and what a message to the engine does now. */
-export function TrainingLine({ show, night }: { show: Show; night?: NightWindow }) {
-  const { job, card, over } = show, { word, tone, live } = stateWord(job.state, job.mode), loading = job.state === "running" && !computes(job.progress)
-  const more = over ? job.why && job.state === "failed" ? job.why : "" : card === "engine" ? (job.state === "paused" ? goesOn(night) : "") : card ? CARD_TEXT[card] : ""
-  return (
-    <div className="grid justify-items-center gap-0.5 px-2 text-center text-sm text-fg-2">
-      <p className="flex flex-wrap items-baseline justify-center gap-x-3">
-        <Status tone={tone} live={live}>{loading ? "Training starts" : over ? { done: "Training done", failed: "Training failed", stopped: "Training stopped" }[job.state as string] : word}</Status>
-        <Link to={`/models/training/${encodeURIComponent(job.id)}`} className="rounded-sm font-medium text-fg underline-offset-3 hover:underline">{job.name}</Link>
-      </p>
-      {more ? <p className={cn("max-w-120 text-pretty [overflow-wrap:anywhere]", job.state === "failed" ? "text-err" : "text-fg-3")}>{more}</p> : null}
-    </div>
-  )
-}
+import { range, smooth } from "./readings"
 
 export function LossPanel({ job, detail, height, className }: { job: Show["job"]; detail?: JobDetail; height: number; className?: string }) {
   const lines = curve(detail?.metrics), known = lines.train.filter(isNum), held = lines.eval.some(isNum), axis = range([...lines.train, ...lines.eval])

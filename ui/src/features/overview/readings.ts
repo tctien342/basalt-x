@@ -2,7 +2,7 @@
 import type { MetricsRequest } from "@/api/types"
 import { waiting, type Frame } from "@/app/engine"
 import type { Tone } from "@/components/ui/badge"
-import { computes, loss, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
+import { CARD_TEXT, computes, loss, stateWord, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
 import { ago, aliasName, clock, duration, fixed, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { clientRequests, noneListed } from "@/lib/requests"
 import type { Show } from "@/scene/feed"
@@ -85,6 +85,17 @@ export function acts(f: Frame, now = Date.now() / 1000): Act[] {
   }
   if (write) out.push({ word: "Writing", tone: "ember", busy: true, ...(isNum(f.live.tok_s) && f.live.tok_s > 0 ? { figure: fixed(f.live.tok_s, 0), unit: "tok/s" } : {}), rate: (f.live.tok_s ?? 0) / 120, detail: [several(write, "answer"), ...rest].filter(Boolean).join(" · ") })
   return out
+}
+
+/** The training as one of the things that go on. `alone`: the engine itself is at rest, so the training is what there is to say. */
+export interface Training extends Act { id: string; name: string; alone: boolean }
+export function trainingNow(show: Show, f: Frame, night?: NightWindow): Training {
+  const { job, card, over } = show, p = job.progress, { word, tone, live } = stateWord(job.state, job.mode), n = p?.names
+  const said = over ? ({ done: "Training done", failed: "Training failed", stopped: "Training stopped" } as Record<string, string>)[job.state] ?? word
+    : job.state === "running" && !computes(p) ? "Training starts" : job.state === "paused" ? "Training paused" : word
+  const detail = over ? (job.state === "failed" ? job.why ?? "" : "") : card === "engine" ? (job.state === "paused" ? goesOn(night) : "") : card ? CARD_TEXT[card] : ""
+  const part = job.pack ? (n?.all ? n.learnt / n.all : 0) : isNum(p?.step) && p?.total ? p.step / p.total : 0
+  return { id: job.id, name: job.name, word: said, tone, busy: !over && !!live, detail, part, alone: ["Ready", "Asleep"].includes(doing(f).word) }
 }
 
 /** The four readings of a training. Beside a running engine the first two stay the engine's. Nothing is said that the server does not send. */

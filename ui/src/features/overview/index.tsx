@@ -23,7 +23,7 @@ import { FirstRequest, neverAsked } from "./first"
 import { FloatLog } from "./float-log"
 import { last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
 import { StageLine, StatusPanel } from "./stage-status"
-import { LossPanel, NamesPanel, TrainingLine } from "./training"
+import { LossPanel, NamesPanel } from "./training"
 
 export default function OverviewPage() {
   const { frame, status, live } = useEngine(), wide = useMediaQuery("(min-width: 64rem)")
@@ -40,7 +40,7 @@ export default function OverviewPage() {
   const lost = live ? null : <ErrorNote>Connection lost. These are the last readings; trying again every 2 seconds.</ErrorNote>
   // While a model is trained the page is about that: a LoRA takes the place of the slots, which cannot run, and of their speed; a pack keeps them.
   const lora = asleep && !show!.job.pack, pack = !!show?.job.pack && (asleep || !!show.card)
-  const now = show && (asleep || show.card) ? trainingReadings(show, frame, detail) : readings(frame), line = show ? <TrainingLine show={show} night={night} /> : <StageLine frame={frame} live={live} />
+  const now = show && (asleep || show.card) ? trainingReadings(show, frame, detail) : readings(frame), line = asleep ? null : <StageLine frame={frame} live={live} />
   const names = pack ? detail?.trainer?.names ?? show!.job.progress?.names : null
   const requests = neverAsked(frame) && frame.engine.model ? <FirstRequest model={frame.engine.model} className="min-h-0" /> : <Recent requests={frame.requests} base={frame.engine.model} narrow />
   // A phone scrolls. From 1024 px everything stands on one screen around the picture, and only panels scroll.
@@ -50,7 +50,7 @@ export default function OverviewPage() {
         <div className="grid gap-4">
           {lost}
           <Readings now={now} />
-          {asleep ? null : <StatusPanel frame={frame} />}
+          <StatusPanel frame={frame} show={show} night={night} />
           <div data-stage className="h-88">{line}</div>
           {lora ? <LossPanel job={show!.job} detail={detail} height={200} /> : null}
           {pack ? <NamesPanel names={names} count={show!.job.progress?.names} className="max-h-96" /> : null}
@@ -71,7 +71,7 @@ export default function OverviewPage() {
       <div className="grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_14rem] gap-4 p-4 xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
         <div className="col-span-2 grid gap-3">{lost}<Readings now={now} open /></div>
         <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-16 [@media(max-height:55rem)]:gap-2.5">
-          {asleep ? null : <StatusPanel frame={frame} className="shrink-0" />}
+          <StatusPanel frame={frame} show={show} night={night} className="shrink-0" />
           <RecentErrors className="shrink-0" />
           <Devices frame={frame} />
           <Experts frame={frame} />
@@ -80,7 +80,7 @@ export default function OverviewPage() {
         {lora ? null : <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow rest={asleep ? messageNow(night) : undefined} /></div>}
         <div data-stage className={cn("relative cursor-grab active:cursor-grabbing", lora && "col-span-2")}>
           {line}
-          <FloatLog className={cn("absolute right-0 max-h-48 w-3/4 max-w-120", show ? "top-20" : "top-2")} />
+          <FloatLog className="absolute top-2 right-0 max-h-48 w-3/4 max-w-120" />
         </div>
         {lora ? <LossPanel job={show!.job} detail={detail} height={124} className="col-span-2" /> : (
           <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
