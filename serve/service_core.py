@@ -386,7 +386,8 @@ class ServiceCore:
         """The mode a request with this sampling (its alias's defaults in it) runs in; None for an engine without modes."""
         if not (getattr(self.engine, "info", None) or {}).get("modes"):
             return None
-        return (sampling or {}).get("quality_mode") or QUALITY_MODES[int(self.engine_settings.stored.get("quality-mode", 0))]
+        own = int(self.engine_settings.stored.get("quality-mode", 0))
+        return (sampling or {}).get("quality_mode") or next((m for m, n in QUALITY_MODES.items() if n == own), "quality")
 
     def request_context(self) -> int:
         """The context this request's alias may reach: the engine's, capped by its RoPE profile (the engine's own when the

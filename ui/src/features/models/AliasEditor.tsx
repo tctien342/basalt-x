@@ -219,7 +219,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                       const { quality_mode: _, ...rest } = draft.defaults
                       set({ defaults: e.target.value ? { ...rest, quality_mode: e.target.value } : rest })
                     }}>
-                      <option value="">As the engine is set</option><option value="quality">Quality</option><option value="balance">Balance</option><option value="performance">Performance</option>
+                      <option value="">As the engine is set</option><option value="quality">Quality</option><option value="performance">Performance</option>
                     </Select>
                   )}
                 </Field>

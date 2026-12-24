@@ -118,7 +118,7 @@ def _schemas() -> dict:
                 "json_schema": {"type": "object"}},
                 "description": "`json_object` and `json_schema` are held to their schema by the engine's grammar"},
             "reasoning_effort": {"type": "string", "description": "the model's effort tiers, highest first in `/v1/models`' `reasoning.supported_efforts`; `none` or `minimal` leaves thinking off"},
-            "quality_mode": {"type": "string", "enum": ["quality", "balance", "performance"], "description": "Basalt's own: how much the engine may leave out to answer faster; the alias's, then the engine's setting when absent"},
+            "quality_mode": {"type": "string", "enum": ["quality", "performance"], "description": "Basalt's own: `performance` lets the engine leave out light experts that no card holds, to answer faster; the alias's, then the engine's setting when absent"},
             "thinking": {"type": "boolean", "description": "Basalt's own: the thinking switch a request names"},
             "thinking_temperature": {"type": "number", "description": "Basalt's own: the thinking block's sampling"},
             "session_id": {"type": "string", "description": "Basalt's own: the conversation the request continues"},

@@ -13,7 +13,7 @@ import { parse, toolLine } from "./words"
 import { step, type Way } from "./way"
 
 export const EFFORTS = ["max", "high", "medium", "low", "none"]
-export const MODES = ["quality", "balance", "performance"]
+export const MODES = ["quality", "performance"]
 export const DEFAULT_TEMP = 0.7
 export const MAX_ROUNDS = 12
 const MAX_MSGS = 200, RENDER_MS = 50
