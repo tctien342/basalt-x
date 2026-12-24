@@ -93,12 +93,20 @@ export interface JobDetail extends Omit<Summary, "versions" | "data"> {
   log_tail?: string | string[] | null
 }
 
+/** The trainer's `each` stands beside its `names`, and comes a whole round before them: here the names have it, counted by it until then. */
+function withNames(t: (State & { each?: Taught[] }) | null): State | null {
+  if (!t?.each?.length || t.names?.each) return t
+  return { ...t, names: { ...(t.names ?? { all: t.each.length, learnt: t.each.filter((n) => n.learnt).length }), each: t.each } }
+}
+/** The trainer computes: its speed is known from the first batch on, the step only once it is made, which takes a large pack ten minutes. */
+export const computes = (p: Progress | null | undefined): boolean => !!p?.step || (p?.tok_s ?? 0) > 0
+
 /** The answer's `state` is the job's state word, or the trainer's state file under the same name; both are read. */
 export function jobDetail(raw: unknown): JobDetail {
   const r = (raw ?? {}) as Record<string, unknown>
   const file = r.state && typeof r.state === "object" ? (r.state as State) : null
   const state = (file ? r.job_state ?? (file.phase === "training" || file.phase === "loading" ? "running" : file.phase) : r.state) as JobState
-  return { ...(r as unknown as JobDetail), state, trainer: file ?? (r.trainer as State | null) ?? null, versions: Array.isArray(r.versions) ? (r.versions as Version[]) : [] }
+  return { ...(r as unknown as JobDetail), state, trainer: withNames(file ?? (r.trainer as State | null) ?? null), versions: Array.isArray(r.versions) ? (r.versions as Version[]) : [] }
 }
 
 /* ---- states ---- */

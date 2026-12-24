@@ -1,6 +1,6 @@
 /** What the 3D picture shows, worked out from one engine frame. */
 import type { Frame } from "@/app/engine"
-import type { JobDetail, Overview, Runner, Summary } from "@/features/train/domain"
+import { computes, type JobDetail, type Overview, type Runner, type Summary } from "@/features/train/domain"
 import type { Stream } from "./scene"
 import type { Training, TrainingMode } from "./training"
 
@@ -74,11 +74,11 @@ export function createFollower() {
   }
 }
 
-/** What the picture shows of it. Before the first step the trainer is still loading. */
+/** What the picture shows of it. Until the trainer computes it is still loading. */
 export function training(show: Show | null, trainer?: JobDetail["trainer"]): Training | null {
   if (!show) return null
   const { job, card, over } = show, p = job.progress, step = p?.step ?? 0, total = p?.total ?? 0, names = trainer?.names ?? p?.names
-  const mode: TrainingMode = over ? (job.state as "done" | "failed" | "stopped") : job.state === "evaluating" ? "test" : job.state !== "running" || card === "engine" || card === "returning" ? "rest" : step > 0 ? "learn" : "start"
+  const mode: TrainingMode = over ? (job.state as "done" | "failed" | "stopped") : job.state === "evaluating" ? "test" : job.state !== "running" || card === "engine" || card === "returning" ? "rest" : computes(p) ? "learn" : "start"
   return {
     kind: job.pack ? "pack" : "lora", mode, step, done: mode === "test" ? 1 : total > 0 ? Math.min(1, step / total) : 0,
     // a trainer that only counts its names gets cells without their names

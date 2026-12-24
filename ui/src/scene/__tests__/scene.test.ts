@@ -67,6 +67,8 @@ test("the picture says loading, learning, resting and trying apart", () => {
   expect(training(null)).toBeNull()
   expect(of({})).toEqual(["lora", "start", 0])
   expect(of({ progress: { step: 42, total: 168 } })).toEqual(["lora", "learn", 0.25])
+  expect(of({ pack: true, progress: { step: 0, total: 26, tok_s: 184 } }, { card: "lent" })).toEqual(["pack", "learn", 0])   // its first round takes ten minutes
+  expect(of({ pack: true, progress: { step: 0, total: 26, tok_s: 0 } }, { card: "lent" })).toEqual(["pack", "start", 0])
   expect(of({ state: "pausing", progress: { step: 42, total: 168 } })).toEqual(["lora", "rest", 0.25])
   expect(of({ state: "evaluating" })).toEqual(["lora", "test", 1])
   expect(of({ pack: true, progress: { step: 4, total: 40 } }, { card: "lent" })).toEqual(["pack", "learn", 0.1])

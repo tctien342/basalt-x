@@ -2,7 +2,7 @@
 import type { MetricsRequest } from "@/api/types"
 import { waiting, type Frame } from "@/app/engine"
 import type { Tone } from "@/components/ui/badge"
-import { loss, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
+import { computes, loss, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
 import { ago, aliasName, clock, duration, fixed, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { clientRequests, noneListed } from "@/lib/requests"
 import type { Show } from "@/scene/feed"
@@ -89,19 +89,19 @@ export function acts(f: Frame, now = Date.now() / 1000): Act[] {
 
 /** The four readings of a training. Beside a running engine the first two stay the engine's. Nothing is said that the server does not send. */
 export function trainingReadings(show: Show, f: Frame, detail?: JobDetail): Reading[] {
-  const { job, card } = show, p = job.progress, started = !!p?.step, moving = job.state === "running" && started
+  const { job, card } = show, p = job.progress, started = !!p?.step, moving = job.state === "running" && started, early = computes(p) ? `In the first ${job.pack ? "round" : "step"}` : "Loading the model"
   const left: Reading = {
     label: "Time left", value: moving ? timeLeft(p?.eta_s) : NONE, dim: !moving,
-    note: !moving ? (job.state === "running" ? "Known after the first step" : "Paused") : job.pack ? "At most: it ends once all are memorised" : isNum(p?.eta_s) ? `Ends about ${clock(Date.now() / 1000 + p.eta_s).replace(/:\d\d$/, "")}` : "",
+    note: !moving ? (job.state === "running" ? (job.pack ? "Known after the first round" : "Known after the first step") : "Paused") : job.pack ? "At most: it ends once all are memorised" : isNum(p?.eta_s) ? `Ends about ${clock(Date.now() / 1000 + p.eta_s).replace(/:\d\d$/, "")}` : "",
   }
   const first = detail?.metrics?.train?.[0]?.[1], fell = isNum(first) && isNum(p?.loss) ? first - p.loss : null
   const ofLoss: Reading = {
     label: "Loss", value: loss(p?.loss), dim: !started,
-    note: !started ? "Loading the model" : fell === null || p!.step! < 2 ? (job.pack ? "Mean over all names" : "") : `${fell >= 0 ? "Down" : "Up"} ${loss(Math.abs(fell))} from ${loss(first)} at the start`,
+    note: !started ? early : fell === null || p!.step! < 2 ? (job.pack ? "Mean over all names" : "") : `${fell >= 0 ? "Down" : "Up"} ${loss(Math.abs(fell))} from ${loss(first)} at the start`,
   }
   if (job.pack) {
-    const n = p?.names, open = n ? n.all - n.learnt : 0
-    const learnt: Reading = { label: "Names memorised", tone: "text-ok", value: n ? int(n.learnt) : NONE, unit: n ? `of ${int(n.all)}` : undefined, dim: !n, note: !n ? (started ? "Not sent by this trainer" : "Loading the model") : open ? `${int(open)} still open` : "All of them" }
+    const n = p?.names ?? detail?.trainer?.names, open = n ? n.all - n.learnt : 0
+    const learnt: Reading = { label: "Names memorised", tone: "text-ok", value: n ? int(n.learnt) : NONE, unit: n ? `of ${int(n.all)}` : undefined, dim: !n, note: !n ? (started ? "Not sent by this trainer" : early) : open ? `${int(open)} still open` : "All of them" }
     return card ? [...readings(f).slice(0, 2), learnt, left]
       : [learnt, ofLoss, { label: "Round", value: started ? int(p?.step) : NONE, unit: isNum(p?.total) ? `of ${int(p.total)}` : undefined, dim: !started, note: started ? "At most" : "None yet" }, left]
   }

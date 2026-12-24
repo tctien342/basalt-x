@@ -6,14 +6,14 @@ import { Status } from "@/components/ui/badge"
 import { TimeChart } from "@/components/ui/chart"
 import { Legend } from "@/components/ui/meter"
 import { Panel } from "@/components/ui/panel"
-import { CARD_TEXT, curve, MEMORISED, stateWord, type JobDetail, type Names, type NightWindow } from "@/features/train/domain"
+import { CARD_TEXT, computes, curve, MEMORISED, stateWord, type JobDetail, type Names, type NightWindow } from "@/features/train/domain"
 import { int, isNum, NONE } from "@/lib/format"
 import type { Show } from "@/scene/feed"
 import { goesOn, range, smooth } from "./readings"
 
 /** The words to the picture: what is trained, and what a message to the engine does now. */
 export function TrainingLine({ show, night }: { show: Show; night?: NightWindow }) {
-  const { job, card, over } = show, { word, tone, live } = stateWord(job.state, job.mode), loading = job.state === "running" && !job.progress?.step
+  const { job, card, over } = show, { word, tone, live } = stateWord(job.state, job.mode), loading = job.state === "running" && !computes(job.progress)
   const more = over ? job.why && job.state === "failed" ? job.why : "" : card === "engine" ? (job.state === "paused" ? goesOn(night) : "") : card ? CARD_TEXT[card] : ""
   return (
     <div className="grid justify-items-center gap-0.5 px-2 text-center text-sm text-fg-2">
@@ -60,7 +60,7 @@ export function NamesPanel({ names, count, className }: { names?: Names | null; 
           ))}
           <li className="col-span-full px-4 py-1 text-pretty text-fg-3">{MEMORISED}.</li>
         </ul>
-      ) : <p className="px-4 pt-1 text-sm text-pretty text-fg-3">{names ? "This trainer only counts its names." : "The names appear with the first round."}</p>}
+      ) : <p className="px-4 pt-1 text-sm text-pretty text-fg-3">{names ? "This trainer only counts its names." : "The names appear once the model is loaded."}</p>}
     </Panel>
   )
 }

@@ -8,6 +8,10 @@ describe("training jobs", () => {
     expect(jobDetail({ state: "paused", versions: 2 })).toMatchObject({ state: "paused", versions: [], trainer: null })
     expect(jobDetail({ state: { phase: "training", step: 4 }, versions: [] })).toMatchObject({ state: "running", trainer: { step: 4 } })
     expect(jobDetail({ job_state: "queued", state: { phase: "paused" } }).state).toBe("queued")
+    // as the trainer sends a pack's names: in its first round without their count
+    const each = [{ name: "x", learnt: true }, { name: "y", learnt: false }]
+    expect(jobDetail({ state: "running", versions: [], trainer: { step: 0, each } }).trainer?.names).toMatchObject({ all: 2, learnt: 1, each })
+    expect(jobDetail({ state: "running", versions: [], trainer: { step: 3, names: { all: 9, learnt: 4 }, each } }).trainer?.names).toMatchObject({ all: 9, learnt: 4, each })
   })
   it("offers the setup only before the first run, and pause only while it runs", () => {
     expect(isSetup({ state: "ready", versions: 0 })).toBe(true)
