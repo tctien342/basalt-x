@@ -329,7 +329,7 @@ def alias_protection(reg: dict, name: str) -> str | None:
         return f"a {al.get('status') or 'not served'} alias"
     if al.get("hidden") and al.get("status") != "testing":     # a hidden live alias (internal/canary); testing aliases stay editable
         return "a hidden alias"
-    if al.get("routing_mode") in ("internal", "auto", "fallback") or not (al.get("adapters") or al.get("generated")):
+    if al.get("routing_mode") in ("internal", "auto", "fallback"):
         return "a base/internal alias"
     return None
 

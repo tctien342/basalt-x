@@ -115,8 +115,9 @@ void copy_f32_wide(float* dst, const float* src, int64_t n, void* stream);
 /// Gather rows: dst16[i, :] = x16[src[i], :] (n rows of `width` BF16).
 void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int64_t n, int64_t width, void* stream);
 /// bo[t, :] = shared[t, :] * sigmoid(sg[t]) + sum_j w[t, j] * D[slot[t, j], :] over the k picks
+/// (rows [sum0, sum1) of D excepted: their weighted sum is given in their place, token t's at row sum0 + t)
 void moe_combine(const float* D, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
-                 int64_t T, int64_t k, void* stream);
+                 int64_t T, int64_t k, void* stream, int64_t sum0 = 0, int64_t sum1 = 0);
 /// bo[t, :] = routed[t, :] + shared[t, :] * sigmoid(sg[t]): the routed sum the fused down product accumulated
 /// moe_combine over BF16 slot rows D16 (k 8 or 10)
 void moe_combine16(const uint16_t* D16, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,

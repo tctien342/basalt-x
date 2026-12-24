@@ -1,5 +1,6 @@
 #pragma once
 
+#include "basalt/model/beside.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "stream_copy.hpp"
@@ -77,7 +78,9 @@ struct Prefill::Run {
     // the slot's adapter has routed-expert modules (anywhere in the model, so every stage chunks alike): chunks of at most stream_all_min() - 1
     // rows, the staged MMQ walk, whose buffers every layout holds (expert_xlora.cpp)
     const bool xl_on = owner.lora_ != 0 && (owner.lora_ & xl_mask(0, g.n_layers)) != 0;
-    const int64_t tcap = xl_on ? std::min<int64_t>(m.T, stream_all_min() - 1) : m.T;
+    const bool two_chunks = m.pp && m.peer_share && m.link_cost > 0 && !looped && !multi() && !owner.decision_moe_ && !basalt::model::beside_worker() &&
+                            n >= stream_all_min() && n <= std::min(m.T, kTwoChunksMax) && (n + 1) / 2 <= m.pp->T_max;
+    const int64_t tcap = xl_on ? std::min<int64_t>(m.T, stream_all_min() - 1) : two_chunks ? (n + 1) / 2 : m.T;
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
     const int remote_device = m.ring_peer ? m.ring_peer->device() : m.remote_dev;
     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
@@ -191,8 +194,11 @@ struct Prefill::Run::Chunk {
     // `used` event recorded), so the copy stream never waits on an event that is not queued yet
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
     const bool stream_all = m.ring > STAGE && T >= stream_all_min() && m.src != nullptr;
-    // the peer takes the rows of a routed-only chunk up to its buffers' size
-    PeerPrefill* const ppc = m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max ? m.pp.get() : nullptr;
+    // the peer takes the rows of a routed-only chunk up to its buffers' size; past kPeerSlowRows only with the
+    // link cost (a live setting: without it the rows come back unsummed) and not beside the decode windows
+    PeerPrefill* const ppc = m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max &&
+                                     (T <= kPeerSlowRows || (m.link_cost > 0 && !basalt::model::beside_worker()))
+                                 ? m.pp.get() : nullptr;
     std::vector<StreamEntry> seq;
     std::vector<size_t> seq_start;
     size_t consumed = 0;

@@ -436,6 +436,8 @@ class Schedule(Base):
         time.sleep(0.5)
         self.assertEqual([self.get(i)["state"] for i in (first, second)], ["queued", "queued"])
         self.assertEqual(self.center.overview()["runner"]["why"], "waiting for the night window")
+        told = self.center.overview()["jobs"][0]["data"]                                          # enough for the way in small
+        self.assertEqual((sorted(told), told["source"], told["blocks"], told["rows"] > 0), (["blocks", "rows", "source", "tests"], self.get(first)["data"]["source"], 0, True))
         now[0] = "23:30"
         self.wait_state(second, "done")
         self.wait_state(first, "done")
@@ -512,6 +514,13 @@ class Data(unittest.TestCase):
         got = data.prepare(self.tmp, rows, {"messages": "messages"}, **args)
         read = lambda name: store.read_lines(self.tmp / name)
         return got, read("train.jsonl"), read("eval.jsonl")
+
+    def test_a_gain_that_can_be_chance_is_not_called_proven(self):
+        said = lambda win, tie, loss: evaluate.recommend({"win": win, "tie": tie, "loss": loss, "n": win + tie + loss, "ci": evaluate.interval(win, tie, win + tie + loss)}, [])
+        self.assertRegex(said(24, 11, 5), "^Publish: ")
+        self.assertRegex(said(14, 11, 9), "^Not proven: .* may tell")
+        self.assertRegex(said(9, 11, 14), "^Not proven: .* Do not publish")
+        self.assertRegex(said(5, 11, 24), "^Do not publish: ")
 
     def test_bad_rows_are_dropped_and_counted_and_the_split_does_not_leak(self):
         def chat(q, a, **extra):

@@ -1,10 +1,11 @@
 import { lazy, Suspense, type ReactNode } from "react"
-import { createHashRouter, Navigate, RouterProvider, useLocation } from "react-router"
+import { createHashRouter, Navigate, RouterProvider, useLocation, useRouteError } from "react-router"
 
 import { Page } from "@/app/page"
 import { OLD_ROUTES } from "@/app/routes"
 import { Shell } from "@/app/shell"
-import { Empty, Skeleton } from "@/components/ui/panel"
+import { Button } from "@/components/ui/button"
+import { Empty, ErrorNote, Skeleton } from "@/components/ui/panel"
 import OverviewPage from "@/features/overview"
 
 const RequestsPage = lazy(() => import("@/features/requests"))
@@ -21,9 +22,21 @@ function Unknown() {
   return <Page title="Not found"><Empty title="There is no page here">Pick one from the menu.</Empty></Page>
 }
 
+/** Also what an open page meets after a new release: its older files are gone, and reading it anew brings the new ones. */
+function Broken() {
+  const error = useRouteError()
+  return (
+    <Page title="This page stopped">
+      <ErrorNote action={<Button size="sm" onClick={() => location.reload()}>Load it again</Button>}>{error instanceof Error ? error.message : String(error)}</ErrorNote>
+      <p className="mt-3 text-fg-2">The engine is not affected. The other pages still work.</p>
+    </Page>
+  )
+}
+
 const router = createHashRouter([{
   path: "/", element: <Shell />,
-  children: [
+  // an error stays in its page: the menu around it goes on working
+  children: [{ errorElement: <Broken />, children: [
     { index: true, element: <OverviewPage /> },
     { path: "requests/:id?", element: later(<RequestsPage />) },
     { path: "notes/:category?/:note?", element: later(<NotesPage />) },
@@ -31,7 +44,7 @@ const router = createHashRouter([{
     { path: "chat", element: later(<ChatPage />) },
     { path: "engine/:section?", element: later(<EnginePage />) },
     { path: "*", element: <Unknown /> },
-  ],
+  ] }],
 }])
 
 // not as a transition: the engine's frames keep React busy, and a page change would wait behind them

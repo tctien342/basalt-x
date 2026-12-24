@@ -1,5 +1,6 @@
 /** Training jobs as the pages read and write them (the server's /v1/train). No React here. */
-import type { Counts, Script } from "@/features/script/domain"
+import { every, type Counts, type Script } from "@/features/script/domain"
+import type { Stage } from "@/features/script/Way"
 import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
@@ -13,6 +14,8 @@ export interface Summary {
   id: string; name: string; about: string; state: JobState; progress?: Progress | null
   /** It trains a knowledge pack: its rows come from a source, its settings from the trainer. */
   pack?: boolean
+  /** How far its data are; not sent by an older server. */
+  data?: { source: string; rows: number | null; blocks: number; tests: number }
   versions: number; adapter: string | null; mode?: "now" | "night" | null; created?: number | string | null; updated?: number | string | null; why?: string | null
 }
 export interface Runner { state: "idle" | "training" | "waiting"; job: string | null; why: string | null; card?: "engine" | "lent" | "returning" | null }
@@ -37,7 +40,7 @@ export interface Defaults { config: TrainConfig; settings: Setting[]; server_set
 export interface Plan { parts: string[]; steps: number | null; tokens: number | null; seconds: number | null; tok_s: number | null; measured?: boolean; warnings: { key: string; message: string }[] }
 
 /** Which column holds what: a column of chat messages, or a prompt column and an answer column. */
-export interface Mapping { messages?: string; user?: string; assistant?: string; system?: string }
+export interface Mapping { messages?: string; user?: string; /** What the prompt is about: it stands behind it. */ input?: string; assistant?: string; system?: string }
 export type Source = "hf" | "upload" | "none"
 /** What a dataset's card says about how its rows were made (serve/train/origin.py). */
 export interface Origin { kind: "human" | "model" | "mixed" | "unknown"; models?: string[]; quote?: string | null; claude?: "made" | "named" | null; /** The models that the owner's script asked for the rows; `card`: the kind without them. */ script?: string[]; card?: Origin["kind"] }
@@ -61,6 +64,7 @@ export interface DataInfo {
   source?: Source | "mix"; sources?: SetSource[]; written_by?: string; synthetic?: number | null; licence?: string | null; origin?: Origin | null; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
   script?: Script | null; prepared?: (Counts & { sha: string }) | null
   columns?: string[]; mapping?: Mapping | null; mapping_guess?: Mapping | null; limit?: number | null; eval_share?: number | null
+  /** Of an upload: the rows of the file. */ raw_rows?: number | null
   rows?: number | null; train?: number | null; eval?: number | null; tokens?: number | null; train_tokens?: number | null
   histogram?: [number, number][] | null; issues?: (Issue | string)[] | null; preview?: Record<string, unknown>[] | null
 }
@@ -78,7 +82,7 @@ export interface Report {
 export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null; trained?: { config: Partial<TrainConfig>; parts: string[] } | null }
 export interface State extends Progress { phase?: string; total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
 /** GET /v1/train/jobs/ID: the summary with its details. `state` stays the job's state; the trainer's own file is `trainer`. */
-export interface JobDetail extends Omit<Summary, "versions"> {
+export interface JobDetail extends Omit<Summary, "versions" | "data"> {
   config: TrainConfig
   plan?: Plan | null
   data?: DataInfo | null
@@ -148,6 +152,22 @@ export function verbsOf(state: string, mode?: string | null): Verb[] {
   }
 }
 
+/* ---- the night's hours ---- */
+
+/** Minutes that a time zone is ahead of UTC now; the viewer's own without a name, or with one that this browser does not know. */
+function ahead(tz?: string): number {
+  const now = Math.floor(Date.now() / 60_000) * 60_000, own = -new Date(now).getTimezoneOffset()
+  if (!tz) return own
+  try {
+    const at = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(now).map((x) => [x.type, Number(x.value)]))
+    return (Date.UTC(at.year, at.month - 1, at.day, at.hour, at.minute) - now) / 60_000
+  } catch { return own }
+}
+const shifted = (time: string, by: number) => { const [h, m] = time.split(":").map(Number), t = (((h * 60 + m + by) % 1440) + 1440) % 1440; return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}` }
+/** An hour of the server's, such as 23:00, on the viewer's clock; and one of theirs on the server's. */
+export const toOwn = (time: string, tz: string, own?: string) => shifted(time, ahead(own) - ahead(tz))
+export const fromOwn = (time: string, tz: string, own?: string) => shifted(time, ahead(tz) - ahead(own))
+
 /* ---- numbers ---- */
 
 export const when = (v: number | string | null | undefined): number | null => {
@@ -178,7 +198,7 @@ export function curve(metrics: JobDetail["metrics"], points = 400): Curve {
 /** The card's word on who made the rows, in one phrase. */
 export function originText(o: Origin | null | undefined): string {
   if (!o) return "origin not recorded"
-  if (o.script) return `${originText({ ...o, kind: o.card ?? "unknown", script: undefined })}; your script put answers of ${o.script.join(" and ")} into ${o.kind === "model" ? "its rows" : "some rows"}`
+  if (o.script) return `${originText({ ...o, kind: o.card ?? "unknown", script: undefined })}; your code blocks put answers of ${o.script.join(" and ")} into ${o.kind === "model" ? "its rows" : "some rows"}`
   if (o.kind === "unknown") return "origin unknown: its card does not say how it was made"
   const models = o.models?.length ? o.models.join(", ") : "a model"
   return o.kind === "human" ? "written by people, its card says" : o.kind === "model" ? `made by ${models}, its card says` : `made by people and ${models}, its card says`
@@ -226,6 +246,11 @@ export function guessMapping(columns: string[], guess?: Mapping | null): Mapping
   if (messages) return { messages }
   return { user: find("prompt", "instruction", "question", "input", "user") ?? columns[0], assistant: find("response", "output", "answer", "completion", "assistant") ?? columns[1], system: find("system") }
 }
+/** The columns that nothing is made of, and of these the one that looks like the text a prompt is about. */
+export function unused(columns: string[], used: (string | undefined)[]): { names: string[]; about?: string } {
+  const names = columns.filter((c) => !used.includes(c))
+  return { names, about: names.find((c) => /^(context|passage|input|document|article|paragraph|background|source_text|reference)s?$/i.test(c)) }
+}
 export const mappingReady = (m: Mapping): boolean => !!(m.messages || (m.user && m.assistant && m.user !== m.assistant))
 
 /** "a1 b2" from the server's field errors, else its message. */
@@ -272,6 +297,35 @@ export function planText(plan: Plan): string {
 export function asTurns(row: Record<string, unknown>, m: Mapping): Record<string, unknown> {
   if (m.messages) return Array.isArray(row[m.messages]) ? { messages: row[m.messages] } : { [m.messages]: row[m.messages] }
   const turn = (role: string, column: string | undefined) => (column ? [{ role, content: row[column] ?? "" }] : [])
-  return { messages: [...turn("system", m.system), ...turn("user", m.user), ...turn("assistant", m.assistant)] }
+  return { messages: [...turn("system", m.system), ...(m.user ? [{ role: "user", content: [row[m.user], m.input ? row[m.input] : ""].filter((v) => typeof v !== "string" || v.trim()).map(String).join("\n\n") }] : []), ...turn("assistant", m.assistant)] }
 }
 export const ACCEPTED = [".jsonl", ".json", ".csv", ".parquet", ".txt"]
+
+/** A job that never ran has nothing to count, plot or test. */
+export function hasRun(job: JobDetail): boolean {
+  const lines = curve(job.metrics)
+  return ["running", "evaluating", "pausing"].includes(job.state) || (job.trainer?.step ?? job.progress?.step) != null || lines.steps.length > 0 || job.versions.length > 0
+}
+
+/** The same way for a row of the list, from what the overview tells. */
+export function shortWay(job: Summary): Pick<Stage, "id" | "name" | "tone" | "live">[] {
+  const d = job.data, word = stateWord(job.state, job.mode), tone = (on: unknown) => (on ? "ok" : "neutral") as Tone, begun = !["draft", "preparing", "ready"].includes(job.state)
+  return [{ id: "data", name: "Data", tone: tone(d && d.source !== "none" || d?.rows) }, { id: "blocks", name: "Blocks", tone: tone(d?.blocks) }, { id: "split", name: "Check and split", tone: tone(d?.rows), live: job.state === "preparing" }, { id: "test", name: "Test set", tone: tone(d?.tests) },
+    { id: "train", name: "Training", tone: begun ? word.tone : tone(job.versions), live: job.state === "running" }, { id: "report", name: "Test", tone: tone(job.versions), live: job.state === "evaluating" }, { id: "use", name: "In use", tone: tone(job.adapter) }]
+}
+
+/** The way of a job's rows on one strip. `step`: opens a step of the setup. */
+export function wayOf(job: JobDetail, step?: (to: "data" | "test") => void): Stage[] {
+  const d = job.data, some = every(d?.script).filter((b) => !b.off).length, made = d?.prepared, word = stateWord(job.state, job.mode), n = (job.prompts ?? []).length
+  const p = job.trainer ?? job.progress, best = job.versions.at(-1), judge = best?.report?.judge, total = p?.total ?? (p as State | null)?.total_steps
+  const sources = d?.sources?.length, rows = d?.rows ?? undefined, data = step && (() => step("data"))
+  return [
+    { id: "data", name: "Data", go: data, tone: rows !== undefined ? "ok" : "neutral", out: made?.in, note: sources ? `${sources} datasets` : d?.repo ?? d?.file ?? (d?.source === "none" ? "written by the model" : "not chosen yet") },
+    { id: "blocks", name: "Blocks", go: data, tone: !some ? "neutral" : made?.failed ? "warn" : "ok", out: made?.out, note: some ? `${int(some)} ${some === 1 ? "block" : "blocks"}${made ? `, ${int(made.out)} out` : ""}` : "none, rows go through as they are" },
+    { id: "split", name: "Check and split", go: data, live: job.state === "preparing", tone: rows !== undefined ? "ok" : "neutral", out: rows, note: rows !== undefined ? `${int(d?.train ?? 0)} to learn from, ${int(d?.eval ?? 0)} to check` : "not prepared yet" },
+    { id: "test", name: "Test set", go: step && (() => step("test")), tone: n ? "ok" : "neutral", note: n ? `${int(n)} ${n === 1 ? "prompt" : "prompts"}` : "none of its own" },
+    { id: "train", name: "Training", go: hasRun(job) ? "run" : undefined, tone: word.tone, live: word.live, note: job.state === "running" && total ? `step ${int(p?.step ?? 0)} of ${int(total)}` : word.word.toLowerCase() },
+    { id: "report", name: "Test", go: best ? "versions" : undefined, tone: best?.report ? "ok" : "neutral", note: judge ? `better in ${int(judge.win)}, worse in ${int(judge.loss)}` : best ? "no report" : "after the training" },
+    { id: "use", name: "In use", go: job.adapter ? "versions" : undefined, tone: job.adapter ? "ok" : "neutral", note: job.adapter ? `in the library as ${job.adapter}` : "not in the library yet" },
+  ]
+}

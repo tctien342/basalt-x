@@ -1,5 +1,5 @@
 // A tool call as one line a person can read.
-import { errText, isObj, type Obj } from "./tools"
+import { errText, isObj, WRITES, type Obj } from "./tools"
 
 export interface ToolLine { text: string; tone: "ok" | "failed" | "declined" }
 
@@ -113,12 +113,12 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "set_alias_packs": return ["Waiting to change the packs of an alias", `change the packs of ${String(a.alias ?? "")}`, `Changed the packs of ${String(a.alias ?? "")}`]
     case "set_job_model": return ["Waiting to change who does a job", "change who does a job", `Changed who does ${String(a.job)}`]
     case "write_learning_text": return ["Waiting to write learning text", `write the learning text of ${id}`, `Started the learning text of ${String(r.name ?? id)}`]
-    case "script_read": return ["Reading the script", "read the script", `Read the script and ${count(r.rows, "row")}`]
+    case "script_read": return ["Reading the blocks", "read the blocks", `Read ${count(r.blocks, "code block")} and ${count(r.rows, "row")}`]
     case "script_write": {
       const moved = Array.isArray(r.changed) ? r.changed.map(String) : []
-      return ["Changing the page", "change the script", [r.version !== undefined ? "Changed the script" : "", moved.length ? `Changed ${moved.join(", ")}` : ""].filter(Boolean).join(". ") || "Changed nothing"]
+      return ["Changing the page", "change the blocks", [r.version !== undefined ? "Changed the blocks" : "", moved.length ? `Changed ${moved.join(", ")}` : ""].filter(Boolean).join(". ") || "Changed nothing"]
     }
-    case "script_try": return ["Trying the script on some rows", "try the script", `Tried the script: ${String(r.counts ?? "")}`]
+    case "script_try": return ["Trying the blocks on some rows", "try the blocks", `Tried the blocks: ${String(r.counts ?? r.error ?? "")}`]
     case "list_skills": return ["Looking up skills", "look up skills", `Looked up ${count(r.skills, "skill")}`]
     case "add_skill": return ["Adding a skill", "add the skill",
       Array.isArray(r.choices) ? `Found ${count(r.choices, "skill")} to choose from` : `Added ${Array.isArray(r.added) ? count(r.added, "skill") : "a skill"}`]
@@ -142,9 +142,8 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["script_write", "note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "set_training_beside_chats", "create_training_set", "set_training_config", "add_knowledge_source", "check_knowledge_source", "write_learning_text", "set_job_model", "set_alias_packs"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)
-  return WRITES.has(name) && !r.rejected && !r.declined && !r.choices && !failure(r)
+  return Object.hasOwn(WRITES, name) && !r.rejected && !r.declined && !r.choices && !failure(r)
 }

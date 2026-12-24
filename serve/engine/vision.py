@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 import queue
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
@@ -79,6 +80,17 @@ def model_plan(engine_bin: str, path: str, value, words: list[str], mode=None, s
     if run.returncode != 0 or not plan:
         raise ValueError("; ".join(errors) or f"{engine_bin} could not check this model's flags (exit code {run.returncode})")
     return plan
+
+
+def flags_taken(engine_bin: str, path: str, words: list[str]) -> bool:
+    """Whether the model in the file `path` has every flag of `words`: the engine reads them all before it looks at a card,
+    so any plan it prints says so, one that names a fault too."""
+    try:
+        run = subprocess.run([engine_bin, "--model", path, *words, "--gpu-plan"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60)
+        return isinstance(json.loads(run.stdout.strip().splitlines()[-1]), dict)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return False
 
 
 def flag_refused(engine_bin: str, path: str, group: list[str]) -> bool:
@@ -689,6 +701,13 @@ class Vision:
         shipped encoder is unsigned, so the dir must be Low): a process that races the server's FIRST read of the answer
         at publish blesses its own digest, and the transient req-*.sve the engine reads back is written into the same
         Low dir. Both share the root cause of needing the Low dir at all, and are not closed by this check."""
+        blob = self._checked(key)
+        if blob is None and key in self.cache:
+            self._forget(key)
+        return blob
+
+    def _checked(self, key: str) -> bytes | None:
+        """_read_verified's bytes, or None; it changes nothing, so that several may be read side by side."""
         entry = self.cache.get(key)
         if entry is None:
             return None
@@ -699,12 +718,20 @@ class Vision:
         try:
             blob = entry[0].read_bytes()
         except OSError:
-            self._forget(key)
             return None
-        if hashlib.sha256(blob).hexdigest() != entry[3]:
-            self._forget(key)
-            return None
-        return blob
+        return blob if hashlib.sha256(blob).hexdigest() == entry[3] else None
+
+    def _read_all(self, keys: list[str]) -> dict[str, bytes | None]:
+        """_read_verified of many: a conversation sends all its pictures again with every turn, and the digests of 23
+        took 0.9 s one after the other."""
+        if len(keys) < 2:
+            return {k: self._read_verified(k) for k in keys}
+        with ThreadPoolExecutor(min(8, len(keys))) as pool:
+            got = dict(zip(keys, pool.map(self._checked, keys)))
+        for k, blob in got.items():
+            if blob is None and k in self.cache:
+                self._forget(k)
+        return got
 
     def _forget(self, key: str) -> None:
         """Drop a cache entry and its file when provenance fails. The caller's pin is left in place, so the image is
@@ -832,8 +859,7 @@ class EngineVision(Vision):
                 self._pin(k, pins)
             results = {}                                  # key -> (verified bytes, tokens): the same read the model gets
             todo = []
-            for k in dict.fromkeys(keys):
-                blob = self._read_verified(k)
+            for k, blob in self._read_all(list(dict.fromkeys(keys))).items():
                 if blob is None:
                     todo.append(k)
                 else:

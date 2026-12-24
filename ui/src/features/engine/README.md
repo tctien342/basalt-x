@@ -4,14 +4,14 @@ Controls the engine and shows how it is set up. Four views with their own addres
 
 | Route | File | What |
 | --- | --- | --- |
-| `/engine` | `control.tsx` | models (load, unload, sleep, wake), the expert matrix, totals and prices, drafting, pauses, scheduler, memory and cache |
+| `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting and pauses (`activity.tsx`: a picture each, their figures in a fold), scheduler, memory and cache |
 | `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the tokens for Hugging Face and GitHub, the machine (`?open=speed,notes&q=&changed=1`) |
-| `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, last and previous result, best speeds, share picture |
-| `/engine/log` | `log.tsx` | streamed server log; filter and level are in the address (`?show=warn\|err&q=`) |
+| `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, a lane each: one place for its figure before, during and after the run, a bar with a mark where the run before was; while they run the last minute under them; best speeds since the start, share picture |
+| `/engine/log` | `log.tsx` | streamed server log: lines over time (a press goes there), progress lines of the same few shapes folded into one entry, from 1280 px every kind of warning and error beside it by its newest line; filter and level are in the address (`?show=warn\|err&q=`) |
 
 Logic without React: `info.ts` (frame to model rows, machine facts, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
-(stream, filter, recent errors), `rig.ts`, `prices.ts`. `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
-a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. A click or Enter enlarges a layer: a square an
+(stream, filter, folding, lines over time, kinds of lines, the weight of words, recent errors), `rig.ts`, `prices.ts`. `model-panel.tsx` shows a start as a row of marks that stand up as the weights come in, and says for some seconds that the engine is up (`useCameUp`); its `LoadButton` is the Overview's one thing to do when no model is up. `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
+a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. The squares experts have just moved into light up (`squaresWith`). A click or Enter enlarges a layer: a square an
 expert. `matrix-draw.ts` paints either on one canvas; data and geometry are in `matrix.ts`, in whole device pixels. It asks
 `GET /v1/engine/experts` every 2 s, only while the panel is on screen and the tab is shown; a 404 is said in the panel.
 `home` bytes 0 and 1 are the console's Card 0 and Card 1, numbered as in the Memory panel (`nvidia-smi` order): on the
@@ -19,7 +19,7 @@ production machine Card 0 is the RTX 5060 Ti at PCI 04:00.0 and Card 1 the one a
 long as the unit sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=0,1`; the server must send them in that
 numbering. 2 is the CPU, 4 not in RAM (any other byte is shown as CPU).
 
-`settings.tsx` is the Settings view: groups folded to one line of state; edits are collected, then sent together. A row is
+`settings.tsx` is the Settings view: from 1120 px the groups with their state stand at the left and the fields of one at the right, below that each group folds to its line of state; edits are collected, then sent together. A row is
 in `settings-fields.tsx`: `LiveRow` for what can change now, `FixedRow` for the start words (`hot: false`), which are facts without a control.
 **All words are in `settings-text.ts`**, in the page's order: group, label, the line that is always visible, what more and less does, cost,
 when to change it, and for a start word the engine's own default, which the server does not send. `settings-text.test.ts` reads the

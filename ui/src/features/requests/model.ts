@@ -13,6 +13,10 @@ export type Rec = MonitorRequestRecord & {
   model: string
   state: string
   started_at: number
+  /** The first words of the question; empty for pictures alone, absent from older servers. */
+  asked?: string
+  /** The server's own work: the dream, the curator, the writer of facts. */
+  background?: boolean
   stream?: boolean
   response_format?: string | null
   error?: { message?: string } | null
@@ -119,6 +123,93 @@ export function rowState(r: Rec, slot?: SlotRow, ended?: MetricsRequest): RowSta
   return end && end.word !== "Finished" && end.word !== "Tool call" ? { ...end, busy: false } : { word: "Done", tone: "neutral", busy: false }
 }
 
+/* ---------- its way through the engine ---------- */
+
+export interface Stage {
+  key: "waiting" | "reading" | "thinking" | "writing"
+  /** `none`: this request had or has no such stage. */
+  state: "done" | "now" | "next" | "none"
+  seconds: number | null
+  /** The page did not see it begin: it was this long at most. */
+  upTo?: boolean
+  /** 0..1 of the prompt, while it is read. */
+  part: number | null
+  tokens: number | null
+}
+
+/** Until the first token: the time it waited and the time its prompt was read. Null where the engine did not say. */
+function before(r: Rec): { waited: number | null; read: number | null } {
+  const { read } = counts(r), first = r.first_token_s
+  return { read, waited: isNum(first) && read !== null ? Math.max(0, first - read) : null }
+}
+
+const writes = (r: Rec, slot?: SlotRow) => r.state === "generating" || (r.state === "queued" && slot?.state === "decoding")
+
+/** The stage a running request is at: 0 waiting, 1 reading, 2 thinking, 3 writing. */
+const stageAt = (r: Rec, slot?: SlotRow): number => (writes(r, slot) ? (r.reasoning && !r.output && !r.tool_calls?.length ? 2 : 3) : slot?.state === "prefill" ? 1 : 0)
+
+/** What the page saw of a running request, in seconds after its start. The engine says how long a stage took only when the request is over. */
+export interface Seen {
+  at: number
+  /** The last look that could tell. */
+  look: number
+  /** This look could tell whether it waits or is read: only the slots say so. */
+  known: boolean
+  /** When its prompt began to be read, and its answer to be written. */
+  read?: Mark
+  wrote?: Mark
+}
+/** It began after the look at `after` (0: no look before) and not later than the one at `s`. */
+interface Mark { after: number; s: number }
+/** Two looks this close together count as having seen what began between them. */
+const CLOSE = 2
+
+export function watch(before: Seen | undefined, r: Rec, slot: SlotRow | undefined, now: number, known: boolean): Seen | undefined {
+  if (!isLive(r)) return before
+  const at = Math.max(before?.at ?? 0, stageAt(r, slot)), s = took(r, now), mark = { after: before?.look ?? 0, s }
+  return { at, known, look: known || at > 1 ? s : mark.after, read: before?.read ?? (at >= 1 ? mark : undefined), wrote: before?.wrote ?? (at >= 3 ? mark : undefined) }
+}
+
+const sawBegin = (m: Mark) => m.after > 0 && m.s - m.after <= CLOSE
+/** How long from a begin until `to`: to one look where the page saw it, else (or under a second) the most it can have been. */
+function since(m: Mark | undefined, to: number | null | undefined): Partial<Stage> {
+  if (!m || !isNum(to)) return {}
+  return sawBegin(m) && to - m.s >= 1 ? { seconds: to - m.s } : { seconds: Math.max(0, to - m.after), upTo: true }
+}
+/** How long from `from` until a begin. */
+const until = (from: number, m: Mark | undefined, most = Infinity): Partial<Stage> => (m ? { seconds: Math.max(0, Math.min(m.s, most) - from), upTo: !sawBegin(m) } : {})
+
+/** The four stages of a request. A finished one has the engine's times; it does not measure thinking and writing apart, so these two have tokens then. */
+export function journey(r: Rec, slot: SlotRow | undefined, now: number, seen?: Seen): Stage[] {
+  const c = counts(r), live = isLive(r), { waited, read } = before(r), said = !!r.output || !!r.tool_calls?.length
+  const at = live ? Math.max(stageAt(r, slot), seen?.at ?? 0) : 4, total = took(r, now), first = r.first_token_s
+  const thought = !!r.reasoning || !!c.thinking
+  const stage = (i: number, key: Stage["key"], more: Partial<Stage>): Stage => ({ key, state: i < at ? "done" : i === at ? "now" : "next", seconds: null, part: null, tokens: null, ...more })
+  const list = live ? [
+    stage(0, "waiting", at > 0 ? until(0, seen?.read, first ?? undefined) : seen?.known === false ? {} : { seconds: total }),
+    stage(1, "reading", { ...since(seen?.read, at === 1 ? total : first), part: at === 1 && slot?.prompt_tokens ? Math.min(1, (slot.prefill_done ?? 0) / slot.prompt_tokens) : null }),
+    stage(2, "thinking", isNum(first) ? (at === 2 ? { seconds: total - first } : until(first, seen?.wrote)) : {}),
+    stage(3, "writing", at === 3 && isNum(first) ? (thought ? since(seen?.wrote, total) : { seconds: total - first }) : {}),
+  ] : [
+    stage(0, "waiting", { seconds: waited }),
+    stage(1, "reading", { seconds: read }),
+    stage(2, "thinking", { tokens: c.thinking }),
+    stage(3, "writing", { tokens: c.out === null ? null : c.out - (c.thinking ?? 0) }),
+  ]
+  if (at > 2 && !thought) list[2].state = "none"
+  if (at === 4 && !said && c.out === c.thinking) list[3].state = "none"
+  return list
+}
+
+/** Where the time went so far, in seconds: waiting, reading, answering. */
+export function spans(r: Rec, slot: SlotRow | undefined, now: number): [Stage["key"], number][] {
+  const total = took(r, now), { waited, read } = before(r), first = r.first_token_s
+  if (r.state === "error") return []
+  if (isLive(r) && !writes(r, slot)) return [[slot?.state === "prefill" ? "reading" : "waiting", total]]
+  if (!isNum(first)) return [["writing", total]]
+  return waited === null ? [["waiting", first], ["writing", Math.max(0, total - first)]] : [["waiting", waited], ["reading", read!], ["writing", Math.max(0, total - first)]]
+}
+
 /* ---------- the list ---------- */
 
 export type Filter = "all" | "running" | "failed"
@@ -129,7 +220,7 @@ export const filterCounts = (list: Rec[]) => ({ all: list.length, running: list.
 
 export function filtered(list: Rec[], filter: Filter, query: string, base?: string | null): Rec[] {
   const q = query.trim().toLowerCase()
-  return list.filter((r) => passes[filter](r) && `${aliasName(r.model, base)} ${r.model} ${r.path} ${r.id}`.toLowerCase().includes(q))
+  return list.filter((r) => passes[filter](r) && `${r.asked ?? ""} ${aliasName(r.model, base)} ${r.model} ${r.path} ${r.id}`.toLowerCase().includes(q))
 }
 
 /* ---------- a request body that was cut short ---------- */

@@ -29,7 +29,7 @@ from safetensors.torch import load_file, save_file
 
 from train.data import Chat, Rows, collate, load_rows, plan
 from train.lora import Lora
-from train.model import FlashNext, Interrupted
+from train.model import ONE_CARD, FlashNext, Interrupted
 from train.pack import Pack
 from train.ple import GROUP, PleRows
 
@@ -484,14 +484,15 @@ def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device])
         order = [(l, e) for e in range(pack.cfg.n_expert) for l in range(pack.cfg.n_layers)]
     home = experts.place(budgets, order)
     experts.attach(devices, home)
+    job.put(experts_on_cards=[int((home == d).sum()) for d in devices])   # part of what decides a gradient's last bits (src/train/README.md)
     print(f"loaded in {time.time() - t0:.1f} s: experts on the cards {[int((home == d).sum()) for d in devices]}, "
           f"a step's room {[n >> 20 for n in need]} MiB, free {[torch.cuda.mem_get_info(d)[0] >> 20 for d in devices]} MiB", flush=True)
     return model
 
 
 def share_tokens(batch_tokens: int, max_len: int, n: int) -> int:
-    """The most padded positions one of n cards gets of a micro-batch: its rows are dealt whole."""
-    return max([max_len] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, max(64, batch_tokens // max_len) + 1)])
+    """The most padded positions one of n cards gets of a micro-batch: its rows are dealt whole, a small one's all to one."""
+    return max([max_len, min(batch_tokens, ONE_CARD)] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, max(64, batch_tokens // max_len) + 1)])
 
 
 def main() -> int:

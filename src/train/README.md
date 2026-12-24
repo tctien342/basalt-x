@@ -22,8 +22,13 @@ products: gate/up forward, `down^T g_y`, `[gate | up]^T` of the result; `g_w` ne
 
 Rows move between cards and the CPU as FP16 over their largest magnitude, which keeps gradients of any size in range. The split of the work
 is a function of the call and of constants in `experts.cpp`, and sums are added in a fixed order: the same call gives the same bits.
-The streamed experts are shared out by the rate each card loaded its resident ones at, so with several cards the last bits hold for one
-`attach` only.
+While the caller computes between two calls the bus is idle, so a call that is told the next one's layer (`then`) ends by streaming up to 96
+experts a card for it: those with the most rows at that layer's last call. In a backward pass that call was the forward pass of the same rows;
+in a forward pass it is a guess from the last batch. The next call counts them as resident whether they have come yet or not, and leaves out
+the ones it has no rows for. So a call's last bits then also depend on the call before it on the same layer.
+The cards take the streamed experts in turns, whatever their speeds: a deal by measured rates gave every process other last bits, and those
+tip some tokens' choice of experts, so two runs of one job had gradients 0.25 to 0.5 apart. The resident experts still count: with others
+(`attach`'s `home`, chosen by the free card memory) the last bits differ.
 
 Supported: packs with one gate/up type and one down type a layer (`experts.layout` v5 to v7), IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, Q2_0.
 
@@ -31,4 +36,4 @@ Build: `-DBASALT_TRAIN=ON`, target `basalt_train`, output `bin/libbasalt_train.s
 trainer's venv; `BASALT_TRAIN_CARDS=0,1` adds the cards (never beside a running engine).
 
 Side effects: maps the pack read-only (its pages are page cache), starts CPU threads, and between `bt_attach` and `bt_release` holds device
-memory (the experts and about 0.4 GiB a card) and pinned host memory.
+memory (the experts, about 0.4 GiB a card and 0.2 GiB for the experts streamed ahead) and pinned host memory.

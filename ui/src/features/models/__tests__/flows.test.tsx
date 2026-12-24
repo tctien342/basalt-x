@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { EngineProvider } from "@/app/engine"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import ModelsPage from "../index"
 import { streamReply } from "../stream"
@@ -40,7 +41,7 @@ afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 
 function open(path: string) {
   const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
-  render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
   return router
 }
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement
@@ -80,6 +81,14 @@ describe("alias page", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/models/aliases/m-mix-copy"))
     expect(writes[0]).toMatchObject({ path: "/v1/lora/aliases", body: { name: "m-mix-copy", adapters: ["stem"] } })
   })
+  it("starts an alias with the adapter the link names", async () => {
+    const router = open("/models/aliases/new?adapter=stem")
+    const name = (await screen.findByLabelText("Model id") as HTMLInputElement).value
+    expect(name.endsWith("stem")).toBe(true)
+    await click(button("Create alias"))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/models/aliases/${name}`))
+    expect(writes[0]).toMatchObject({ path: "/v1/lora/aliases", body: { name, adapters: ["stem"] } })
+  })
   it("deletes only after the dialog", async () => {
     const router = open("/models/aliases/m-mix")
     await click(await screen.findByRole("button", { name: "Delete alias" }))
@@ -116,7 +125,7 @@ describe("libraries", () => {
   it("says how full the seats are, and saves a default strength", async () => {
     open("/models/adapters")
     await screen.findByText(/3 of 29 seats used/)
-    expect(screen.getByText("Takes one when used")).toBeTruthy()
+    expect(screen.getByText("Takes a seat when used")).toBeTruthy()
     fireEvent.keyDown(button("Actions for stem"), { key: "Enter" })
     await click(await screen.findByRole("menuitem", { name: "Default strength…" }))
     const dialog = await screen.findByRole("dialog")

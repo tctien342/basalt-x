@@ -69,7 +69,8 @@ export interface MetricsLive {
   tok_s?: number | null
   phase?: string | null
   prefill_tok_s_mean?: number | null
-  load?: { kind?: string; percent?: number | null } | null
+  /** `kind`: weights or wake; only the first knows how far it is, and how many GiB are in place. */
+  load?: { kind?: string; percent?: number | null; gib?: number | null } | null
   queued?: number | null
   slots?: MetricsSlotCounts | null
   queue?: QueueRow[] | null
@@ -267,6 +268,8 @@ export interface SlotRow {
   decode_mode?: string | null
   /** Zero-based native slot index (the decode_mode tooltip carries it). */
   native_slot?: number | null
+  /** The server's own work, standing still while a request of the owner runs. Absent from servers that do not say it. */
+  held?: boolean
   request_id?: string | null
   /** Image encoding route + the encoder's own time (not request wall time). */
   vision_route?: string | null
@@ -460,8 +463,14 @@ export interface NoteSearch {
   seconds: number
 }
 
+export interface NoteAround { id: string; category: string; title: string; kind: string; score: number }
+
 /** One note plus its revision history (GET /notes/note). */
 export interface NoteDetail extends NoteSummary {
+  /** The live notes closest in meaning, closest first; the score is for their order and distance. Empty without a vector. */
+  around?: NoteAround[]
+  /** The alias of the agent that wrote it. */
+  alias?: string | null
   history?: NoteRevision[]
 }
 
@@ -576,6 +585,8 @@ export interface DreamRun {
   tokens_in?: number
   tokens_out?: number
   nothing?: string | null
+  /** Categories where nothing had changed since their last tidy. */
+  left_alone?: number
   notes_before?: number
   notes_after?: number
   global_before?: number

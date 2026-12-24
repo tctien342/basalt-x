@@ -73,6 +73,7 @@ export function engineState({ frame, status }: Pick<EngineValue, "frame" | "stat
 
 /** A slot in words. */
 export function slotState(s: SlotRow): { word: string; tone: Tone; busy: boolean } {
+  if (s.held) return { word: "Standing still", tone: "warn", busy: false }
   switch (s.state) {
     case "prefill": return { word: "Reading", tone: "read", busy: true }
     case "decoding": return { word: "Generating", tone: "ember", busy: true }
@@ -81,5 +82,17 @@ export function slotState(s: SlotRow): { word: string; tone: Tone; busy: boolean
   }
 }
 
-export const slotRate = (s: SlotRow): string => (s.state === "decoding" ? `${fixed(s.tok_s)} tok/s` : s.state === "prefill" && isNum(s.prompt_tokens) && s.prompt_tokens > 0 ? `${int(((s.prefill_done ?? 0) / s.prompt_tokens) * 100)}% read` : "")
+export const slotRate = (s: SlotRow): string => (s.held ? "" : s.state === "decoding" ? `${fixed(s.tok_s)} tok/s` : s.state === "prefill" && isNum(s.prompt_tokens) && s.prompt_tokens > 0 ? `${int(((s.prefill_done ?? 0) / s.prompt_tokens) * 100)}% read` : "")
 export const slotAlias = (s: SlotRow, frame: Frame | null): string => aliasName(s.model, frame?.engine.model)
+
+/** True for a few seconds after the engine went from loading or waking to up, while this page watched. */
+export function useCameUp(state: string | null | undefined): boolean {
+  const was = useRef(state), [up, setUp] = useState(false)
+  useEffect(() => {
+    const down = !state || ["loading", "unloaded", "asleep"].includes(state), came = was.current === "loading" && !down
+    if (was.current !== state && (came || down)) setUp(came)
+    was.current = state
+  }, [state])
+  useEffect(() => { if (!up) return; const t = setTimeout(() => setUp(false), 6000); return () => clearTimeout(t) }, [up])
+  return up
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import type { SlotRow } from "@/api/types"
-import { conversation, copyable, counts, endedOf, filtered, finishOf, parsePartial, rowState, slotOf, type Rec } from "../model"
+import { conversation, copyable, counts, endedOf, filtered, finishOf, journey, parsePartial, rowState, slotOf, spans, watch, type Rec, type Seen } from "../model"
 
 const rec = (extra: Partial<Rec> = {}): Rec => ({ id: "a1", path: "/v1/responses", model: "m-base", state: "completed", started_at: 1000, ...extra })
 
@@ -90,6 +90,7 @@ describe("counts, states and the engine's own records", () => {
     expect(filtered(list, "failed", "", "m-base").map((r) => r.id)).toEqual(["a1"])
     expect(filtered(list, "running", "", "m-base").map((r) => r.id)).toEqual(["b2"])
     expect(filtered(list, "all", "WRITER", "m-base").map((r) => r.id)).toEqual(["a1"])
+    expect(filtered([rec({ id: "q", asked: "Fix the loader" })], "all", "loader").map((r) => r.id)).toEqual(["q"])
   })
 
   it("copies the answer, else the thinking, else the calls", () => {
@@ -97,5 +98,59 @@ describe("counts, states and the engine's own records", () => {
     expect(copyable(rec({ reasoning: "r" }), "conversation")).toEqual({ what: "thinking", text: "r" })
     expect(copyable(rec({ tool_calls: [{ name: "ls", arguments: "{}" }] }), "conversation")).toEqual({ what: "tool calls", text: "ls\n{}" })
     expect(copyable(rec({ input: "i" }), "request")).toEqual({ what: "request", text: "i" })
+  })
+})
+
+describe("the way through the engine", () => {
+  const states = (r: Rec, slot?: object) => journey(r, slot as SlotRow, 1010).map((s) => s.state)
+  const live = (extra: Partial<Rec> = {}) => rec({ state: "queued", ...extra })
+
+  it("follows a running request", () => {
+    expect(states(live())).toEqual(["now", "next", "next", "next"])
+    const reading = journey(live(), { state: "prefill", prompt_tokens: 200, prefill_done: 50 } as SlotRow, 1010)
+    expect([reading.map((s) => s.state), reading[1].part]).toEqual([["done", "now", "next", "next"], 0.25])
+    expect(states(live({ state: "generating", reasoning: "hm" }))).toEqual(["done", "done", "now", "next"])
+    expect(states(live({ state: "generating", reasoning: "hm", output: "a" }))).toEqual(["done", "done", "done", "now"])
+    expect(states(live({ state: "generating", output: "a" }))).toEqual(["done", "done", "none", "now"])
+  })
+
+  it("says how long each stage took while the request still runs", () => {
+    const read = { state: "prefill" } as SlotRow, steps: [number, Rec, SlotRow?][] = [
+      [1000, live()], [1002, live(), read], [1006, live({ state: "generating", first_token_s: 5, reasoning: "hm" })], [1009, live({ state: "generating", first_token_s: 5, reasoning: "hm", output: "a" })],
+    ]
+    const times = (from: number) => {
+      let seen: Seen | undefined
+      // a look every second, as the page does it
+      for (let now = steps[from][0]; now <= 1010; now++) { const [, r, slot] = steps.findLast(([at]) => at <= now)!; seen = watch(seen, r, slot, now, true) }
+      return journey(steps[3][1], undefined, 1010, seen).map((s) => [s.seconds, !!s.upTo])
+    }
+    expect(times(0)).toEqual([[2, false], [3, false], [4, false], [1, false]])
+    // whoever opens it late learns the most each can have been, not a wrong time
+    expect(times(1)).toEqual([[2, true], [5, true], [4, false], [1, false]])
+    expect(times(3)).toEqual([[5, true], [5, true], [4, true], [10, true]])
+  })
+
+  it("says no time as exact for a stage it did not see begin", () => {
+    const read = { state: "prefill" } as SlotRow
+    const after = (looks: [number, Rec, SlotRow | undefined, boolean][]) => {
+      const seen = looks.reduce<Seen | undefined>((s, [now, r, slot, known]) => watch(s, r, slot, now, known), undefined), [now, r, slot] = looks.at(-1)!
+      return journey(r, slot, now, seen).slice(0, 2).map((s) => [s.seconds, !!s.upTo])
+    }
+    // the slots came after the first look: it may have been read since the start
+    expect(after([[1060, live(), undefined, false]])).toEqual([[null, false], [null, false]])
+    expect(after([[1060, live(), undefined, false], [1061, live(), read, true]])).toEqual([[61, true], [61, true]])
+    // the tab was hidden while it was read: never "Read 0 s", but the most it can have been since the last look
+    const answers = live({ state: "generating", first_token_s: 30, output: "a" })
+    expect(after([[1005, live(), undefined, true], [1032, answers, undefined, true]])).toEqual([[30, true], [25, true]])
+    // read between two looks close together
+    expect(after([[1029, live(), undefined, true], [1031, answers, undefined, true]])).toEqual([[30, false], [1, true]])
+  })
+
+  it("says what a finished one took, and nothing the engine did not measure", () => {
+    const r = rec({ wallclock_s: 10, first_token_s: 3, output: "a", timings: { prompt_ms: 2000 }, usage: { completion_tokens: 90, completion_tokens_details: { reasoning_tokens: 60 } } })
+    expect(journey(r, undefined, 0).map((s) => [s.state, s.seconds, s.tokens])).toEqual([["done", 1, null], ["done", 2, null], ["done", null, 60], ["done", null, 30]])
+    expect(spans(r, undefined, 0)).toEqual([["waiting", 1], ["reading", 2], ["writing", 7]])
+    expect(spans(rec({ state: "error", wallclock_s: 1 }), undefined, 0)).toEqual([])
+    expect(journey(rec({ wallclock_s: 10 }), undefined, 0)[0].seconds).toBeNull()
   })
 })

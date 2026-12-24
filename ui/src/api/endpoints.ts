@@ -148,6 +148,10 @@ export const url = {
   scripts: {
     draft: (place?: Record<string, string | undefined>) => (place ? withQuery("/v1/scripts", place) : "/v1/scripts"),
     try: () => "/v1/scripts/try",
+    again: () => "/v1/scripts/again",
+    ready: (place: { for: string; at?: string }) => withQuery("/v1/scripts/ready", { for: place.for, at: place.at }),
+    flows: () => "/v1/scripts/flows",
+    dropFlow: () => "/v1/scripts/flows/delete",
   },
 
   /** LoRA training on this machine (serve/train). */

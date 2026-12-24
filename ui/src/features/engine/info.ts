@@ -106,7 +106,8 @@ export function machineFacts(f: Frame): Fact[] {
   const link = gpus.find((g) => isNum(g.pcie_gen))
   const traffic = gpus.filter((g) => isNum(g.pcie_rx_mb)).map((g, i) => `card ${g.index ?? i} ${int(g.pcie_rx_mb)} in, ${int(g.pcie_tx_mb)} out`).join("; ")
   return [
-    fact("Quantisation", e.quant, "How the weights are packed. A smaller format takes less memory."),
+    // the engine says "Unknown" of a model file its registry has no entry for
+    fact("Quantisation", e.quant?.toLowerCase() === "unknown" ? null : e.quant, "How the weights are packed. A smaller format takes less memory."),
     fact("Accepts", inputs, f.vision_policy ? `Where images are encoded: ${f.vision_policy}.` : undefined),
     // as many as were asked for is what the setting already says
     fact("Conversations at the same time", isNum(e.batch_slots_asked) && isNum(slots) && e.batch_slots_asked > slots ? slots : null, `${e.batch_slots_asked} were asked for; memory allowed fewer.`),
@@ -143,15 +144,27 @@ const CAUSES: Record<string, string> = {
 }
 export const causeWord = (c?: string) => CAUSES[c ?? ""] ?? c ?? "Not attributed"
 
+/** Each with a key of its own: its time shifts by some ms with every line of the engine, so that is none. */
+function known<T extends { slot?: number; gap_ms: number; cause?: string }>(rows: T[]): (T & { key: string })[] {
+  const seen = new Map<string, number>()
+  return rows.toReversed().map((r) => { const k = `${r.slot} ${r.gap_ms} ${r.cause}`, n = seen.get(k) ?? 0; seen.set(k, n + 1); return { ...r, key: `${k} ${n}` } }).reverse()
+}
+
 interface Gaps { bar_ms?: number; gap_max_ms?: number; counts?: Record<string, number>; last?: { slot?: number; t: number; gap_ms: number; cause?: string }[] }
+
+/** How often a guess is kept, by its place in the step (0..1 each): the mean over what the slots wrote last. */
+export function byPlace(f: Frame): number[] {
+  const all = (f.slots ?? []).map((s) => s.accept_pos).filter((v): v is number[] => Array.isArray(v) && v.length > 0 && v.every(isNum))
+  return Array.from({ length: Math.max(0, ...all.map((v) => v.length)) }, (_, i) => { const at = all.filter((v) => i < v.length); return at.reduce((n, v) => n + v[i], 0) / at.length })
+}
 
 export function pauses(f: Frame, count = 8) {
   const g = f.gaps as Gaps | null
   if (!g?.counts) return null
   const causes = Object.entries(g.counts).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1])
   return {
-    bar: g.bar_ms, longest: g.gap_max_ms, total: causes.reduce((n, [, v]) => n + v, 0),
+    now: Math.max(Date.now() / 1000, ...(g.last ?? []).map((r) => r.t)), bar: g.bar_ms, longest: g.gap_max_ms, total: causes.reduce((n, [, v]) => n + v, 0),
     causes: causes.map(([c, n]) => ({ word: causeWord(c), n })),
-    rows: [...(g.last ?? [])].sort((a, b) => b.t - a.t).slice(0, count),
+    rows: known([...(g.last ?? [])].sort((a, b) => b.t - a.t)).slice(0, count),
   }
 }

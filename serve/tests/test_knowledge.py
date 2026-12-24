@@ -480,6 +480,7 @@ class Corpus(unittest.TestCase):
         self.assertTrue(len(parts) > 2 and all(len(p) <= corpus.SECTION[1] and p.count("```") % 2 == 0 for p in parts))
         self.assertEqual("".join(parts).replace("\n", ""), long.replace("\n", ""))
         self.assertEqual([corpus.share(t) for t in (body[:100], body * 2, long)], [1, 2, corpus.MOST])
+        self.assertEqual([corpus.share(body, corpus.a_fact(corpus.sections(t))) for t in (body, long)], [5, 1])      # one short page gives more than one fact
         self.assertEqual(corpus.sections("- [A](/a)\n"), [])
         self.assertEqual([x["path"] for x in corpus.sections(f"{body}{body}\n## Usage\n{body}{body}\n## Version History\n{body}{body}\n")], [[], ["Usage"]])      # a page whose title is no heading
 
@@ -856,6 +857,23 @@ class Writing(Written):
         self.assertEqual((got["of"], got["found"], got["same"], got["facts"]), (2, 4, 2, 2))
         self.assertEqual(len(self.calls) - n, 3)                    # its section, and the two steps for its two facts: they are the same as those of the first page
         self.assertIsNone(self.center.runner.guest)
+
+    def test_a_small_source_is_asked_for_more_and_one_that_was_read_is_not_read_again(self):
+        text, picked = corpus.sections(PAGE)[0]["text"], lambda calls: [c.split("- facts: the ")[1].split()[0] for c in calls if "Pick from it" in c]
+        with mock.patch.object(corpus, "SMALL", (0, 120)):          # as sources were read before
+            self.know.write(self.ident, {})
+            before = self.written()["learnt"]["at"]
+        self.assertEqual(picked(self.calls), [str(corpus.share(text))])
+        n = len(self.calls)
+        self.know.write(self.ident, {"facts": 20})
+        until(lambda: (d := self.know.detail(self.ident))["writing"] is None and d["learnt"]["at"] != before, "the second writing")
+        self.assertEqual(picked(self.calls[n:]), [])
+        n, self.ident = len(self.calls), self.know.create({"name": "Next.js"})["id"]
+        self.add("c.md", PAGE)
+        self.know.write(self.ident, {})
+        self.written()
+        self.assertEqual(picked(self.calls[n:]), [str(corpus.share(text, 120))])
+        self.assertGreater(corpus.share(text, 120), corpus.share(text))
 
     def test_a_fact_goes_with_its_line(self):
         self.know.write(self.ident, {})
@@ -1345,7 +1363,7 @@ class PackJob(Written):
         self.text = self.written()
 
     def test_a_pack_is_trained_and_kept_off(self):
-        self.assertEqual({k: v for k, v in self.know.detail(self.ident)["pack"].items() if k != "night"}, {"seconds": None, "job": None, "why": None})
+        self.assertEqual({k: v for k, v in self.know.detail(self.ident)["pack"].items() if k != "night"}, {"seconds": None, "job": None, "why": None, "beside": False})
         status, job = self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})
         self.assertEqual((status, job["pack"]), (202, True), job)
         self.assertIn(self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})[0], (202, 409))        # it still waits, or it has begun:
@@ -1429,6 +1447,43 @@ class PackJob(Written):
         self.center.store.update(first["id"], state="done")
         self.know.writer._retrain()
         self.assertEqual([(j["state"], j["mode"]) for j in jobs()], [("done", "night"), ("queued", "night")])
+
+    def test_a_text_from_before_the_blocks_changed_is_not_trained(self):
+        writer, train = self.know.writer, f"/v1/knowledge/sources/{self.ident}/train"
+        put = lambda sha: self.know.store.update(self.ident, fact_script=sha and {"blocks": [{"id": "b1", "name": "", "text": sha, "sha": sha, "workers": 1}], "sha": sha})
+        wrote = lambda sha: self.know.store.update(self.ident, fact_blocks=sha and {"blocks": [], "sha": sha, "by": []}, learnt={**self.know.store.get(self.ident)["learnt"], "blocks": {"sha": sha or "", "in": 2}})
+        step = lambda: (self.center.runner.tick(), self.center.runner.next_job())[1]
+        self.clock_at("12:00")
+        self.center.queue({"window": {"idle_min": 0}})
+        job = self.request("POST", train, {"night": True})[1]["id"]
+        with mock.patch.object(writer, "why_not", return_value="not now"):
+            put("new")                                                          # the job waits, and the blocks change
+            self.assertTrue(self.know.detail(self.ident)["stale"])
+            for night in (True, False):                                         # the page
+                status, said = self.request("POST", train, {"night": night})
+                self.assertEqual((status, "write the learning text again first" in said["error"]["message"]), (409, True))
+            status, said = self.request("POST", f"/v1/train/jobs/{job}/start", {})                          # the orb's way, and the job's own page
+            self.assertEqual((status, "write the learning text again first" in said["error"]["message"]), (409, True))
+            other = self.center.store.create("x", "", {"train": 1}, {})["id"]
+            self.center.store.update(other, state="queued", mode="night")
+            self.hhmm = "23:30"                                                 # the night's run: it is left, says so, and the next one goes
+            with mock.patch.object(self.center.runner, "_advance", return_value=False):
+                self.assertEqual(step()["id"], other)
+                self.assertIn("write the learning text again first", self.get(job)["why"])
+                writer._retrain()
+                self.assertIn("write the learning text again first", self.get(job)["why"])                  # nothing was written yet
+                self.assertIsNotNone(writer.waits(self.know.store.get(self.ident)))                         # the writer has it before it, by itself
+                self.know.store.update(self.ident, stopped=self.know.store.get(self.ident)["version"])
+                self.assertIsNone(writer.waits(self.know.store.get(self.ident)))                            # not after the owner's stop
+                wrote("new")
+                writer._retrain()                                               # written: the job that waits takes the new rows and keeps its place
+                self.assertEqual((step()["id"], self.get(job)["why"], self.get(job)["data"]["fact_script"]["sha"]), (job, "", "new"))
+                with self.center.runner.lock:                                   # as every action: not into a round that has picked the job
+                    self.center.store.update(job, state="done")
+            put(None), wrote(None)
+            status, said = self.request("POST", f"/v1/train/jobs/{job}/start", {})                          # old rows, though the text is new
+            self.assertEqual((status, "train the pack from its source" in said["error"]["message"]), (409, True))
+            self.assertFalse(self.know.detail(self.ident)["stale"])
 
     def test_only_the_night_s_writing_asks_for_it(self):
         self.know.writer.write(self.ident, True)

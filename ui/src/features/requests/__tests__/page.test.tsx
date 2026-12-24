@@ -12,12 +12,13 @@ const rec = (id: string, extra: object = {}) => ({
 })
 
 let records = [rec("r1"), rec("r2"), rec("run", { state: "generating", wallclock_s: null, output: "so far" })]
+let frame: object | null = null
 const calls: string[] = []
 const real = globalThis.fetch
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const url = String(input)
-  if (url.includes("/api/state/stream")) return new Promise<Response>(() => {})
+  if (url.includes("/api/state/stream")) return frame ? Promise.resolve(new Response(`event: state\ndata: ${JSON.stringify(frame)}\n\n`)) : new Promise<Response>(() => {})
   calls.push(`${init?.method ?? "GET"} ${url}`)
   if (url === "/api/monitor/clear") { records = records.filter((r) => r.state === "generating"); return json({ remaining: 1 }) }
   if (url === "/api/monitor") return json({ requests: records, in_flight: 1, capacity: 100 })
@@ -28,6 +29,18 @@ afterAll(() => { cleanup(); globalThis.fetch = real })
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
 const key = async (k: string, target: Element = document.body) => { fireEvent.keyDown(target, { key: k }); await settle() }
+
+it.each([[0, true], [2970, false], [undefined, false]])("with %p requests ever, shows how to send the first one: %p", async (ever, shown) => {
+  const kept = records
+  records = []; frame = { engine: { model: "base" }, live: {}, requests: [], totals: { requests: ever } }
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  await settle(); await settle()
+  expect(!!screen.queryByText("Send the first request")).toBe(shown)
+  expect(!!screen.queryByText(/"model":"base"/)).toBe(shown)
+  expect(!!screen.queryByText("No request selected")).toBe(!shown)
+  cleanup(); records = kept; frame = null
+})
 
 it("opens the newest request, steps with j/k but not from a field, says when one is gone and clears the finished ones", async () => {
   const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests"] })
@@ -40,7 +53,7 @@ it("opens the newest request, steps with j/k but not from a field, says when one
   await key("j")
   expect(at()).toBe("/requests/r2")
   expect(screen.getByText("answer r2")).toBeTruthy()
-  await key("j", screen.getByLabelText("Filter by model, path or id"))
+  await key("j", screen.getByLabelText("Filter by question, model or id"))
   expect(at()).toBe("/requests/r2")
   await key("3")
   expect(screen.getByRole("button", { name: "Raw request" }).getAttribute("aria-pressed")).toBe("true")
@@ -59,6 +72,6 @@ it("opens the newest request, steps with j/k but not from a field, says when one
   await settle(); await settle()
   expect(calls).toContain("POST /api/monitor/clear")
   expect(at()).toBe("/requests/run")
-  expect(screen.queryByText("model-r1")).toBeNull()
+  expect(screen.queryByText("model-r1", { ignore: "[data-ghost] *" })).toBeNull()   // a row that leaves fades out as a copy
   expect(screen.getByText("so far")).toBeTruthy()
 })

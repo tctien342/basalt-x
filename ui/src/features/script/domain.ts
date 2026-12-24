@@ -1,131 +1,85 @@
-/** The owner's Python function that prepares rows (serve/prepare.py, /v1/scripts). */
+/** The code blocks of a flow: the owner's Python between a source and the training (serve/blocks.py, serve/prepare.py, /v1/scripts). */
 import { duration, int, tokens } from "@/lib/format"
 
 /** What the rows are for, and of which source, job or dataset. */
-export interface Place { for: "pack" | "lora"; source?: string; job?: string; repo?: string; config?: string; split?: string }
-/** `asks`: of a script that asks a model, how often a row and all rows may. */
-export interface Script { text: string; sha: string; workers: number; asks?: { row: number; run: number } }
+/** `at`: behind the facts that a model picked from a source, not before them. */
+export interface Place { for: "pack" | "lora"; at?: "facts"; source?: string; job?: string; repo?: string; config?: string; split?: string }
+/** `batch`: rows that a block with prepare_rows(rows) gets at a time, 0: all. `asks`: of a block that asks a model, how often a row and all rows may. */
+export interface Block { id: string; name: string; text: string; sha?: string; workers: number; batch?: number; asks?: { row: number; run: number }; off?: boolean }
+/** `read`: rows taken from the source at most. */
+export interface Script { blocks: Block[]; sha: string; read?: number | null }
 /** What ask() cost. `kept`: answers from before; `seconds`: the model's own, one after the other; `side`: calls side by side; `rows`: made rows with an answer in them. */
 export interface Asked { calls: number; kept: number; tokens: [number, number]; seconds: number; side: number; rows: number; by: { model: string; at: string; answers: number }[] }
-export interface Counts { in: number; out: number; left_out: number; failed: number; errors: { row: number; error: string }[]; asked?: Asked }
+export interface Counts { in: number; out: number; left_out: number; failed: number; errors: { block?: string; row: number; error: string }[]; asked?: Asked; /** It ended early: as many rows had come out as were wanted. */ enough?: boolean }
+export type Row = Record<string, unknown>
+/** A row, or a batch of `of` rows with the first few in `before`, and what became of it: `made` rows, the first few in `after`. */
+/** `from`: of rows that went in together, which of `before` each of `after` was; null: a new one. */
+export interface Passed { before: Row | Row[]; of: number; made: number; after: Row[]; from?: (number | null)[]; error: string | null }
+/** `reused`: rows whose result was there from an earlier run. */
+export interface BlockRun extends Counts { id: string; reused: number; seconds: number; done: boolean; rows: Passed[] }
+/** `block`: the one that ended it. */
 export interface Try extends Partial<Counts> {
-  sha: string; at: number; error: string | null; seconds?: number; refused?: Record<string, number>
+  sha: string; at: number; error: string | null; block?: string | null; seconds?: number; refused?: Record<string, number>; blocks?: BlockRun[]
   check?: { kept: number; dropped: Record<string, number>; why: string | null; shape?: "facts" | "text" | null }
-  rows: { before: Record<string, unknown>; after: Record<string, unknown>[]; error: string | null }[]
+  rows: { before: Row; after: Row[]; error: string | null }[]
 }
+/** The last run over everything, or the one that goes on. */
+export interface Run { at: number; sha: string; over: boolean; error: string | null; block: string | null; blocks: BlockRun[] }
 interface Range { min: number; max: number; default: number }
 export interface Draft {
-  version: number; text: string; sha: string; by: "owner" | "agent" | null; at: number | null; last: Try | null
-  /** The text that a change of the assistant's replaced, until the owner writes. */ before?: string | null; /** The first rows, when asked for. */ rows?: Record<string, unknown>[]
-  kept: Script | null; problem: string | null; workers: Range; asks: { row: Range; run: Range }
+  version: number; blocks: Block[]; read?: number | null; sha: string; by: "owner" | "agent" | null; at: number | null; last: Try | null; run?: Run | null
+  /** The blocks that a change of the assistant's replaced, until the owner writes. */ before?: Pick<Script, "blocks" | "read"> | null; /** The first rows, when asked for. */ rows?: Row[]
+  kept: Script | null; problem: string | null; workers: Range; batch: Range; asks: { row: Range; run: Range }
 }
+export interface ReadyBlock { id: string; name: string; group: string; what: string; text: string; batch?: number; asks?: Block["asks"] }
+/** Without an id it is a ready-made one, which stays. */
+export interface Flow { id?: string; name: string; blocks: Omit<Block, "id">[]; at?: number }
+export interface Ready { blocks: ReadyBlock[]; flows: Flow[] }
 
-const START: Record<Place["for"], { label: string; text: string }[]> = {
-  pack: [
-    { label: "Rename columns", text: `def prepare(row):
-    # one fact: the name that wakes it, a short answer, a question with the name in it
-    return {
-        "subject": row["title"],
-        "question": f"Who wrote {row['title']}?",
-        "answer": row["author"],
-    }
-` },
-    { label: "Cut and leave out", text: `import re
+export const BLOCKS_MAX = 20
 
-def prepare(row):
-    text = re.sub(r"\\s+", " ", row["text"]).strip()
-    if len(text) < 200:
-        return None  # left out
-    return {"title": row.get("title", ""), "text": text[:8000]}
-` },
-    { label: "One row to several", text: `def prepare(row):
-    # one fact for every column that is filled in
-    out = []
-    for column in ("author", "year", "publisher"):
-        if row.get(column):
-            out.append({
-                "subject": row["title"],
-                "question": f"What is the {column} of {row['title']}?",
-                "answer": str(row[column]),
-            })
-    return out
-` },
-    { label: "Ask a model", text: `ANSWER = {"type": "object", "properties": {
-    "question": {"type": "string"}, "answer": {"type": "string"}},
-    "required": ["question", "answer"], "additionalProperties": False}
-
-def prepare(row):
-    got = ask(
-        "Ask one question about this text that has the name "
-        f"{row['title']} in it, with an answer of a few words.\\n\\n{row['text'][:4000]}",
-        schema=ANSWER,
-    )
-    return {"subject": row["title"], **got}
-` },
-  ],
-  lora: [
-    { label: "Rename columns", text: `def prepare(row):
-    return {"messages": [
-        {"role": "user", "content": row["question"]},
-        {"role": "assistant", "content": row["answer"]},
-    ]}
-` },
-    { label: "Cut and leave out", text: `def prepare(row):
-    answer = row["answer"].strip()
-    if row.get("language") != "vi" or len(answer) < 50:
-        return None  # left out
-    return {"messages": [
-        {"role": "user", "content": row["question"]},
-        {"role": "assistant", "content": answer[:4000]},
-    ]}
-` },
-    { label: "One row to several", text: `def prepare(row):
-    # each question of the row becomes a chat of its own
-    return [
-        {"messages": [
-            {"role": "user", "content": pair["q"]},
-            {"role": "assistant", "content": pair["a"]},
-        ]}
-        for pair in row["pairs"]
-    ]
-` },
-    { label: "Ask a model", text: `def prepare(row):
-    short = ask(f"Say this in one sentence:\\n\\n{row['answer'][:4000]}", max_tokens=200)
-    return {"messages": [
-        {"role": "user", "content": row["question"]},
-        {"role": "assistant", "content": short},
-    ]}
-` },
-  ],
+export const RETURNS: Record<Place["for"] | NonNullable<Place["at"]>, string> = {
+  facts: "Each row is a fact that a model picked from the source. Give it back as it is, change its fact, answer, subject or question, or leave it out. Keep its id, by which it is found again. Its line on the page must still bear it out, and it is sorted and checked like the others.",
+  pack: "At the end a finished fact has subject and answer, and a question with the subject in it or a sentence as fact. Anything longer has text and, if wanted, title, and a model picks the facts from it.",
+  lora: "At the end each row has messages (role and content) or text.",
 }
-export const templates = (of: Place["for"]) => START[of]
-
-export const RETURNS: Record<Place["for"], string> = {
-  pack: "It returns None to leave the row out, a dict, or a list of dicts. A finished fact has subject and answer, and a question with the subject in it or a sentence as fact. Anything longer has text and, if wanted, title, and a model picks the facts from it.",
-  lora: "It returns None to leave the row out, a dict, or a list of dicts, each with messages (role and content) or text.",
-}
+export const CODE = "prepare(row) returns None to leave the row out, a dict, or a list of dicts. prepare_rows(rows) gets several rows and returns those that go on."
 const list = (dropped: Record<string, number> = {}) => Object.entries(dropped).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${int(n)} because ${why}`).join("; ")
 
 /** "20 rows in, 18 out, 1 left out, 1 failed" */
-export const countsText = (c: Partial<Counts>): string => `${int(c.in ?? 0)} ${c.in === 1 ? "row" : "rows"} in, ${int(c.out ?? 0)} out, ${int(c.left_out ?? 0)} left out, ${int(c.failed ?? 0)} failed`
-/** What our own checks say of the rows it made. */
+export const countsText = (c: Partial<Counts>): string => `${int(c.in ?? 0)} ${c.in === 1 ? "row" : "rows"} in, ${int(c.out ?? 0)} out, ${int(c.left_out ?? 0)} left out, ${int(c.failed ?? 0)} failed${c.enough ? ", the rest was not needed" : ""}`
+/** What our own checks say of the rows that came out. */
 export function checkText(t: Try): string {
   if (!t.check) return ""
   if (t.check.why) return `Nothing can be used as it is: ${t.check.why}.`
   const out = list(t.check.dropped)
   return `The checks take ${int(t.check.kept)} of ${int(t.out ?? 0)}.${out ? ` Left out: ${out}.` : ""}`
 }
-/** Whether this text was tried and may go to work. */
-export const isTried = (d: Draft, text: string): boolean => text === d.text && d.last?.sha === d.sha && !d.last.error && !d.last.check?.why
 
-/** Whether the text asks a model (as serve/prepare.py sees it). */
+/** The blocks of a script, also of one from before there were blocks: {text, workers, asks}. */
+export const every = (s: Script | null | undefined): Block[] => (s ? s.blocks ?? [{ id: "b1", name: "", ...(s as unknown as Omit<Block, "id" | "name">) }] : [])
+/** What makes a block another one for the server: not its name or how many processes it has. */
+const core = (b: Block) => JSON.stringify([b.text, b.batch ?? null])
+/** Whether these blocks were tried as they are and may go to work. */
+export const isTried = (d: Draft, blocks: Block[], read?: number | null): boolean => {
+  const on = (some: Block[]) => some.filter((b) => !b.off).map(core).join("\n")
+  return on(blocks) === on(d.blocks) && (read ?? null) === (d.read ?? null) && d.last?.sha === d.sha && !d.last.error && !d.last.check?.why
+}
+
+/** Whether the text asks a model (as serve/blocks.py sees it). */
 export const asksModel = (text: string): boolean => /\bask\b/.test(text)
+/** Whether it takes several rows at a time. */
+export const takesMany = (text: string): boolean => /^(async )?def prepare_rows\b/m.test(text)
 /** The part of a script that a request carries. */
-export const sent = (s: Script) => ({ text: s.text, workers: s.workers, ...(s.asks ? { asks: s.asks } : {}) })
+export const sent = (s: Pick<Script, "blocks" | "read">) => ({ blocks: every(s as Script).map(({ id, name, text, workers, batch, asks, off }) => ({ id, name, text, workers, ...(batch !== undefined ? { batch } : {}), ...(asks ? { asks } : {}), ...(off ? { off } : {}) })), ...(s.read ? { read: s.read } : {}) })
+/** An id that no block has yet. */
+export const freeId = (blocks: Block[]): string => { let n = 1; while (blocks.some((b) => b.id === `b${n}`)) n++; return `b${n}` }
+export const blockName = (b: Block, n: number): string => b.name || `Block ${n + 1}`
+
 /** Who answered in how many rows, after a run. */
 export const askedText = (a?: Asked): string => (a?.rows ? `${int(a.rows)} of them with answers of ${a.by.map((b) => (b.at === "this engine" ? b.model : `${b.model} at ${b.at}`)).join(" and ")}` : "")
 /** What ask() cost in a try, and what that means for `rows` rows. */
-export function costText(t: Try, rows?: number, most?: number): { text: string; over: boolean } | null {
+export function costText(t: Partial<Counts>, rows?: number, most?: number): { text: string; over: boolean } | null {
   const a = t.asked, n = a?.by.reduce((sum, b) => sum + b.answers, 0) ?? 0
   if (!a || !n || !t.in) return null
   const all = rows ? Math.ceil((n / t.in) * rows) : 0
@@ -155,4 +109,72 @@ export function diffLines(a: string, b: string): Line[] {
     else out.push({ mark: "+", text: q[j++] })
   }
   return [...out, ...x.slice(x.length - tail).map(same)]
+}
+
+export interface BlockChange { id: string; name: string; what: "new" | "gone" | "changed" | "moved" | "off" | "on" | "settings"; lines: Line[] }
+/** What differs between two flows, block by block. */
+export function diffBlocks(a: Block[], b: Block[]): BlockChange[] {
+  const was = new Map(a.map((x) => [x.id, x])), order = (some: Block[], other: Block[]) => some.filter((x) => other.some((y) => y.id === x.id)).map((x) => x.id)
+  const before = order(a, b), after = order(b, a), out: BlockChange[] = []
+  b.forEach((now, n) => {
+    const old = was.get(now.id), say = (what: BlockChange["what"], lines: Line[] = []) => out.push({ id: now.id, name: blockName(now, n), what, lines })
+    if (!old) return say("new", diffLines("", now.text).filter((l) => l.mark === "+"))
+    if (old.text !== now.text) say("changed", diffLines(old.text, now.text))
+    if (!!old.off !== !!now.off) say(now.off ? "off" : "on")
+    if (before.indexOf(now.id) !== after.indexOf(now.id)) say("moved")
+    if (old.text === now.text && JSON.stringify([old.name, old.workers, old.batch, old.asks]) !== JSON.stringify([now.name, now.workers, now.batch, now.asks])) say("settings")
+  })
+  a.forEach((old, n) => { if (!b.some((x) => x.id === old.id)) out.push({ id: old.id, name: blockName(old, n), what: "gone", lines: diffLines(old.text, "").filter((l) => l.mark === "-") }) })
+  return out
+}
+
+/* A line NAME = value at the top of a block is a setting: shown as a field, written back into its line. */
+export interface Setting { name: string; label: string; value: string | number | boolean; hint: string; column: boolean }
+const SETTING = /^([A-Z][A-Z0-9_]*) = ("(?:[^"\\\n]|\\.)*"|-?\d+(?:\.\d+)?|True|False)[ \t]*(?:# *(.*))?$/
+const COLUMNS = /^(COLUMN|SUBJECT|ANSWER|PROMPT|SYSTEM|TITLE|KEY|BY)$/
+const words = (name: string) => { const s = name.toLowerCase().replaceAll("_", " "); return s[0].toUpperCase() + s.slice(1) }
+const python = (v: Setting["value"]) => (typeof v === "boolean" ? (v ? "True" : "False") : typeof v === "number" ? String(v) : JSON.stringify(v))
+export function settingsOf(text: string): Setting[] {
+  const out: Setting[] = []
+  for (const line of text.split("\n")) {
+    if (/^(async )?def |^class /.test(line)) break
+    const m = SETTING.exec(line)
+    if (!m) continue
+    let value: Setting["value"]
+    try { value = m[2] === "True" ? true : m[2] === "False" ? false : JSON.parse(m[2]) } catch { continue }       // a Python escape that JSON has not
+    out.push({ name: m[1], label: words(m[1]), value, hint: m[3] ?? "", column: COLUMNS.test(m[1]) })
+  }
+  return out.filter((s) => out.filter((o) => o.name === s.name).length === 1)       // set twice: only the code says which one counts
+}
+export const withSetting = (text: string, name: string, value: Setting["value"]): string => {
+  let done = false
+  return text.split("\n").map((line) => {
+    const m = done ? null : SETTING.exec(line)
+    if (m?.[1] !== name) return line
+    done = true
+    return `${name} = ${python(value)}${m[3] ? `  # ${m[3]}` : ""}`
+  }).join("\n")
+}
+
+/** The columns of these rows, in their order. */
+export const columnsOf = (rows: Row[]): string[] => [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((c) => c !== "by")
+const NAMES: Record<string, RegExp> = { SUBJECT: /title|name|subject|entity/i, TITLE: /title|name|subject/i, ANSWER: /answer|output|response|completion|assistant|target/i, PROMPT: /question|prompt|instruction|input|query|user/i, KEY: /^id$|key|_id$/i }
+/** A ready-made block for these rows: its columns are filled in with the likeliest ones. `made`: the blocks before it that come with it, whose own columns are right as they are. */
+export function fitted(text: string, rows: Row[], made = ""): string {
+  const names = columnsOf(rows), length = (c: string) => rows.reduce((n, r) => n + (typeof r[c] === "string" ? (r[c] as string).length : Array.isArray(r[c]) ? JSON.stringify(r[c]).length : 0), 0)
+  if (!names.length) return text
+  const longest = names.reduce((a, b) => (length(b) > length(a) ? b : a))
+  return settingsOf(text).filter((s) => s.column && s.value !== "" && !names.includes(String(s.value)) && !made.includes(JSON.stringify(s.value)))
+    .reduce((t, s) => { const to = s.name === "COLUMN" ? longest : names.find((c) => NAMES[s.name]?.test(c)); return to ? withSetting(t, s.name, to) : t }, text)
+}
+
+/** The block that does what the chosen columns say, to begin a flow with: nobody has to write down again what was picked already. */
+export function startBlock(of: Place["for"], columns: Partial<Record<string, string>>): Omit<Block, "id">[] {
+  const q = (name?: string) => JSON.stringify(name), sq = (name = "") => `'${name.replace(/[\\']/g, "\\$&")}'`, c = columns, block = (name: string, body: string) => [{ name, text: `def prepare(row):\n${body}`, workers: 8 }]
+  if (c.messages) return c.messages === "messages" ? [] : block(of === "lora" ? "Make chats" : "Make facts", `    return {**row, "messages": row[${q(c.messages)}]}\n`)
+  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": ${c.input ? `f"{row[${sq(c.user)}] or ''}\\n\\n{row[${sq(c.input)}] or ''}".strip()` : `row[${q(c.user)}]`}},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
+  const pairs = (["subject", "relation", "question", "answer", "title", "text"] as const).filter((k) => c[k] && c[k] !== k)
+  if (!pairs.length && !c.relation) return []
+  if (c.relation && !c.question) return block("Make facts", `    if not row[${q(c.subject)}] or not row[${q(c.relation)}]:\n        return None\n    return {"subject": row[${q(c.subject)}], "question": f"{row[${sq(c.subject)}]}: {row[${sq(c.relation)}]}?", "answer": row[${q(c.answer)}]}\n`)
+  return block(c.text ? "Make texts" : "Make facts", `    return {**row, ${pairs.filter((k) => k !== "relation").map((k) => `"${k}": row[${q(c[k])}]`).join(", ")}}\n`)
 }

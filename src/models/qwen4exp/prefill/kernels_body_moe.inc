@@ -118,24 +118,32 @@ __global__ void gather_rows16_kernel(const uint16_t* __restrict__ x, const int32
 template <int KT>
 __global__ void moe_combine_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
                                    const float* __restrict__ w, const uint16_t* __restrict__ shared,
-                                   const float* __restrict__ sg, uint16_t* __restrict__ bo, int64_t T) {
+                                   const float* __restrict__ sg, uint16_t* __restrict__ bo, int64_t T,
+                                   int64_t sum0, int64_t sum1) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= T * N) return;
     const int64_t t = i / N, d = i % N;
-    float s = 0.0f;
+    float s = sum1 > sum0 ? Dm[(sum0 + t) * N + d] : 0.0f;
 #pragma unroll
-    for (int k = 0; k < KT; ++k) s = fmaf(w[t * KT + k], Dm[(int64_t) slot[t * KT + k] * N + d], s);
+    for (int k = 0; k < KT; ++k) {
+        const int64_t r = slot[t * KT + k];
+        if (r < sum0 || r >= sum1) s = fmaf(w[t * KT + k], Dm[r * N + d], s);
+    }
     bo[i] = bf(s + bfv(shared[i]) * sigm(sg[t]));
 }
 // moe_combine_kernel for a pick count it is not built for
 __global__ void moe_combine_dyn_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
                                        const float* __restrict__ w, const uint16_t* __restrict__ shared,
-                                       const float* __restrict__ sg, uint16_t* __restrict__ bo, int64_t T, int k) {
+                                       const float* __restrict__ sg, uint16_t* __restrict__ bo, int64_t T, int k,
+                                       int64_t sum0, int64_t sum1) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= T * N) return;
     const int64_t t = i / N, d = i % N;
-    float s = 0.0f;
-    for (int j = 0; j < k; ++j) s = fmaf(w[t * k + j], Dm[(int64_t) slot[t * k + j] * N + d], s);
+    float s = sum1 > sum0 ? Dm[(sum0 + t) * N + d] : 0.0f;
+    for (int j = 0; j < k; ++j) {
+        const int64_t r = slot[t * k + j];
+        if (r < sum0 || r >= sum1) s = fmaf(w[t * k + j], Dm[r * N + d], s);
+    }
     bo[i] = bf(s + bfv(shared[i]) * sigm(sg[t]));
 }
 

@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test"
+import { describe, expect, it, test } from "bun:test"
 
 import { createApi } from "@/api/client"
 import type { LogStreamFrame } from "@/api/types"
-import { addFrame, asText, errorFeed, filterLines, followLog, recentErrors, toLine } from "../log-data"
+import { addFrame, asText, errorFeed, filterLines, followLog, recentErrors, toLine, foldLines, moments, troubles, wordsOf } from "../log-data"
 
 const raw = (id: number, over: object = {}) => ({ id, t: 1000 + id, src: "srv", lvl: "info", msg: `line ${id}`, ...over })
 
@@ -45,4 +45,39 @@ test("recent errors: errors of the last hour and failed requests, newest first",
   expect(urls).toEqual(["/api/logs?limit=500", "/api/logs?after=2&limit=500"])
   const out = recentErrors(lines, [{ id: "r1", finish: "error", time: 1100 }, { id: "r2", finish: "stop", time: 1100 }], 1003 + 3600)
   expect(out.map((p) => p.src)).toEqual(["request", "server"])
+})
+
+describe("reading the log", () => {
+  const line = (id: number, text: string, level: "info" | "warn" | "err" = "info", t = id) => ({ id, t, src: "engine", level, text })
+  it("folds lines that keep coming in a few shapes, never a request, a warning or an error", () => {
+    const load = Array.from({ length: 12 }, (_, i) => line(i + 1, i % 2 ? `load: weights ${i} of 90` : `load: share ram ${i}`))
+    const rest = [line(13, "loaded"), line(14, "s1 done  pp=1/2c"), line(15, "s1 done  pp=3/4c"), line(16, "s2 done  pp=3/4c"), line(17, "s2 done  pp=3/9c"), line(18, "s1 done  pp=3/9c"), ...[19, 20, 21, 22, 23].map((i) => line(i, `slow: ${i} ms`, "warn"))]
+    expect(foldLines([...load, ...rest]).map((e) => [e.key, e.lines.length, e.shapes])).toEqual([[1, 12, 2], ...rest.map((l) => [l.id, 1, 1])])
+  })
+  it("loses no line, wherever a run begins or ends", () => {
+    const lines = Array.from({ length: 200 }, (_, i) => line(i + 1, (i * 7) % 5 < 3 ? `a ${i}` : (i * 13) % 11 < 4 ? `word${"x".repeat(i % 6)}` : `b ${i} c`))
+    expect(foldLines(lines).flatMap((e) => e.lines.map((l) => l.id))).toEqual(lines.map((l) => l.id))
+  })
+  it("counts the lines over time", () => {
+    const lines = [line(1, "a 1", "info", 100), line(2, "a 2", "info", 101), line(3, "too slow 9", "warn", 109), line(4, "b", "info", 110)]
+    const spans = moments(lines, 2)
+    expect(spans.map((m) => [m.info, m.warn, m.err, m.id])).toEqual([[2, 0, 0, 1], [1, 1, 0, 3]])
+    expect(moments(lines.slice(0, 1))).toEqual([])
+  })
+  it("shows a kind of warning by its newest line, errors first, and no plain line", () => {
+    const lines = [line(1, "a 1"), line(2, "slow by 5 ms", "warn"), line(3, "error: lost 7", "err"), line(4, "basalt serve: warning: slow by 9 ms", "warn"), line(5, "a 2"), line(6, "s1 done  tg=0  end=error")]
+    expect(troubles(lines).map((k) => [k.level, k.count, k.text, k.find])).toEqual([["err", 1, "lost 7", "lost"], ["warn", 2, "slow by 9 ms", "slow by"]])
+  })
+  it("weighs the words of a line and changes none", () => {
+    const text = "s1 done  pp=8226/0c 7.2s 1148t/s  end=stop  hit=57.4%  /srv/qwen3.8-x2/a.bin (Δ 3)"
+    for (const q of ["", "END", "8226", "nothing here"]) expect(wordsOf(text, q).map((w) => w.text).join("")).toBe(text)
+    expect(wordsOf("tg=24 36.3t/s", "").map((w) => [w.text, w.kind])).toEqual([["tg=", "name"], ["24", "figure"], [" ", "plain"], ["36.3t/s", "figure"]])
+    expect(wordsOf("KV pool", "pool").at(-1)).toEqual({ text: "pool", kind: "found" })
+  })
+})
+
+test("a traceback is one error, told by its last line", () => {
+  const texts = ["Traceback (most recent call last):", '  File "a.py", line 1, in <module>', "    f()", "NameError: name 'f' is not defined", "error: another one"]
+  const lines = texts.map((text, id) => ({ id, t: 100, src: "server", level: "err" as const, text }))
+  expect(recentErrors(lines, [], 200).map((p) => p.text).sort()).toEqual([texts[3], texts[4]])
 })

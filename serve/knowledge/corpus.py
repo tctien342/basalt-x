@@ -21,6 +21,7 @@ KINDS = ("wording", "update", "sentence", "free", "two", "stay")      # of test 
 LANGUAGES = {"en": "English", "vi": "Vietnamese", "zh": "Chinese", "ja": "Japanese", "ko": "Korean", "fr": "French", "de": "German", "es": "Spanish"}
 SECTION = (900, 3_500)              # characters shown in one call: smaller sections go together, a longer one is cut at its paragraphs
 CHARS_A_FACT, MOST = 600, 5         # one candidate for so many characters of lines that say something, and the most of a section
+SMALL = (6_000, 120)                # a source of at most so many characters in all gives one for so many: a page of a manual is dense, and one fact makes no pack
 TOGETHER = 4                        # facts put into wordings in one call
 ASKED = 8                           # questions of different pages that the model without a pack answers in one call
 SIFTED = 40                         # facts sorted in one conversation
@@ -114,9 +115,14 @@ def sections(text: str) -> list[dict]:
     return [x for x in out if numbered(x["text"])[1]]
 
 
-def share(text: str) -> int:
+def a_fact(parts) -> int:
+    """How many characters of this source, all its sections together, stand for one candidate."""
+    return SMALL[1] if sum(len(x["text"]) for x in parts) <= SMALL[0] else CHARS_A_FACT
+
+
+def share(text: str, chars: int = CHARS_A_FACT) -> int:
     """How many candidates a section is asked for: in proportion to what its lines say."""
-    return max(1, min(MOST, round(sum(len(line) for line in numbered(text)[1].values()) / CHARS_A_FACT)))
+    return max(1, min(MOST, round(sum(len(line) for line in numbered(text)[1].values()) / chars)))
 
 
 def numbered(text: str) -> tuple[str, dict[int, str]]:
@@ -406,11 +412,11 @@ Reply: {{"questions":[{{"n":1,"q1":"Which value does `maxmemory-policy` have in 
 You are done when every number has its two questions."""
 
 
-def gather(ask, subject: str, title: str, section: dict) -> list[tuple[dict, str | None]] | None:
+def gather(ask, subject: str, title: str, section: dict, chars: int = CHARS_A_FACT) -> list[tuple[dict, str | None]] | None:
     """`pick` for the helper, when that is the reader, a small model that costs the engine nothing: it lists generously, all it finds and not the best, and writes the questions in a call of their own; `sift` sorts out after it.
     Where a line says that something new took the place of something older, `pick` asks it for that."""
     shown, lines = numbered(section["text"])
-    got = _got(ask, {"facts": (_ENTRY, max(LISTED[0], min(LISTED[1], 2 * len(lines))), share(section["text"]))},
+    got = _got(ask, {"facts": (_ENTRY, max(LISTED[0], min(LISTED[1], 2 * len(lines))), share(section["text"], chars))},
                [{"role": "system", "content": _LIST.format(subject=subject)}, {"role": "user", "content": f"# PAGE\n{_place(title, section['path'])}\n\n# SECTION\n{shown}"}], 1.0)
     if got is None:
         return None

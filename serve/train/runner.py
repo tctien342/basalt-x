@@ -69,6 +69,7 @@ class Runner:
 
     def __init__(self, store, service, engines, *, command, describe=lambda job: {}, evaluate=None, trainer=lambda: None, clock=time.time,
                  gpu_lock: str = GPU_LOCK, quiet: str = QUIET, free_mib=vram.free_mib, kill_s: float = KILL_S):
+        self.stale = lambda job: None               # why the rows of a pack's job are no longer the ones to train: the knowledge's writer says it
         self.store, self.svc, self.engines = store, service, engines
         self.command, self.describe, self.evaluate, self.clock = command, describe, evaluate, clock
         self.trainer, self.trainer_now = trainer, None      # of the process that runs
@@ -542,6 +543,7 @@ class Runner:
         for job in pool:
             if job["state"] in st.ACTIVE:
                 return job
+        pool = [job for job in pool if job["run"]["started"] or not self.stale(job)]
         now = next((j for j in pool if j["mode"] == "now"), None)
         return now or (pool[0] if pool and self.window_open() else None)
 
@@ -575,6 +577,10 @@ class Runner:
                         self.proc = None
                         if job["state"] in ("running", "pausing") or job.get("stopping"):
                             give_back = self._ended(job, rc) or job["hold"] in ("user", "window")
+            for job in self.store.line():               # one that may not begin says why, and the others go before it
+                why = self.stale(job) if job["state"] == "queued" and not job["run"]["started"] else None
+                if why != job.get("stale"):
+                    self.store.update(job["id"], stale=why, why=why or "")
             job = self.next_job()
             if job is not None:
                 give_back = self._advance(job) or give_back

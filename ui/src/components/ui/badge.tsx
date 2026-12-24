@@ -11,7 +11,7 @@ const TONES: Record<Tone, string> = {
   warn: "bg-warn/15 text-warn",
   err: "bg-err/15 text-err",
 }
-const DOTS: Record<Tone, string> = { neutral: "bg-fg-3", ember: "bg-ember", read: "bg-read", ok: "bg-ok", warn: "bg-warn", err: "bg-err" }
+export const DOTS: Record<Tone, string> = { neutral: "bg-fg-3", ember: "bg-ember", read: "bg-read", ok: "bg-ok", warn: "bg-warn", err: "bg-err" }
 
 /** A small label for a kind, tag or state. A state always says its word; the tone only supports it. */
 export function Badge({ tone = "neutral", className, children, title }: { tone?: Tone; className?: string; children: ReactNode; title?: string }) {

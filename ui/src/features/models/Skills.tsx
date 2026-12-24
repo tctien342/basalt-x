@@ -1,18 +1,18 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { Link } from "react-router"
-import { IconBook2, IconPlus } from "@tabler/icons-react"
+import { IconBook2, IconDots, IconDownload, IconPlus, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, IconButton } from "@/components/ui/button"
 import { Failure, failed, type Failed } from "@/components/ui/failure"
 import { Field, Input } from "@/components/ui/fields"
-import { Confirm, Sheet } from "@/components/ui/overlay"
+import { Confirm, Menu, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { bytes, int } from "@/lib/format"
-import { Markdown } from "./bits"
+import { Clamp, Markdown } from "./bits"
 import { errorText, packs, pickNames, skillState, type Skill, type SkillChoice } from "./domain"
 
 interface Added { added?: Skill[]; skill?: Skill; choices?: SkillChoice[]; truncated?: boolean; total?: number }
@@ -93,46 +93,51 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
       setBusy("")
     }
   }
+  // one repository's skills stand together
+  const sorted = packs(skills).flatMap((p) => p.rows), used = sorted.filter((s) => s.users?.length)
+  const groups = [{ title: "Used by aliases", rows: used }, { title: "In no alias yet", rows: sorted.filter((s) => !s.users?.length) }].filter((g) => g.rows.length)
   return (
     <>
       {skills.length === 0 ? (
         <Panel><Empty icon={<IconBook2 />} title="No skills in the library" action={<Button onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button>}>Skills are instructions an alias can load: add one, then attach it on the alias.</Empty></Panel>
       ) : (
-        <div className="flex flex-col gap-4">
-          {packs(skills).map(({ pack, rows }) => {
-            const stale = rows.find((s) => s.update?.available)
-            return (
-              <Panel key={pack} title={<span className="[overflow-wrap:anywhere]">{pack || "Single skills"}</span>} note={`${rows.length} ${rows.length === 1 ? "skill" : "skills"}`} bodyClassName="px-0 pb-0"
-                actions={stale && rows.length > 1 ? <Button size="sm" disabled={!!busy} onClick={() => void update(stale, true)}>Update pack</Button> : null}>
-                <ul className="divide-y divide-line">
-                  {rows.map((s) => {
-                    const state = skillState(s), users = s.users ?? [], commit = s.source?.commit?.slice(0, 8), subs = s.sub_skills?.length
-                    return (
-                      <li key={s.id} className="grid gap-x-6 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto]">
-                        <div className="min-w-0">
-                          <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className="font-medium [overflow-wrap:anywhere]">{s.name || s.id}</span>
-                            {state.tone === "neutral" ? <span className="text-sm text-fg-3">{state.word}</span> : <Badge tone={state.tone}>{state.word}</Badge>}
-                          </p>
-                          {s.description ? <p className="mt-0.5 max-w-3xl text-sm text-pretty text-fg-2">{s.description}</p> : null}
-                          <p className="num mt-1 text-sm text-fg-3">{[`${s.files?.length ?? 0} ${s.files?.length === 1 ? "file" : "files"}`, bytes(s.bytes), `SKILL.md ${bytes(s.skill_md_bytes)}`, subs ? `${subs} sub-skills` : "", commit ? `commit ${commit}` : ""].filter(Boolean).join(", ")}</p>
-                          {s.update?.error ? <p className={cn("text-sm", s.update.limit ? "text-warn" : "text-err")}><Failure {...s.update} /></p> : null}
-                          <p className="mt-0.5 text-sm text-fg-3">
-                            {users.length ? <>Used by {users.map((u, i) => <span key={u}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(u)}`} className="rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{u}</Link></span>)}. Detach it there to remove it.</> : "Not used by any alias."}
-                          </p>
+        <div className="flex flex-col gap-6">
+          {groups.map((g) => (
+            <section key={g.title} aria-label={g.title}>
+              <h2 className="mb-2 text-sm font-medium text-fg-2">{g.title} <span className="num font-normal text-fg-3">{g.rows.length}</span></h2>
+              <ul className="grid gap-4 md:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
+                {g.rows.map((s) => {
+                  const state = skillState(s), users = s.users ?? [], name = s.name || s.id, siblings = skills.filter((x) => s.pack && x.pack === s.pack)
+                  return (
+                    <li key={s.id} className="flex min-w-0">
+                      <Panel className="w-full" bodyClassName="flex flex-col gap-2 pt-3" signal={s.source?.commit} light="var(--ok)">
+                        <div>
+                          <div className="flex items-start gap-2">
+                            <button type="button" title="Read SKILL.md" onClick={() => setRead(s)} className="min-w-0 rounded-sm text-left text-lg/6 font-semibold underline-offset-3 [overflow-wrap:anywhere] hover:underline">{name}</button>
+                            <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                              {s.update?.available ? <Button size="sm" disabled={!!busy} onClick={() => void update(s, false)}>{busy === s.id ? "Updating…" : "Update"}</Button> : null}
+                              <Menu trigger={<IconButton label={`Actions for ${name}`} size="sm"><IconDots /></IconButton>} items={[
+                                { label: "Read SKILL.md", icon: <IconBook2 />, onSelect: () => setRead(s) },
+                                ...(s.update?.available ? [{ label: "Update", icon: <IconDownload />, disabled: !!busy, onSelect: () => void update(s, false) }] : []),
+                                ...(siblings.length > 1 && siblings.some((x) => x.update?.available) ? [{ label: `Update all ${siblings.length} of ${s.pack}`, icon: <IconDownload />, disabled: !!busy, onSelect: () => void update(s, true) }] : []),
+                                null,
+                                { label: "Remove skill", icon: <IconTrash />, danger: true, disabled: !!busy || users.length > 0, hint: users.length ? "In use" : undefined, onSelect: () => setRemove(s) },
+                              ]} />
+                            </span>
+                          </div>
+                          {s.pack ? <p className="text-sm text-fg-3 [overflow-wrap:anywhere]">{s.pack}</p> : null}
                         </div>
-                        <div className="flex flex-wrap items-start gap-2">
-                          <Button size="sm" variant="ghost" onClick={() => setRead(s)}>Read SKILL.md</Button>
-                          {s.update?.available ? <Button size="sm" disabled={!!busy} onClick={() => void update(s, false)}>{busy === s.id ? "Updating…" : "Update"}</Button> : null}
-                          <Button size="sm" variant="danger" disabled={!!busy || users.length > 0} title={users.length ? `Used by ${users.join(", ")}` : undefined} onClick={() => setRemove(s)}>Remove</Button>
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </Panel>
-            )
-          })}
+                        {s.description ? <Clamp>{s.description}</Clamp> : null}
+                        {s.update?.error ? <p className={cn("flex flex-wrap items-center gap-x-2 text-sm", s.update.limit ? "text-warn" : "text-err")}><Badge tone={state.tone}>{state.word}</Badge><span><Failure {...s.update} /></span></p> : null}
+                        <div className="mt-auto pt-1"><Files skill={s} /></div>
+                        {users.length ? <p className="flex flex-wrap items-center gap-1 border-t border-line pt-2 text-sm text-fg-3"><span className="mr-1">Used by</span>{users.map((u) => <Link key={u} to={`/models/aliases/${encodeURIComponent(u)}`} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{u}</Link>)}</p> : null}
+                      </Panel>
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+          ))}
         </div>
       )}
       <AddSkillSheet open={adding} onOpenChange={setAdding} onAdded={onChange} />
@@ -140,6 +145,19 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
       {remove ? <Confirm open onOpenChange={(o) => { if (!o) setRemove(null) }} title={`Remove ${remove.name || remove.id}?`} description="Its stored files are deleted. You can add it again from the same source." action="Remove skill"
         onConfirm={async () => { await api.skills.remove(remove.id); toast(`Removed ${remove.name || remove.id}`); onChange() }} /> : null}
     </>
+  )
+}
+
+/** What the skill brings: a block a file, as wide as the file is long. The bright one is SKILL.md, which the model reads first. */
+function Files({ skill: s }: { skill: Skill }) {
+  const files = [...(s.files ?? [])].sort((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md") || b.size - a.size), most = 24, commit = s.source?.commit?.slice(0, 8)
+  return (
+    <div className="num text-sm text-fg-3" title={commit ? `Commit ${commit}` : undefined}>
+      <div aria-hidden="true" className="mb-1.5 flex h-2 gap-0.5">
+        {files.slice(0, most).map((f) => <i key={f.path} title={`${f.path}, ${bytes(f.size)}`} className={cn("grow-in min-w-1", f.path === "SKILL.md" ? "bg-fg" : "bg-line-strong")} style={{ flex: `${Math.max(1, f.size)} 1 0` }} />)}
+      </div>
+      SKILL.md {s.tokens ? `${int(s.tokens)} tokens` : (s.skill_md_bytes ?? 0) < 1024 ? "under 1 KiB" : bytes(s.skill_md_bytes)}{files.length > 1 ? `, ${files.length} files with ${bytes(s.bytes)} in all` : ""}{s.sub_skills?.length ? `, ${s.sub_skills.length} sub-skills` : ""}
+    </div>
   )
 }
 

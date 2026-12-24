@@ -163,6 +163,33 @@ export function changes(before: Record<string, unknown> | null | undefined, afte
     .filter((c) => c.before !== c.after)
 }
 
+/** One text turned into another, in pieces: the words both have, those that went and those that came. */
+export function wordDiff(before: string, after: string): { text: string; was: "same" | "gone" | "new" }[] {
+  const a = before.match(/\s+|[^\s]+/g) ?? [], b = after.match(/\s+|[^\s]+/g) ?? []
+  // common[i][j]: how many pieces the rests from i and j have in common
+  const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1))
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) common[i][j] = a[i] === b[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1])
+  const gone: string[] = [], came: string[] = [], out: { text: string; was: "same" | "gone" | "new" }[] = []
+  // a space alone between two changed words belongs to the change
+  const flush = () => { if (gone.length) out.push({ text: gone.join(""), was: "gone" }); if (came.length) out.push({ text: came.join(""), was: "new" }); gone.length = came.length = 0 }
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      if (!a[i].trim() && (gone.length || came.length) && i + 1 < a.length && j + 1 < b.length && a[i + 1] !== b[j + 1]) { gone.push(a[i]); came.push(b[j]) }
+      else { flush(); const last = out.at(-1); if (last?.was === "same") last.text += a[i]; else out.push({ text: a[i], was: "same" }) }
+      i++; j++
+    } else if (j >= b.length || (i < a.length && common[i + 1][j] >= common[i][j + 1])) gone.push(a[i++])
+    else came.push(b[j++])
+  }
+  flush()
+  return out
+}
+
+/** Where the nearest notes stand around the open one, from their closeness (highest first): a turn outwards, the first next to it. */
+export function orbit(scores: number[]): { angle: number; r: number }[] {
+  const top = scores[0] ?? 0, wide = Math.max(top - (scores.at(-1) ?? 0), 0.02)
+  return scores.map((s, i) => ({ angle: ((i * 360) / scores.length - 60) * (Math.PI / 180), r: 36 + ((top - s) / wide) * 60 }))
+}
+
 export const INBOX_STATUS: Record<string, { word: string; tone: "warn" | "ok" | "err" | "neutral" }> = {
   processing: { word: "Waiting", tone: "warn" }, accepted: { word: "Accepted", tone: "ok" }, merged: { word: "Merged", tone: "ok" }, rejected: { word: "Rejected", tone: "err" },
 }
@@ -232,11 +259,11 @@ export function nextWindow(window: string | null | undefined, tz: string | null 
   return null
 }
 
-/** "01:00 GMT+7": the next start on the dream's own clock, not the viewer's. */
+/** "20:00": the next start, on the viewer's clock. */
 export function nextRun(d: DreamState, now = Date.now()): string | null {
   const next = nextWindow(d.window, d.tz, now)
   if (next === null) return null
-  return new Intl.DateTimeFormat("en-GB", { timeZone: d.tz || undefined, hourCycle: "h23", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset" }).format(new Date(next))
+  return new Intl.DateTimeFormat("en-GB", { hourCycle: "h23", hour: "2-digit", minute: "2-digit" }).format(new Date(next))
 }
 
 /** The one line on the page: when the dream ran and what it did. `last`: null when it never ran, undefined while that is loading. */
@@ -246,6 +273,16 @@ export function dreamLine(d: DreamState, last: DreamRun | null | undefined, now 
   const ran = last ? `Tidied ${ago(at, now / 1000)}: ${runResult(last).replace(/^./, (c) => c.toLowerCase())}${last.undone ? " (undone)" : ""}` : last === null ? "No dream run yet" : "Dream"
   const next = nextRun(d, now)
   return next ? `${ran} · next ${next}` : ran
+}
+
+/** The steps of a run in their order (serve/dream.py), as somebody watching would say them. */
+export const DREAM_STAGES = ["Sorting", "Duplicates", "Projects", "Tags", "Global block"]
+const STEPS = ["taxonomy", "duplicates", "category", "tags", "global"]
+
+/** Where a running dream is: `at` is -1 while it only starts. */
+export function dreamStage(step: string | null | undefined): { at: number; detail: string; paused: boolean } {
+  const paused = !!step?.includes("(paused"), [word = "", ...rest] = (step ?? "").replace(/ \(.*/, "").split(" "), at = STEPS.indexOf(word)
+  return { at, detail: word === "category" && rest.length ? catLabel(rest.join(" ")) : "", paused }
 }
 
 /** Did the open note change since this copy was taken? */

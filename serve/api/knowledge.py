@@ -2,14 +2,14 @@
 Service and return (status, JSON).
 
     GET  /v1/knowledge                              {available, reason, sources, files, upload_mib, every_h, who: {writer, checker}}: `who` is set in /v1/helper
-    GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list, left (facts that did not fit, by section)
+    GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list, left (facts that did not fit, by section), sample (the first facts of a dataset)
     GET  /v1/knowledge/sources/<id>/page?sha=H      {text, facts, dropped}: what was read of a page, and what was written from it
     GET  /v1/knowledge/sources/<id>/facts?state=S&start=N   {counts, facts}: 100 of the facts that are in, look (the models disagree), weak, left, known, same or dropped
     POST /v1/knowledge/look                         {link, dataset?}: what is behind it; nothing is kept
     POST /v1/knowledge/sources                      {link, name?, every_h?, dataset?} (read at once) | {name} (for uploads)
                                                     script?: {text, workers?}, for a dataset: tried before under /v1/scripts
                                                     dataset, for the link of one on Hugging Face: {config?, split?, columns?: {question, answer, subject, relation | messages | text, title}, rows?}
-    POST /v1/knowledge/sources/<id>/edit            {name?, every_h?, retrain?, script?: {text, workers?} or null}: `script`: tried before under /v1/scripts, everything is prepared anew; `retrain`: when the night wrote its text anew, its pack goes into the night queue
+    POST /v1/knowledge/sources/<id>/edit            {name?, every_h?, retrain?, script?: {blocks} or null, fact_script?: the same}: `script`: tried before under /v1/scripts, everything is prepared anew; `fact_script`: behind the facts that a model picks, from the next writing on; `retrain`: when the night wrote its text anew, its pack goes into the night queue
     POST /v1/knowledge/sources/<id>/check|stop|delete
     POST /v1/knowledge/sources/<id>/write           {languages?, facts?, wordings?, night?, subject?}: the learning text, by the writer that is set
     POST /v1/knowledge/sources/<id>/train           {night?}: a pack from the learning text as it is: a job of /v1/train, started at once or in the night queue -> the job

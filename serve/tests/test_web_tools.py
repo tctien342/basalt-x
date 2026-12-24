@@ -106,6 +106,21 @@ class Sources(Base):
         self.assertEqual(self.ask(url=None), (200, {"search": None}))
         self.assertEqual((self.ask("search", query="x")[0], self.secrets.entry("github-token")), (400, {"value": "other"}))
 
+
+    def test_the_hf_token_stays_a_plain_string_in_the_file(self):
+        """An older release reads it so, and would send an object as the token."""
+        entry = {"value": "hf_abcdefgh", "checked": 1, "user_ok": True}
+        for before in ({"hf-token": "hf_abcdefgh", "checked": 1, "user_ok": True}, {"hf-token": entry}):
+            with open(self.secrets.path, "w", encoding="utf-8") as f:
+                json.dump(before, f)
+            self.secrets.keep("github-token", {"value": "other"})
+            with open(self.secrets.path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"hf-token": "hf_abcdefgh", "checked": 1, "user_ok": True, "github-token": {"value": "other"}})
+            self.assertEqual(self.secrets.entry("hf-token"), entry)
+        self.secrets.keep("hf-token", None)
+        with open(self.secrets.path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"github-token": {"value": "other"}})
+
     def test_a_token_goes_to_its_own_address_only(self):
         far, other = self.router(), self.router()
         self.saved(far)

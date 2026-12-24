@@ -1,13 +1,13 @@
 # Models page
 
-Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?from=` starts a copy), `/models/adapters`,
+Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?from=` starts a copy, `?adapter=` one with that adapter in it: `newAliasWith` in `domain.ts` makes the link), `/models/adapters`,
 `/models/skills`.
 
 - `index.tsx`: the page, its three views and the polls (aliases and skills 10 s, adapters 5 s, 1 s during an operation).
 - `domain.ts`: types and rules without React (grouping, the alias form, server message sections, adapter states, add form).
 - `AutoAlias.tsx`: "Auto generate" (the dialog on the new-alias form and the strip that follows the server's job, polled by `index.tsx`: Open, Make live, Discard).
-- `AliasList`, `AliasEditor`, `TryIt`, `Adapters`, `Skills`: the views. `Strength.tsx` is the one strength control; `TableBits.tsx` the 16/8-bit choice (the adapter's dialog, which follows the conversion, and the add form's control); `stream.ts` reads
-  one test reply; `bits.tsx` has copy, Markdown, the adapter status write and the offer to mark an alias's testing adapters live.
+- `AliasList`, `AliasEditor`, `TryIt`, `Adapters`, `Skills`: the views. The lists are plates: an alias shows what it is made of as a stack (`Mix.tsx`) in the colour of the slot it works in, an adapter its size at 16 and 8 bits on one scale and who uses it, over them the room set aside on the card; a skill its files by size. `use.ts` finds what an alias does now and when it was last asked in the engine's frame. `Strength.tsx` is the one strength control; `TableBits.tsx` the 16/8-bit choice (the adapter's dialog, which follows the conversion, and the add form's control); `stream.ts` reads
+  one test reply; `bits.tsx` has copy, Markdown, `Clamp` (a long description in a list: two lines, "More" shows the rest), the adapter status write and the offer to mark an alias's testing adapters live.
 
 Writes go through `api.lora` and `api.skills`; every delete, remove, adapter update and leaving an unsaved alias asks first.
 An adapter is switched between Testing and Live in the list, and its description is edited or written again from its model card there.
@@ -16,7 +16,7 @@ Switching an adapter's table bits is an operation of the engine (the old file se
 The server's rules are in `serve/engine/lora_library.py` and `serve/skills.py`.
 
 "Uses the notes" (on unless turned off) decides whether an alias gets the notes block, the followed preferences and the note tools.
-`PromptBlocks.tsx` shows what the model reads before a message of an alias, block by block with tokens, from `GET /v1/lora/aliases/<name>/prompt`;
+`PromptBlocks.tsx` shows what the model reads before a message of an alias, block by block with tokens, as one bar in the order it is read, beside the form, from `GET /v1/lora/aliases/<name>/prompt`;
 the size of an attached skill (`tokens` of `/v1/skills`) stands beside its "always in the prompt" switch.
 
 Marking an adapter live asks one question when it has a testing alias of its own (one naming no other lora adapter): make that alias live too, ticked when there is exactly one. The chat tool `set_lora` answers with `testing_aliases`.

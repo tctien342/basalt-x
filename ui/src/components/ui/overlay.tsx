@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Dialog, DropdownMenu } from "radix-ui"
 
-import { besideOpen } from "./beside"
+import { besideSeat } from "./beside"
 import { Button, IconButton } from "./button"
 
 const scrim = "fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] animate-in fade-in-0 duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0"
@@ -25,17 +25,15 @@ const besides = {
   onInteractOutside: (e: Event) => e.preventDefault(),
   onEscapeKeyDown: (e: KeyboardEvent) => { if (e.target instanceof Element && e.target.closest("#quick-chat")) e.preventDefault() },
 }
-function useBeside(on: boolean) {
-  useEffect(() => (on ? besideOpen.enter() : undefined), [on])
-}
 
-function Head({ title, description }: Pick<OverlayProps, "title" | "description">) {
+function Head({ title, description, beside }: Pick<OverlayProps, "title" | "description" | "beside">) {
   return (
     <header className="flex items-start gap-3 px-5 pt-4 pb-3">
       <div className="min-w-0 flex-1">
         <Dialog.Title className="text-lg font-semibold text-balance">{title}</Dialog.Title>
         {description ? <Dialog.Description className="mt-0.5 text-sm text-pretty text-fg-3">{description}</Dialog.Description> : null}
       </div>
+      {beside ? <span ref={besideSeat.ref} className="-my-1.5 shrink-0" /> : null}
       <Dialog.Close asChild><IconButton label="Close" size="sm" className="-mr-1.5"><IconX /></IconButton></Dialog.Close>
     </header>
   )
@@ -43,15 +41,14 @@ function Head({ title, description }: Pick<OverlayProps, "title" | "description"
 
 /** A panel from the right, for forms and detail that belong to the page behind it. */
 export function Sheet({ open, onOpenChange, title, description, children, footer, className, beside = false }: OverlayProps) {
-  useBeside(beside && open)
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={!beside}>
       <Dialog.Portal>
         {beside ? <div aria-hidden="true" className={scrim} /> : <Dialog.Overlay className={scrim} />}
         <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-120 flex-col border-l border-line bg-surface shadow-float duration-200 animate-in slide-in-from-right-8 fade-in-0 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right-8 data-[state=closed]:fade-out-0", className)}>
-          <Head title={title} description={description} />
+          <Head title={title} description={description} beside={beside} />
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">{children}</div>
-          {footer ? <footer className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer> : null}
+          {footer ? <footer className="flex items-center justify-end gap-2 max-sm:flex-wrap border-t border-line px-5 py-3">{footer}</footer> : null}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -59,13 +56,12 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
 }
 
 export function Modal({ open, onOpenChange, title, description, children, footer, className, beside = false }: OverlayProps) {
-  useBeside(beside && open)
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={!beside}>
       <Dialog.Portal>
         {beside ? <div aria-hidden="true" className={scrim} /> : <Dialog.Overlay className={scrim} />}
         <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col hud hud-solid shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
-          <Head title={title} description={description} />
+          <Head title={title} description={description} beside={beside} />
           {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div> : null}
           {footer ? <footer className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">{footer}</footer> : null}
         </Dialog.Content>

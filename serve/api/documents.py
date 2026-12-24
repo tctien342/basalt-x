@@ -13,6 +13,7 @@ import io
 import logging
 import posixpath
 import re
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -29,6 +30,7 @@ MIN_SCAN_PIXELS = 64 * 64           # a smaller image on a page without text is 
 SPARSE_TEXT = 200                   # a page with less text is read with its main image too (a stamped scan, a slide)
 MIN_PICTURE_PIXELS = 512 * 512      # the main image of a page that has some text must be this large
 _CACHE_ENTRIES = 32
+PDFTOTEXT_S = 60                    # how long pdftotext may read one PDF
 
 _cache: OrderedDict[str, tuple] = OrderedDict()
 _cache_lock = threading.Lock()
@@ -253,8 +255,7 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
     try:
         from pypdf import PdfReader
     except ImportError:
-        raise ValueError("this server cannot read PDF documents: pypdf is missing (`uv sync` in the Basalt folder)") \
-            from None
+        return _read_pdf_text(data, name, want)
     logging.getLogger("pypdf").setLevel(logging.ERROR)     # damaged-but-readable files warn on every object
     t0 = time.monotonic()
     try:
@@ -266,10 +267,7 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
         raise
     except Exception as e:  # noqa: BLE001  pypdf raises many kinds on a damaged file
         raise ValueError(f"document {name!r} could not be read as a PDF: {e}") from None
-    chosen, read = _page_list(want, n, name)
-    if len(chosen) > MAX_PAGES:
-        raise ValueError(f"document {name!r}: {len(chosen)} pages; at most {MAX_PAGES} are read per document "
-                         "(name the ones to read with \"pages\")")
+    chosen, read = _chosen(want, n, name)
     items, text, scans, chars = [], [], 0, 0
     for k in chosen:
         try:
@@ -292,6 +290,37 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
     print(f"[server] document: {_quoted(name)} {n} pages" + (f", read {read}" if read else "") +
           f", {scans} as images, {chars} chars of text, {time.monotonic() - t0:.2f}s", flush=True)
     return n, read, tuple(items)
+
+
+def _read_pdf_text(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
+    """_read_pdf where pypdf is not installed: the text layer by the system's pdftotext, no page images."""
+    t0 = time.monotonic()
+    try:
+        done = subprocess.run(["pdftotext", "-enc", "UTF-8", "-", "-"], input=data, capture_output=True, timeout=PDFTOTEXT_S)
+    except FileNotFoundError:
+        raise ValueError("this server cannot read PDF documents: pypdf is missing (`uv sync` in the Basalt folder), "
+                         "and so is pdftotext") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"document {name!r} took too long to read") from None
+    if done.returncode:
+        raise ValueError(f"document {name!r} is a password-protected PDF" if b"password" in done.stderr else
+                         f"document {name!r} could not be read as a PDF")
+    pages = [_clean(p) for p in done.stdout.decode("utf-8", "replace").split("\f")[:-1]]      # a form feed ends every page
+    chosen, read = _chosen(want, len(pages), name)
+    text = "\n".join(f"[page {k + 1}]\n{pages[k]}\n" if pages[k] else
+                     f"[page {k + 1}: no text; if it is a scan, this server cannot show it]\n" for k in chosen)
+    print(f"[server] document: {_quoted(name)} {len(pages)} pages" + (f", read {read}" if read else "") +
+          f", text only (pdftotext), {len(text)} chars of text, {time.monotonic() - t0:.2f}s", flush=True)
+    return len(pages), read, (_text_item(text),)
+
+
+def _chosen(want, n: int, name: str) -> tuple[list[int], str | None]:
+    """_page_list within MAX_PAGES."""
+    chosen, read = _page_list(want, n, name)
+    if len(chosen) > MAX_PAGES:
+        raise ValueError(f"document {name!r}: {len(chosen)} pages; at most {MAX_PAGES} are read per document "
+                         "(name the ones to read with \"pages\")")
+    return chosen, read
 
 
 def _page_list(want, n: int, name: str) -> tuple[list[int], str | None]:

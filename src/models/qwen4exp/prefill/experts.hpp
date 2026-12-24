@@ -85,6 +85,7 @@ struct Prefill::Run::Chunk::Experts {
     decltype(Chunk::threaded_issue)& threaded_issue = chunk.threaded_issue;
     decltype(Chunk::peer_async)& peer_async = chunk.peer_async;
     decltype(Chunk::ahead_n)& ahead_n = chunk.ahead_n;
+    int64_t sum0 = 0, sum1 = 0;   // the second card's rows in Dm, where their weighted sums came back in their place
     decltype(Chunk::guess_for)& guess_for = chunk.guess_for;
     decltype(Chunk::normed)& normed = chunk.normed;
     int64_t l;
@@ -238,6 +239,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     const bool pre_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
     std::vector<char> on_peer;
     int64_t rows_local = T * K, rows_peer = 0;
+    std::vector<int32_t> pair_h;   // row -> its (token, pick) index, where the second card sums its rows by the picks' weights
     std::vector<int32_t> order, order_peer;
     // a gate/up slot (gate rows, then up rows) and the gate's bytes in it; mmq_gub - mmq_gb or less are the up's
     const size_t mmq_gub = use_mmq ? mmq::gu_slot_bytes(mmq_gt, mmq_ut, FF, N) : 0;

@@ -1,9 +1,11 @@
-import type { ReactNode } from "react"
+import { useRef, type ReactNode } from "react"
 import { Link } from "react-router"
+import { IconMoon } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import type { InboxItem, NoteSummary } from "@/api/types"
-import { Badge } from "@/components/ui/badge"
+import { usePulse } from "@/components/motion/hooks"
+import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/panel"
 import { ago, int } from "@/lib/format"
@@ -31,9 +33,13 @@ export function Chips({ kind, tags, onFilter }: { kind?: string | null; tags?: s
   )
 }
 
-function Row({ to, on, title, text, q, age, ageTitle, children }: { to: string; on: boolean; title: string; text: string; q: string; age: string; ageTitle: string; children: ReactNode }) {
+/** `changed`: whenever it is another one, the row lights up: somebody has written to it. */
+function Row({ to, on, title, text, q, age, ageTitle, changed, children }: { changed?: unknown; to: string; on: boolean; title: string; text: string; q: string; age: string; ageTitle: string; children: ReactNode }) {
+  const light = useRef<HTMLElement>(null)
+  usePulse(light, changed)
   return (
-    <li className={cn("relative px-4 py-2.5", on ? "bg-raised" : "hover:bg-hover")}>
+    <li className={cn("relative px-4 py-2.5 transition-colors", on ? "bg-raised" : "hover:bg-hover")}>
+      <i ref={light} aria-hidden="true" className="pointer-events-none absolute inset-0 bg-ember/20 opacity-0" />
       <div className="flex items-baseline gap-3">
         <Link to={to} aria-current={on ? "true" : undefined} className="min-w-0 flex-1 font-medium break-words after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ember">
           <Marked text={title} q={q} />
@@ -48,25 +54,26 @@ function Row({ to, on, title, text, q, age, ageTitle, children }: { to: string; 
 
 const meta = "text-sm text-fg-3"
 
-export function NoteRow({ note: n, on, to, q, showProject, onFilter }: { note: NoteSummary; on: boolean; to: string; q: string; showProject: boolean; onFilter(f: Filter): void }) {
+export function NoteRow({ note: n, on, to, q, showProject, dreamed, onFilter }: { note: NoteSummary; /** The last dream changed it. */ dreamed?: boolean; on: boolean; to: string; q: string; showProject: boolean; onFilter(f: Filter): void }) {
   return (
-    <Row to={to} on={on} q={q} title={n.title || "(untitled)"} text={n.text ?? ""} age={ago(n.updated)} ageTitle={`Updated ${dateTime(n.updated)}, used ${int(n.hits ?? 0)} times`}>
+    <Row to={to} on={on} q={q} changed={n.updated} title={n.title || "(untitled)"} text={n.text ?? ""} age={ago(n.updated)} ageTitle={`Updated ${dateTime(n.updated)}, used ${int(n.hits ?? 0)} times`}>
       <Chips kind={n.kind} tags={n.tags} onFilter={onFilter} />
       {showProject ? <span className={meta}>in {catLabel(n.category)}</span> : null}
       {n.deleted && showProject ? <Badge tone="err">Deleted</Badge> : null}
       {isStale(n) ? <Badge tone="warn" title="Never used in 14 days or more">Unused</Badge> : null}
+      {dreamed ? <Badge title="Changed by the last dream"><IconMoon aria-hidden="true" className="size-3" />Dreamed</Badge> : null}
       {n.near ? <Badge title={`Similar to ${n.near.id}`}>Similar</Badge> : null}
     </Row>
   )
 }
 
-export function InboxRow({ item, on, to }: { item: InboxItem; on: boolean; to: string }) {
+/** `checking`: it stands among the notes, where it has to say what it is. */
+export function InboxRow({ item, on, to, checking }: { item: InboxItem; on: boolean; to: string; checking?: boolean }) {
   const s = inboxStatus(item.status)
   return (
-    <Row to={to} on={on} q="" title={item.title || (item.text ?? "").split("\n")[0]} text={item.text ?? ""} age={ago(item.created)} ageTitle={`Written ${dateTime(item.created)}`}>
-      <Badge tone={s.tone}>{s.word}</Badge>
-      <span className={meta}>{catLabel(item.category)}</span>
-      <Chips kind={item.kind} tags={item.tags} />
+    <Row to={to} on={on} q="" changed={item.status} title={item.title || (item.text ?? "").split("\n")[0]} text={item.text ?? ""} age={ago(item.created)} ageTitle={`Written ${dateTime(item.created)}`}>
+      {item.status === "processing" ? <Status tone="ember" live>{checking ? "The curator is checking it" : s.word}</Status> : <Badge tone={s.tone}>{s.word}</Badge>}
+      {checking ? null : <><span className={meta}>{catLabel(item.category)}</span><Chips kind={item.kind} tags={item.tags} /></>}
     </Row>
   )
 }

@@ -6,6 +6,7 @@ import { cn } from "cn"
 import { api, ApiError } from "@/api/client"
 import type { NoteDetail, NotesOverview, NoteSummary } from "@/api/types"
 import { Page } from "@/app/page"
+import { Rows } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SearchInput, Select } from "@/components/ui/fields"
@@ -21,13 +22,14 @@ import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { message, useLoad } from "./data"
 import { AskSheet } from "./AskSheet"
+import { DreamBand } from "./DreamBand"
 import { DreamSheet } from "./DreamSheet"
 import { Editor } from "./Editor"
 import { FollowQuestion } from "./Follow"
 import { InboxNote } from "./InboxNote"
 import { InboxRow, ListSkeleton, NoteRow, Pager, type Filter } from "./List"
 import {
-  catLabel, createBody, dreamLine, editBody, isView, KINDS, kindLabel, moveSel, noteNum, notesPath, PAGE, placeKey, places, plural, projects, SEARCH_MAX, searchGroups,
+  catLabel, createBody, dreamLine, dreamStage, editBody, isView, KINDS, kindLabel, moveSel, noteNum, notesPath, PAGE, placeKey, places, plural, projects, SEARCH_MAX, searchGroups, total as sum,
   type Fields, type Place,
 } from "./model"
 import { GlobalMeter, PlaceColumn, PlaceSelect } from "./Places"
@@ -65,6 +67,15 @@ export default function NotesPage() {
   const detail = useLoad(id && !inbox ? String(id) : null, version, () => api.notes.get(String(id)))
   const ov = overview.data
   const log = useLoad(ov?.dream ? "dream" : null, version, async () => (await api.notes.dream.log({ limit: 20 })).runs ?? [])
+
+  // what the curator is checking stands over the notes of its project, until it is one of them
+  const among = !q && !kind && !tag && !offset && !inbox && category !== "deleted"
+  const checking = useLoad(among && ov?.stats?.inbox?.processing ? "checking" : null, version, () => api.notes.inbox({ limit: PAGE }))
+  const pending = (checking.data?.items ?? []).filter((i) => i.status === "processing" && (category === "all" || i.category === category))
+  // what the last dream changed, or this one so far
+  const run = ov?.dream?.active ? ov.dream.run : log.data?.[0] && !log.data[0].undone && sum(log.data[0].applied) ? log.data[0].run : null
+  const touched = useLoad(run ? `batch|${run}` : null, version, () => api.notes.batch(run!))
+  const dreamed = new Set((touched.data?.revs ?? []).map((r) => noteNum(r.note_id)))
 
   const groups = list.data && q ? searchGroups(list.data.notes ?? [], q, ["global", "general", ...(ov ? projects(ov) : [])]) : null
   const rows = groups ? groups.flatMap((g) => g.rows) : list.data?.notes ?? []
@@ -220,7 +231,7 @@ export default function NotesPage() {
   const total = inbox ? waiting.data?.total ?? 0 : list.data?.total ?? 0, toReview = allPlaces.find((p) => p.key === "inbox")?.count ?? 0
   // a search result names its project unless the group above it already does
   const row = (n: NoteSummary, showProject: boolean) => (
-    <NoteRow key={n.note} note={n} q={q} on={n.note === id && !creating} to={to(n.note, q ? n.category : category)} onFilter={filter} showProject={showProject} />
+    <NoteRow key={n.note} note={n} q={q} on={n.note === id && !creating} to={to(n.note, q ? n.category : category)} onFilter={filter} showProject={showProject} dreamed={dreamed.has(n.note ?? 0)} />
   )
   const defaults = { category: isView(category) ? "" : category, kind: kind || (category === "global" ? "pref" : "fact") }
   const editor = (n?: NoteSummary) => (
@@ -231,12 +242,13 @@ export default function NotesPage() {
   let reader: ReactNode
   if (creating) reader = editor()
   else if (inbox) reader = item ? <InboxNote key={item.id} item={item} href={toNote} onRestore={inboxRestore} onDismiss={inboxDismiss} />
-    : id && waiting.data ? <Empty title="Not in the inbox any more">It was dismissed, or the link is old.</Empty>
+    : loading ? loadError || failed ? null : <Skeleton className="h-40" /> : id ? <Empty title="Not in the inbox any more">It was dismissed, or the link is old.</Empty>
     : <Empty title="No inbox note selected">Pick one to compare what the agent wrote with what the curator made of it.</Empty>
   else if (isEditing) reader = editor(note)
   else if (note) reader = <Reader key={note.id} note={note} q={q} href={toNote} onFilter={filter} onEdit={() => setEditing(id)} onDelete={remove} onRestore={restore} onRevert={revert} onDecide={(follow) => void decide(note, follow)} />
   else if (id && detail.error) reader = <ErrorNote>This note could not be opened: {message(detail.error)}</ErrorNote>
-  else if (id) reader = <div className="grid gap-3"><Skeleton className="h-7 w-2/3" /><Skeleton className="h-40" /></div>
+  else if (id || (loading && !loadError && !failed)) reader = <div className="grid gap-3"><Skeleton className="h-7 w-2/3" /><Skeleton className="h-40" /></div>
+  else if (loading) reader = null
   else reader = <Empty icon={<IconNotebook />} title="No note selected">Pick one in the list. <span className="max-md:hidden">Press / to search, n to write one.</span></Empty>
 
   let empty: ReactNode = null
@@ -265,12 +277,13 @@ export default function NotesPage() {
       </>}>
       <div className="flex h-full min-h-0 flex-col gap-3">
         {failed ? <ErrorNote>{ov ? "Notes may be out of date: " : "Notes cannot be read: "}{message(failed)}. Trying again every few seconds.</ErrorNote> : null}
-        {ov?.asked?.length ? <FollowQuestion key={ov.asked[0].id} asked={ov.asked} onDecide={decide} onDelete={drop} /> : null}
+        {ov?.asked?.length ? <FollowQuestion key={ov.asked[0].id} className={cn(open && "max-md:hidden")} asked={ov.asked} onDecide={decide} onDelete={drop} /> : null}
+        {ov?.dream ? <DreamBand dream={ov.dream} last={log.data && (log.data[0] ?? null)} className={cn("shrink-0", open && "max-md:hidden")} /> : null}
         {columns ? null : (
           <div className={cn("md:max-w-88", open && "max-md:hidden")}>{ov ? <PlaceSelect places={allPlaces} active={active} onPick={(p) => go(placeHref(p))} /> : <Skeleton className="h-9" />}</div>
         )}
         <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[13.5rem_minmax(0,1fr)]">
-          {columns ? (ov ? <PlaceColumn places={allPlaces} active={active} overview={ov} href={placeHref} /> : <Skeleton />) : null}
+          {columns ? (ov ? <PlaceColumn places={allPlaces} active={active} dreaming={dream?.active ? dreamStage(dream.step).detail : undefined} overview={ov} href={placeHref} /> : <Skeleton />) : null}
           <Panel className="min-h-0 overflow-hidden" bodyClassName="grid min-h-0 p-0 pt-0 md:grid-cols-[18rem_minmax(0,1fr)] lg:grid-cols-[22rem_minmax(0,1fr)]">
             <div className={cn("flex min-h-0 min-w-0 flex-col md:border-r md:border-line", open && "max-md:hidden")}>
               <header className="border-b border-line px-4 pt-3 pb-3">
@@ -283,7 +296,7 @@ export default function NotesPage() {
                   : inbox ? <div><p className="text-sm text-fg-3">What agents wrote, checked by the curator before it is stored.</p><WhoDoes jobs={["notes-curator"]} /></div>
                   : <>
                     {projectRow?.about ? <p className="text-sm text-fg-2">{projectRow.about}</p> : null}
-                    {projectRow?.aliases?.length ? <p className="text-sm text-fg-3">Also known as {projectRow.aliases.join(", ")}</p> : null}
+                    {projectRow?.aliases?.length ? <p className="text-sm text-fg-3 max-md:hidden">Also known as {projectRow.aliases.join(", ")}</p> : null}
                   </>}
                 {!q && category === "global" && ov?.global ? (
                   <div className="mt-1 flex items-center gap-3">
@@ -294,16 +307,22 @@ export default function NotesPage() {
                 <SearchInput ref={searchBox} label="Search all notes" className="mt-2.5" value={typed.text} onChange={(e) => setTyped({ from: q, text: e.target.value })} onKeyDown={searchKeys} />
                 {inbox ? null : (
                   <>
-                    <Segmented label="Kind" className="mt-2 flex [&>button]:flex-1 [&>button]:justify-center" value={kind} onChange={(k) => filter({ kind: k })}
-                      options={[{ value: "", label: "All" }, ...KINDS.map((k) => ({ value: k as string, label: kindLabel(k) }))]} />
+                    {wide ? <Segmented label="Kind" className="mt-2 flex [&>button]:flex-1 [&>button]:justify-center" value={kind} onChange={(k) => filter({ kind: k })}
+                      options={[{ value: "", label: "All" }, ...KINDS.map((k) => ({ value: k as string, label: kindLabel(k) }))]} /> : null}
                     <div className="mt-2 flex gap-2">
+                      {wide ? null : (
+                        <Select aria-label="Kind" className="min-w-0 flex-1" value={kind} onChange={(e) => filter({ kind: e.target.value })}>
+                          <option value="">All kinds</option>
+                          {KINDS.map((k) => <option key={k} value={k}>{kindLabel(k)}</option>)}
+                        </Select>
+                      )}
                       <Select aria-label="Tag" className="min-w-0 flex-1" value={tag} onChange={(e) => filter({ tag: e.target.value })}>
                         <option value="">All tags</option>
                         {(ov?.tags ?? []).map((t) => <option key={t.tag} value={t.tag}>#{t.tag} ({int(t.notes)})</option>)}
                         {tag && !ov?.tags?.some((t) => t.tag === tag) ? <option value={tag}>#{tag} (0)</option> : null}
                       </Select>
                       <Select aria-label="Sort by" className="min-w-0 flex-1" disabled={!!q} value={sort} onChange={(e) => { const s = e.target.value as NotesSort; setSort(s); setNotesSort(s) }}>
-                        <option value="updated">Last updated</option>
+                        <option value="updated">Updated</option>
                         <option value="hits">Most used</option>
                         <option value="created">Newest</option>
                       </Select>
@@ -311,21 +330,21 @@ export default function NotesPage() {
                   </>
                 )}
               </header>
-              <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="min-h-0 flex-1 overflow-y-auto max-md:pb-16">
                 {loadError ? <div className="p-3"><ErrorNote>The list could not be read: {message(loadError)}</ErrorNote></div> : null}
-                {loading ? (loadError ? null : <ListSkeleton />) : empty ?? (
-                  inbox ? <ul className="divide-y divide-line">{items.map((i) => <InboxRow key={i.id} item={i} on={noteNum(i.id) === id} to={to(noteNum(i.id))} />)}</ul>
+                {loading ? (loadError ? null : <ListSkeleton />) : (pending.length ? null : empty) ?? (
+                  inbox ? <Rows key="inbox" className="divide-y divide-line">{items.map((i) => <InboxRow key={i.id} item={i} on={noteNum(i.id) === id} to={to(noteNum(i.id))} />)}</Rows>
                     : groups ? groups.map((g) => (
                       <section key={g.label} aria-label={g.label}>
                         <h3 className="flex justify-between border-y border-line px-4 py-1.5 text-sm text-fg-3"><span>{g.label}</span><span className="num">{g.rows.length}</span></h3>
                         <ul className="divide-y divide-line">{g.rows.map((n) => row(n, g.related))}</ul>
                       </section>
-                    )) : <ul className="divide-y divide-line">{rows.map((n) => row(n, category === "all" || category === "deleted"))}</ul>
+                    )) : <Rows key={`${view}|${offset}`} className="divide-y divide-line">{pending.map((i) => <InboxRow key={i.id} item={i} checking on={false} to={notesPath("inbox", noteNum(i.id))} />)}{rows.map((n) => row(n, category === "all" || category === "deleted"))}</Rows>
                 )}
               </div>
               {q ? null : <Pager total={total} offset={offset} size={PAGE} onGo={(o) => { setPaging({ view, offset: o }); if (id) go(to(null), true) }} />}
             </div>
-            <div key={`${category}:${id ?? "new"}`} className={cn("min-h-0 min-w-0 overflow-y-auto p-4 pb-20 lg:px-6", !open && "max-md:hidden")}>
+            <div key={`${category}:${id ?? "new"}`} className={cn("arrive min-h-0 min-w-0 overflow-y-auto p-4 pb-20 lg:px-6", !open && "max-md:hidden")}>
               <Link to={to(null)} replace={false} className="mb-3 -ml-1 inline-flex min-h-9 items-center gap-1 rounded-md pr-2 font-medium text-fg-2 md:hidden"><IconChevronLeft className="size-4" />{q ? "Search results" : catLabel(category)}</Link>
               {reader}
             </div>

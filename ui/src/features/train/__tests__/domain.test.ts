@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
-import { asTurns, canSetUp, changesOf, curve, flatConfig, guessMapping, isSetup, jobDetail, mappingReady, partsText, planText, rowLines, settingsText, verbsOf } from "../domain"
+import { asTurns, canSetUp, changesOf, curve, flatConfig, fromOwn, guessMapping, isSetup, jobDetail, mappingReady, partsText, planText, rowLines, settingsText, toOwn, verbsOf } from "../domain"
 import { CONFIG, PLAN } from "./fixtures"
 
 describe("training jobs", () => {
@@ -51,5 +51,11 @@ describe("training jobs", () => {
     expect(got.steps.at(-1)).toBe(1000)
     expect(got.train.at(-1)).toBeCloseTo(1.001)
     expect(got.eval[got.steps.indexOf(50)]).toBe(1.9)
+  })
+  it("turns the night's hours into the viewer's own and back", () => {
+    expect(toOwn("23:00", "Asia/Ho_Chi_Minh", "UTC")).toBe("16:00")
+    expect(toOwn("07:00", "Asia/Ho_Chi_Minh", "Asia/Kolkata")).toBe("05:30")
+    expect(fromOwn(toOwn("23:15", "Asia/Ho_Chi_Minh"), "Asia/Ho_Chi_Minh")).toBe("23:15")
+    expect(toOwn("23:00", "No/Such")).toBe("23:00")
   })
 })

@@ -32,7 +32,7 @@ export interface AliasRow {
   /** Why it cannot be changed, or null. */
   protected: string | null
 }
-export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number }[]; /** The engine has quality modes. */ modes?: boolean }
+export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean }
 
 export interface Adapter {
   id: string
@@ -85,7 +85,7 @@ export interface Skill {
   name?: string
   description?: string
   source?: { commit?: string; url?: string }
-  files?: unknown[]
+  files?: { path: string; size: number }[]
   pack?: string
   bytes?: number
   skill_md_bytes?: number
@@ -173,12 +173,19 @@ export function draftOf(a?: AliasRow): Draft {
   }
 }
 
-/** A new alias starting from another one. */
-export function copyOf(a: AliasRow, taken: readonly string[]): Draft {
-  let name = `${a.name}-copy`
-  for (let i = 2; taken.includes(name); i++) name = `${a.name}-copy${i}`
-  return { ...draftOf(a), name, display: "", status: "live" }
+/** The name, with a number behind it when it is taken. */
+function free(name: string, taken: readonly string[]): string {
+  for (let i = 2, one = name; ; one = `${name}${i++}`) if (!taken.includes(one)) return one
 }
+/** A new alias starting from another one. */
+export const copyOf = (a: AliasRow, taken: readonly string[]): Draft => ({ ...draftOf(a), name: free(`${a.name}-copy`, taken), display: "", status: "live" })
+/** The page of a new alias that starts with one adapter in it. */
+export const newAliasWith = (adapter: string): string => `/models/aliases/new?adapter=${encodeURIComponent(adapter)}`
+/** That start: named after the adapter, and in testing as long as the adapter is. */
+export const draftWith = (adapter: string, data: AliasesData, adapters: readonly Adapter[] | undefined): Draft => ({
+  ...draftOf(), name: free(familyStem(data.base) + adapter, data.aliases.map((a) => a.name)), adapters: [adapter],
+  status: adapters?.find((a) => a.id === adapter)?.status === "testing" ? "testing" : "live",
+})
 
 /** What a save sends: trimmed text, strengths only where they differ from the adapter's default ({} clears them). An adapter
  *  whose default is not known keeps what the draft names. */
@@ -206,12 +213,7 @@ export function sectionOf(message: string): Section {
 }
 
 /** What this form can tell before the server does. */
-export function localChecks(d: Draft, isNew: boolean): { errors: string[]; warnings: string[] } {
-  return {
-    errors: isNew && d.name.trim() === "new" ? ["name: \"new\" is the address of this form; pick another"] : [],
-    warnings: d.name.trim() && !d.adapters.length ? ["adapter list is empty, so once saved this alias cannot be changed or deleted"] : [],
-  }
-}
+export const localChecks = (d: Draft, isNew: boolean): string[] => (isNew && d.name.trim() === "new" ? ["name: \"new\" is the address of this form; pick another"] : [])
 
 /* ---- adapters ---- */
 
@@ -248,6 +250,14 @@ export function bitsSizes(a: Adapter): { 16: number; 8: number; exact: boolean }
   if (!now || !a.rank) return null
   const part = 0.52 + 1 / a.rank
   return bitsOf(a) === "8" ? { 16: now / part, 8: now, exact: false } : { 16: now, 8: now * part, exact: false }
+}
+/** What the loaded adapters take of the memory set aside on card 0, which holds all their tables. `over`: they take more, from the experts' places. */
+export function roomOf(adapters: readonly Adapter[], arena: AliasesData["arena"]): { parts: { id: string; bytes: number }[]; total: number; free: number; over: number } | null {
+  const card = arena?.find((a) => a.dev === 0)
+  if (!card) return null
+  const parts = adapters.flatMap((a) => (a.kind === "lora" && a.engine.state === "loaded" && tableBytes(a) ? [{ id: a.id, bytes: tableBytes(a)! }] : [])).sort((a, b) => b.bytes - a.bytes)
+  const total = card.total_mib * 1048576, used = parts.reduce((n, p) => n + p.bytes, 0), free = typeof card.free_mib === "number" ? card.free_mib * 1048576 : Math.max(0, total - used)
+  return { parts, total, free, over: Math.max(0, used - total) }
 }
 export const percentText = (v: number): string => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)} %`
 export const shortRev = (rev: string | null | undefined): string => (rev ? rev.slice(0, 8) : "–")

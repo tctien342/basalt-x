@@ -73,6 +73,10 @@ read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py`
 
 - The working room of a card is measured before the experts are loaded: `rehearse` runs the blocks that need the most at the job's sizes. The
   experts get the rest of the VRAM, less `SPARE_MIB`.
+- While PyTorch computes, the experts of the next layer are streamed ahead (`src/train/README.md`): about 0.2 GiB a card, room for 96 experts,
+  which `Experts.room()` counts, so the plan of the card memory leaves it free and that many fewer experts stay resident.
+- A micro-batch of up to 1,024 padded positions (`ONE_CARD`) has all its rows on the first card, the experts still on both: issuing the kernels takes
+  longer than computing them there. The working room counts it.
 - `log.txt` has a line `profile, ...` at step 2 and every 10 steps: where the seconds of a step went, what each card streamed, what came from the disk.
 - A LoRA's gradient norm over 5 times the median of the last 50 steps gets a line `OUTLIER` in `log.txt`: the micro-batch's rows and the modules. It is clipped like any other.
 - Layer outputs wait in page-locked RAM for the backward pass (`Parking`): 20 KB a token and layer, 4 GB at 4,096 tokens and 8 GB at 8,192.

@@ -73,6 +73,22 @@ describe("training view", () => {
     expect(writes).toEqual([{ path: "/v1/train/jobs", body: { name: "support-tone", about: "Answer politely.", data: { source: "none" }, config: {} } }])
     expect(await screen.findByRole("button", { name: "Inspect" })).toBeDefined()
   })
+  it("shows the file that a job has, and how to read it, when the page is opened again", async () => {
+    reads["/v1/train"] = overview([summary("filed", { data: { source: "upload", rows: null, blocks: 0, tests: 0 } })])
+    reads["/v1/train/jobs/filed"] = detail("filed", { state: "draft", data: { source: "upload", file: "chats.jsonl", raw_rows: 120, columns: ["question", "answer"], preview: [{ question: "Mấy giờ?", answer: "Ba giờ" }], mapping_guess: { user: "question", assistant: "answer" } } })
+    open("/models/training/filed?step=data")
+    expect((await screen.findByRole("status", { name: "" })).textContent).toBe("File: chats.jsonl")
+    expect(screen.getByText("120 rows")).toBeDefined()
+    expect(screen.getByRole("list", { name: "The first rows as chats" }).textContent).toContain("Ba giờ")
+    await click(button("Prepare data"))
+    expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/filed/data", body: { mapping: { user: "question", assistant: "answer" }, eval_share: 0.1 } })
+  })
+  it("draws the way of each job in the list", async () => {
+    reads["/v1/train"] = overview([summary("new", { state: "draft", versions: 0, adapter: null, data: { source: "upload", rows: null, blocks: 0, tests: 0 } }), summary("used", { state: "done", versions: 1, adapter: "tone", data: { source: "hf", rows: 9, blocks: 2, tests: 3 } })])
+    open("/models/training")
+    await screen.findByRole("link", { name: "used" })
+    expect((await screen.findAllByRole("img", { name: /^Stage/ })).map((i) => i.getAttribute("aria-label"))).toEqual(["Stage 1 of 7", "Stage 7 of 7"])
+  })
   it("asks before a typed goal is left", async () => {
     reads["/v1/train"] = overview([])
     const router = open("/models/training/new")
@@ -83,15 +99,58 @@ describe("training view", () => {
   })
   it("prepares an uploaded file with the owner's script instead of columns", async () => {
     const text = "def prepare(row): return row", last = { sha: "s", at: 1, error: null, in: 1, out: 1, left_out: 0, failed: 0, errors: [], check: { kept: 1, dropped: {}, why: null }, rows: [] }
-    reads["/v1/scripts?for=lora&repo=o%2Fx&config=default&split=train"] = { version: 1, text, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
+    reads["/v1/scripts?for=lora&repo=o%2Fx&config=default&split=train"] = { version: 1, blocks: [{ id: "b1", name: "", text, workers: 8 }], batch: { min: 0, max: 9, default: 0 }, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
     reads["/v1/train/jobs/a"] = detail("a", { state: "draft", data: { source: "hf", repo: "o/x" } })
     answers["/v1/train/data/inspect"] = { configs: ["default"], splits: ["train"], columns: ["q", "a"], rows: 9, preview: [], revision: "abcdef0123" }
     open("/models/training/a?step=data")
     await click(await screen.findByRole("button", { name: "Inspect" }))
-    await click(await screen.findByRole("button", { name: "Prepare with Python" }))
-    await click(await screen.findByRole("button", { name: "Use this script" }))
+    await click(await screen.findByRole("button", { name: "Prepare with blocks" }))
+    await click(await screen.findByRole("button", { name: "Use these blocks" }))
     await click(button("Prepare data"))
-    expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/a/data", body: { script: { text, workers: 8 }, eval_share: 0.1 } })
+    expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/a/data", body: { script: { blocks: [{ id: "b1", name: "", text, workers: 8 }] }, eval_share: 0.1 } })
+  })
+  it("goes through the steps one by one: a job without a test set does not open at its review", async () => {
+    reads["/v1/train"] = overview([summary("steps")])
+    reads["/v1/train/jobs/steps"] = detail("steps", { prompts: [] })
+    open("/models/training/steps")
+    expect((await screen.findByRole("button", { name: /Test set/, current: "step" }))).toBeDefined()
+  })
+  it("keeps a dataset that was looked at, and names what is not learnt from", async () => {
+    reads["/v1/train"] = overview([summary("looked")])
+    reads["/v1/train/jobs/looked"] = detail("looked", { state: "draft", data: { source: "none" } })
+    const seen = { configs: ["default"], splits: ["test", "train"], columns: ["instruction", "context", "response", "category"], rows: 9, preview: [{ instruction: "Who?", context: "Mira wrote it", response: "Mira" }], revision: "abcdef0123" }
+    answers["/v1/train/data/inspect"] = seen
+    answers["/v1/train/jobs/looked/edit"] = {}
+    open("/models/training/looked?step=data")
+    fireEvent.change(await screen.findByLabelText("Dataset"), { target: { value: "o/x" } })
+    await click(button("Inspect"))
+    expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/looked/edit", body: { data: { source: "hf", repo: "o/x", config: "default", split: "train", revision: "abcdef0123" } } })
+    expect(screen.getByText(/Not learnt from/).textContent).toContain("context, category. context looks like the text a prompt is about")
+    await click(button("Put it behind the prompt"))
+    expect((screen.getByLabelText("Text it is about (optional)") as HTMLSelectElement).value).toBe("context")
+    expect(screen.getByRole("list", { name: "The first rows as chats" }).textContent).toContain("Mira wrote it")
+    await click(button("Prepare data"))
+    expect(writes.at(-1)!.body).toMatchObject({ mapping: { user: "instruction", input: "context", assistant: "response" } })
+    cleanup(); writes.length = 0; reads["/v1/train"] = overview([summary("again")])
+    reads["/v1/train/jobs/again"] = detail("again", { state: "draft", data: { source: "hf", repo: "o/x", config: "default", split: "train" } })
+    open("/models/training/again?step=data")
+    expect(await screen.findByText(/Not learnt from/)).toBeDefined()
+  })
+  it("leads only to parts that are there", async () => {
+    reads["/v1/train"] = overview([summary("fresh", { state: "queued" })])
+    reads["/v1/train/jobs/fresh"] = detail("fresh", { state: "queued", versions: [], progress: null, metrics: null })
+    open("/models/training/fresh")
+    const way = await screen.findByRole("navigation", { name: "From the data to its use" })
+    expect([...way.querySelectorAll("li button")].map((b) => b.textContent).filter((t) => /^(Training|Test[^ ])/.test(t!))).toEqual([])
+  })
+  it("shows the whole way of a finished job", async () => {
+    reads["/v1/train"] = overview([summary("way", { state: "done" })])
+    reads["/v1/train/jobs/way"] = detail("way", { state: "done", adapter: "tone", versions: [{ v: 1, report: REPORT }] })
+    reads["/v1/train/jobs/way"] = detail("way", { state: "done", adapter: "tone", versions: [{ v: 1, report: REPORT, adapter_state: "testing" }] })
+    const router = open("/models/training/way"), way = await screen.findByRole("navigation", { name: "From the data to its use" })
+    expect([...way.querySelectorAll("li")].map((l) => l.textContent)).toEqual(["Dataorg/data", "Blocksnone, rows go through as they are", "Check and split1,080 to learn from, 120 to check", "Test set2 prompts", "Trainingdone", "Testbetter in 24, worse in 5", "In usein the library as tone"])
+    await click(button(/^Test set/))
+    expect(router.state.location.search).toBe("?step=test")
   })
   it("starts or queues from the review", async () => {
     reads["/v1/train"] = overview([summary("a")])
@@ -142,8 +201,20 @@ describe("training view", () => {
     expect(list.getByText(/made by gpt-4, its card says/)).toBeDefined()
     expect(list.getByText(/origin unknown/)).toBeDefined()
     expect(list.getByText("Left out: 120 answer too short")).toBeDefined()
+    reads["/v1/scripts?for=lora&job=a"] = { version: 1, blocks: [{ id: "b1", name: "Balance", text: "def prepare_rows(rows): return rows", batch: 0, workers: 1 }], batch: { min: 0, max: 9, default: 0 }, sha: "s", by: "owner", at: 1, last: { sha: "s", at: 1, error: null, in: 1, out: 1, left_out: 0, failed: 0, errors: [], check: { kept: 1, dropped: {}, why: null }, rows: [] }, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
+    await click(button("Prepare all rows with blocks"))
+    await click(await screen.findByRole("button", { name: "Use and prepare" }))
+    expect(writes.at(-1)).toMatchObject({ path: "/v1/train/jobs/a/data", body: { script: { blocks: [{ id: "b1", name: "Balance" }] } } })
     expect(list.getByText("3 rows written by flash")).toBeDefined()
-    expect(screen.getByText(/put together in the chat from 2 datasets/)).toBeDefined()
+    expect(screen.getByText(/Put together in the chat from 2 datasets/)).toBeDefined()
+  })
+  it("keeps the blocks over a set at hand when they left nothing", async () => {
+    const why = "the blocks over all rows left none that can be used"
+    reads["/v1/train"] = overview([summary("a")])
+    reads["/v1/train/jobs/a"] = detail("a", { state: "draft", why, data: { ...detail("a").data, repo: undefined, source: "mix", rows: 0, train: 0, eval: 0, script: { blocks: [{ id: "b1", name: "", text: "def prepare(row): return None", workers: 1 }], sha: "s" }, sources: [] } } as never)
+    open("/models/training/a?step=data")
+    expect(await screen.findByRole("button", { name: "Change the blocks over all rows" })).toBeDefined()
+    expect(screen.getAllByText(new RegExp(why, "i")).length).toBeGreaterThan(0)
   })
   it("pauses a run at once, and stops it only after asking", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "running" })])

@@ -279,6 +279,33 @@ class ExpertsTest(unittest.TestCase):
         e.release()
         self.compare(e, 7, 2e-6)
 
+    @unittest.skipUnless(CARDS, "BASALT_TRAIN_CARDS is not set")
+    def test_experts_streamed_ahead(self):
+        e = Experts(self.path, threads=4, max_tokens=900, max_k=K)
+        dev = f"cuda:{CARDS[0]}"
+        def turn(T, seed):                                     # two layers forward and back, each call told the next one's layer
+            ids, w, x, g = self.call(T, seed)
+            i, j, a, b = ([torch.from_numpy(v).to(dev)] for v in (ids, w, x, g))
+            got = [e.forward(1, i, j, a, 2)[0], e.forward(2, i, j, a, 2)[0], *(v[0] for v in e.backward(2, i, j, a, b, 1)), *(v[0] for v in e.backward(1, i, j, a, b, 1))]
+            one, two = self.weights[1], self.weights[2]
+            want = [reference(one, ids, w, x), reference(two, ids, w, x), *reference(two, ids, w, x, g), *reference(one, ids, w, x, g)]
+            for v, r in zip(got, want):
+                self.assertLess(error(v.cpu(), r), 2e-3)
+            return got
+        for home in (np.random.default_rng(3).integers(-1, len(CARDS), (len(LAYERS), EXPERTS)), np.full((len(LAYERS), EXPERTS), -1)):
+            e.attach(CARDS, home)
+            turn(700, 2)
+            first, _, again = turn(700, 2), turn(3, 5), turn(700, 2)       # a few rows after many: most of what is ahead is not wanted
+            for a, b in zip(first, turn(700, 2)):                          # the call before was the same too
+                self.assertTrue(torch.equal(a, b))
+            for a, b in zip(first[2:], again[2:]):                         # and a backward pass follows its own forward pass
+                self.assertTrue(torch.equal(a, b))
+            streamed = [c["stream_bytes"] for c in e.stats()["cards"]]
+            self.assertGreater(sum(streamed), 0)
+            e.forward(1, *([torch.from_numpy(v).to(dev)] for v in self.call(700)[:3]), 5)   # told one layer, called with another
+            self.compare(e, 60, 2e-3, dev)
+            e.release()                                                    # with experts on their way
+
 
 if __name__ == "__main__":
     unittest.main()

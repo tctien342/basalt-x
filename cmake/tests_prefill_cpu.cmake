@@ -46,6 +46,11 @@ if(BUILD_TESTING)
   target_link_libraries(prefill_cancel_stream_sync_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
   basalt_gpu_test(NAME prefill_cancel_stream_sync_test COMMAND prefill_cancel_stream_sync_test)
   set_tests_properties(prefill_cancel_stream_sync_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # the MoE combine with a second card's rows as weighted sums a token
+  add_executable(prefill_combine_sum_test tests/models/qwen4exp/prefill/prefill_combine_sum_test.cpp)
+  target_link_libraries(prefill_combine_sum_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
+  basalt_gpu_test(NAME prefill_combine_sum_test COMMAND prefill_combine_sum_test)
+  set_tests_properties(prefill_combine_sum_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   # the prompt path's routed-entry histogram against a host count
   add_executable(prefill_route_count_test tests/models/qwen4exp/prefill/prefill_route_count_test.cpp)
   target_link_libraries(prefill_route_count_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})

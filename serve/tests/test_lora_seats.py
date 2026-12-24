@@ -410,7 +410,7 @@ class Strength(Base):
         reg["aliases"]["own"] = {"status": "live", "adapters": ["a01"], "weights": {"a01": 0.8}, "hidden": False}
         self.make(reg)
         out = self.lib.set("a01", {"strength": 0.25, "about": "quiet"})
-        self.assertEqual(out, {"id": "a01", "strength": 0.25, "about": "quiet", "aliases": ["m-a01"]})
+        self.assertEqual(out, {"id": "a01", "strength": 0.25, "about": "quiet", "status": "live", "aliases": ["m-a01"]})
         self.assertEqual(self.use("m-a01")["lweights"], ((1, 0.25),))
         self.assertEqual(self.use("own")["lweights"], ((1, 0.8),))
         self.assertEqual(self.lib.set("a01", {"about": "x"})["aliases"], [])

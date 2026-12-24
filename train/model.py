@@ -30,6 +30,7 @@ from train.streams import Read
 GDN_CHUNK = 64
 LOSS_CHUNK = 256                            # head rows at a time: a row of logits is 1 MB
 PARK_CHUNK = 1 << 30
+ONE_CARD = 1024                                # padded positions of a batch that one card computes faster than two (measured: 1.07 times at 240, 1.13 at 960, 0.95 at 2,048)
 
 
 @dataclass
@@ -247,8 +248,10 @@ class FlashNext:
         self.experts.close()
 
     def _parts(self, batch: Batch) -> list[Part]:
-        """The rows dealt to the devices, each part padded to its own longest row."""
-        n, b = len(self.devices), len(batch.lengths)
+        """The rows dealt to the devices, each part padded to its own longest row. A small batch goes to one card whole: issuing its kernels
+        takes longer than computing them, and two threads issue slower than one."""
+        b = len(batch.lengths)
+        n = 1 if len(self.w) > 1 and batch.ids.numel() <= ONE_CARD else len(self.devices)
         out = []
         for i, dev in enumerate(self.devices):
             rows = slice(i * b // n, (i + 1) * b // n)
@@ -614,9 +617,10 @@ class FlashNext:
         layers = {0, c.attn_every - 1, max(c.ple_layer, 0)}
 
         def one(part):
-            n = (rows, tokens, c.hc * c.n_embd)
+            mine = len(part.batch.lengths)                                                 # a small batch: one card has every row
+            n = (mine, tokens, c.hc * c.n_embd)
             h, grad, own = torch.randn(n, device=part.device), torch.randn(n, device=part.device), {}
-            held = [torch.randn((rows, tokens, c.n_embd), device=part.device) for _ in range(2)]     # the two outputs of the layer
+            held = [torch.randn((mine, tokens, c.n_embd), device=part.device) for _ in range(2)]     # the two outputs of the layer
             for l in layers:
                 h.requires_grad_()
                 self._mix(l, h, self._cut(l, part, table), own).backward(grad)

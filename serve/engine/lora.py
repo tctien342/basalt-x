@@ -20,6 +20,7 @@ registry model's adapters take their bits on demand instead (serve.engine.lora_s
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import math
@@ -648,31 +649,31 @@ def lora_bytes(modules: list[Module]) -> bytes:
 
 def converted(ad: Adapter, g: Geometry, cache: Path) -> tuple[Path, bool]:
     """The engine's file for a `lora` adapter, converted once and cached by the hash of its inputs; and whether it
-    changes the K/V (a module other than the head)."""
+    changes the K/V (a module other than the head). The file's json also keeps the inputs' size, time and inode: inputs
+    that have not changed since are not read to be hashed again."""
     src = Path(ad.path)
-    h = hashlib.sha256(f"{CONVERTER_VERSION}|{g.key()}|{ad.strength!r}|{'q8|' if ad.bits == 8 else ''}".encode())
-    for part in ("adapter_config.json", "adapter_model.safetensors"):
-        try:
-            with open(src / part, "rb") as f:
+    how = f"{CONVERTER_VERSION}|{g.key()}|{ad.strength!r}|{'q8|' if ad.bits == 8 else ''}"
+    parts = [src / "adapter_config.json", src / "adapter_model.safetensors"]
+    h = hashlib.sha256(how.encode())
+    try:
+        of = [how, *([str(p), s.st_size, s.st_mtime_ns, s.st_ino] for p in parts for s in [p.stat()])]
+        for meta in cache.glob(f"{glob.escape(ad.name)}-*.json"):
+            try:
+                kept = json.loads(meta.read_text())
+                if kept.get("of") == of and meta.with_suffix(".bsltlora").is_file():
+                    return meta.with_suffix(".bsltlora"), bool(kept["kv_affecting"])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+        for p in parts:
+            with open(p, "rb") as f:
                 for chunk in iter(lambda: f.read(1 << 22), b""):
                     h.update(chunk)
-        except OSError as e:
-            raise AdapterError(f"adapter {ad.name}: {e}") from None
+    except OSError as e:
+        raise AdapterError(f"adapter {ad.name}: {e}") from None
     key = h.hexdigest()[:24]
     out, meta = cache / f"{ad.name}-{key}.bsltlora", cache / f"{ad.name}-{key}.json"
-    try:
-        kv = bool(json.loads(meta.read_text())["kv_affecting"])
-        if out.is_file():
-            return out, kv
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    modules = peft_modules(src, ad.strength, g)
-    for m in modules:
-        if isinstance(m, Module):
-            m.bits = ad.bits
-    cache.mkdir(parents=True, exist_ok=True)
-    kv = any(m.kind != "lm_head" for m in modules)
-    for path, chunks in ((out, lora_chunks(modules)), (meta, [json.dumps({"kv_affecting": kv}).encode()])):
+
+    def write(path: Path, chunks) -> None:
         tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
         try:
             with open(tmp, "wb") as f:
@@ -682,4 +683,20 @@ def converted(ad: Adapter, g: Geometry, cache: Path) -> tuple[Path, bool]:
             tmp.unlink(missing_ok=True)
             raise
         os.replace(tmp, path)
+
+    try:
+        kv = bool(json.loads(meta.read_text())["kv_affecting"])
+        if out.is_file():
+            write(meta, [json.dumps({"kv_affecting": kv, "of": of}).encode()])
+            return out, kv
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    modules = peft_modules(src, ad.strength, g)
+    for m in modules:
+        if isinstance(m, Module):
+            m.bits = ad.bits
+    cache.mkdir(parents=True, exist_ok=True)
+    kv = any(m.kind != "lm_head" for m in modules)
+    write(out, lora_chunks(modules))
+    write(meta, [json.dumps({"kv_affecting": kv, "of": of}).encode()])
     return out, kv

@@ -17,7 +17,7 @@ import { JobState, useAct, useOverview } from "./bits"
 import { DataStep } from "./DataStep"
 import {
   canSetUp, changesOf, fieldErrors, flatConfig, fromText, loss, partsText, planText, promptText, settingsText,
-  type Defaults, type JobDetail, type Plan, type Setting, type TrainConfig,
+  type Defaults, type JobDetail, type Plan, type Setting, type TrainConfig, toOwn,
 } from "./domain"
 import { TestStep } from "./TestStep"
 import { useUnsaved } from "./unsaved"
@@ -27,7 +27,8 @@ export type Step = (typeof STEPS)[number][0]
 
 export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void }) {
   const [search, setSearch] = useSearchParams(), asked = search.get("step")
-  const fallback: Step = !job ? "goal" : job.state === "ready" ? "review" : "data"
+  // opened without a step: at the first that is not done. It stays there; a step that gets done does not carry the owner past the next
+  const [fallback] = useState<Step>(() => (!job ? "goal" : !job.data?.train ? "data" : job.prompts?.length ? "review" : "test"))
   const step: Step = job ? (STEPS.find(([id]) => id === asked)?.[0] ?? fallback) : "goal"
   const go = (to: Step) => setSearch({ step: to })
   useChanged((c) => { if (job && c.job === job.id) refresh() })
@@ -209,10 +210,10 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
     ["Name", job.name, "goal"],
     ["Goal", <span className="whitespace-pre-wrap">{job.about}</span>, "goal"],
     ["Data", rows ? `${int(rows)} rows, ${tokens(job.data?.tokens)} tokens${fromText(job.data) && `,${fromText(job.data)}`}` : "Not prepared yet", "data"],
-    ["Test set", prompts ? `${int(prompts)} prompts` : "No prompts of its own", "test"],
+    ["Test set", prompts ? `${int(prompts)} ${prompts === 1 ? "prompt" : "prompts"}` : "No prompts of its own", "test"],
     ...(job.versions.length || cfg.init_from ? [["Starts from", cfg.init_from ? `Version ${cfg.init_from.slice(1)}` : "The base model", "settings"] as [string, ReactNode, Step]] : []),
     ["Trains", partsText(job.plan?.parts), "settings"],
-    ["Settings", <span className="num inline-block first-letter:uppercase">{settingsText(cfg)}</span>, "settings"],
+    ["Settings", <span className="num block first-letter:uppercase">{settingsText(cfg)}</span>, "settings"],
   ]
   return (
     <Panel title="Review" actions={<JobState state={job.state} mode={job.mode} className="text-sm" />}>
@@ -228,7 +229,7 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
       <div className="mt-3"><PlanView plan={job.plan} /></div>
       <p className="mt-3 text-sm text-pretty text-fg-3">
         It starts once the engine is idle, and while it trains the engine sleeps. A request wakes it, which took 23 to 93 seconds when measured: training pauses, and goes on once the engine has been idle again.
-        {night ? ` Queued jobs start between ${night.start} and ${night.end} (${night.tz}).${night.enabled ? "" : " The night queue is off at the moment."}` : ""}
+        {night ? ` Queued jobs start between ${toOwn(night.start, night.tz)} and ${toOwn(night.end, night.tz)} your time.${night.enabled ? "" : " The night queue is off at the moment."}` : ""}
       </p>
       {ready ? null : <p className="mt-2 text-sm text-warn">{job.state === "preparing" ? "The job is still preparing." : "Prepare the data before it can start."}</p>}
       <div className="mt-3 flex flex-wrap justify-end gap-2 pr-14 md:pr-0">

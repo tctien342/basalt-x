@@ -5,7 +5,7 @@ import { cn } from "cn"
 
 import { Glider } from "@/components/motion"
 import { watchHidden } from "@/components/motion/clock"
-import { Status } from "@/components/ui/badge"
+import { DOTS, Status } from "@/components/ui/badge"
 import { IconButton } from "@/components/ui/button"
 import { Toaster } from "@/components/ui/toast"
 import { Tip, TooltipProvider } from "@/components/ui/tooltip"
@@ -64,15 +64,15 @@ function Frame() {
               <NavLink key={n.to} to={n.to} data-on={on ? "" : undefined} aria-label={n.label} title={open ? undefined : n.label}
                 className={cn("relative flex h-9 items-center gap-3 rounded-md px-2.5 font-medium transition-colors [&_svg]:size-5 [&_svg]:shrink-0", on ? "text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
                 {n.icon}{open ? <span className="flex-1">{n.label}</span> : null}
-                {n.to === "/requests" && active && open ? <span className="num text-sm text-ember" aria-label={`${active} running`}>{active}</span> : null}
+                {n.to === "/requests" && active ? <span className={cn("num text-ember", open ? "text-sm" : "absolute top-0 right-0.5 text-xs font-semibold")} aria-label={`${active} running`}>{active}</span> : null}
               </NavLink>
             )
           })}
         </nav>
         <div className="border-t border-line p-2.5">
           <Tip side="right" label={`${state.word}${state.detail ? `\n${state.detail}` : ""}`}>
-            <NavLink to="/engine" aria-label={`Engine: ${state.word}. ${state.detail}`} className="flex min-h-11 items-center rounded-md px-2.5 py-1.5 hover:bg-hover">
-              {open ? null : <Status tone={state.tone} live={state.busy}>{null}</Status>}
+            <NavLink to="/engine" aria-label={`Engine: ${state.word}. ${state.detail}`} className={cn("flex min-h-11 items-center rounded-md py-1.5 hover:bg-hover", open ? "px-2.5" : "flex-col justify-center gap-0.5")}>
+              {open ? null : <><i aria-hidden="true" className={cn("size-2.5 rounded-full", DOTS[state.tone], state.busy && "ping")} />{rate != null ? <span className="num text-xs text-fg-2" aria-hidden="true">{fixed(rate, 0)}</span> : null}</>}
               <span className={open ? "min-w-0 flex-1" : "hidden"}>
                 <span className="flex items-center justify-between gap-2"><Status tone={state.tone} live={state.busy} className="font-medium">{state.word}</Status>{rate != null ? <span className="num text-sm text-fg-2">{fixed(rate, 0)} tok/s</span> : null}</span>
                 <span className="block truncate pl-4 text-sm text-fg-3">{state.detail}</span>

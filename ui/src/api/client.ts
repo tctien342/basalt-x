@@ -237,6 +237,12 @@ export interface Api {
     write(body: Record<string, unknown>): Promise<unknown>
     /** The draft over some rows; nothing is prepared or kept but the try. */
     try(body: Record<string, unknown>): Promise<unknown>
+    /** A block of the script in use runs again. */
+    again(body: Record<string, unknown>): Promise<unknown>
+    /** The ready-made blocks and the flows kept under a name, for {for: "pack" | "lora", at?}; the next two answer with the same. */
+    ready(place: { for: string; at?: string }): Promise<unknown>
+    saveFlow(body: Record<string, unknown>): Promise<unknown>
+    dropFlow(body: Record<string, unknown>): Promise<unknown>
   }
 
   train: {
@@ -527,6 +533,10 @@ export function createApi(options: ApiClientOptions = {}): Api {
       read: (place) => get(url.scripts.draft(place)),
       write: (body) => post(url.scripts.draft(), body),
       try: (body) => post(url.scripts.try(), body),
+      again: (body) => post(url.scripts.again(), body),
+      ready: (place) => get(url.scripts.ready(place)),
+      saveFlow: (body) => post(url.scripts.flows(), body),
+      dropFlow: (body) => post(url.scripts.dropFlow(), body),
     },
 
     train: {

@@ -7,6 +7,7 @@ import http.client
 import io
 import json
 import os
+import shutil
 import struct
 import tempfile
 import unittest
@@ -99,6 +100,22 @@ def anthropic_doc(data: bytes, title: str | None = "paper.pdf", media: str = "ap
 class PdfText(unittest.TestCase):
     def setUp(self):
         documents._cache.clear()
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "no pdftotext here")
+    def test_without_pypdf_the_text_comes_from_pdftotext(self):
+        with mock.patch.dict("sys.modules", {"pypdf": None}):
+            text = "".join(p["text"] for p in documents.expand_documents([anthropic_doc(PAPER)]))
+            self.assertTrue(text.startswith('<document name="paper.pdf" pages="2">\n[page 1]\nMixture of experts'), text)
+            self.assertIn("[page 2]\nResults\nDecode reached 120 tokens/s.\n</document>", text)
+            two = documents.expand_documents([{**anthropic_doc(PAPER), "pages": "2"}])
+            self.assertNotIn("Routing", str(two))
+            scan = documents.expand_documents([anthropic_doc(make_pdf([jpeg()]))])
+            self.assertIn("[page 1: no text; if it is a scan, this server cannot show it]", str(scan))
+            with self.assertRaisesRegex(ValueError, "could not be read as a PDF"):
+                documents.expand_documents([anthropic_doc(b"%PDF-1.4 broken")])
+        with mock.patch.dict("sys.modules", {"pypdf": None}), mock.patch.object(documents.subprocess, "run", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(ValueError, "pypdf is missing"):
+                documents.expand_documents([anthropic_doc(make_pdf(["another"]))])
 
     def test_pages_in_order_inside_one_frame(self):
         messages, _, _ = anthropic_to_messages({"messages": [{"role": "user", "content": [

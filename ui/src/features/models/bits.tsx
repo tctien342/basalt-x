@@ -106,3 +106,21 @@ export function Markdown({ text, className }: { text: string; className?: string
   useLayoutEffect(() => { (view.current ??= createView(box.current!)).update(text) }, [text])
   return <div ref={box} className={cn(MD, className)} />
 }
+
+/** A long text in a list: two lines, and a press shows the rest. */
+export function Clamp({ children }: { children: string }) {
+  const ref = useRef<HTMLParagraphElement>(null), [open, setOpen] = useState(false), [cut, setCut] = useState(false)
+  useLayoutEffect(() => {
+    const el = ref.current!, look = () => setCut((was) => (el.dataset.open ? was : el.scrollHeight > el.clientHeight + 1))
+    look()
+    const size = new ResizeObserver(look)
+    size.observe(el)
+    return () => size.disconnect()
+  }, [children])
+  return (
+    <div className="flex max-w-3xl flex-wrap items-end gap-x-2 text-sm text-fg-2">
+      <p ref={ref} data-open={open || undefined} className={cn("min-w-0 flex-1 text-pretty [overflow-wrap:anywhere]", !open && "line-clamp-2")}>{children}</p>
+      {cut ? <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="rounded-sm text-fg-3 underline-offset-3 hover:text-fg hover:underline">{open ? "Less" : "More"}</button> : null}
+    </div>
+  )
+}

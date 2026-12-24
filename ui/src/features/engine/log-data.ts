@@ -37,6 +37,73 @@ export function filterLines(lines: Line[], show: Show, query: string): Line[] {
 
 export const asText = (lines: Line[]) => lines.map((l) => [clock(l.t), l.src, LEVEL[l.level].toUpperCase(), l.text].filter(Boolean).join(" ")).join("\n")
 
+/* ---- reading it: what repeats, when, and how often ---- */
+
+/** The line without its figures: lines of one shape say the same about something else. */
+export const shapeOf = (text: string): string => text.replace(/\[[=> ]+\]/g, "[]").replace(/\d[\d.,]*/g, "0")
+/** A line about one request of one slot ("s2 done ..."). It is news each time, however alike it looks. */
+const REQUEST = /^s\d+ (read|done)\b/
+
+export interface Entry { key: number; /** One line, or several of a few shapes in a row, oldest first. */ lines: Line[]; shapes: number }
+
+/** Progress and other lines that keep coming in the same few shapes become one entry. Warnings and errors never do. */
+export function foldLines(lines: Line[], near = 8, least = 5): Entry[] {
+  const shapes = lines.map((l) => (l.level === "info" && !REQUEST.test(l.text) ? shapeOf(l.text) : ""))
+  const again = shapes.map((s, i) => {
+    if (!s) return false
+    let n = 0
+    for (let k = Math.max(0, i - near); k <= Math.min(lines.length - 1, i + near); k++) if (shapes[k] === s) n++
+    return n >= 3
+  })
+  const out: Entry[] = []
+  for (let i = 0; i < lines.length;) {
+    let end = i
+    while (end < lines.length && again[end]) end++
+    if (end - i >= least) { out.push({ key: lines[i].id, lines: lines.slice(i, end), shapes: new Set(shapes.slice(i, end)).size }); i = end }
+    else do { out.push({ key: lines[i].id, lines: [lines[i]], shapes: 1 }); i++ } while (i < end)
+  }
+  return out
+}
+
+export interface Moment { from: number; to: number; info: number; warn: number; err: number; /** The first line of the span. */ id: number | null }
+
+/** The lines over time, in `count` equal spans. */
+export function moments(lines: Line[], count = 60): Moment[] {
+  if (lines.length < 2) return []
+  const start = lines[0].t, step = Math.max(1, lines.at(-1)!.t - start) / count
+  const out: Moment[] = Array.from({ length: count }, (_, i) => ({ from: start + i * step, to: start + (i + 1) * step, info: 0, warn: 0, err: 0, id: null }))
+  for (const l of lines) { const m = out[Math.max(0, Math.min(count - 1, Math.floor((l.t - start) / step)))]; m[l.level]++; m.id ??= l.id }
+  return out
+}
+
+export interface Kind { key: string; level: Line["level"]; count: number; /** The newest line of it. */ line: Line; /** Its words, without who says it and that it is a warning. */ text: string; /** Its longest stretch without a figure: what to search for to see them all. */ find: string }
+
+/** The warnings and errors by kind, the errors and then the newest first. Lines that differ in their figures only are of one kind,
+ * and so are a warning of the engine and the server's line that repeats it. */
+export function troubles(lines: Line[]): Kind[] {
+  const by = new Map<string, Kind>()
+  for (const l of lines) {
+    if (l.level === "info") continue
+    const text = l.text.replace(/^(?:basalt[^:]*: )?(?:warning|error): /, ""), shape = shapeOf(text), key = `${l.level} ${shape}`, had = by.get(key)
+    if (had) { had.count++; had.line = l; had.text = text }
+    else by.set(key, { key, level: l.level, count: 1, line: l, text, find: shape.split("0").reduce((a, b) => (b.trim().length > a.length ? b.trim() : a), "") })
+  }
+  return [...by.values()].sort((a, b) => Number(b.level === "err") - Number(a.level === "err") || b.line.id - a.line.id)
+}
+
+export interface Word { text: string; kind: "plain" | "name" | "figure" | "found" }
+
+/** A line's words by weight: `name=`, figures, and what was searched for. */
+export function wordsOf(text: string, query = ""): Word[] {
+  const q = query.trim().toLowerCase(), out: Word[] = []
+  const split = (t: string) => { for (const m of t.matchAll(/([A-Za-z_][\w.-]*=)|((?<![\w/.-])\d[\d.,:]*(?:%|[A-Za-z/]{1,5}(?![\w-]))?)|([\s\S]+?(?=[A-Za-z_][\w.-]*=|(?<![\w/.-])\d|$))/g)) out.push({ text: m[0], kind: m[1] ? "name" : m[2] ? "figure" : "plain" }) }
+  if (!q) { split(text); return out }
+  let at = 0
+  for (let i = text.toLowerCase().indexOf(q); i >= 0; i = text.toLowerCase().indexOf(q, at)) { split(text.slice(at, i)); out.push({ text: text.slice(i, i + q.length), kind: "found" }); at = i + q.length }
+  split(text.slice(at))
+  return out
+}
+
 /** Read the stream until `signal` aborts, resuming after the last line each time it drops. */
 export async function followLog(client: Api, onFrame: (f: LogStreamFrame) => void, onLive: (live: boolean) => void, signal: AbortSignal, retryMs = 2000): Promise<void> {
   let after = 0, instance: string | number | undefined
@@ -76,8 +143,10 @@ export function errorFeed(client: Api) {
 
 /** Log errors and failed requests of the last hour, newest first. */
 export function recentErrors(lines: Line[], requests: MetricsRequest[], now: number, window = 3600): Problem[] {
+  let trace = false                       // of a traceback only its last line, which says what it was
+  const said = lines.filter((l) => { trace = l.text.startsWith("Traceback (most recent call last)") || (trace && /^\s/.test(l.text)); return !trace })
   const all: Problem[] = [
-    ...lines.map((l) => ({ key: `l${l.id}-${l.t}`, t: l.t, src: l.src, text: l.text })),
+    ...said.map((l) => ({ key: `l${l.id}-${l.t}`, t: l.t, src: l.src, text: l.text })),
     ...requests.filter((r) => r.finish === "error").map((r) => ({ key: `r${r.id}`, t: r.time ?? 0, src: "request", text: `${r.id ?? "A request"}${r.path ? ` to ${r.path}` : ""} failed${r.model ? ` (${r.model})` : ""}` })),
   ]
   return all.filter((p) => now - p.t <= window).sort((a, b) => b.t - a.t)

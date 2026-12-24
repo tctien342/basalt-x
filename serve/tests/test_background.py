@@ -151,14 +151,32 @@ class Held(ParallelCase):
         with mock.patch.object(background, "GO_ON_S", 0.3):
             self.assertEqual(self.chat("hi")["choices"][0]["message"]["content"], "ok, done.")
             self.assertTrue(self.hub.held(self.cancels) and thread.is_alive())
+            self.assertEqual([r["held"] for r in self.svc.slot_table()[0]], [True, False])
             ended = time.monotonic()
             self.until(lambda: any(x.startswith("BGO") for x in self.lines()))
             self.assertGreater(time.monotonic() - ended, 0.2)
+            self.assertFalse(any(r["held"] for r in self.svc.slot_table()[0]))
             thread.join(10)
         self.assertEqual(self.got, [LONG])                      # as without a pause
         words = [x.split()[0] for x in self.lines()]
         self.assertEqual(words, ["BGEN", "BHOLD", "BGEN", "BGO"])       # held before the owner's request reached the engine
         self.assertEqual(self.engine.slot_busy, [False, False])
+
+    def test_one_that_waits_for_the_control_lines_lets_a_longer_request_of_the_owner_pass(self):
+        self.begin()
+        owner = threading.Thread(target=self.chat, args=("and " * 300,))
+        with mock.patch.object(background, "GO_ON_S", 0.3):
+            with self.engine.ctl:
+                thread = self.ask()
+                self.until(lambda: self.engine.waiting == 1)
+                owner.start()
+                self.until(lambda: self.engine.waiting == 2)
+            owner.join(20)
+            thread.join(20)
+        self.assertEqual(self.got, [LONG])
+        sizes = [int(x.split()[2]) for x in self.lines() if x.startswith("BGEN")]
+        self.assertEqual(len(sizes), 2, self.lines())
+        self.assertGreater(sizes[0], sizes[1])                  # the owner's first, though the other's is much shorter
 
     def test_its_silence_is_no_fault(self):
         self.begin()

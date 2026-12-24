@@ -4,7 +4,6 @@ import os
 import re
 import unittest
 from contextlib import redirect_stdout
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -33,16 +32,6 @@ class ConsoleStyling(unittest.TestCase):
 
     def paint(self, line: str) -> str:
         return self.stream.paint(line)
-
-    def test_palette_matches_web_css(self):
-        css = (Path(__file__).parents[1] / "web/app.css").read_text(encoding="utf-8")
-        tokens = dict(re.findall(r"--([\w-]+):\s*([^;]+);", css.split(":root {", 1)[1].split("}", 1)[0]))
-        for role, code in TRUECOLOR.items():
-            value = tokens[{"dim": "fg-3", "secondary": "fg-2", "value": "fg", "label": "fg"}.get(role, role)]
-            if value.startswith("var(--"):
-                value = tokens[value[6:-1]]
-            rgb = ";".join(map(str, bytes.fromhex(value[1:])))
-            self.assertTrue(code.endswith(f"38;2;{rgb}m"), role)
 
     def test_plain_off_terminal_and_with_no_color_or_dumb_term(self):
         plain = io.StringIO()

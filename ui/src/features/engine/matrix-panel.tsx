@@ -11,10 +11,10 @@ import { useTheme } from "@/lib/theme"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
-import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, PLACES, square, summary, tally, type Matrix } from "./matrix"
+import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, squaresWith, moved, numbered, PLACES, square, summary, tally, type Matrix } from "./matrix"
 import { colours, paint } from "./matrix-draw"
 
-const FLASH_MS = 500
+const FLASH_MS = 700
 const NONE_MOVED = new Set<number>()
 
 export function ExpertMatrix() {
@@ -86,17 +86,17 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
   const cells = useMemo(() => (zoom === null ? modelSquares(m, g) : layerSquares(m, zoom)), [m, g, zoom])
   const css = (v: number) => v / room.dpr
 
-  // in an enlarged layer, experts that changed place light up for a moment
+  // experts that changed place light up for a moment: themselves in an enlarged layer, else the squares they are in now
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
   const before = useRef<Matrix | null>(null)
-  const [flash, setFlash] = useState<{ of?: Matrix; cells: Set<number> }>({ cells: NONE_MOVED })
-  const lit = flash.of === m && zoom !== null ? flash.cells : NONE_MOVED
+  const [flash, setFlash] = useState<{ of?: Matrix; experts: number[] }>({ experts: [] })
+  const lit = useMemo(() => (flash.of !== m || !flash.experts.length ? NONE_MOVED : new Set(zoom === null ? squaresWith(m, g, flash.experts) : flash.experts)), [flash, m, g, zoom])
   useEffect(() => {
     const was = before.current
     before.current = m
     const changed = was && !still ? moved(was, m) : []
     if (!changed.length) return
-    const on = setTimeout(() => setFlash({ of: m, cells: new Set(changed) })), off = setTimeout(() => setFlash({ cells: NONE_MOVED }), FLASH_MS)
+    const on = setTimeout(() => setFlash({ of: m, experts: changed })), off = setTimeout(() => setFlash({ experts: [] }), FLASH_MS)
     return () => { clearTimeout(on); clearTimeout(off) }
   }, [m, still])
 
@@ -205,7 +205,7 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
             const all = frameOf(square(g, 0, line * g.lineRows), square(g, g.cols - 1, (line + 1) * g.lineRows - 1))
             return <i key={line} aria-hidden="true" className="pointer-events-none absolute bg-fg/[0.035]" style={{ left: -3, top: css(all.y) - 3, width: css(all.w) + 6, height: css(all.h) + 6 }} />
           })}
-          <canvas ref={canvas} aria-hidden="true" className="relative block" style={{ width: css(g.width), height: css(g.height) }} />
+          <canvas ref={canvas} aria-hidden="true" className="draw relative block" style={{ width: css(g.width), height: css(g.height) }} />
           {zoom !== null ? <LayerName layer={zoom} style={{ left: 0, top: 0 }} /> : numbered(m.layers).map((layer) => {
             const [first, last] = cornersOf(g, layer), a = square(g, first.col, first.row), b = square(g, last.col, last.row)
             return <LayerName key={layer} layer={layer} style={{ top: css(b.y + b.h) + 7, ...(layer === m.layers - 1 ? { right: css(g.width - b.x - b.w) } : { left: css(a.x) }) }} />

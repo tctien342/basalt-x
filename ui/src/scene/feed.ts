@@ -15,6 +15,7 @@ export function heat(recent: readonly number[] | undefined, count: number): numb
  * where copies lie, which turns the whole picture to one card for a moment; so such a map only counts when there is no other.
  */
 export function places(map: { tier?: number[]; routed?: number[] } | null | undefined, before: number[]): number[] {
+  if (!map?.tier?.length && before.length) return before   // no reading now, as while the model is away: they stay where they were
   const tier = map?.tier ?? [], routed = map?.routed ?? []
   const used = routed.reduce((sum, n) => sum + n, 0) >= 5 * tier.length
   return used || before.length !== tier.length ? tier : before
@@ -23,10 +24,17 @@ export function places(map: { tier?: number[]; routed?: number[] } | null | unde
 /** What each slot sends through the picture. The rates are full at what one slot reaches on a good day. */
 export function streams(f: Frame): Stream[] {
   return (f.slots ?? []).map((s) => {
+    if (s.held) return { mode: "hold", rate: 0 }
     if (s.state === "prefill") return { mode: "read", rate: Math.min(1, (f.live.prefill_tok_s_mean ?? 0) / 2500) }
     if (s.state === "decoding") return { mode: "write", rate: Math.min(1, (s.tok_s ?? 0) / 100) }
     return { mode: "off", rate: 0 }
   })
+}
+
+/** How much of the model is in place, 0..1: it fills while it is loaded or woken, and is empty when there is none. */
+export function filled(f: Frame): number {
+  if (f.live.state === "unloaded") return 0
+  return f.live.state === "loading" && f.live.load?.kind !== "wake" ? Math.max(0, Math.min(1, (f.live.load?.percent ?? 0) / 100)) : 1
 }
 
 /** A training the Overview shows. */
