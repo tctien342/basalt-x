@@ -19,4 +19,7 @@ The server's rules are in `serve/engine/lora_library.py` and `serve/skills.py`.
 `PromptBlocks.tsx` shows what the model reads before a message of an alias, block by block with tokens, as one bar in the order it is read, beside the form, from `GET /v1/lora/aliases/<name>/prompt`;
 the size of an attached skill (`tokens` of `/v1/skills`) stands beside its "always in the prompt" switch.
 
+`AliasTools.tsx`: a switch for each of the server's own tools (`/v1/tools`). The alias's field `tools` holds only what differs from the default; it is sent only when the server knows it, and the section is hidden on a server without tools.
+The tool "Notes" and "Uses the notes" are one switch to the server, so turning either turns both (`toolsOf`, `withTools`).
+
 Marking an adapter live asks one question when it has a testing alias of its own (one naming no other lora adapter): make that alias live too, ticked when there is exactly one. The chat tool `set_lora` answers with `testing_aliases`.

@@ -4,7 +4,7 @@ import "./chat.css"
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import {
   IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconCheck,
-  IconChevronRight, IconCopy, IconCpu, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconStack2, IconWorld,
+  IconChevronRight, IconCopy, IconCpu, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconStack2, IconTool, IconWorld,
 } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -287,6 +287,7 @@ function toolIcon(name: string) {
   if (name.startsWith("web_")) return <IconWorld />
   if (name.includes("note")) return <IconNotebook />
   if (name.includes("skill")) return <IconBrain />
+  if (name.startsWith("tool_")) return <IconTool />
   if (name.includes("alias") || name.includes("adapter") || name.includes("lora") || name === "suggest_test_prompts") return <IconStack2 />
   return name === "change_setting" || name.endsWith("engine_settings") ? <IconAdjustmentsHorizontal /> : <IconActivity />
 }

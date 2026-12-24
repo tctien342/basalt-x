@@ -1,15 +1,22 @@
-/** What is open on the Knowledge and Training pages, for the chat beside it: which script goes with it, and the fields that the chat may change on it.
+/** What is open on the Knowledge, Training and Tools pages, for the chat beside it: which script goes with it, and the fields that the chat may change on it; or the tool in the editor.
  * The page registers itself while it is there; a change is made by the page, marked, and taken back the same way. */
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 
+import type { SystemState, Tool, ToolDraft, Tried } from "@/features/tools/domain"
 import type { Place } from "./domain"
 
 export type Value = string | number | null
 export type Values = Record<string, Value>
 /** `choices`: only these; `optional`: or null for none. */
 export interface OpenField { label: string; value: Value; choices?: string[]; optional?: boolean; min?: number; max?: number }
+/** The editor of a tool of the server's (features/tools). `saved`: the entry it was made from; `waits`: a change of the chat's that the user has not taken yet. */
+export interface OpenTool {
+  draft: ToolDraft; saved: Tool | null; system: SystemState; waits: boolean; /** Of the code as it stands. */ tried: Tried | null
+  /** Puts a changed draft into the editor, marked. */ change(to: ToolDraft): void
+  /** The next two show on the page what the chat did with a draft. */ showTry(of: ToolDraft, args: Record<string, unknown>, got: Tried): void; showSaved(of: ToolDraft, tool: Tool): void
+}
 /** `name`: what it is, in plain words. `change` makes the change on the page and throws why not; `showScript` opens the editor. */
-export interface OpenPage { place: Place; name: string; fields?: Record<string, OpenField>; change?(values: Values): Promise<void>; showScript?(): void }
+export interface OpenPage { /** None for a tool. */ place?: Place; tool?: OpenTool; name: string; fields?: Record<string, OpenField>; change?(values: Values): Promise<void>; showScript?(): void }
 export interface Moved { key: string; label: string; from: Value; to: Value }
 /** What the chat changed on the server: the script of a place, or a training job. */
 export interface Changed { place?: Place; job?: string }
@@ -32,7 +39,7 @@ export function useOpenPage(now: OpenPage | null) {
     setMoved([])
     return () => { if (page === mine) { page = null; setMoved([]) } }
   }, [on])
-  useChanged((c) => { if (c.place && latest.current && samePlace(c.place, latest.current.place)) latest.current.showScript?.() })
+  useChanged((c) => { if (c.place && latest.current?.place && samePlace(c.place, latest.current.place)) latest.current.showScript?.() })
 }
 
 const PLACE = ["for", "at", "source", "job", "repo", "config", "split"] as const

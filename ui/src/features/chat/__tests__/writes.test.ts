@@ -1,18 +1,24 @@
 // Every tool that writes something lasting asks the user once a stranger's text stands in the conversation, and sends nothing on a no.
 import { afterEach, beforeEach, expect, test } from "bun:test"
 
+import { cleanup, renderHook } from "@testing-library/react"
+
+import { useOpenPage } from "@/features/script/open"
+import { draftOf } from "@/features/tools/domain"
+import { own } from "../../../../dev/tools-server"
 import { runTool, TOOLS, webTools, WRITES, type Change, type Obj } from "../tools"
 import type { Said } from "../web"
 
 /** These change nothing that stays. A new tool goes here only when that is true of it; else into WRITES. */
 const READERS = `get_stats notes_list note_search note_read note_history get_engine_settings list_adapters list_aliases validate_alias test_alias suggest_test_prompts list_skills search_skills
-  list_training_jobs read_training_job get_training_options search_datasets inspect_dataset search_loras inspect_lora list_knowledge find_library ask_user ask_advisor list_knowledge_packs script_read script_try web_search web_fetch`.split(/\s+/)
+  list_training_jobs read_training_job get_training_options search_datasets inspect_dataset search_loras inspect_lora list_knowledge find_library ask_user ask_advisor list_knowledge_packs script_read script_try tool_read tool_write web_search web_fetch`.split(/\s+/)
 const SHA = "b".repeat(40)
 /** A call of each tool with a card of its own that gets as far as the card. */
 const OWN: Record<string, Obj> = {
   change_setting: { setting: "sleep" }, set_engine_settings: { set: { spec: 2 } }, delete_alias: { name: "m" }, add_lora: { repo: "o/x", revision: SHA, id: "x" }, remove_lora: { id: "x" },
   control_training: { id: "t", action: "start" }, set_training_beside_chats: { prepare: "off" }, create_training_set: { name: "T", sources: [{ repo: "o/x" }] },
   add_knowledge_source: { link: "https://docs.example/" }, write_learning_text: { id: "k" }, set_job_model: { job: "j", by: "m" }, set_alias_packs: { alias: "m", packs: [{ id: "p", on: true }] },
+  tool_try: { args: { symbol: "A" } }, tool_save: {},
 }
 const ANSWERS: Record<string, unknown> = {
   "/v1/engine/settings": { settings: [{ key: "spec", group: "draft", label: "Drafts", help: "h", type: "int", value: 3, default: 3, min: 0, max: 8, hot: true, changed: false }] },
@@ -33,7 +39,7 @@ beforeEach(() => {
     return new Response(JSON.stringify(body ?? {}), { status: body ? 200 : 404 })
   }) as typeof fetch
 })
-afterEach(() => { globalThis.fetch = real })
+afterEach(() => { cleanup(); globalThis.fetch = real })
 
 const after = (tool: string): Said[] => [{ role: "user", content: "hi" }, { role: "assistant", content: "", tool_calls: [{ id: "c1", function: { name: tool } }] }, { role: "tool", tool_call_id: "c1", content: "{}" }]
 const run = async (name: string, args: Obj, said: Said[], yes = false) => {
@@ -50,6 +56,8 @@ test("every tool is known as one that writes or one that reads", () => {
 })
 
 test("after a page every one of them asks, and a no sends nothing", async () => {
+  // a System tool with a change that is not saved, for tool_try and tool_save
+  renderHook(() => useOpenPage({ name: "the editor", tool: { draft: { ...draftOf(own()), label: "Other" }, saved: own(), system: { ready: true, why: null, user: "u" }, waits: false, tried: null, change() {}, showTry() {}, showSaved() {} } }))
   const wrong: unknown[] = []
   for (const name of Object.keys(WRITES)) {
     sent = []

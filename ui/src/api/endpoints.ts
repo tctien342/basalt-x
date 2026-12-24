@@ -132,6 +132,16 @@ export const url = {
   /** The web tools of the chat's agent and their search address (serve/web_tools.py). */
   web: (verb: "" | "test" | "search" | "fetch" = "") => `/v1/web${verb && `/${verb}`}`,
 
+  /** The server's own tools, `internal_*`: which there are, those made here, and their runs. */
+  tools: {
+    list: () => "/v1/tools",
+    one: (name: string) => `/v1/tools/${encodeURIComponent(name)}`,
+    history: (name: string) => `/v1/tools/${encodeURIComponent(name)}/history`,
+    restore: (name: string) => `/v1/tools/${encodeURIComponent(name)}/restore`,
+    try: () => "/v1/tools/try",
+    runs: (query: { name?: string; limit?: number } = {}) => withQuery("/v1/tools/runs", { name: query.name, limit: query.limit }),
+  },
+
   /** Documentation and files the server keeps up to date (serve/knowledge). */
   knowledge: {
     overview: () => "/v1/knowledge",

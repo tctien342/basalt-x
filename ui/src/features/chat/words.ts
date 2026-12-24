@@ -122,6 +122,10 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
       return ["Changing the page", "change the blocks", [r.version !== undefined ? "Changed the blocks" : "", moved.length ? `Changed ${moved.join(", ")}` : ""].filter(Boolean).join(". ") || "Changed nothing"]
     }
     case "script_try": return ["Trying the blocks on some rows", "try the blocks", `Tried the blocks: ${String(r.counts ?? r.error ?? "")}`]
+    case "tool_read": return ["Reading the open tool", "read the open tool", `Read the tool ${String(r.name ?? "")}`]
+    case "tool_write": return ["Changing the tool in the editor", "change the tool in the editor", "Changed the tool in the editor, not saved yet"]
+    case "tool_try": return ["Trying the tool", "try the tool", `Tried the tool: it worked${typeof r.ms === "number" ? ` after ${r.ms} ms` : ""}`]
+    case "tool_save": return ["Waiting to save the tool", "save the tool", `Saved the tool ${String(r.name ?? "")}`]
     case "list_skills": return ["Looking up skills", "look up skills", `Looked up ${count(r.skills, "skill")}`]
     case "add_skill": return ["Adding a skill", "add the skill",
       Array.isArray(r.choices) ? `Found ${count(r.choices, "skill")} to choose from` : `Added ${Array.isArray(r.added) ? count(r.added, "skill") : "a skill"}`]

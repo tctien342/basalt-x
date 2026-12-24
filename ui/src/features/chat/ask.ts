@@ -1,5 +1,8 @@
 // Questions of the agent to the user (ask_user): several at once, answered together or skipped. No React.
-import { isObj, type Obj } from "./tools"
+import type { Obj } from "./tools"
+
+// not from tools.ts, which reads the limits below while it loads: whichever of the two came first, the other would be half there
+const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v)
 
 export interface Option { label: string; description?: string }
 export interface Question { question: string; options: Option[]; multiple: boolean }

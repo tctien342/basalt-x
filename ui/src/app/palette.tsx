@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useNavigate } from "react-router"
 import { Command } from "cmdk"
-import { IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowRight, IconPlus, IconPuzzle, IconSearch, IconStack2, IconSunMoon } from "@tabler/icons-react"
+import { IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowRight, IconPlus, IconPuzzle, IconSearch, IconStack2, IconSunMoon, IconTool } from "@tabler/icons-react"
 import { Dialog } from "radix-ui"
 
 import { api } from "@/api/client"
@@ -16,6 +16,7 @@ const group = "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[c
 /** The views inside a page. */
 const VIEWS = [
   ["/models/adapters", "Adapters", "Models"], ["/models/knowledge", "Knowledge", "Models"], ["/models/skills", "Skills", "Models"], ["/models/training", "Training", "Models"],
+  ["/tools/runs", "Tool runs", "Tools"],
   ["/engine/settings", "Settings", "Engine"], ["/engine/benchmark", "Benchmark", "Engine"], ["/engine/log", "Log", "Engine"],
 ] as const
 
@@ -69,7 +70,7 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange(op
             <Command.List className="max-h-[min(32rem,64dvh)] overflow-y-auto p-1.5">
               <Command.Group heading="Pages" className={group}>
                 {NAV.map((n) => <Item key={n.to} value={n.label} icon={n.icon} kind={n.to === "/requests" && running ? <span className="num text-ember">{running} running</span> : undefined} onSelect={go(n.to)}>{n.label}</Item>)}
-                {VIEWS.map(([to, label, page]) => <Item key={to} value={label} keywords={[page]} icon={page === "Models" ? <IconStack2 /> : <IconAdjustmentsHorizontal />} kind={page} onSelect={go(to)}>{label}</Item>)}
+                {VIEWS.map(([to, label, page]) => <Item key={to} value={label} keywords={[page]} icon={page === "Models" ? <IconStack2 /> : page === "Tools" ? <IconTool /> : <IconAdjustmentsHorizontal />} kind={page} onSelect={go(to)}>{label}</Item>)}
               </Command.Group>
               {found.aliases.length ? (
                 <Command.Group heading="Aliases" className={group}>
@@ -92,6 +93,7 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange(op
                 <Item value="new chat" icon={<IconPlus />} onSelect={go("/chat?new=1")}>New chat</Item>
                 <Item value="new note" icon={<IconPlus />} onSelect={go("/notes?new=1")}>New note</Item>
                 <Item value="new alias" icon={<IconPlus />} onSelect={go("/models/aliases/new")}>New alias</Item>
+                <Item value="new tool" icon={<IconPlus />} onSelect={go("/tools/new")}>New tool</Item>
                 <Item value="show errors in the log" icon={<IconAlertTriangle />} onSelect={go("/engine/log?show=err")}>Show errors in the log</Item>
                 <Item value="change theme light dark" icon={<IconSunMoon />} onSelect={run(cycle)}>Change theme</Item>
               </Command.Group>
