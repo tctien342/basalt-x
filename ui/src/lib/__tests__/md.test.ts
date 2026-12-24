@@ -211,3 +211,12 @@ test("robustness: pathological input does not hang or throw", () => {
   expect(html(null).children.length).toBe(0)
   expect(html("a\r\nb").textContent).toBe("ab")
 })
+
+test("the id of a training job is a link to its page, in this tab", () => {
+  const r = html("Job `t-20261224-9d62` waits, t-20261224-9d62. Not at-20261224-9d62, `t-20261224-9d62x` or t-20261224-9d62-x")
+  const links = tags(r, "a")
+  expect(links.map((a) => a.getAttribute("href"))).toEqual(Array(2).fill("#/models/training/t-20261224-9d62"))
+  expect(links.map((a) => a.getAttribute("target"))).toEqual([null, null])
+  expect(tags(links[0], "code")[0].textContent).toBe("t-20261224-9d62")
+  expect(tags(html("[t-20261224-9d62](https://x.example/)"), "a").map((a) => a.getAttribute("href"))).toEqual(["https://x.example/"])
+})

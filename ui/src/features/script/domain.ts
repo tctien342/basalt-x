@@ -128,6 +128,12 @@ export function diffBlocks(a: Block[], b: Block[]): BlockChange[] {
   return out
 }
 
+/** What waits for the owner in a draft: a change of the assistant's not taken yet, or (`taken`) blocks that are not those in use (`used`: their sha). */
+export function blocksWaiting(draft: Draft, used?: string | null): { changes: BlockChange[]; taken: boolean } | null {
+  if (draft.before) { const changes = diffBlocks(draft.before.blocks, draft.blocks); return changes.length ? { changes, taken: false } : null }
+  return draft.version && draft.sha !== used && draft.blocks.some((b) => !b.off && b.text.trim()) ? { changes: [], taken: true } : null
+}
+
 /* A line NAME = value at the top of a block is a setting: shown as a field, written back into its line. */
 export interface Setting { name: string; label: string; value: string | number | boolean; hint: string; column: boolean }
 const SETTING = /^([A-Z][A-Z0-9_]*) = ("(?:[^"\\\n]|\\.)*"|-?\d+(?:\.\d+)?|True|False)[ \t]*(?:# *(.*))?$/

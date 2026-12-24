@@ -15,6 +15,7 @@ import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits
 import { canSetUp, curve, fromText, hasRun, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Way } from "@/features/script"
+import { BlocksWaiting } from "./Blocks"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
 
@@ -55,6 +56,7 @@ function JobPage({ id }: { id: string }) {
     <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Actions job={job} refresh={feed.refresh} />}>
       <Back />
       {feed.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote></div> : null}
+      {job.pack ? null : <BlocksWaiting job={job} refresh={feed.refresh} open />}
       {job.pack ? null : <Way label="From the data to its use" stages={wayOf(job, canSetUp(job.state) ? (step) => setSearch({ step }) : undefined)} />}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
         <div className="flex min-w-0 flex-col gap-4">
@@ -75,6 +77,7 @@ function SetupPage({ job, refresh }: { job: JobDetail; refresh(): void }) {
   return (
     <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={first ? <Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button> : null}>
       <Back job={first ? undefined : job} />
+      <div className="mx-auto w-full max-w-220"><BlocksWaiting job={job} refresh={refresh} /></div>
       <Setup job={job} refresh={refresh} />
       {dropping ? <DeleteJob job={job} onClose={() => setDropping(false)} act={act} /> : null}
     </Page>

@@ -58,6 +58,10 @@ export function safeUrl(u: unknown): string | null {
 
 /* ---- inline ---- */
 
+/** The id of a training job, as the chat's tools name it: a link to the job's page. */
+const JOB = /^t-\d{8}-[0-9a-f]{4}(?![\w-])/
+const jobPage = (id: string) => `#/models/training/${id}`
+
 const PUNCT = /[!-/:-@[-`{-~]/
 const isAlnum = (c: string | undefined): boolean => !!c && /[A-Za-z0-9]/.test(c)
 const isSpace = (c: string | undefined): boolean => !c || /\s/.test(c)
@@ -203,7 +207,7 @@ export function inline(s: string, noLink = false): InlineNode[] {
       let v = s.slice(i + n, e).replace(/\n/g, " ")
       if (v.length > 2 && v[0] === " " && v[v.length - 1] === " " && v.trim()) v = v.slice(1, -1)
       flush()
-      out.push({ t: "code", v })
+      out.push(!noLink && JOB.exec(v)?.[0] === v ? { t: "a", href: jobPage(v), c: [{ t: "code", v }] } : { t: "code", v })
       i = e + n
       continue
     }
@@ -231,6 +235,13 @@ export function inline(s: string, noLink = false): InlineNode[] {
         i += m[0].length
         continue
       }
+    }
+    const job = !noLink && c === "t" && !/[\w/-]/.test(s[i - 1] ?? " ") ? JOB.exec(s.slice(i, i + 20))?.[0] : undefined
+    if (job) {
+      flush()
+      out.push({ t: "a", href: jobPage(job), c: [{ t: "text", v: job }] })
+      i += job.length
+      continue
     }
     if (!noLink && c === "h" && /^https?:\/\//i.test(s.slice(i, i + 8)) && !isAlnum(s[i - 1])) {
       const m = /^https?:\/\/[^\s<>]+/i.exec(s.slice(i, i + 2000))
@@ -512,9 +523,12 @@ function inlineDom(doc: MdDoc, nodes: InlineNode[], parent: HTMLElement): HTMLEl
     else if (n.t === "a") {
       const a = mk(doc, "a")
       a.setAttribute("href", n.href)
-      a.setAttribute("target", "_blank")
-      a.setAttribute("rel", "noopener noreferrer")
-      a.setAttribute("title", n.href)
+      if (n.href.startsWith("#/")) a.setAttribute("title", "Open its page")
+      else {
+        a.setAttribute("target", "_blank")
+        a.setAttribute("rel", "noopener noreferrer")
+        a.setAttribute("title", n.href)
+      }
       inlineDom(doc, n.c, a)
       parent.append(a)
     } else {

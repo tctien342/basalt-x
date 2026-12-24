@@ -23,3 +23,5 @@ the run, its loss, versions and reports). The server side is `serve/train`; a se
   does for a single import; it does not edit one.
 
 A job queued by *Start now* or *Resume* (`mode: now`) reads "Starting soon". *Roll back* is offered for versions older than the one the library holds, *Update* for newer ones.
+
+`Blocks.tsx` tells on a job's page, in every state, that the chat changed its blocks or that accepted blocks are not in the data yet, and opens them there. Using them on a queued job takes it out of the queue (the server prepares no queued job) and leads to Review, where one click puts it back; if the preparing cannot start, it is queued again.

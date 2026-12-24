@@ -27,7 +27,8 @@ import {
 export { MovedFields } from "./Moved"
 export { SmallWay, Way, type Stage } from "./Way"
 export { changed, useChanged, useOpenPage, type OpenField, type Values } from "./open"
-export { askedText, countsText, every, sent, startBlock, type Block, type Counts, type Script } from "./domain"
+export { BLOCK_CHANGE } from "./Code"
+export { askedText, blocksWaiting, countsText, every, sent, startBlock, type Block, type Counts, type Draft, type Script } from "./domain"
 
 const SAVE_MS = 800, LOOK_MS = 1500
 type Text = Pick<Script, "blocks" | "read">
@@ -156,9 +157,10 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
     <Sheet beside open onOpenChange={(o) => { if (!o && busy !== "use") onClose() }} className="max-w-300" title={place.at ? "Change the facts" : "Prepare the rows"}
       description={`Blocks of Python, one after the other, ${place.at ? "between the facts that a model picked and the sieve" : "between the source and what is learnt"}. They run on this server with no network and no files.`}
       footer={draft ? <>
+        {pending !== null ? <p className="min-w-0 text-sm text-pretty text-fg-3 max-sm:basis-full sm:text-right">Accept or undo the change, then try it.</p> : null}
         {!tried && blocks.some((b) => !b.off) && pending === null && !draft.problem ? <p className="min-w-0 text-sm text-pretty text-fg-3 max-sm:basis-full sm:text-right">{fresh && draft.last?.error ? "The try stopped with an error." : fresh && draft.last?.check?.why ? `Not usable yet: ${draft.last.check.why}.` : "Try them first, then they can be used."}</p> : null}
-        <Button disabled={!!busy || !!draft.problem || !blocks.some((b) => !b.off) || pending !== null} onClick={() => void tryIt()}>{busy === "try" ? "Trying…" : "Try on 20 rows"}</Button>
-        <Button variant="primary" disabled={!!busy || !tried} onClick={() => void toWork()}>{action}</Button>
+        <Button variant={tried || pending !== null ? "secondary" : "primary"} disabled={!!busy || !!draft.problem || !blocks.some((b) => !b.off) || pending !== null} onClick={() => void tryIt()}>{busy === "try" ? "Trying…" : "Try on 20 rows"}</Button>
+        <Button variant={tried ? "primary" : "secondary"} disabled={!!busy || !tried} onClick={() => void toWork()}>{action}</Button>
       </> : null}>
       {!draft ? error ? null : <Skeleton className="h-64" /> : (
         <div className="@container flex flex-col gap-4">

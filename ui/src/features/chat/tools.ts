@@ -850,7 +850,7 @@ const scriptWrite: Run = async (a, { signal }) => {
     if (!now || !samePlace(now.place, p)) return { ...out, ok: false, error: "fields: this is not what the user has open" }
     try { out.changed = (await changeFields(a.fields)).map((m) => `${m.label} to ${String(m.to ?? "none")}`) } catch (e) { return { ...out, ok: false, error: errorText(e) } }
   }
-  return { ...out, message: "Marked on the user's page: they accept or undo it." }
+  return { ...out, message: p.job ? `They accept or undo it on the page of the job ${p.job}, which tells them so. Name the job by its id: in your answer the id is a link there.` : "Marked on the user's page: they accept or undo it." }
 }
 const scriptTry: Run = async (a, { signal, tries }) => {
   const p = placeOf(a), key = JSON.stringify(p), n = (tries?.get(key) ?? 0) + 1

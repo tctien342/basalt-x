@@ -203,7 +203,7 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
 }
 
 function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step: Step): void }) {
-  const overview = useOverview(), { act, busy } = useAct(refresh), cfg = job.config
+  const overview = useOverview(), { act, busy } = useAct(refresh), cfg = job.config, back = useSearchParams()[0].get("back") === "queue"
   const rows = job.data?.rows ?? 0, prompts = (job.prompts ?? []).map(promptText).filter(Boolean).length
   const night = overview.data?.window, ready = canSetUp(job.state) && job.state !== "draft" && job.state !== "preparing" && !!job.data?.train
   const facts: [string, ReactNode, Step][] = [
@@ -231,10 +231,10 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
         It starts once the engine is idle, and while it trains the engine sleeps. A request wakes it, which took 23 to 93 seconds when measured: training pauses, and goes on once the engine has been idle again.
         {night ? ` Queued jobs start between ${toOwn(night.start, night.tz)} and ${toOwn(night.end, night.tz)} your time.${night.enabled ? "" : " The night queue is off at the moment."}` : ""}
       </p>
-      {ready ? null : <p className="mt-2 text-sm text-warn">{job.state === "preparing" ? "The job is still preparing." : "Prepare the data before it can start."}</p>}
+      {ready ? null : <p role="status" className="mt-2 text-sm text-warn">{job.state === "preparing" ? back ? "The data is being prepared with the new blocks. Then put the job back in the queue here; it does not go back by itself." : "The job is still preparing." : "Prepare the data before it can start."}</p>}
       <div className="mt-3 flex flex-wrap justify-end gap-2 pr-14 md:pr-0">
-        <Button disabled={!ready || busy} onClick={() => void act(job, "queue")}>Queue for tonight</Button>
-        <Button variant="primary" disabled={!ready || busy} onClick={() => void act(job, "start")}>Start now</Button>
+        <Button variant={back ? "primary" : "secondary"} disabled={!ready || busy} onClick={() => void act(job, "queue")}>Queue for tonight</Button>
+        <Button variant={back ? "secondary" : "primary"} disabled={!ready || busy} onClick={() => void act(job, "start")}>Start now</Button>
       </div>
     </Panel>
   )
