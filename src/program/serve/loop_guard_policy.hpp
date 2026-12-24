@@ -28,6 +28,7 @@ public:
         const auto hit = detector_.push(id, bytes, thinking_);
         if (!hit) {
             level = 0;
+            answer_ = 0;
             return None;
         }
         // A window-clipped start may move forward, but a new cycle cannot begin after the preceding hit's end.
@@ -35,13 +36,17 @@ public:
         period = hit->period;
         tokens = hit->tokens;
         next_ = hit->next_id;
+        if (!thinking_ && mode_ == 2) {      // no penalty and no early stop: people ask for repeats
+            if (++answer_ < answer_repeat) return None;
+            ++events;
+            level = 4;
+            return Terminate;
+        }
         if (!same) {
             ++events;
             level = 1;
             since_ = at_;
-            if (mode_ == 1) return Observed;
-            if (!thinking_) { level = 4; return Terminate; }
-            return Nudge;
+            return mode_ == 1 ? Observed : Nudge;
         }
         if (mode_ == 2 && thinking_ && closing_room && at_ - since_ >= (size_t) std::min(2 * period, 128)) {
             level = 4;
@@ -60,11 +65,15 @@ public:
     // repeated token for token this long is no argument: the pass stops as an answer loop does.
     static constexpr int call_period = 16, call_repeat = 256;
 
+    // An answer ends only when it has done nothing but repeat itself for this many tokens.
+    static constexpr int answer_repeat = 2048;
+
 private:
     void reset() {
         detector_.clear();
         at_ = 0;
         level = 0;
+        answer_ = 0;
     }
 
     Action in_call(int32_t id) {
@@ -91,6 +100,7 @@ private:
     bool tool_frame_ = false;
     size_t at_ = 0, since_ = 0;
     int next_ = -1;
+    int answer_ = 0;                                // tokens in a row that repeat, in an answer
     std::array<int32_t, call_period> call_ids_{};   // the call's last ids, for the exact repeat in it
     std::array<int, call_period + 1> run_{};        // [p]: the call's last ids that equal the id p before them
     int call_n_ = 0;

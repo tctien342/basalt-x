@@ -28,12 +28,27 @@ int main() {
     Guard after_close(2, true, 9, 10);
     for (int i = 0; i < 60; ++i) after_close.committed(3, "loop", true);
     assert(after_close.committed(9, "", true) == Guard::None);
-    for (int i = 0; i < 63; ++i) assert(after_close.committed(3, "loop", true) == Guard::None);
+    for (int i = 0; i < 63 + Guard::answer_repeat - 1; ++i) {
+        assert(after_close.committed(3, "loop", true) == Guard::None);
+        assert(!after_close.suppress_drafts() && after_close.bias_id() == -1);      // a wanted repeat is written as asked
+    }
     assert(after_close.committed(3, "loop", true) == Guard::Terminate);
+
+    // "Write it 40 times", in numbered lines: a period of 9 tokens, 360 of them. Then other text starts the count again.
+    Guard wanted(2, false, 9, 10);
+    constexpr std::string_view line[] = {"", ".", " I", " will", " not", " talk", " in", " class", ".\n"};
+    for (int round = 0; round < 6; ++round) {
+        for (int i = 0; i < 360; ++i) {
+            const char digit = static_cast<char>('0' + i / 9 % 10);
+            assert(wanted.committed(i % 9 ? 300 + i % 9 : digit, i % 9 ? line[i % 9] : std::string_view(&digit, 1), true) == Guard::None);
+        }
+        for (int i = 0; i < 40; ++i) assert(wanted.committed(500 + 40 * round + i, "other", true) == Guard::None);
+    }
+    assert(wanted.events == 0);
 
     Guard tool(2, false, 9, 10);
     assert(tool.committed(10, "", true) == Guard::None);
-    for (int i = 0; i < 256; ++i) assert(tool.committed(3, "loop", true) == Guard::None);
+    for (int i = 0; i < Guard::call_repeat - 1; ++i) assert(tool.committed(3, "loop", true) == Guard::None);
     assert(tool.events == 0);
     // Exact emitted token bytes (equal pieces share an ID), including the answer's original lead-in.
     static constexpr struct { int id; std::string_view bytes; } code[] = {
@@ -71,7 +86,7 @@ int main() {
     // The same numeric record verbatim does qualify as a terminating answer loop.
     Guard repeated_code(2, false, 9, 10);
     bool terminated = false;
-    for (int i = 0; i < 125 && !terminated; ++i) {
+    for (int i = 0; i < 25 * 90 && !terminated; ++i) {
         const auto& token = code[5 + i % 25];
         terminated = repeated_code.committed(token.id, token.bytes, true) == Guard::Terminate;
     }
@@ -91,5 +106,5 @@ int main() {
     }
     assert(nudged);
 
-    std::cout << "Loop guard policy: 8 fixture groups passed\n";
+    std::cout << "Loop guard policy: 9 fixture groups passed\n";
 }

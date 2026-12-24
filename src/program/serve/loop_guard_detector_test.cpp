@@ -371,11 +371,11 @@ void call_frames() {
         for (int i = 0; i < 2 * Policy::call_repeat; ++i) observed += policy.committed(9, "x", true) == Policy::Observed;
         check(observed == 1 && policy.level == 0);
     }
-    {   // the same repeat outside a call is the detector's: answer cycles terminate well before call_repeat
+    {   // the same repeat outside a call is an answer's: it may be wanted, so it runs far longer before it ends
         Policy policy(2, false, close, tool);
         int at = 0;
         while (policy.committed(9, "x", true) == Policy::None) ++at;
-        check(at + 1 < Policy::call_repeat);
+        check(at >= Policy::answer_repeat && at < Policy::answer_repeat + 128);
     }
 }
 
