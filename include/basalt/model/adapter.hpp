@@ -231,6 +231,9 @@ public:
     /// The fewest rows of such a chunk that read beside the windows; a shorter chunk is read on the serving thread between
     /// rounds (a model that reads it as decode windows on the windows' scratch).
     virtual int prefill_beside_rows() const { return 1; }
+    /// A read beside running slots with at most this many tokens left goes in chunks between their rounds even where the model
+    /// could read it beside them: sooner done, the slots standing still meanwhile. 0: none.
+    virtual int64_t prefill_alone_max() const { return 0; }
     /// The fewest rows of a read beside running slots that goes in chunks between their rounds; a shorter read is one
     /// part (it stalls the running slots about as long as a chunk and its windows would). 0: every read follows the grid.
     virtual int64_t prefill_between_min_rows() const { return 0; }

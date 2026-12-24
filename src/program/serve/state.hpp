@@ -308,6 +308,7 @@ public:
     Clock::time_point gap_start = Clock::now();
     double gap_idle_ms = 0, gap_between_ms = 0, decode_busy_s = 0;
     double gap_work_ms = 0;   ///< decode gaps: batch rounds' time in model decode calls (windows, decode_kept, drafts), a running total
+    double alone_work_ms = -1e18;   ///< gap_work_ms when the last short read the slots stood still for ended (SessionRequest::read_to)
     double gap_offload_ms = 0;   ///< decode gaps: batch rounds' cpu_offload from the window parts, a running total, the offload inside gap_work_ms
     double gap_emit_ms = 0;   ///< decode gaps: batch rounds' token line writes, a running total
     int64_t decode_tokens = 0;

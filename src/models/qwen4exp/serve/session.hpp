@@ -51,6 +51,10 @@ public:
         // short pieces before a checkpoint position too, which read between the windows would stall them (W3: 2-3.4 s)
         return beside_ok() ? (int) std::max<int64_t>(e_.o.short_read + 1, 512) : std::numeric_limits<int>::max();
     }
+    int64_t prefill_alone_max() const override {
+        static const int n = std::max(0, (int) basalt::core::exp_flag("pd_alone", 0));
+        return e_.alone_max >= 0 ? e_.alone_max : n;
+    }
     basalt::model::Result prefill_beside(const basalt::model::PrefillRequest& r);
     bool prefill_mixed_images() const override { return !e_.mrope_host.empty(); }
     int prefill_mixed_chunk_rows() const override { return (int) std::max<int64_t>(e_.o.prefill_chunk, 0); }

@@ -391,6 +391,7 @@ private:
     int pd_share = -1;             ///< SET prompt-decode-share; -1: --exp pd_share's
     int joint_rows = 0;            ///< SET prompt-joint-rows: the most rows several chats' reads have together in one run (0: each reads alone)
     int turn_ms = 0;               ///< SET prompt-turn-ms: a short read beside windows gives way every so many ms (0: it overlaps them)
+    int alone_max = -1;            ///< SET prompt-alone-rows; -1: --exp pd_alone's
     int64_t rounds{};
     std::optional<basalt::spec::SuffixDrafter> sfx;
     std::optional<basalt::spec::DraftPolicy> policy;

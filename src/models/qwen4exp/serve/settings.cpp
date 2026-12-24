@@ -110,6 +110,13 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
                        .unit = "ms", .min = 0, .max = 200, .step = 10,
                        .get = [&e] { return (double) e.turn_ms; },
                        .set = [&e](double v) { e.turn_ms = (int) v; return std::string(); }});
+    if (e.o.batch > 1 && basalt::core::exp_flag("ovl_beside", 0) > 0)
+        out.push_back({.key = "prompt-alone-rows", .group = "prompt", .label = "Short prompts read alone",
+                       .help = "A prompt with at most this many new tokens is read at full speed while running replies wait. They write for "
+                               "a second before the next one. 0 reads every prompt beside them.",
+                       .unit = "tokens", .min = 0, .max = 8000, .step = 500,
+                       .get = [this] { return (double) prefill_alone_max(); },
+                       .set = [&e](double v) { e.alone_max = (int) v; return std::string(); }});
     if (e.lora_pool_on_)
         out.push_back({.key = "lora-idle-s", .group = "lora", .label = "Unload an idle LoRA after",
                        .help = "An adapter no request used for this long leaves VRAM and loads again at its next request. "

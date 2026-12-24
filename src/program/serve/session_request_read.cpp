@@ -3,6 +3,8 @@
 #include "session_runtime.hpp"
 #include "basalt/model/beside.hpp"
 
+#include <limits>
+
 namespace basalt::program::serve {
 
 // A request's prompt and first window backed from the KV pool before anything moves for it. A batch admission the pool
@@ -258,6 +260,18 @@ Flow SessionRequest::read_to(int64_t to) {
                           (long long) at, (long long) n, yielded_slot);
         return Flow::quit;
     };
+    // a short read the running slots stand still for (prefill_alone_max): first they get a real turn since the last such read,
+    // so a queue of them does not stop the replies for all of it
+    constexpr double kAloneTurnMs = 1000;
+    const bool alone = at < to && rt_.batch_running() && n - 1 - read_from <= rt_.session().prefill_alone_max();
+    if (alone && at == read_from) {
+        const auto until = Clock::now() + std::chrono::duration<double, std::milli>(1.5 * kAloneTurnMs);   // (rounds that run no window end too)
+        while (rt_.gap_work_ms - rt_.alone_work_ms < kAloneTurnMs && Clock::now() < until && rt_.batch_can_run() && rt_.read_window_ready())
+            if (!rt_.next_batch_window()) return Flow::error;
+        if (!rt_.drain_split_pipeline()) return Flow::error;
+        if (runtime_.halted()) { cancelled = true; return Flow::quit; }
+        basalt::log::info("basalt serve", "slot %d reads alone: %lld tokens from %lld", rt_.active_slot(), (long long) (n - 1 - at), (long long) at);
+    }
     // the read's buffers in memory of its own: idle conversations leave VRAM for them first
     if (at < to && !rt_.pool_yield_read(rt_.active_slot(), n - at)) return Flow::error;
     bool after_image = false;
@@ -345,7 +359,7 @@ Flow SessionRequest::read_to(int64_t to) {
                 at, text_end,
                 admission_gridded(rt_.batch_on(), runtime_.admit_slot, rt_.bs.size(), slot_idle, runtime_.o.prompt_cache),
                 rt_.batch_running(), rt_.session().prefill_window_rows(), rt_.session().prefill_alone_rows(),
-                rt_.session().prefill_beside_rows(), one_part);
+                alone ? std::numeric_limits<int>::max() : rt_.session().prefill_beside_rows(), one_part);
             const int grid = gs.grid;
             const int64_t end = gs.end;
             basalt::model::PrefillRequest pr;
@@ -444,6 +458,7 @@ Flow SessionRequest::read_to(int64_t to) {
         // The full projected block has landed. Keep the image and its state together.
         if (image && at < to && can_yield && n - 1 - at > kWindowReadMax && yield_requested()) return park_prompt(0);
     }
+    if (alone) rt_.alone_work_ms = rt_.gap_work_ms;
     if (part_checkpoint(to) &&
         !rt_.checkpoint_at(to, to == root_at ? ConvCheckpoint::kRoot : ConvCheckpoint::kTurnEnd, ids)) {
         std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
