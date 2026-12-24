@@ -96,7 +96,7 @@ class Store(Base):
         self.assertEqual((now["label"], now["rev"], now["enabled"], now["updated"]), ("Folder", 3, False, 1005.0))
         rows = self.tools.history(NAME)["versions"]
         self.assertEqual([(r["rev"], r["label"]) for r in rows], [(3, "Folder"), (1, "List")])       # a switch is no version of its own
-        self.assertEqual(set(rows[0]), {"rev", "at", "deleted", "label", "about", "description", "kind", "params", "code", "timeout_s", "memory_mib", "cpus"})
+        self.assertEqual(set(rows[0]), {"rev", "at", "deleted", "label", "about", "description", "kind", "params", "code", "timeout_s", "memory_mib", "cpus", "shared", "state_mib"})
         self.tools.restore(NAME, {"rev": 1})
         now = self.tools.entry(NAME)
         self.assertEqual((now["label"], now["rev"], now["enabled"]), ("List", 4, False))
@@ -339,6 +339,48 @@ class Reply(Base):
         with mock.patch.object(mini_batch, "PYTHON_BUDGET_S", 0.5), mock.patch.object(mini_batch, "JOIN_MARGIN_S", 0.1):
             self.assertEqual(self.ask({"id": "a", "tool": NAME, "args": {"path": "/"}})[0]["result"], "done")
 
+    COUNT = "def run(path):\n    state['n'] = state.get('n', 0) + 1\n    state.setdefault('seen', []).append(path)\n    if path == 'bad': raise ValueError('x')\n    return state['n']"
+
+    def test_a_tool_keeps_its_state(self):
+        self.add(code=self.COUNT)
+        for path, said in (("a", 1), ("b", 2)):
+            self.assertEqual(self.ask({"id": "a", "tool": NAME, "args": {"path": path}})[0]["result"], said)
+        self.assertIn("error", self.ask({"id": "a", "tool": NAME, "args": {"path": "bad"}})[0])       # a run that failed keeps nothing
+        got = self.tools.state(NAME)
+        self.assertEqual({e["key"]: e["value"] for e in got["entries"]}, {"n": 2, "seen": ["a", "b"]})
+        self.assertEqual(self.tools.entry(NAME)["state"], {"keys": 2, "bytes": got["bytes"]})
+        spec = {"name": NAME, "kind": "system", "code": self.COUNT, "params": SPEC["params"], "args": {"path": "try"}}
+        tried = self.tools.try_it(spec, None)                                                          # a try works on a copy
+        self.assertEqual((tried["result"], tried["state"], tried["shared"]), (3, {"set": {"n": 3, "seen": ["a", "b", "try"]}, "gone": []}, None))
+        self.assertEqual(self.tools.try_it({**spec, "name": "internal_nobody"}, None)["result"], 1)
+        self.assertEqual(self.tools.state(NAME, "n")["entries"][0]["value"], 2)
+        self.tools.delete(NAME); self.tools.restore(NAME, {"rev": 1})
+        self.assertEqual(self.tools.state(NAME, "n")["entries"][0]["value"], 2)
+
+    def test_the_shared_state_needs_the_right_to_it(self):
+        write = "def run(path):\n    shared['last'] = path\n    return shared['last']"
+        for right, says in (("none", "NameError"), ("read", "may only read shared")):
+            self.tools.save(NAME, {**SPEC, "enabled": True, "default": True, "code": write, "shared": right, **({"rev": self.tools.own[NAME]["rev"]} if NAME in self.tools.own else {})})
+            self.assertIn(says, self.ask({"id": "a", "tool": NAME, "args": {"path": "p"}})[0]["error"])
+        self.tools.save(NAME, {**SPEC, "enabled": True, "default": True, "code": write, "shared": "write", "rev": self.tools.own[NAME]["rev"]})
+        self.assertEqual(self.ask({"id": "a", "tool": NAME, "args": {"path": "p"}})[0]["result"], "p")
+        self.assertEqual([(e["key"], e["value"]) for e in self.tools.state("shared")["entries"]], [("last", "p")])
+
+    def test_how_much_a_state_holds_and_what_two_runs_change(self):
+        self.add(code="def run(path):\n    state['big'] = 'é' * (int(path) << 19)\n    return len(state['big'])", state_mib=2)
+        self.assertEqual(self.ask({"id": "a", "tool": NAME, "args": {"path": "1"}})[0]["result"], 1 << 19)
+        self.assertIn("more than 2 MiB", self.ask({"id": "a", "tool": NAME, "args": {"path": "2"}})[0]["error"])
+        self.assertTrue(self.tools.state(NAME)["entries"][0]["cut"])
+        self.assertEqual(len(self.tools.state(NAME, "big")["entries"][0]["value"]), 1 << 19)
+        self.tools.keep({NAME: {"set": {"a": 1}, "gone": []}}); self.tools.keep({NAME: {"set": {"b": 2}, "gone": ["big"]}})
+        self.assertEqual([e["key"] for e in self.tools.state(NAME)["entries"]], ["a", "b"])
+        self.assertEqual([e["key"] for e in self.tools.set_state(NAME, {"set": {"c": None}, "clear": True})["entries"]], ["c"])
+        for bad in ({"set": {"": 1}}, {"remove": "a"}, {"clear": 1}, {"x": 1}, {"set": {"a": "a" * (2 << 20)}}):
+            with self.assertRaises(Invalid):
+                self.tools.set_state(NAME, bad)
+        with self.assertRaises(KeyError):
+            self.tools.state("internal_nobody")
+
     def test_a_tool_without_a_limit_ends_with_the_reply(self):
         self.add(code="def run(path): sh('sleep 60')")
         cancel, began = threading.Event(), time.monotonic()
@@ -533,7 +575,11 @@ class Http(Base):
     def test_try_and_runs(self):
         code, got = self.call("POST", "/v1/tools/try", {"kind": "system", "code": CODE, "params": SPEC["params"], "args": {"path": "/a"}, "timeout_s": 5})
         self.assertEqual((code, got["ok"], got["result"], got["stdout"], got["error"], got["line"]), (200, True, {"path": "/a", "depth": 1}, "looking", None, None))
-        self.assertEqual(set(got), {"ok", "result", "stdout", "error", "line", "ms"})
+        self.assertEqual(set(got), {"ok", "result", "stdout", "error", "line", "ms", "state", "shared"})
+        self.assertEqual(self.call("PUT", "/v1/tools/shared/state", {"set": {"a b": [1]}})[0], 200)
+        self.assertEqual(self.call("GET", "/v1/tools/shared/state?key=a%20b")[1]["entries"][0]["value"], [1])
+        self.assertEqual(self.call("GET", "/v1/tools/internal_nobody/state")[0], 404)
+        self.assertEqual(self.call("GET", "/v1/tools")[1]["shared"]["keys"], 1)
         got = self.call("POST", "/v1/tools/try", {"kind": "system", "code": "def run():\n    return nope", "params": [], "args": {}})[1]
         self.assertEqual((got["ok"], got["line"]), (False, 2))
         self.assertIn("without --mini-tools-python", self.call("POST", "/v1/tools/try", {"kind": "sandbox", "code": CODE})[1]["error"] + self.call("POST", "/v1/tools/try", {"kind": "sandbox", "code": "def run(): pass"})[1]["error"])

@@ -117,10 +117,10 @@ class Sandbox:
     def _host_env():
         return {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
 
-    def limited(self, mem_mib, cpus):
+    def limited(self, mem_mib, cpus, max_code=65536, stdout_cap=4096):
         """The same jail with these limits, None for none, and no time limit but the caller's. What else runs on the machine goes first."""
-        return Sandbox(self.venv, cpu_s=float("inf"), wall_s=None, mem_mib=mem_mib, tmp_mib=self.tmp_mib, concurrency=16, wait_s=float("inf"), stdout_cap=self.stdout_cap,
-                       stderr_cap=self.stderr_cap, max_code=self.max_code, cpus=cpus, background=True)
+        return Sandbox(self.venv, cpu_s=float("inf"), wall_s=None, mem_mib=mem_mib, tmp_mib=self.tmp_mib, concurrency=16, wait_s=float("inf"), stdout_cap=stdout_cap,
+                       stderr_cap=self.stderr_cap, max_code=max_code, cpus=cpus, background=True)
 
     # ---- public run ----
     def run(self, code, timeout=None, stop=None):

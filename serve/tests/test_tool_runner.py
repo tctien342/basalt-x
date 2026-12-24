@@ -137,6 +137,8 @@ class Jail(unittest.TestCase):
         free = box.limited(None, None)
         self.assertIsNone(free.problem())
         self.assertEqual(run_tool(free, "def run():\n    return [len(bytearray(1500 << 20)) >> 20, open('/proc/self/oom_score_adj').read().strip()]", {}, None)["result"], [1500, "1000"])
+        got = run_tool(box.limited(None, None, 1 << 20, 1 << 20), "def run():\n    state['x']['y'] += 1\n    del state['z']\n    return 1", {}, None, stores={"state": ('{"x": {"y": 1}, "z": 0}', True, 1000)})
+        self.assertEqual(got["kept"], {"state": {"set": {"x": {"y": 2}}, "gone": ["z"]}})
         self.assertIn("MemoryError", run_tool(box.limited(256, 1), "def run():\n    return len(bytearray(1500 << 20))", {}, None)["error"])
         stop, out = threading.Event(), []
         t = threading.Thread(target=lambda: out.append(run_tool(free, "import time\ndef run(): time.sleep(60)", {}, None, stop)))

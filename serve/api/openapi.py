@@ -14,7 +14,8 @@ OPENAPI = "3.1.0"
 
 
 _LIMITS = {"timeout_s": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400}, "memory_mib": {"type": ["integer", "null"], "minimum": 64, "maximum": 1048576},
-           "cpus": {"type": ["number", "null"], "minimum": 0.1, "maximum": 1024}}      # of a tool made here; null: no limit
+           "cpus": {"type": ["number", "null"], "minimum": 0.1, "maximum": 1024},
+           "shared": {"type": "string", "enum": ["none", "read", "write"]}, "state_mib": {"type": "integer", "minimum": 1, "maximum": 20}}      # of a tool made here; null: no limit
 
 
 def _ref(name: str) -> dict:
@@ -266,8 +267,10 @@ def _schemas() -> dict:
             "kind": {"type": "string", "enum": ["sandbox", "system"]}, "params": {"type": "array", "items": _ref("ToolParam")},
             "code": {"type": "string", "description": "a function run(...) with the params as keyword arguments"},
             **_LIMITS, "rev": {"type": "integer", "description": "of the entry it was made from; none for a new tool"}}},
+        "ToolState": {"type": "object", "properties": {"set": {"type": "object", "additionalProperties": True}, "remove": {"type": "array", "items": {"type": "string"}}, "clear": {"type": "boolean"}}},
         "ToolVersion": {"type": "object", "required": ["rev"], "properties": {"rev": {"type": "integer"}}},
         "ToolTry": {"type": "object", "required": ["kind", "code"], "properties": {
+            "name": {"type": "string", "description": "the saved tool whose state it starts with"},
             "kind": {"type": "string", "enum": ["sandbox", "system"]}, "code": {"type": "string"}, "params": {"type": "array", "items": _ref("ToolParam")},
             "args": {"type": "object"}, **_LIMITS}},
         "Health": {"type": "object", "properties": {
@@ -370,6 +373,8 @@ def _paths() -> dict:
             "delete": tool("deleteTool", "delete a tool made here; its versions stay for a restore", body="{deleted, rev}", more=("400", "404"))},
         "/v1/tools/{name}/history": {"get": tool("toolHistory", "the kept versions of a tool, the newest first", body="{versions}")},
         "/v1/tools/{name}/restore": {"post": tool("restoreTool", "bring a version back as a new one", "ToolVersion", body="{tool}", more=("400", "404"))},
+        "/v1/tools/{name}/state": {"get": {**tool("toolState", "what a tool keeps between runs; the name shared: what all tools share", body="{entries, bytes, max_bytes}")},
+                                   "put": tool("setToolState", "change or clear it", "ToolState", body="{entries, bytes, max_bytes}", more=("400", "404"))},
         "/v1/tools/try": {"post": tool("tryTool", "run a tool's code that is not saved", "ToolTry", (), "{ok, result, stdout, error, line, ms}", ("400",))},
         "/v1/tools/runs": {"get": {**tool("toolRuns", "the last runs since the start, the newest first", params=(), body="{runs}", more=("400",)), "parameters": [
             {"name": "name", "in": "query", "schema": {"type": "string"}},

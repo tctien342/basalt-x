@@ -29,7 +29,8 @@ PYTHON = "/opt/basalt-tools/py/bin/python"  # what run() is in: the kit's, with 
 TASKS, CONCURRENCY = 256, 16                # against a tool that starts itself again and again; runs at once
 FILE_MIB = 512                              # npx, uvx and bunx load packages
 AGAIN_S = 30.0                              # so long a failed trial run counts
-RESULT_MIN = 256
+RESULT_MAX = 3584                           # bytes of a result
+TALK_MAX = 48 << 20                         # bytes of a script, and of what it gives back: a tool's state goes along with both
 ENDED = "the server ended it: the reply is over"
 
 # The script of a run. What the tool and its commands print goes to stderr, the log; stdout gets one line of JSON and then the result, cut to `keep` bytes.
@@ -42,16 +43,29 @@ class Done:
 def sh(cmd, timeout=None):
     got = subprocess.run(list(cmd) if isinstance(cmd, (list, tuple)) else ["/bin/bash", "-c", cmd], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=timeout)
     return Done(got.stdout, got.stderr, got.returncode)
-def main(code, args, keep, shell):
+def changes(name, was, now, may, most):
+    text = {k: json.dumps(v, ensure_ascii=False, allow_nan=False) for k, v in now.items()}
+    if not all(isinstance(k, str) and 0 < len(k) <= 200 for k in text):
+        raise TypeError(f"the keys of {name} are texts of 1 to 200 characters")
+    new, gone = {k: json.loads(t) for k, t in text.items() if was.get(k) != t}, [k for k in was if k not in text]
+    if (new or gone) and not may:
+        raise PermissionError(f"this tool may only read {name}")
+    if new and sum(len(k.encode()) + len(t.encode("utf-8", "replace")) for k, t in text.items()) > most:
+        raise ValueError(f"{name} would hold more than {most >> 20} MiB")
+    return {"set": new, "gone": gone} if new or gone else None
+def main(code, args, keep, shell, stores):
     to = os.dup(1)
     os.dup2(2, 1)
     space, text = {"__name__": "__tool__", **({"sh": sh} if shell else {})}, b""
+    held = {name: json.loads(kept) for name, (kept, _, _) in stores.items()}
+    was = {name: {k: json.dumps(v, ensure_ascii=False) for k, v in kept.items()} for name, kept in held.items()}
+    space.update(held)
     try:
         exec(compile(code, "<tool>", "exec"), space)
         if not callable(space.get("run")):
             raise NameError("the code has no function run(...)")
         got = space["run"](**args)
-        head = {"json": not isinstance(got, str), "cut": 0}
+        head = {"json": not isinstance(got, str), "cut": 0, "kept": {name: changes(name, was[name], held[name], may, most) for name, (_, may, most) in stores.items()}}
         text = (got if isinstance(got, str) else json.dumps(got, ensure_ascii=False, allow_nan=False)).encode("utf-8", "replace")
         if len(text) > keep:
             head["cut"], half = len(text) - keep, keep // 2
@@ -65,19 +79,22 @@ def main(code, args, keep, shell):
     for stream in (sys.stdout, sys.stderr):
         stream.flush()
     with os.fdopen(to, "wb") as out:
-        out.write(json.dumps(head).encode() + b"\\n" + text)
+        out.write(json.dumps(head, ensure_ascii=False).encode("utf-8", "replace") + b"\\n" + text)
     os._exit(0)
 '''
 
 
-def script(code: str, args: dict, keep: int, shell: bool) -> str:
-    return f"{_HARNESS}main({code!r}, {args!r}, {keep}, {shell})\n"
+def script(code: str, args: dict, keep: int, shell: bool, stores: dict | None = None) -> str:
+    """`stores`: name in the code -> (what it holds as JSON text, whether the tool may change it, the most bytes)."""
+    return f"{_HARNESS}main({code!r}, {args!r}, {keep}, {shell}, {stores or {}!r})\n"
 
 
-def run_tool(runner, code: str, args: dict, timeout: float | None, stop: threading.Event | None = None, memory_mib: int | None = None, cpus: float | None = None) -> dict:
-    """`run(**args)` of `code` by `runner`, a HostRunner or a Sandbox with these limits already (None: no limit) -> {"ok", "result", "stdout": what it printed, "error", "line", "ms", "cut": bytes left out}."""
+def run_tool(runner, code: str, args: dict, timeout: float | None, stop: threading.Event | None = None, memory_mib: int | None = None, cpus: float | None = None,
+             stores: dict | None = None) -> dict:
+    """`run(**args)` of `code` by `runner`, a HostRunner or a Sandbox with these limits already (None: no limit) -> {"ok", "result", "stdout": what it printed, "error", "line", "ms", "cut": bytes left out,
+    "kept": {name: {"set": {key: value}, "gone": [key]} or None} of `stores` after a run that ended well}."""
     host = isinstance(runner, HostRunner)
-    text = script(code, args, max(RESULT_MIN, getattr(runner, "stdout_cap", 4096) - 512), host)
+    text = script(code, args, RESULT_MAX, host, stores)
     got = runner.run(text, timeout, stop, memory_mib, cpus) if host else runner.run(text, timeout=timeout, stop=stop)
     first, _, rest = (got.get("stdout") or "").partition("\n")
     try:
@@ -87,14 +104,14 @@ def run_tool(runner, code: str, args: dict, timeout: float | None, stop: threadi
         head, result = {}, None
     error = head.get("error") or got.get("error") or (None if head else "it ended without a result")
     return {"ok": error is None, "result": result if error is None else None, "stdout": (got.get("stderr") or "").strip(), "error": error, "line": head.get("line"),
-            "ms": got.get("ms") or 0, "cut": head.get("cut") or 0}
+            "ms": got.get("ms") or 0, "cut": head.get("cut") or 0, "kept": (head.get("kept") or {}) if error is None else {}}
 
 
 class HostRunner(Sandbox):
     """`prefix`: the command that a run is started with in place of the scope and the change of user, for tests."""
 
     def __init__(self, prefix: list[str] | None = None, home: str | None = None):
-        super().__init__(mem_mib=None, tmp_mib=0, concurrency=CONCURRENCY, cpus=None, stderr_cap=4096)
+        super().__init__(mem_mib=None, tmp_mib=0, concurrency=CONCURRENCY, cpus=None, stdout_cap=TALK_MAX, stderr_cap=4096, max_code=TALK_MAX)
         self.cpu_s = float("inf")           # the scope's share and the time limit hold it, not a sum of seconds
         self.prefix, self.home, self._tried = prefix, home, float("-inf")
 
@@ -120,7 +137,7 @@ class HostRunner(Sandbox):
                 return f"the user {USER} is missing: run {SETUP} on the machine"
             if not os.path.isdir(self.home):
                 return f"the home of {USER} is missing: run {SETUP} on the machine"
-        got = self._exec(script("def run(): return 2", {}, RESULT_MIN, True), 10.0)
+        got = self._exec(script("def run(): return 2", {}, RESULT_MAX, True), 10.0)
         return None if got["stdout"].endswith("\n2") else "a trial run failed: " + (got["error"] or got["stderr"] or "no output").strip()[:150]
 
     def run(self, code: str, timeout: float | None = None, stop: threading.Event | None = None, memory_mib: int | None = None, cpus: float | None = None) -> dict:
