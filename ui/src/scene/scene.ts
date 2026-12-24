@@ -8,6 +8,8 @@
  * end in the colour of writing while an answer comes out. A slot whose work is held has its strands stand still in the air. The
  * blocks are dark glass that breathes slowly while the engine sleeps; it falls asleep and wakes layer by layer. Without a model they
  * are empty frames, and as it is loaded each block comes down into its own. When the engine is up a light runs through all of it once.
+ * Under the pipe lie the plates of the n-gram table (PLE). While a slot is at work its lookups light up plates in its colour, and from each a
+ * light rises into a layer. The pace follows the speed; which plate is lit is not measured.
  *
  * Training has a picture of its own, and the experts, which are not trained, are dark glass in it:
  * - a LoRA: its two small matrices wind around the pipe as a double coil of glass, lit as far as the steps are made. A light runs
@@ -18,8 +20,8 @@
  * - a pack beside the engine: the blocks of the lent card leave the pipe for a deck between it and the table, in the training's
  *   colour. The wind stays with the pipe, the training's light with the deck.
  */
-import { BEAM_FS, BEAM_VS, BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, LINE_FS, LINE_VS, SLOTS, SPOT_FS, SPOT_VS, TABLE_FS, TABLE_VS, THREAD_FS, THREAD_VS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
-import { blocks, cells, deck, LAYERS, LENGTH, pass, SIDE, type Training, type V3 } from "./training"
+import { BEAM_FS, BEAM_VS, BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, LIFT_FS, LIFT_VS, LINE_FS, LINE_VS, SLOTS, SPOT_FS, SPOT_VS, TABLE_FS, TABLE_VS, THREAD_FS, THREAD_VS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
+import { blocks, cells, deck, LAYERS, LENGTH, lookups, pass, plates, SHELF, SIDE, type Training, type V3 } from "./training"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number }
 export interface SceneData {
@@ -39,9 +41,10 @@ export interface Scene { update(d: SceneData): void; theme(): void; destroy(): v
 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
 const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
-const COIL = 240, FLOOR = -SIDE / 2 - 1.1   // pieces of a coil; the height of the floor
+const LIFTS = 128, PLATES = plates()
+const COIL = 240, FLOOR = -SIDE / 2 - 1.9   // pieces of a coil; the height of the floor
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
-const VIEWS = { engine: [-0.62, 0.36, 1, 0], lora: [-0.5, 0.3, 1.08, 0], pack: [-0.52, 0.4, 0.98, -1.15], beside: [-0.52, 0.34, 0.8, -1.35] } as const
+const VIEWS = { engine: [-0.62, 0.36, 0.95, -0.55], lora: [-0.5, 0.3, 1.08, 0], pack: [-0.52, 0.4, 0.98, -1.15], beside: [-0.52, 0.34, 0.8, -1.35] } as const
 
 /** Two triangles a face: corner, normal. */
 function cube(): Float32Array {
@@ -89,7 +92,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     return { p, u: (n: string) => { if (!at.has(n)) at.set(n, gl.getUniformLocation(p, n)); return at.get(n)! } }
   }
   type Program = ReturnType<typeof program>
-  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), table = program(TABLE_VS, TABLE_FS)
+  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), table = program(TABLE_VS, TABLE_FS), lift = program(LIFT_VS, LIFT_FS)
   const spot = program(SPOT_VS, SPOT_FS), beam = program(BEAM_VS, BEAM_FS), thread = program(THREAD_VS, THREAD_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
@@ -113,6 +116,13 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const lineData = lines(), lineVao = vao(() => attr(buffer(lineData.data), 0, 4, 0))
   const coilVao = vao(() => attr(strip(COIL), 0, 2, 0)), quadVao = vao(() => attr(quad, 0, 2, 0)), emptyVao = vao(() => {})
   const [spotVao, threadVao] = [quad, ribbon].map((shape) => vao(() => { attr(shape, 0, 2, 0); attr(nameAt, 1, 4, 1, 20); attr(nameAt, 2, 1, 1, 20, 16) }))
+
+  // the n-gram table: plates of the same glass as the blocks, and the lights of its lookups
+  const plateState = new Float32Array(PLATES.length * 4), plateHue = new Float32Array(PLATES.length * 3), hot = new Float32Array(PLATES.length), plateLook = buffer()
+  const plateVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(buffer(new Float32Array(PLATES.flatMap(([x, z]) => [x, SHELF.y, z]))), 2, 3, 1); attr(plateLook, 3, 4, 1); attr(buffer(new Float32Array(PLATES.length * 4)), 4, 4, 1) })
+  const lifts = new Float32Array(LIFTS * 8), liftAt = buffer(), asks = new Float32Array(SLOTS), QUIET = new Float32Array(SLOTS * 2)
+  const liftVao = vao(() => { attr(ribbon, 0, 2, 0); attr(liftAt, 1, 4, 1, 32); attr(liftAt, 2, 4, 1, 32, 16) })
+  let nextLift = 0
 
   // the haze: what shines is drawn small, blurred twice and laid over the picture. Two sheets of a quarter, two of an eighth
   const sheets = Array.from({ length: 4 }, () => ({ tex: gl.createTexture(), to: gl.createFramebuffer(), w: 0, h: 0 }))
@@ -175,8 +185,32 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const p = pass(t?.kind ?? "lora", !now || still || wound < 1.05 ? "rest" : now.mode, clock)
     strength += (p.strength - strength) * toward(p.strength ? 9 : 5)
     lent += ((data.lent ? 1 : 0) - lent) * (still ? 1 : 0) + (still ? 0 : Math.sign((data.lent ? 1 : 0) - lent) * Math.min(Math.abs((data.lent ? 1 : 0) - lent), dt / 2.6))
-    floor += ((lent > 0.02 ? below.bottom - 1.9 : FLOOR - 1.75 * tabled) - floor) * slow
+    floor += ((lent > 0.02 ? below.bottom - 1.9 : FLOOR - 0.95 * tabled) - floor) * slow
     return p
+  }
+
+  /** The lookups of the slots at work: how far their lights are, which plates still glow. */
+  function look(dt: number) {
+    const ask = (slot: number, head: number) => {
+      const k = Math.floor(random() * PLATES.length), [x, z] = PLATES[k], hue = hues.slice(slot * 3, slot * 3 + 3)
+      hot[k] = 1; plateHue.set(hue, k * 3)
+      lifts.set([x, z, (Math.floor(random() * LAYERS) / (LAYERS - 1) - 0.5) * LENGTH, random(), ...hue, head], nextLift * 8)
+      nextLift = (nextLift + 1) % LIFTS
+    }
+    if (still) { hot.fill(0); lifts.fill(0); nextLift = 0 }
+    for (let i = 0; i < LIFTS; i++) if (lifts[i * 8 + 7]) { lifts[i * 8 + 7] += dt * (0.75 + 0.35 * lifts[i * 8 + 3]); if (lifts[i * 8 + 7] > 1.42) lifts[i * 8 + 7] = 0 }
+    for (let i = 0; i < SLOTS; i++) {
+      const s = data.streams[i], many = data.live && s ? lookups(s.mode, s.rate) : 0
+      if (still) { for (let n = 0; n < many / 2; n++) ask(i, 0.4 + 0.6 * random()); continue }
+      asks[i] = many ? Math.min(3, asks[i] + dt * many * (0.6 + 0.8 * random())) : 0
+      for (; asks[i] >= 1; asks[i]--) if (!lifts[nextLift * 8 + 7]) ask(i, 0.001)
+    }
+    const rest = colours["fg-3"]
+    for (let k = 0; k < PLATES.length; k++) {
+      hot[k] *= Math.exp(-dt * 1.7)
+      for (let n = 0; n < 3; n++) plateState[k * 4 + n] = rest[n] + (plateHue[k * 3 + n] - rest[n]) * Math.min(1, hot[k] * 1.6)
+      plateState[k * 4 + 3] = 0.1 + 0.9 * hot[k]
+    }
   }
 
   function draw(now: number) {
@@ -250,6 +284,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       for (let n = 0; n < 3; n++) state[k + n] = fresh ? c[n] : state[k + n] + (c[n] - state[k + n]) * slow
       state[k + 3] = Math.max(0, state[k + 3]) + ((data.heat[i] ?? 0) - Math.max(0, state[k + 3])) * slow
     }
+    look(dt)
     gl.bindBuffer(gl.ARRAY_BUFFER, blockState); gl.bufferData(gl.ARRAY_BUFFER, state, gl.DYNAMIC_DRAW)
     gl.bindBuffer(gl.ARRAY_BUFFER, nameAt); gl.bufferData(gl.ARRAY_BUFFER, names, gl.DYNAMIC_DRAW)
 
@@ -269,13 +304,21 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     }
     // light on dark adds up; on a light page it covers
     const glow = () => gl.blendFunc(gl.ONE, light ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE), cover = () => gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-    const drawBlocks = () => {
-      if (!count) return
+    const drawBlocks = (table = false) => {
+      if (!count && !table) return
       const moods = dim > 0.001 || full < 0.996 || sweep[1] > 0.004, block = moods ? moody : working
       bind(block)
-      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uLent"), lent)
+      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uLent"), table ? 0 : lent)
       if (moods) {
         gl.uniform1f(block.u("uDim"), dim); gl.uniform1f(block.u("uBreath"), still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)); gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), ready > 0 ? colours.ok : colours.read); gl.uniform3fv(block.u("uSweep"), sweep)
+      }
+      if (table) {
+        // the waves of the slots are the pipe's; for a training, which has a table of its own, the plates shrink away
+        const size = 1 - Math.min(1, shown * 1.2)
+        gl.uniform3f(block.u("uHalf"), 0.25 * size, 0.055 * size, 0.29 * size); gl.uniform2fv(block.u("uSlot"), QUIET); gl.uniform1i(block.u("uPart"), 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, plateLook); gl.bufferData(gl.ARRAY_BUFFER, plateState, gl.DYNAMIC_DRAW)
+        gl.bindVertexArray(plateVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, PLATES.length)
+        return
       }
       gl.bindVertexArray(blockVao)
       for (const part of apart ? [1, 2] : [0]) { gl.uniform1i(block.u("uPart"), part); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count) }
@@ -321,8 +364,15 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)   // also at rest: a resize leaves the last sheet bound
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1); gl.clear(gl.COLOR_BUFFER_BIT)
     glow(); drawTable()
-    cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
+    cover(); if (shown < 0.8) drawBlocks(true)
+    drawCoil(1); drawBlocks(); drawCoil(-1)
     glow()
+    if (lifts.some((v, i) => i % 8 === 7 && v > 0) && shown < 0.5) {
+      bind(lift)
+      gl.uniform1f(lift.u("uShelf"), SHELF.y); gl.uniform1f(lift.u("uWidth"), light ? 1.8 : 2.2)
+      gl.bindBuffer(gl.ARRAY_BUFFER, liftAt); gl.bufferData(gl.ARRAY_BUFFER, lifts, gl.DYNAMIC_DRAW)
+      gl.bindVertexArray(liftVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, LIFTS)
+    }
     if (shown > 0.01) {
       gl.useProgram(haze.p); gl.uniform1f(haze.u("uLight"), light ? 1 : 0); gl.uniform1i(haze.u("uFrom"), 0); gl.uniform1i(haze.u("uWide"), 1)
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, sheets[3].tex); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sheets[0].tex)

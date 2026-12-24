@@ -62,6 +62,16 @@ export function cells(keys: readonly string[]): [x: number, z: number][] {
   })
 }
 
+/** The n-gram table (PLE) while nothing is trained: plates lying under the pipe, from far to near as they are drawn. */
+export const SHELF = { cols: 18, rows: 7, y: -SIDE / 2 - 1.55 } as const
+export function plates(): [x: number, z: number][] {
+  const out: [number, number][] = []
+  for (let c = SHELF.cols - 1; c >= 0; c--) for (let r = 0; r < SHELF.rows; r++) out.push([(c / (SHELF.cols - 1) - 0.5) * (LENGTH + 0.6), (r / (SHELF.rows - 1) - 0.5) * (SIDE + 0.6)])
+  return out
+}
+/** Lookups a second to show for a slot: their pace follows its speed, their number does not (every token makes several). */
+export const lookups = (mode: "off" | "read" | "write" | "hold", rate: number): number => (mode === "read" ? 12 + 16 * rate : mode === "write" ? 5 + 9 * rate : 0)
+
 /** Where the light is: along the pipe for a LoRA; for a pack `lift` is its height, 0 in the table, 1 where it enters the pipe, 2 at its top. */
 export interface Pass { at: number; strength: number; way: 1 | -1; lift: number }
 const NONE: Pass = { at: FAR, strength: 0, way: 1, lift: 0 }

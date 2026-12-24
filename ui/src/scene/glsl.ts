@@ -134,6 +134,25 @@ void main() {
 export const LINE_FS = `${HEAD} in float va; out vec4 o; uniform vec3 uColor; uniform float uAlpha, uLight;
 void main() { o = vec4(uColor, uLight) * va * uAlpha; }`
 
+/** A lookup in the n-gram table: a light that rises from its plate and goes into a layer. */
+export const LIFT_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 way; layout(location=2) in vec4 look;   // way: x and z of the plate, x of the layer, a number of its own; look: colour, how far it is
+uniform float uShelf, uWidth; out float vx, va; out vec3 vc;
+vec3 path(float u) {
+  vec3 a = vec3(way.x, uShelf, way.y), b = vec3(way.z, ${f(-SIDE / 2)} + ${f(SIDE * 0.7)} * way.w, (fract(way.w * 7.3) - .5) * ${f(SIDE * 0.86)});
+  float s = u * u * (3. - 2. * u); return vec3(mix(a.x, b.x, s), mix(a.y, b.y, u), mix(a.z, b.z, s));
+}
+void main() {
+  float u = clamp(look.w - .42 * (1. - q.y), 0., 1.); vec3 v = view(path(u)); vec2 p = screen(v), d = screen(view(path(u + .01))) - p; d /= max(length(d), .001);
+  float wide = uWidth * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4);
+  vx = q.x; vc = look.rgb; va = q.y * q.y * smoothstep(0., .08, look.w) * (1. - smoothstep(1., 1.42, look.w)); gl_Position = look.w > 0. && look.w < 1.42 ? clip(p + vec2(-d.y, d.x) * q.x * wide * 3., v.z) : OUT;
+}`
+export const LIFT_FS = `${HEAD} in float vx, va; in vec3 vc; out vec4 o; uniform float uLight;
+void main() {
+  float x = vx * vx, core = exp(-x * 30.), a = (core + exp(-x * 5.) * .35) * va;
+  o = vec4(mix(vc, vec3(1.), core * .35 * (1. - uLight)) * a, a * uLight);
+}`
+
 /* ---- a LoRA: two strands of glass, lit as far as the steps are made, and a ring at every layer ---- */
 
 const TURN = LENGTH + 1.8, ROUND = SIDE * 0.75

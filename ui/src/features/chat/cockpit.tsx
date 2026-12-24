@@ -6,6 +6,7 @@ import { Status } from "@/components/ui/badge"
 import { Panel } from "@/components/ui/panel"
 import { doing, readings } from "@/features/overview/readings"
 import { duration, gib, int } from "@/lib/format"
+import { Sketch } from "@/scene/sketch-view"
 import type { Phase } from "./status"
 import { useChat } from "./store"
 import { spent } from "./way"
@@ -45,25 +46,13 @@ export function Way({ strip = false }: { strip?: boolean }) {
   )
 }
 
-/** Room for the 3D picture, under the words for what the engine does. The picture draws itself where `data-stage` is; `calm` at half the frames, beside a text that is written. */
-export function Stage({ calm = false, className }: { calm?: boolean; className?: string }) {
-  const engine = useEngine(), { frame, status } = engine
-  const d = frame && status !== "offline" && status !== "locked" ? doing(frame) : engineState(engine)
-  return (
-    <div data-stage={calm ? "calm" : ""} className={cn("grid cursor-grab content-start justify-items-center gap-0.5 text-center active:cursor-grabbing", className)}>
-      <p key={d.word} className={calm ? undefined : "arrive"}><Status tone={d.tone} live={d.busy && !calm} className="text-lg font-semibold tracking-tight">{d.word}</Status></p>
-      <p className="num text-sm text-pretty text-fg-2">{d.detail}</p>
-    </div>
-  )
-}
-
 const LOAD = ["bg-gpu0", "bg-gpu1"]
 
 /** Beside the conversation on a wide window. */
-export function Side({ stage }: { stage: boolean }) {
-  const { frame } = useEngine(), way = useChat((s) => s.way), busy = useChat((s) => s.busy)
+export function Side() {
+  const engine = useEngine(), { frame, status } = engine, way = useChat((s) => s.way), busy = useChat((s) => s.busy)
   if (!frame) return null
-  const [writes, reads] = readings(frame), hw = frame.hardware
+  const [writes, reads] = readings(frame), hw = frame.hardware, d = status !== "offline" && status !== "locked" ? doing(frame) : engineState(engine)
   const loads = [
     ...(hw?.gpus ?? []).map((g, i) => ({ name: `Card ${g.index ?? i}`, load: g.util ?? 0, note: `${gib(g.mem_used ?? 0)} of ${gib(g.mem_total ?? 0)} GiB`, color: LOAD[i % 2] })),
     { name: "CPU", load: hw?.cpu ?? 0, note: `${gib(hw?.ram_used ?? 0, 0)} of ${gib(hw?.ram_total ?? 0, 0)} GiB`, color: "bg-ram" },
@@ -71,12 +60,14 @@ export function Side({ stage }: { stage: boolean }) {
   return (
     <aside aria-label="Engine now" className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto">
       {way ? <Panel title={busy ? "This reply" : "Last reply"} className="shrink-0 animate-none!"><Way /></Panel> : null}
-      <Panel title="Engine" className="shrink-0">
+      <Panel title="Engine" className="shrink-0" actions={<Status tone={d.tone} live={d.busy} className="text-sm">{d.word}</Status>}>
+        <Sketch className="-mx-4 mb-1 block h-38 w-[calc(100%+2rem)]" />
+        <p className="num mb-4 min-h-5 text-sm text-pretty text-fg-3">{d.detail}</p>
         <dl className="grid grid-cols-2 gap-x-4">
           {[writes, reads].map((r) => (
             <div key={r.label} className="min-w-0">
               <dt className="text-sm text-fg-2">{r.label}</dt>
-              <dd className={cn("text-2xl font-semibold tracking-tight", r.dim ? "text-fg-2" : r.tone)}>{r.value}<span className="ml-1 text-sm font-normal tracking-normal text-fg-3">{r.unit}</span></dd>
+              <dd className={cn("text-xl font-semibold tracking-tight", r.dim ? "text-fg-2" : r.tone)}>{r.value}<span className="ml-1 text-sm font-normal tracking-normal text-fg-3">{r.unit}</span></dd>
             </div>
           ))}
         </dl>
@@ -89,7 +80,6 @@ export function Side({ stage }: { stage: boolean }) {
           ))}
         </ul>
       </Panel>
-      {stage ? <Stage calm className="min-h-56 flex-1 pt-2" /> : null}
     </aside>
   )
 }

@@ -38,6 +38,9 @@ the kit. Look at both before writing a page.
   The ring at the mouth is lit in `read` while a prompt goes in, the one at the end in `ember` while an answer comes out. Work of the server that is held has its strands stand still in the air.
   Asleep, the blocks are dark glass that breathes; without a model they are empty frames, and loading lets them come down into these from the first layer on, a `read` light at the front.
   Waking sends that light along until the experts are back; when the engine is up, one `ok` light runs through all layers.
+  Under the pipe lie the plates of the n-gram table (PLE), in neutral glass: a lookup lights a plate in the colour of its slot and a light rises from it into a layer. The pace follows the slot's speed; which plate it is, is not measured. A training puts its own table there.
+  The newest log lines float at the top right and fade downwards; the state stands at the left of them, a line for reading and one for writing: its word, its figure, and a strip of ticks lit as far as a read is done or waving higher the faster it writes.
+  The Chat page has no 3D behind its text: a flat drawing of the same picture stands in its Engine panel.
   Changes glide. Every fact in it is also written beside it: `doing` in `readings.ts` says the state in one or two words, with one line of detail.
 - Training is a show of its own, in `ok`, one idea a state; the page's readings change with it (`trainingReadings`):
   a **LoRA** has a coil around the pipe, lit as far as the steps are made, its light running forward and back; the slots and their speed make room

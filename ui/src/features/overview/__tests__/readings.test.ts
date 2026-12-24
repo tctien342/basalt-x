@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import type { Frame } from "@/app/engine"
 import type { JobDetail } from "@/features/train/domain"
 import type { Show } from "@/scene/feed"
-import { doing, goesOn, last60, messageNow, range, readings, room, smooth, trainingReadings } from "../readings"
+import { acts, doing, goesOn, last60, messageNow, range, readings, room, smooth, trainingReadings } from "../readings"
 
 const frame = (over: object) => ({ engine: {}, live: { state: "idle", slots: { active: 0, total: 4 } }, requests: [], experts_map: null, gaps: null, ...over }) as unknown as Frame
 
@@ -78,4 +78,13 @@ test("the smoothed loss follows, and its axis lies close around the values", () 
   const [low, high] = range([1.12, 2.1, null])
   expect([low <= 1.12 && low > 0.7, high >= 2.1 && high < 2.5]).toEqual([true, true])
   expect(range([])).toEqual([0, 1])
+})
+test("reading and writing are said one by one, each with its own figure", () => {
+  const read = { state: "prefill", prompt_tokens: 24000, prefill_done: 12000, model: "m" }, live = { state: "generating", tok_s: 74.4, prefill_tok_s_mean: 2300, slots: { active: 2, total: 4 }, queued: 1 }
+  const both = acts(frame({ live, slots: [read, { state: "decoding" }, { state: "idle" }] }))
+  expect(both.map((a) => [a.word, a.figure, a.unit, a.part])).toEqual([["Reading", "50%", undefined, 0.5], ["Writing", "74", "tok/s", undefined]])
+  expect(both.map((a) => a.detail)).toEqual(["24K tokens for m", "1 answer · 1 waiting"])
+  expect(acts(frame({ live: { ...live, queued: 0 }, slots: [read, read] })).map((a) => [a.figure, a.detail])).toEqual([["2,300", "2 prompts"]])
+  expect(acts(frame({ live: { state: "loading", load: { percent: 40 } }, slots: [read] })).map((a) => [a.word, a.figure])).toEqual([["Loading", "40%"]])
+  expect(acts(frame({})).map((a) => a.word)).toEqual(["Ready"])
 })

@@ -1,0 +1,1 @@
+var e=(e=[])=>e.filter(e=>e.path!==null),t=e=>e.length?`Only warm starts lately`:`No request since the start`;export{t as n,e as t};

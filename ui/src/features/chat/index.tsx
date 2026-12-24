@@ -1,7 +1,6 @@
 import { useEffect } from "react"
 import { useSearchParams } from "react-router"
 import { IconPlus } from "@tabler/icons-react"
-import { cn } from "cn"
 
 import { Page } from "@/app/page"
 import { Button } from "@/components/ui/button"
@@ -21,15 +20,16 @@ export default function ChatPage() {
   }, [params, setParams])
   return (
     <Page title="Chat" fill actions={<Button size="sm" onClick={startOver} disabled={empty}><IconPlus />New chat</Button>}>
-      <div className="flex h-full min-h-0 gap-6">
-        <div className={cn("flex min-w-0 flex-1 flex-col", wide && !empty && "chat-plate")}>
+      {/* nothing moves behind the text: the 3D picture is away on this page, the flat one stands in the panel at the right */}
+      <div data-stage="off" className="flex h-full min-h-0 gap-6">
+        <div className="flex min-w-0 flex-1 flex-col">
           <Conversation />
           <div className="mx-auto w-full max-w-184">
-            {busy && !wide ? <div data-stage="off" className="arrive px-1 pb-2.5"><Way strip /></div> : null}
+            {busy && !wide ? <div className="arrive px-1 pb-2.5"><Way strip /></div> : null}
             <Composer />
           </div>
         </div>
-        {wide ? <Side stage={!empty} /> : null}
+        {wide ? <Side /> : null}
       </div>
     </Page>
   )

@@ -9,7 +9,7 @@ import { createScene, type Scene } from "./scene"
 import { useShow } from "./show"
 
 /**
- * The 3D picture behind the whole app. A page that marks a `data-stage` area gets it there in full (`calm`: at half the frames; `off`: no picture as long as it is there); behind the
+ * The 3D picture behind the whole app. A page that marks a `data-stage` area gets it there in full (`calm`: at half the frames; `off`: no picture as long as it is there, as on the Chat page, which has the flat one of `sketch.ts`); behind the
  * other pages it is dim. Without WebGL there is simply no picture.
  */
 export function Backdrop() {

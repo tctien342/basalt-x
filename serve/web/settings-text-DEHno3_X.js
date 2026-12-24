@@ -1,1 +1,0 @@
-export{r as SETTING_TEXT}from"./settings-text-D1g9arO3.js";

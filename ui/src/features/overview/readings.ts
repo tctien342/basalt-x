@@ -65,6 +65,25 @@ export function doing(f: Frame, now = Date.now() / 1000): Doing {
   return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : noneListed(f.requests))
 }
 
+/** One thing the engine does. `rate`: 0..1, how fast. */
+export interface Act extends Doing { figure?: string; unit?: string; rate?: number }
+
+/** What the engine does, one by one: reading and writing are two things when both go on. All else is what `doing` says. */
+export function acts(f: Frame, now = Date.now() / 1000): Act[] {
+  const d = doing(f, now), at = (f.slots ?? []).filter((s) => !s.held), read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length
+  if (f.live.state === "asleep" || f.live.state === "loading" || f.live.state === "unloaded" || !(read.length + write)) return [{ ...d, ...(d.part !== undefined ? { figure: percent(d.part, 1) } : {}) }]
+  const held = (f.slots ?? []).length - at.length, queued = f.live.queued ?? 0
+  const rest = [held ? `${several(held, "background task stands", "background tasks stand")} still` : "", queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
+  if (read.length) {
+    const one = read.length === 1 && isNum(first.prompt_tokens) && first.prompt_tokens > 0, speed = f.live.prefill_tok_s_mean
+    const part = one ? Math.min(1, (first.prefill_done ?? 0) / first.prompt_tokens!) : undefined
+    out.push({ word: "Reading", tone: "read", busy: true, ...(part !== undefined ? { part, figure: percent(part, 1) } : isNum(speed) && speed > 0 ? { figure: int(speed), unit: "tok/s" } : {}), rate: (speed ?? 0) / 2500,
+      detail: [one ? `${tokens(first.prompt_tokens)} tokens for ${aliasName(first.model, f.engine.model)}` : several(read.length, "prompt"), ...(write ? [] : rest)].filter(Boolean).join(" · ") })
+  }
+  if (write) out.push({ word: "Writing", tone: "ember", busy: true, ...(isNum(f.live.tok_s) && f.live.tok_s > 0 ? { figure: fixed(f.live.tok_s, 0), unit: "tok/s" } : {}), rate: (f.live.tok_s ?? 0) / 120, detail: [several(write, "answer"), ...rest].filter(Boolean).join(" · ") })
+  return out
+}
+
 /** The four readings of a training. Beside a running engine the first two stay the engine's. Nothing is said that the server does not send. */
 export function trainingReadings(show: Show, f: Frame, detail?: JobDetail): Reading[] {
   const { job, card } = show, p = job.progress, started = !!p?.step, moving = job.state === "running" && started

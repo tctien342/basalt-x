@@ -16,9 +16,9 @@ import { Textarea } from "@/components/ui/fields"
 import { Confirm } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
+import { Sketch } from "@/scene/sketch-view"
 import { duration, fixed, int } from "@/lib/format"
 import { useShow } from "@/scene/show"
-import { Stage } from "./cockpit"
 import { Orb } from "./orb"
 import { chatStatus } from "./status"
 import { chat, lastUser, useChat, type Message, type ToolCall } from "./store"
@@ -81,10 +81,11 @@ function useFollow(on: boolean) {
 
 function Start({ compact }: { compact: boolean }) {
   return (
-    <div className={cn("text-base", !compact && "flex min-h-full flex-1 flex-col")}>
-      {compact ? null : <Stage className="min-h-44 flex-1 sm:pb-4" />}
+    <div className={cn("text-base", !compact && "flex min-h-full flex-1 flex-col justify-center py-4")}>
+      {/* a wide window has it in the panel at the right */}
+      {compact ? null : <Sketch className="mx-auto mb-6 block h-40 w-full max-w-120 xl:hidden" />}
       <div className="stagger">
-        <div className={cn("flex items-center gap-x-5", compact ? "flex-col" : "chat-lead")}>
+        <div className={cn("flex items-center gap-x-5", compact && "flex-col")}>
           <span className={cn("shrink-0", !compact && "max-sm:hidden")}><Orb state="listening" size={compact ? 56 : 72} /></span>
           <div>
             <h2 className={cn("text-xl font-semibold tracking-tight", compact && "mt-3 text-center")}>Ask about this engine</h2>

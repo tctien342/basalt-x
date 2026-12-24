@@ -29,6 +29,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     })
     return new Response(body, { headers: { "Content-Type": "text/event-stream" } })
   }
+  if (path === "/api/logs") {
+    // a few lines as the engine and the server write them
+    const LINES = ["s0 read 23,104 tokens in 9.8 s (2,357 tok/s), 21,900 from the cache", "expert cache: 41 swaps, 3,372 slots on CUDA0, 6,408 on CUDA1", "s0 done 512 tokens at 88.4 tok/s, accepted 0.71", "conversation 7f21 written to disk, 113 MiB in 0.4 s", "slot 3 lent, 370 MiB go to the expert cache", "warning: a client closed its connection before the end"]
+    const n = Math.floor((performance.now() - opened) / 1400) + 12, after = Number(new URL(String(input instanceof Request ? input.url : input), location.href).searchParams.get("after") ?? 0)
+    return json({ last: n, lines: Array.from({ length: Math.max(0, n - after) }, (_, i) => after + i + 1).slice(-40).map((id) => ({ id, t: Date.now() / 1000 - (n - id) * 1.4, src: "eng", lvl: id % 6 === 5 ? "warn" : "info", msg: LINES[id % 6] })) })
+  }
   if (path === "/v1/train") return json(now().overview)
   if (path === "/v1/train/jobs/job") return json(now().detail)
   return json({})
