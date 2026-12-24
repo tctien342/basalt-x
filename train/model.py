@@ -17,7 +17,7 @@ import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import torch
@@ -42,6 +42,7 @@ class Batch:
     weight: torch.Tensor | None = None      # [B] what each row's losses count in the gradient (None: 1)
     held: torch.Tensor | None = None        # [B, T] bool: the positions a pack holds to the stock model, by KL(new || stock) as EngramEdit does (None: every one
                                             # without a label, by KL(stock || new))
+    places: list[torch.Tensor] | None = None    # of each row's first positions, those that no training changes: where `Frozen` keeps what is read of them
 
     @property
     def n_tokens(self) -> int:
@@ -50,6 +51,13 @@ class Batch:
     @property
     def n_loss(self) -> int:
         return int((self.labels >= 0).sum())
+
+    def extent(self, rows: slice) -> int:
+        """The positions of a row when these are computed together: padded in front to the most frozen ones, behind to the most others."""
+        if self.places is None:
+            return max(self.lengths[rows])
+        first = [len(p) for p in self.places[rows]]
+        return max(first) + max(n - f for n, f in zip(self.lengths[rows], first))
 
 
 def unlabelled(batch: Batch) -> torch.Tensor:
@@ -89,10 +97,18 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 
 
 def gated_delta(q, k, v, g, beta, chunk: int = GDN_CHUNK) -> torch.Tensor:
-    """The gated delta rule S_t = S_{t-1} exp(g_t) (I - beta_t k_t k_t^T) + beta_t k_t v_t^T, o_t = q_t S_t, over [B, H, T, D] f32
-    inputs (g, beta [B, H, T]) from a zero state. Within a chunk the updates are one triangular solve; the state goes from chunk to chunk."""
-    T = q.shape[2]
-    chunk = min(chunk, T)                              # hundreds of bare names of a few tokens: padded to a chunk they would fill the card
+    """The gated delta rule S_t = S_{t-1} exp(g_t) (I - beta_t k_t k_t^T) + beta_t k_t v_t^T, o_t = q_t S_t, from a zero state: q, k [B, K, T, D], v [B, H, T, D],
+    g, beta [B, H, T], all f32; a key head serves H / K value heads side by side. Within a chunk the updates are one triangular solve; the state goes
+    from chunk to chunk. Rows of up to two chunks are one: no state is made, which costs a row as much as 128 of its tokens."""
+    T, share = q.shape[2], v.shape[1] // q.shape[1]
+    each = lambda x: x.repeat_interleave(share, 1)                                                                # noqa: E731
+    if T <= 2 * chunk:                                 # also: hundreds of bare names of a few tokens, padded to a chunk, would fill the card
+        total = g.cumsum(-1)
+        upper = torch.ones(T, T, dtype=torch.bool, device=q.device).triu(1)
+        decay = (total[..., :, None] - total[..., None, :]).masked_fill(upper, float("-inf")).exp()
+        system = each(k @ k.mT) * beta[..., None] * decay                              # the products once a key head, not once a value head
+        return (each(q @ k.mT) * decay) @ torch.linalg.solve_triangular(system, v * beta[..., None], upper=False, unitriangular=True)
+    q, k = each(q), each(k)
     pad = -T % chunk
     if pad:
         q, k, v = (F.pad(x, (0, 0, 0, pad)) for x in (q, k, v))
@@ -115,7 +131,7 @@ def gated_delta(q, k, v, g, beta, chunk: int = GDN_CHUNK) -> torch.Tensor:
     for i, (a_new, a_old, a_in, a_q, a_k, a_keep) in enumerate(zip(*(x.unbind(2) for x in (new, old, inner, q, k, keep)))):
         upd = a_new if state is None else a_new - a_old @ state
         out.append(a_in @ upd if state is None else a_q @ state + a_in @ upd)
-        if i < last:                                    # nothing reads the last one, and a row's costs as much as 128 of its tokens
+        if i < last:                                    # nothing reads the last one
             state = a_k.mT @ upd if state is None else state * a_keep + a_k.mT @ upd
     return torch.stack(out, 2).flatten(2, 3)[:, :, :T]
 
@@ -147,6 +163,12 @@ def _onto(h: torch.Tensor, y: torch.Tensor, back: torch.Tensor, sign: int = 1) -
     return torch.addcmul(h.unflatten(-1, (back.shape[-1], -1)), y[..., None, :], back[..., None], value=sign).flatten(-2)
 
 
+def _pick(t: torch.Tensor, at: torch.Tensor, none: int = 0) -> torch.Tensor:
+    """[B, C, ..]: of each row of t [B, T, ..] the positions `at` [B, C], `none` where it is -1."""
+    out = t[torch.arange(len(at), device=t.device)[:, None], at.clamp_min(0)]
+    return out.masked_fill_((at < 0).view(*at.shape, *[1] * (t.dim() - 2)), none)
+
+
 def _scatter(h: torch.Tensor, part: Part, rows: torch.Tensor) -> torch.Tensor:
     """A block's output [B, T, n] from its rows at the real positions."""
     b, t = h.shape[:2]
@@ -160,6 +182,27 @@ class Part:
     batch: Batch
     rows: slice                 # which of the micro-batch
     real: torch.Tensor          # flat positions that hold a token
+    hand: int = 0               # which of the model's devices, and so which thread
+    # With frozen positions `batch` has the others only, and a first block reads the frozen ones in front of them, ending where they begin:
+    wide: int = 0                       # the most a row has
+    at: torch.Tensor | None = None      # [B, wide + T] on the CPU: each column's position in its row, -1: none
+    places: torch.Tensor | None = None  # [B, wide]: each one's place in `Frozen`, -1: none
+
+
+@dataclass
+class _Later:
+    """`FlashNext._later`; the lists have an entry for each part."""
+    parts: list[Part]                                   # the micro-batch without its frozen positions
+    new: list = field(default_factory=list)             # flat positions of the whole rows whose values `Frozen` gets, ..
+    places: list = field(default_factory=list)          # .. and their places there
+    columns: list = field(default_factory=list)         # [B, T]: the whole rows' position of each column, None: the same
+    among: list = field(default_factory=list)           # which of the whole part's real positions are not frozen
+    inputs: list = field(default_factory=list)          # for each layer, then part, the first block's input at `new`
+    streams: list = field(default_factory=list)         # the streams there, where the table is read
+
+    def cut(self, i: int, t: torch.Tensor) -> torch.Tensor:
+        """A part's [B, T, ..] over the whole rows without the frozen positions."""
+        return t if self.columns[i] is None else _pick(t, self.columns[i])
 
 
 class Parking:
@@ -215,7 +258,10 @@ class FlashNext:
     their products (bf16 on the cards, f32 as the reference), but f32 for those the pack stores so (a pack may the router); norms, the residual streams, the GDN recurrence and every LoRA are f32.
     Trained is `lora` or `table`, rows of the n-gram table (ple.PleRows)."""
 
-    def __init__(self, pack: Pack, experts, devices: list, dtype=torch.bfloat16, lora: Lora | None = None, table=None):
+    def __init__(self, pack: Pack, experts, devices: list, dtype=torch.bfloat16, lora: Lora | None = None, table=None, piece: int | None = None):
+        """`piece`: the most positions a device computes at once of the dense part; a larger micro-batch goes through in several pieces, with the
+        routed experts called once for all. Without it (a LoRA, whose dropout goes by device) a device takes its share whole."""
+        self.piece, self.frozen, self._deals = piece, None, []
         self.pack, self.cfg, self.experts, self.dtype, self.lora, self.table = pack, pack.cfg, experts, dtype, lora, table
         self.devices = [torch.device(d) for d in devices]
         self.w: dict[torch.device, dict[str, torch.Tensor]] = {d: {} for d in self.devices}
@@ -245,31 +291,57 @@ class FlashNext:
             w.clear()
         self.experts.close()
 
-    def _parts(self, batch: Batch) -> list[Part]:
-        """The rows dealt to the devices, each part padded to its own longest row. A small batch goes to one card whole: issuing its kernels
-        takes longer than computing them, and two threads issue slower than one."""
-        b = len(batch.lengths)
-        n = 1 if len(self.w) > 1 and batch.ids.numel() <= ONE_CARD else len(self.devices)
+    def _deal(self, batch: Batch) -> list[tuple[int, slice]]:
+        """(device, its rows) for each part. A small batch goes to one card whole: issuing its kernels takes longer than computing them, and two
+        threads issue slower than one. With `piece` a device gets several parts, one after the other, of at most so many positions."""
+        b, devices = len(batch.lengths), len(self.devices)
+        if self.piece is None or batch.ids.numel() <= self.piece:
+            n = 1 if len(self.w) > 1 and batch.ids.numel() <= ONE_CARD else devices
+            return [(i, slice(i * b // n, (i + 1) * b // n)) for i in range(n) if (i + 1) * b // n > i * b // n]
+        cuts = [0]
+        for r in range(1, b + 1):
+            if r == b or (r + 1 - cuts[-1]) * batch.extent(slice(cuts[-1], r + 1)) > self.piece:
+                cuts.append(r)
+        load, out = [0] * devices, []
+        for of in map(slice, cuts, cuts[1:]):
+            i = load.index(min(load))
+            load[i] += (of.stop - of.start) * batch.extent(of)
+            out.append((i, of))
+        return out
+
+    def _parts(self, batch: Batch, whole: bool = False) -> list[Part]:
+        """The rows dealt to the devices, each part padded to its own longest row; `whole`: with the frozen positions as any other."""
         out = []
-        for i, dev in enumerate(self.devices):
-            rows = slice(i * b // n, (i + 1) * b // n)
-            lengths = batch.lengths[rows]
-            if lengths:
-                t = max(lengths)
-                real = torch.cat([torch.arange(m) + k * t for k, m in enumerate(lengths)]).to(dev)
-                out.append(Part(dev, Batch(batch.ids[rows, :t], batch.labels[rows, :t], lengths, None if batch.weight is None else batch.weight[rows],
-                                            None if batch.held is None else batch.held[rows, :t]), rows, real))
+        for i, rows in self._deal(batch):
+            dev, lengths, first = self.devices[i], batch.lengths[rows], [0] * len(batch.lengths[rows])
+            if batch.places is not None and not whole:
+                first = [len(p) for p in batch.places[rows]]
+            wide = max(first)
+            lengths = [n - f for n, f in zip(lengths, first)]
+            t = max(lengths)
+            at = places = None
+            pick = lambda x, none=0: None if x is None else x[rows, :t]                                         # noqa: E731
+            if wide:
+                at = torch.arange(wide + t) - wide + torch.tensor(first)[:, None]
+                at[at >= torch.tensor(batch.lengths[rows])[:, None]] = -1
+                at.clamp_min_(-1)
+                places = _pick(torch.nn.utils.rnn.pad_sequence(batch.places[rows], batch_first=True, padding_value=-1), at[:, :wide], -1)
+                pick = lambda x, none=0: None if x is None else _pick(x[rows], at[:, wide:], none)              # noqa: E731
+            real = torch.cat([torch.arange(m) + k * t for k, m in enumerate(lengths)]).to(dev)
+            out.append(Part(dev, Batch(pick(batch.ids), pick(batch.labels, -1), lengths, None if batch.weight is None else batch.weight[rows],
+                                       pick(batch.held)), rows, real, i, wide, at, places))
+        self._deals = [p.hand for p in out]
         return out
 
     def _each(self, f, *lists) -> list:
-        """f over the parts, a thread for each: issuing a card's many small calls takes about as long as the card needs for them. A part keeps
+        """f over the parts, a thread for each device: issuing a card's many small calls takes about as long as the card needs for them. A part keeps
         its thread, so that autograd's order of additions, which goes by thread, is the same from step to step."""
         grad = torch.is_grad_enabled()
 
         def run(*args):
             with torch.set_grad_enabled(grad):
                 return f(*args)
-        work = [hand.submit(run, *args) for hand, *args in zip(self._hands, *lists)]
+        work = [self._hands[i].submit(run, *args) for i, *args in zip(self._deals, *lists)]
         wait(work)                                                                     # also when one failed: nothing runs on behind an error
         return [w.result() for w in work]
 
@@ -291,18 +363,17 @@ class FlashNext:
         return Read.apply(h.contiguous(), own[prefix + "_norm.weight"], own[prefix + "_down.weight"], own[prefix + "_up.weight"],
                           own.get(prefix + "_inject.weight"), c.hc, c.eps)
 
-    def _gdn(self, layer: int, x: torch.Tensor) -> torch.Tensor:
+    def _gdn(self, layer: int, x: torch.Tensor, part: Part) -> torch.Tensor:
         c, p, own = self.cfg, f"blk.{layer}.", self.w[x.device]
         qk = c.k_heads * c.gdn_head
         mixed = causal_conv(self._mm(p + "attn_qkv.weight", x, "in_proj_qkv", layer), own[p + "ssm_conv1d.weight"])
         q, k, v = (t.unflatten(-1, (-1, c.gdn_head)).transpose(1, 2) for t in mixed.split((qk, qk, c.v_heads * c.gdn_head), -1))
-        z = self._mm(p + "attn_gate.weight", x, "in_proj_z", layer)
+        z = self._mm(p + "attn_gate.weight", x[:, part.wide:], "in_proj_z", layer)
         a = self._mm(p + "ssm_alpha.weight", x, "in_proj_a", layer)
         beta = torch.sigmoid(self._mm(p + "ssm_beta.weight", x, "in_proj_b", layer)).transpose(1, 2)
         g = (F.softplus(a + own[p + "ssm_dt.bias"]) * own[p + "ssm_a"]).transpose(1, 2)     # ssm_a = -exp(A_log)
-        share = c.v_heads // c.k_heads                                             # the value heads a key head serves
-        q, k = ((t * torch.rsqrt(t.square().sum(-1, keepdim=True) + 1e-6)).repeat_interleave(share, 1) for t in (q, k))
-        o = gated_delta(q * c.gdn_head ** -0.5, k, v, g, beta).transpose(1, 2)
+        q, k = (t * torch.rsqrt(t.square().sum(-1, keepdim=True) + 1e-6) for t in (q, k))
+        o = gated_delta(q * c.gdn_head ** -0.5, k, v, g, beta)[:, :, part.wide:].transpose(1, 2)     # zeros in front of a row leave its state zero
         o = rms_norm(o, own[p + "ssm_norm.weight"], c.eps).flatten(-2) * torch.sigmoid(z)
         return self._mm(p + "ssm_out.weight", o, "out_proj", layer)
 
@@ -331,20 +402,25 @@ class FlashNext:
         tail = (at >= (whole * c.idx_block)[:, None]) & (at <= at[:, None])
         return (mask | tail)[:, None]
 
-    def _attn(self, layer: int, x: torch.Tensor) -> torch.Tensor:
-        c, p, own = self.cfg, f"blk.{layer}.", self.w[x.device]
+    def _attn(self, layer: int, x: torch.Tensor, part: Part) -> torch.Tensor:
+        c, p, own, wide = self.cfg, f"blk.{layer}.", self.w[x.device], part.wide
         T = x.shape[1]
         freq = c.rope_theta ** (-torch.arange(0, c.n_rot, 2, device=x.device, dtype=torch.float32) / c.n_rot)
-        angle = torch.arange(T, device=x.device, dtype=torch.float32)[:, None] * freq
+        at = torch.arange(T, device=x.device) if part.at is None else part.at.to(x.device)
+        angle = at[..., None].float() * freq
         cos, sin = angle.cos(), angle.sin()
-        q, gate = self._mm(p + "attn_q.weight", x, "q_proj", layer).unflatten(-1, (c.n_head, 2, c.head_dim)).unbind(-2)
+        q, gate = self._mm(p + "attn_q.weight", x[:, wide:], "q_proj", layer).unflatten(-1, (c.n_head, 2, c.head_dim)).unbind(-2)
         k = self._mm(p + "attn_k.weight", x, "k_proj", layer).unflatten(-1, (c.n_head_kv, c.head_dim))
         v = self._mm(p + "attn_v.weight", x, "v_proj", layer).unflatten(-1, (c.n_head_kv, c.head_dim))
-        q = rotate(rms_norm(q, own[p + "attn_q_norm.weight"], c.eps), cos[:, None], sin[:, None])
-        k = rotate(rms_norm(k, own[p + "attn_k_norm.weight"], c.eps), cos[:, None], sin[:, None])
+        q = rotate(rms_norm(q, own[p + "attn_q_norm.weight"], c.eps), *(t[..., wide:, None, :] for t in (cos, sin)))
+        k = rotate(rms_norm(k, own[p + "attn_k_norm.weight"], c.eps), *(t[..., None, :] for t in (cos, sin)))
         q, k, v = (t.transpose(1, 2).to(self.dtype) for t in (q, k, v))
         k, v = (t.repeat_interleave(c.n_head // c.n_head_kv, 1) for t in (k, v))
-        mask = self._selected(layer, x, cos, sin) if T >= c.idx_budget + c.idx_block else None
+        if part.at is not None:                                                    # every block of these rows is selected; not what stands in front of a row
+            col = torch.arange(T, device=x.device)
+            mask = ((col <= col[wide:, None]) & ((at >= 0)[:, None] | (col == col[wide:, None])))[:, None]
+        else:
+            mask = self._selected(layer, x, cos, sin) if T >= c.idx_budget + c.idx_block else None
         o = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=mask is None)
         o = o.transpose(1, 2).flatten(-2).float() * torch.sigmoid(gate.flatten(-2))
         return self._mm(p + "attn_output.weight", o, "o_proj", layer)
@@ -378,16 +454,44 @@ class FlashNext:
 
     def _cut(self, l: int, part: Part, rows: torch.Tensor | None) -> torch.Tensor | None:
         """A part's n-gram rows on its card, for the layer that reads them."""
-        return rows[part.rows, :part.batch.ids.shape[1]].to(part.device) if l == self.cfg.ple_layer else None
+        if l != self.cfg.ple_layer:
+            return None
+        return (rows[part.rows, :part.batch.ids.shape[1]] if part.at is None else _pick(rows[part.rows], part.at)).to(part.device)
 
-    def _mix(self, l: int, h: torch.Tensor, rows: torch.Tensor | None, kept: dict) -> torch.Tensor:
-        """A layer's first block, attention or GDN, over a part's four residual streams h [B, T, 4 n_embd]; `rows`: `_cut`."""
+    def _mix(self, l: int, h: torch.Tensor, rows: torch.Tensor | None, kept: dict, part: Part, front: tuple = ()) -> torch.Tensor:
+        """A layer's first block, attention or GDN, over a part's four residual streams h [B, T, 4 n_embd]; `rows`: `_cut`; `front`: `_front`."""
         if rows is not None:
-            h = h + self._ple(l, h, rows)
+            h = h + self._ple(l, torch.cat((front[1], h), 1) if front else h, rows)[:, part.wide:]
         x, back = self._hc(f"blk.{l}.hc_attn", h)
-        y = self._attn(l, x) if self.cfg.is_attn(l) else self._gdn(l, x)
+        if "new" in kept:
+            kept["x"] = x.flatten(0, 1)[kept.pop("new")]
+        if front:
+            x = torch.cat((front[0], x), 1)
+        y = self._attn(l, x, part) if self.cfg.is_attn(l) else self._gdn(l, x, part)
         kept.setdefault("attn", (y.detach(), back.detach()))
         return _onto(h, y, back)
+
+    def _front(self, l: int, part: Part, parked: dict) -> tuple:
+        """What a layer's first block reads of a part's frozen positions, [B, wide, n], nothing where a row has none: its input, and the streams at the
+        layer that reads the table. `parked`: keeps their copy in page-locked RAM from the forward to the backward pass."""
+        if part.places is None:
+            return ()
+        if "front" not in parked:
+            some, back = part.places.unique(return_inverse=True)
+            none = int(some[0] < 0)
+            back = (back - none).masked_fill_(part.places < 0, len(some) - none)           # the row of zeros behind them
+            kinds = [self.frozen.x[l]] + [self.frozen.h] * (l == self.cfg.ple_layer)
+            got = []
+            for t in kinds:
+                room = (len(some) - none + 1, t.shape[1])
+                out = torch.empty(room) if part.device.type == "cpu" else self.parking.take(room, t.dtype)
+                torch.index_select(t, 0, some[none:], out=out[:-1])
+                out[-1] = 0
+                got.append(out)
+            parked["front"] = got, back
+        got, back = parked["front"]
+        back = back.to(part.device, non_blocking=True)
+        return tuple(t.to(part.device, non_blocking=True)[back] for t in got)
 
     def _settle(self) -> None:
         """Waits for the cards: what the experts' call would do, booked as the dense part's."""
@@ -445,14 +549,14 @@ class FlashNext:
         """Reads the n-gram rows of the batch after the running one: about 0.25 ms a token of small disk reads."""
         self._ahead = (batch, self._reader.submit(self._rows, batch))
 
-    def _start(self, batch: Batch, stock: bool):
+    def _start(self, batch: Batch, stock: bool, whole: bool = False):
         """(the parts, each one's streams, the n-gram rows of the whole micro-batch, which of them are trained)."""
         if self._ahead is None or self._ahead[0] is not batch:
             self.prefetch(batch)
         rows, trained = self._ahead[1].result()
         if trained is not None and not stock:
             rows = self.table.fill(rows, trained)
-        parts = self._parts(batch)
+        parts = self._parts(batch, whole)
         return parts, [self.embed[p.batch.ids].to(p.device).float().repeat(1, 1, self.cfg.hc) for p in parts], rows, trained
 
     def _park(self, t: torch.Tensor) -> torch.Tensor:
@@ -466,31 +570,64 @@ class FlashNext:
         """Each part's streams after the last layer (`stock`: with the table as the pack has it); `keep` gets, for the backward pass, the parts and the n-gram rows, then for each layer a
         (input or None, what the layer kept) a part."""
         self.laps.lap()
-        parts, hs, rows, trained = self._start(batch, stock)
+        first = batch.places is not None and not bool(self.frozen.known[torch.cat(batch.places)].all())      # frozen positions seen for the first time
+        parts, hs, rows, trained = self._start(batch, stock, first)
         if self.lora is not None:
-            self.lora.share([p.device for p in parts])
+            self.lora.share(self.devices)
         self.parking.clear()
         if ahead is not None:
             self.prefetch(ahead)
+        then = self._later(batch, parts) if first else None
         if keep is not None:
-            keep.append((parts, rows, trained))
+            keep.append((parts if then is None else then.parts, rows, trained))
         self.laps.lap("start")
         last = self.cfg.n_layers - 1
         for l in range(self.cfg.n_layers):
             if check is not None:
                 check()
-            kept: list[dict] = [{} for _ in parts]
-            store = keep is not None and l in (0, self.cfg.ple_layer)                 # what PLE adds cannot be undone
-            stored = [self._park(h) if store else None for h in hs]
-            hs = self._each(lambda h, part, own: self._mix(l, h, self._cut(l, part, rows), own), hs, parts, kept)
+            kept: list[dict] = [{} if then is None else {"new": n} for n in (parts if then is None else then.new)]
+            store = l in (0, self.cfg.ple_layer)                                      # what PLE adds cannot be undone
+            stored: list = [None] * len(parts)
+            if keep is not None and store:
+                stored = [self._park(h if then is None else then.cut(i, h)) for i, h in enumerate(hs)]
+            if then is not None and l == self.cfg.ple_layer:
+                then.streams = [self._park(h.flatten(0, 1)[n]) for h, n in zip(hs, then.new)]
+            parked: list[dict] = [{} for _ in parts]
+            front = [self._front(l, part, own) for part, own in zip(parts, parked)]
+            hs = self._each(lambda h, part, own, at: self._mix(l, h, self._cut(l, part, rows), own, part, at), hs, parts, kept, front)
+            del front
+            if then is not None:
+                then.inputs.append([self._park(own.pop("x")) for own in kept])
             hs = self._ffn(l, hs, parts, kept, l + 1 if l < last else last if keep is not None else 0)
             if keep is not None:
                 self.laps.lap("dense")
-                keep.append([(a, {k: self._park(v) if k == "ids" else tuple(self._park(t) for t in v) for k, v in own.items()})
-                             for a, own in zip(stored, kept)])
+                if then is not None:
+                    kept = [{"ids": own["ids"][some], **{k: tuple(then.cut(i, t) for t in own[k]) for k in ("attn", "ffn")}}
+                            for i, (own, some) in enumerate(zip(kept, then.among))]
+                keep.append([(a, {**been, **{k: self._park(v) if k == "ids" else tuple(self._park(t) for t in v) for k, v in own.items()}})
+                             for a, been, own in zip(stored, parked, kept)])
                 self.laps.lap("copies")
+        if then is not None:
+            hs = [then.cut(i, h) for i, h in enumerate(hs)]
+            self._settle()
+            self.frozen.put(torch.cat(then.places), [torch.cat(x) for x in then.inputs], torch.cat(then.streams) if then.streams else None)
         self.laps.lap("dense")
         return hs
+
+    def _later(self, batch: Batch, parts: list[Part]) -> "_Later":
+        """For a micro-batch whose frozen positions are computed now, with the others: how the others lie once they are known."""
+        out, seen = _Later(self._parts(batch)), set()
+        for whole, part, rows in zip(parts, out.parts, (batch.places[p.rows] for p in parts)):
+            b, t = whole.batch.ids.shape
+            places = torch.nn.utils.rnn.pad_sequence([*rows, torch.empty(t, dtype=torch.long)], batch_first=True, padding_value=-1)[:b]
+            at, new = self.frozen.new(places)
+            some = torch.tensor([p not in seen for p in new.tolist()], dtype=torch.bool)      # not in an earlier part either
+            seen.update(new.tolist())
+            out.new.append(at[some].to(part.device))
+            out.places.append(new[some])
+            out.columns.append(None if part.at is None else part.at[:, part.wide:].to(part.device))
+            out.among.append(torch.cat([torch.arange(n) >= len(r) for n, r in zip(whole.batch.lengths, rows)]).to(part.device))
+        return out
 
     def base(self, batch: Batch, check=None) -> list:
         """For each part what the head reads at the positions without a label, computed with the stock table and without the LoRA: `losses` holds the
@@ -573,6 +710,7 @@ class FlashNext:
             if check is not None:
                 check()
             stored, kept = zip(*keep.pop())
+            parked = [{"front": own.pop("front")} if "front" in own else {} for own in kept]
             kept = [{k: v.to(p.device, non_blocking=True) if k == "ids" else tuple(t.to(p.device, non_blocking=True) for t in v)
                      for k, v in own.items()} for p, own in zip(parts, kept)]
             self.laps.lap("copies")
@@ -583,17 +721,17 @@ class FlashNext:
             else:
                 hs = [_onto(h.detach(), *own["attn"], -1) for h, own in zip(hs, kept)]
 
-            def mix_back(h, part, own, grad):
+            def mix_back(h, part, own, grad, front):
                 h.requires_grad_()                                                    # at layer 0 for a LoRA with nothing in this block
                 table = self._cut(l, part, rows)
                 if table is not None and self.table is not None:
                     table.requires_grad_()
-                self._mix(l, h, table, own).backward(grad)
+                self._mix(l, h, table, own, part, front).backward(grad)
                 return h.grad, None if table is None else table.grad
-            grads, tables = zip(*self._each(mix_back, hs, parts, kept, grads))
+            grads, tables = zip(*self._each(mix_back, hs, parts, kept, grads, [self._front(l, part, own) for part, own in zip(parts, parked)]))
             if self.table is not None and l == self.cfg.ple_layer:
                 for part, g in zip(parts, tables):
-                    self.table.take(trained[part.rows, :g.shape[1]], g)
+                    self.table.take(trained[part.rows, :g.shape[1]] if part.at is None else _pick(trained[part.rows], part.at, -1), g)
             hs = [h.detach() for h in hs]
             self.laps.lap("dense")
         self._settle()
@@ -602,33 +740,36 @@ class FlashNext:
         self.laps.lap("start")
         return total, moved
 
-    def rehearse(self, rows: int, tokens: int) -> None:
-        """The blocks that need the most memory, forward and backward, as a step with `rows` rows of `tokens` on every card runs them: a GDN
+    def rehearse(self, rows: int, tokens: int, pieces: int = 1) -> None:
+        """The blocks that need the most memory, forward and backward, as a step with `pieces` times `rows` rows of `tokens` on every card runs them: a GDN
         layer, the PLE layer, an attention layer, the experts' block without its experts, and the loss. What PyTorch took for it, it
         keeps; the LoRA gets nothing."""
         c = self.cfg
-        ids = torch.zeros(rows * len(self.devices), tokens, dtype=torch.long)
+        ids = torch.zeros(rows * pieces * len(self.devices), tokens, dtype=torch.long)
         parts = self._parts(Batch(ids, ids, [tokens] * len(ids)))
         table, _ = self._rows(Batch(ids[:1], ids[:1], [tokens]))
         if table is not None:
             table = table.expand(len(ids), *table.shape[1:])
         if self.lora is not None:
-            self.lora.share([p.device for p in parts])
-        layers = {0, c.attn_every - 1, max(c.ple_layer, 0)}
+            self.lora.share(self.devices)
 
-        def one(part):
-            mine = len(part.batch.lengths)                                                 # a small batch: one card has every row
-            n = (mine, tokens, c.hc * c.n_embd)
-            h, grad, own = torch.randn(n, device=part.device), torch.randn(n, device=part.device), {}
-            held = [torch.randn((mine, tokens, c.n_embd), device=part.device) for _ in range(2)]     # the two outputs of the layer
-            for l in layers:
-                h.requires_grad_()
-                self._mix(l, h, self._cut(l, part, table), own).backward(grad)
-                flat, weights, shared, back = self._light(l, h, part, {})
-                torch.autograd.backward((flat, weights, shared, back), [torch.ones_like(t) for t in (flat, weights, shared, back)])
-                h = h.detach()
-            del own, held
-            self._part_losses(h, part.batch, 1.0, False)
-        self._each(one, parts)
+        def streams(part):
+            # the streams, their gradient, the two outputs of the layer; a small batch: one card has every row
+            return [torch.randn((len(part.batch.lengths), tokens, n * c.n_embd), device=part.device) for n in (c.hc, c.hc, 2)]
+
+        def first(l, part, h, grad):
+            self._mix(l, h.requires_grad_(), self._cut(l, part, table), {}, part).backward(grad)
+
+        def after(light):
+            torch.autograd.backward(light, [torch.ones_like(t) for t in light])
+        hs, grads, held = zip(*self._each(streams, parts))
+        for l in {0, c.attn_every - 1, max(c.ple_layer, 0)}:
+            self._each(lambda *a: first(l, *a), parts, hs, grads)
+            light = self._each(lambda h, part: self._light(l, h, part, {}), hs, parts)     # of every piece until the experts have run
+            self._each(after, light)
+            del light
+            hs = [h.detach() for h in hs]
+        self._each(lambda h, part: self._part_losses(h, part.batch, 1.0, False), hs, parts)
+        del held
         if self.lora is not None:
-            self.lora.share([p.device for p in parts])                                 # new copies: these gradients are nobody's
+            self.lora.share(self.devices)                                                  # new copies: these gradients are nobody's

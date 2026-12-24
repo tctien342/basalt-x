@@ -73,6 +73,7 @@ class Job:
                       "tok_s": 0.0, "eta_s": None, "vram_mib": [], "ram_mib": 0, "reason": "", "updated": 0}
         self.word = "run"
         self.beat = lambda on: None         # tells the experts' library that a layer begins, or (0) that none runs
+        self.pieces = 1                     # how many times `batch_tokens` a micro-batch has (a pack's, facts.py)
         self.can_exit = True                # nothing to save yet: the watcher may end the process on its own
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, "word", "pause"))
         threading.Thread(target=self._watch, daemon=True).start()
@@ -460,19 +461,19 @@ def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device])
     from train.experts import Experts, read_profile
     c = job.cfg
     t0 = time.time()
-    experts = Experts(c["base"], max_tokens=max(c["batch_tokens"], c["max_len"]))
+    experts = Experts(c["base"], max_tokens=max(c["batch_tokens"] * job.pieces, c["max_len"]))
     if not experts.from_ram(c.get("experts_ram")):
         threading.Thread(target=pack.warm_experts, daemon=True).start()           # the first steps need not wait for all of it
     devices = list(range(torch.cuda.device_count()))
-    trained = {"table" if isinstance(lora, PleRows) else "lora": lora}
+    share = share_tokens(c["batch_tokens"], c["max_len"], len(devices))
+    trained = {"table": lora, "piece": share} if isinstance(lora, PleRows) else {"lora": lora}
     model = FlashNext(pack, experts, [torch.device("cuda", d) for d in devices], torch.bfloat16, **trained)
     experts.guard(STALL_S)
     job.beat = experts.beat
     torch.cuda.empty_cache()
     free = [torch.cuda.mem_get_info(d)[0] for d in devices]
-    share = share_tokens(c["batch_tokens"], c["max_len"], len(devices))
-    for tokens in {min(t, c["max_len"]) for t in (c["max_len"], 256, GDN_CHUNK + 1)}:     # the last: rows padded to nearly twice their length
-        model.rehearse(share // tokens, tokens)
+    for tokens in {min(t, c["max_len"]) for t in (c["max_len"], 256, 2 * GDN_CHUNK + 1)}:   # the last: rows padded to 1.5 times their length
+        model.rehearse(share // tokens, tokens, job.pieces)
     need = [a - torch.cuda.mem_get_info(d)[0] + more                              # PyTorch keeps what the rehearsal took
             for a, d, more in zip(free, devices, lora.room(model.devices))]
     reserve = max(c["vram_reserve_mib"], (max(need) >> 20) + SPARE_MIB)

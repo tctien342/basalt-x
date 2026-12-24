@@ -7,7 +7,7 @@ import torch
 
 from serve.engine.ple_pack_file import read_pack
 from train import run as R
-from train.data import load_rows
+from train.data import load_rows, plan
 from train.dequant import dequantize
 from train.facts import PackTrainer, load_facts
 from train.model import ngram_rows
@@ -138,10 +138,13 @@ def test_a_learnt_name_that_reads_a_moving_row_is_looked_at_again(tmp_path, smal
 def test_a_round_goes_on_with_other_batches(tmp_path, small, monkeypatch, old):
     """Paused in a round on one card and gone on with on two, with larger batches: each row counts once. `old`: the checkpoint only counts its batches."""
     ends = []
+    monkeypatch.setattr("train.facts.PIECES", 1)
     for moves in (False, True):
         d = pack(tmp_path, f"m{moves}", passes=2, learnt=1e-6, batch_tokens=64, batch_tokens_two=256)
         monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
         t = start(d, small)
+        if old:
+            t._plan = lambda of, t=t: plan(t.train, 64, None, of)       # the batches of that time
         if moves:
             def check(job=t.job):
                 if t.step == 1 and t.micro == 2:
@@ -163,7 +166,8 @@ def test_a_round_goes_on_with_other_batches(tmp_path, small, monkeypatch, old):
     assert torch.allclose(ends[0][0], ends[1][0], atol=2e-3) and ends[0][1] == pytest.approx(ends[1][1], abs=1e-3)
 
 
-def test_pause_in_a_round_changes_nothing(tmp_path, small):
+def test_pause_in_a_round_changes_nothing(tmp_path, small, monkeypatch):
+    monkeypatch.setattr("train.facts.PIECES", 1)                         # a round of two micro-batches
     ends = []
     for stops in (False, True):
         d = pack(tmp_path, f"p{stops}", passes=4, learnt=1e-6)
@@ -179,4 +183,5 @@ def test_pause_in_a_round_changes_nothing(tmp_path, small):
             assert isinstance(t.lora, PleRows) and t.micro > 0
         assert t.run() == "done"
         ends.append((t.lora.free.detach().clone(), t.names, [r["loss"] for r in lines(d) if "loss" in r]))
-    assert torch.equal(ends[0][0], ends[1][0]) and ends[0][1:] == ends[1][1:]
+    assert torch.allclose(ends[0][0], ends[1][0], atol=1e-4)                # not to the bit: the texts are seen for the first time again
+    assert [n["passes"] for n in ends[0][1]] == [n["passes"] for n in ends[1][1]] and ends[0][2] == pytest.approx(ends[1][2], abs=1e-4)

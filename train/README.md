@@ -12,7 +12,7 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 - `lora.py`: the LoRA layers, PEFT folders out and in, always in the checkpoint's value-head order. `targets`: `attention`, `gdn` (the
   defaults), `shared_expert` (its gate, up and down projections in every layer) and `lm_head`. A card's thread has its own copies of the weights
   for a micro-batch, and their gradients are added up at its end: two threads on one leaf can lock PyTorch up.
-- `facts.py`, `ple.py`: `targets: ["ple_rows"]`, alone: a knowledge pack instead of a LoRA, see below.
+- `facts.py`, `ple.py`: `targets: ["ple_rows"]`, alone: a knowledge pack instead of a LoRA, see below. `frozen.py`: what of its texts never changes.
 - A LoRA job can be held to the model without the LoRA: `kl` (0: off) times the mean KL at every position without a label. That takes a second forward
   pass, and the job then takes rows with `"neutral": true`, which have such positions only.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
@@ -61,7 +61,7 @@ read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py`
 - `weak`: a name of one or two tokens. Half of its 16 rows are chosen by the word before it, so behind a word that no wording had, half of the change is
   missing. Names of three tokens and more read the same rows everywhere.
 - Settings that matter: `lr`, `passes`, `learnt`, `clamp`, `kl`, `batch_tokens` and, with two cards, `batch_tokens_two` (8,192 at most in a micro-batch: only speed and memory here, a paused job may go on with the other number of cards in the middle of a round, a round
-  is one step anyway; less when all the texts are fewer), with `DEFAULTS` in `facts.py`. `epochs`,
+  is one step anyway; less when all the texts are fewer; a micro-batch is `PIECES` times that), with `DEFAULTS` in `facts.py`. `epochs`,
   `max_steps`, `rank` and the like mean nothing for a pack.
 - Different from the paper: its table adds up the rows of n-grams of 2, 3 and 4 tokens, this one has 8 rows of 2 and 8 of 3 tokens side by side, so a
   row cannot take over for another one and the penalty changes little. The rows are found again in every round, not once at the end. `lr`, `passes`, `clamp`, `kl` are its numbers,
@@ -71,6 +71,14 @@ read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py`
 
 ## Speed and memory
 
+- **A pack's frozen positions** (`frozen.py`): in a text everything before the first table row that moves is the same in every round, as the model is
+  causal. The first micro-batch that has a text computes it whole; what later positions read of the frozen ones (each layer's input of attention or GDN, 0.5 MB a
+  position, texts that begin alike share them) then stays in RAM, and later rounds compute only the rest, with no gradient further back. A text's last token
+  is never computed. Rows from 2,052 tokens on, where QSA chooses blocks, and what does not leave 16 GiB of RAM free, are computed whole.
+  The store is not saved: after a pause each text is whole once more.
+- **A pack's micro-batch goes through in pieces** (`PIECES`): `batch_tokens` is what the cards compute at once; four times that share one call of the
+  experts a layer, whose streaming costs nearly the same for any number of rows.
+- What the head reads behind the bare names in the stock model is computed once a job (`held.safetensors` in its folder).
 - The working room of a card is measured before the experts are loaded: `rehearse` runs the blocks that need the most at the job's sizes. The
   experts get the rest of the VRAM, less `SPARE_MIB`.
 - While PyTorch computes, the experts of the next layer are streamed ahead (`src/train/README.md`): about 0.2 GiB a card, room for 96 experts,

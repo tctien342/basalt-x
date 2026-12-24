@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -17,8 +18,11 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
 
 from train.data import RowError, Rows, collate, plan, read_rows
+from train.frozen import Frozen
 from train.model import Batch, ngram_rows
 from train.ple import GROUP, PleRows
 from train.run import Failed, Trainer
@@ -27,6 +31,7 @@ from train.run import Failed, Trainer
 # change is at its limit (`clamp` times that) after the first pass, and turns from then on.
 DEFAULTS = {"targets": [GROUP], "lr": 0.5, "passes": 25, "learnt": 0.05, "clamp": 32.0, "kl": 0.0625, "batch_tokens": 8192, "batch_tokens_two": None, "max_len": 2048,
             "init_from": None, "save_every": 5, "expert_profile": None, "vram_reserve_mib": 0}
+PIECES = 4                                  # a micro-batch is so many times `batch_tokens`: the cards compute it in pieces, the experts are streamed once for all
 WEAK = 3                                    # a name of fewer tokens reads half of its rows by the word before it
 
 
@@ -135,6 +140,7 @@ class PackTrainer(Trainer):
         self.first = c["batch_tokens"]
         if c["batch_tokens_two"] and torch.cuda.device_count() > 1:
             c["batch_tokens"] = min(c["batch_tokens_two"], most)
+        self.job.pieces = min(PIECES, math.ceil(most / c["batch_tokens"]))
         print(f"{len(self.names)} names, {sum(n['weak'] for n in self.names)} of them weak (fewer than {WEAK} tokens)", flush=True)
 
     def _resume(self) -> None:
@@ -149,13 +155,41 @@ class PackTrainer(Trainer):
         self.near = [set() for _ in self.names]                 # the names whose rows a name's own texts read too
         for r, i in enumerate(self.train.of):
             self.near[i] |= rows.names_at(read[r])
+        # Before the first position that reads a row that moves, nothing changes from round to round. A text's last token is not computed: nobody reads it.
+        self.still, self.size = [], [len(t) - (r < self.texts) for r, t in enumerate(self.train.ids)]
+        for at, on, n in zip(read, self.train.learn, self.size):
+            moves = (rows.find(at[:n]) >= 0).any(-1).numpy()
+            moves[n - 1 if not on.any() else int(on.nonzero()[0]) - 1:] = True             # and a loss is taken from what the round computes
+            self.still.append(int(moves.argmax()))
         self.limit = [self.job.cfg["clamp"] * float(self.pack.ple_rows(read[r][self.train.ends[r][0]]).norm())
                       for r in (self.train.of.index(i) for i in range(len(self.names)))]
         print(f"{len(rows.ids)} rows of the n-gram table hold them", flush=True)
         return rows
 
+    def _plan(self, of) -> list[list[int]]:
+        """Micro-batches of these texts: `job.pieces` times what the cards compute at once. Rows with about as many positions to compute go together,
+        then those with about as many frozen ones; a piece is padded for both (`Batch.extent`)."""
+        size = lambda r: (self.size[r] - len(at[r]), len(at[r]))                                                 # noqa: E731
+        at, out, piece, pieces, most = self.model.frozen.places, [[]], [], 0, [0, 0]
+        cards = len(self.model.devices)
+        room = self.model.piece or self.job.cfg["batch_tokens"] / cards
+        for r in sorted(of, key=lambda r: (-(size(r)[0] // 4), -size(r)[1], r)):
+            wide = [max(a, b) for a, b in zip(most, size(r))]
+            if piece and (len(piece) + 1) * sum(wide) > room:
+                pieces, piece, wide = pieces + 1, [], [*size(r)]
+                if pieces == self.job.pieces * cards:
+                    out.append([])
+                    pieces = 0
+            piece.append(r)
+            out[-1].append(r)
+            most = wide
+        return [b for b in out if b]
+
     def _batch(self, rows: Facts, picked: list[int], weight: list[float]) -> Batch:
         b = collate(rows, picked)
+        if rows is self.train:
+            b.lengths = [self.size[r] for r in picked]
+            b.places = [self.model.frozen.places[r] for r in picked]
         b.weight = torch.tensor([weight[r] for r in picked])
         b.held = torch.zeros(b.ids.shape, dtype=torch.bool)
         for i, r in enumerate(picked):
@@ -169,12 +203,22 @@ class PackTrainer(Trainer):
         return [i for i, n in enumerate(self.names) if not n["learnt"] and (n["passes"] < self.job.cfg["passes"] or n["loss"] is None or n["stale"])]
 
     def _hold(self) -> None:
-        """What the head reads behind the bare names in the stock model, to which the KL holds it."""
-        bare, held = range(self.texts, len(self.train)), {}
-        for picked in plan(self.train, self.job.cfg["batch_tokens"], None, bare):
+        """What the head reads behind the bare names in the stock model, to which the KL holds it: computed once a job, kept in its folder."""
+        self.model.frozen, held = Frozen(self.pack.cfg, self.train.ids, self.still), {}
+        file, of = self.job.dir / "held.safetensors", hashlib.sha256(json.dumps(
+            [str(self.job.cfg.get("base")), [t.tolist() for t in self.train.ids[self.texts:]]]).encode()).hexdigest()
+        if file.is_file():
+            with safe_open(str(file), "pt") as f:
+                if (f.metadata() or {}).get("of") == of:
+                    self.held = dict(zip(range(self.texts, len(self.train)), f.get_tensor("held")))
+                    return
+        for picked in self._plan(range(self.texts, len(self.train))):
             got = torch.cat([g.cpu() for g in self.model.base(self._batch(self.train, picked, self.weight), self.job.check)])
             held.update(zip(picked, got))
         self.held = held
+        new = file.with_suffix(".tmp")
+        save_file({"held": torch.stack([held[r] for r in sorted(held)])}, str(new), {"of": of})
+        os.replace(new, file)
 
     def _train_step(self) -> None:
         c, train = self.job.cfg, self.train
@@ -191,7 +235,7 @@ class PackTrainer(Trainer):
         if "seen" not in self.round:                            # a checkpoint from before 2026-12-25 only counts its batches
             self.round["seen"] = [r for p in plan(train, self.first, None, rows)[:self.micro] for r in p]
         seen = set(self.round["seen"])
-        picks = plan(train, c["batch_tokens"], None, [r for r in rows if r not in seen])
+        picks = self._plan([r for r in rows if r not in seen])
         t0 = time.time()
         batch = self._batch(train, picks[0], self.weight) if picks else None
         for k, picked in enumerate(picks):
@@ -248,7 +292,7 @@ class PackTrainer(Trainer):
         self.job.put(phase="evaluating")
         loss, many = [0.0] * len(self.names), np.bincount(self.eval.of, minlength=len(self.names))
         weight = [1 / int(on.sum()) for on in self.eval.learn]
-        for picked in plan(self.eval, self.job.cfg["batch_tokens"], None):
+        for picked in plan(self.eval, self.job.cfg["batch_tokens"] * self.job.pieces, None):
             b = self._batch(self.eval, picked, weight)
             for r, a in zip(picked, self.model.losses(self.model.forward(b, check=self.job.check), b)[0].tolist()):
                 loss[self.eval.of[r]] += a * weight[r] / int(many[self.eval.of[r]])

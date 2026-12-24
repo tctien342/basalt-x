@@ -175,18 +175,19 @@ def test_against_transformers(models, groups, trained):
                 w.copy_(plain[key])
 
 
-def test_gated_delta_is_the_recurrence():
+@pytest.mark.parametrize("chunk", [8, 16, 64])
+def test_gated_delta_is_the_recurrence(chunk):
     g = torch.Generator().manual_seed(4)
-    q, k, v = (torch.randn(2, 3, 37, 8, generator=g) for _ in range(3))
+    q, k, v = (torch.randn(2, n, 37, 8, generator=g) for n in (3, 3, 6))                 # a key head serves two value heads
     k = k / k.norm(dim=-1, keepdim=True)
-    beta, dec = torch.rand(2, 3, 37, generator=g), -torch.rand(2, 3, 37, generator=g)
-    s, want = torch.zeros(2, 3, 8, 8), []
+    beta, dec = torch.rand(2, 6, 37, generator=g), -torch.rand(2, 6, 37, generator=g)
+    s, want, qs, ks = torch.zeros(2, 6, 8, 8), [], *(x.repeat_interleave(2, 1) for x in (q, k))
     for t in range(37):
         s = s * dec[:, :, t].exp()[..., None, None]
-        kt = k[:, :, t, :, None]
+        kt = ks[:, :, t, :, None]
         s = s + beta[:, :, t, None, None] * kt @ (v[:, :, t, None] - kt.mT @ s)
-        want.append((q[:, :, t, None] @ s)[..., 0, :])
-    torch.testing.assert_close(gated_delta(q, k, v, dec, beta, 16), torch.stack(want, 2), atol=1e-4, rtol=1e-4)
+        want.append((qs[:, :, t, None] @ s)[..., 0, :])
+    torch.testing.assert_close(gated_delta(q, k, v, dec, beta, chunk), torch.stack(want, 2), atol=1e-4, rtol=1e-4)
 
 
 def test_dropout_repeats_in_the_second_pass(models):
