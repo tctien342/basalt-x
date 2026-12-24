@@ -141,6 +141,7 @@ void Runtime::prompt_command(const std::string& cmd) {
         else if (std::strncmp(k, "qmode=", 6) == 0) qmode = std::clamp(std::atoi(k + 6), 0, 2);
         else if (std::strncmp(k, "rope_profile=1", 14) == 0) rope = true;
     }
+    if (!slot_session(0).has_quality_modes()) qmode = 0;
     const uint32_t want_wtag = basalt::core::mode_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), qmode);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
     const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) |

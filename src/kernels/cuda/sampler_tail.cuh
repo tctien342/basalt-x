@@ -67,7 +67,7 @@ __device__ int drawn_pick(const int* ids, Prob prob, int n, const SamplerParams&
         if (ids[i] == d) { pd = prob(i); break; }
     const double qd = q_of(d);
     const float keep = philox_uniform(p.seed, row_counter(p, t), kPhiloxKeep);
-    if (qd > 0.0 && (pd >= qd || (double) keep * qd < pd || (p.relax > 0.0f && pd >= p.relax))) return d;
+    if (qd > 0.0 && (pd >= qd || (double) keep * qd < pd)) return d;
     double mass = 0.0;
     for (int i = 0; i < n; ++i) mass += fmax(prob(i) - q_of(ids[i]), 0.0);
     if (!(mass > 0.0)) return pick;

@@ -437,8 +437,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
         PdlScope pt(false);
         try {
-            if (v_.mode_refuse_) throw std::runtime_error("refused by the test");   // DEV
-            route_mode(v_.logits_, held, v_.mode_rows_d_, v_.dm_->mode_rules, v_.ids_, v_.w_, n, v_.dm_->mode_counts, cs);
+            route_mode(held, v_.mode_rows_d_, kRouteRules, v_.ids_, v_.w_, n, cs);
         } catch (const std::exception& e) {
             err = "verify quality mode: " + std::string(e.what());
             v_.mode_refused_ = v_.lb_ == 0;   // (a later stage's window comes after the first one ran: an error)

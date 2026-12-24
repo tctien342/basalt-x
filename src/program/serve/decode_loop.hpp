@@ -4,7 +4,6 @@
 // adds drafted windows, prompt lookup and pipelined windows; without it every window holds one token.
 #pragma once
 
-#include <cstdlib>
 #include "request.hpp"
 #include "logprobs.hpp"
 #include "reply_rows.hpp"
@@ -56,7 +55,8 @@ Flow Request::decode_loop(B& b) {
         req_think_wide = -1;
     bool wide_set = false;
     if (b.has_think_wide()) b.set_think_wide(false);   // whatever an earlier reply left
-    b.set_quality_mode(req_qmode);
+    b.set_quality_mode(0);
+    int quality_set = 0;
     while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
         runtime_.answer_queued_console_lines();   // (SET and EXPERTS: a solo run takes no commands through dispatch)
         Host::mark(-1);
@@ -112,6 +112,12 @@ Flow Request::decode_loop(B& b) {
             if (wide != wide_set) {
                 b.set_think_wide(wide);
                 wide_set = wide;
+            }
+            const int mode = quality.rows(e0 > 0, wide, gguard != nullptr && gguard->on() && !gguard->waiting());
+            if (mode != 0 && ppl == nullptr && quality.opens_call(window.data() + 1, T - 1)) T = 1;
+            if (mode != quality_set) {
+                b.set_quality_mode(mode);
+                quality_set = mode;
             }
         }
         int TB = 0;
@@ -261,24 +267,8 @@ Flow Request::decode_loop(B& b) {
         }
         if (ppl != nullptr && !ppl_forced) {   // every row scored (unless ppl_score=0) and committed
             emit_a = a = T - 1;
-            static const char* const fast = std::getenv("MODES_SCORE");   // DEV: the rows' 20 likeliest from the GPU, to a file of its own
-            if (fast != nullptr) {
-                constexpr int S = basalt::kernels::kLogprobStride;
-                std::vector<int32_t> tg((size_t) T);
-                std::vector<float> r((size_t) T * S);
-                for (int t = 0; t < T; ++t) tg[(size_t) t] = ppl->token(p + t + 1);
-                if (!b.row_logprobs(0, T, tg.data(), 20, r.data())) { std::printf("ERR ppl: row_logprobs\n"); return Flow::error; }
-                if (FILE* o = std::fopen(fast, "ab")) {
-                    for (int t = 0; t < T; ++t) {
-                        const int64_t at = p + t;
-                        std::fwrite(&at, 8, 1, o);
-                        std::fwrite(r.data() + (size_t) t * S, 4, 42, o);
-                    }
-                    std::fclose(o);
-                }
-            }
             for (int t = 0; t < T; ++t) {
-                if (fast == nullptr && req_ppl_score != 0) {
+                if (req_ppl_score != 0) {
                     std::vector<float> lg((size_t) runtime_.n_vocab);
                     if (!b.copy_logits(t, lg.data()) || !ppl->score(p + t, std::move(lg), runtime_.err)) {
                         std::printf("ERR ppl: %s\n", runtime_.err.empty() ? "the head logits copy failed" : runtime_.err.c_str());
@@ -331,6 +321,7 @@ Flow Request::decode_loop(B& b) {
                 basalt::core::progress_beat();
                 ++produced_n;
                 b.on_token(outv[(size_t) i]);
+                quality.wrote(outv[(size_t) i]);
                 if (outv[(size_t) i] == req_think_wide) req_think_wide = -1;   // the thinking closed
                 eos = ppl == nullptr &&
                       std::find(eos_ids.begin(), eos_ids.end(), (int64_t) outv[(size_t) i]) != eos_ids.end();
@@ -402,6 +393,7 @@ Flow Request::decode_loop(B& b) {
         b.stamp_loop_end();
     }
     if (wide_set) b.set_think_wide(false);
+    if (quality_set != 0) b.set_quality_mode(0);
     if (gguard != nullptr)
         basalt::log::info("basalt grammar",
                           "%lld windows checked, %lld masked resamples, %lld drafts pruned, %lld forced, %.3f ms in grammar code (%.2f us/window)",

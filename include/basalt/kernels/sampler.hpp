@@ -85,7 +85,6 @@ struct SamplerParams {
     const float* q_p = nullptr;
     int q_n = 0;
     int n_drawn = 0;
-    float relax = 0.0f;   // above 0: such a row also keeps a draft whose probability is at least this (not exact any more: likely tokens come more often)
 };
 
 // logits (n_tokens, n_vocab) -> one sampled token id per row in `out`.

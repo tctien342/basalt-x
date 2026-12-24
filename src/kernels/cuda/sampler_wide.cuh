@@ -267,7 +267,7 @@ __global__ void sampler_wide_out_kernel(const unsigned* __restrict__ keys, const
             if (qi[j] == d) { qd = (double) qp[j]; break; }
         const double pd = (r.dpos < r.n_keep) ? (er[r.dpos] / r.total2) : 0.0;
         const float keep = philox_uniform(p.seed, row_counter(p, t), kPhiloxKeep);
-        if (qd > 0.0 && r.dpos < r.n_keep && (pd >= qd || (double) keep * qd < pd || (p.relax > 0.0f && pd >= p.relax))) {
+        if (qd > 0.0 && r.dpos < r.n_keep && (pd >= qd || (double) keep * qd < pd)) {
             pick_id = irow[r.dpos];
         } else {
             double overlap = 0.0;

@@ -158,10 +158,6 @@ bool Verifier::dm_init(std::string& err) {
              cudaMemset(d->wstat, 0, kDmStatWords * 8) == cudaSuccess;
     if (ok && (route_tail_skip_ > 0 || route_prior_ > 0.0f))
         ok = cudaMalloc((void**) &d->route_counts, 8 * 8) == cudaSuccess && cudaMemset(d->route_counts, 0, 8 * 8) == cudaSuccess;
-    if (ok)   // the quality modes' rules (kernels/route_mode.hpp), beside the counters of what they left out
-        ok = cudaMalloc((void**) &d->mode_rules, sizeof kRouteRules) == cudaSuccess &&
-             cudaMemcpy(d->mode_rules, kRouteRules, sizeof kRouteRules, cudaMemcpyHostToDevice) == cudaSuccess &&
-             cudaMalloc((void**) &d->mode_counts, 8 * 8) == cudaSuccess && cudaMemset(d->mode_counts, 0, 8 * 8) == cudaSuccess;
     if (!ok) { err = "verify: device-planned MoE buffers"; return false; }
     d->rows_words = (size_t) (T * KR * N);
     d->tags = d->wstat == nullptr;
@@ -331,7 +327,7 @@ void Verifier::dm_free() {
     for (void* p : {(void*) d->res0, (void*) d->res1, (void*) d->plan, (void*) d->ctr, (void*) d->slot_off, d->vscr,
                     (void*) d->vsync, d->xq_pub, (void*) d->wstat,
                     (void*) d->ptab0, (void*) d->pub, (void*) d->cseen, (void*) d->landed,
-                    (void*) d->route_counts, (void*) d->mode_rules, (void*) d->mode_counts})
+                    (void*) d->route_counts})
         if (p) cudaFree(p);
     if (d->pin) cudaFreeHost(d->pin);
     if (d->landed_pin) cudaFreeHost(d->landed_pin);

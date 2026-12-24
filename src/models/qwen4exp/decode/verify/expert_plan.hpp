@@ -7,7 +7,6 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
-#include "basalt/models/qwen4exp/kernels/route_mode.hpp"
 #include <vector>
 
 namespace basalt::core {
@@ -31,8 +30,6 @@ struct DecMoe {
     unsigned long long* ptab0 = nullptr;   // [n_layers * n_expert] CUDA0 blob address or 0
     unsigned int* pub = nullptr;           // [rings][4] the FFN read's counts for the ring's block (HcFusedArgs::pub_ctr)
     unsigned int* cseen = nullptr;         // the combine's last ring whose CPU word it saw (dec_moe_combine's cpu_seen)
-    basalt::kernels::RouteRule* mode_rules = nullptr;   // [kRouteModes] the quality modes' rules, on the device
-    unsigned long long* mode_counts = nullptr;          // [8] what they left out (kernels/route_mode.hpp)
     unsigned long long* route_counts = nullptr;   // [8] what the opt-in routing changes did (route_report); null: none on
     // [rings + 1]: per layer the last adaptive round whose copies into its slots are in, then the round the window's
     // gate/up launches wait for (DmGlueArgs::landed)

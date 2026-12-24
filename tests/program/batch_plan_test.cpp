@@ -2,6 +2,7 @@
 // chances or max-min fair over its own window, and the first-fit groups that run as one batch (CPU).
 #include "program/serve/batch_plan.hpp"
 #include "program/serve/prompt_window.hpp"
+#include "program/serve/quality_rows.hpp"
 #include "basalt/model/prefill_yield.hpp"
 
 #include <algorithm>
@@ -584,10 +585,11 @@ int run_batch_plan_test() {
         struct Request { const int32_t* tokens = nullptr; int n_tokens = 0; int64_t pos = 0; int32_t* next_token = nullptr; };
         struct Session {
             bool wide = true;   // the last reply in this slot was cut off while it thought at max
-            int refuse_at = -1, wide_rows = 0;
+            int refuse_at = -1, wide_rows = 0, mode = 2;
             std::vector<int32_t> ran;
             int64_t held = 0;
             void set_think_wide(bool on) { wide = on; }
+            void set_quality_mode(int m) { mode = m; }
             Result decode_window(const Request& r) {
                 if ((int) r.pos == refuse_at) return {2};
                 wide_rows += wide ? r.n_tokens : 0;
@@ -602,13 +604,36 @@ int run_batch_plan_test() {
         int64_t at = 2;
         const Result ra = read_prompt_rows<Request>(a, ids.data(), at, 10, 3, [] { return true; });
         check(ra.ok() && at == 10 && a.held == 8 && a.ran == std::vector<int32_t>(ids.begin() + 2, ids.begin() + 10), "a tail read runs every prompt row once, in order");
-        check(a.wide_rows == 0, "... with the model's own expert count, whatever the last reply left");
+        check(a.wide_rows == 0 && a.mode == 0, "... with the model's own expert count and in quality, whatever the last reply left");
         b.refuse_at = 5;
         at = 2;
         const Result rb = read_prompt_rows<Request>(b, ids.data(), at, 10, 3, [] { return true; });
         check(rb.status == 2 && at == 5 && b.held == 3, "a refused window ends the read with its status, at what the session holds");
         at = 2;
         check(read_prompt_rows<Request>(c, ids.data(), at, 10, 3, [] { return false; }).ok() && at == 5, "a halt ends the read behind its window");
+    }
+    {   // a reply's quality mode, window by window
+        using basalt::program::serve::QualityRows;
+        QualityRows q{2, 50, 51};
+        const int64_t closed[] = {1, 50, 7, 51, 9}, open[] = {1, 50, 7, 51, 50, 9};
+        q.read(closed, 5);
+        check(q.rows(false, false, false) == 2, "a reply's rows run in its mode");
+        check(q.rows(true, false, false) == 0 && q.rows(false, true, false) == 0 && q.rows(false, false, true) == 0,
+              "prompt rows, max thinking and a held grammar stay in quality");
+        const int32_t drafts[] = {8, 50, 3};
+        check(q.opens_call(drafts, 3) && !q.opens_call(drafts, 1) && !q.opens_call(drafts, 0), "a draft that opens a call is seen, within the window only");
+        q.wrote(50);
+        check(q.rows(false, false, false) == 0, "a tool call stays in quality from the row that reads its opener");
+        q.wrote(7);
+        check(q.rows(false, false, false) == 0, "... to its end");
+        q.wrote(51);
+        check(q.rows(false, false, false) == 2, "... and the text after it runs in the mode again");
+        q.read(open, 6);
+        check(q.rows(false, false, false) == 0, "a prompt that ends inside a call goes on in quality");
+        QualityRows none{2};
+        none.read(open, 6);
+        none.wrote(-1);
+        check(none.rows(false, false, false) == 2 && !none.opens_call(drafts, 3), "a model without call tokens has no such rows");
     }
 
     std::printf("%s\n", failures ? "FAILED" : "all passed");

@@ -8,6 +8,7 @@
 #include "decode_gaps.hpp"
 #include "idle_expiry.hpp"
 #include "loop_guard_policy.hpp"
+#include "quality_rows.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/conversation_prefault.hpp"
@@ -496,6 +497,8 @@ public:
         /// windows route the wide expert count, prompt rows and everything after the close the model's own
         int32_t wide_close = -1;
         bool wide_set = false;          ///< what the session's rows were last told (ModelSession::set_think_wide)
+        QualityRows quality;            ///< the reply's quality mode, and what the session's rows were last told of it
+        int quality_set = 0;
         int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
         int64_t p = 0;                 ///< its position
         int64_t produced = 0, max_new = 0;
@@ -605,7 +608,7 @@ public:
     int64_t dc_rounds_ = 0;
     DraftCost dcost{};       ///< a round's draft rows priced from the windows' calibrated cost model
     std::vector<basalt::kernels::SamplerParams> slot_sampling{};
-    void slot_think_wide(int b, bool on);   // max thinking: tell the slot's session when its rows change
+    void slot_rows(int b, bool wide, int mode);   // the next window's rows (max thinking, quality mode): told to the slot's session when they change
     void slot_window_begin(int b, SlotWin& w, int limit);
     bool slot_window_finish(int b, SlotWin& w);
     bool slot_window_accept(int b, SlotWin& w);

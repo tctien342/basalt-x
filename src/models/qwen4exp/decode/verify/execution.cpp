@@ -69,10 +69,9 @@ void Verifier::pick_wide_window(int rows, bool any, bool mixed, bool batch) {
 
 // Whether the window about to be recorded or run applies its rows' quality modes (see mode_win_). `any`: some row has one.
 void Verifier::pick_mode_window(int rows, bool any, bool batch) {
-    mode_dev(any);   // DEV
     mode_refused_ = false;
     mode_win_ = any && has_modes() && ss_->k == 10 && rows <= dm_rows_ &&
-                (batch ? batch_dm_ && !(lora_win_ & kLwExperts) : lora_win_ == 0);
+                (batch ? batch_dm_ && !(lora_win_ & kLwExperts) : lora_win_ == 0 && !wide_win_);
 }
 
 void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
@@ -87,7 +86,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (lora_rows_h_) lora_rows_h_[t] = ss_->lora;
         if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) solo_slot_;
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide;
-        mode_rows_h_[t] = mode_of(*ss_);
+        mode_rows_h_[t] = ss_->quality;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
         const int32_t rope_pos = basalt::kernels::rope_word((int32_t) (pos0 + t) + solo_rope_off_, ss_->rope_prof);
         for (int64_t h = 0; h < g.n_head; ++h) h_pos_[t * g.n_head + h] = rope_pos;
