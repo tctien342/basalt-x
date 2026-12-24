@@ -1,5 +1,5 @@
 /** What the 3D picture shows, worked out from one engine frame. */
-import type { Frame } from "@/app/engine"
+import { readSpeed, type Frame } from "@/app/engine"
 import { computes, type JobDetail, type Overview, type Runner, type Summary } from "@/features/train/domain"
 import type { Stream } from "./scene"
 import type { Training, TrainingMode } from "./training"
@@ -25,7 +25,7 @@ export function places(map: { tier?: number[]; routed?: number[] } | null | unde
 export function streams(f: Frame): Stream[] {
   return (f.slots ?? []).map((s) => {
     if (s.held) return { mode: "hold", rate: 0 }
-    if (s.state === "prefill") return { mode: "read", rate: Math.min(1, (f.live.prefill_tok_s_mean ?? 0) / 2500) }
+    if (s.state === "prefill") return { mode: "read", rate: Math.min(1, (readSpeed(f) ?? 0) / 2500) }
     if (s.state === "decoding") return { mode: "write", rate: Math.min(1, (s.tok_s ?? 0) / 100) }
     return { mode: "off", rate: 0 }
   })

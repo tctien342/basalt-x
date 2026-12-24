@@ -1,5 +1,8 @@
 import type { SlotRow } from "@/api/types"
 
+/** How far back the speed of this moment looks, from the newest mark. */
+const RECENT_MS = 5000
+
 interface Span { from: number; to: number; tokens: number; /** Request it belongs to while that still reads; a guess until then. */ of?: number }
 
 /**
@@ -9,12 +12,13 @@ interface Span { from: number; to: number; tokens: number; /** Request it belong
  */
 export function createReadMeter() {
   let since = 0
-  const slots: { spans: Span[]; started: number | null; exact: boolean; mark: { at: number; done: number } | null }[] = []
+  const slots: { spans: Span[]; started: number | null; exact: boolean; reads: boolean; mark: { at: number; done: number } | null }[] = []
   return {
     push(rows: SlotRow[], now: number) {
       since ||= now
       rows.forEach((s, i) => {
-        const me = slots[i] ??= { spans: [], started: null, exact: false, mark: null }
+        const me = slots[i] ??= { spans: [], started: null, exact: false, reads: false, mark: null }
+        me.reads = !!s.started && s.state === "prefill"
         me.spans = me.spans.filter((x) => x.to > now - 62_000)
         if (!s.started) return
         if (s.started !== me.started) Object.assign(me, { started: s.started, exact: false, mark: null })
@@ -31,6 +35,14 @@ export function createReadMeter() {
         }
       })
       slots.length = rows.length
+    },
+    /** Tokens a second over the last few seconds of progress, of all slots that read now; null until one of them has made two marks. */
+    speed(): number | null {
+      const each = slots.flatMap(({ spans, reads, started, mark }) => {
+        const near = reads && mark ? spans.filter((x) => x.of === started && x.to > mark.at - RECENT_MS) : []
+        return near.length ? [(near.reduce((n, x) => n + x.tokens, 0) * 1000) / Math.max(1, mark!.at - near[0].from)] : []
+      })
+      return each.length ? each.reduce((a, b) => a + b) : null
     },
     /** For each slot the last 60 seconds, newest last; null before this page was open. */
     last60(now: number): (number | null)[][] {

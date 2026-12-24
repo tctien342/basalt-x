@@ -1,8 +1,8 @@
 /** What the Overview shows, worked out from one engine frame. No React here. */
 import type { MetricsRequest } from "@/api/types"
-import { waiting, type Frame } from "@/app/engine"
+import { readSpeed, waiting, type Frame } from "@/app/engine"
 import type { Tone } from "@/components/ui/badge"
-import { CARD_TEXT, computes, loss, stateWord, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
+import { CARD_TEXT, cardsText, computes, loss, speedText, stateWord, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
 import { ago, aliasName, clock, duration, fixed, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { clientRequests, noneListed } from "@/lib/requests"
 import type { Show } from "@/scene/feed"
@@ -27,8 +27,8 @@ export function readings(f: Frame): Reading[] {
     },
     {
       label: "Reading prompts", tone: "text-read", unit: "tok/s", dim: !reading,
-      value: int(reading ? l.prefill_tok_s_mean : lastRead ? fresh(lastRead)! / ((lastRead.prompt_ms as number) / 1000) : null),
-      note: reading ? "Now, average of this read" : lastRead ? `Last read: ${tokens(fresh(lastRead))} new tokens in ${duration((lastRead.prompt_ms as number) / 1000)}` : asked.length ? "No prompt long enough to tell" : noneListed(f.requests),
+      value: int(reading ? readSpeed(f) : lastRead ? fresh(lastRead)! / ((lastRead.prompt_ms as number) / 1000) : null),
+      note: reading ? (isNum(f.reading) ? "Now, over the last seconds" : "Now, average of this read") : lastRead ? `Last read: ${tokens(fresh(lastRead))} new tokens in ${duration((lastRead.prompt_ms as number) / 1000)}` : asked.length ? "No prompt long enough to tell" : noneListed(f.requests),
     },
     {
       label: "Prompt from cache", value: percent(t?.reused, t?.prompt, 1).replace("%", ""), unit: "%",
@@ -78,7 +78,7 @@ export function acts(f: Frame, now = Date.now() / 1000): Act[] {
   const held = (f.slots ?? []).length - at.length, queued = waiting(f.live)
   const rest = [onlyOwn(at) ? "background work" : "", held ? `${several(held, "background task stands", "background tasks stand")} still` : "", queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
   if (read.length) {
-    const one = read.length === 1 && isNum(first.prompt_tokens) && first.prompt_tokens > 0, speed = f.live.prefill_tok_s_mean
+    const one = read.length === 1 && isNum(first.prompt_tokens) && first.prompt_tokens > 0, speed = readSpeed(f)
     const part = one ? Math.min(1, (first.prefill_done ?? 0) / first.prompt_tokens!) : undefined
     out.push({ word: "Reading", tone: "read", busy: true, ...(part !== undefined ? { part, figure: percent(part, 1) } : isNum(speed) && speed > 0 ? { figure: int(speed), unit: "tok/s" } : {}), rate: (speed ?? 0) / 2500,
       detail: [one ? `${tokens(first.prompt_tokens)} tokens for ${aliasName(first.model, f.engine.model)}` : several(read.length, "prompt"), ...(write ? [] : rest)].filter(Boolean).join(" · ") })
@@ -88,22 +88,23 @@ export function acts(f: Frame, now = Date.now() / 1000): Act[] {
 }
 
 /** The training as one of the things that go on. `alone`: the engine itself is at rest, so the training is what there is to say. */
-export interface Training extends Act { id: string; name: string; alone: boolean }
+export interface Training extends Act { id: string; name: string; alone: boolean; /** Its speed and cards while it computes. */ pace?: string }
 export function trainingNow(show: Show, f: Frame, night?: NightWindow): Training {
   const { job, card, over } = show, p = job.progress, { word, tone, live } = stateWord(job.state, job.mode), n = p?.names
   const said = over ? ({ done: "Training done", failed: "Training failed", stopped: "Training stopped" } as Record<string, string>)[job.state] ?? word
     : job.state === "running" && !computes(p) ? "Training starts" : job.state === "paused" ? "Training paused" : word
+  const pace = !over && job.state === "running" && (p?.tok_s ?? 0) > 0 ? [speedText(p), cardsText(p)].filter(Boolean).join(" ") : undefined
   const detail = over ? (job.state === "failed" ? job.why ?? "" : "") : card === "engine" ? (job.state === "paused" ? goesOn(night) : "") : card ? CARD_TEXT[card] : ""
   const part = job.pack ? (n?.all ? n.learnt / n.all : 0) : isNum(p?.step) && p?.total ? p.step / p.total : 0
-  return { id: job.id, name: job.name, word: said, tone, busy: !over && !!live, detail, part, alone: ["Ready", "Asleep"].includes(doing(f).word) }
+  return { id: job.id, name: job.name, word: said, tone, busy: !over && !!live, detail, part, pace, alone: ["Ready", "Asleep"].includes(doing(f).word) }
 }
 
 /** The four readings of a training. Beside a running engine the first two stay the engine's. Nothing is said that the server does not send. */
 export function trainingReadings(show: Show, f: Frame, detail?: JobDetail): Reading[] {
-  const { job, card } = show, p = job.progress, started = !!p?.step, moving = job.state === "running" && started, early = computes(p) ? `In the first ${job.pack ? "round" : "step"}` : "Loading the model"
+  const { job, card } = show, p = job.progress, started = !!p?.step, moving = job.state === "running" && computes(p), early = computes(p) ? `In the first ${job.pack ? "round" : "step"}` : "Loading the model"
   const left: Reading = {
-    label: "Time left", value: moving ? timeLeft(p?.eta_s) : NONE, dim: !moving,
-    note: !moving ? (job.state === "running" ? (job.pack ? "Known after the first round" : "Known after the first step") : "Paused") : job.pack ? "At most: it ends once all are memorised" : isNum(p?.eta_s) ? `Ends about ${clock(Date.now() / 1000 + p.eta_s).replace(/:\d\d$/, "")}` : "",
+    label: "Time left", value: moving ? timeLeft(p?.eta_s) : NONE, dim: !moving || !isNum(p?.eta_s),
+    note: job.state !== "running" ? "Paused" : !moving || !isNum(p?.eta_s) ? (job.pack ? "Known after the first batch" : "Known after the first step") : job.pack ? "At most: it ends once all are memorised" : isNum(p?.eta_s) ? `Ends about ${clock(Date.now() / 1000 + p.eta_s).replace(/:\d\d$/, "")}` : "",
   }
   const first = detail?.metrics?.train?.[0]?.[1], fell = isNum(first) && isNum(p?.loss) ? first - p.loss : null
   const ofLoss: Reading = {
@@ -113,8 +114,9 @@ export function trainingReadings(show: Show, f: Frame, detail?: JobDetail): Read
   if (job.pack) {
     const n = p?.names ?? detail?.trainer?.names, open = n ? n.all - n.learnt : 0
     const learnt: Reading = { label: "Names memorised", tone: "text-ok", value: n ? int(n.learnt) : NONE, unit: n ? `of ${int(n.all)}` : undefined, dim: !n, note: !n ? (started ? "Not sent by this trainer" : early) : open ? `${int(open)} still open` : "All of them" }
+    const r = p?.round?.all ? p.round : null, running = r ? (p?.step ?? 0) + 1 : p?.step
     return card ? [...readings(f).slice(0, 2), learnt, left]
-      : [learnt, ofLoss, { label: "Round", value: started ? int(p?.step) : NONE, unit: isNum(p?.total) ? `of ${int(p.total)}` : undefined, dim: !started, note: started ? "At most" : "None yet" }, left]
+      : [learnt, ofLoss, { label: "Round", value: r || started ? int(running) : NONE, unit: isNum(p?.total) ? `of ${int(p.total)}` : undefined, dim: !(r || started), note: r ? `${percent(Math.min(1, r.done / r.all))} of it done` : started ? "At most" : "None yet" }, left]
   }
   return [
     ofLoss,
@@ -127,7 +129,7 @@ export function trainingReadings(show: Show, f: Frame, detail?: JobDetail): Read
 /** What a message to the engine does while it sleeps for a training. */
 export const messageNow = (night?: NightWindow, pack = false): string => {
   const idle = isNum(night?.idle_min) ? `${int(night.idle_min)} idle minutes` : "a while"
-  return `A message wakes the engine and the training pauses. Waking took 23 to 93 seconds when measured. The training goes on ${pack && night?.night_cards === "both" ? `on one card after a short rest, and with both after ${idle}` : `after ${idle}`}.`
+  return `A message wakes the engine and the training pauses. Waking took 15 to 25 seconds when measured. The training goes on ${pack && night?.night_cards === "both" ? `on one card after a short rest, and with both after ${idle}` : `after ${idle}`}.`
 }
 /** When a training paused for a chat goes on. */
 export const goesOn = (night?: NightWindow): string => `Goes on after ${isNum(night?.resume_after_s) ? `${int(night.resume_after_s)} seconds` : "a while"} without a message.`

@@ -30,8 +30,10 @@ export function world(play: Play, at: At, t: number) {
   const lossAt = (s: number) => pack ? names.reduce((sum, _, i) => sum + 0.04 + 2.6 * Math.exp(-s / (5 + noise(i + 3) * 9)), 0) / names.length : 1.12 + 1.05 * Math.exp(-s / 42) + (noise(s) - 0.5) * 0.22
   const metrics = { train: Array.from({ length: step }, (_, s) => [s + 1, lossAt(s + 1), 1e-4, 1]), eval: pack ? [] : Array.from({ length: Math.floor(step / 25) }, (_, i) => [(i + 1) * 25, 1.2 + 1.0 * Math.exp(-(i + 1) * 25 / 48)]) }
   const state = !over ? (rest ? "paused" : "running") : at === "failed" ? "failed" : at === "stopped" ? "stopped" : "done"
-  const eta = pack ? (total - step) * 21 : (total - step) * 37
-  const progress = loading ? {} : { step, total, epoch: step / 56, loss: lossAt(step), eval_loss: metrics.eval.at(-1)?.[1] ?? null, tok_s: pack ? 410 : 131.4, eta_s: eta, ...(pack ? { names: { all: names.length, learnt } } : {}) }
+  const tokens = 84_000, inRound = Math.max(0, Math.min(1, from + run / each - step)), two = play === "pack", speed = pack ? (two ? 323 : 152) : 131.4
+  const eta = pack ? ((total - step - inRound) * tokens) / speed : (total - step) * 37
+  const ofPack = pack ? { cards: two ? 2 : 1, round: { done: Math.floor(inRound * tokens), all: tokens } } : {}
+  const progress = loading ? (pack && t > 3 ? { step: 0, total, tok_s: speed, eta_s: eta, ...ofPack } : {}) : { step, total, epoch: step / 56, loss: lossAt(step), eval_loss: metrics.eval.at(-1)?.[1] ?? null, tok_s: speed, eta_s: eta, ...ofPack, ...(pack ? { names: { all: names.length, learnt } } : {}) }
   const why = state === "failed" ? "the loss is not a number any more, at step 61" : state === "stopped" ? "stopped" : state === "paused" ? "a request arrived" : null
   const job = { id: "job", name: pack ? "Basalt handbook" : "Vietnamese natural 3", about: "", state, progress, pack, versions: over ? 1 : 0, adapter: null, mode: "now", created: 1, updated: 2, why }
   const overview = {

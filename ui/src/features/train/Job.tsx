@@ -13,7 +13,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits"
-import { canSetUp, curve, fromText, hasRun, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
+import { canSetUp, cardsText, curve, fromText, hasRun, isSetup, leftText, loss, partsText, roundText, speedText, stepsMade, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Way } from "@/features/script"
 import { AdvisorButton } from "./Advisor"
@@ -135,7 +135,8 @@ function Run({ job }: { job: JobDetail }) {
   const step = p.step ?? 0, moving = job.state === "running" || job.state === "evaluating"
   const readings: [string, string, string?][] = job.pack ? [
     ["Facts memorised", p.names ? `${int(p.names.learnt)} of ${int(p.names.all)}` : "–"],
-    ["Time left", moving && p.eta_s != null ? leftText(job, p.eta_s) : "–", "it ends once all are memorised"],
+    ["Speed", moving ? speedText(p) : "–", moving && p.tok_s ? cardsText(p) : undefined],
+    ["Time left", moving && p.eta_s != null ? leftText(job, p.eta_s) : "–", moving && p.eta_s == null ? "known after the first batch" : "it ends once all are memorised"],
   ] : [
     ["Loss", loss(p.loss ?? [...lines.train].reverse().find((v) => v != null))],
     ["Eval loss", loss(p.eval_loss ?? [...lines.eval].reverse().find((v) => v != null)), p.best ? `best ${loss(p.best.eval_loss)} at step ${int(p.best.step)}` : undefined],
@@ -150,8 +151,8 @@ function Run({ job }: { job: JobDetail }) {
       {said}
       {total ? (
         <div className="mb-3">
-          <Meter total={total} label={`Step ${int(step)} of ${int(total)}`} parts={[{ label: "Done", value: step, className: job.state === "failed" ? "bg-err" : job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
-          <p className="num mt-1 text-sm text-fg-2">{job.pack ? `Round ${int(step)} of at most ${int(total)}` : `Step ${int(step)} of ${int(total)}`}</p>
+          <Meter total={total} label={job.pack ? roundText(p, total) : `Step ${int(step)} of ${int(total)}`} parts={[{ label: "Done", value: stepsMade(p), className: job.state === "failed" ? "bg-err" : job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
+          <p className="num mt-1 text-sm text-fg-2">{job.pack ? roundText(p, total) : `Step ${int(step)} of ${int(total)}`}</p>
         </div>
       ) : null}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">

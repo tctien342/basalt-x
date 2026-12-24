@@ -40,6 +40,7 @@ export function StatusPanel({ frame, show, night, className }: { frame: Frame; s
         <div key={train.word} className="arrive relative mt-3 min-h-23">
           <p className={cn("text-xl font-semibold tracking-tight", TEXT[train.tone])}>{train.word}</p>
           <JobLink {...train} className="block" />
+          {train.pace ? <p className="num text-sm text-fg-2">{train.pace}</p> : null}
           {train.detail ? <p className={cn("line-clamp-3 text-sm text-pretty [overflow-wrap:anywhere]", train.tone === "err" ? "text-err" : "text-fg-2")} title={train.detail}>{train.detail}</p> : null}
         </div>
       ) : <ul className="relative mt-3 flex min-h-17 gap-4">
@@ -51,7 +52,7 @@ export function StatusPanel({ frame, show, night, className }: { frame: Frame; s
           </li>
         ))}
       </ul>}
-      {train && !train.alone ? <p className="relative mt-1 flex h-5 min-w-0 items-center gap-2 text-sm"><Status tone={train.tone} live={train.busy} className="shrink-0">{train.word}</Status><JobLink {...train} /></p> : null}
+      {train && !train.alone ? <p className="relative mt-1 flex h-5 min-w-0 items-center gap-2 text-sm"><Status tone={train.tone} live={train.busy} className="shrink-0">{train.word}</Status><JobLink {...train} />{train.pace ? <span className="num ml-auto shrink-0 text-fg-2">{train.pace}</span> : null}</p> : null}
     </Panel>
   )
 }

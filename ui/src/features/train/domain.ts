@@ -4,7 +4,7 @@ import type { Stage } from "@/features/script/Way"
 import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
-export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null; names?: Names | null }
+export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null; names?: Names | null; /** Of a knowledge pack: how far its running round is, in tokens. */ round?: { done: number; all: number } | null; /** On how many cards it computes. */ cards?: number | null }
 /** The names a knowledge pack teaches. A learnt one can open again for a while. */
 /** What the trainer counts as `learnt`: said to the owner as "memorised", as no answer was looked at. */
 export const MEMORISED = "Memorised: its training sentences; whether answers are right was not checked"
@@ -100,6 +100,17 @@ function withNames(t: (State & { each?: Taught[] }) | null): State | null {
 }
 /** The trainer computes: its speed is known from the first batch on, the step only once it is made, which takes a large pack ten minutes. */
 export const computes = (p: Progress | null | undefined): boolean => !!p?.step || (p?.tok_s ?? 0) > 0
+
+/** The rounds of a pack in words, with how far the running one is. */
+export function roundText(p: Progress | null | undefined, total = p?.total): string {
+  const done = p?.step ?? 0, r = p?.round
+  if (!r?.all) return `Round ${int(done)} of at most ${int(total)}`
+  return `Round ${int(done + 1)} of at most ${int(total)}, ${Math.floor((100 * Math.min(r.done, r.all)) / r.all)} % of it done`
+}
+/** Rounds or steps made, with the part of the running one: for a bar. */
+export const stepsMade = (p: Progress | null | undefined): number => (p?.step ?? 0) + (p?.round?.all ? Math.min(1, p.round.done / p.round.all) : 0)
+export const speedText = (p: Progress | null | undefined): string => ((p?.tok_s ?? 0) > 0 ? `${int(p!.tok_s)} tok/s` : NONE)
+export const cardsText = (p: Progress | null | undefined): string => (p?.cards ? (p.cards === 1 ? "on one card" : "on both cards") : "")
 
 /** The answer's `state` is the job's state word, or the trainer's state file under the same name; both are read. */
 export function jobDetail(raw: unknown): JobDetail {

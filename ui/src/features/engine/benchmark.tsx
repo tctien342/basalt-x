@@ -2,14 +2,14 @@ import { useEffect, useState, useSyncExternalStore } from "react"
 import { IconPlayerPlay, IconShare } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { useEngine, type Frame } from "@/app/engine"
+import { readSpeed, useEngine, type Frame } from "@/app/engine"
 import { Outcome, Progress, Roll } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { TimeChart } from "@/components/ui/chart"
-import { last60 } from "@/features/overview/readings"
+import { last60, readAll } from "@/features/overview/readings"
 import { ago, fixed, int, isNum, tokens } from "@/lib/format"
 import { bench, FIXTURES, ORDER, type Fixture, type Result, type Step } from "./bench"
 import { benchCard, type CardData } from "./card"
@@ -36,7 +36,7 @@ export default function BenchmarkView() {
 
 /** The four prompts side by side: what each is, how it goes, what came out. One place for one figure, before, during and after. */
 function Runner({ frame, live, state, onShare }: { frame: Frame; live: boolean; state: State; onShare(c: CardData): void }) {
-  const r = rig(frame), [ask, setAsk] = useState(false), { last, running } = state, done = ORDER.filter((id) => state.steps?.[id].state === "done").length
+  const { reads: slotReads } = useEngine(), r = rig(frame), [ask, setAsk] = useState(false), { last, running } = state, done = ORDER.filter((id) => state.steps?.[id].state === "done").length
   const run = () => void bench.start({ model: r.model, gpu: r.gpu, cpu: r.cpu, build: r.build }, r.others > 0)
   // while it runs the last result is what the new figures are held against
   const lanes = ORDER.map((id) => {
@@ -68,7 +68,7 @@ function Runner({ frame, live, state, onShare }: { frame: Frame; live: boolean; 
         <div className="unfold"><div className="min-w-0 pt-4">
           <p className="mb-2 text-sm text-fg-2">{reads ? "Reading" : "Writing"} over the last minute, tok/s</p>
           <TimeChart height={150} label={`${reads ? "Reading" : "Writing"} speed over the last minute`} format={(v) => `${int(v)} tok/s`}
-            series={[{ label: reads ? "Reading" : "Writing", color: reads ? "var(--read)" : "var(--ember)", values: last60(reads ? h?.prefill_tok_s_mean : h?.tok_s) }]} />
+            series={[{ label: reads ? "Reading" : "Writing", color: reads ? "var(--read)" : "var(--ember)", values: reads ? readAll(h?.prefill_tok_s_mean, slotReads) : last60(h?.tok_s) }]} />
         </div></div>
       ) : null}
       {old && lanes.some((l) => l.row) ? <p className="mt-3 text-sm text-fg-3">“Before”, the upright mark, is the run of {ago(old.at / 1000)}{old.model === (running ? r.model : last?.model) ? "" : ` on ${old.model}`}{old.shared ? ", measured on a busy engine" : ""}. The result stays in this browser tab until you close it.</p> : null}
@@ -91,7 +91,7 @@ function Lane({ id, step, row, before, top, frame, run }: { id: Fixture; step?: 
         <span className="ml-auto text-sm font-normal text-fg-3">{on ? <Seconds since={step.since} /> : step?.state === "waiting" ? "Waiting" : step?.state === "done" ? <Outcome ok /> : null}</span></p>
       <p className="flex-1 text-sm text-pretty text-fg-3">{FIXTURES[id].about}</p>
       <p className={cn("num mt-5 text-4xl font-semibold tracking-tight transition-colors duration-500", on ? (reads ? "text-read" : "text-ember") : row ? "text-fg" : "text-fg-3")}>
-        <Roll>{on ? fixed(working.length ? (reads ? frame.live.prefill_tok_s_mean : frame.live.tok_s) : null, digits) : fixed(row?.tps, digits)}</Roll><span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">{on ? "tok/s now" : "tok/s"}</span>
+        <Roll>{on ? fixed(working.length ? (reads ? readSpeed(frame) : frame.live.tok_s) : null, digits) : fixed(row?.tps, digits)}</Roll><span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">{on ? "tok/s now" : "tok/s"}</span>
       </p>
       <div className="mt-3 mb-2 h-2">
         {on ? <Progress value={isNum(made) && isNum(all) && all > 0 ? made / all : null} label={`${FIXTURES[id].label}, how far`} className={color} /> : (

@@ -34,7 +34,7 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
 ## Where things are
 
 - `src/App.tsx`: the routes; an error of a page is shown in its place, with the menu still there. `src/app`: shell, menu, routes and the engine stream (`engine.tsx`). `settle.ts` hides a request until the engine names its slot;
-  `read-meter.ts` works out each slot's reading speed. `palette.tsx` is Go to (Ctrl K): pages and their views, aliases, adapters, settings by name, and a search in the notes and the log.
+  `read-meter.ts` works out each slot's reading speed, and `speed()` that of the last seconds (`readSpeed` in `engine.tsx`: the engine's own figure is the mean since the read began). `palette.tsx` is Go to (Ctrl K): pages and their views, aliases, adapters, settings by name, and a search in the notes and the log.
 - `src/scene`: the 3D picture behind every page. `scene.ts` draws, `glsl.ts` has the shaders, `training.ts` the paths and places of the training
   (light, plates of names). `feed.ts` turns an engine frame and the training feed into what it shows, and decides which
   training is shown (`show.ts` gives it to the page too, so that picture and words agree); `backdrop.tsx` places it. The canvas must stay

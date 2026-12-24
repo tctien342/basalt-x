@@ -9,7 +9,9 @@ import { createReadMeter } from "./read-meter"
 import { createSettler } from "./settle"
 import { createStateStream, type StateStream, type StreamStatus } from "@/lib/stateStream"
 
-export type Frame = Metrics & { slots?: SlotRow[] }
+export type Frame = Metrics & { slots?: SlotRow[]; /** Prompt tokens a second over the last few seconds, worked out here from the progress marks: see `read-meter.ts`. */ reading?: number | null }
+/** How fast prompts are read now. The engine's own figure is the mean since the read began, all there is until its second mark. */
+export const readSpeed = (f: Frame): number | null | undefined => f.reading ?? f.live.prefill_tok_s_mean
 
 export interface EngineValue {
   /** The last reading. Kept while the connection is down: check `live` before calling it current. */
@@ -34,7 +36,7 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     const s = createStateStream({ onStatus: setStatus, onState: (f) => {
       const now = Date.now(), slots = settle((f as Frame).slots ?? [], now)
       meter.push(slots, now); setReads(meter.last60(now))
-      load.push(f.hardware?.cpu, now); setCpu(load.last60(now)); setFrame({ ...f, slots } as Frame)
+      load.push(f.hardware?.cpu, now); setCpu(load.last60(now)); setFrame({ ...f, slots, reading: meter.speed() } as Frame)
     } })
     stream.current = s
     void s.open()

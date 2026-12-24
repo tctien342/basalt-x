@@ -25,6 +25,8 @@ test("the server's own warm start and an answer of a few tokens are no headline"
 test("a slot that reads beside a generating one counts as reading now", () => {
   const f = frame({ live: { state: "generating", tok_s: 120, prefill_tok_s_mean: 900, slots: { active: 2, total: 4 } }, slots: [{ state: "decoding" }, { state: "prefill" }] })
   expect(readings(f).slice(0, 2).map((r) => [r.value, r.dim])).toEqual([["120.0", false], ["900", false]])
+  expect(readings({ ...f, reading: 2400 })[1]).toMatchObject({ value: "2,400", note: "Now, over the last seconds" })
+  expect(acts({ ...f, reading: 2400 })[0]).toMatchObject({ word: "Reading", rate: 2400 / 2500 })
 })
 test("the words to the picture: what the engine does, and what stands still for it", () => {
   const say = (live: object, slots: object[] = [], over: object = {}) => { const d = doing(frame({ live, slots, ...over }), 1000); return [d.word, d.detail, d.part] }
@@ -82,6 +84,15 @@ test("what a message does and when a paused training goes on use the server's ow
   expect(goesOn(night)).toBe("Goes on after 60 seconds without a message.")
   expect(goesOn()).toBe("Goes on after a while without a message.")
 })
+test("a pack in its first round: how far it is, its speed and the time left, before a round is made", () => {
+  const first = { pack: true, progress: { step: 0, total: 26, tok_s: 151.7, eta_s: 14000, cards: 1, round: { done: 21000, all: 84000 }, names: { all: 300, learnt: 0 } } }
+  expect(trainingReadings(show(first), frame({})).slice(2).map(row)).toEqual([["Round", "1", "of 26", "25% of it done"], ["Time left", "3 h 53 min", "", "At most: it ends once all are memorised"]])
+  expect(trainingNow(show(first), frame({})).pace).toBe("152 tok/s on one card")
+  const moved = { ...first, progress: { ...first.progress, step: 4, cards: 2, tok_s: 0, eta_s: null } }                // it went over to both cards and has measured nothing yet
+  expect(trainingReadings(show(moved), frame({}))[3]).toMatchObject({ value: "–", note: "Known after the first batch" })
+  expect(trainingNow(show(moved), frame({})).pace).toBeUndefined()
+})
+
 test("the smoothed loss follows, and its axis lies close around the values", () => {
   expect(smooth([2, null, 2])).toEqual([2, 2, 2])
   expect(smooth([2, 1])[1]).toBeCloseTo(1.459, 3)

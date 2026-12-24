@@ -18,7 +18,7 @@ import type { UsePollResult } from "@/lib/usePoll"
 import { SmallWay } from "@/features/script"
 import { Prepares } from "./Beside"
 import { JobState, useAct, useOverview } from "./bits"
-import { fieldErrors, fromOwn, isActive, leftText, loss, shortWay, toOwn, when, type NightWindow, type Overview, type Summary } from "./domain"
+import { fieldErrors, fromOwn, isActive, leftText, loss, roundText, shortWay, speedText, stepsMade, toOwn, when, type NightWindow, type Overview, type Summary } from "./domain"
 
 export function NewTraining() {
   const { data } = useOverview(), navigate = useNavigate()
@@ -86,10 +86,11 @@ function Job({ job }: { job: Summary }) {
       <div className="min-w-0 self-center text-sm">
         {running && p?.total ? (
           <>
-            <Meter total={p.total} label={`Step ${int(p.step ?? 0)} of ${int(p.total)}`} parts={[{ label: "Done", value: p.step ?? 0, className: job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
+            <Meter total={p.total} label={job.pack ? roundText(p) : `Step ${int(p.step ?? 0)} of ${int(p.total)}`} parts={[{ label: "Done", value: stepsMade(p), className: job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
             <p className="num mt-1 flex flex-wrap gap-x-3 text-fg-2">
               {p.names ? <span>{int(p.names.learnt)} of {int(p.names.all)} facts memorised</span> : <span>Step {int(p.step ?? 0)} of {int(p.total)}</span>}
               {p.eval_loss != null ? <span>Eval loss {loss(p.eval_loss)}</span> : null}
+              {job.state === "running" && p.tok_s ? <span>{speedText(p)}</span> : null}
               {p.eta_s != null && job.state === "running" ? <span className="text-fg-3">{leftText(job, p.eta_s)} left</span> : null}
             </p>
           </>

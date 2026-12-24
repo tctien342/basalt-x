@@ -1,12 +1,14 @@
 import { describe, expect, it } from "bun:test"
 
-import { asTurns, canSetUp, changesOf, curve, flatConfig, fromOwn, guessMapping, isSetup, jobDetail, mappingReady, partsText, planText, rowLines, settingsText, toOwn, verbsOf } from "../domain"
+import { asTurns, canSetUp, changesOf, curve, flatConfig, fromOwn, guessMapping, isSetup, jobDetail, mappingReady, partsText, planText, roundText, rowLines, settingsText, stepsMade, toOwn, verbsOf } from "../domain"
 import { CONFIG, PLAN } from "./fixtures"
 
 describe("training jobs", () => {
   it("reads the job's state beside the trainer's state file, under either name", () => {
     expect(jobDetail({ state: "paused", versions: 2 })).toMatchObject({ state: "paused", versions: [], trainer: null })
     expect(jobDetail({ state: { phase: "training", step: 4 }, versions: [] })).toMatchObject({ state: "running", trainer: { step: 4 } })
+    expect([roundText({ step: 3, total: 26, round: { done: 30, all: 40 } }), stepsMade({ step: 3, round: { done: 30, all: 40 } })]).toEqual(["Round 4 of at most 26, 75 % of it done", 3.75])
+    expect([roundText({ step: 3, total: 26 }), stepsMade({ step: 3 })]).toEqual(["Round 3 of at most 26", 3])            // an older trainer, or all is learnt
     expect(jobDetail({ job_state: "queued", state: { phase: "paused" } }).state).toBe("queued")
     // as the trainer sends a pack's names: in its first round without their count
     const each = [{ name: "x", learnt: true }, { name: "y", learnt: false }]
