@@ -114,6 +114,8 @@ public:
     bool kv_lend(int64_t positions) override;
     std::string take_vram_line() override;
     size_t running_bytes() const override;
+    bool prefill_taps() const override;
+    int64_t prefill_joint_rows() const override;
     basalt::model::Result running_state(int64_t pos, bool save, basalt::core::RunningState& s) override;
     basalt::model::Result running_restored(int64_t pos, const uint8_t* head) override;
     bool supports_prefix_fork() const override;
@@ -282,6 +284,8 @@ private:
     bool solo_now() const { return e_.solo() || solo_win_; }
     bool solo_win_ = false;   ///< the last window ran on the verifier's solo path
     bool reading_ = false;   ///< a prompt read of this slot is open (its parts after the first, end_prompt)
+    static constexpr int kTurnTokens = 2000;   ///< the longest prompt read that takes turns with the windows
+    bool turns_ = false;     ///< the open read does (prefill_beside)
 };
 
 }  // namespace basalt::models::qwen4exp::serve

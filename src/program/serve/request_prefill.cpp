@@ -9,6 +9,7 @@ namespace basalt::program::serve {
 
 Flow Request::read_prompt() {
     yielded_at = -1;   // BYIELD: the read stopped here and its slot holds it
+    yielded_to_riders = false;
     yielded_slot = -1;
 
     if (!prompt_begin()) {
@@ -116,8 +117,10 @@ Flow Request::read_prompt() {
     prompt_parts_begin();
     std::array<int64_t, 8> stops{root_at, media_prefix_at, media_at, tail_at[0], tail_at[1], mark_at, turn_at, n - 1};
     std::sort(stops.begin(), stops.end());   // (the mark can fall between any two of the others)
+    const bool rides = (req_ride && ride()) || riders_first();
     for (const int64_t to : stops) {
-        if (to <= at) continue;
+        if (rides) break;
+        if (to <= at || stop_inside(to)) continue;
         const Flow flow = read_to(to);
         if (flow == Flow::quit) break;   // stopped while reading: the rest of the request runs, and ends as cancelled
         if (flow != Flow::proceed) return flow;

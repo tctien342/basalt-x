@@ -8,6 +8,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/model/beside.hpp"
 #include <algorithm>
+#include <optional>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -68,8 +69,10 @@ bool Prefill::Run::execute() {
                 if (rows > 0 && rows != 4096 && rows != 16384 && rows != 32768) basalt::prefill::Gemm::warm_ple_products(rows);
         }
     }
-    // a chunk read beside the windows (model/beside.hpp) lets them run while its layers do; the drafter rows take the lock again
-    const basalt::model::BesideRelease beside_release;
+    // a chunk read beside the windows (model/beside.hpp) lets them run while its layers do (the drafter rows take the lock
+    // again), or keeps the lock and gives way between its layers (Chunk::execute)
+    std::optional<basalt::model::BesideRelease> beside_release;
+    if (basalt::model::beside_turn_ms() <= 0) beside_release.emplace();
     for (int64_t c0 = 0; c0 < n; c0 += chunk_len(c0)) {
         // The drain names an error at the boundary it was first seen at, and fails the read on it; a clean drain
         // proves nothing on its own - a queued kernel may not have faulted yet.
@@ -123,6 +126,7 @@ bool Prefill::Run::Chunk::execute() {
     if (!inputs()) return false;
     if (!start_stream()) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
+    auto turn = Clock::now();
     for (int64_t l = LB; l < LE; ++l) {
         // As at the chunk boundaries, and without it a one-chunk read's layers have no bounded interval - the
         // chunk loop's drain ran before any of them.
@@ -133,6 +137,10 @@ bool Prefill::Run::Chunk::execute() {
         if (owner.should_stop && owner.should_stop()) { err = "cancelled"; return false; }
         if (run.looped && !loop_before(l)) return false;
         if (!layer(l)) return false;
+        if (basalt::model::beside_held() && l + 1 < LE && ms_since(turn) >= basalt::model::beside_turn_ms()) {
+            basalt::model::beside_turn();
+            turn = Clock::now();
+        }
         if (c0 == 0) {   // this run's first chunk: c0 is the offset within it, pos0 the absolute one
             static const bool per_layer = [] {
                 const char* v = std::getenv("BASALT_PREFILL_CHECKPOINT");

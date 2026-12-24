@@ -697,6 +697,19 @@ bool Session::kv_lend(int64_t positions) {
 
 size_t Session::running_bytes() const { return e_.running_bytes(b_); }
 
+// (--exp read_taps=0: off) a slot whose state is whole on one card, read without a loop (prefill/README.md, checkpoints inside a run)
+bool Session::prefill_taps() const {
+    static const bool on = basalt::core::exp_flag("read_taps", 1) != 0;
+    return on && e_.stages.empty() && e_.snapshot_stages() == 1 && !e_.slot_looped(b_);
+}
+
+// SET prompt-joint-rows: several chats' reads in one run (prefill/multi.cpp), the experts pass once for all of them.  No adapters: a run has
+// one set of them.
+int64_t Session::prefill_joint_rows() const {
+    return e_.peer.valid() && e_.stages.empty() && !e_.bslot_ss.empty() && !e_.slot_looped(b_) && lora_mask() == 0 && e_.vis_rope_offset(b_) == 0 && !e_.df_on && !e_.dm_on
+               ? e_.joint_rows : 0;
+}
+
 Result Session::running_state(int64_t pos, bool save, basalt::core::RunningState& s) {
     if (!save) clear_drawn();
     std::string err;
@@ -851,9 +864,13 @@ bool Session::beside_ok() const {
 // each chunk take it again, prefill/handoff.cpp), so the read's set-up (slot wake, K/V pages, residency) and its drafter
 // rows never run beside a window.  Before the read the pending swaps land (the rounds take none while it reads:
 // serve/batch.cpp); the read takes no CPU share and no prompt split (prefill/experts.hpp, serve/prompt_split.cpp).
+// A request with at most kTurnTokens to read takes turns with the windows instead (beside_turn_ms) and has the CPU share.
 Result Session::prefill_beside(const basalt::model::PrefillRequest& r) {
     basalt::model::beside_free().store(true, std::memory_order_release);
+    if (!reading_) turns_ = e_.turn_ms > 0 && r.total_tokens <= kTurnTokens && e_.peer.valid() && e_.o.prefill_link_cost > 0;
+    basalt::model::beside_turn_ms() = turns_ ? e_.turn_ms : 0;
     basalt::model::beside_hook() = [this](bool on) {   // the drafter's PLE session: the read's view while it holds the lock
+        if (on && turns_) e_.ba_join();   // (its CPU share follows a window: that one's own thread is done first)
         if (e_.mtp_on) e_.mtp.set_ple_session(on ? &e_.rviews[(size_t) b_] : &e_.ss);
     };
     basalt::model::beside_lock();

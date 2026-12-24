@@ -484,10 +484,17 @@ private:
     bool checkpoint_mount(const ConvCheckpoint& c) override;
     Flow set_sampling() override;
     Flow read_to(int64_t to) override;
+    bool stop_inside(int64_t to) override;
+    bool ride() override;
+    void take_riders(basalt::model::PrefillRequest& pr);   ///< the waiting slots' rows that fit beside the request's
+    void riders_read(const basalt::model::PrefillRequest& pr);
+    void keep_inside(int64_t reached);   ///< the checkpoints of `inside_` the read has passed go to the chain
     Flow read_windows(int64_t to, int fw);
     Flow read_failed(const basalt::model::Result& r);
     basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
     bool yield_admission();
+    bool riders_first() override;
+    void park_admission();   ///< the slot keeps the prompt read up to `at`, marked partial
     Flow slot_bind() override { rt_.set_active(slot_b); return Flow::proceed; }
     void slot_init(BSlot& sl) override;
     bool disk_kv_in_files(bool whole) const override { return !whole && rt_.session().streams_cells(); }
@@ -514,6 +521,7 @@ private:
     double timing_verify_{}, timing_commit_{}, timing_commit_draft_emit_{};
     SessionRuntime& rt_;
     std::vector<Block> blocks_;
+    std::vector<ConvCheckpoint> inside_;   ///< stop_inside's checkpoints, ascending, their bytes written by the read
     std::vector<int32_t> history_;
     uint64_t draws_ = 0;
     bool own_drafts_ = false;

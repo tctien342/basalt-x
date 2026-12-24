@@ -79,6 +79,7 @@ Flow Request::parse() {
     req_wread = 1;       // wread=0|1: 0 reads the whole prompt through the prompt path (see SessionRequest::read_to)
     req_turn = 1;        // turn=0|1: 0 takes no turn checkpoint and no tail stops (the stops are root, mark, n-1)
     req_keep = 1;        // keep=0|1: 0 leaves the session at its deepest checkpoint (or empty), nothing to park
+    req_ride = false;
     req_mark = -1;       // mark=N: a checkpoint at prompt token N that the slot keeps
     req_pin = 0;         // pin=<hex>: keep the conversation on disk under this name (ConversationStore::pin)
     std::string lpids_text;
@@ -164,6 +165,7 @@ Flow Request::parse() {
             else if (key == "wread") req_wread = tok.substr(eq + 1) == "0" ? 0 : tok.substr(eq + 1) == "1" ? 1 : -1;
             else if (key == "turn") req_turn = tok.substr(eq + 1) == "0" ? 0 : tok.substr(eq + 1) == "1" ? 1 : -1;
             else if (key == "keep") req_keep = tok.substr(eq + 1) == "0" ? 0 : tok.substr(eq + 1) == "1" ? 1 : -1;
+            else if (key == "ride") req_ride = tok.substr(eq + 1) == "1";
             else if (key == "mark") req_mark = std::strtoll(tok.c_str() + eq + 1, nullptr, 10);
             else if (key == "pin") req_pin = std::strtoull(tok.c_str() + eq + 1, nullptr, 16);
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);

@@ -137,6 +137,18 @@ struct Prefill::Run::Chunk {
     int64_t cur_layer = -1;
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
+    /// The chunk's rows cut at the state taps inside it: f(first row, rows, the tap at their end or null), in order.
+    template <class F> bool by_taps(F&& f) {
+        int64_t r = 0;
+        for (const Prefill::StateTap& t : owner.taps_) {
+            const int64_t e = t.pos - p0;
+            if (e <= r || e > T) continue;
+            if (!f(r, e - r, &t)) return false;
+            r = e;
+        }
+        return r == T || f(r, T - r, (const Prefill::StateTap*) nullptr);
+    }
+    bool tap_out(uint8_t* to, const void* from, size_t bytes);   // on the compute stream, behind the rows' kernels
     // the same halves over several sequences (multi.cpp): the row-wise work once, the sequence's own state per sequence
     bool gdn_multi(const core::LayerView& v);
     bool qsa_multi(const core::LayerView& v);
@@ -194,10 +206,11 @@ struct Prefill::Run::Chunk {
     // `used` event recorded), so the copy stream never waits on an event that is not queued yet
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
     const bool stream_all = m.ring > STAGE && T >= stream_all_min() && m.src != nullptr;
+    const bool overlaps = basalt::model::beside_worker() && !basalt::model::beside_held();   // decode windows run while the layers do
     // the peer takes the rows of a routed-only chunk up to its buffers' size; past kPeerSlowRows only with the
-    // link cost (a live setting: without it the rows come back unsummed) and not beside the decode windows
+    // link cost (a live setting: without it the rows come back unsummed) and not while decode windows run
     PeerPrefill* const ppc = m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max &&
-                                     (T <= kPeerSlowRows || (m.link_cost > 0 && !basalt::model::beside_worker()))
+                                     (T <= kPeerSlowRows || (m.link_cost > 0 && !overlaps))
                                  ? m.pp.get() : nullptr;
     std::vector<StreamEntry> seq;
     std::vector<size_t> seq_start;

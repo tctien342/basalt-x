@@ -1,4 +1,4 @@
-// src/models/qwen4exp/prefill/multi.cpp - one prompt run over the rows of several sequences (a decision batch).
+// src/models/qwen4exp/prefill/multi.cpp - one prompt run over the rows of several sequences (a decision batch, chats read together).
 //
 // `Prefill::set_segments` lays the sequences' rows one after the other in a single chunk.  Everything that works on rows alone
 // (the hyper-connection reads and writes, the dense products, the whole MoE half: its routing, expert weights and syncs) runs
@@ -7,8 +7,8 @@
 // attention (page table, position), the PLE n-gram hash at the sequence's first rows and the PLE block's history.  A run with no
 // table never comes here: Chunk::gdn, Chunk::qsa, Chunk::ple_rows and Run::ple_gather are the statements a chat read runs.
 //
-// Supported layout: the default BF16 attention rows (qsa_bf16: int8/FP16 KV, no rotation), KV in the session (no streaming), the
-// batched PLE block, one chunk, no pictures, no drafter rows (a decision draws no draft: the last stage's `on_chunk`, if set, is the caller's head over the chunk's final rows).
+// Supported layout: int8/FP16 KV without rotation, whole in VRAM or streamed from the host (kv_mode 1), the batched PLE block, one
+// chunk, no pictures.  The last stage's `on_chunk`, if set, is the caller's over all the final rows (a decision's head, the chats' drafter rows).
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -243,7 +243,7 @@ bool Prefill::Run::Chunk::gdn_multi(const core::LayerView& v) {
     return true;
 }
 
-// Chunk::qsa over several sequences, on states whole in VRAM (segments_ok): the products on all the rows; per sequence the K norm and rope,
+// Chunk::qsa over several sequences: the products on all the rows; per sequence the K norm and rope,
 // the KV append into its cells, the q and indexer-q norms, the indexer append, the block scores and selection, and the union attention
 // whose int8 rows land in the shared plane at the sequence's row offset.  Both row layouts: BF16 rows (m.qsa_bf16) and FP32 rows.
 bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
@@ -300,23 +300,31 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
         const core::QsaState& st = run.seg_ss[i]->qsa_states[qsa_index];
         const int64_t r = sg.row0, Ti = sg.n, pi = sg.pos;
         const basalt::kernels::RopeScaling& rs = basalt::kernels::rope_scaling(run.seg_ss[i]->rope_prof);   // the sequence's profile
-        if (st.kv_mode != 0 || st.kv_rot || st.kv_hybrid || st.kv_q4 || st.kv_k8v5 || st.kv_arena != nullptr || st.host.host_pages != nullptr ||
-            pi + Ti > st.max_cells) {
-            err = "prefill: several sequences in one run: a sequence's KV is not whole in VRAM as plain cells, or its rows pass its cells";
+        // KV streaming (kv_mode 1): as qsa() does, the sequence's cells before its rows come to the staging pool, its rows go to the
+        // host copy, the staging pool and the resident blocks.  One stream runs the sequences in order, so they share the pool.
+        const bool staged = st.kv_mode == 1;
+        if ((st.kv_mode != 0 && !staged) || st.kv_rot || st.kv_hybrid || st.kv_q4 || st.kv_k8v5 ||
+            (!staged && (st.kv_arena != nullptr || st.host.host_pages != nullptr)) || pi + Ti > st.max_cells ||
+            (staged && pi + Ti > owner.stage_cells_)) {
+            err = "prefill: several sequences in one run: a sequence's KV is not of plain cells, or its rows pass its cells or the staging pool";
             return false;
         }
+        const basalt::kernels::KvHostPools* const stage = staged ? &m.stage : nullptr;
+        if (staged)
+            basalt::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table), st.host, core::qsa_kv_format(st),
+                                                (pi + s.page_size - 1) / s.page_size, s, m.cs);
         if (bf) {
             norm_rope(m.Kb + r * 512, 512, 256, m.Kb + r * 512, 512, 256, (const float*) wkn->data, Ti, 2, 256, EPS, pi,
                       rs, m.cs);
             kv_append(m.Kb + r * 512, m.Vb + r * 512, Ti, pi, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
-                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, nullptr);
+                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, stage);
             norm_rope(m.Qfb + r * NH * 512, NH * 512, 512, m.qb + r * ZV, ZV, 256, (const float*) wqn->data, Ti, NH, 256, EPS, pi,
                       rs, m.cs);
         } else {
             norm_rope(m.Kc + r * 512, 512, 256, m.Kc + r * 512, 512, 256, (const float*) wkn->data, Ti, 2, 256, EPS, pi,
                       rs, m.cs);
             kv_append(m.Kc + r * 512, m.Vc + r * 512, Ti, pi, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
-                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, nullptr);
+                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, stage);
             norm_rope(m.Qf + r * NH * 512, NH * 512, 512, m.q + r * ZV, ZV, 256, (const float*) wqn->data, Ti, NH, 256, EPS, pi,
                       rs, m.cs);
         }
@@ -369,7 +377,7 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
                                                                   m.attn, tp_bytes, m.cs, active)))
                 basalt::kernels::qsa_block_topk(m.sel_scores, steps0, nb, sel_stride, m.cap, s, m.sel_ids + ra * m.cap, m.cs, active);
         }
-        basalt::kernels::QsaAttnPools pools = core::qsa_attn_pools(st);
+        basalt::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table) : core::qsa_attn_pools(st);
         pools.kv_fp4 = st.kv_fp4;
         bool ran = false;
         if (gated_rows) {

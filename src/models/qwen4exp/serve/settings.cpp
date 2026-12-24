@@ -95,6 +95,21 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
                        .unit = "%", .min = 0, .max = 100,
                        .get = [this] { return (double) prefill_decode_share_pct(); },
                        .set = [&e](double v) { e.pd_share = (int) v; return std::string(); }});
+    if (e.o.batch > 1 && e.peer.valid() && e.stages.empty())   // (measured up to 4,146 rows with members up to 2,117; two of 3,000 waited longer)
+        out.push_back({.key = "prompt-joint-rows", .group = "prompt", .label = "Prompts read together",
+                       .help = "Prompts that wait at the same time are read in one pass, up to this many new tokens together and 2,200 each. "
+                               "0 reads them one after the other.",
+                       .unit = "tokens", .min = 0, .max = 4200, .step = 100,
+                       .get = [&e] { return (double) e.joint_rows; },
+                       .set = [&e](double v) { e.joint_rows = (int) v; return std::string(); },
+                       .fact = "joint_rows"});
+    if (e.o.batch > 1 && e.peer.valid() && !e.o.no_pool && basalt::core::exp_flag("ovl_beside", 0) > 0)
+        out.push_back({.key = "prompt-turn-ms", .group = "prompt", .label = "Turns of a short prompt with replies",
+                       .help = "A prompt of up to 2,000 new tokens takes the CPU and both cards' links for this long, then running replies "
+                               "write one step. Longer reads it sooner and slows them more meanwhile. 0 reads it beside them, without the CPU.",
+                       .unit = "ms", .min = 0, .max = 200, .step = 10,
+                       .get = [&e] { return (double) e.turn_ms; },
+                       .set = [&e](double v) { e.turn_ms = (int) v; return std::string(); }});
     if (e.lora_pool_on_)
         out.push_back({.key = "lora-idle-s", .group = "lora", .label = "Unload an idle LoRA after",
                        .help = "An adapter no request used for this long leaves VRAM and loads again at its next request. "

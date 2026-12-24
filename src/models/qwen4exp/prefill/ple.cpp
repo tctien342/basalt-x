@@ -129,6 +129,12 @@ bool Prefill::Run::Chunk::ple_layer(int64_t l) {
 }
 
 bool Prefill::Run::Chunk::ple_rows() {
+    // the history after the rows before `row` of the chunk, to the tap there
+    const auto tap_at = [&](int64_t row) {
+        for (const Prefill::StateTap& t : owner.taps_)
+            if (t.pos == p0 + row && t.ple_bytes > 0 && !tap_out(t.ple, ss.ple.hist, t.ple_bytes)) return false;
+        return true;
+    };
     if (ple_batch) {
         // the whole chunk at once, in sub-batches carved from the idle scratch region: the key and value
         // projections as GEMMs (a token at a time they re-read the whole BF16 key per token), the rest with the per-token kernels' arithmetic (native_ple_postops_batch)
@@ -159,7 +165,14 @@ bool Prefill::Run::Chunk::ple_rows() {
             try {
                 // a ucen request's PLE value is projected before the gate and the norm, which are not linear in it
                 if (owner.ucen_) basalt::kernels::ucen_project(val, 1, nb, nullptr, m.cs);
-                basalt::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gate, (int) nb, m.cs);
+                const bool tapped = by_taps([&](int64_t r, int64_t k, const Prefill::StateTap*) {
+                    const int64_t a = std::max(r, s0), z = std::min(r + k, s0 + nb);
+                    if (a >= z) return true;
+                    basalt::kernels::native_ple_postops_batch(key + (a - s0) * HD, m.R + a * D, val + (a - s0) * N, ss.ple.hist, pw, qn,
+                                                              gate, (int) (z - a), m.cs);
+                    return z < r + k || tap_at(z);
+                });
+                if (!tapped) return false;
             } catch (const std::exception& e) { err = std::string("prefill PLE: ") + e.what(); return false; }
         }
         owner.stats_.ms_ple += ms_since(tp);
@@ -179,6 +192,7 @@ bool Prefill::Run::Chunk::ple_rows() {
                                            ss.ple.scratch, m.cs);
             } catch (const std::exception& e) { err = std::string("prefill PLE: ") + e.what(); return false; }
             basalt::kernels::ple_history_advance(ss.ple.hist, m.ple_norm, m.cs);
+            if (!tap_at(t + 1)) return false;
         }
         owner.stats_.ms_ple += ms_since(tp);
     }

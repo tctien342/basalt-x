@@ -23,6 +23,8 @@ void Runtime::set_command(const std::string& line) {
     }
     const std::string out = line == "SET" ? settings_json(settings_) : settings_apply(settings_, line.substr(4));
     if (line != "SET") basalt::log::info("basalt serve", "%s -> %s", line.c_str(), out.c_str());
+    for (const basalt::model::LiveSetting& s : settings_)
+        if (!s.fact.empty() && line.rfind(std::string("SET ") + s.key + " ", 0) == 0) std::printf("INFO %s=%lld\n", s.fact.c_str(), (long long) s.get());
     std::printf("%s\n", out.c_str());
     std::fflush(stdout);
 }

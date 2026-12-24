@@ -230,6 +230,16 @@ public:
         float* work = nullptr;
     };
     void set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions, std::vector<SegGdn> gdn = {});
+    /// The bound session's running state after the rows before position `pos`, copied to host bytes while a run goes on past it:
+    /// the GDN rows by GDN ordinal, the PLE history, and per QSA ordinal the indexer's tail, dead key and block positions.
+    /// Each run (and each stage) writes the taps inside its rows, in its layers; they are complete when the run ends.
+    struct StateTap {
+        int64_t pos = 0;
+        uint8_t *gdn = nullptr, *ple = nullptr, *qsa = nullptr;
+        size_t ple_bytes = 0, tail = 0, dead = 0, block_pos = 0;
+    };
+    /// For the runs until the next call (ascending positions; empty: none, the runs are the ones without taps).
+    void set_state_taps(std::vector<StateTap> taps) { taps_ = std::move(taps); }
     /// Whether this stage's buffers and the bound session can read several sequences (`why` says what not): states whole in VRAM
     /// (not a split session over shared host pages), and the batched PLE block when the PLE runs here.
     bool segments_ok(std::string& why) const;
@@ -357,6 +367,7 @@ private:
     std::vector<model::RowSegment> seg_rows_;      ///< set_segments: read by the next run
     std::vector<core::SessionState*> seg_ss_;
     std::vector<SegGdn> seg_gdn_;
+    std::vector<StateTap> taps_;   ///< set_state_taps
 
     std::string next_err_;
     std::future<bool> next_run_;

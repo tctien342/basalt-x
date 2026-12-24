@@ -103,6 +103,97 @@ Flow SessionRequest::prepare_image() {
     return Flow::proceed;
 }
 
+// A checkpoint with a batched read's text after it (more than the windows read) is saved as its rows pass, when the model can: a
+// part of its own would cost another loan and another pass over the experts.  Text only; not a decision's read, nor the
+// client's mark.
+bool SessionRequest::stop_inside(int64_t to) {
+    if (runtime_.o.prompt_cache <= 0 || !part_checkpoint(to) || to == mark_at || to < 2 || n - 1 - to <= kWindowReadMax || ppl != nullptr || req_wread == 0 ||
+        !rt_.session().prefill_taps() ||
+        std::any_of(blocks_.begin(), blocks_.end(), [&](const Block& b) { return b.at + b.n_rows > at; }))
+        return false;
+    const auto source = to == root_at ? ConvCheckpoint::kRoot : ConvCheckpoint::kTurnEnd;
+    if (runtime_.touch_check(to, source)) return true;
+    const size_t bytes = rt_.running_bytes_at(to);
+    if (bytes == 0) return false;
+    ConvCheckpoint c;
+    c.source = source;
+    c.ids.assign(ids32.begin(), ids32.begin() + to);
+    c.imgs = runtime_.imgs_below(runtime_.req_imgs, to);
+    c.state_a.resize(bytes);
+    inside_.push_back(std::move(c));
+    return true;
+}
+
+void SessionRequest::keep_inside(int64_t reached) {
+    size_t k = 0;
+    for (; k < inside_.size() && (int64_t) inside_[k].ids.size() <= reached; ++k) {
+        const int64_t to = (int64_t) inside_[k].ids.size();
+        runtime_.keep_check(std::move(inside_[k]));
+        if (to == turn_at && to != root_at && turn_anchor) mark_turn_anchor(runtime_.checks, to);
+    }
+    inside_.erase(inside_.begin(), inside_.begin() + (std::ptrdiff_t) k);
+}
+
+constexpr int64_t kRiderRows = 2200;   // the most rows of one of several prompts read together (measured up to 2,117; two of 3,000 waited longer)
+
+// A request that waits for company keeps its slot like a read that gave way (yield_admission), its start restored and none of
+// its rows read.  Its rows up to one token before its first checkpoint are for the next read; that checkpoint, the reply's header and
+// the first token are its own admission's, which comes later and changes nothing if no read took them.
+bool SessionRequest::ride() {
+    const int b = runtime_.admit_slot;
+    int64_t to = n - 1;
+    for (const int64_t s : {root_at, media_prefix_at, media_at, tail_at[0], tail_at[1], mark_at, turn_at})
+        if (s > at) to = std::min(to, s - 1);
+    if (!admission_can_yield(b, runtime_.bs.size(), ppl != nullptr, runtime_.o.prompt_cache) || !runtime_.req_imgs.empty() || req_wread == 0 ||
+        rt_.batch_running() || n - 1 - to > kWindowReadMax || to - at <= kWindowReadMax || to - at > std::min(rt_.session().prefill_joint_rows(), kRiderRows))
+        return false;
+    park_admission();
+    runtime_.bs[(size_t) b].ride_to = to;
+    basalt::log::info("basalt serve", "slot %d waits for company: %lld tokens from %lld", b, (long long) (to - at), (long long) at);
+    return true;
+}
+
+// A read too long for company while others wait for it gives way once, before its first row: they are read together, then it is.
+bool SessionRequest::riders_first() {
+    if (rt_.session().prefill_joint_rows() <= 0 || resumed_partial || req_wread == 0 || n - 1 - at <= kRiderRows || !runtime_.req_imgs.empty() ||
+        !admission_can_yield(runtime_.admit_slot, runtime_.bs.size(), ppl != nullptr, runtime_.o.prompt_cache) ||
+        std::none_of(runtime_.bs.begin(), runtime_.bs.end(), [](const BSlot& sl) { return sl.partial && !sl.active && sl.ride_to > (int64_t) sl.ids.size(); }))
+        return false;
+    const int b = runtime_.admit_slot;
+    park_admission();
+    yielded_to_riders = true;
+    basalt::log::info("basalt serve", "slot %d lets the prompts that wait for company go first: %lld tokens from %lld", b, (long long) (n - 1 - at), (long long) at);
+    return true;
+}
+
+void SessionRequest::take_riders(basalt::model::PrefillRequest& pr) {
+    if (pr.n_tokens > kRiderRows) return;
+    int64_t room = rt_.session().prefill_joint_rows() - pr.n_tokens;
+    for (size_t b = 0; b < rt_.bs.size(); ++b) {
+        const BSlot& sl = rt_.bs[b];
+        const int64_t from = (int64_t) sl.ids.size(), rows = sl.ride_to - from;
+        if ((int) b == rt_.active_slot() || !sl.partial || sl.active || rows <= 0 || rows > room || sl.cvec != runtime_.cvec_cached ||
+            sl.wtag != runtime_.wtag_cached || runtime_.slot_session((int) b).prefill_joint_rows() <= 0)
+            continue;
+        if (!runtime_.slot_session((int) b).kv_back(sl.ride_to).ok()) continue;   // (its waiting slot gave back the cells past its start; no room: it reads alone)
+        pr.extra.push_back({(int) b, sl.partial_prompt.data() + from, (int) rows, from, (int64_t) sl.partial_prompt.size() - 1});
+        room -= rows;
+    }
+}
+
+void SessionRequest::riders_read(const basalt::model::PrefillRequest& pr) {
+    for (const basalt::model::PrefillSegment& x : pr.extra) {
+        BSlot& sl = rt_.bs[(size_t) x.slot];
+        sl.ids.assign(sl.partial_prompt.begin(), sl.partial_prompt.begin() + sl.ride_to);
+        sl.ride_to = 0;
+        if (x.slot == 0 && runtime_.slot0_solo()) {   // (slot 0's conversation is the solo session's, set aside while a request works in another slot)
+            auto& book = in_slot ? solo_book.live : runtime_.live;
+            book = sl.ids;
+        }
+        basalt::log::info("basalt serve", "slot %d's %d tokens were read along with slot %d's %d", x.slot, x.n_tokens, rt_.active_slot(), pr.n_tokens);
+    }
+}
+
 // Positions at..to: text through the model's prompt path, or a short part before the last token as decode windows,
 // pictures as rows, then the checkpoint of a turn or root part.
 Flow SessionRequest::read_to(int64_t to) {
@@ -297,12 +388,19 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.between = gs.between;
             pr.others = rt_.batch_running();
             pr.whole = req_wread == 0;
+            for (ConvCheckpoint& c : inside_)
+                if ((int64_t) c.ids.size() <= end) pr.taps.push_back({(int64_t) c.ids.size(), c.state_a.data()});
             bool failed = false;
+            if (grid == 0 && pr.taps.empty() && pr.yield == nullptr && !pr.whole && !pr.others && next_block_ >= blocks_.size()) take_riders(pr);
+            bool together = false;
+            if (!pr.extra.empty()) pr.progress = [&together, report = pr.progress](int k) { together = true; report(k); };
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
                 r = beside ? read_beside(pr, failed) : rt_.session().prefill_chunk(pr);
             }
             if (failed) return Flow::error;
+            if (together) riders_read(pr);
+            if (r.ok()) keep_inside(runtime_.halted() ? runtime_.pp_reached : give_way.tokens > 0 ? base + give_way.tokens : end);
             if (r.ok() && give_way.tokens > 0 && !runtime_.halted()) {
                 at = base + give_way.tokens;
                 return park_prompt(give_way.chunk_rows);
@@ -406,8 +504,10 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
             if (!failed && rt_.batch_can_run() && rt_.read_window_ready() && !basalt::model::beside_want().load(std::memory_order_acquire)) {
                 const std::lock_guard<std::mutex> lk(basalt::model::beside_mutex());
                 if (!rt_.next_batch_window()) failed = true;
+                basalt::model::beside_turns().fetch_add(1, std::memory_order_acq_rel);
                 basalt::core::progress_beat();
             } else {
+                if (failed || !rt_.read_window_ready()) basalt::model::beside_turns().fetch_add(1, std::memory_order_acq_rel);
                 std::this_thread::sleep_for(std::chrono::microseconds(50));
             }
             continue;
@@ -447,6 +547,13 @@ bool SessionRequest::yield_admission() {
         if (it == runtime_.in_lines.end()) return false;
         runtime_.in_lines.erase(it);
     }
+    park_admission();
+    basalt::log::info("basalt serve", "slot %d's read gives way at %lld of %lld tokens", b, (long long) at, (long long) n);
+    return true;
+}
+
+void SessionRequest::park_admission() {
+    const int b = runtime_.admit_slot;
     runtime_.ckd_finish();
     BSlot& sb = runtime_.bs[(size_t) b];
     auto sfx = std::move(sb.sfx);
@@ -474,8 +581,6 @@ bool SessionRequest::yield_admission() {
     yielded_slot = b;
     cancelled = true;
     rt_.session().end_prompt();
-    basalt::log::info("basalt serve", "slot %d's read gives way at %lld of %lld tokens", b, (long long) at, (long long) n);
-    return true;
 }
 
 Flow SessionRequest::complete_begin() {

@@ -22,6 +22,7 @@ struct LiveSetting {
     std::function<std::string(double)> set{};
     std::vector<double> choices{};          ///< not empty: these values only (min, max and step unused)
     std::function<std::string()> note{};    ///< said beside the value (a budget's use)
+    std::string fact{};                     ///< not empty: the server is told the value as this INFO fact whenever it is set
     double def = 0;                         ///< the value the engine started with (filled by the table)
 };
 
