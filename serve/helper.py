@@ -1,5 +1,5 @@
 """The helper: one OpenAI-compatible server of the owner's (another machine, say) that can do the small jobs of this one, and who
-does each job: the helper or an alias served here. The advisor is a second such server, for the reviews of `serve/train/advisor.py` alone. A job that nobody chose for is done as before; when the helper is away or gives
+does each job: the helper or an alias served here. The advisor is a second such server, for the reviews of `serve/train/advisor.py` and the tool `internal_ask_advisor` (serve/system_tools.py) alone. A job that nobody chose for is done as before; when the helper is away or gives
 nothing usable, the job's default alias does it, one log line says so and the page shows it.
 
 Unlike the knowledge sources' links (`serve/knowledge/web.py`) the address may be plain http and private: the owner types it in, no

@@ -43,6 +43,8 @@ from serve.engine import lifeline  # noqa: E402
 from serve.engine import suspend  # noqa: E402
 from serve.engine_settings import EngineSettings, settings_path_of  # noqa: E402
 from serve import helper as helper_mod  # noqa: E402
+from serve import system_tools as system_tools_mod  # noqa: E402
+from serve.tool_runner import HostRunner  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import flag_int, flag_value  # noqa: E402
@@ -679,7 +681,7 @@ def notes_engine_line(engine) -> tuple[str, str]:
                        "'EMB is off' / 'pockets are off'); notes are found by words only")
 
 
-def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helper=None) -> Service:
+def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helper=None, system_tools=None) -> Service:
     """The Service of one checked model, unloaded. With several models a numbered vision sidecar waits for its model's
     turn too."""
     from serve.engine import modelfile
@@ -778,6 +780,8 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     svc.logs = logs
     if helper is not None:
         svc.helper = helper
+    if system_tools is not None:
+        svc.system_tools = system_tools
     svc.helper.services.append(svc)
     svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
     from serve.skills import SkillsLibrary, DEFAULT_ROOT
@@ -785,6 +789,8 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     if not a.mock_engine:
         svc.skills.start_checks()
     svc.lora_library = lora_library_of(a, cfg, svc, engine, svc.skills)
+    if svc.lora_library is not None:
+        svc.lora_library.system_tools = svc.system_tools
     svc.loop_depth = cfg.get("loop_depth") or 0
     svc.decisions = a.decisions
     svc.idle_unload_s = a.idle_unload or 0
@@ -1092,6 +1098,7 @@ def main() -> int:
         totals_owner: dict[str, str] = {}
         mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
         helper = helper_mod.Helper(helper_mod.path_of(a.config))
+        system_tools = system_tools_mod.Tools(system_tools_mod.path_of(a.config), system=HostRunner(), helper=helper)
         for i in ok:
             if stopped.is_set():
                 return
@@ -1099,7 +1106,7 @@ def main() -> int:
             cfgs[i]["shared_items"], cfgs[i]["name_width"] = shared_items, width
             try:
                 configs = replica_configs(cfgs[i])
-                replicas = [build_model(m, cfg, logs, multi or len(configs) > 1, known, mini_sandbox, helper) for cfg in configs]
+                replicas = [build_model(m, cfg, logs, multi or len(configs) > 1, known, mini_sandbox, helper, system_tools) for cfg in configs]
                 s = replicas[0]
                 pool = replicas if len(replicas) > 1 else []
                 check_models([*router.services, s], {**router.pools, s: replicas})

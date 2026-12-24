@@ -1,0 +1,64 @@
+"""The server's own `internal_*` tools over HTTP (serve/system_tools.py; the console's Tools page), guarded like /v1/train. `get` and `change` take the shown
+Service and return (status, JSON).
+
+    GET    /v1/tools                  {available, tools: [entry], limits, system: {ready, why, user}}: the built-in ones first
+    PUT    /v1/tools/<name>           a built-in one: {enabled?, default?}; one made here: its whole entry, new without `rev`, else `rev` is that of the entry it
+                                      was made from -> {tool: entry}
+    DELETE /v1/tools/<name>           {deleted, rev: the version to bring back}
+    GET    /v1/tools/<name>/history   {versions: [{rev, at, deleted, label, about, kind, description, params, code, timeout_s}]}, the newest first
+    POST   /v1/tools/<name>/restore   {rev}: that version again, as a new one, also of a deleted tool -> {tool: entry}
+    POST   /v1/tools/try              {kind, code, params?, args?, timeout_s?} -> {ok, result, stdout, error, line, ms}: runs code that is not saved
+    GET    /v1/tools/runs?name=&limit=   {runs: [{at, name, alias, args, ok, ms, result, error}]}, the newest first, heads only, since the start
+
+An entry: {name, label, about, kind: builtin | sandbox | system, available, why, enabled, default, aliases, leaves} and, made here, {description, params, code,
+timeout_s, rev, updated, last}. Which alias has a tool: `tools` of /v1/lora/aliases.
+
+400: bad input ({"errors": {field: reason}}); 404: no such tool or version; 409: the tool was changed or deleted since ({"tool": the entry now, or null})."""
+from __future__ import annotations
+
+import re
+import sqlite3
+
+from serve.api.train import _call, _error
+from serve.system_tools import RUNS_SHOWN, Newer
+
+PREFIX = "/v1/tools"
+OWN_WHAT = "the server's own tools can be changed"
+BODY_MAX = 512 << 10
+ONE = re.compile(r"/v1/tools/([a-z0-9_]+)(?:/(history|restore))?")
+
+
+def owns(path: str) -> bool:
+    return path == PREFIX or path.startswith(PREFIX + "/")
+
+
+def _answer(svc, name: str | None, act) -> tuple[int, dict]:
+    """What `act` returns, or else the entry of `name` after it."""
+    try:
+        return _call(lambda: (200, act() or {"tool": svc.system_tools.entry(name, svc)}))
+    except Newer as exc:
+        return 409, {"error": {"message": str(exc)}, "tool": svc.system_tools.entry(name, svc)}
+    except sqlite3.Error as exc:
+        return _error(503, f"the file of the tools failed: {exc}")
+
+
+def get(svc, path: str, query: dict) -> tuple[int, dict]:
+    tools = svc.system_tools
+    if path == PREFIX:
+        return _answer(svc, None, lambda: tools.shown(svc))
+    if path == PREFIX + "/runs":
+        limit = (query.get("limit") or ["50"])[0]
+        if not re.fullmatch(r"\d{1,4}", limit) or not 1 <= int(limit) <= RUNS_SHOWN:
+            return _error(400, f"limit is a whole number of 1-{RUNS_SHOWN}")
+        return 200, tools.runs((query.get("name") or [None])[0], int(limit))
+    m = ONE.fullmatch(path)
+    return _answer(svc, None, lambda: tools.history(m[1])) if m and m[2] == "history" else _error(404, "not found")
+
+
+def change(svc, method: str, path: str, req: dict) -> tuple[int, dict]:
+    tools, m = svc.system_tools, ONE.fullmatch(path)
+    if method == "POST" and path == PREFIX + "/try":
+        return _answer(svc, None, lambda: tools.try_it(req, svc.mini_sandbox))
+    act = {("PUT", None): lambda: tools.save(m[1], req), ("DELETE", None): lambda: tools.delete(m[1]),
+           ("POST", "restore"): lambda: tools.restore(m[1], req)}.get((method, m[2])) if m else None
+    return _answer(svc, m[1], act) if act else _error(404, "not found")

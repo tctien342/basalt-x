@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import mini_batch
+from serve import mini_batch, tool_prompt
 from serve import skills as skills_mod
 from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
@@ -492,17 +492,26 @@ class ServicePrompt:
         return lib
 
     def alias_skills_requested(self) -> bool:
-        """Whether this request's alias attached skills the skills library can serve (the same condition as
-        prepared["mini_skills"] in _alias_block, used where the helper tool is built before prepare)."""
-        attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
-        return bool(attached) and self._skills_library() is not None
+        """Whether this request's alias has the skill tools and attached skills the skills library can serve (the same
+        condition as prepared["mini_skills"] in _alias_block, used where the helper tool is built before prepare)."""
+        meta = self._alias_meta()
+        return bool(skills_mod.normalize_attached(meta.get("skills"))) and self._skills_library() is not None and self.system_tools.has("skills", meta)
 
     def uses_notes(self) -> bool:
-        """Whether this request's alias uses the saved notes (its switch, on unless the owner turned it off)."""
-        return self.notes is not None and self._alias_meta().get("notes") is not False
+        """Whether this request's alias uses the saved notes: its switch and the tool's, on unless the owner turned one off."""
+        return self.notes is not None and self.system_tools.has("notes", self._alias_meta())
+
+    def batch_tool(self, python: bool, ctx: int | None = None):
+        """(the helper's instructions, its tool, what `run` needs to know of them) for this request's alias; None when it has none of the
+        system tools (serve/system_tools.py). `python`: the server and the client allow python items."""
+        chosen = self.system_tools.chosen(self._alias_meta(), self.mini_sandbox)
+        notes, skills = self.uses_notes(), self.alias_skills_requested()
+        got = {"mini_python": python and "internal_python" not in chosen.off, "mini_notes": notes, "mini_search": notes and self.notes_searched(), "mini_tools": chosen}
+        text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
+        return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
 
     def _alias_meta(self) -> dict:
-        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills, notes}."""
+        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills, notes, tools}."""
         lora = getattr(self, "lora_library", None)
         if lora is None or not hasattr(lora, "alias_meta"):
             return {"instructions": "", "skills": [], "notes": True}
@@ -518,6 +527,7 @@ class ServicePrompt:
         `catalogue`, i.e. this request offers the skill mini tools. "" for an alias without them; identical on every
         request of the same kind."""
         meta = self._alias_meta()
+        catalogue = catalogue and self.system_tools.has("skills", meta)
         instructions = meta.get("instructions") or ""
         attached = skills_mod.normalize_attached(meta.get("skills"))
         lib = self._skills_library()
@@ -532,7 +542,7 @@ class ServicePrompt:
             if not block and isinstance(instructions, str) and instructions.strip():
                 block = "Alias instructions:\n" + instructions.strip()
         if attached:
-            prepared["mini_skills"] = lib is not None
+            prepared["mini_skills"] = lib is not None and self.system_tools.has("skills", meta)
         return block
 
     @staticmethod
@@ -585,19 +595,17 @@ class ServicePrompt:
         effective = self.minimal_off(kwargs)
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
         prepared, client = {"reasoning_effort": effort}, None
-        if mini and self.thinking_on(effective):
-            prepared["mini"] = mini_batch.user_text(messages)
-            prepared["mini_python"] = mini == "python"
-            prepared["mini_notes"] = notes = self.uses_notes()
-            prepared["mini_search"] = notes and self.notes_searched()
+        batch = self.batch_tool(mini == "python", self.request_context()) if mini and self.thinking_on(effective) else None
+        if batch:
+            instructions, tool, offers = batch
+            prepared.update(mini=mini_batch.user_text(messages), **offers)
+            notes = offers["mini_notes"]
             asked, asked_tools, preferences = messages, tools, ""     # as the client sent them
             if notes and warm == "own":
                 _, preferences = self._with_notes([], prepared, record=False, data=False)
             elif notes:
                 messages, preferences = self._with_notes(messages, prepared, record=not warm)
             alias = self._alias_block(prepared, catalogue=True)
-            instructions, tool = mini_batch.helper(mini == "python", notes, self.request_context(),
-                                                   bool(prepared.get("mini_skills")), prepared["mini_search"])
             if warm == "client":                           # for prompt_blocks
                 prepared["parts"] = {"rules": instructions, "alias": alias, "preferences": preferences,
                                      "tool": json.dumps(tool, ensure_ascii=False), "notes": prepared.get("notes_block", "")}

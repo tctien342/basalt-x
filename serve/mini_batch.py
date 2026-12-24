@@ -41,11 +41,12 @@ MAX_ITEMS = 8
 MAX_CODE = 65536            # bytes of one python item's code (scripts that embed the user's data)
 PYTHON_BUDGET_S = 30.0      # a batch's wall deadline for its python items, which run in parallel
 SEARCH_S = 14.0             # one note search in plain words (serve/note_search.py), or all of a batch together
+BEAT_S = 10.0               # while items run, a client's stream hears from the server this often
 JOIN_MARGIN_S = 5.0         # how long past that deadline a python thread is waited for (the sandbox ends its own run)
 SYNTAX_ERROR_CHARS = 400    # a syntax error row also carries the offending line and a caret
 TOOL_NAME = "internal_mini_batch"
 OLD_TOOL_NAME = "engine_mini_batch"     # accepted from conversations cached with the old name
-_CORE_TOOLS = ("internal_calculate", "internal_datetime", "internal_regex", "internal_context")
+CORE_TOOLS = ("internal_calculate", "internal_datetime", "internal_regex", "internal_context")
 # old bare item names, and names inside an old helper call, map to the canonical internal_ names
 LEGACY_TOOLS = {
     "calculate": "internal_calculate", "datetime": "internal_datetime", "regex": "internal_regex",
@@ -107,7 +108,7 @@ def _tool(python: bool, notes: bool = False, skills: bool = False, search: bool 
                 "type": "array", "minItems": 1, "maxItems": MAX_ITEMS,
                 "items": {
                     "type": "object",
-                    "properties": {**fields, "tool": {"type": "string", "enum": list(_CORE_TOOLS)
+                    "properties": {**fields, "tool": {"type": "string", "enum": list(CORE_TOOLS)
                                                       + (["internal_python"] if python else []) + (list(NOTE_TOOLS) if notes else [])
                                                       + ([SEARCH_TOOL] if search else [])
                                                       + (list(SKILL_TOOLS) if skills else [])}},
@@ -123,26 +124,30 @@ NOTE_TOOLS = ("internal_take_notes", "internal_get_note", "internal_get_note_sta
 SEARCH_TOOL = "internal_search_notes"
 SKILL_TOOLS = ("internal_load_skill", "internal_read_skill_file")
 CTX_MILESTONES = (30, 45, 65, 80, 90)   # percent of the request's context at which the thinking gets a [context: ...] line
-TOOL = _tool(False)
-TOOL_PYTHON = _tool(True)
-TOOL_NOTES, TOOL_PYTHON_NOTES = _tool(False, True), _tool(True, True)
-TOOL_SKILLS, TOOL_PYTHON_SKILLS = _tool(False, False, True), _tool(True, False, True)
-TOOL_NOTES_SKILLS, TOOL_PYTHON_NOTES_SKILLS = _tool(False, True, True), _tool(True, True, True)
-SEARCH_TOOLS = {(python, skills): _tool(python, True, skills, True) for python in (False, True) for skills in (False, True)}
-_BASE_INSTRUCTIONS = (
+_TOOLS = {on: _tool(*on) for on in itertools.product((False, True), repeat=4)}      # by python, notes, skills, search
+TOOL, TOOL_PYTHON = _TOOLS[False, False, False, False], _TOOLS[True, False, False, False]
+TOOL_NOTES = _TOOLS[False, True, False, False]
+SEARCH_TOOLS = {(python, skills): _TOOLS[python, True, skills, True] for python in (False, True) for skills in (False, True)}
+_LEAD = (
     'Tools whose names start with `internal_` are run by the engine inside your thinking; they are never the client\'s '
-    'tools. Client tools never start with `internal_`. Use `internal_load_skill` for the alias skills listed below, '
-    'not any client skill tool. '
+    'tools. Client tools never start with `internal_`. '
+)
+_SKILL_LEAD = 'Use `internal_load_skill` for the alias skills listed below, not any client skill tool. '
+_VERIFY = (
     'During thinking, use internal_mini_batch in the normal tool-call format to verify every quantity you report, '
     'including incidental totals, estimates and unit conversions; mental arithmetic is unverified until a '
     'successful result. Call as soon as useful, on its own line with no text before it, then wait. '
     'Example: calls=[{"id":"a","tool":"internal_calculate","expr":"3**2*12312/12"}]. '
-    'internal_calculate: base (2-36) also gives an integer\'s digits. '
+)
+_CALCULATE = 'internal_calculate: base (2-36) also gives an integer\'s digits. '
+_DATETIME = (
     'internal_datetime (timezone IANA, default UTC): now; convert (value: ISO timestamp+offset); add (value: ISO date/timestamp; '
     'integer amount; unit minutes, hours, days, weeks, months or years; months/years clamp to month end); difference '
     '(start, end: dates give days, timestamps seconds, offset-less in timezone). '
-    'internal_regex: pattern, optional text and ims flags; count also counts letters or words. '
 )
+_REGEX = 'internal_regex: pattern, optional text and ims flags; count also counts letters or words. '
+_BASE_INSTRUCTIONS = _LEAD + _SKILL_LEAD + _VERIFY + _CALCULATE + _DATETIME + _REGEX
+_NO_CODE = "Do not use bash or Python as a substitute. "
 _PYTHON_INSTRUCTIONS = (
     'internal_python (code, e.g. {"id":"p","tool":"internal_python","code":"import math\\nprint(math.sqrt(2))"}): Python 3 with numpy, '
     'sympy and mpmath, no network or files, for what internal_calculate cannot do: '
@@ -185,14 +190,15 @@ _END_INSTRUCTIONS = (
     'On an error, fix the call or code and retry, or state the uncertainty. '
     'After a successful result, continue the answer or make the requested client tool call.'
 )
-INSTRUCTIONS = _BASE_INSTRUCTIONS + "Do not use bash or Python as a substitute. " + _END_INSTRUCTIONS
-INSTRUCTIONS_PYTHON = _BASE_INSTRUCTIONS + _PYTHON_INSTRUCTIONS + _END_INSTRUCTIONS
-INSTRUCTIONS_NOTES = _BASE_INSTRUCTIONS + "Do not use bash or Python as a substitute. " + _NOTES_INSTRUCTIONS + _END_INSTRUCTIONS
-INSTRUCTIONS_PYTHON_NOTES = _BASE_INSTRUCTIONS + _PYTHON_INSTRUCTIONS + _NOTES_INSTRUCTIONS + _END_INSTRUCTIONS
-INSTRUCTIONS_SKILLS = _BASE_INSTRUCTIONS + "Do not use bash or Python as a substitute. " + _SKILLS_INSTRUCTIONS + _END_INSTRUCTIONS
-INSTRUCTIONS_PYTHON_SKILLS = _BASE_INSTRUCTIONS + _PYTHON_INSTRUCTIONS + _SKILLS_INSTRUCTIONS + _END_INSTRUCTIONS
-INSTRUCTIONS_NOTES_SKILLS = _BASE_INSTRUCTIONS + "Do not use bash or Python as a substitute. " + _NOTES_INSTRUCTIONS + _SKILLS_INSTRUCTIONS + _END_INSTRUCTIONS
-INSTRUCTIONS_PYTHON_NOTES_SKILLS = _BASE_INSTRUCTIONS + _PYTHON_INSTRUCTIONS + _NOTES_INSTRUCTIONS + _SKILLS_INSTRUCTIONS + _END_INSTRUCTIONS
+
+
+def _instructions(python: bool, notes: bool, skills: bool, search: bool) -> str:
+    return (_BASE_INSTRUCTIONS + (_PYTHON_INSTRUCTIONS if python else _NO_CODE) + (_NOTES_INSTRUCTIONS if notes else "")
+            + (_SEARCH_INSTRUCTIONS if search else "") + (_SKILLS_INSTRUCTIONS if skills else "") + _END_INSTRUCTIONS)
+
+
+INSTRUCTIONS, INSTRUCTIONS_PYTHON = _instructions(False, False, False, False), _instructions(True, False, False, False)
+INSTRUCTIONS_NOTES, INSTRUCTIONS_PYTHON_NOTES = _instructions(False, True, False, False), _instructions(True, True, False, False)
 
 
 def resume_gap(before: str, after: str) -> str:
@@ -212,18 +218,11 @@ def context_sentence(ctx: int) -> str:
 
 def helper(python: bool, notes: bool = False, ctx: int | None = None, skills: bool = False, search: bool = False) -> tuple[str, dict]:
     """The leading system text and the private tool of one request: fixed variants for python / notes / skills (and,
-    with notes, `search`), each prefix-cacheable; `ctx` (the request's max context) adds the context sentence at the end."""
-    table = {
-        (False, False, False): (INSTRUCTIONS, TOOL), (True, False, False): (INSTRUCTIONS_PYTHON, TOOL_PYTHON),
-        (False, True, False): (INSTRUCTIONS_NOTES, TOOL_NOTES), (True, True, False): (INSTRUCTIONS_PYTHON_NOTES, TOOL_PYTHON_NOTES),
-        (False, False, True): (INSTRUCTIONS_SKILLS, TOOL_SKILLS), (True, False, True): (INSTRUCTIONS_PYTHON_SKILLS, TOOL_PYTHON_SKILLS),
-        (False, True, True): (INSTRUCTIONS_NOTES_SKILLS, TOOL_NOTES_SKILLS),
-        (True, True, True): (INSTRUCTIONS_PYTHON_NOTES_SKILLS, TOOL_PYTHON_NOTES_SKILLS),
-    }
-    text, tool = table[(bool(python), bool(notes), bool(skills))]
-    if notes and search:
-        text, tool = text.replace(_NOTES_INSTRUCTIONS, _NOTES_INSTRUCTIONS + _SEARCH_INSTRUCTIONS), SEARCH_TOOLS[bool(python), bool(skills)]
-    return (text + " " + context_sentence(ctx) if ctx else text), tool
+    with notes, `search`), each prefix-cacheable; `ctx` (the request's max context) adds the context sentence at the end.
+    An alias with other system tools than the defaults gets it by way of serve/tool_prompt.py."""
+    on = (bool(python), bool(notes), bool(skills), bool(notes and search))
+    text = _instructions(*on)
+    return (text + " " + context_sentence(ctx) if ctx else text), _TOOLS[on]
 
 
 def milestone_line(used: int, ctx: int) -> str:
@@ -626,20 +625,22 @@ def _python_row(sandbox, code, deadline) -> dict:
     return row
 
 
-class _PythonItem(threading.Thread):
-    """One python item running while the batch goes on: `row` is its answer (set by the thread), or `error`."""
+class _Job(threading.Thread):
+    """One item, running from now on while the batch goes on: `work()` gives its row, waited for until `until`; `row` is its answer (set by the thread), or `error`."""
 
-    def __init__(self, sandbox, code, deadline):
-        super().__init__(daemon=True, name="mini-python")
-        self.sandbox, self.code, self.deadline, self.row, self.error = sandbox, code, deadline, None, None
+    def __init__(self, work, until, failed="the python item failed; compute it another way", late="the python run did not finish in time; run less work"):
+        super().__init__(daemon=True, name="mini-item")
+        self.work, self.until, self.failed, self.late, self.row, self.error, self.ended = work, until, failed, late, None, None, until
+        self.start()
 
     def run(self):
         try:
-            self.row = _python_row(self.sandbox, self.code, self.deadline)
+            self.row = self.work()
         except (TypeError, ValueError, ArithmeticError, RecursionError) as exc:
             self.error = str(exc)[:160]
         except Exception:
-            self.error = "the python item failed; compute it another way"
+            self.error = self.failed
+        self.ended = time.monotonic()
 
 
 def _take(notes, items) -> dict:
@@ -705,12 +706,23 @@ def _context_row(context) -> dict:
             "summary": f"{round(used / 1000)}K / {round(ctx / 1000)}K ({100 * used // ctx}%)"}
 
 
-def execute(body, source, batch_number, sandbox=None, notes=None, context=None, skills=None):
-    """Run one batch. `body`: the call's arguments as JSON text, or None for a call too long to read; `source`: the
+def execute(*args, **kw):
+    """`running` to its end: the rows."""
+    steps = running(*args, **kw)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as done:
+            return done.value
+
+
+def running(body, source, batch_number, sandbox=None, notes=None, context=None, skills=None, tools=None, cancel=None):
+    """Run one batch, yielding ("ping", None) every BEAT_S while its items run. `body`: the call's arguments as JSON text, or None for a call too long to read; `source`: the
     request's user text, the regex tool's default input; `sandbox`: the python runner, None when python items are not
     offered; `notes`: the request's note store (serve.notes.Session), None when the tools are not offered; `context`:
     (tokens used, the request's max context) for a context item; `skills`: the request alias's skills (serve.skills.
-    SkillSession), None when the skill tools are not offered. Returns one row per item: id plus value or error."""
+    SkillSession), None when the skill tools are not offered; `tools`: the alias's switches and further tools (serve.
+    system_tools.Session), None for the defaults; `cancel` ends the wait and what `tools` started. One row per item: id plus value or error."""
     deadline = time.monotonic() + PYTHON_BUDGET_S
     try:
         if batch_number > MAX_BATCHES:
@@ -737,11 +749,12 @@ def execute(body, source, batch_number, sandbox=None, notes=None, context=None, 
     except (ValueError, RecursionError) as exc:
         return [{"error": str(exc)[:160]}]
 
-    tools = _CORE_TOOLS + (("internal_python",) if sandbox is not None else ()) \
-        + (NOTE_TOOLS if notes is not None else ()) + ((SEARCH_TOOL,) if notes is not None and notes.searched else ()) + (SKILL_TOOLS if skills is not None else ())
-    results, values, seen, jobs, searches_end = [], {}, set(), [], None
+    offered = tuple(t for t in CORE_TOOLS if tools is None or t not in tools.off) + (("internal_python",) if sandbox is not None else ()) \
+        + (NOTE_TOOLS if notes is not None else ()) + ((SEARCH_TOOL,) if notes is not None and notes.searched else ()) + (SKILL_TOOLS if skills is not None else ()) \
+        + (tools.names if tools is not None else ())
+    results, values, seen, jobs, searches_end, ran, ends, stop = [], {}, set(), [], None, [], {}, threading.Event()
     for call in calls:
-        row = {}
+        row, began = {}, time.monotonic()
         try:
             if not isinstance(call, dict):
                 raise ValueError("each call must be an object with id and tool")
@@ -753,9 +766,15 @@ def execute(body, source, batch_number, sandbox=None, notes=None, context=None, 
             if name in seen:
                 raise ValueError("duplicate item ID")
             seen.add(name)
-            if tool not in tools:
-                named = [t for t in tools if t != "internal_context"]    # the instructions' own sentence names context
-                raise ValueError("tool must be " + ", ".join(named[:-1]) + " or " + named[-1])
+            if tool not in offered:
+                named = [t for t in offered if t != "internal_context"] or offered     # the instructions' own sentence names context
+                raise ValueError("tool must be " + " or ".join(filter(None, (", ".join(named[:-1]), named[-1]))))
+            ran.append((row, tool, args, began))
+            if tools is not None and tool in tools.names:
+                row["expr"] = tool
+                jobs.append((row, _Job(*tools.start(tool, args, deadline, stop))))
+                results.append(row)
+                continue
             if set(args) - set(_FIELDS[tool]):
                 raise ValueError(f"{tool} has no field {', '.join(sorted(set(args) - set(_FIELDS[tool])))}; "
                                  f"its fields are {', '.join(_FIELDS[tool]) or 'none'}")
@@ -788,32 +807,39 @@ def execute(body, source, batch_number, sandbox=None, notes=None, context=None, 
             elif tool == "internal_find_project":
                 row.update(_find_project(notes, args.get("query")))
             elif tool == "internal_load_skill":
-                if skills is None:
-                    raise ValueError("skills are not available here")
                 row.update(skills.load(args.get("name")))
             elif tool == "internal_read_skill_file":
-                if skills is None:
-                    raise ValueError("skills are not available here")
                 row.update(skills.read(args.get("name"), args.get("path"), args.get("offset", 0)))
             elif tool == "internal_context":
                 row.update(_context_row(context))
             elif tool == "internal_python":
-                job = _PythonItem(sandbox, _python_code(args.get("code")), deadline)
-                job.start()
-                jobs.append((row, job))     # runs on; the row is filled in below, in item order
+                code = _python_code(args.get("code"))
+                jobs.append((row, _Job(lambda code=code: _python_row(sandbox, code, deadline), deadline + JOIN_MARGIN_S)))     # filled in below, in item order
             else:
                 row["value"] = regex_result(source, **{"pattern": None, **args})
         except (TypeError, ValueError, ArithmeticError, DecimalException, TimeoutError, RecursionError) as exc:
             row["error"] = str(exc)[:160]
         results.append(row)
-    for row, job in jobs:
-        job.join(max(0.0, deadline + JOIN_MARGIN_S - time.monotonic()))
-        if job.is_alive():
-            row["error"] = "the python run did not finish in time; run less work"
-        elif job.error:
-            row["error"] = job.error
-        else:
-            row.update(job.row)
+        ends[id(row)] = time.monotonic()
+    beat = time.monotonic() + BEAT_S
+    try:
+        for row, job in jobs:
+            while job.is_alive() and (left := job.until - time.monotonic()) > 0 and not (cancel is not None and cancel.is_set()):
+                job.join(min(left, 0.25))
+                if time.monotonic() >= beat:
+                    beat = time.monotonic() + BEAT_S
+                    yield "ping", None
+            if job.is_alive():
+                row["error"] = job.late
+            elif job.error:
+                row["error"] = job.error
+            else:
+                row.update(job.row)
+            ends[id(row)] = job.ended
+    finally:
+        stop.set()                      # nothing goes on for a reply that is over, or a client that left
+    if tools is not None:
+        tools.ran([(tool, args, row, int((ends.get(id(row), began) - began) * 1000)) for row, tool, args, began in ran])
     return results
 
 
