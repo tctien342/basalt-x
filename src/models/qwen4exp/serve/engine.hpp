@@ -389,6 +389,7 @@ private:
     int S_mtp{};
     bool think_wide_off = false;   ///< SET target-k-thinking-num 0: thinking rows take the model's count (the wide graphs stay)
     int pd_share = -1;             ///< SET prompt-decode-share; -1: --exp pd_share's
+    int alone_max = -1;            ///< SET prompt-alone-rows; -1: --exp pd_alone's
     int64_t rounds{};
     std::optional<basalt::spec::SuffixDrafter> sfx;
     std::optional<basalt::spec::DraftPolicy> policy;
