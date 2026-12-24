@@ -8,7 +8,7 @@ import { ErrorNote, Panel } from "@/components/ui/panel"
 import { usePoll } from "@/lib/usePoll"
 import { duration } from "@/lib/format"
 import { Text, took } from "./bits"
-import { lineAt, resultText, type Param, type Tried } from "./domain"
+import { keptText, lineAt, resultText, type Param, type Tried } from "./domain"
 
 /** `of`: the code it ran. */
 export interface Shown { got: Tried; of: string }
@@ -31,7 +31,7 @@ export function TryTool({ params, values, set, errors, shown, stale, since, fail
 }) {
   const busy = since !== null
   return (
-    <Panel title="Try it" note="Nothing is saved by it">
+    <Panel title="Try it" note="On a copy of its state. Nothing is saved.">
       <form noValidate onSubmit={(e) => { e.preventDefault(); if (!busy && !blocked) run() }} className="flex flex-col gap-3">
         {params.length ? params.map((p, i) => (
           <Field key={`${i} ${p.name}`} label={<span className="font-mono">{p.name || `parameter ${i + 1}`}{p.required ? "" : <span className="font-sans font-normal text-fg-3"> optional</span>}</span>} hint={p.about || undefined} error={errors[p.name]}>
@@ -60,13 +60,15 @@ export function TryTool({ params, values, set, errors, shown, stale, since, fail
 }
 
 function Result({ got: t, of, stale, repair }: Shown & { stale: boolean; repair: (() => void) | null }) {
-  const line = lineAt(of, t.line), out = resultText(t.result)
+  const line = lineAt(of, t.line), out = resultText(t.result), own = keptText(t.state), all = keptText(t.shared)
   return (
     <>
       <p role="status" className="num flex flex-wrap items-center gap-2"><Outcome key={`${t.ok} ${t.ms}`} ok={t.ok} />{t.ok ? "Worked" : "Failed"} after {took(t.ms)}{stale ? <span className="text-sm text-warn">The tool has changed since.</span> : null}</p>
       {t.error ? <Text label={t.line ? `Error in line ${t.line}` : "Error"} tone="err">{line ? `${line}\n\n${t.error}` : t.error}</Text> : null}
       {!t.ok && !stale && repair ? <Button variant="primary" className="self-start" onClick={repair}>Have the assistant repair it</Button> : null}
       {out ? <Text label="Result">{out}</Text> : t.ok ? <p className="text-sm text-fg-3">It gave nothing back: the model would get an empty result.</p> : null}
+      {own ? <Text label="It would have kept in its state">{own}</Text> : null}
+      {all ? <Text label="It would have changed in the shared state">{all}</Text> : null}
       {t.stdout ? <Text label="Printed, for the log only">{t.stdout}</Text> : null}
     </>
   )

@@ -14,23 +14,41 @@ export interface Tool extends Partial<Record<Limit, number | null>> {
   /** Sends text to a server outside the local network. */ leaves: boolean
   /* own tools only */
   description?: string; params?: Param[]; code?: string; rev?: number; updated?: number; last?: LastRun | null
+  shared?: Shared; /** What it keeps between runs. */ state?: Held
 }
+/** What a tool may do with the state that all tools share. */
+export type Shared = "none" | "read" | "write"
+export const SHARED: Record<Shared, { name: string; about: string }> = {
+  none: { name: "Not used", about: "The tool has only its own state." },
+  read: { name: "Reads it", about: "run() finds it in shared, a dict. A run that changes it fails." },
+  write: { name: "Reads and changes it", about: "What run() puts into shared, every tool that uses it finds there." },
+}
+/** Where the shared state stands among the states of the tools: /v1/tools/shared/state, and /tools/shared on the page. */
+export const ALL = "shared"
+export interface Held { keys: number; bytes: number }
+/** `cut`: too long to come along; it is asked for alone. */
+export interface Entry { key: string; bytes: number; at: number; cut?: boolean; value?: unknown }
+export interface StateData { entries: Entry[]; bytes: number; max_bytes: number }
+/** What a try would have changed; a long value is the beginning of its JSON, with … behind it. */
+export interface Kept { set: Record<string, unknown>; gone: string[] }
 /** Whether tools of kind "system" can run, and as whom. */
 export interface SystemState { ready: boolean; why: string | null; user: string }
-/** What a tool may set for its runs; null: no limit, as it is by default. */
+/** What a tool may set for its runs; null: no limit, as it is by default. `usual`: what holds instead where there is always one. */
 export const LIMITS = {
   timeout_s: { name: "Time", unit: "seconds", short: "s", least: 1, whole: true },
   memory_mib: { name: "Memory", unit: "MiB", short: "MiB", least: 64, whole: true },
   cpus: { name: "Processors", unit: "threads", short: "threads", least: 0.1, whole: false },
+  state_mib: { name: "State", unit: "MiB", short: "MiB of state", least: 1, whole: true, usual: 10 },
 } as const
 export type Limit = keyof typeof LIMITS
+export const usual = (k: Limit): number | null => (k === "state_mib" ? LIMITS[k].usual : null)
 const LIMIT_KEYS = Object.keys(LIMITS) as Limit[]
 /** The most that the server lets a tool set. */
 export type Limits = Partial<Record<Limit, number>>
-export interface ToolsData { available: boolean; tools: Tool[]; limits?: Limits; system: SystemState }
+export interface ToolsData { available: boolean; tools: Tool[]; limits?: Limits; system: SystemState; shared?: Held }
 /** An earlier state of an own tool. `deleted`: the tool was taken away with this one. */
-export interface Version extends Pick<Tool, "label" | "description" | "params" | "code" | Limit> { rev: number; at: number; deleted?: boolean; kind: Kind }
-export interface Tried { ok: boolean; result: unknown; stdout: string | null; error: string | null; line: number | null; ms: number }
+export interface Version extends Pick<Tool, "label" | "description" | "params" | "code" | "shared" | Limit> { rev: number; at: number; deleted?: boolean; kind: Kind }
+export interface Tried { ok: boolean; result: unknown; stdout: string | null; error: string | null; line: number | null; ms: number; state?: Kept | null; shared?: Kept | null }
 export interface Run { at: number; name: string; alias: string | null; args: Record<string, unknown>; ok: boolean; ms: number; result: string | null; error: string | null }
 
 export const PREFIX = "internal_", OWN_MAX = 32, PARAMS_MAX = 12, LABEL_MAX = 60, DESCRIPTION_MAX = 1500
@@ -42,7 +60,7 @@ export const KINDS: Record<Kind, { name: string; reach: (user: string) => string
 }
 /** Said wherever a System tool is made. */
 export const systemWarning = (user: string): string => `Anyone who can open this page can run commands on this machine as the low-privilege user ${user}.`
-export const HOW = "run() gets what the model filled in, by name. What it returns is the result; print() goes to the log."
+export const HOW = "run() gets what the model filled in, by name. What it returns is the result; print() goes to the log. What it puts into state, a dict, it finds there the next time."
 /** What the code finds where it runs, for the person and, longer, for the assistant. */
 export const FINDS: Record<Kind, string> = {
   sandbox: "Has numpy, sympy and mpmath.",
@@ -54,16 +72,21 @@ export const FINDS_ALL: Record<Kind, string> = {
     "Programs: fetch URL (a web page as Markdown; --raw for the page itself), curl, wget, git, jq, rg, ffmpeg, node, npm, npx, bun, bunx, uv, uvx, and python.",
 }
 
+/** How state works, for the assistant. */
+export const STATE_HOW = "In run(), state is a dict of this tool's own and shared a dict of all tools together; shared is there only when the tool's field shared is read or write, and with read a run that changes it fails. Keys are texts, values JSON. Read with state.get(key), and change it in place, also inside a value. " +
+  "Changes are kept only when the run ends well; of two runs at once, the later one wins, key by key. State stays over new versions and restarts. It is right for a cache, for what was seen last, and for counters; use the tool's own unless another tool needs the same. " +
+  "It is one for all aliases and chats, so nothing that belongs to one chat or person goes in, and no password or key: whoever opens the page reads it. Take old entries out, it holds only so much (state_mib). A try starts with a copy and keeps nothing."
+
 /* ---- the editor ---- */
 
 /** A parameter while it is typed. `id` keeps its row, `choices` is the text of the field. */
 export interface ParamDraft extends Omit<Param, "choices"> { id: number; choices: string }
 /** `name` without the prefix. */
-export interface ToolDraft { name: string; label: string; description: string; kind: Kind; params: ParamDraft[]; /** As typed; empty: none. */ limits: Record<Limit, string>; code: string }
+export interface ToolDraft { name: string; label: string; description: string; kind: Kind; params: ParamDraft[]; /** As typed; empty: none. */ limits: Record<Limit, string>; shared: Shared; code: string }
 
 const eachLimit = <T,>(f: (k: Limit) => T) => Object.fromEntries(LIMIT_KEYS.map((k) => [k, f(k)])) as Record<Limit, T>
 /** What is sent; a text that is no number stays one, for the server to refuse. */
-export const limitsOf = (d: ToolDraft) => eachLimit((k) => { const text = d.limits[k].trim(); return !text ? null : Number.isFinite(Number(text)) ? Number(text) : text })
+export const limitsOf = (d: ToolDraft) => eachLimit((k) => { const text = d.limits[k].trim(); return !text ? usual(k) : Number.isFinite(Number(text)) ? Number(text) : text })
 /** "30 s, 512 MiB", or "none". */
 export const limitsText = (d: ToolDraft): string => LIMIT_KEYS.filter((k) => d.limits[k].trim()).map((k) => `${d.limits[k].trim()} ${LIMITS[k].short}`).join(", ") || "none"
 
@@ -71,7 +94,7 @@ let ids = 0
 export const paramDraft = (p: Partial<Param> = {}): ParamDraft => ({ id: ++ids, name: p.name ?? "", type: p.type ?? "string", about: p.about ?? "", required: p.required ?? true, choices: (p.choices ?? []).join(", ") })
 export const draftOf = (t?: Partial<Tool> | Version): ToolDraft => ({
   name: t && "name" in t && t.name ? t.name.replace(PREFIX, "") : "", label: t && "name" in t && t.label === t.name ? "" : t?.label ?? "", description: t?.description ?? "", kind: t?.kind === "system" ? "system" : "sandbox",
-  params: (t?.params ?? []).map(paramDraft), limits: eachLimit((k) => String(t?.[k] ?? "")), code: t?.code ?? 'def run():\n    return "Hello"\n',
+  params: (t?.params ?? []).map(paramDraft), limits: eachLimit((k) => (t?.[k] === usual(k) ? "" : String(t?.[k] ?? ""))), shared: t?.shared ?? "none", code: t?.code ?? 'def run():\n    return "Hello"\n',
 })
 const typed = (type: ParamType, text: string): string | number => (type === "integer" || type === "number" ? Number(text) : text)
 export const paramsOf = (d: ToolDraft): Param[] => d.params.map(({ id: _, choices, ...p }) => {
@@ -80,11 +103,14 @@ export const paramsOf = (d: ToolDraft): Param[] => d.params.map(({ id: _, choice
 })
 /** What a save sends: the whole tool. `was`: the entry it was made from, whose switches stay. */
 export const bodyOf = (d: ToolDraft, was?: Tool | null) => ({
-  name: PREFIX + d.name.trim(), label: d.label.trim(), about: was?.about ?? "", kind: d.kind, description: d.description.trim(), params: paramsOf(d), code: d.code, ...limitsOf(d),
+  name: PREFIX + d.name.trim(), label: d.label.trim(), about: was?.about ?? "", kind: d.kind, description: d.description.trim(), params: paramsOf(d), code: d.code, shared: d.shared, ...limitsOf(d),
   enabled: was?.enabled ?? true, default: was?.default ?? false, ...(was?.rev === undefined ? {} : { rev: was.rev }),
 })
-/** What a try sends beside the arguments. */
-export const tryBody = (d: ToolDraft) => ({ kind: d.kind, code: d.code, params: paramsOf(d), ...limitsOf(d) })
+/** What a try sends beside the arguments. `saved`: the tool whose state it begins with; none: an empty one. */
+export const tryBody = (d: ToolDraft, saved?: Tool | null) => ({ ...(saved ? { name: saved.name } : {}), kind: d.kind, code: d.code, params: paramsOf(d), shared: d.shared, ...limitsOf(d) })
+/** The code goes to the shared state, and the tool does not say so. */
+export const lacksShared = (d: ToolDraft): boolean => d.shared === "none" && /\bshared\s*[[.]|\bin\s+shared\b/.test(d.code.replace(/#.*/g, ""))
+export const LACKS_SHARED = "The code uses shared, which the tool does not have so far."
 export const sameDraft = (a: ToolDraft, b: ToolDraft): boolean => JSON.stringify(bodyOf(a)) === JSON.stringify(bodyOf(b))
 /** What the two switches of the list send. */
 export const switchBody = (t: Tool, to: Partial<Pick<Tool, "enabled" | "default">>): Record<string, unknown> => ({ ...(isOwn(t) ? bodyOf(draftOf(t), t) : { enabled: t.enabled, default: t.default }), ...to })
@@ -169,12 +195,13 @@ export function soFar(json: string): Record<string, unknown> | null {
   }
   return null
 }
+export const isShared = (v: unknown): v is Shared => typeof v === "string" && Object.hasOwn(SHARED, v)
 /** The draft with as much of a `tool_write` as has come. */
 export function coming(d: ToolDraft, a: Record<string, unknown>): ToolDraft {
   const text = (k: string, was: string) => (typeof a[k] === "string" ? a[k] : was)
   const params = Array.isArray(a.params) ? (a.params as Partial<Param>[]).filter((p) => typeof p?.name === "string") : null
   return {
-    ...d, name: text("name", d.name).replace(PREFIX, ""), label: text("label", d.label), description: text("description", d.description), code: text("code", ""), kind: a.kind === "system" || a.kind === "sandbox" ? a.kind : d.kind,
+    ...d, name: text("name", d.name).replace(PREFIX, ""), label: text("label", d.label), description: text("description", d.description), code: text("code", ""), kind: a.kind === "system" || a.kind === "sandbox" ? a.kind : d.kind, shared: isShared(a.shared) ? a.shared : d.shared,
     params: params?.map((p, i) => ({ ...paramDraft(), name: String(p.name), about: String(p.about ?? ""), required: p.required !== false, type: p.type && Object.hasOwn(WANTS, p.type) ? p.type : "string", choices: Array.isArray(p.choices) ? p.choices.join(", ") : "", id: -1 - i })) ?? d.params,
   }
 }
@@ -185,11 +212,25 @@ const paramText = (p: Param) => `${p.name}: ${p.type}${p.required ? "" : ", opti
 export interface Difference { label: string; lines: Line[] }
 /** Field by field, with the lines that went and came. */
 export function differences(from: ToolDraft, to: ToolDraft): Difference[] {
-  const text = (d: ToolDraft): [string, string][] => [["Display name", d.label.trim()], ["Kind", KINDS[d.kind].name], ["Description", d.description.trim()], ["Parameters", paramsOf(d).map(paramText).join("\n")], ["Limits", limitsText(d)], ["Code", d.code]]
+  const text = (d: ToolDraft): [string, string][] => [["Display name", d.label.trim()], ["Kind", KINDS[d.kind].name], ["Description", d.description.trim()], ["Parameters", paramsOf(d).map(paramText).join("\n")], ["Shared state", SHARED[d.shared].name], ["Limits", limitsText(d)], ["Code", d.code]]
   const b = text(to)
   // an empty text is no line that went or came
   return text(from).flatMap(([label, was], i) => { const now = b[i][1]; return was === now ? [] : [{ label, lines: diffLines(was, now).filter((l) => !(l.mark === "-" && !was) && !(l.mark === "+" && !now)) }] })
 }
+
+/* ---- what tools keep ---- */
+
+/** A line for each key that a try would have changed. */
+export const keptText = (k: Kept | null | undefined): string => (k ? [...Object.entries(k.set).map(([key, v]) => `${key}: ${typeof v === "string" && v.endsWith("…") ? v : JSON.stringify(v)}`), ...k.gone.map((key) => `${key}: removed`)].join("\n") : "")
+/** Python counts further than JavaScript: a longer whole number would come back rounded. */
+export const isExact = (v: unknown): boolean => (typeof v === "number" ? !Number.isInteger(v) || Number.isSafeInteger(v) : v && typeof v === "object" ? Object.values(v).every(isExact) : true)
+/** A value as it was typed, or what is wrong with it. */
+export function jsonOf(text: string): { value: unknown } | { why: string } {
+  let value: unknown
+  try { value = JSON.parse(text) } catch { return { why: 'This is not JSON. A text stands in quotes: "like this".' } }
+  return isExact(value) ? { value } : { why: "This page cannot save a whole number that long exactly. Put it in quotes, as a text." }
+}
+export const KEY_MAX = 200
 
 /* ---- runs ---- */
 
