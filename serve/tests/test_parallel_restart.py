@@ -65,6 +65,7 @@ class RestartRaces(unittest.TestCase):
         e.slot_busy = [False, False]
         e.slot_held = [0, 0]
         e.slot_epoch = [0, 0]
+        e.reads = []
         e.slot_used = [0.0, 0.0]
         e.slot_order = [0, 1]
         e.slot_owner = {}
@@ -142,6 +143,7 @@ class RestartRaces(unittest.TestCase):
         e.slot_busy = [True, True]
         e.slot_held = [0, 0]
         e.slot_epoch = [0, 0]
+        e.reads = []
         e.slot_used = [1.0, 2.0]   # slot 0 looks older; without refreshed PMATCH slot 0 would be chosen
         e.slot_order = [0, 1]
         e.slot_owner = {}
@@ -210,6 +212,7 @@ class RestartRaces(unittest.TestCase):
         e.slot_busy = [True]
         e.slot_held = [0]
         e.slot_epoch = [0]
+        e.reads = []
         e.slot_drafts = [None]
         e.wlock = threading.Lock()
         e._send = lambda line, **kw: None
@@ -551,6 +554,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e.slot_busy = [False, False]
         e.slot_held = [0, 0]
         e.slot_epoch = [0, 0]
+        e.reads = []
         e.slot_used = [0.0, 0.0]
         e.slot_order = [0, 1]
         e.slot_owner = {}
@@ -641,6 +645,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e.waiting = 0
         e.admitting = 0
         e.wait_lens = []
+        e.reads = []
         e.ctl_epoch = 0
         e.info = {"slot_cache": 1}
         e.slot_busy = [True, False]
@@ -701,6 +706,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
             e.waiting = 0
             e.admitting = 0
             e.wait_lens = []
+            e.reads = []
             e.ctl_epoch = 0
             e._ctl_mode = "batch"
             e._ctl_erred = False
@@ -783,6 +789,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e.waiting = 0
         e.admitting = 0
         e.wait_lens = []
+        e.reads = []
         e.ctl_epoch = 0
         e._yielded = None
         e.proc = SimpleNamespace(poll=lambda: None, stdin=io.StringIO())

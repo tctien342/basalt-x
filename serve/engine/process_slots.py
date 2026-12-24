@@ -182,20 +182,46 @@ class EngineSlots:
 
     YIELD_WAIT_S = 0.3   # so long a background read may take to give way at a chunk's end before it is stopped
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
+    PASSED_MAX_S = 10.0   # a request that has waited this long for the control lines lets no shorter one pass any more
+
+    def _left_to_read(self, ids, n: int, profile: str) -> int:
+        """About how many of a prompt's `n` tokens the engine still has to read: those past the longest start it shares with a prompt
+        read lately on this engine in the same profile (its `ucen` / `lora` / ... keys). An estimate, for the order of the queue only:
+        the engine's own match needs the control lines, which the requests are waiting for. A conversation's next turn counts as the few
+        hundred tokens it adds, not as the 60,000 it holds."""
+        text = ids.text if isinstance(ids, PromptText) else ids
+        with self.slot_cv:
+            known = [t for gen, prof, t in self.reads if gen == self.gen and prof == profile and isinstance(t, str) == isinstance(text, str)]
+        best = 0
+        for t in known:
+            if t[:best + 1] != text[:best + 1]:
+                continue
+            lo, hi = best, min(len(t), len(text))       # the longest common start: whole slices compare far faster than items
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                lo, hi = (mid, hi) if t[lo:mid] == text[lo:mid] else (lo, mid - 1)
+            best = max(best, lo)
+        return max(1, n - n * best // max(1, len(text)))
+
+    def _remember_read(self, ids, profile: str) -> None:
+        """The engine reads this prompt now: `_left_to_read` counts what later ones, whose turn comes after it, share with it (caller
+        holds slot_cv)."""
+        self.reads.append((self.gen, profile, ids.text if isinstance(ids, PromptText) else ids))
 
     def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False, background=None):
-        """Wait for the control lines, yielding None heartbeats; False when cancelled. `after_epoch`: this read gave
-        way. Requests under half its length pass it; longer ones wait for it, so long reads do not take turns.
+        """Wait for the control lines, yielding None heartbeats; False when cancelled. `plen`: the tokens it still has to read
+        (`_left_to_read`), which order the waiting requests. `after_epoch`: this read gave
+        way. Requests with under half as much to read pass it; others wait for it, so long reads do not take turns.
         `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
         lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline.
         A chat request (not `pipe`) that waits while the pipeline has lines written sends `DNOW` once per pipeline: the engine may hold the
         decision lines (its duty-cycle gate beside a chat decode) and runs them now, so `ctl` comes back after one pass, not a gate cycle.
         `background`: a call of the server's own takes no turn while a request of the owner runs, and nobody waits for it, however short."""
         entry = [plen, pipe, int(after_epoch is not None)]
-        joined = False
+        joined, since = False, time.monotonic()
 
         def shorter() -> bool:      # a much shorter request waits (slot_cv held)
-            return any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
+            return time.monotonic() - since < self.PASSED_MAX_S and any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
 
         def gave_way() -> bool:     # a read this request may not pass waits (slot_cv held)
             return not entry[2] and any(e[2] and e[0] < plen * 2 for e in self.wait_lens)
@@ -283,7 +309,7 @@ class EngineSlots:
                     and not getattr(self.admission, "room", None))
 
     def _shorter_waiting(self, plen: int, free: int = 1) -> bool:
-        """A waiting prompt under half this length is worth giving way to, when `free` slots are free (the one it
+        """A waiting prompt with under half as much to read (`plen`: what this one has) is worth giving way to, when `free` slots are free (the one it
         will run in, and the one the read waits in if it holds none yet)."""
         with self.slot_cv:
             return (sum(1 for b in self.slot_busy if not b) >= free and

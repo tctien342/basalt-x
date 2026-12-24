@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import os
 
+import collections
 import json
 import math
 import os
@@ -490,8 +491,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         if "ctl" not in self.__dict__:
             self.waiting = 0                            # requests waiting for ctl
             self.admitting = 0
-            self.wait_lens: list[list] = []             # their [prompt length, whether it is a decision of the pipeline, whether it gave way]
+            self.wait_lens: list[list] = []             # their [tokens left to read, whether it is a decision of the pipeline, whether it gave way]
             self.ctl_epoch = 0                          # times ctl was taken
+            self.reads: collections.deque = collections.deque(maxlen=48)   # (engine process, profile, prompt) read lately: _left_to_read
             self.ctl = threading.Lock()                 # one admission or solo request at a time
             self.pipe: list[dict] = []                  # decisions whose BGEN line is written and block unread, in the order written
             self.pipe_n, self.pipe_gen = 0, 0           # decisions in the pipeline (they share the control lines), and its engine process
