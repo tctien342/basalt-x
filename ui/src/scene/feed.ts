@@ -91,3 +91,9 @@ export function lentBlocks(show: Show | null, before: readonly number[], now: re
   if (show?.card !== "lent") return null
   return before.length === now.length ? before.map((t) => t === 1) : now.map((t) => t !== 0)
 }
+
+/** The n-gram table's row cache for the picture; null when the engine does not count it. */
+export function tableRows(f: Frame): { filled: number; ssd: number } | null {
+  const t = f.table_rows
+  return t && t.room > 0 ? { filled: Math.min(1, t.held / t.room), ssd: t.ssd_share ?? 0 } : null
+}

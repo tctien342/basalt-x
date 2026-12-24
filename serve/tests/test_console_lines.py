@@ -106,6 +106,22 @@ class Lines(unittest.TestCase):
         self.assertEqual(m["routed"], [0, 0, 0, 0])
         self.assertLess(m["recent"][3], 1.0)
 
+    def test_the_table_s_rows(self):
+        clk = Clock()
+        c = ConsoleLines(clock=clk)
+        self.assertIsNone(c.table_rows())
+        self.assertTrue(c.feed("XTABLE 10 1000 90 0 0"))
+        self.assertEqual(c.table_rows(), {"held": 10, "room": 1000, "bytes": 900, "ssd_share": None})
+        clk.t += 1
+        c.feed("XTABLE 40 1000 90 200 30")
+        self.assertEqual(c.table_rows(), {"held": 40, "room": 1000, "bytes": 3600, "ssd_share": 0.15})
+        clk.t += 12
+        self.assertIsNone(c.table_rows()["ssd_share"])                          # nothing asked for lately
+        c.feed("XTABLE 41 1000 90 300 31")
+        self.assertEqual(c.table_rows()["ssd_share"], 0.01)                     # only what came since
+        c.feed("XTABLE 41 x")
+        self.assertEqual(c.table_rows()["held"], 41)
+
     def test_expert_map_is_thread_safe_under_concurrent_xmap_feeds(self):
         c = ConsoleLines()
         c.feed("XMAP experts 8 0123 1,2,3,4")
@@ -234,6 +250,7 @@ class Served(unittest.TestCase):
         eng.console = ConsoleLines()
         eng.console.feed("XSLOT 0 10 30 60 90 10 0 8/10")
         eng.console.feed("XMAP experts 4 0122 1,0,0,3")
+        eng.console.feed("XTABLE 5 10 90 0 0")
         svc = Service(eng, tok, ChatTemplate.from_file(TEMPLATE))
         row = svc.slot_table()[0][0]
         for k in ("started", "path", "prompt_ms"):
@@ -241,6 +258,7 @@ class Served(unittest.TestCase):
         self.assertEqual(row["accept_pos"], [0.8])
         self.assertEqual(row["hit"]["vram"], 0.6)
         self.assertEqual(svc.metrics()["experts_map"]["tier"], [0, 1, 2, 2])
+        self.assertEqual(svc.metrics()["table_rows"]["bytes"], 450)
 
     def test_a_running_slot_shows_its_start_path_and_read_time(self):
         tok = ByteTokenizer()

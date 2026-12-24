@@ -218,6 +218,8 @@ export interface Metrics {
   requests: MetricsRequest[]
   /** The expert cube's sampled experts (Task 3 narrows the renderer side). */
   experts_map: ExpertsMap | null
+  /** The rows of the n-gram table held in RAM, and the share of those asked for lately that the SSD had to read. An engine that does not count them: null. */
+  table_rows?: { held: number; room: number; bytes: number; ssd_share: number | null } | null
   gaps: { engine_start?: number; [key: string]: unknown } | null
   started?: number
   totals?: MetricsTotals

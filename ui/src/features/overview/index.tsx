@@ -256,11 +256,12 @@ function Experts({ frame }: { frame: Frame }) {
 
 function Memory({ frame }: { frame: Frame }) {
   const c = frame.conversation ?? {}, pool = frame.kv_pool, e = frame.engine
-  const disk = isNum(c.disk_budget) && c.disk_budget > 0
+  const t = frame.table_rows, disk = isNum(c.disk_budget) && c.disk_budget > 0
   const rows = [
     ...(pool ? [{ label: "Active conversations", used: pool.used_cells, total: pool.total_cells, text: `${tokens(pool.used_cells)} of ${tokens(pool.total_cells)} tokens`, note: "", cls: "bg-ember" }] : []),
     { label: "Saved in RAM", used: c.bytes, total: isNum(e.conversation_cache_mib) ? e.conversation_cache_mib * 1024 ** 2 : null, text: `${bytes(c.bytes)}${isNum(e.conversation_cache_mib) ? ` of ${bytes(e.conversation_cache_mib * 1024 ** 2)}` : ""}`, note: `${int(c.parked)} chats`, cls: "bg-read" },
     ...(disk ? [{ label: "Saved on disk", used: c.disk_bytes as number, total: c.disk_budget as number, text: `${bytes(c.disk_bytes)} of ${bytes(c.disk_budget)}`, note: `${int(c.disk_files)} files`, cls: "bg-read" }] : []),
+    ...(t && t.room > 0 ? [{ label: "PLE rows in RAM", used: t.held, total: t.room, text: `${bytes(t.bytes)} of ${bytes((t.bytes / Math.max(1, t.held)) * t.room)}`, note: isNum(t.ssd_share) ? `${percent(t.ssd_share, 1)} read from the SSD` : "", cls: "bg-ram" }] : []),
   ]
   return (
     <Panel title="Memory" signal={c.parked} light="var(--read)" className="shrink-0">

@@ -184,6 +184,8 @@ The engine's own figures, which the server asks for with `STATS` once the engine
 - `/metrics` `experts_map`: `total` experts, and for each sampled one `tier` (0 VRAM, 1 peer card, 2 RAM, 3 file: the slowest
   that serves over a quarter of its lookups, with none where most of its experts lie),
   `routed` (decode lookups a second, 0 once nothing runs) and `recent` (its lookups, fading by 0.85 a second).
+- `/metrics` `table_rows`: the n-gram table's rows kept in RAM (`held` of `room`, `bytes`) and `ssd_share`, the share of the rows asked
+  for in the last 10 seconds or so that the SSD had to read; null for an engine that does not count them.
 - `/slots` per slot: `started` (epoch seconds), `path` (the endpoint) and `prompt_ms` (the read time) of the running request;
   for its current or last request `accept_pos` (drafts accepted over offered by draft position) and `accept_hist` (tokens per
   decode window, a sample a second over 60 s); for a model with routed experts `hit`: its windows' lookups split `vram`, `peer`

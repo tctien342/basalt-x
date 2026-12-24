@@ -1033,6 +1033,11 @@ Session::ExpertCounts Session::expert_counts() const {
     return o;
 }
 
+bool Session::table_rows(TableRows& out) const {
+    out.row_bytes = e_.ple_table.row_bytes();
+    return e_.ple_table.row_counts(out.held, out.capacity, out.asked, out.ssd);
+}
+
 std::vector<Session::CardExperts> Session::experts_by_card() const { return e_.cards_experts(); }
 
 bool Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { squares } from "../sketch"
-import { BOWL, LAYERS, lookups, plates, SIDE, waves } from "../training"
+import { BOWL, heldPlates, LAYERS, lookups, plates, SIDE, waves } from "../training"
 
 test("a square of the flat picture has the place of most of its experts and their use", () => {
   const tier = Array.from({ length: 576 }, (_, i) => (i < 36 ? 2 : i % 6 === 0 ? 1 : 0)), all = squares(tier, tier.map(() => 0.5))
@@ -32,4 +32,10 @@ test("the plates stand apart on a bowl under the pipe, look to its middle and co
   expect(all.every(({ at: [x, , z] }) => Math.hypot(x / BOWL.x, z / BOWL.z) > BOWL.hole - 0.01)).toBe(true)
   expect(new Set(all.map((p) => p.id)).size).toBe(all.length)
   }
+})
+test("the plates held in RAM grow with the row cache and leave the last ring to the SSD", () => {
+  const all = plates(), rim = Math.max(...all.map((p) => p.r))
+  expect([heldPlates(0), heldPlates(-1)]).toEqual([0, 0])
+  expect(heldPlates(0.5)).toBeGreaterThan(0); expect(heldPlates(5)).toBe(heldPlates(1))
+  expect(all.filter((p) => p.r === rim).every((p) => p.id >= heldPlates(1))).toBe(true)
 })

@@ -31,6 +31,7 @@ inline constexpr uint32_t PAGE = 4096;
 struct ReaderStats {
     uint64_t requests = 0;        ///< rows asked for
     uint64_t cache_hits = 0;      ///< rows served from the row cache
+    uint64_t ssd_rows = 0;        ///< rows the cache did not have, those read ahead (`issue`'s `ahead`) included
     uint64_t dedup_rows = 0;      ///< rows that shared a page already being read in the same ticket
     uint64_t reads = 0;           ///< SSD read requests issued
     uint64_t bytes = 0;           ///< bytes read from the SSD
@@ -73,7 +74,7 @@ public:
 
     /// Start fetching `n` rows; row i's raw bytes land at `out_raw + row_bytes * i`. `out_raw` must stay valid
     /// until `collect` returns. Out-of-range rows produce zero bytes (the mmap path's behaviour).
-    Ticket issue(const uint32_t* rows, size_t n, uint8_t* out_raw);
+    Ticket issue(const uint32_t* rows, size_t n, uint8_t* out_raw, bool ahead = false);   ///< `ahead`: only to fill the cache, not counted as asked for
 
     /// Block until every row of the ticket is in `out_raw`. Returns false on an I/O error (message in `err`).
     bool collect(Ticket t, std::string& err);
@@ -104,6 +105,9 @@ public:
     void reset_stats();
     uint64_t cache_capacity() const;
     uint64_t cache_size() const;
+    /// Rows held, room for them, rows asked for and rows read from the SSD so far (no copy of the latencies).
+    struct Counts { uint64_t held = 0, capacity = 0, asked = 0, ssd = 0; };
+    Counts counts() const;
 
 private:
     struct Impl;

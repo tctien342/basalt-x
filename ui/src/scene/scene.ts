@@ -21,7 +21,7 @@
  *   colour. The wind stays with the pipe, the training's light with the deck.
  */
 import { BEAM_FS, BEAM_VS, BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, SLOTS, SPOT_FS, SPOT_VS, TABLE_FS, TABLE_VS, THREAD_FS, THREAD_VS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
-import { BOWL, blocks, cells, deck, LAYERS, LENGTH, lookups, pass, plates, SIDE, waves, type Training, type V3 } from "./training"
+import { BOWL, blocks, cells, deck, LAYERS, LENGTH, heldPlates, lookups, pass, plates, SIDE, waves, type Training, type V3 } from "./training"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number }
 export interface SceneData {
@@ -34,6 +34,8 @@ export interface SceneData {
   waking: boolean
   /** The blocks of the card that is lent to the training, while it is. */
   lent: readonly boolean[] | null
+  /** The rows of the n-gram table held in RAM, 0..1 of their room, and the share of the lookups that go to the SSD. Null: the engine does not say. */
+  table: { filled: number; ssd: number } | null
 }
 /** The free area of the canvas to centre the picture in, in pixels. `calm`: behind a page that is read, at half the frames. `snap`: follow at once. */
 export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; snap: boolean }
@@ -134,7 +136,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.to); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0)
   })
 
-  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, lent: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
+  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, lent: null, table: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
   let colours: Record<string, V3> = {}, light = false, hues: number[] = []
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
@@ -150,7 +152,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const theme = () => {
     const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!, css = getComputedStyle(canvas)
     c.canvas.width = c.canvas.height = 1
-    colours = Object.fromEntries(["s0", "s1", "s2", "s3", "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg-3", "bg"].map((n) => {
+    colours = Object.fromEntries(["s0", "s1", "s2", "s3", "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg", "fg-3", "bg"].map((n) => {
       c.fillStyle = css.getPropertyValue(`--${n}`); c.fillRect(0, 0, 1, 1)
       const [r, g, b] = c.getImageData(0, 0, 1, 1).data
       return [n, [r / 255, g / 255, b / 255] as V3]
@@ -192,9 +194,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
   /** The lookups of the slots at work: how old their beams are, which plates still glow. */
   function look(dt: number) {
+    const held = data.table ? heldPlates(data.table.filled) : 0
     const ask = (slot: number, age: number) => {
       if (!count) return
-      const k = Math.floor(random() * PLATES), hue = hues.slice(slot * 3, slot * 3 + 3), b = Math.floor(random() * count)
+      // what is held in RAM is asked of the plates that stand for it; what the SSD has to read comes from the dark ones, in white
+      const ssd = data.table !== null && (held === 0 || random() < data.table.ssd)
+      const k = !data.table ? Math.floor(random() * PLATES) : ssd ? held + Math.floor(random() * (PLATES - held)) : Math.floor(random() * held), hue = ssd ? [...colours.fg] : hues.slice(slot * 3, slot * 3 + 3), b = Math.floor(random() * count)
       hot[k] = 1; plateHue.set(hue, k * 3)
       boltFrom[nextBolt] = k; bolts.set([0, 0, 0, age, ...at[b], ...hue], nextBolt * BOLT)
       nextBolt = (nextBolt + 1) % BOLTS
@@ -227,8 +232,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       for (const w of rings) { const v = w.strong * Math.exp(-(((r - w.r) / 0.075) ** 2)); if (v > lift) { lift = v; crest = w } }
       spot[1] += lift * 0.42; where[id] = spot; platePlace.set(spot, k * 7); platePlace.set(up, k * 7 + 3)
       hot[id] *= Math.exp(-dt * 2.4)
-      for (let n = 0; n < 3; n++) { const base = rest[n] + (crest ? (crest.hue[n] - rest[n]) * Math.min(1, lift * 1.9) : 0); plateState[k * 4 + n] = base + (plateHue[id * 3 + n] - base) * Math.min(1, hot[id] * 1.6) }
-      plateState[k * 4 + 3] = Math.max(0.06 + 0.3 * arm + lift * 0.8, hot[id])
+      for (let n = 0; n < 3; n++) { const own = id < held ? rest[n] + (colours.ram[n] - rest[n]) * 0.6 : rest[n], base = own + (crest ? (crest.hue[n] - own) * Math.min(1, lift * 1.9) : 0); plateState[k * 4 + n] = base + (plateHue[id * 3 + n] - base) * Math.min(1, hot[id] * 1.6) }
+      plateState[k * 4 + 3] = Math.max((!data.table ? 0.06 + 0.3 * arm : id < held ? 0.14 + 0.34 * arm : 0.03 + 0.1 * arm) + lift * 0.8, hot[id])
     })
     boltFrom.forEach((id, i) => bolts.set(where[id], i * BOLT))
   }

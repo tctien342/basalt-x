@@ -555,7 +555,7 @@ void prefetch_mapped_rows(const uint8_t* base, uint64_t n_rows, uint32_t row_byt
     if (m > 0) platform::advise_willneed(addrs, sizes, m);
 }
 
-PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_raw) {
+PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_raw, bool ahead) {
     Impl& m = *impl_;
     if (m.ram_mode) {
         const uint32_t rb = m.row_bytes;
@@ -588,16 +588,17 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
     const uint32_t rb = m.row_bytes;
     for (size_t i = 0; i < n; ++i) {
         uint8_t* dst = out_raw + i * rb;
-        ++m.stats.requests;
+        m.stats.requests += !ahead;
         if (rows[i] >= m.n_rows) {
             std::memset(dst, 0, rb);
             continue;
         }
         if (const uint8_t* hit = m.cache.find(rows[i])) {
             std::memcpy(dst, hit, rb);
-            ++m.stats.cache_hits;
+            m.stats.cache_hits += !ahead;
             continue;
         }
+        ++m.stats.ssd_rows;
         const uint64_t at = m.table_offset + (uint64_t) rows[i] * rb;
         const uint64_t first = at / PAGE * PAGE;
         miss.push_back(Miss{first, (uint32_t) (at - first), rows[i], dst});
@@ -778,6 +779,11 @@ uint64_t PleReader::cache_capacity() const { return impl_->cache.sets * WAYS; }
 uint64_t PleReader::cache_size() const {
     std::lock_guard<std::mutex> lock(impl_->mu);
     return impl_->cache.used;
+}
+PleReader::Counts PleReader::counts() const {
+    const Impl& m = *impl_;
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    return {m.cache.used, m.cache.sets * WAYS, m.stats.requests, m.stats.ssd_rows};
 }
 
 }  // namespace basalt::ngram

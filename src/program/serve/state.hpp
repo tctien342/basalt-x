@@ -243,6 +243,8 @@ public:
     ConsoleStats stats{};
     /// The model's expert counts so far (none for a dense model).
     virtual LookupCounts lookup_counts() { return {}; }
+    /// ModelSession::table_rows, for the XTABLE line
+    virtual bool table_rows(basalt::model::ModelSession::TableRows&) { return false; }
     /// Whether a request in a slot may carry a logit bias (the model applies each slot's own to its windows).
     virtual bool slot_logit_bias() { return false; }
     /// ModelSession::warm_prompt, for the input thread: a decision prompt's table rows read ahead
@@ -279,14 +281,14 @@ public:
     virtual std::vector<CardFacts> card_facts() { return {}; }
     virtual void stats_peer_slots() {}
     virtual basalt::model::ModelSession::KvPoolCells physical_kv_pool() { return {}; }
-    std::string cards_sent_{};
+    std::string cards_sent_{}, table_sent_{};
     /// A decode window of `slot` (see ConsoleStats::window); around a window or a batch round, its lookups.
     void stats_window(int slot, int offered, int accepted, int tokens) {
         stats.window(slot, offered, accepted, tokens);
     }
     void stats_lookups_begin() { stats.lookups_begin(lookup_counts()); }
     void stats_lookups_end() { stats.lookups_end(lookup_counts()); }
-    /// Writes the XSLOT and XMAP lines when due (`force`: now, as a request ends).
+    /// Writes the XSLOT, XMAP and XTABLE lines when due (`force`: now, as a request ends).
     void stats_tick(bool force = false);
     /// Writes the queued gap warning lines and, when due, the XGAP line (decode_gaps.hpp).
     void gaps_flush();

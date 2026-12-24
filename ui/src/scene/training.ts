@@ -72,6 +72,8 @@ const RINGS = Array.from({ length: BOWL.rings }, (_, ring) => {
   for (let k = 1, i = 1; k <= 360; k++) { const to = (way[steps] * k) / 360; while (i < steps && way[i] < to) i++; angles.push(((i - (way[i] - to) / (way[i] - way[i - 1])) / steps) * Math.PI * 2) }
   return { r, angles, many: Math.round(way[steps] / 0.43) }
 })
+/** The plates that stand for the rows held in RAM, from the hole outwards. The last ring stays the SSD's: the table is always larger than its cache. */
+export const heldPlates = (filled: number) => Math.round(Math.min(1, Math.max(0, filled)) * RINGS.slice(0, -1).reduce((n, ring) => n + ring.many, 0))
 export type Plate = { id: number; at: V3; up: V3; r: number; arm: number; near: number }
 /** Where each plate is at a time in seconds, which way it looks (up and towards the middle) and how much it lies in an arm of the galaxy, 0..1.
  * The rings go round slowly, the inner ones faster. From far to near for the place the camera stands at; `id` stays with the plate. */

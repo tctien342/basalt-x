@@ -175,6 +175,7 @@ void weight_slices() {
 }  // namespace
 
 int main() {
+    CHECK(ConsoleStats::table_line(7, 100, 90, 32, 9) == "XTABLE 7 100 90 32 9\n");
     slot_counts();
     timing();
     map_line();

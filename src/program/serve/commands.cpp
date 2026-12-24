@@ -165,6 +165,10 @@ void Runtime::stats_tick(bool force) {
     std::vector<uint32_t> routed;
     if (expert_map(total, homes, routed)) out += ConsoleStats::map_line("experts", total, homes, routed);
     else if (weight_map(total, homes, routed)) out += ConsoleStats::map_line("weights", total, homes, routed);
+    if (basalt::model::ModelSession::TableRows t; table_rows(t)) {
+        std::string line = ConsoleStats::table_line(t.held, t.capacity, t.row_bytes, t.asked, t.ssd);
+        if (line != table_sent_) out += line, table_sent_ = std::move(line);
+    }
     std::string cards;
     for (const CardFacts& c : card_facts()) {
         char bus[32] = {}, gbps[32] = "-";
@@ -406,7 +410,7 @@ Flow Runtime::dispatch() {
         set_asleep(sleep_or_wake(steps, line != "WAKE", line == "SLEEP DEEP") || host_released);
         return Flow::next;
     }
-    if (line == "STATS") {   // the server's console: XSLOT and XMAP lines from now on (console_stats.hpp)
+    if (line == "STATS") {   // the server's console: XSLOT, XMAP and XTABLE lines from now on (console_stats.hpp)
         stats.on = true;
         stats_tick(true);
         if (!batch_on()) stats_peer_slots();

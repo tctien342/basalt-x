@@ -55,6 +55,7 @@ export function world(play: Play, at: At, t: number) {
     slots: [0, 1, 2, 3].map(slot), gaps: null, totals: { prompt: 41_000_000, reused: 37_300_000 },
     requests: Array.from({ length: 9 }, (_, i) => ({ id: `r${i}`, model: "flash-next", prompt_tokens: 24000 + i * 3100, reused: 21000 + i * 2900, prompt_ms: 1500, output_tokens: 700 + i * 90, decode_tok_s: 78 - i, ttft_s: 1.2, time: Date.now() / 1000 - 700 - i * 340 })),
     experts_map: { total: 10240, tier, routed: Array(count).fill(90), recent: Array.from({ length: count }, (_, i) => (asleep ? 0 : noise(i + 40 + (busy ? Math.floor(t / 3) : 0)) ** 2)) },
+    table_rows: { held: 3_300_000, room: 7_864_320, bytes: 297_000_000, ssd_share: busy ? 0.12 : null },
     conversation: { parked: 14, bytes: 9.4 * GIB, disk_bytes: 41 * GIB, disk_budget: 100 * GIB, disk_files: 57 }, kv_pool: { used_cells: 50400, total_cells: 524288 },
     hardware: { cpu: training ? 31 : 12, ram_used: 131 * GIB, ram_total: 220 * GIB, ram_parts: { experts: 60 * GIB }, gpus: [0, 1].map((i) => ({ index: i, util: load[i], mem_used: 21.4 * GIB, mem_total: 24 * GIB, power: load[i] * 3 + 30, power_limit: 320, temp: 40 + load[i] / 3, vram_parts: asleep ? {} : { experts: 14 * GIB, kv: 3 * GIB } })) },
     hardware_static: { cpu_name: "CPU of the fixture", threads: 56, gpus: [{ name: "Card of the fixture" }, { name: "Card of the fixture" }] },

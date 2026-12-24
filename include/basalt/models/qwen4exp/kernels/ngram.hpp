@@ -224,6 +224,10 @@ public:
     /// Capacity of the row cache in rows (0 when there is none).
     uint64_t cache_rows() const;
 
+    /// The row cache's figures for the console (Direct mode): rows held, room for them, rows asked for and read from the SSD
+    /// so far. False without a row cache.
+    bool row_counts(uint64_t& held, uint64_t& capacity, uint64_t& asked, uint64_t& ssd) const;
+
     /// Fault injection (Direct mode): every row read completes no earlier than `us` after issue.
     void set_injected_delay_us(double us);
 

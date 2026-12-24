@@ -8,6 +8,9 @@
         3 file) and its lookups since the last XMAP line.  kind "experts": a cell is a slice of the model's
         (layer, expert) pairs, its home the slowest tier serving over a quarter of its lookups; kind "weights" (a
         dense model): a slice of the layers' weight bytes, its home where most of them live, all counts 0
+    XTABLE <held> <room> <row bytes> <asked> <ssd>
+        the n-gram table's rows: held in RAM, how many fit, a row's bytes, and since the start those asked for and those
+        read from the SSD
     XGAP v=1 enabled=... bar_ms=... now_ms=... start_ms=... counts=... gap_max_ms=... decode_busy_s=...
         decode_tokens=... last=... slots=...
         the decode-gap warnings (src/program/serve/decode_gaps.hpp): the over-bar gap counts by cause, the latest
@@ -22,7 +25,8 @@ import re
 import threading
 import time
 
-LINES = ("XSLOT ", "XMAP ", "XGAP ")
+LINES = ("XSLOT ", "XMAP ", "XTABLE ", "XGAP ")
+TABLE_SPAN_S = 10.0     # the n-gram table's share from the SSD is over the lines of the last seconds
 HISTORY = 60            # seconds of tokens per window kept per slot
 RATE_SPAN_S = 2.0       # the lookup rates are over the lines of the last seconds
 STALE_S = 2.5           # no line for this long: no window runs (a prompt read, or idle), the rates are 0
@@ -63,6 +67,14 @@ def parse_xmap(line: str) -> tuple[str, int, list[int], list[int]] | None:
     except ValueError:
         return None
     return (f[1], total, homes, routed) if len(homes) == len(routed) else None
+
+
+def parse_xtable(line: str) -> dict | None:
+    """An XTABLE line as its figures; None when it is not one."""
+    f = line.split()
+    if len(f) < 6 or f[0] != "XTABLE" or not all(x.isdecimal() for x in f[1:6]):
+        return None
+    return dict(zip(("held", "room", "row_bytes", "asked", "ssd"), map(int, f[1:6])))
 
 
 def parse_xgap(line: str) -> dict | None:
@@ -119,12 +131,13 @@ class ConsoleLines:
         self.per_s: dict[int, collections.deque] = {}       # slot -> (second, d tokens, d windows)
         self.map: dict | None = None
         self.gap: tuple[dict, float] | None = None       # the latest XGAP and the time it was received
+        self.table: collections.deque = collections.deque(maxlen=64)     # (time, an XTABLE line's figures)
         self._expert_totals = {"vram": 0, "peer": 0, "ram": 0, "ssd": 0}
         self._has_expert_lookups = False
         self._accept_pos: list[list[int]] = []           # [accepted, offered] per 0-based draft position
 
     def feed(self, line: str) -> bool:
-        """Take an XSLOT, XMAP or XGAP line; False for any other line."""
+        """Take an XSLOT, XMAP, XTABLE or XGAP line; False for any other line."""
         if not line.startswith(LINES):
             return False
         now = self.clock()
@@ -136,6 +149,11 @@ class ConsoleLines:
             got = parse_xmap(line)
             if got is not None:
                 self._map(*got, now)
+        elif line.startswith("XTABLE "):
+            got = parse_xtable(line)
+            if got is not None:
+                with self.lock:
+                    self.table.append((now, got))
         else:
             got = parse_xgap(line)
             if got is not None:
@@ -240,6 +258,20 @@ class ConsoleLines:
                 out.update(lookups_s=round((d["lookups"] + d["offloaded"]) / span),
                            peer_s=round(d["offloaded"] / span), ram_s=round((d["lookups"] - d["hits"]) / span))
         return out
+
+    def table_rows(self) -> dict | None:
+        """The n-gram table's rows in RAM (`held` of `room`, `bytes` of them), and of those asked for lately the share that
+        came from the SSD: None while none is asked for. None without an XTABLE line."""
+        now = self.clock()
+        with self.lock:
+            lines = list(self.table)
+        if not lines:
+            return None
+        t = lines[-1][1]
+        first = next((x for at, x in reversed(lines[:-1]) if now - at > TABLE_SPAN_S), lines[0][1])
+        asked = t["asked"] - first["asked"] if now - lines[-1][0] <= TABLE_SPAN_S else 0
+        return {"held": t["held"], "room": t["room"], "bytes": t["held"] * t["row_bytes"],
+                "ssd_share": round(min(1.0, max(0, t["ssd"] - first["ssd"]) / asked), 3) if asked > 0 else None}
 
     def expert_map(self) -> dict | None:
         """The map's sample: each expert's home, its lookups a second lately and a count of its recent lookups that

@@ -11,6 +11,10 @@
 //       `total` (layer, expert) pairs, `homes` one digit per cell (core::ExpertHome, the slowest tier serving over a
 //       quarter of its lookups; with none, where most of them lie), `routed` its lookups since the last XMAP line; kind "weights" (a dense model): each
 //       cell a slice of the `total` bytes of the layers' weights, its home where most of them live, `routed` all 0
+//   XTABLE <held> <room> <row bytes> <asked> <ssd>
+//       the rows of the n-gram table: how many are held in RAM, how many fit, a row's bytes, and since the start the rows
+//       asked for and the rows read from the SSD (those read ahead count only here).  Sent when it changed; none for a
+//       model without such a table or with all of it in RAM
 //
 // The expert counts are those of DONE: `lookups` the main card or the CPU served, `hits` the main card's share of
 // them, `offloaded` what a bus copy or another card served, `files` the lookups read from the pack file.  A window
@@ -120,6 +124,11 @@ public:
         for (const uint8_t h : homes) s += (char) ('0' + (h > 9 ? 9 : h));
         s += " ";
         for (size_t i = 0; i < routed.size(); ++i) s += (i ? "," : "") + std::to_string(routed[i]);
+        return s + "\n";
+    }
+    static std::string table_line(uint64_t held, uint64_t room, uint64_t row_bytes, uint64_t asked, uint64_t ssd) {
+        std::string s = "XTABLE";
+        for (const uint64_t v : {held, room, row_bytes, asked, ssd}) s += " " + std::to_string(v);
         return s + "\n";
     }
 
