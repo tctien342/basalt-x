@@ -198,11 +198,6 @@ class EngineBatch:
         def size() -> int:
             return n + len(extra)
 
-        to_read = self._left_to_read(ids, n, adapter)
-
-        def left_to_read() -> int:  # what orders this request among those that wait for the control lines
-            return to_read + len(extra)
-
         def ref() -> str:           # where a GEN line has its ids
             return f"#{handle}" + ("+" + ",".join(str(int(t)) for t in extra) if extra else "")
 
@@ -235,7 +230,7 @@ class EngineBatch:
                 if eff_prompt is not None:
                     self.last["effective_prompt"] = eff_prompt
         by = {"background": background} if background is not None else {}
-        ok = yield from self._take_control(cancel, left_to_read(), **by)
+        ok = yield from self._take_control(cancel, size(), **by)
         if not ok:
             return
         holding, born = True, self.gen                  # born: engine generation holding the control lines
@@ -262,7 +257,7 @@ class EngineBatch:
                     time.sleep(0.05)
             while True:   # loops when a request alone in a slot returns to solo
                 if not holding:
-                    ok = yield from self._take_control(cancel, left_to_read(), **by)
+                    ok = yield from self._take_control(cancel, size(), **by)
                     if not ok:
                         return
                     holding, born = True, self.gen
@@ -297,8 +292,6 @@ class EngineBatch:
                     resume_synced = False
                     self._send(f"{head} {ref()}")
                     self._note_dispatch("SGEN" if solo_slot is not None else "GEN", solo_slot)
-                    with self.slot_cv:
-                        self._remember_read(ids, adapter)
                     if stamps is not None:                  # a solo run reads the prompt at once
                         stamps.setdefault("admitted", time.time())
                     run0, run_size, yield_sent = len(out), size(), False
@@ -320,7 +313,7 @@ class EngineBatch:
                             yield t
                         if x is None:                       # heartbeat
                             if (not yield_sent and not out and can_yield() and yields < self.YIELDS_MAX and
-                                    self._shorter_waiting(left_to_read(), 2 if solo_slot is None else 1)):
+                                    self._shorter_waiting(size(), 2 if solo_slot is None else 1)):
                                 if solo_slot is None:
                                     with self.slot_cv:      # slot the partial read will wait in
                                         yield_meets = meets()
@@ -411,14 +404,14 @@ class EngineBatch:
                                     self.slot_cv.wait(timeout=0.25 if self.admission.room else 10.0)
                             if refresh:
                                 if not holding:
-                                    ok = yield from self._take_control(cancel, left_to_read(), **by)
+                                    ok = yield from self._take_control(cancel, size(), **by)
                                     if not ok:
                                         return
                                     holding, born = True, self.gen
                                 attach()
                                 continue
                         if not holding:                         # waited for the slot: take the control lines again
-                            ok = yield from self._take_control(cancel, left_to_read(), **by)
+                            ok = yield from self._take_control(cancel, size(), **by)
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -438,7 +431,7 @@ class EngineBatch:
                                 ctl_epoch = self.ctl_epoch
                             if background is not None and not (yield from self._stand_still(background, cancel)):
                                 return
-                            ok = yield from self._take_control(cancel, left_to_read(), after_epoch=ctl_epoch, **by)
+                            ok = yield from self._take_control(cancel, size(), after_epoch=ctl_epoch, **by)
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -479,7 +472,6 @@ class EngineBatch:
                             self.slot_thread[slot] = threading.get_ident()
                             self._send(f"{head} {ref()}")
                             self._note_dispatch("BGEN", slot)
-                            self._remember_read(ids, adapter)
                         # admitted from here, unless the KV pool sends it back to wait (below)
                         stamped = stamps is not None and "admitted" not in stamps
                         if stamped:
@@ -491,7 +483,7 @@ class EngineBatch:
 
                         def ask_yield():    # a shorter request waits: the read gives way at its next chunk boundary
                             nonlocal asked
-                            if (not asked and can_yield() and (yields < self.YIELDS_MAX and self._shorter_waiting(left_to_read()) or
+                            if (not asked and can_yield() and (yields < self.YIELDS_MAX and self._shorter_waiting(size()) or
                                                                background is not None and background.waits())):
                                 asked = True
                                 self._send(f"BYIELD {slot}")
@@ -539,7 +531,7 @@ class EngineBatch:
                             holding = False
                             if not (yield from self._stand_still(background, cancel)):
                                 return
-                            ok = yield from self._take_control(cancel, left_to_read(), **by)
+                            ok = yield from self._take_control(cancel, size(), **by)
                             if not ok:
                                 return
                             holding, born = True, self.gen

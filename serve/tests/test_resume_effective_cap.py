@@ -204,7 +204,6 @@ def _bare_process_engine(batch=0, max_context=CTX):
         eng.slot_q = [queue.Queue() for _ in range(batch)]
         eng.slot_ends = 0
         eng.wait_lens = []
-        eng.reads = []
         eng._waiting_sizes = {}
         eng.admission = AdmissionQueue()
         eng._may_go_solo = lambda rem, again, emb: False

@@ -13,7 +13,6 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from serve.prompt import PromptText
 from serve.frontend import ChatTemplate
 from serve.engine.process import ProcessEngine
 from serve.handler import serve
@@ -814,54 +813,6 @@ class ParallelService(ParallelCase):
         # a longer read that gave way lets one under half its length pass, also when that one gave way itself
         self.assertEqual(self.control_order([("gave way", 2800, True), ("half", 1200, True), ("new", 1300, False)]),
                          ["half", "new", "gave way"])
-
-    def test_the_queue_counts_what_is_left_to_read(self):
-        """A conversation's next turn waits as the little it adds, not as all it holds: it goes ahead of a new prompt that is shorter as
-        a whole but has more to read. Another profile's reads and an engine that ended count for nothing."""
-        self.start(2)
-        e = self.engine
-        turn = "word " * 3000
-        self.assertEqual(e._left_to_read(PromptText(None, turn), 3000, ""), 3000)
-        with e.slot_cv:
-            e._remember_read(PromptText(None, turn), "")
-        longer = PromptText(None, turn + "more " * 100)
-        left = e._left_to_read(longer, 3100, "")
-        self.assertTrue(95 <= left <= 105, left)
-        self.assertEqual(e._left_to_read(longer, 3100, " lora=1"), 3100)
-        self.assertEqual(e._left_to_read(list(range(50)), 50, ""), 50)          # ids are not compared with a text
-        self.assertEqual(self.control_order([("new", 1000, False), ("next turn", left, False)]), ["next turn", "new"])
-        e.gen += 1
-        self.assertEqual(e._left_to_read(longer, 3100, ""), 3100)
-        e.gen -= 1
-
-    def test_a_request_is_not_passed_for_ever(self):
-        self.start(2)
-        self.engine.PASSED_MAX_S = 0.0
-        with self.engine.slot_cv:
-            self.engine.wait_lens.append([1, False, 0])          # a shorter one that never goes
-        self.assertEqual(list(self.engine._take_control(threading.Event(), 1000)), [])
-        self.engine._release_control()
-        self.engine.wait_lens.clear()
-
-    def test_the_next_turn_passes_a_new_prompt_end_to_end(self):
-        """While the control lines are held a new prompt of 1,000 tokens and then the next turn of a 3,000-token conversation arrive."""
-        self.start(3)
-        first = "long " * 600
-        self.chat(first)
-        n0 = len(self.log.read_text().splitlines())
-        texts = ["new " * 250, first + "and go on"]
-        out = []
-        ths = [threading.Thread(target=lambda t=t: out.append(self.chat(t))) for t in texts]
-        with self.engine.ctl:
-            for th in ths:
-                th.start()
-                time.sleep(0.2)
-        for th in ths:
-            th.join(30)
-        self.assertEqual(len(out), 2)
-        sizes = [int(x.split()[2]) if x.startswith("BGEN") else int(x.split()[1]) for x in self.log.read_text().splitlines()[n0:]
-                 if x.startswith(("BGEN", "GEN"))]
-        self.assertGreater(sizes[0], sizes[1], sizes)
 
     def test_a_request_waiting_for_a_slot_leaves_the_control_lines(self):
         """Every slot is taken: the request waits for one without holding the control lines (a read that gave way
