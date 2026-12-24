@@ -154,6 +154,13 @@ bool SessionRuntime::read_window_ready() {
     return prompt_read_queue(in_lines, bs);
 }
 
+// (a slot that waits for a read's loan asks again between two chunks: the loan cannot come back inside one)
+bool SessionRuntime::batch_can_run() {
+    for (int b = 0; b < (int) bs.size(); ++b)
+        if (bs[(size_t) b].active && !bs[(size_t) b].swapped && slot_ready(b)) return true;
+    return false;
+}
+
 // VRAM <mib>: the session leaves that much free from now on; VRAM alone: the start's reserve.  One reply line.
 bool SessionRuntime::vram_command(const std::string& cmd, std::string& e, bool, std::string* reply) {
     char* end = nullptr;

@@ -317,7 +317,8 @@ Flow SessionRequest::read_to(int64_t to) {
                     static const bool slice_log = basalt::core::exp_flag("slice_log", 0) != 0;   // q4n-overlap
                     const auto w0 = Clock::now();
                     int wins = 0;
-                    if (!prompt_decode_windows(start, [&] { return rt_.read_window_ready(); },
+                    // (slots that all wait for the loan ask once: more rounds would only spin)
+                    if (!prompt_decode_windows(start, [&, first = true]() mutable { return (std::exchange(first, false) || rt_.batch_can_run()) && rt_.read_window_ready(); },
                                                [&] { ++wins; return rt_.next_batch_window(); },
                                                rt_.session().prefill_decode_share_pct())) return Flow::error;
                     const auto w1 = Clock::now();
@@ -364,6 +365,11 @@ Flow SessionRequest::read_to(int64_t to) {
 // slots go on decoding and the chunk takes what the card has left. The chunk and the windows share no scratch and no
 // session, so every row's bits are those of the same work run alone. `failed`: a window failed (its ERR is out).
 basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest& pr, bool& failed) {
+    // slots that wait for the loan ask before the chunk starts: inside it the loan cannot come back
+    if (rt_.pool_waiting() > 0 && !rt_.batch_can_run() && rt_.read_window_ready() && !rt_.next_batch_window()) {
+        failed = true;
+        return {};
+    }
     basalt::model::ModelSession& ses = rt_.session();
     basalt::model::PrefillRequest req = pr;
     std::atomic<int64_t> reached{-1};
@@ -397,7 +403,7 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     basalt::model::beside_waiting().store(false);
     while (!done.load(std::memory_order_acquire)) {
         if (basalt::model::beside_free().load(std::memory_order_acquire)) {   // unpaced (model/beside.hpp): a window whenever one is ready
-            if (!failed && rt_.read_window_ready() && !basalt::model::beside_want().load(std::memory_order_acquire)) {
+            if (!failed && rt_.batch_can_run() && rt_.read_window_ready() && !basalt::model::beside_want().load(std::memory_order_acquire)) {
                 const std::lock_guard<std::mutex> lk(basalt::model::beside_mutex());
                 if (!rt_.next_batch_window()) failed = true;
                 basalt::core::progress_beat();
@@ -406,7 +412,7 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
             }
             continue;
         }
-        if (!failed && rt_.read_window_ready()) {
+        if (!failed && rt_.batch_can_run() && rt_.read_window_ready()) {
             // the next round once the chunk has spent most of this step's share (or waits for credit): its last slices
             // overlap the round
             if (!basalt::model::beside_waiting().load(std::memory_order_acquire) &&

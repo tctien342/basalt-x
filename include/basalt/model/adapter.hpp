@@ -561,6 +561,9 @@ public:
     /// grows reaches the whole context while the pool has room. Backs the cells of `positions` positions: Refused, with
     /// nothing changed, when the pool is short. A session whose caches are its own, sized at start, has them already.
     virtual Result kv_back(int64_t positions) { (void) positions; return {}; }
+    /// The last kv_back was refused because a prompt read borrows the memory the cells would come from: nothing is short, the
+    /// same call goes through once the read gave it back. No other conversation has to leave for it.
+    virtual bool kv_held_by_read() const { return false; }
     /// Gives the pool back the cells past `positions` (0: the conversation left the card).
     virtual void kv_trim(int64_t positions) { (void) positions; }
     /// The pool's figures for the log, empty without a pool: its bytes, what is free and what this session backs.

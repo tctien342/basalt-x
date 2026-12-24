@@ -99,6 +99,7 @@ public:
 
     // the cells and the running state
     basalt::model::Result kv_back(int64_t positions) override;
+    bool kv_held_by_read() const override;
     void kv_trim(int64_t positions) override;
     std::string kv_pool_line() const override;
     KvPoolCells physical_kv_pool() const override;

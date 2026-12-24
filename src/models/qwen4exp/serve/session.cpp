@@ -652,6 +652,8 @@ void Session::set_quality_mode(int mode) {
 
 Result Session::kv_back(int64_t positions) { return e_.slot_kv_back(b_, positions); }
 
+bool Session::kv_held_by_read() const { return e_.kv_read_holds; }
+
 void Session::kv_trim(int64_t positions) {
     if (positions == 0) {
         clear_drawn();

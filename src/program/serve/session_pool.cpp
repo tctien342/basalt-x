@@ -253,7 +253,7 @@ basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool s
     basalt::model::Result r = s.kv_back(positions);
     // (not while a chunk reads beside the windows: the cache's regrow moves experts its layers read, model/beside.hpp)
     if (r.ok() && yielded && !basalt::model::beside_reading().load(std::memory_order_acquire)) s.kv_room_take();
-    if (r.status != basalt::model::Status::Refused) return r;
+    if (r.status != basalt::model::Status::Refused || s.kv_held_by_read()) return r;
     bool noted = false;
     for (const auto& idle : pool_idle(b, solo)) {
         if (!noted)

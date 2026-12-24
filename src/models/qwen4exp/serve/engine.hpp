@@ -630,6 +630,11 @@ private:
     bool move_routed_below(int64_t first, const char* why, std::string& e,
                            const std::vector<serve_loans::LentEntry>* lent_out = nullptr);
     bool kv_drain(std::string& e);
+    /// A prompt read's loan lies in the cache's tail: the tail cannot give memory until it is back. Sets kv_short and
+    /// kv_read_holds (the caller waits, as for any refused fit); false, nothing set, without a loan.
+    bool kv_loan_refuses(std::string& e);
+    bool kv_read_holds = false;   ///< the last fit was refused for a read's loan
+    void sparse_cells_ahead();    ///< before a read borrows the tail: cells for what the running slots write meanwhile
     /// Waits until no staged window is open (see pipe_gate_). On the serving thread it also clears pipe_ok_.
     bool pipe_land(std::string& e);
     /// The batch's second chain gives its device memory and its reserve back, so the elastic KV takes it (one-way: the

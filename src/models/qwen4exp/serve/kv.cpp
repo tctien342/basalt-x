@@ -278,6 +278,15 @@ bool Engine::pipe_land(std::string& e) {
     return false;
 }
 
+bool Engine::kv_loan_refuses(std::string& e) {
+    bool out = false;
+    for (const PfPart& p : pf_parts) out = out || !p.lent.empty();
+    if (!out) return false;
+    kv_short = kv_read_holds = true;
+    e = "elastic KV: a prompt read borrows the expert cache's tail";
+    return true;
+}
+
 bool Engine::kv_drain(std::string& e) {
     const basalt::core::OnDevice on0(home_dev());   // (the callers may be on a stage's device: this drain is CUDA0's)
     // the last window's batch commit lands before the cells move (its later stages launch at the settle)
@@ -549,7 +558,7 @@ bool Engine::kv_fit(basalt::core::SessionState& s, int64_t cells, std::string& e
 
 bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_t cells, std::string& e, bool shrink, int64_t min_cells) {
     basalt::core::ExpertCache& xc = *sd.cache;
-    kv_short = false;
+    kv_short = kv_read_holds = false;
     if (kv_floor <= 0 && !(slot_lend_on && !s.kv_extra.empty())) return true;   // (a lent slot's range comes out of the cache's tail too)
     cells = std::min<int64_t>(o.batch > 0 ? cells : std::max<int64_t>(cells, kv_floor), s.max_cells);   // (a pool slot: what it asks)
     if (basalt::core::session_kv_grow_bytes(s, cells) == 0) return true;
@@ -656,6 +665,7 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
         if (!shrink || !xc.segmented() || shrink_pass >= 16) return fail_room();
         // new cells map beside the work in flight; only a cache that gives its tail waits for it (the exchanges write the tail)
         if (!drained) {
+            if (kv_loan_refuses(e)) return false;
             if (!kv_drain(e)) return false;
             drained = true;
             std::string ge;
@@ -803,7 +813,7 @@ bool Engine::graph_room(uint64_t bytes, std::string& e, const char* what, const 
 bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, const char* what,
                                 const basalt::core::SessionState* self, int64_t keep_free, int64_t cut) {
     basalt::core::ExpertCache& xc = *sd.cache;
-    kv_short = false;
+    kv_short = kv_read_holds = false;
     if (kv_floor <= 0) return true;
     // the side's own card, so the free memory read is that card's (side 0 is CUDA0)
     std::optional<basalt::core::OnDevice> dev_on;
@@ -829,6 +839,7 @@ bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, c
             std::to_string(others) + " other slots (" + std::to_string(room >> 20) + " MiB free above the reserve)";
         return false;
     }
+    if (kv_loan_refuses(e)) return false;
     if (!kv_drain(e)) return false;
     std::string ge;
     if (pipe_give_back(ge)) {   // chain B's memory is free now: the room is read again

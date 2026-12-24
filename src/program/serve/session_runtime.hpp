@@ -67,6 +67,7 @@ public:
     void print_info() override;
     bool prompt_window_ready();
     bool read_window_ready();
+    bool batch_can_run();   ///< a running slot does not wait for the KV pool
     bool next_batch_window() override;
     // settings.cpp
     void live_settings(std::vector<basalt::model::LiveSetting>& out) override;

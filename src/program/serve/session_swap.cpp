@@ -46,7 +46,7 @@ basalt::model::Result SessionRuntime::preempt_for(int b, int64_t positions, basa
             longest = std::max(longest, bs[(size_t) i].p);
         }
     basalt::model::Result r = std::move(refused);
-    if (order.empty() || positions <= longest) return r;
+    if (order.empty() || positions <= longest || sessions_[(size_t) b]->kv_held_by_read()) return r;
     std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return bs[(size_t) x].t0 > bs[(size_t) y].t0; });
     for (const int y : order) {
         if (!swap_out(y)) continue;
@@ -135,6 +135,7 @@ bool SessionRuntime::next_batch_window() {
     std::vector<uint8_t> was = std::move(pool_ready_);
     pool_ready_.assign(bs.size(), 1);
     int ready = 0, newest = -1;
+    bool read_holds = false;   // a slot waits for a read's loan only: nothing leaves for it and it is never ended
     for (const int b : order) {
         if (pipeline_slot_inflight(b)) {   // already backed before stage 0 and currently running on card 1
             ++ready;
@@ -148,8 +149,10 @@ bool SessionRuntime::next_batch_window() {
         }
         const int64_t want = std::min<int64_t>(sl.p + sessions_[(size_t) b]->max_window(), o.max_context);
         basalt::model::Result r = pool_back(b, want, true);
+        const bool held_by_read = r.status == basalt::model::Status::Refused && sessions_[(size_t) b]->kv_held_by_read();
+        read_holds = read_holds || held_by_read;
         // swap preemption: the newest running slot (younger than this one) gives its pages back, until this one fits
-        for (auto it = order.rbegin(); r.status == basalt::model::Status::Refused && it != order.rend() && *it != b; ++it) {
+        for (auto it = order.rbegin(); !held_by_read && r.status == basalt::model::Status::Refused && it != order.rend() && *it != b; ++it) {
             const BSlot& y = bs[(size_t) *it];
             if (!y.active || y.swapped) continue;
             // a job in flight on the split pipeline lands before a running slot gives its pages up: the job may hold that slot
@@ -183,6 +186,7 @@ bool SessionRuntime::next_batch_window() {
                                        r.message.c_str());
     }
     if (ready == 0 && newest >= 0 && disk.writing_here()) return true;   // beside a write: its end may make room
+    if (ready == 0 && read_holds) return true;   // the read's end gives the room back
     if (ready == 0 && newest >= 0) {
         basalt::log::warn("basalt serve", "KV pool: every running slot waits for room; slot %d's request ends at %lld positions",
                           newest, (long long) bs[(size_t) newest].p);

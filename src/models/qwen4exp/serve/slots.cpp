@@ -717,7 +717,24 @@ void Engine::trims_due_apply() {
     }
 }
 
+// --exp slot_sparse=1: a slot that writes beside a read maps its pooled keys as it grows, out of the cache's tail, which the
+// read borrows. A few MiB up front let it write on; a slot that passes them all the same waits for the loan (kv_loan_refuses).
+void Engine::sparse_cells_ahead() {
+    static const int64_t ahead = basalt::core::exp_flag("slot_ahead", 4096);
+    if (ahead <= 0 || !slot_lend_on || bslot_ss.empty()) return;
+    for (int b = 1; b < (int) bslot_ss[0].size(); ++b) {
+        basalt::core::SessionState& u = slot_state(b);
+        if (u.kv_group == nullptr || !u.host_lease || slot_lent(b)) continue;
+        const int64_t written = (int64_t) u.host_lease->pages().size() * basalt::core::SharedKvPages::cells_per_page;
+        const int64_t held = basalt::core::session_kv_cells(u);
+        const int64_t want = cells_needed(u, std::min<int64_t>(written + ahead, u.max_cells));
+        if (written == 0 || held == 0 || want <= held) continue;
+        if (std::string e; !kv_fit(u, want, e, true, held) && !kv_short) basalt::log::warn("basalt serve", "%s", e.c_str());
+    }
+}
+
 void Engine::room_take_before_read() {
+    sparse_cells_ahead();
     static const bool defer = basalt::core::exp_flag("defer_room", 0) != 0;
     // the read lends the cache's top slots: a regrow now would refill exactly those slots and the loan would take them
     // again; regrow_due_ stays as the trim left it, and the serving rounds regrow (stepped while a slot decodes)
