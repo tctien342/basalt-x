@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { cleanup, renderHook } from "@testing-library/react"
 
-import { draftOf, type Tool, type ToolDraft, type Tried } from "@/features/tools/domain"
+import { bodyOf, draftOf, type Tool, type ToolDraft, type Tried } from "@/features/tools/domain"
 import { useOpenPage } from "@/features/script/open"
 import { own, toolsServer } from "../../../../dev/tools-server"
 import { doubt } from "../permit"
@@ -39,7 +39,7 @@ const SLUG = own({ name: "internal_slug", kind: "sandbox", rev: 1, params: [], c
 test("reads the open tool, and says so when none is open", async () => {
   expect((await run("tool_read")).result.error).toBeTruthy()
   page(own())
-  expect((await run("tool_read")).result).toMatchObject({ name: "internal_price", kind: "system", timeout_s: 15, saved: true, problems: [] })
+  expect((await run("tool_read")).result).toMatchObject({ name: "internal_price", kind: "system", limits: "15 s", saved: true, problems: [] })
   expect(openNote()).toContain("tool_read")
 })
 
@@ -49,6 +49,9 @@ test("a change goes into the editor only: nothing is sent", async () => {
   expect([result.ok, cards.length, sent.length, draft.code.includes("timeout=20")]).toEqual([true, 0, 0, true])
   expect((await run("tool_write", { old: "nowhere", new: "x" })).result.error).toContain("0 times")
   expect((await run("tool_write", { name: "internal_other" })).result.error).toContain("keeps its name")
+  await run("tool_write", { timeout_s: null, memory_mib: 512, cpus: 1.5 })
+  expect(bodyOf(draft)).toMatchObject({ timeout_s: null, memory_mib: 512, cpus: 1.5 })
+  expect((await run("tool_write", { code: "def run(symbol, other):\n    return 1\n" })).result.problems).toEqual(["The code needs other, which is not in this list.", "The code does not take days."])
 })
 
 test("System code runs only after a yes, which Ask and Auto both ask for; the card shows the code", async () => {

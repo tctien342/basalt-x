@@ -11,8 +11,9 @@ export type Values = Record<string, Value>
 export interface OpenField { label: string; value: Value; choices?: string[]; optional?: boolean; min?: number; max?: number }
 /** The editor of a tool of the server's (features/tools). `saved`: the entry it was made from; `waits`: a change of the chat's that the user has not taken yet. */
 export interface OpenTool {
-  draft: ToolDraft; saved: Tool | null; system: SystemState; waits: boolean; /** Of the code as it stands. */ tried: Tried | null
+  draft: ToolDraft; saved: Tool | null; system: SystemState; waits: boolean; /** Of the code as it stands. */ tried: (Tried & { args?: Record<string, unknown> }) | null
   /** Puts a changed draft into the editor, marked. */ change(to: ToolDraft): void
+  /** The arguments of a `tool_write` while they are written, not all there yet; null: it is over. */ arriving?(json: string | null): void
   /** The next two show on the page what the chat did with a draft. */ showTry(of: ToolDraft, args: Record<string, unknown>, got: Tried): void; showSaved(of: ToolDraft, tool: Tool): void
 }
 /** `name`: what it is, in plain words. `change` makes the change on the page and throws why not; `showScript` opens the editor. */

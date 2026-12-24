@@ -6,7 +6,7 @@ import { cn } from "cn"
 
 import { besideSeat } from "@/components/ui/beside"
 import { Orb } from "./orb"
-import { chatStatus, ORB_WORDS, orbState, type OrbState } from "./status"
+import { chatStatus, ORB_WORDS, orbState, quickChat, type OrbState } from "./status"
 
 const QuickPanel = lazy(() => import("./panel"))
 
@@ -20,6 +20,8 @@ export function QuickChat() {
   const onChat = useLocation().pathname === "/chat"
   const [open, setOpen] = useState(false), [said, setSaid] = useState("")
   const button = useRef<HTMLButtonElement>(null), before = useRef(state)
+  const press = useSyncExternalStore(quickChat.subscribe, quickChat.get), [seen, setSeen] = useState(press)
+  if (press !== seen) { setSeen(press); setOpen(true); setSaid("") }
   if (open && onChat) setOpen(false)
   useEffect(() => {
     const was = before.current

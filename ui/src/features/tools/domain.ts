@@ -5,7 +5,7 @@ export type Kind = "sandbox" | "system"
 export type ParamType = "string" | "integer" | "number" | "boolean"
 export interface Param { name: string; type: ParamType; about: string; required: boolean; choices: (string | number)[] | null }
 export interface LastRun { at: number; ok: boolean; ms: number }
-export interface Tool {
+export interface Tool extends Partial<Record<Limit, number | null>> {
   name: string; label: string; about: string; kind: "builtin" | Kind
   available: boolean; /** Why it is not available. */ why: string | null
   /** Off: no alias has it. */ enabled: boolean
@@ -13,15 +13,23 @@ export interface Tool {
   /** Where it is on now. */ aliases: string[]
   /** Sends text to a server outside the local network. */ leaves: boolean
   /* own tools only */
-  description?: string; params?: Param[]; code?: string; timeout_s?: number; rev?: number; updated?: number; last?: LastRun | null
+  description?: string; params?: Param[]; code?: string; rev?: number; updated?: number; last?: LastRun | null
 }
 /** Whether tools of kind "system" can run, and as whom. */
 export interface SystemState { ready: boolean; why: string | null; user: string }
-/** The longest run the server allows, in seconds; the sandbox may have a shorter one. */
-export interface Limits { timeout_s?: number; sandbox_timeout_s?: number | null }
+/** What a tool may set for its runs; null: no limit, as it is by default. */
+export const LIMITS = {
+  timeout_s: { name: "Time", unit: "seconds", short: "s", least: 1, whole: true },
+  memory_mib: { name: "Memory", unit: "MiB", short: "MiB", least: 64, whole: true },
+  cpus: { name: "Processors", unit: "threads", short: "threads", least: 0.1, whole: false },
+} as const
+export type Limit = keyof typeof LIMITS
+const LIMIT_KEYS = Object.keys(LIMITS) as Limit[]
+/** The most that the server lets a tool set. */
+export type Limits = Partial<Record<Limit, number>>
 export interface ToolsData { available: boolean; tools: Tool[]; limits?: Limits; system: SystemState }
 /** An earlier state of an own tool. `deleted`: the tool was taken away with this one. */
-export interface Version extends Pick<Tool, "label" | "description" | "params" | "code" | "timeout_s"> { rev: number; at: number; deleted?: boolean; kind: Kind }
+export interface Version extends Pick<Tool, "label" | "description" | "params" | "code" | Limit> { rev: number; at: number; deleted?: boolean; kind: Kind }
 export interface Tried { ok: boolean; result: unknown; stdout: string | null; error: string | null; line: number | null; ms: number }
 export interface Run { at: number; name: string; alias: string | null; args: Record<string, unknown>; ok: boolean; ms: number; result: string | null; error: string | null }
 
@@ -34,9 +42,16 @@ export const KINDS: Record<Kind, { name: string; reach: (user: string) => string
 }
 /** Said wherever a System tool is made. */
 export const systemWarning = (user: string): string => `Anyone who can open this page can run commands on this machine as the low-privilege user ${user}.`
-export const HOW: Record<Kind, string> = {
-  sandbox: "run() gets the parameters by their names. What it returns, a text or anything JSON can hold, is the result; print() goes to the log.",
-  system: "run() gets the parameters by their names. What it returns, a text or anything JSON can hold, is the result; print() goes to the log. sh(cmd, timeout=10) runs a command, given as a list or as a line for bash, and returns an object with out, err and code.",
+export const HOW = "run() gets what the model filled in, by name. What it returns is the result; print() goes to the log."
+/** What the code finds where it runs, for the person and, longer, for the assistant. */
+export const FINDS: Record<Kind, string> = {
+  sandbox: "Has numpy, sympy and mpmath.",
+  system: "sh(cmd) runs a command and gives out, err and code. It finds fetch (a web page as text), curl, git, jq, rg, ffmpeg, node, bun and uv.",
+}
+export const FINDS_ALL: Record<Kind, string> = {
+  sandbox: "Python with its standard library, numpy, sympy and mpmath. No network, no files, no sh().",
+  system: "Python with its standard library, requests and yaml, the network, and sh(cmd, timeout=None): cmd is a list (use one whenever a parameter goes into it) or a line for bash; it returns an object with out, err and code and does not raise when a command fails, so check code. " +
+    "Programs: fetch URL (a web page as Markdown; --raw for the page itself), curl, wget, git, jq, rg, ffmpeg, node, npm, npx, bun, bunx, uv, uvx, and python, another Python than the one run() is in, which has requests, httpx, beautifulsoup4, lxml, trafilatura and pyyaml: sh([\"python\", \"-c\", code, argument]).",
 }
 
 /* ---- the editor ---- */
@@ -44,13 +59,19 @@ export const HOW: Record<Kind, string> = {
 /** A parameter while it is typed. `id` keeps its row, `choices` is the text of the field. */
 export interface ParamDraft extends Omit<Param, "choices"> { id: number; choices: string }
 /** `name` without the prefix. */
-export interface ToolDraft { name: string; label: string; description: string; kind: Kind; params: ParamDraft[]; timeout: string; code: string }
+export interface ToolDraft { name: string; label: string; description: string; kind: Kind; params: ParamDraft[]; /** As typed; empty: none. */ limits: Record<Limit, string>; code: string }
+
+const eachLimit = <T,>(f: (k: Limit) => T) => Object.fromEntries(LIMIT_KEYS.map((k) => [k, f(k)])) as Record<Limit, T>
+/** What is sent; a text that is no number stays one, for the server to refuse. */
+export const limitsOf = (d: ToolDraft) => eachLimit((k) => { const text = d.limits[k].trim(); return !text ? null : Number.isFinite(Number(text)) ? Number(text) : text })
+/** "30 s, 512 MiB", or "none". */
+export const limitsText = (d: ToolDraft): string => LIMIT_KEYS.filter((k) => d.limits[k].trim()).map((k) => `${d.limits[k].trim()} ${LIMITS[k].short}`).join(", ") || "none"
 
 let ids = 0
 export const paramDraft = (p: Partial<Param> = {}): ParamDraft => ({ id: ++ids, name: p.name ?? "", type: p.type ?? "string", about: p.about ?? "", required: p.required ?? true, choices: (p.choices ?? []).join(", ") })
 export const draftOf = (t?: Partial<Tool> | Version): ToolDraft => ({
   name: t && "name" in t && t.name ? t.name.replace(PREFIX, "") : "", label: t && "name" in t && t.label === t.name ? "" : t?.label ?? "", description: t?.description ?? "", kind: t?.kind === "system" ? "system" : "sandbox",
-  params: (t?.params ?? []).map(paramDraft), timeout: String(t?.timeout_s ?? 15), code: t?.code ?? 'def run():\n    return "Hello"\n',
+  params: (t?.params ?? []).map(paramDraft), limits: eachLimit((k) => String(t?.[k] ?? "")), code: t?.code ?? 'def run():\n    return "Hello"\n',
 })
 const typed = (type: ParamType, text: string): string | number => (type === "integer" || type === "number" ? Number(text) : text)
 export const paramsOf = (d: ToolDraft): Param[] => d.params.map(({ id: _, choices, ...p }) => {
@@ -59,14 +80,16 @@ export const paramsOf = (d: ToolDraft): Param[] => d.params.map(({ id: _, choice
 })
 /** What a save sends: the whole tool. `was`: the entry it was made from, whose switches stay. */
 export const bodyOf = (d: ToolDraft, was?: Tool | null) => ({
-  name: PREFIX + d.name.trim(), label: d.label.trim(), about: was?.about ?? "", kind: d.kind, description: d.description.trim(), params: paramsOf(d), code: d.code, timeout_s: Number(d.timeout),
+  name: PREFIX + d.name.trim(), label: d.label.trim(), about: was?.about ?? "", kind: d.kind, description: d.description.trim(), params: paramsOf(d), code: d.code, ...limitsOf(d),
   enabled: was?.enabled ?? true, default: was?.default ?? false, ...(was?.rev === undefined ? {} : { rev: was.rev }),
 })
+/** What a try sends beside the arguments. */
+export const tryBody = (d: ToolDraft) => ({ kind: d.kind, code: d.code, params: paramsOf(d), ...limitsOf(d) })
 export const sameDraft = (a: ToolDraft, b: ToolDraft): boolean => JSON.stringify(bodyOf(a)) === JSON.stringify(bodyOf(b))
 /** What the two switches of the list send. */
 export const switchBody = (t: Tool, to: Partial<Pick<Tool, "enabled" | "default">>): Record<string, unknown> => ({ ...(isOwn(t) ? bodyOf(draftOf(t), t) : { enabled: t.enabled, default: t.default }), ...to })
 
-export type Place = "name" | "description" | "timeout" | "code" | `param ${number}`
+export type Place = "name" | "description" | "code" | Limit | `param ${number}`
 const PYTHON = new Set("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(" "))
 /** Names a call has for itself. */
 const RESERVED = ["id", "tool", "args"]
@@ -77,8 +100,10 @@ export function problems(d: ToolDraft, taken: readonly string[], limits: Limits 
   else if (taken.includes(PREFIX + name) || taken.includes(name)) out.name = "There is a tool with this name already."
   if (!d.description.trim()) out.description = "The model needs to know what the tool does and when to use it."
   else if (d.description.trim().length > DESCRIPTION_MAX) out.description = `At most ${DESCRIPTION_MAX.toLocaleString("en")} characters.`
-  const most = (d.kind === "sandbox" ? limits.sandbox_timeout_s : null) ?? limits.timeout_s ?? Infinity, seconds = Number(d.timeout)
-  if (!/^\d+$/.test(d.timeout) || !seconds || seconds > most) out.timeout = Number.isFinite(most) ? `Whole seconds, 1 to ${most}.` : "Whole seconds, 1 or more."
+  for (const k of LIMIT_KEYS) {
+    const text = d.limits[k].trim(), { least, whole } = LIMITS[k], most = limits[k]
+    if (text && !((whole ? /^\d+$/ : /^\d*\.?\d+$/).test(text) && Number(text) >= least && Number(text) <= (most ?? Infinity))) out[k] = `${whole ? "A whole number" : "A number"} from ${least}${most ? ` to ${most.toLocaleString("en")}` : ""}, or empty.`
+  }
   if (!/^def run\b/m.test(d.code)) out.code = "The code needs a function named run."
   for (const p of d.params) {
     const n = p.name.trim(), choices = p.choices.split(",").map((c) => c.trim()).filter(Boolean)
@@ -92,7 +117,7 @@ export function problems(d: ToolDraft, taken: readonly string[], limits: Limits 
 
 /* ---- the form that tries a tool ---- */
 
-const WANTS: Record<ParamType, string> = { string: "a text", integer: "a whole number", number: "a number", boolean: "yes or no" }
+export const WANTS: Record<ParamType, string> = { string: "a text", integer: "a whole number", number: "a number", boolean: "yes or no" }
 const fits = (type: ParamType, text: string): boolean => (type === "integer" ? /^[+-]?\d+$/.test(text) : type === "number" ? Number.isFinite(Number(text)) : true)
 /** The arguments as they were typed, by the name of the parameter. An empty field of an optional one is left out. */
 export function argsOf(params: readonly Param[], values: Record<string, string>): { args: Record<string, unknown>; errors: Record<string, string> } {
@@ -111,13 +136,56 @@ export const resultText = (v: unknown): string => (typeof v === "string" ? v : v
 /** The line of the code an error names. */
 export const lineAt = (code: string, line: number | null): string => (line ? code.split("\n")[line - 1]?.trim() ?? "" : "")
 
+/* ---- as the model has it ---- */
+
+/** The line of a tool in the instructions of an alias that has it, as the server writes it (`serve/tool_prompt.py`). */
+export function promptLine(d: ToolDraft): string {
+  const said = paramsOf(d).map((p) => `${p.name}: ${p.type}${p.choices ? ` (${p.choices.join(", ")})` : ""}${p.required ? "" : ", optional"}${p.about ? `, ${p.about.replace(/\s+/g, " ")}` : ""}`).join("; ")
+  return `- ${PREFIX}${d.name.trim()} (${said || "no args"}): ${d.description.trim()}`
+}
+/** A call as the model writes it, with what stands in the form of the try. */
+export function exampleCall(d: ToolDraft, values: Record<string, string>): string {
+  const params = paramsOf(d), { args } = argsOf(params, values)
+  return JSON.stringify({ id: "a", tool: PREFIX + d.name.trim(), args: Object.fromEntries(params.filter((p) => p.name && (p.required || args[p.name] !== undefined)).map((p) => [p.name, args[p.name] ?? "…"])) })
+}
+
+/* ---- a draft that the assistant is still writing ---- */
+
+/** The object in a JSON text that is not all there yet; null when nothing can be read of it. */
+export function soFar(json: string): Record<string, unknown> | null {
+  const open: string[] = []
+  let inText = false
+  for (let i = 0; i < json.length; i++) {
+    const c = json[i]
+    if (inText) { if (c === "\\") i++; else if (c === '"') inText = false }
+    else if (c === '"') inText = true
+    else if (c === "{" || c === "[") open.unshift(c === "{" ? "}" : "]")
+    else if (c === "}" || c === "]") open.shift()
+  }
+  const end = open.join(""), text = json.replace(/\\(u[\da-f]{0,3})?$/i, "")
+  // as it is, with the text closed, or without the name whose value has not begun
+  for (const t of [text + end, `${text}"${end}`, text.replace(/,?\s*("[^"]*"?\s*:?\s*)?$/, "") + end]) {
+    try { const got: unknown = JSON.parse(t); return got && typeof got === "object" && !Array.isArray(got) ? got as Record<string, unknown> : null } catch { /* the next one */ }
+  }
+  return null
+}
+/** The draft with as much of a `tool_write` as has come. */
+export function coming(d: ToolDraft, a: Record<string, unknown>): ToolDraft {
+  const text = (k: string, was: string) => (typeof a[k] === "string" ? a[k] : was)
+  const params = Array.isArray(a.params) ? (a.params as Partial<Param>[]).filter((p) => typeof p?.name === "string") : null
+  return {
+    ...d, name: text("name", d.name).replace(PREFIX, ""), label: text("label", d.label), description: text("description", d.description), code: text("code", ""), kind: a.kind === "system" || a.kind === "sandbox" ? a.kind : d.kind,
+    params: params?.map((p, i) => ({ ...paramDraft(), name: String(p.name), about: String(p.about ?? ""), required: p.required !== false, type: p.type && Object.hasOwn(WANTS, p.type) ? p.type : "string", choices: Array.isArray(p.choices) ? p.choices.join(", ") : "", id: -1 - i })) ?? d.params,
+  }
+}
+
 /* ---- what differs between two states of a tool ---- */
 
 const paramText = (p: Param) => `${p.name}: ${p.type}${p.required ? "" : ", optional"}${p.choices ? `, one of ${p.choices.join(", ")}` : ""}${p.about ? ` (${p.about})` : ""}`
 export interface Difference { label: string; lines: Line[] }
 /** Field by field, with the lines that went and came. */
 export function differences(from: ToolDraft, to: ToolDraft): Difference[] {
-  const text = (d: ToolDraft): [string, string][] => [["Display name", d.label.trim()], ["Kind", KINDS[d.kind].name], ["Description", d.description.trim()], ["Parameters", paramsOf(d).map(paramText).join("\n")], ["Time limit", `${d.timeout} s`], ["Code", d.code]]
+  const text = (d: ToolDraft): [string, string][] => [["Display name", d.label.trim()], ["Kind", KINDS[d.kind].name], ["Description", d.description.trim()], ["Parameters", paramsOf(d).map(paramText).join("\n")], ["Limits", limitsText(d)], ["Code", d.code]]
   const b = text(to)
   // an empty text is no line that went or came
   return text(from).flatMap(([label, was], i) => { const now = b[i][1]; return was === now ? [] : [{ label, lines: diffLines(was, now).filter((l) => !(l.mark === "-" && !was) && !(l.mark === "+" && !now)) }] })

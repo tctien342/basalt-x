@@ -11,6 +11,15 @@ export const ORB_WORDS: Record<OrbState, string> = {
   idle: "Ready", listening: "Ready", reading: "Reading", thinking: "Thinking", writing: "Writing", tool: "At work", approval: "Waiting for you", done: "Reply ready", failed: "Failed",
 }
 
+/** Opens the quick chat from a page; the number tells one press from the next. */
+let presses = 0
+const pressed = new Set<() => void>()
+export const quickChat = {
+  get: () => presses,
+  subscribe(f: () => void) { pressed.add(f); return () => { pressed.delete(f) } },
+  open() { presses++; for (const f of pressed) f() },
+}
+
 let status: Status = { working: false, approval: false, failed: false, phase: "reading", done: false }
 let viewers = 0
 const subscribers = new Set<() => void>()

@@ -1,5 +1,5 @@
 /** The text of a block, and what the assistant changed in a flow. */
-import { useRef } from "react"
+import { useLayoutEffect, useRef } from "react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -41,12 +41,14 @@ export function Change({ before, now, busy, accept, undo }: { before: Block[]; n
   )
 }
 
-export function Editor({ text, setText }: { text: string; setText(v: string): void }) {
-  const lines = text.split("\n").length, numbers = useRef<HTMLPreElement>(null)
+/** `follow`: the text is being written, and its end stays in sight. */
+export function Editor({ text, setText, follow = false }: { text: string; setText(v: string): void; follow?: boolean }) {
+  const lines = text.split("\n").length, numbers = useRef<HTMLPreElement>(null), box = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => { if (follow) box.current!.scrollTop = box.current!.scrollHeight }, [follow, text])
   return (
     <div style={{ height: `${Math.min(Math.max(lines, 6), 15) * 1.5 + 1.25}rem` }} className="flex rounded-md border border-line-strong bg-bg font-mono text-sm leading-6 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ember">
       <pre ref={numbers} aria-hidden="true" className="num m-0 shrink-0 overflow-hidden border-r border-line px-2 py-2 text-right leading-6 text-fg-3 select-none">{Array.from({ length: lines }, (_, i) => i + 1).join("\n")}</pre>
-      <Textarea aria-label="Code" spellCheck={false} autoCapitalize="off" autoComplete="off" wrap="off" value={text}
+      <Textarea ref={box} aria-label="Code" spellCheck={false} autoCapitalize="off" autoComplete="off" wrap="off" value={text}
         className="h-full min-w-0 flex-1 resize-none rounded-none border-0 bg-transparent px-3 py-2 font-mono text-sm leading-6 whitespace-pre focus-visible:outline-0"
         onScroll={(e) => { if (numbers.current) numbers.current.scrollTop = e.currentTarget.scrollTop }} onChange={(e) => setText(e.target.value)} />
     </div>

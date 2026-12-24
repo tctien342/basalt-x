@@ -7,7 +7,7 @@ import { toast } from "@/components/ui/toast"
 import { getChat, setChat, type ChatV1 } from "@/lib/storage"
 import { chatStatus, orbState, type OrbState, type Status } from "./status"
 import { createChat, kept, type Kept, type State } from "./store"
-import { http, isObj } from "./tools"
+import { http, isObj, openNote } from "./tools"
 
 export type Chat = ReturnType<typeof createChat>
 /** A line of the list. `updated`: seconds; `open`: it runs in this page or was opened in it. */
@@ -159,6 +159,23 @@ export function createThreads() {
     const { messages: _, ...settings } = here().last
     show(add(newId(), { ...settings, messages: [] }).id)
   }
+  /** Chooses the conversation for a question that comes from the open page: this one when it was about the same thing, else a new one. A reply about it that still runs gives way. */
+  function choose() {
+    const note = openNote(), about = (t: Thread) => t.chat.get().messages.findLast((m) => m.role === "user")?.meta?.open === note, busy = here().chat.get().busy
+    for (const t of live.values()) if (t.chat.get().busy && about(t)) t.chat.stop()
+    if (busy || !about(here())) fresh()
+  }
+  /** Asks for the page, which shows the answer itself. When it is over: what it said, and why it broke off, if it did. */
+  async function ask(text: string): Promise<{ said: string; failed: string }> {
+    choose()
+    const mine = here()
+    await mine.chat.send(text)
+    const { messages, notice } = mine.chat.get(), last = messages.at(-1)
+    seen(mine)
+    report()
+    list()
+    return { said: last?.role === "assistant" ? last.content : "", failed: notice?.text ?? "" }
+  }
   async function remove(id: string) {
     const t = live.get(id)
     t?.chat.stop()
@@ -190,7 +207,7 @@ export function createThreads() {
     status: () => here().status,
     /** The list from the server; asked again whenever it is shown. */
     load: () => (loading ??= refresh().finally(() => { loading = null })),
-    open, fresh, remove, watch,
+    open, fresh, choose, ask, remove, watch,
   }
 }
 

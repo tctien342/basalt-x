@@ -1,6 +1,8 @@
 // Several conversations side by side, kept by the server.
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { renderHook } from "@testing-library/react"
 
+import { useOpenPage } from "@/features/script/open"
 import { chatStatus, orbState } from "../status"
 import { createThreads, titleOf } from "../threads"
 
@@ -139,4 +141,28 @@ test("the server away while saving: it says so and nothing is dropped", async ()
 
 test("a title is the first question, cut at a word", () => {
   expect([titleOf([]), titleOf([{ role: "user", content: " Hi\n there " }]), titleOf([{ role: "user", content: "word ".repeat(30) }]).length <= 61]).toEqual(["New chat", "Hi there", true])
+})
+
+test("a page's question goes on with the conversation about the same thing only, and one at work on it gives way", async () => {
+  const t = createThreads(), about = (name: string) => renderHook(() => useOpenPage({ name }))
+  await t.load()
+  const own = t.chat().send("something else"), before = t.get().current
+  await until(() => waiting.length === 1)
+  const page = about("tool a"), first = t.ask("write a")
+  await until(() => waiting.length === 2)
+  const at = t.get().current
+  expect([at === before, waiting[1].ask.includes("tool a")]).toEqual([false, true])
+  waiting[1].say("written")
+  expect(await first).toEqual({ said: "written", failed: "" })
+  expect(orbState(t.status())).toBe("idle")                               // the page shows the answer: no badge for it
+  const second = t.ask("repair a")
+  await until(() => waiting.length === 3)
+  expect(t.get().current).toBe(at)
+  const third = t.ask("write it anew")                                 // the second still runs
+  expect((await second).failed).toBe("Stopped.")
+  await until(() => waiting.length === 4)
+  expect([t.get().current === at, words(t)]).toEqual([false, ["write it anew"]])
+  waiting[3].say("new"); await third
+  waiting[0].say("mine"); await own                                       // the user's own one was left alone
+  page.unmount()
 })
