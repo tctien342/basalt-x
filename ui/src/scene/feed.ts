@@ -74,6 +74,8 @@ export function createFollower() {
   }
 }
 
+/** A trainer that has just gone on with a round may send its names only once that is done: its light needs plates until then. */
+const UNNAMED = Array.from({ length: 200 }, (_, i) => ({ key: `#${i}`, learnt: false }))
 /** What the picture shows of it. Until the trainer computes it is still loading. */
 export function training(show: Show | null, trainer?: JobDetail["trainer"]): Training | null {
   if (!show) return null
@@ -82,7 +84,7 @@ export function training(show: Show | null, trainer?: JobDetail["trainer"]): Tra
   return {
     kind: job.pack ? "pack" : "lora", mode, step, done: mode === "test" ? 1 : total > 0 ? Math.min(1, step / total) : 0,
     // a trainer that only counts its names gets plates without their names
-    names: !job.pack || !names ? [] : names.each?.map((n) => ({ key: n.name, learnt: n.learnt })) ?? Array.from({ length: names.all }, (_, i) => ({ key: `#${i}`, learnt: i < names.learnt })),
+    names: !job.pack ? [] : !names ? (mode === "learn" ? UNNAMED : []) : names.each?.map((n) => ({ key: n.name, learnt: n.learnt })) ?? Array.from({ length: names.all }, (_, i) => ({ key: `#${i}`, learnt: i < names.learnt })),
   }
 }
 

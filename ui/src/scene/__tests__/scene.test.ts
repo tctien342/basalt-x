@@ -92,6 +92,12 @@ test("a pack's light leaves the bowl, goes up through the layers and comes back 
   expect(down.every((p, i) => !i || p.lift < down[i - 1].lift)).toBe(true)
   expect([up[0].lift, Math.max(...all.map((p) => p.lift)) > 1.8, down.at(-1)!.lift < 0.1 - LATE, down[0].strength > up[0].strength]).toEqual([0, true, true, true])
 })
+test("a pack that computes has plates for its light before its names are sent", () => {
+  const names = (job_: object) => training(showOf(overview(job({ pack: true, ...job_ }), { card: "lent" })))!.names
+  expect(names({ progress: { step: 2, tok_s: 170 } }).length).toBeGreaterThan(100)
+  expect(names({ progress: { step: 2, names: { all: 3, learnt: 1 } } }).map((n) => n.learnt)).toEqual([true, false, false])
+  expect(names({ progress: {} })).toEqual([])
+})
 test("a name keeps its plate, and no two names share one while there are plates left", () => {
   const many = Array.from({ length: 400 }, (_, i) => `name ${i}`), all = seats(many, 651)
   expect([new Set(all).size, all.every((n) => n >= 0 && n < 651)]).toEqual([400, true])
