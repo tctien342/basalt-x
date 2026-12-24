@@ -332,26 +332,7 @@ Flow SessionRequest::read_to(int64_t to) {
                 }
             }
         }
-        if (r.status == basalt::model::Status::Refused) {   // no room for this prompt: the engine serves on
-            rt_.session().end_prompt();
-            // beside running slots the room comes back when one ends: the admission waits for it (BWAIT, as admit_room's).
-            // A looped request's refused device memory does not come back when a slot ends: it ends here (ERR, 503)
-            if (!rt_.session().loop_refused() && runtime_.admit_slot >= 0 && rt_.slots_taken()) {
-                basalt::log::info("basalt serve", "a request of %lld tokens waits for room at %lld (%s)", (long long) n,
-                                  (long long) at, r.message.c_str());
-                std::printf("BWAIT %d\n", runtime_.admit_slot);
-                runtime_.admit_slot = -1;
-                return Flow::next;
-            }
-            basalt::log::warn("basalt serve", "%s", r.message.c_str());
-            std::printf("ERR %s\n", r.message.c_str());
-            return Flow::next;
-        }
-        if (!r.ok()) {
-            basalt::log::error("basalt serve", "%s", r.message.c_str());
-            std::printf("ERR %s\n", r.message.c_str());
-            return Flow::error;
-        }
+        if (!r.ok()) return read_failed(r);
         if (runtime_.halted()) {
             // STOP, EOF and critical RAM are otherwise silent: say which one ended the read
             basalt::log::info("basalt serve", "a prompt read was halted: stop %d, stdin lost %d, ram %d",
@@ -515,33 +496,41 @@ Flow SessionRequest::complete_begin() {
     return Flow::proceed;
 }
 
+// A prompt read that did not go through. No room for it: this request ends (or waits), the engine serves on.
+Flow SessionRequest::read_failed(const basalt::model::Result& r) {
+    if (r.status != basalt::model::Status::Refused) {
+        basalt::log::error("basalt serve", "%s", r.message.c_str());
+        std::printf("ERR %s\n", r.message.c_str());
+        return Flow::error;
+    }
+    rt_.session().end_prompt();
+    // beside running slots the room comes back when one ends: the admission waits for it (BWAIT, as admit_room's).
+    // A looped request's refused device memory does not come back when a slot ends: it ends here (ERR, 503)
+    if (!rt_.session().loop_refused() && runtime_.admit_slot >= 0 && rt_.slots_taken()) {
+        basalt::log::info("basalt serve", "a request of %lld tokens waits for room at %lld (%s)", (long long) n,
+                          (long long) at, r.message.c_str());
+        std::printf("BWAIT %d\n", runtime_.admit_slot);
+        runtime_.admit_slot = -1;
+        return Flow::next;
+    }
+    basalt::log::warn("basalt serve", "%s", r.message.c_str());
+    std::printf("ERR %s\n", r.message.c_str());
+    return Flow::next;
+}
+
 // Positions at..to as decode windows of up to `fw` rows, every row a prompt token: the rows a batch slot reads for the
 // same prompt (BSlot::pend), so the cells are the same either way.
 Flow SessionRequest::read_windows(int64_t to, int fw) {
-    int32_t pick = 0;
-    basalt::model::ModelSession* s = &rt_.session();
     // Return any open prompt-path cache loan before running verifier windows (mirrors slot_read's read_window path),
     // so folded prompt tail tokens run with the full resident expert cache instead of spilling to the doorbell graph.
     if (const Flow flow = prompt_end(); flow != Flow::proceed) return flow;
-    while (at < to) {
-        int keep = (int) std::min<int64_t>(fw, to - at);
-        basalt::model::DecodeRequest d;
-        d.tokens = ids32.data() + at;
-        d.n_tokens = keep;
-        d.pos = at;
-        d.next_token = &pick;
-        basalt::model::Result r = s->decode_window(d);
-        if (r.ok()) r = s->decode_kept(&s, &keep, 1);
-        if (!r.ok()) {
-            basalt::log::error("basalt serve", "%s", r.message.c_str());
-            std::printf("ERR %s\n", r.message.c_str());
-            return Flow::error;
-        }
-        at += keep;
+    const basalt::model::Result r = read_prompt_rows<basalt::model::DecodeRequest>(rt_.session(), ids32.data(), at, to, fw, [&] {
         runtime_.pp_reached = std::max(runtime_.pp_reached, at);
         progress_line("PP", at);
-        if (runtime_.halted()) { cancelled = true; return Flow::quit; }
-    }
+        return !runtime_.halted();
+    });
+    if (!r.ok()) return read_failed(r);
+    if (runtime_.halted()) { cancelled = true; return Flow::quit; }
     return Flow::proceed;
 }
 
