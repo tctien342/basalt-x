@@ -42,7 +42,6 @@ ASAP_S = 5.0                    # "start now": this long without a request is en
 PREPARE_S = 20.0                # ... and this long before each new call for data the server prepares by itself: a request holds those that run
 RAM_FLOOR_MIB = 12288           # RAM that stays available beside the sleeping engine, or is there when a lent card's job starts
 MOVE_S = 0.1                    # a tick while the lent card is on its way back, or a job waits for the moment between two requests to borrow it
-LIGHT_MIB = 28672               # RAM available before a pack takes both cards: the engine then keeps its own RAM, and wakes sooner. 16 GiB for its GPU state, 12 stay
 GAP = "waiting for a moment between two requests"
 LONG_PROMPT = 8192              # tokens to read, not cached: such a prompt waits for both cards
 WHOLE_S = 25.0                  # ... or a picture does, at most this long
@@ -222,16 +221,15 @@ class Runner:
 
     def _borrow(self) -> str | None:
         """The engine's second card for a trainer; why not, else None. Caller holds self.lock."""
-        if self.loan.state == "returning" or self.loan.trouble:
+        if self.loan.out:                       # also while the trainer that had it still ends: each start borrows anew
             return self.loan.trouble or "the second card is on its way back to the engine"
         free = available_ram_mib()
         if free is not None and free < RAM_FLOOR_MIB:
             return f"{free} MiB of RAM are available, {RAM_FLOOR_MIB} are needed"
-        if not self.loan.out:
-            try:
-                self.loan.lend()
-            except (ValueError, TimeoutError, EngineDied) as exc:
-                return f"the engine keeps its second card: {str(exc)[:160]}"
+        try:
+            self.loan.lend()
+        except (ValueError, TimeoutError, EngineDied) as exc:
+            return f"the engine keeps its second card: {str(exc)[:160]}"
         return None
 
     def _bring_home(self) -> None:
@@ -426,18 +424,16 @@ class Runner:
                 self.store.update(ident, state="paused")
             print(f"[server] train: the cards are free for the engine after {time.monotonic() - began:.1f} s", flush=True)
 
-    def _take_cards(self, arrived, light: bool = False) -> str | None:
+    def _take_cards(self, arrived) -> str | None:
         """Every engine in a deep sleep or unloaded; why not, else None. `arrived()`: a request came meanwhile, so an engine
-        on its way to sleep turns back before the driver has moved its GPU state. `light`: it keeps its RAM when there is enough beside it. Caller holds self.lock."""
+        on its way to sleep turns back before the driver has moved its GPU state. Caller holds self.lock."""
         for svc in self.engines():
             engine = svc.engine
             if not hasattr(engine, "sleep") or not engine.alive() or getattr(engine, "asleep", False) is True:
                 continue
             # asked once the engine has given its RAM back: the RAM free then is what the trainer gets
-            fits = lambda s=svc: ValueError("a request arrived") if arrived() else s.park_refusal(RAM_FLOOR_MIB)
-            out = svc.sleep(fits=fits, deep=not light or (available_ram_mib() or 0) < LIGHT_MIB)
-            if out == "no ram" and light:
-                out = svc.sleep(fits=fits, deep=True)
+            out = svc.sleep(fits=lambda s=svc: ValueError("a request arrived") if arrived() else s.park_refusal(RAM_FLOOR_MIB),
+                            deep=True)
             if out not in ("asleep", "not loaded"):
                 return f"the engine cannot sleep: {getattr(out, 'reason', None) or out}"
             sidecar = getattr(svc.vision, "proc", None)
@@ -473,7 +469,7 @@ class Runner:
         if self.loan.out and not shares:
             why = "the second card is on its way back to the engine"
         else:
-            why = self._borrow() if shares else self._take_cards(arrived, st.is_pack(job))
+            why = self._borrow() if shares else self._take_cards(arrived)
         if arrived():
             why = "a request arrived"
         if why:
@@ -509,7 +505,7 @@ class Runner:
             self.proc_job = ident
         self.deadline, self.killed = None, False
         self.store.update(ident, state="running", hold=None, why=oom_note(job["run"]) if job["run"].get("oom") else "",
-                          asap=False, run=job["run"])
+                          asap=False, run=job["run"], progress={k: v for k, v in (job["progress"] or {}).items() if k not in ("tok_s", "eta_s", "cards")})
         print(f"[server] train: {ident} running", flush=True)
         return True
 

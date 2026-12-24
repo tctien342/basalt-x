@@ -307,23 +307,16 @@ class Slots(Loan):
         self.svc.dream.active = False
         until(lambda: self.engine.asleep and self.get(ident)["state"] == "running", "both cards again")
 
-    def test_the_engine_keeps_its_ram_for_a_pack_when_there_is_enough(self):
-        self.window(night_cards="both", idle_min=0)
-        ram = mock.patch.object(runner, "available_ram_mib", return_value=runner.LIGHT_MIB).start()
-        self.addCleanup(mock.patch.stopall)
-        with mock.patch.object(self.runner, "window_open", return_value=True):
-            for free, refused, deep in ((runner.LIGHT_MIB, None, [False]), (runner.LIGHT_MIB - 1, None, [True]), (runner.LIGHT_MIB, "no ram", [False, True])):
-                ram.return_value, said, real = free, [], self.svc.sleep
-
-                def sleep(fits=None, deep=False, **more):
-                    said.append(deep)
-                    return refused if refused and not deep else real(fits=fits, deep=deep, **more)
-                with self.subTest(free=free, refused=refused), mock.patch.object(self.svc, "sleep", side_effect=sleep):
-                    ident = self.pack()
-                    self.assertEqual((said, self.engine.asleep), (deep, True))
-                    self.center.act(ident, "stop")
-                    self.wait_state(ident, "stopped", "failed", "done")
-                    until(lambda: not self.engine.asleep, "the wake")
+    def test_a_trainer_that_starts_again_shows_no_speed_of_the_one_before(self):
+        ident = self.pack()
+        self.center.act(ident, "pause")
+        self.home()
+        self.wait_state(ident, "paused")
+        self.runner.store.update(ident, progress={"step": 3, "total": 9, "tok_s": 300.0, "eta_s": 60, "cards": 2, "round": {"done": 1, "all": 9}})
+        with mock.patch.object(self.runner, "_progress"):
+            self.center.act(ident, "resume")
+            self.wait_state(ident, "running")
+            self.assertEqual(self.get(ident)["progress"], {"step": 3, "total": 9, "round": {"done": 1, "all": 9}})
 
 
 class Races(Loan):
