@@ -81,15 +81,9 @@ export function training(show: Show | null, trainer?: JobDetail["trainer"]): Tra
   const mode: TrainingMode = over ? (job.state as "done" | "failed" | "stopped") : job.state === "evaluating" ? "test" : job.state !== "running" || card === "engine" || card === "returning" ? "rest" : computes(p) ? "learn" : "start"
   return {
     kind: job.pack ? "pack" : "lora", mode, step, done: mode === "test" ? 1 : total > 0 ? Math.min(1, step / total) : 0,
-    // a trainer that only counts its names gets cells without their names
+    // a trainer that only counts its names gets plates without their names
     names: !job.pack || !names ? [] : names.each?.map((n) => ({ key: n.name, learnt: n.learnt })) ?? Array.from({ length: names.all }, (_, i) => ({ key: `#${i}`, learnt: i < names.learnt })),
   }
-}
-
-/** The blocks of card 1, as they stood while the engine had both cards; seen for the first time when it is lent: all that card 0 does not hold. */
-export function lentBlocks(show: Show | null, before: readonly number[], now: readonly number[]): boolean[] | null {
-  if (show?.card !== "lent") return null
-  return before.length === now.length ? before.map((t) => t === 1) : now.map((t) => t !== 0)
 }
 
 /** The n-gram table's row cache for the picture; null when the engine does not count it. */

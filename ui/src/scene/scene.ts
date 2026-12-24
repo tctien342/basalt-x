@@ -14,14 +14,13 @@
  * Training has a picture of its own, and the experts, which are not trained, are dark glass in it:
  * - a LoRA: its two small matrices wind around the pipe as a double coil of glass, lit as far as the steps are made. A light runs
  *   forward through the layers and a stronger one back, as in a training step; each layer flashes as it passes. A new step flashes.
- * - a knowledge pack: the n-gram table lies under the pipe, and every name it teaches is a cell of it. A light goes from the open
- *   names up through the layers and comes back stronger into their cells. A learnt name bursts and stays lit; one that opens
- *   again goes out. A finished round runs through the table as a ring.
- * - a pack beside the engine: the blocks of the lent card leave the pipe for a deck between it and the table, in the training's
- *   colour. The wind stays with the pipe, the training's light with the deck.
+ * - a knowledge pack: the bowl stays, and every name it teaches is a plate of it. Rays fly from the plates of the open names into
+ *   the blocks, where they become a wave that runs up through them; it comes back down stronger and leaves as rays into the bowl,
+ *   which ripples. A learnt name flashes and its plate stays lit; one that opens again goes out. A finished round is a high ripple.
+ *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
-import { BEAM_FS, BEAM_VS, BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, SLOTS, SPOT_FS, SPOT_VS, TABLE_FS, TABLE_VS, THREAD_FS, THREAD_VS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
-import { BOWL, blocks, cells, deck, LAYERS, LENGTH, heldPlates, lookups, pass, plates, SIDE, waves, type Training, type V3 } from "./training"
+import { BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, SLOTS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
+import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, waves, type Training, type V3 } from "./training"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number }
 export interface SceneData {
@@ -32,8 +31,6 @@ export interface SceneData {
   filled: number
   /** It is waking; nobody knows how far. */
   waking: boolean
-  /** The blocks of the card that is lent to the training, while it is. */
-  lent: readonly boolean[] | null
   /** The rows of the n-gram table held in RAM, 0..1 of their room, and the share of the lookups that go to the SSD. Null: the engine does not say. */
   table: { filled: number; ssd: number } | null
 }
@@ -46,7 +43,7 @@ const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets 
 const BOLTS = 64, BOLT = 10, PLATES = plates().length
 const COIL = 240, FLOOR = -SIDE / 2 - 1.9   // pieces of a coil; the height of the floor
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
-const VIEWS = { engine: [-0.62, 0.36, 0.86, -1.25], lora: [-0.5, 0.3, 1.08, 0], pack: [-0.52, 0.4, 0.98, -1.15], beside: [-0.52, 0.34, 0.8, -1.35] } as const
+const VIEWS = { engine: [-0.62, 0.36, 0.86, -1.25], lora: [-0.5, 0.3, 1.08, 0] } as const
 
 /** Two triangles a face: corner, normal. */
 function cube(): Float32Array {
@@ -106,16 +103,16 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     stage = bad ? "broken" : "built"
     return !bad
   }
-  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), table = program(TABLE_VS, TABLE_FS), bolt = program(BOLT_VS, BOLT_FS)
-  const spot = program(SPOT_VS, SPOT_FS), beam = program(BEAM_VS, BEAM_FS), thread = program(THREAD_VS, THREAD_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS)
+  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS)
+  const ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
   const vao = (fill: () => void) => { const v = gl.createVertexArray(); gl.bindVertexArray(v); fill(); return v }
   const strip = (pieces: number) => buffer(new Float32Array(Array.from({ length: pieces + 1 }, (_, i) => [-1, i / pieces, 1, i / pieces]).flat()))
 
   // glass has to be drawn from far to near; seen from the left and above that is the last expert first
-  const box = buffer(cube()), blockAt = buffer(), blockState = buffer(), blockBy = buffer()
-  const blockVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(blockAt, 2, 3, 1); attr(blockState, 3, 4, 1); attr(blockBy, 4, 4, 1) })
+  const box = buffer(cube()), blockAt = buffer(), blockState = buffer()
+  const blockVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(blockAt, 2, 3, 1); attr(blockState, 3, 4, 1) })
 
   let rnd = 7
   const random = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647
@@ -125,11 +122,11 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const gap = (Math.floor(random() * 7) / 6 - 0.5 + (random() - 0.5) * 0.03) * SIDE, free = (random() - 0.5) * SIDE
     seeds.set([Math.floor(i / STRANDS), ...(i % 2 ? [gap, free] : [free, gap]), random()], i * 4)
   }
-  const flyAt = buffer(), ribbon = strip(BENDS), quad = buffer(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])), nameAt = buffer()
+  const flyAt = buffer(), ribbon = strip(BENDS), nameAt = buffer()
   const windVao = vao(() => { attr(ribbon, 0, 2, 0); attr(buffer(seeds), 1, 4, 1); attr(flyAt, 2, 3, 1) })
   const lineData = lines(), lineVao = vao(() => attr(buffer(lineData.data), 0, 4, 0))
-  const coilVao = vao(() => attr(strip(COIL), 0, 2, 0)), quadVao = vao(() => attr(quad, 0, 2, 0)), emptyVao = vao(() => {})
-  const [spotVao, threadVao] = [quad, ribbon].map((shape) => vao(() => { attr(shape, 0, 2, 0); attr(nameAt, 1, 4, 1, 20); attr(nameAt, 2, 1, 1, 20, 16) }))
+  const coilVao = vao(() => attr(strip(COIL), 0, 2, 0)), emptyVao = vao(() => {})
+  const rayVao = vao(() => { attr(ribbon, 0, 2, 0); attr(nameAt, 1, 4, 1, 20); attr(nameAt, 2, 1, 1, 20, 16) })
 
   // the n-gram table: plates of the same glass as the blocks, and the beams of its lookups: from (3), age, to (3), colour (3)
   // hue and glow by the plate's id, the rest in the order they are drawn: at (3), up (4); colour and strength (4)
@@ -148,17 +145,17 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.to); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0)
   })
 
-  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, lent: null, table: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
+  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, table: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
   let colours: Record<string, V3> = {}, light = false, hues: number[] = []
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
   let full = -1, sweep: V3 = [0, 0, 26], ready = -1   // how much is in place, the light that goes along, since when it is up
   let place: Layout | null = null, calmSince = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
   let live = still ? 1 : 0, turn = 0, raf = 0, last = 0, time = 40
-  // training: how visible it is, the coil, the table; how far wound up or laid out; how far done; the time in its pass; its last flash
+  // training: how visible it is, the coil, the names in the bowl; how far wound up; how far done; the time in its pass; its last flash
   let shown = 0, dim = 0, coiled = 0, tabled = 0, wound = 0, done = 0, clock = 0, strength = 0, flash = 0, hold = 0, learn: V3 | null = null, kept: Training | null = null
-  let lent = 0, below = { top: -SIDE / 2, bottom: -SIDE / 2 }, lentKey = "", floor = FLOOR
-  let names = new Float32Array(0), nameKey = ""   // five numbers a name: x, z, how learnt, its burst, its own
+  let names = new Float32Array(0), nameKey = "", seat: number[] = [], before = 0   // five numbers a name: its plate (3), how learnt, its own; which plate; the height of the light a frame ago
+  const nameOf = new Int16Array(PLATES).fill(-1)   // the name of each plate
   let yaw = 0, pitch = 0, toYaw = 0, toPitch = 0
 
   const theme = () => {
@@ -192,20 +189,20 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     flash = Math.max(0, flash - dt / 1.6)
     hold += ((t?.mode === "rest" ? 0.6 + 0.4 * Math.sin(time * 1.3) : 0) - hold) * toward(3)
     for (let i = 0; t?.kind === "pack" && i < names.length / 5; i++) {
-      const k = i * 5 + 2, to = t.names[i]?.learnt ? 1 : 0
-      names[k + 1] = Math.max(0, names[k + 1] - dt / 1.5)
-      if (to && names[k] < 0.02 && wound > 1.05 && !still) names[k + 1] = 1   // it was open until now
+      const k = i * 5 + 3, to = t.names[i]?.learnt ? 1 : 0
+      if (to && names[k] < 0.02 && wound > 1.05 && !still) { hot[seat[i]] = 1.4; plateHue.set(learn, seat[i] * 3) }   // it was open until now
       if (wound > 0.6) names[k] = still ? to : names[k] + (to - names[k]) * toward(to ? 5 : 1.5)
     }
     const p = pass(t?.kind ?? "lora", !now || still || wound < 1.05 ? "rest" : now.mode, clock)
     strength += (p.strength - strength) * toward(p.strength ? 9 : 5)
-    lent += ((data.lent ? 1 : 0) - lent) * (still ? 1 : 0) + (still ? 0 : Math.sign((data.lent ? 1 : 0) - lent) * Math.min(Math.abs((data.lent ? 1 : 0) - lent), dt / 2.6))
-    floor += ((lent > 0.02 ? below.bottom - 1.9 : FLOOR - 0.95 * tabled) - floor) * slow
+    // the rays strike the bowl: it ripples from its middle
+    if (t?.kind === "pack" && p.way < 0 && before > 0.3 && p.lift <= 0.3) rings.push({ r: BOWL.hole - 0.1, speed: 0.6, strong: 0.45, hue: [...learn] })
+    before = p.way < 0 ? p.lift : 0
     return p
   }
 
   /** The lookups of the slots at work: how old their beams are, which plates still glow. */
-  function look(dt: number) {
+  function look(dt: number, light: { lift: number; way: number }) {
     const held = data.table ? heldPlates(data.table.filled) : 0
     const ask = (slot: number, age: number) => {
       if (!count) return
@@ -245,9 +242,14 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       spot[1] += lift * 0.42; where[id] = spot; platePlace.set(spot, k * 7); platePlace.set(up, k * 7 + 3)
       hot[id] *= Math.exp(-dt * 2.4)
       for (let n = 0; n < 3; n++) { const own = id < held ? rest[n] + (colours.ram[n] - rest[n]) * 0.6 : rest[n], base = own + (crest ? (crest.hue[n] - own) * Math.min(1, lift * 1.9) : 0); plateState[k * 4 + n] = base + (plateHue[id * 3 + n] - base) * Math.min(1, hot[id] * 1.6) }
-      plateState[k * 4 + 3] = Math.max((!data.table ? 0.06 + 0.3 * arm : id < held ? 0.14 + 0.34 * arm : 0.03 + 0.1 * arm) + lift * 0.8, hot[id])
+      // the plate of a name has the training's colour: a faint light while it is open, a full one once it is learnt, and more when its ray leaves or comes back
+      const i = nameOf[id], own = i < 0 ? 0 : names[i * 5 + 3], late = (light.lift - (light.way < 0 ? -1 : 1) * (i < 0 ? 0 : names[i * 5 + 4]) * LATE) / 0.16
+      const name = i < 0 ? 0 : tabled * Math.min(1, wound) * (0.3 + 0.65 * own + 0.2 * hold + (1 - own) * strength * Math.exp(-late * late) * 0.9)
+      if (name > 0.01) for (let n = 0; n < 3; n++) plateState[k * 4 + n] += (learn![n] - plateState[k * 4 + n]) * Math.min(1, name * 2.4)
+      plateState[k * 4 + 3] = Math.max(name, (!data.table ? 0.06 + 0.3 * arm : id < held ? 0.14 + 0.34 * arm : 0.03 + 0.1 * arm) + lift * 0.8, hot[id])
     })
     boltFrom.forEach((id, i) => bolts.set(where[id], i * BOLT))
+    seat.forEach((id, i) => names.set(where[id], i * 5))
   }
 
   function draw(now: number) {
@@ -282,7 +284,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     }
 
     // the camera sways around the slabs; their size follows the free area
-    const view = VIEWS[!data.training ? "engine" : data.training.kind === "lora" ? "lora" : data.lent ? "beside" : "pack"]
+    const view = VIEWS[data.training?.kind === "lora" ? "lora" : "engine"]
     stand = stand.map((v, i) => v + (view[i] - v) * slow)
     const y = stand[0] + yaw + (still ? 0 : Math.sin(now / 9000) * 0.1), tilt = stand[1] + pitch + (still ? 0 : Math.sin(now / 13000) * 0.03), D = 20
     const eye: V3 = [Math.sin(y) * Math.cos(tilt) * D, Math.sin(tilt) * D + stand[3], Math.cos(y) * Math.cos(tilt) * D]
@@ -322,23 +324,21 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       for (let n = 0; n < 3; n++) state[k + n] = fresh ? c[n] : state[k + n] + (c[n] - state[k + n]) * slow
       state[k + 3] = Math.max(0, state[k + 3]) + ((data.heat[i] ?? 0) - Math.max(0, state[k + 3])) * slow
     }
-    look(dt)
+    look(dt, p)
     gl.bindBuffer(gl.ARRAY_BUFFER, blockState); gl.bufferData(gl.ARRAY_BUFFER, state, gl.DYNAMIC_DRAW)
     gl.bindBuffer(gl.ARRAY_BUFFER, nameAt); gl.bufferData(gl.ARRAY_BUFFER, names, gl.DYNAMIC_DRAW)
 
     const cx = place.x + place.w / 2, cy = place.y + place.h / 2, half = (SIDE / side / 2) * 0.64
-    const pack = tabled > coiled, under = lent > 0.02 ? below.bottom : -SIDE / 2, band = lent > 0.02 ? [below.bottom, below.top, 1] : [-SIDE / 2, SIDE / 2, pack ? 1 : 0]
-    /** The deck is under way or there: its blocks lie behind the pipe's, so they are drawn first. */
-    const apart = lent > 0
+    // the wave of a pack is in the blocks only: below them its light is rays
+    const pack = tabled > coiled, band = [-SIDE / 2, SIDE / 2, pack ? 1 : 0], inside = pack ? Math.min(1, Math.max(0, (p.lift - 0.7) / 0.3)) : 1
     let glowing = 0   // 1: drawing for the haze
     const bind = (g: Program) => {
       gl.useProgram(g.p)
       gl.uniform3fv(g.u("uEye"), eye); gl.uniform3fv(g.u("uRight"), right); gl.uniform3fv(g.u("uUp"), up); gl.uniform3fv(g.u("uFwd"), fwd)
       gl.uniform2f(g.u("uCentre"), cx, cy); gl.uniform2f(g.u("uSize"), w, h); gl.uniform1f(g.u("uFocal"), focal)
       gl.uniform1f(g.u("uLight"), light ? 1 : 0); gl.uniform2fv(g.u("uSlot"), pulse); gl.uniform3fv(g.u("uHue"), hues)
-      gl.uniform3f(g.u("uPass"), p.at, strength * (p.lift < 1 && pack ? 0 : 1), p.way); gl.uniform3fv(g.u("uLearn"), learnt); gl.uniform3fv(g.u("uBand"), band)
-      gl.uniform1f(g.u("uFloor"), floor); gl.uniform1f(g.u("uTable"), Math.min(1, wound)); gl.uniform1f(g.u("uShow"), tabled * (1 - 0.35 * hold)); gl.uniform1f(g.u("uGlow"), glowing)
-      gl.uniform3f(g.u("uBeat"), p.lift, strength, p.way)
+      gl.uniform3f(g.u("uPass"), p.at, strength * inside, p.way); gl.uniform3fv(g.u("uLearn"), learnt); gl.uniform3fv(g.u("uBand"), band)
+      gl.uniform1f(g.u("uGlow"), glowing)
     }
     // light on dark adds up; on a light page it covers
     const glow = () => gl.blendFunc(gl.ONE, light ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE), cover = () => gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -346,14 +346,14 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       if (!count && !table) return
       const moods = dim > 0.001 || full < 0.996 || sweep[1] > 0.004, block = moods ? moody : working
       bind(block)
-      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uLent"), table ? 0 : lent)
+      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live)
       if (moods) {
-        gl.uniform1f(block.u("uDim"), dim); gl.uniform1f(block.u("uBreath"), still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)); gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), ready > 0 ? colours.ok : colours.read); gl.uniform3fv(block.u("uSweep"), sweep)
+        gl.uniform1f(block.u("uDim"), table ? dim * (1 - tabled) : dim); gl.uniform1f(block.u("uBreath"), still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)); gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), ready > 0 ? colours.ok : colours.read); gl.uniform3fv(block.u("uSweep"), sweep)
       }
       if (table) {
-        // the waves of the slots are the pipe's; for a training, which has a table of its own, the plates shrink away
-        const size = 1 - Math.min(1, shown * 1.2)
-        gl.uniform3f(block.u("uHalf"), 0.16 * size, 0.04 * size, 0.142 * size); gl.uniform2fv(block.u("uSlot"), QUIET); gl.uniform1i(block.u("uPart"), 0); gl.uniform1f(block.u("uBowl"), 1)
+        // the waves of the slots and of the training are the pipe's; for a LoRA, which has nothing to do with the table, the plates shrink away
+        const size = 1 - Math.min(1, coiled * 1.2)
+        gl.uniform3f(block.u("uHalf"), 0.16 * size, 0.04 * size, 0.142 * size); gl.uniform2fv(block.u("uSlot"), QUIET); gl.uniform3f(block.u("uPass"), 0, 0, 1); gl.uniform1f(block.u("uBowl"), 1)
         gl.bindBuffer(gl.ARRAY_BUFFER, plateLook); gl.bufferData(gl.ARRAY_BUFFER, plateState, gl.DYNAMIC_DRAW)
         gl.bindBuffer(gl.ARRAY_BUFFER, plateAt); gl.bufferData(gl.ARRAY_BUFFER, platePlace, gl.DYNAMIC_DRAW)
         gl.bindVertexArray(plateVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, PLATES)
@@ -361,7 +361,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       }
       gl.uniform1f(block.u("uBowl"), 0)
       gl.bindVertexArray(blockVao)
-      for (const part of apart ? [1, 2] : [0]) { gl.uniform1i(block.u("uPart"), part); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count) }
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count)
     }
     /** The half of the coil behind the blocks (1), in front of them (-1), or all of it (0). */
     const drawCoil = (face: number) => {
@@ -371,26 +371,22 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.uniform1f(coil.u("uFlash"), flash); gl.uniform1f(coil.u("uTube"), 0.062)
       gl.bindVertexArray(coilVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (COIL + 1) * 2, 2 + LAYERS)
     }
-    const drawTable = () => {
-      if (tabled < 0.01) return
-      const many = names.length / 5
-      if (!glowing) {
-        bind(table)
-        gl.uniform3fv(table.u("uColor"), colours["fg-3"]); gl.uniform1f(table.u("uRound"), data.training?.kind === "pack" || kept?.kind === "pack" ? flash : 0)
-        gl.bindVertexArray(quadVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-      }
-      gl.bindVertexArray(spotVao)
-      for (const g of [spot, beam]) { bind(g); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, many) }
-      bind(thread)
-      gl.uniform1f(thread.u("uUnder"), under); gl.uniform1f(thread.u("uWidth"), light ? 1.7 : 2); gl.uniform1f(thread.u("uHold"), hold)
-      gl.bindVertexArray(threadVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
+    /** The rays between the bowl and the blocks. */
+    const drawRays = () => {
+      if (tabled < 0.01 || strength < 0.004 || !names.length) return
+      // the light of many rays adds up: each is fainter, so that hundreds do not burn to one white spot
+      let open = 1
+      for (let i = 3; i < names.length; i += 5) open += 1 - names[i]
+      bind(ray)
+      gl.uniform3f(ray.u("uBeat"), p.lift, strength, p.way); gl.uniform1f(ray.u("uShow"), tabled * Math.min(1, (70 / open) ** 0.7)); gl.uniform1f(ray.u("uWidth"), light ? 1.5 : 1.7)
+      gl.bindVertexArray(rayVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, names.length / 5)
     }
 
     gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND)
     if (shown > 0.01) {
       glowing = 1
       gl.bindFramebuffer(gl.FRAMEBUFFER, sheets[0].to); gl.viewport(0, 0, sheets[0].w, sheets[0].h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
-      glow(); drawCoil(0); drawTable(); if (strength > 0.02) drawBlocks()
+      glow(); drawCoil(0); drawRays(); if (strength > 0.02) drawBlocks()
       glowing = 0
       gl.disable(gl.BLEND); gl.bindVertexArray(emptyVao); gl.useProgram(blur.p)
       for (const [a, b, x, y] of [[0, 1, 1, 0], [1, 0, 0, 1], [0, 2, 3, 0], [2, 3, 0, 1.6]]) {
@@ -403,11 +399,11 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)   // also at rest: a resize leaves the last sheet bound
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1); gl.clear(gl.COLOR_BUFFER_BIT)
-    glow(); drawTable()
-    cover(); if (shown < 0.8) drawBlocks(true)
-    drawCoil(1); drawBlocks(); drawCoil(-1)
+    cover(); if (coiled < 0.8) drawBlocks(true)
+    glow(); drawRays()
+    cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
     glow()
-    if (bolts.some((v, i) => i % BOLT === 3 && v > 0) && shown < 0.5) {
+    if (bolts.some((v, i) => i % BOLT === 3 && v > 0) && coiled < 0.5) {
       bind(bolt)
       gl.uniform1f(bolt.u("uWidth"), light ? 1.8 : 2.2)
       gl.bindBuffer(gl.ARRAY_BUFFER, boltAt); gl.bufferData(gl.ARRAY_BUFFER, bolts, gl.DYNAMIC_DRAW)
@@ -419,13 +415,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.bindVertexArray(emptyVao); gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
     bind(line)
-    gl.uniform3fv(line.u("uColor"), colours["fg-3"]); gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) * (1 - tabled)); gl.uniform1f(line.u("uSpin"), turn); gl.uniform1f(line.u("uDrop"), FLOOR - floor)
-    gl.bindVertexArray(lineVao); if (tabled < 0.99) gl.drawArrays(gl.LINES, 0, lineData.rings)
-    gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) * (1 - tabled * (1 - lent))); gl.uniform1f(line.u("uDrop"), 0)
+    gl.uniform3fv(line.u("uColor"), colours["fg-3"]); gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4)); gl.uniform1f(line.u("uSpin"), turn)
+    gl.bindVertexArray(lineVao); gl.drawArrays(gl.LINES, 0, lineData.rings)
     const ring = (lineData.data.length / 4 - lineData.rings) / 2, base = colours["fg-3"].map((c, n) => c + (learnt[n] - c) * coiled)
     for (const [i, hue] of [colours.read, colours.ember].entries()) {
       gl.uniform3fv(line.u("uColor"), base.map((c, n) => c + (hue[n] - c) * Math.min(1, mouth[i] * 1.2)))
-      gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) * (1 - tabled * (1 - lent)) + mouth[i] * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
+      gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) + mouth[i] * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
       gl.drawArrays(gl.LINES, lineData.rings + i * ring, ring)
     }
     if (!fly.some((v, i) => i % 3 === 1 && v > 0)) return   // no strand is under way
@@ -449,21 +444,13 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const loop = (now: number) => { raf = requestAnimationFrame(loop); if (now - last > (calmSince && now - calmSince > 800 ? 30 : 15)) draw(now) }
   if (!still) raf = requestAnimationFrame(loop)
 
-  /** Which blocks go to the deck. The last ones are kept while they come back. */
-  const setLent = () => {
-    const key = data.lent ? data.lent.map(Number).join("") : lentKey
-    if (key === lentKey && key.length === count) return
-    lentKey = key
-    const is = at.map((_, i) => key[i] === "1"), d = deck(at, is, side)
-    below = { top: d.top, bottom: d.bottom }
-    gl.bindBuffer(gl.ARRAY_BUFFER, blockBy); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d.by.map((v, i) => [...v, is[i] ? 1 : 0]).reverse().flat()), gl.STATIC_DRAW)
-  }
   const setNames = (list: Training["names"]) => {
     const key = list.map((n) => n.key).join("\n")
     if (key === nameKey) return
     nameKey = key
-    // those learnt before this page was opened are lit without a burst
-    names = new Float32Array(cells(list.map((n) => n.key)).flatMap(([x, z], i) => [x, z, list[i].learnt ? 0.03 : 0, 0, random()]))
+    // those learnt before this page was opened are lit without a flash
+    seat = seats(list.map((n) => n.key), PLATES); nameOf.fill(-1); seat.forEach((id, i) => { nameOf[id] = i })
+    names = new Float32Array(list.flatMap((n) => [0, 0, 0, n.learnt ? 0.03 : 0, random()]))
   }
 
   return {
@@ -472,14 +459,16 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       const t = d.training, before = data.training
       data = d
       if (d.tier.length !== count) {
-        count = d.tier.length; const b = blocks(count); side = b.side; at = b.at; lentKey = "-"
+        count = d.tier.length; const b = blocks(count); side = b.side; at = b.at
         state = new Float32Array(count * 4).fill(-1)
         gl.bindBuffer(gl.ARRAY_BUFFER, blockAt); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...b.at].reverse().flat()), gl.STATIC_DRAW)
       }
-      setLent()
       if (t) {
         kept = t; setNames(t.names)
-        if (!still && before && before.kind === t.kind && ((before.step && t.step > before.step) || (t.mode === "done" && before.mode !== "done"))) flash = 1
+        if (!still && before && before.kind === t.kind && ((before.step && t.step > before.step) || (t.mode === "done" && before.mode !== "done"))) {
+          flash = 1
+          if (t.kind === "pack") rings.push({ r: BOWL.hole - 0.1, speed: 0.75, strong: 1, hue: [...colours.ok] })
+        }
       }
       if (still) draw(performance.now())
     },

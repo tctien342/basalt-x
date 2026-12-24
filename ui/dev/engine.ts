@@ -8,7 +8,7 @@ export type At = "start" | "run" | "late" | "paused" | "back" | "cycle" | "end" 
 
 const GIB = 1024 ** 3, NAMES = ["Strata bridge", "expert arena", "slot lease", "Nora table", "deep sleep", "prefix store", "lifeline", "credit gate", "curator", "dream window", "wire trace", "park floor",
   "Vela driver", "Orin queue", "basalt-bench", "health probe", "tier map", "ghost slot", "commit seal", "warm pool", "Kestrel mode", "drift guard", "rope anchor", "shard ledger", "pack ledger", "lane clock",
-  "Tamsin index", "cold stage", "token purse", "seat rule", "split brain test", "mirror port", "quiet hours", "answer gate", "relay box", "copper path"]
+  "Tamsin index", "cold stage", "token purse", "seat rule", "split brain test", "mirror port", "quiet hours", "answer gate", "relay box", "copper path"].flatMap((n, _, all) => Array.from({ length: Math.ceil(300 / all.length) }, (_, i) => (i ? `${n} ${i + 1}` : n)))
 const noise = (n: number) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x) }
 
 /** The whole state at `t` seconds. A LoRA makes a step every 3 s here and a pack a round every 7 s, so that there is something to see. */

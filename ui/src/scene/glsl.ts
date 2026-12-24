@@ -1,5 +1,5 @@
 /** The shaders of the 3D picture (scene.ts). Colours leave them premultiplied: on the dark page light adds up, on the light one it covers. */
-import { CELL, LAYERS, LENGTH, SIDE } from "./training"
+import { LATE, LAYERS, LENGTH, SIDE } from "./training"
 
 export const SLOTS = 8
 const f = (v: number, digits = 3) => v.toFixed(digits)
@@ -33,24 +33,22 @@ export const blockVs = (moods: boolean): string => withMoods(BLOCK_VS, moods), b
 
 const BLOCK_VS = `${COMMON}
 layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec3 at; layout(location=3) in vec4 look;   // colour, heat
-layout(location=4) in vec4 by;   // of a lent card: the way to the deck, 1
-uniform vec3 uHalf; uniform float uLive, uLent; uniform int uPart;   // part: 0 all, 1 the deck, 2 the pipe
-uniform float uBowl;   // 1: the plates of the n-gram table, each turned to where by points
+layout(location=4) in vec3 up;   // of a plate: where it looks
+uniform vec3 uHalf; uniform float uLive;
+uniform float uBowl;   // 1: the plates of the n-gram table
 out vec3 vl, vn, vw; flat out vec3 vk; flat out vec4 vc; flat out vec4 vg;
 #ifdef MOODS
 uniform vec3 uSweep; uniform float uDim, uBreath, uFull; flat out vec3 vs;   // vs: how far it sleeps, how solid it is, the light that goes along
 #endif
 void main() {
-  if (uPart > 0 && (uPart == 1) != (by.w > .5)) { gl_Position = OUT; return; }
   // the wave of each slot at work: a steep front and a longer tail, layer after layer; what it reaches swells and takes its colour
   float x = at.x / ${f(LENGTH)} + .5, sum = 0., top = 0.; vec3 tint = vec3(0.);
-  float gone = by.w * smoothstep(0., 1., clamp(uLent * 1.8 - .8 * x, 0., 1.));   // the first layer leaves first
   for (int i = 0; i < N; i++) {
     if (uSlot[i].y < .004) continue;
-    float d = x - fract(uSlot[i].x + float(i) * .27) * 1.8 + .4, g = exp(-d * d * (d > 0. ? 420. : 90.)) * uSlot[i].y * (1. - gone);
+    float d = x - fract(uSlot[i].x + float(i) * .27) * 1.8 + .4, g = exp(-d * d * (d > 0. ? 420. : 90.)) * uSlot[i].y;
     sum += g; top = max(top, g); tint += g * uHue[i];
   }
-  vec3 home = at + by.xyz * gone + vec3(0., 0., 2.2) * sin(gone * 3.1416);
+  vec3 home = at;
   float dim = 0.;
 #ifdef MOODS
   // sleep goes through the layers from the last to the first, waking from the first to the last
@@ -61,18 +59,18 @@ void main() {
   float along = exp(-abs(uSweep.x - x) * uSweep.z) * uSweep.y; top = max(top, along * .8);
   vs = vec3(dim, solid, along);
 #endif
-  float t = pass(home) * mix(1., by.w, min(1., uLent * 2.)); sum += t; top = max(top, t); tint += t * uLearn;
+  float t = pass(home); sum += t; top = max(top, t); tint += t * uLearn;
   vec3 off = corner * uHalf * (1. + .38 * top), n = normal;
   if (uBowl > .5) {
     // turned about the upright line too, so that its sides follow its ring
-    vec3 k = normalize(vec3(-at.z * 1.85, 1e-4, at.x)); k = normalize(k - by.xyz * dot(k, by.xyz)); mat3 m = mat3(k, by.xyz, cross(k, by.xyz)); off = m * off; n = m * n;
+    vec3 k = normalize(vec3(-at.z * 1.85, 1e-4, at.x)); k = normalize(k - up * dot(k, up)); mat3 m = mat3(k, up, cross(k, up)); off = m * off; n = m * n;
   }
   vec3 w = home + off, v = view(w);
   if (dot(n, uEye - w) < 0.) { gl_Position = OUT; return; }   // a face that looks away is not drawn at all
   gl_Position = clip(screen(v), v.z); vl = corner; vn = n; vk = normal; vw = w;
-  vec3 c = mix(look.rgb, uLearn, .8 * gone); c = mix(vec3(dot(c, vec3(.33))), c, (.2 + .8 * uLive) * (1. - .6 * dim));
+  vec3 c = look.rgb; c = mix(vec3(dot(c, vec3(.33))), c, (.2 + .8 * uLive) * (1. - .6 * dim));
   float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * dim);
-  vc = vec4(c, mix(heat, .3, gone)); vg = vec4(tint / max(sum, 1e-3), top);
+  vc = vec4(c, heat); vg = vec4(tint / max(sum, 1e-3), top);
 }`
 const BLOCK_FS = `${HEAD}in vec3 vl, vn, vw; flat in vec3 vk; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight, uGlow; uniform vec3 uEye;
 #ifdef MOODS
@@ -130,10 +128,9 @@ void main() {
 }`
 
 export const LINE_VS = `${COMMON}
-layout(location=0) in vec4 p; uniform float uSpin, uDrop; out float va;   // xyz, strength (negative: turns with uSpin)
+layout(location=0) in vec4 p; uniform float uSpin; out float va;   // xyz, strength (negative: turns with uSpin)
 void main() {
   vec3 w = p.xyz; if (p.w < 0.) { float c = cos(uSpin), s = sin(uSpin); if (w.x > 0.) s = -s; w.yz = mat2(c, s, -s, c) * w.yz; }
-  w.y -= uDrop;
   vec3 v = view(w); gl_Position = v.z > .5 ? clip(screen(v), v.z) : OUT;
   va = abs(p.w) * clamp(1.7 - length(w.xz) / 15., 0., 1.);
 }`
@@ -190,76 +187,27 @@ void main() {
   o = mix(vec4(dark, cover), vec4(min(pale, vec3(1.)) * min(ink, 1.), min(ink, 1.)), uLight) * ve.w * (uFace > 0. ? .7 : 1.);
 }`
 
-/* ---- a knowledge pack: the table under the pipe, a cell a name ---- */
+/* ---- a knowledge pack: rays between the plates of its names and the blocks ---- */
 
-const GRID = `
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-/** The cells of the table at a place in it. */
-float cell(vec2 p) {
-  vec2 c = p / ${f(CELL)}, a = max(fwidth(c), 1e-4), d = abs(fract(c) - .5), s = 1. - smoothstep(vec2(.36) - a, vec2(.36) + a, d);
-  return mix(s.x * s.y, .5, smoothstep(.35, .9, max(a.x, a.y)));
-}
-`
-export const TABLE_VS = `${COMMON}
-layout(location=0) in vec2 q; uniform float uFloor; out vec2 vp;
-void main() { vec3 w = vec3(q.x * 15., uFloor, q.y * 9.5), v = view(w); vp = w.xz; gl_Position = clip(screen(v), max(v.z, .5)); }`
-export const TABLE_FS = `${HEAD} in vec2 vp; out vec4 o; uniform float uLight, uTable, uRound, uShow; uniform vec3 uLearn, uColor, uBeat; ${BUMP}${GRID}
-void main() {
-  float r = length(vp / vec2(14.5, 9.)); if (r > min(1., uTable * 1.25)) discard;
-  float far = 1. - smoothstep(.45, 1., r), h = hash(floor(vp / ${f(CELL)}));
-  // it is laid out from the middle; a finished round goes through it as one ring; the light that leaves and comes back warms it
-  float edge = bump((r - uTable * 1.25 + .06) * 9.) * (1. - smoothstep(.8, 1., uTable)), ring = bump((r - (1. - uRound) * 1.25) * 5.) * uRound, near = bump(uBeat.x * 1.6) * uBeat.y * bump(r * 1.3);
-  float e = .07 + .2 * h * h * h + edge * .7 + (ring * .7 + near * .3) * (.45 + .55 * h);
-  o = vec4(mix(uColor, uLearn, clamp(.3 + 2.4 * (ring + near) + edge, 0., 1.)), uLight) * e * cell(vp) * far * uShow;
-}`
-
-/** A name: x and z of its cell, how learnt it is, what is left of its burst; a number of its own. */
-const NAME = `${COMMON}
+/** From the plate of every name that is still learnt a ray flies into the blocks over it, and one comes back. `name`: the plate, how learnt; own: a number of its own. */
+export const RAY_VS = `${COMMON}
 layout(location=0) in vec2 q; layout(location=1) in vec4 name; layout(location=2) in float own;
-uniform float uFloor, uShow, uTable; uniform vec3 uBeat;
-float beat(float u) { float d = (u - uBeat.x + uBeat.z * own * .22) * uBeat.z; return exp(-d * d * (d > 0. ? 260. : 9.)) * uBeat.y; }
-float there() { return uShow * smoothstep(0., .15, uTable * 1.25 - length(name.xy / vec2(14.5, 9.))); }
-`
-export const SPOT_VS = `${NAME} out vec2 vp, vm; out vec4 vs;
-void main() {
-  vec3 w = vec3(name.x + q.x * 1.9, uFloor + .01, name.y + q.y * 1.9), v = view(w); vp = w.xz; vm = name.xy; gl_Position = clip(screen(v), max(v.z, .5));
-  vs = vec4(name.z, name.w, beat(0.) * (1. - name.z), there());
-}`
-export const SPOT_FS = `${HEAD} in vec2 vp, vm; in vec4 vs; out vec4 o; uniform float uLight, uGlow; uniform vec3 uLearn; ${GRID}
-void main() {
-  vec2 d = vp - vm; float r = length(d), box = max(abs(d.x), abs(d.y)), aa = fwidth(box);
-  float own = 1. - smoothstep(.2 - aa, .2 + aa, box), rim = own * smoothstep(.13 - aa, .13 + aa, box);
-  // open: only the outline of its cell; learnt: full, and the cells around it share its light; just learnt: a ring runs out
-  float grid = cell(vp), halo = exp(-r * r * 3.2) * (.5 * vs.x + .7 * vs.z), wave = exp(-pow((r - (1. - vs.y) * 1.7) * 5., 2.)) * vs.y;
-  float e = own * (.95 * vs.x + .35 * vs.z) + rim * (.75 - .3 * vs.x) + (halo + wave * 1.3) * grid * (1. - own);
-  o = vec4(mix(uLearn, vec3(1.), own * (.35 * vs.x + .6 * vs.y) * (1. - uLight)), uLight) * min(e, 1.4) * vs.w * (uGlow > 0. ? .7 : 1.);
-}`
-/** Over a learnt name stands a column of light. */
-export const BEAM_VS = `${NAME} out vec2 vq; out float va;
-void main() {
-  float tall = 1.9 * name.z * (.7 + .6 * own) + 2.6 * name.w, up = q.y * .5 + .5; vec3 v = view(vec3(name.x, uFloor + up * tall, name.y)); vec2 p = screen(v);
-  p.x += q.x * uFocal / max(v.z, .5) * (.17 + .12 * name.w); gl_Position = tall > .01 ? clip(p, v.z) : OUT; vq = vec2(q.x, up); va = (.75 * name.z + .7 * name.w) * there();
-}`
-export const BEAM_FS = `${HEAD} in vec2 vq; in float va; out vec4 o; uniform float uLight, uGlow; uniform vec3 uLearn;
-void main() {
-  float x = vq.x * vq.x, a = (exp(-x * 60.) + exp(-x * 7.) * .3) * pow(1. - vq.y, 1.4) * va * (uGlow > 0. ? .6 : 1.);
-  o = vec4(mix(uLearn, vec3(1.), exp(-x * 60.) * .4 * (1. - uLight)) * a, a * uLight);
-}`
-/** From every name a thread goes up to the layers over it. The light runs on the threads of the names that are still learnt. */
-export const THREAD_VS = `${NAME} uniform float uUnder, uWidth, uHold; out float vx; out vec2 ve;
+uniform vec3 uBeat; uniform float uShow, uWidth; out float vx; out vec2 ve;
 vec3 path(float u) {
-  vec3 a = vec3(name.x, uFloor, name.y), b = vec3(clamp(name.x * .72, ${f(-LENGTH / 2)}, ${f(LENGTH / 2)}), uUnder, clamp(name.y * .42, -2., 2.));
-  float s = u * u * (3. - 2. * u); return vec3(mix(a.x, b.x, s), mix(a.y, b.y, u), mix(a.z, b.z, s));
+  vec3 b = vec3(clamp(name.x * .78, ${f(-LENGTH / 2)}, ${f(LENGTH / 2)}), ${f(-SIDE / 2 + 0.15)}, clamp(name.z * .45, -2., 2.));
+  float s = u * u * (3. - 2. * u); return vec3(mix(name.x, b.x, s), mix(name.y, b.y, u), mix(name.z, b.z, s));
 }
 void main() {
   float u = q.y; vec3 v = view(path(u)); vec2 p = screen(v), d = screen(view(path(u + .01))) - p; d /= max(length(d), .001);
-  float b = beat(u) * (1. - name.z); vx = q.x; ve = vec2((mix(.13, .045, name.z) + uHold * .1 * (1. - name.z)) * (1. - .5 * u), b) * there();
-  gl_Position = clip(p + vec2(-d.y, d.x) * q.x * uWidth * (3. + 3. * b), v.z);
+  // a head of light with a tail; each ray sets off at a time of its own
+  float t = (u - uBeat.x + uBeat.z * own * ${f(LATE)}) * uBeat.z, tail = exp(-t * t * (t > 0. ? 900. : 34.)), head = exp(-t * t * 700.);
+  float on = uBeat.y * uShow * (1. - name.w) * (.55 + .45 * fract(own * 7.3));
+  vx = q.x; ve = vec2(tail, head) * on; gl_Position = on > .004 && v.z > .5 ? clip(p + vec2(-d.y, d.x) * q.x * uWidth * (2.6 + 3.4 * tail + 3. * head), v.z) : OUT;
 }`
-export const THREAD_FS = `${HEAD} in float vx; in vec2 ve; out vec4 o; uniform float uLight, uGlow; uniform vec3 uLearn;
+export const RAY_FS = `${HEAD} in float vx; in vec2 ve; out vec4 o; uniform float uLight, uGlow; uniform vec3 uLearn;
 void main() {
-  float x = vx * vx, core = exp(-x * 30.), a = core * (ve.x + ve.y) + exp(-x * 5.) * ve.y * .35; if (uGlow > 0.) a = (core * .8 + .3 * exp(-x * 5.)) * ve.y;
-  o = vec4(mix(uLearn, vec3(1.), core * ve.y * .6 * (1. - uLight)) * a, a * uLight);
+  float x = vx * vx, core = exp(-x * 34.), sleeve = exp(-x * 5.), a = core * (ve.x + .6 * ve.y) + sleeve * (.28 * ve.x + .5 * ve.y); if (uGlow > 0.) a = (core * .7 + sleeve * .35) * (ve.x + ve.y);
+  o = vec4(mix(uLearn, vec3(1.), min(1., core * (.35 * ve.x + .8 * ve.y)) * (1. - uLight)) * a, a * uLight);
 }`
 
 /* ---- the haze around everything the training lights up ---- */

@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
 import type { Overview, Summary } from "@/features/train/domain"
-import { createFollower, filled, heat, lentBlocks, places, rests, showOf, streams, training } from "../feed"
-import { blocks, cells, deck, pass, SIDE, type TrainingMode } from "../training"
+import { createFollower, filled, heat, places, rests, showOf, streams, training } from "../feed"
+import { blocks, LATE, pass, seats, type TrainingMode } from "../training"
 
 test("every sampled expert gets its own place, layers from left to right", () => {
   const { side, at } = blocks(576)
@@ -80,38 +80,22 @@ test("names come one by one from the trainer, or are only counted; a LoRA has no
   expect(training(show)?.names.map((n) => n.learnt)).toEqual([true, true, false])
   expect(training(showOf(overview(job())))?.names).toEqual([])
 })
-test("the lent blocks are those of card 1 before it was lent, whatever the engine says of them since", () => {
-  const lent = showOf(overview(job({ pack: true }), { card: "lent" }))
-  expect(lentBlocks(lent, [0, 1, 1], [0, 2, 0])).toEqual([false, true, true])
-  expect(lentBlocks(lent, [], [0, 2, 0])).toEqual([false, true, false])
-  expect(lentBlocks(showOf(overview(job({ pack: true }), { card: "returning" })), [0, 1, 1], [0, 1, 1])).toBeNull()
-})
-
 test("a LoRA's light runs forward and then back; a test only forward; a pause and an end have none", () => {
   const ways = (mode: TrainingMode) => new Set(Array.from({ length: 60 }, (_, i) => pass("lora", mode, i / 10)).filter((p) => p.strength > 0).map((p) => p.way))
   expect((["learn", "test", "rest", "done", "failed", "start"] as const).map((m) => [...ways(m)])).toEqual([[1, -1], [1], [], [], [], []])
   expect(pass("lora", "learn", 1).at).toBeGreaterThan(pass("lora", "learn", 0.5).at)
   expect(pass("lora", "learn", 4).at).toBeLessThan(pass("lora", "learn", 3).at)
 })
-test("a pack's light leaves the table, goes up through the layers and comes back stronger into the table", () => {
-  const all = Array.from({ length: 43 }, (_, i) => pass("pack", "learn", i / 10)).filter((p) => p.strength > 0), up = all.filter((p) => p.way === 1), down = all.filter((p) => p.way === -1)
+test("a pack's light leaves the bowl, goes up through the layers and comes back stronger, until the last ray is in the bowl", () => {
+  const all = Array.from({ length: 58 }, (_, i) => pass("pack", "learn", i / 10)).filter((p) => p.strength > 0), up = all.filter((p) => p.way === 1), down = all.filter((p) => p.way === -1)
   expect(up.every((p, i) => !i || p.lift > up[i - 1].lift)).toBe(true)
   expect(down.every((p, i) => !i || p.lift < down[i - 1].lift)).toBe(true)
-  expect([up[0].lift, Math.max(...all.map((p) => p.lift)) > 1.8, down.at(-1)!.lift < 0.1, down[0].strength > up[0].strength]).toEqual([0, true, true, true])
+  expect([up[0].lift, Math.max(...all.map((p) => p.lift)) > 1.8, down.at(-1)!.lift < 0.1 - LATE, down[0].strength > up[0].strength]).toEqual([0, true, true, true])
 })
-test("a name keeps its cell, no two names share one, and few names keep apart", () => {
-  const many = Array.from({ length: 400 }, (_, i) => `name ${i}`)
-  expect(new Set(cells(many).map(String)).size).toBe(400)
-  expect(cells(["a", "b"])).toEqual(cells(["a", "b"]))
-  expect(new Set(cells(["same", "same"]).map(String)).size).toBe(2)
-  const few = cells(many.slice(0, 40))
-  expect(few.every(([x, z], i) => few.every(([u, v], j) => i === j || Math.max(Math.abs(x - u), Math.abs(z - v)) > 0.5))).toBe(true)
-})
-test("lent blocks go under the pipe, in their layer, each to a place of its own", () => {
-  const { at, side } = blocks(576), lent = at.map((_, i) => i % 2 === 1), { by, top, bottom } = deck(at, lent, side)
-  expect(by.filter((_, i) => !lent[i]).every((v) => v.every((n) => n === 0))).toBe(true)
-  const there = at.map((p, i) => p.map((v, k) => (v + by[i][k]).toFixed(3))).filter((_, i) => lent[i])
-  expect(new Set(there.map(String)).size).toBe(288)
-  expect(there.every(([, y]) => Number(y) < top && Number(y) > bottom)).toBe(true)
-  expect(top).toBeLessThan(-SIDE / 2)
+test("a name keeps its plate, and no two names share one while there are plates left", () => {
+  const many = Array.from({ length: 400 }, (_, i) => `name ${i}`), all = seats(many, 651)
+  expect([new Set(all).size, all.every((n) => n >= 0 && n < 651)]).toEqual([400, true])
+  expect(seats(["a", "b"], 651)).toEqual(seats(["a", "b"], 651))
+  expect(new Set(seats(["same", "same"], 651)).size).toBe(2)
+  expect(seats(many, 50).every((n) => n < 50)).toBe(true)   // more names than plates: they share
 })

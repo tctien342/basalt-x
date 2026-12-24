@@ -23,7 +23,7 @@ function show(training: Training | null, more = {}) {
   const ink = { canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }
   document.createElement = (() => ({ getContext: () => ink })) as never
   try {
-    const data: SceneData = { tier: [0, 1, 1, 2], heat: [1, 0, 0, 1], streams: [{ mode: "write", rate: 1 }], live: true, training, asleep: false, filled: 1, waking: false, lent: null, table: null }
+    const data: SceneData = { tier: [0, 1, 1, 2], heat: [1, 0, 0, 1], streams: [{ mode: "write", rate: 1 }], live: true, training, asleep: false, filled: 1, waking: false, table: null }
     const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, snap: false }), true)!   // still: every update draws at once
     const frame = (d: SceneData) => { drawn.length = 0; scene.update(d); return [...drawn] }
     const first = frame(data)
@@ -33,7 +33,7 @@ function show(training: Training | null, more = {}) {
 }
 
 test("no shader names a constant of the script: it would not compile, and the page would be gone", () => {
-  for (const src of Object.values(glsl)) if (typeof src === "string") expect(src).not.toMatch(/\b(LENGTH|LAYERS|SIDE|CELL|TURN|ROUND)\b/)
+  for (const src of Object.values(glsl)) if (typeof src === "string") expect(src).not.toMatch(/\b(LENGTH|LAYERS|SIDE|LATE|TURN|ROUND)\b/)
 })
 test("without a training the whole picture goes to the screen, also after a change of size", () => {
   const { first, resized } = show(null)
