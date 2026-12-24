@@ -72,7 +72,7 @@ const RINGS = Array.from({ length: BOWL.rings }, (_, ring) => {
   for (let k = 1, i = 1; k <= 360; k++) { const to = (way[steps] * k) / 360; while (i < steps && way[i] < to) i++; angles.push(((i - (way[i] - to) / (way[i] - way[i - 1])) / steps) * Math.PI * 2) }
   return { r, angles, many: Math.round(way[steps] / 0.43) }
 })
-export type Plate = { id: number; at: V3; up: V3; arm: number; near: number }
+export type Plate = { id: number; at: V3; up: V3; r: number; arm: number; near: number }
 /** Where each plate is at a time in seconds, which way it looks (up and towards the middle) and how much it lies in an arm of the galaxy, 0..1.
  * The rings go round slowly, the inner ones faster. From far to near for the place the camera stands at; `id` stays with the plate. */
 export function plates(time = 0): Plate[] {
@@ -82,11 +82,13 @@ export function plates(time = 0): Plate[] {
     for (let n = 0; n < many; n++) {
       const k = ((((n + (ring % 2) / 2) / many + time / (40 + 130 * r)) % 1) + 1) % 1 * 360, i = Math.floor(k), p = angles[i] + (angles[i + 1] - angles[i]) * (k - i)
       const x = BOWL.x * r * Math.cos(p), z = BOWL.z * r * Math.sin(p), sx = (-2 * BOWL.deep * x) / BOWL.x ** 2, sz = (-2 * BOWL.deep * z) / BOWL.z ** 2, long = Math.hypot(sx, 1, sz)
-      out.push({ id: out.length, at: [x, y, z], up: [sx / long, 1 / long, sz / long], arm: (0.5 + 0.5 * Math.cos(2 * p + 7 * r - time * 0.07)) ** 2, near: -0.54 * x + 0.35 * y + 0.76 * z })
+      out.push({ id: out.length, at: [x, y, z], up: [sx / long, 1 / long, sz / long], r, arm: (0.5 + 0.5 * Math.cos(2 * p + 7 * r - time * 0.07)) ** 2, near: -0.54 * x + 0.35 * y + 0.76 * z })
     }
   })
   return out.sort((p, q) => p.near - q.near)
 }
+/** The waves that run through the bowl from its hole to its rim: the more is looked up, the faster they are and the closer they follow. At rest a faint one now and then. */
+export const waves = (asked: number) => { const busy = Math.min(1, asked / 45); return { every: 1 / (0.14 + 1.5 * busy), speed: 0.16 + 0.5 * busy, strong: 0.22 + 0.45 * busy } }
 /** Lookups a second to show for a slot: their pace follows its speed, their number does not (every token makes several). */
 export const lookups = (mode: "off" | "read" | "write" | "hold", rate: number): number => (mode === "read" ? 12 + 16 * rate : mode === "write" ? 5 + 9 * rate : 0)
 

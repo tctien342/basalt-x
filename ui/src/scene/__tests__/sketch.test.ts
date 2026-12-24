@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { squares } from "../sketch"
-import { BOWL, LAYERS, lookups, plates, SIDE } from "../training"
+import { BOWL, LAYERS, lookups, plates, SIDE, waves } from "../training"
 
 test("a square of the flat picture has the place of most of its experts and their use", () => {
   const tier = Array.from({ length: 576 }, (_, i) => (i < 36 ? 2 : i % 6 === 0 ? 1 : 0)), all = squares(tier, tier.map(() => 0.5))
@@ -14,6 +14,12 @@ test("only a slot at work looks something up, and a faster one more", () => {
   expect([lookups("off", 1), lookups("hold", 1)]).toEqual([0, 0])
   expect(lookups("read", 1)).toBeGreaterThan(lookups("read", 0))
   expect(lookups("write", 0)).toBeGreaterThan(0)
+})
+test("more lookups make more and faster waves, and there is one at rest too", () => {
+  const rest = waves(0), some = waves(15), many = waves(500)
+  expect(rest.every).toBeLessThan(10)
+  expect(some.every).toBeLessThan(rest.every); expect(many.every).toBeLessThan(some.every)
+  expect(some.speed).toBeGreaterThan(rest.speed); expect(many.speed).toBeGreaterThan(some.speed)
 })
 test("the plates stand apart on a bowl under the pipe, look to its middle and come from far to near, also after a while", () => {
   for (const all of [plates(), plates(1234.5)]) {

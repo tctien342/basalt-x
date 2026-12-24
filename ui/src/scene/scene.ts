@@ -21,7 +21,7 @@
  *   colour. The wind stays with the pipe, the training's light with the deck.
  */
 import { BEAM_FS, BEAM_VS, BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, SLOTS, SPOT_FS, SPOT_VS, TABLE_FS, TABLE_VS, THREAD_FS, THREAD_VS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
-import { blocks, cells, deck, LAYERS, LENGTH, lookups, pass, plates, SIDE, type Training, type V3 } from "./training"
+import { BOWL, blocks, cells, deck, LAYERS, LENGTH, lookups, pass, plates, SIDE, waves, type Training, type V3 } from "./training"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number }
 export interface SceneData {
@@ -121,9 +121,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   // hue and glow by the plate's id, the rest in the order they are drawn: at (3), up (4); colour and strength (4)
   const plateState = new Float32Array(PLATES * 4), platePlace = new Float32Array(PLATES * 7), plateHue = new Float32Array(PLATES * 3), hot = new Float32Array(PLATES), plateLook = buffer(), plateAt = buffer()
   const plateVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(plateAt, 2, 3, 1, 28); attr(plateLook, 3, 4, 1); attr(plateAt, 4, 4, 1, 28, 12) })
-  const bolts = new Float32Array(BOLTS * BOLT), boltFrom = new Int16Array(BOLTS), boltAt = buffer(), asks = new Float32Array(SLOTS), QUIET = new Float32Array(SLOTS * 2)
+  const bolts = new Float32Array(BOLTS * BOLT), boltFrom = new Int16Array(BOLTS), boltAt = buffer(), asks = new Float32Array(SLOTS), rings: { r: number; speed: number; strong: number; hue: number[] }[] = [], QUIET = new Float32Array(SLOTS * 2)
   const boltVao = vao(() => { attr(ribbon, 0, 2, 0); attr(boltAt, 1, 4, 1, 40); attr(boltAt, 2, 3, 1, 40, 16); attr(boltAt, 3, 3, 1, 40, 28) })
-  let nextBolt = 0
+  let nextBolt = 0, sinceWave = 0, waveSlot = 0
 
   // the haze: what shines is drawn small, blurred twice and laid over the picture. Two sheets of a quarter, two of an eighth
   const sheets = Array.from({ length: 4 }, () => ({ tex: gl.createTexture(), to: gl.createFramebuffer(), w: 0, h: 0 }))
@@ -202,21 +202,33 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       state.set([...hue.map((v) => v + (1 - v) * 0.35), 1.6], (count - 1 - b) * 4)
     }
     if (still) { hot.fill(0); bolts.fill(0); nextBolt = 0 }
+    let asked = 0
     for (let i = 0; i < BOLTS; i++) { const k = i * BOLT + 3; if (bolts[k]) { bolts[k] += dt * 2.6; if (bolts[k] >= 1) bolts[k] = 0 } }
     for (let i = 0; i < SLOTS; i++) {
       const s = data.streams[i], many = data.live && s ? lookups(s.mode, s.rate) : 0
+      asked += many
       if (still) { for (let n = 0; n < many / 2; n++) ask(i, 0.15 + 0.3 * random()); continue }
       asks[i] = many ? Math.min(3, asks[i] + dt * many * (0.6 + 0.8 * random())) : 0
       for (; asks[i] >= 1; asks[i]--) if (!bolts[nextBolt * BOLT + 3]) ask(i, 0.001)
     }
-    const rest = colours["fg-3"]
+    const rest = colours["fg-3"], wave = waves(asked)
+    // a wave has the colour of a slot at work, each in its turn
+    if (!still && data.live && (sinceWave += dt) >= wave.every) {
+      sinceWave = 0
+      for (let n = 0; n < SLOTS; n++) { waveSlot = (waveSlot + 1) % SLOTS; const s = data.streams[waveSlot]; if (s && lookups(s.mode, s.rate)) break }
+      rings.push({ r: BOWL.hole - 0.1, speed: wave.speed, strong: wave.strong, hue: asked ? [...hues.slice(waveSlot * 3, waveSlot * 3 + 3)] : [...rest] })
+    }
+    for (const w of rings) w.r += dt * w.speed
+    while (rings[0]?.r > 1.2) rings.shift()
     // the bowl goes round, and a beam stays on its plate
     const now = plates(time), where = new Array<V3>(PLATES)
-    now.forEach(({ id, at: spot, up, arm }, k) => {
-      where[id] = spot; platePlace.set(spot, k * 7); platePlace.set(up, k * 7 + 3)
+    now.forEach(({ id, at: spot, up, r, arm }, k) => {
+      let lift = 0, crest = rings[0]
+      for (const w of rings) { const v = w.strong * Math.exp(-(((r - w.r) / 0.075) ** 2)); if (v > lift) { lift = v; crest = w } }
+      spot[1] += lift * 0.42; where[id] = spot; platePlace.set(spot, k * 7); platePlace.set(up, k * 7 + 3)
       hot[id] *= Math.exp(-dt * 2.4)
-      for (let n = 0; n < 3; n++) plateState[k * 4 + n] = rest[n] + (plateHue[id * 3 + n] - rest[n]) * Math.min(1, hot[id] * 1.6)
-      plateState[k * 4 + 3] = Math.max(0.06 + 0.3 * arm, hot[id])
+      for (let n = 0; n < 3; n++) { const base = rest[n] + (crest ? (crest.hue[n] - rest[n]) * Math.min(1, lift * 1.9) : 0); plateState[k * 4 + n] = base + (plateHue[id * 3 + n] - base) * Math.min(1, hot[id] * 1.6) }
+      plateState[k * 4 + 3] = Math.max(0.06 + 0.3 * arm + lift * 0.8, hot[id])
     })
     boltFrom.forEach((id, i) => bolts.set(where[id], i * BOLT))
   }
