@@ -115,7 +115,7 @@ class Setup(unittest.TestCase):
         box = HostRunner()
         with mock.patch.object(tool_runner.os.path, "exists", lambda p: False):
             words = box._start("u", 15.0)
-        for w in ("--scope", "MemoryMax=1024M", "MemorySwapMax=0", "CPUQuota=200%", "TasksMax=64", "RuntimeMaxSec=20", "--reuid=basalt-tools", "--clear-groups", "--no-new-privs"):
+        for w in ("--scope", "MemoryMax=1024M", "MemorySwapMax=0", "CPUQuota=200%", "TasksMax=256", "RuntimeMaxSec=20", "--reuid=basalt-tools", "--clear-groups", "--no-new-privs"):
             self.assertIn(w, words)
         with mock.patch.object(tool_runner.os.path, "exists", lambda p: p == "/etc/sudoers.d/basalt-tools"):
             self.assertNotIn("--no-new-privs", box._start("u", 15.0))

@@ -23,8 +23,9 @@ from serve.sandbox import Sandbox, _drain, _Keep
 USER = "basalt-tools"
 SETUP = "serve/tools_user.sh"
 SUDOERS = "/etc/sudoers.d/basalt-tools"     # absent by default
-MEM_MIB, TASKS, CPUS, CONCURRENCY = 1024, 64, 2, 4
-FILE_MIB = 64
+KIT = "/opt/basalt-tools/bin"               # node, bun, uv, python with packages, fetch: serve/tools_kit.sh
+MEM_MIB, TASKS, CPUS, CONCURRENCY = 1024, 256, 2, 4
+FILE_MIB = 512                              # npx, uvx and bunx load packages
 AGAIN_S = 30.0                              # so long a failed trial run counts
 RESULT_MIN = 256
 ENDED = "the server ended it: the reply is over"
@@ -138,7 +139,7 @@ class HostRunner(Sandbox):
 
     def _limits(self) -> None:
         os.umask(0o077)
-        for res, most in ((resource.RLIMIT_FSIZE, FILE_MIB << 20), (resource.RLIMIT_NOFILE, 256), (resource.RLIMIT_CORE, 0)):
+        for res, most in ((resource.RLIMIT_FSIZE, FILE_MIB << 20), (resource.RLIMIT_NOFILE, 4096), (resource.RLIMIT_CORE, 0)):
             resource.setrlimit(res, (most, most))
 
     def _end(self, proc, unit: str) -> None:
@@ -152,7 +153,8 @@ class HostRunner(Sandbox):
 
     def _exec(self, code: str, wall: float, stop: threading.Event | None = None) -> dict:
         unit, data = f"basalt-tool-{secrets.token_hex(6)}", code.encode("utf-8", errors="replace")
-        env = {**self._host_env(), "HOME": self.home or "/", "USER": USER, "LOGNAME": USER, "SHELL": "/bin/bash", "PYTHONDONTWRITEBYTECODE": "1"}
+        host = self._host_env()
+        env = {**host, "PATH": f"{KIT}:{host['PATH']}", "HOME": self.home or "/", "USER": USER, "LOGNAME": USER, "SHELL": "/bin/bash", "PYTHONDONTWRITEBYTECODE": "1"}
         rfd, wfd = os.pipe()
         try:
             with os.fdopen(wfd, "wb", buffering=0) as pipe:
