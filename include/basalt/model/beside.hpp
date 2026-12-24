@@ -69,6 +69,12 @@ inline std::atomic<bool>& beside_reading() {
     static std::atomic<bool> r{false};
     return r;
 }
+/// Set by the serving thread once no slot decodes any more while an unpaced chunk reads (none can start before the read ends):
+/// the chunk keeps the lock from its next layer on and reads as it would alone.
+inline std::atomic<bool>& beside_alone() {
+    static std::atomic<bool> a{false};
+    return a;
+}
 /// Set by the worker while it waits for beside_mutex(): the serving thread lets it in before its next window.
 inline std::atomic<bool>& beside_want() {
     static std::atomic<bool> w{false};

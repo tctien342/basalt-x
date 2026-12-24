@@ -493,6 +493,7 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     req.beside = true;
     std::atomic<bool> done{false};
     basalt::model::Result res;
+    basalt::model::beside_alone().store(false, std::memory_order_release);
     basalt::model::beside_reading().store(true, std::memory_order_release);
     struct Reading {
         ~Reading() {
@@ -522,6 +523,7 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
                 basalt::model::beside_turns().fetch_add(1, std::memory_order_acq_rel);
                 basalt::core::progress_beat();
             } else {
+                if (!rt_.batch_running()) basalt::model::beside_alone().store(true, std::memory_order_release);
                 if (failed || !rt_.read_window_ready()) basalt::model::beside_turns().fetch_add(1, std::memory_order_acq_rel);
                 std::this_thread::sleep_for(std::chrono::microseconds(50));
             }

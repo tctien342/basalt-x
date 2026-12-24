@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 #include <future>
+#include <optional>
 
 namespace basalt::prefill {
 using namespace detail;
@@ -59,6 +60,8 @@ struct Prefill::Run {
     bool multi_check();
     bool ple_gather_multi(int64_t c0, int buf, std::string& e);
     void finish_multi();
+
+    std::optional<basalt::model::BesideRelease> beside_release;   ///< open while decode windows run beside the layers (execute)
 
     Prefill& owner;
     const int64_t* tokens;
@@ -206,12 +209,15 @@ struct Prefill::Run::Chunk {
     // `used` event recorded), so the copy stream never waits on an event that is not queued yet
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
     const bool stream_all = m.ring > STAGE && T >= stream_all_min() && m.src != nullptr;
-    const bool overlaps = basalt::model::beside_worker() && !basalt::model::beside_held();   // decode windows run while the layers do
+    bool overlaps = basalt::model::beside_worker() && !basalt::model::beside_held();   // decode windows run while the layers do (execute clears it once none does)
     // the peer takes the rows of a routed-only chunk up to its buffers' size; past kPeerSlowRows only with the
     // link cost (a live setting: without it the rows come back unsummed) and not while decode windows run
-    PeerPrefill* const ppc = m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max &&
-                                     (T <= kPeerSlowRows || (m.link_cost > 0 && !overlaps))
-                                 ? m.pp.get() : nullptr;
+    PeerPrefill* peer_for_rows() const {
+        return m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max &&
+                       (T <= kPeerSlowRows || (m.link_cost > 0 && !overlaps))
+                   ? m.pp.get() : nullptr;
+    }
+    PeerPrefill* ppc = peer_for_rows();
     std::vector<StreamEntry> seq;
     std::vector<size_t> seq_start;
     size_t consumed = 0;
