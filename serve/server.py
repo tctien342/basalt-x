@@ -583,8 +583,8 @@ def lora_writer_of(a, svc, lib, host: str, skills):
     from serve import dream
     from serve.engine import lora_writer
     jobs = {key: svc.helper.job(key, lambda: svc.model) for key in ("lora-about", "lora-alias")}
-    ask = lambda key, effort, temperature, max_tokens, hub=None: dream.http_ask(host, a.port, jobs[key].alias, lambda: a.api_key, effort=effort,
-                                                                                temperature=temperature, max_tokens=max_tokens, hub=hub)
+    ask = lambda key, effort, temperature, max_tokens, hub=None: dream.http_ask(host, a.port, jobs[key].turn, lambda: a.api_key, effort=effort,
+                                                                                temperature=temperature, max_tokens=max_tokens, hub=hub, what="Adapters and aliases")
     busy = dream.busy_of(svc)
     return lora_writer.Writer(lib, ask("lora-about", "none", 0.3, 400), ask("lora-alias", "low", 0.6, 8192), ask_own=ask("lora-about", "none", 0.3, 400, svc.background), jobs=jobs, skills=skills, free=lambda owner=False: busy(force=owner),
                               ready=lambda: svc.loaded() and getattr(svc.engine, "asleep", False) is not True and not svc.external_sleep)
@@ -608,20 +608,20 @@ def notes_of(a, svc):
     from serve import curator, dream, note_search
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     job = svc.helper.job("notes-curator", lambda: curator.model_of(svc, cfg.get("curator_model")))
-    svc.curator = curator.Curator(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key,
+    svc.curator = curator.Curator(store, dream.http_ask(host, a.port, job.turn, lambda: a.api_key,
                                                         effort=curator.EFFORT, temperature=curator.TEMPERATURE,
-                                                        max_tokens=curator.MAX_TOKENS, hub=svc.background), job=job)
+                                                        max_tokens=curator.MAX_TOKENS, hub=svc.background, what="Notes: curator"), job=job)
     store.on_inbox = svc.curator.wake                  # take_notes wakes the curator at once: its call joins the normal queue
     svc.curator.start()
     asks = f"alias {cfg['curator_model']}, else {svc.model}" if cfg.get("curator_model") else f"base alias {svc.model}"
     print(tagged("engine", f"mini tools: notes curator on ({asks}, up to {curator.BATCH} notes a call, "
                            f"thinking {curator.EFFORT}, temperature {curator.TEMPERATURE:g}, poll {curator.POLL:g} s, retry {curator.RETRY_S:g} s, {curator.MAX_TRIES} attempts)"), flush=True)
     job = svc.helper.job("notes-search", lambda: None)     # nobody, until the owner chooses
-    store.searcher = note_search.Searcher(store, job, dream.http_ask(host, a.port, job.alias, lambda: a.api_key, max_tokens=note_search.TOKENS, effort="none",
+    store.searcher = note_search.Searcher(store, job, dream.http_ask(host, a.port, job.turn, lambda: a.api_key, max_tokens=note_search.TOKENS, effort="none",
                                                                      temperature=note_search.TEMPERATURE), lambda: note_search.free_places(svc))
     if cfg["dream"]:
         job = svc.helper.job("notes-dream", lambda: svc.model)
-        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key, hub=svc.background), busy=dream.busy_of(svc), job=job,
+        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, job.turn, lambda: a.api_key, hub=svc.background), busy=dream.busy_of(svc), job=job,
                                 hub=svc.background, **cfg["dream"])
         svc.dream.start()
         print(tagged("engine", f"mini tools: notes dream on ({cfg['dream']['window']} {cfg['dream']['tz']}, idle {cfg['dream']['idle_min']:g} min)"), flush=True)
@@ -645,6 +645,7 @@ def train_of(a, router):
     cards to a training job and takes them back for a request."""
     if not a.train:
         return None
+    from serve.chats import Chats
     from serve.knowledge.center import KnowledgeCenter
     from serve.prepare import jail
     from serve.train.manager import TrainCenter
@@ -653,6 +654,7 @@ def train_of(a, router):
     try:
         svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper,
                                 sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
+        svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
         svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
         svc.train = None

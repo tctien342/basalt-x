@@ -18,12 +18,14 @@ from collections import deque
 from serve import blocks, github, prepare
 from serve.knowledge import dataset as ds
 from serve.knowledge import factblocks as fb
+from serve.knowledge import library
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
 from serve.knowledge.store import SOURCE_ID, Store
 from serve.knowledge.web import Web, WebError, clean_url
 from serve.knowledge.writer import CAPACITY, FACTS, STALE, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
 from serve.knowledge.corpus import LANGUAGES
+from serve.train import advisor
 from serve.train import data as data_mod
 from serve.train import origin as origin_mod
 from serve.train.data import DataError
@@ -136,6 +138,12 @@ class KnowledgeCenter:
         writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
         return self.summary(self._source(ident))
 
+    def advise(self, ident: str, spec: dict) -> dict:
+        """{"question"?}: what the training advisor says of the pack this source makes; nothing is changed."""
+        writer, detail = self._writes(), self.detail(ident)
+        limits = {"facts": FACTS, "wordings": WORDINGS, "languages": list(LANGUAGES), "read_again_every_h": EVERY_H}
+        return writer.train.advisor.advise(advisor.source_facts(detail, writer.facts(ident, "in"), limits), spec)
+
     def _writes(self) -> Writer:
         if self.writer is None:
             raise Conflict("this server has no model to write with")
@@ -198,6 +206,8 @@ class KnowledgeCenter:
                 if not isinstance(spec["link"], str) or len(spec["link"]) > 2000:
                     raise WebError("a link such as https://nextjs.org/docs")
                 out["link"] = clean_url(spec["link"])
+                if library.id_of(out["link"]):
+                    raise WebError("Context7 holds excerpts that a language model wrote: look for the library by its name, and its own documentation is read")
             except WebError as exc:
                 errors["link"] = str(exc)
         for key in ("script", "fact_script"):
@@ -224,6 +234,16 @@ class KnowledgeCenter:
         most = ds.ROWS.get(found["shape"], ds.ROWS["facts"])
         return {"link": link, "kind": "dataset", "how": f"the dataset {want['repo']} on Hugging Face", "name": want["repo"].split("/")[1][:NAME_MAX], "licence": ", ".join(map(str, licence)) if isinstance(licence, list) else licence,
                 "pages": got["rows"], "limit": most, "links": None, "sample": [], "dataset": found}
+
+    def find(self, spec: dict) -> dict:
+        """{"name"}: libraries of that name, {"libraries"}. {"library": an id of them, or the link of its page on Context7}: {"name", "links"} of its own documentation, for `look`."""
+        key, value = next(iter(spec.items()), ("", None))
+        if len(spec) != 1 or key not in ("name", "library") or not isinstance(value, str) or not 1 <= len(value.strip()) <= 300:
+            raise Invalid({"name": "a library's name, or {library} with its id"})
+        web, value = self.web(seconds=LOOK_S), value.strip()
+        if key == "name":
+            return {"libraries": library.search(web, value)}
+        return library.origin(web, library.id_of(value) or value)
 
     def look(self, spec: dict) -> dict:
         """What a link holds, before it is added; nothing is kept. For a dataset {"dataset": {config, split, columns, rows}} tries other choices."""

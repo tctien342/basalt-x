@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { IconAdjustmentsHorizontal, IconArrowUp, IconCheck, IconChevronDown, IconPlayerStopFilled } from "@tabler/icons-react"
+import { IconAdjustmentsHorizontal, IconArrowUp, IconShieldCheck, IconShieldOff, IconShieldQuestion, IconCheck, IconChevronDown, IconPlayerStopFilled } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Command } from "cmdk"
 import { Popover } from "radix-ui"
@@ -8,11 +8,13 @@ import { Button } from "@/components/ui/button"
 import { Field, Input, Select } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
 import { aliasName } from "@/lib/format"
-import { chat, EFFORTS, MODES, useChat } from "./store"
+import { PERMITS, PERMIT_WORDS } from "./permit"
+import { EFFORTS, MODES } from "./store"
+import { chat, useChat } from "./threads"
 
 /** `bare`: inside the quick chat, which is its own frame. */
 export function Composer({ bare = false }: { bare?: boolean }) {
-  const [text, setText] = useState(chat.draft), busy = useChat((s) => s.busy)
+  const [text, setText] = useState(chat().draft), busy = useChat((s) => s.busy)
   const box = useRef<HTMLTextAreaElement>(null)
   // as high as its text, up to the class's limit; a scrollbar only past it, as some browsers draw one for a rounding
   const fit = () => {
@@ -31,12 +33,12 @@ export function Composer({ bare = false }: { bare?: boolean }) {
   }, [])
   // the quick chat was just opened to type in; on a phone the page should not raise the keyboard by itself
   useEffect(() => { if (bare || matchMedia("(pointer: fine)").matches) box.current!.focus() }, [bare])
-  const write = (v: string) => { chat.draft = v; setText(v) }
+  const write = (v: string) => { chat().draft = v; setText(v) }
   const submit = (e?: FormEvent) => {
     e?.preventDefault()
     if (busy || !text.trim()) return
     write("")
-    void chat.send(text)
+    void chat().send(text)
   }
   return (
     <form onSubmit={submit} className={cn(!bare && "hud hud-solid transition-colors has-[textarea:focus-visible]:border-ember")}>
@@ -46,8 +48,9 @@ export function Composer({ bare = false }: { bare?: boolean }) {
       <div className={cn("flex items-center gap-1 px-2 pb-2", bare && "px-0 pb-0")}>
         <ModelPicker />
         <Settings />
+        <Permission short={bare} />
         {busy
-          ? <Button size="sm" className="ml-auto" onClick={() => chat.stop()}><IconPlayerStopFilled />Stop</Button>
+          ? <Button size="sm" className="ml-auto" onClick={() => chat().stop()}><IconPlayerStopFilled />Stop</Button>
           : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={!text.trim()}><IconArrowUp />Send</Button>}
       </div>
     </form>
@@ -71,19 +74,19 @@ function Pop({ trigger, children, className, open, onOpenChange }: { trigger: Re
 function ModelPicker() {
   const model = useChat((s) => s.model), models = useChat((s) => s.models)
   const [open, setOpen] = useState(false)
-  useEffect(() => { void chat.loadModels() }, [])
+  useEffect(() => { void chat().loadModels() }, [])
   // the family's base: named "-base", or the model the others' names extend
   const base = (models.find((m) => m.id.endsWith("-base")) ?? models.find((m) => models.some((o) => o.id.startsWith(`${m.id}-`))))?.id
   const name = model ? aliasName(model, base) : "Engine's model"
   return (
-    <Pop open={open} onOpenChange={(o) => { setOpen(o); if (o) void chat.loadModels() }} className="w-72"
+    <Pop open={open} onOpenChange={(o) => { setOpen(o); if (o) void chat().loadModels() }} className="w-72"
       trigger={<Button size="sm" variant="ghost" aria-label={`Model: ${name}`} className="min-w-0 shrink"><span className="truncate">{name}</span><IconChevronDown /></Button>}>
       <Command label="Choose a model">
         <Command.Input autoFocus placeholder="Search models" className="h-10 w-full border-b border-line bg-transparent px-3 text-base outline-none placeholder:text-fg-3" />
         <Command.List className="max-h-64 overflow-y-auto p-1">
           <Command.Empty className="px-3 py-4 text-center text-sm text-fg-3">{models.length ? "No model matches." : "The engine listed no models."}</Command.Empty>
           {models.map((m) => (
-            <Command.Item key={m.id} value={m.id} keywords={[aliasName(m.id, base)]} onSelect={() => { chat.setModel(m.id); setOpen(false) }}
+            <Command.Item key={m.id} value={m.id} keywords={[aliasName(m.id, base)]} onSelect={() => { chat().setModel(m.id); setOpen(false) }}
               className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1 text-base data-[selected=true]:bg-raised">
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{aliasName(m.id, base)}</span>
               {m.id === model ? <><IconCheck aria-hidden="true" className="size-4" /><span className="sr-only">Selected</span></> : null}
@@ -97,21 +100,47 @@ function ModelPicker() {
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
+const SHIELD = { ask: IconShieldQuestion, auto: IconShieldCheck, full: IconShieldOff }
+
+/** Who says yes to the agent's changes, always in sight: with Full on, nothing asks any more. */
+function Permission({ short }: { short: boolean }) {
+  const permit = useChat((s) => s.permit), [open, setOpen] = useState(false)
+  const Icon = SHIELD[permit]
+  return (
+    <Pop open={open} onOpenChange={setOpen} className="w-80 p-1"
+      trigger={<Button size="sm" variant="ghost" aria-label={`Changes: ${cap(permit)}`} className={cn(permit === "full" && "text-warn hover:text-warn")}><Icon /><span className={cn("max-sm:hidden", short && "hidden")}>{cap(permit)}</span></Button>}>
+      <div role="radiogroup" aria-label="Changes the assistant makes">
+        {PERMITS.map((p) => {
+          const Each = SHIELD[p]
+          return (
+            <button key={p} type="button" role="radio" aria-checked={p === permit} onClick={() => { chat().setPermit(p); setOpen(false) }}
+              className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-raised">
+              <Each aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0 text-fg-3", p === "full" && "text-warn")} />
+              <span className="min-w-0 flex-1"><span className="block text-base font-medium">{cap(p)}</span><span className="block text-sm text-pretty text-fg-3">{PERMIT_WORDS[p]}</span></span>
+              {p === permit ? <IconCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0" /> : null}
+            </button>
+          )
+        })}
+      </div>
+    </Pop>
+  )
+}
+
 function Settings() {
   const effort = useChat((s) => s.effort), mode = useChat((s) => s.mode), temp = useChat((s) => s.temp)
   const supported = useChat((s) => s.models.find((m) => m.id === s.model)?.efforts)
   const efforts = EFFORTS.filter((e) => !supported?.length || supported.includes(e) || e === effort)
-  const commit = (v: string) => chat.setTemp(v.trim() ? Number(v) : NaN)
+  const commit = (v: string) => chat().setTemp(v.trim() ? Number(v) : NaN)
   return (
     <Pop className="grid w-80 gap-4 p-3.5"
       trigger={<Button size="sm" variant="ghost" aria-label={`Thinking effort ${effort}, ${mode ? `${mode} mode, ` : ""}temperature ${temp}`}><IconAdjustmentsHorizontal />{effort === "none" ? "No thinking" : `${cap(effort)} thinking`}{mode ? `, ${mode}` : ""}</Button>}>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Thinking effort</p>
-        <Segmented label="Thinking effort" value={effort} onChange={chat.setEffort} options={efforts.map((value) => ({ value, label: cap(value) }))} />
+        <Segmented label="Thinking effort" value={effort} onChange={chat().setEffort} options={efforts.map((value) => ({ value, label: cap(value) }))} />
       </div>
       <Field label="Quality mode" hint="What each mode does is on the Engine page.">
         {(control) => (
-          <Select {...control} className="w-full" value={mode} onChange={(e) => chat.setMode(e.target.value)}>
+          <Select {...control} className="w-full" value={mode} onChange={(e) => chat().setMode(e.target.value)}>
             <option value="">As the alias or the engine is set</option>{MODES.map((m) => <option key={m} value={m}>{cap(m)}</option>)}
           </Select>
         )}

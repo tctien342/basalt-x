@@ -198,6 +198,19 @@ class Held(ParallelCase):
         words = [x.split()[0] for x in self.lines()]
         self.assertEqual(words, ["BGEN", "YIELD", "BGEN", "BGEN"])
 
+    def test_a_read_in_one_chunk_is_stopped_and_done_again(self):
+        self.begin()
+        thread = self.ask("LONGREPLY ONECHUNK")
+        self.until(lambda: self.lines())
+        time.sleep(0.1)
+        began = time.monotonic()
+        self.chat("hi")
+        self.assertLess(time.monotonic() - began, 2.0)          # not after the 3 s of the read
+        thread.join(20)
+        self.assertEqual(self.got, [LONG])
+        self.assertEqual([x.split()[0] for x in self.lines()], ["BGEN", "HALT", "BGEN", "BGEN"])
+        self.assertEqual((self.engine.slot_busy, self.engine.backgrounds), ([False, False], []))
+
     def test_the_owner_takes_the_slot_of_the_newest(self):
         self.begin(3)
         first = self.ask()

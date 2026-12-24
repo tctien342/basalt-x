@@ -167,6 +167,7 @@ class Asking:
                     if (kept := self.asker.kept(sha(who))) is not None:
                         return kept
             if not isinstance(who, Endpoint):
+                job.ran(who)
                 got, why = self._tries(lambda: self._engine(who, messages, schema, most))
                 if not got:
                     raise RuntimeError(str(why))
@@ -222,7 +223,7 @@ class Asking:
         train = self.asker.train
         while not self.stop.is_set():
             cancel = threading.Event()
-            with train.runner.call(cancel), self._cancelled(cancel):        # from here on a request of the owner is seen
+            with train.runner.call(cancel, "Scripts: ask()"), self._cancelled(cancel):        # from here on a request of the owner is seen
                 with train.background(cancel, JOB, BUSY) as why:
                     self.why = why or ""
                     if not why and not cancel.is_set():

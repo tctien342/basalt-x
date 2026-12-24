@@ -88,3 +88,10 @@ test("reading and writing are said one by one, each with its own figure", () => 
   expect(acts(frame({ live: { state: "loading", load: { percent: 40 } }, slots: [read] })).map((a) => [a.word, a.figure])).toEqual([["Loading", "40%"]])
   expect(acts(frame({})).map((a) => a.word)).toEqual(["Ready"])
 })
+
+test("background work is said to be that, also when it is all that runs", () => {
+  const own = { state: "decoding", is_processing: true, background: "Knowledge: facts and text" }, of = (...slots: object[]) => frame({ live: { state: "generating", slots: { active: slots.length, total: 4 } }, slots })
+  expect([doing(of(own), 1000).detail, acts(of(own), 1000)[0].detail]).toEqual(["1 answer · background work", "1 answer · background work"])
+  expect(doing(of(own, { state: "decoding", is_processing: true }), 1000).detail).toBe("2 answers")
+  expect(readings(of(own)).at(-1)!.note).toBe("1 of them background work")
+})

@@ -60,7 +60,8 @@ export function engineState({ frame, status }: Pick<EngineValue, "frame" | "stat
   if (status === "offline") return say("Offline", "err", "Trying to reconnect")
   if (!frame) return say("Connecting", "neutral")
   const l = frame.live, active = l.slots?.active ?? 0, total = l.slots?.total ?? 0, queued = l.queued ?? 0
-  const load = `${active} of ${total} slots${queued ? `, ${queued} waiting` : ""}`
+  const own = (frame.slots ?? []).filter((s) => s.background).length
+  const load = `${active} of ${total} slots${own ? `, ${own === active ? "all" : own} background` : ""}${queued ? `, ${queued} waiting` : ""}`
   switch (l.state) {
     case "loading": return say(l.load?.kind === "wake" ? "Waking up" : "Loading", "read", isNum(l.load?.percent) ? `${l.load.percent}%` : "", true)
     case "reading": return say("Reading", "read", load, true)
@@ -73,7 +74,7 @@ export function engineState({ frame, status }: Pick<EngineValue, "frame" | "stat
 
 /** A slot in words. */
 export function slotState(s: SlotRow): { word: string; tone: Tone; busy: boolean } {
-  if (s.held) return { word: "Standing still", tone: "warn", busy: false }
+  if (s.held) return { word: "Paused for you", tone: "warn", busy: false }
   switch (s.state) {
     case "prefill": return { word: "Reading", tone: "read", busy: true }
     case "decoding": return { word: "Generating", tone: "ember", busy: true }

@@ -11,7 +11,7 @@ import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
-import { doer, fieldsOf, HELPER, helperText, specOf, troubleText, tryText, wrongNumbers, type Endpoint, type Fields, type HelperState, type Job, type Look, type Tried } from "./helper"
+import { doer, fieldsOf, HELPER, helperText, lastText, specOf, troubleText, tryText, wrongNumbers, type Endpoint, type Fields, type HelperState, type Job, type Look, type Tried } from "./helper"
 
 const useHelper = () => usePoll("helper", async () => (await api.helper.state()) as HelperState, { intervalMs: 15_000 })
 const errorsOf = (e: unknown) => (e instanceof ApiError ? (e.data as { errors?: Record<string, string> } | null)?.errors : undefined) ?? {}
@@ -62,6 +62,7 @@ export function HelperPanel() {
               <div className="min-w-52 flex-1">
                 <p className="font-medium">{j.label} {j.choice ? <Badge>Not default</Badge> : null}</p>
                 <p className="text-sm text-pretty text-fg-3">{j.does}</p>
+                {lastText(j) ? <p className="text-sm text-fg-3">{lastText(j)}</p> : null}
                 {trouble ? <p className="text-sm text-pretty text-warn [overflow-wrap:anywhere]">{trouble}</p> : null}
                 {gone ? <p className="text-sm text-pretty text-warn">{j.choice} is not served now, so {j.now} does it.</p> : null}
               </div>

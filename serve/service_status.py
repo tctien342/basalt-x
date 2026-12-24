@@ -68,7 +68,9 @@ class ServiceStatus:
             queued = int(self.status.get("queued") or 0)
         depth = getattr(self.engine, "queue_depth", None)
         waiting = (depth() if total and depth else 0) + (self.lora_room.depth() if total else 0)
-        return {"total": max(1, total), "active": max(0, min(max(1, total), running - waiting)),
+        aside = min(self.background.aside(self), queued + waiting)
+        return {"total": max(1, total), "aside": aside,          # of the queue: the server's own calls that stand still for a request
+                "active": max(0, min(max(1, total), running - waiting)),
                 "queue_depth": queued + waiting}
 
     def _engine_slots(self, total: int) -> list[dict] | None:
@@ -109,7 +111,7 @@ class ServiceStatus:
                     st["slot"] = next((i for i in range(total) if i not in taken), None)
                     taken.add(st["slot"])
             by_slot = {st["slot"]: (dict(st), rates.get(id(st), [])) for st in running}
-            queue = [{"api": st.get("api"), "model": st.get("model"), "prompt_tokens": st.get("prompt_tokens"),
+            queue = [{"api": st.get("api"), "background": st.get("background"), "model": st.get("model"), "prompt_tokens": st.get("prompt_tokens"),
                       "waited_s": round(now - (st.get("started") or now), 1)}
                      for st in waiting + sorted(self.waiting.values(), key=lambda w: w["started"])]
             last = {k: dict(v) for k, v in self.slot_last.items()}
@@ -147,6 +149,7 @@ class ServiceStatus:
                    "ctx_used": held.get("ctx", 0), "drafts_offered": held.get("offered"),
                    "drafts_accepted": held.get("accepted"),       # draft counts are the slot's last finished request's
                    "started": None, "path": None, "prompt_ms": None,
+                   "background": None,     # the server's own work in it, by its job's name
                    "held": False,          # a background answer that stands still while the owner's request runs
                    # the engine's own figures of the slot's current or last request (STATS)
                    **cons}
@@ -166,7 +169,7 @@ class ServiceStatus:
                 # the finished passes' windows (the engine's own) and the run in progress (counted from its BT lines)
                 windows = (st.get("windows") or 0) + (st.get("run_windows") or 0)
                 win_tokens = (st.get("window_tokens") or 0) + (st.get("run_tokens") or 0)
-                row.update(state="decoding" if decoding else "prefill", api=st.get("api"), model=st.get("model"),
+                row.update(state="decoding" if decoding else "prefill", background=st.get("background"), api=st.get("api"), model=st.get("model"),
                            reasoning_effort=st.get("reasoning_effort"), quality_mode=st.get("quality_mode"), vision_route=st.get("vision_route"),
                            vision_encode_ms=st.get("vision_encode_ms"),
                            tok_s=round(self._rate_of(st, rate), 1), generated=gen, max_tokens=st.get("max_tokens"),
@@ -254,7 +257,7 @@ class ServiceStatus:
         slots = self.slot_stats()
         rows, queue = self.slot_table()
         info = dict(getattr(self.engine, "info", {}) or {})
-        live = {**run, "load": self.load_progress(), "queued": slots["queue_depth"], "slots": slots, "queue": queue,
+        live = {**run, "load": self.load_progress(), "queued": slots["queue_depth"] - slots["aside"], "slots": slots, "queue": queue,
                 "kv": self.kv_cells(rows, info),
                 # the batch scheduler's slots preempted now (its INFO running= line); None when it never said
                 "preempted": int(info["preempted"]) if isinstance(info.get("preempted"), int) else None}

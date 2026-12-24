@@ -4,7 +4,8 @@ import { cleanup, render, screen } from "@testing-library/react"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Conversation } from "../conversation"
-import { chat, createChat } from "../store"
+import { createChat } from "../store"
+import { chat as open } from "../threads"
 import { runTool, webTools } from "../tools"
 import { known, NOT_READ, reading, same, written, type Said } from "../web"
 import { changedSomething, toolLine } from "../words"
@@ -66,15 +67,15 @@ test("two pages of one round that need a yes ask one after the other, and Stop a
     localStorage.clear()     // the first talk is kept there
     replies = [calls(["web_fetch", { url: "https://react.dev/" }]), two(), sse(d({ content: "Done" }), d({}, "stop"))]
     const talk = createChat(), done = talk.send("versions?")
-    await until(() => /a\.example/.test(talk.get().approval?.what ?? ""))
+    await until(() => /a\.example/.test(talk.get().cards[0]?.change?.what ?? ""))
     if (stop) talk.stop()
     else {
       talk.decide(true)
-      await until(() => /b\.example/.test(talk.get().approval?.what ?? ""))
+      await until(() => /b\.example/.test(talk.get().cards[0]?.change?.what ?? ""))
       talk.decide(false)
     }
     await done
-    expect([talk.get().approval, talk.get().busy]).toEqual([null, false])
+    expect([talk.get().cards.length, talk.get().busy]).toEqual([0, false])
     expect(seen.filter((r) => r.url === "/v1/web/fetch").map((r) => r.body.url)).toEqual(stop ? ["https://react.dev/"] : ["https://react.dev/", "https://a.example/one"])
   }
 })
@@ -148,10 +149,10 @@ test("the chat shows what was searched and read, as links", () => {
   expect(toolLine("web_search", '{"query":"next"}', found).text).toBe("Searched the web for “next”, found 3 pages with one")
   expect(toolLine("web_fetch", "{}", PAGE).text).toBe("Read docs.example/a, part 1 of 3")
   expect(changedSomething("web_fetch", JSON.stringify(PAGE))).toBe(false)
-  chat.restore([{ role: "user", content: "q" }, ...answered("web_search", found), ...answered("web_fetch", PAGE, "c2")].map((m) => (m.tool_calls ? { ...m, tool_calls: m.tool_calls.map((c) => ({ ...c, type: "function", function: { ...c.function, arguments: "{}" } })) } : m)) as never)
+  open().restore([{ role: "user", content: "q" }, ...answered("web_search", found), ...answered("web_fetch", PAGE, "c2")].map((m) => (m.tool_calls ? { ...m, tool_calls: m.tool_calls.map((c) => ({ ...c, type: "function", function: { ...c.function, arguments: "{}" } })) } : m)) as never)
   render(<TooltipProvider><Conversation /></TooltipProvider>)
   const links = screen.getAllByRole("link") as HTMLAnchorElement[]
   expect(links.map((a) => [a.textContent, a.getAttribute("href"), a.rel])).toEqual([["Next.js docs", "https://nextjs.org/docs", "noreferrer noopener"], ["<img src=x>", "https://b.example/", "noreferrer noopener"], ["A", "https://docs.example/a", "noreferrer noopener"]])
   cleanup()     // an empty chat shows the engine, which is not here
-  chat.restore([])
+  open().restore([])
 })

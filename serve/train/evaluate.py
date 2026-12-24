@@ -77,7 +77,7 @@ class Caller:
             body["tool_choice"] = "none"        # a thinking request otherwise gets the owner's notes and the server's own tools (mini_tools_on)
         headers = {"Content-Type": "application/json", "x-session-id": SESSION,
                    **({"Authorization": f"Bearer {self.key()}"} if self.key() else {})}
-        with self.runner.call(cancel) as call:
+        with self.runner.call(cancel, "Training: rows and tests") as call:
             headers[HEADER] = call.id
             if cancel.is_set():
                 raise Cancelled

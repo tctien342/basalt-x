@@ -814,7 +814,7 @@ class LoraLibrary(Edits, Trained):
         for m, total in sorted(ranks.items()):
             if total > r_cap:
                 errors.append(f"packed rank for {m} is {self._num_text(total)}, over the engine's --lora-r-cap {r_cap}")
-        st, arena = self._pool()
+        st, arena = self.shown()                # not `_pool`: a busy engine answers between two chunks of a prompt, 5 to 30 s later, and somebody waits at a form
         if not arena:
             warnings.append("the engine reports no LoRA arena; the stack's table fit was not checked")
         else:

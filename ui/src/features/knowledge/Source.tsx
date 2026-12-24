@@ -18,6 +18,7 @@ import { errorText, isMissing } from "@/features/models/domain"
 import { ago, duration, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { askedText, countsText, FlowSheet, sent, useOpenPage, Way } from "@/features/script"
+import { AdvisorButton } from "@/features/train/Advisor"
 import { OriginNote } from "@/features/train/bits"
 import { SourceState, useDo, useOverview, useSource } from "./bits"
 import { FactList } from "./FactList"
@@ -55,6 +56,7 @@ export function SourcePage({ id }: { id: string }) {
       <>
         <Button variant="ghost" onClick={() => setAsking("delete")}>Delete source</Button>
         <Button variant="ghost" onClick={() => setAsking("name")}>Rename</Button>
+        {taught ? <AdvisorButton of="source" id={s.id} name={s.name} /> : null}
         {s.kind === "upload" ? null : s.state === "idle" ? <Button disabled={busy} onClick={() => void run("check it", () => api.knowledge.act(s.id, "check"))}><IconRefresh />Check now</Button>
           : <Button disabled={busy} onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop reading</Button>}
       </>

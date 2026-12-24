@@ -108,6 +108,12 @@ def github_of(url: str) -> tuple[str, str, str, bool] | None:
     return repo, bits[3], "/".join(bits[4:]), bits[2] == "blob"
 
 
+def is_document(item: dict, name: str) -> bool:
+    """Whether an item of a repository's file list, at the path `name`, is one that is read."""
+    return item.get("type") == "blob" and name.lower().endswith((*pages.MARKDOWN, *pages.PLAIN)) and (item.get("size") or 0) <= pages.TEXT_MAX * 4 \
+        and not any(p.startswith(".") or p == "node_modules" for p in name.split("/"))
+
+
 def _github(web: Web, repo: str, ref: str, path: str, one: bool, known_commit: str | None) -> Listing:
     commit = github.head(web, repo, ref, known_commit)
     out = Listing("github", f"the files of {repo}{'/' + path if path else ''} on GitHub", f"{repo.split('/')[1]}{': ' + path if path else ''}", commit=commit)
@@ -119,8 +125,7 @@ def _github(web: Web, repo: str, ref: str, path: str, one: bool, known_commit: s
         raise WebError("the repository is too large to list: link to its documentation folder")
     for item in got["tree"]:
         name = posixpath.join(base, str(item.get("path")))
-        if item.get("type") != "blob" or not name.lower().endswith((*pages.MARKDOWN, *pages.PLAIN)) or (item.get("size") or 0) > pages.TEXT_MAX * 4 \
-                or (one and name != path) or any(p.startswith(".") or p == "node_modules" for p in name.split("/")):
+        if not is_document(item, name) or (one and name != path):
             continue
         out.entries.append(Entry(name, github.raw_url(repo, commit, name), tag=item.get("sha"),
                                  show=f"https://github.com/{repo}/blob/{quote(ref, safe='')}/{quote(name)}"))

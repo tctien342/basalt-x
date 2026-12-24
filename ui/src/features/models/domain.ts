@@ -213,7 +213,12 @@ export function sectionOf(message: string): Section {
 }
 
 /** What this form can tell before the server does. */
-export const localChecks = (d: Draft, isNew: boolean): string[] => (isNew && d.name.trim() === "new" ? ["name: \"new\" is the address of this form; pick another"] : [])
+export function localChecks(d: Draft, isNew: boolean): string[] {
+  const name = d.name.trim()
+  if (!isNew || !name) return []
+  if (name === "new") return ['name: "new" is the address of this form; pick another']
+  return /^[A-Za-z0-9._-]+$/.test(name) ? [] : ['name: letters, digits, "-", "_" or "."']
+}
 
 /* ---- adapters ---- */
 

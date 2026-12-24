@@ -220,6 +220,8 @@ export interface Api {
     overview(): Promise<unknown>
     source(id: string): Promise<unknown>
     page(id: string, sha: string): Promise<unknown>
+    /** Libraries of a name, or the links of one library's own documentation; nothing is kept. */
+    find(of: { name: string } | { library: string }): Promise<unknown>
     /** What a link holds; nothing is kept. */
     look(link: string, dataset?: Record<string, unknown>): Promise<unknown>
     create(body: Record<string, unknown>): Promise<unknown>
@@ -522,6 +524,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       overview: () => get(url.knowledge.overview()),
       source: (id) => get(url.knowledge.source(id)),
       page: (id, sha) => get(url.knowledge.page(id, sha)),
+      find: (of) => post(url.knowledge.find(), of),
       look: (link, dataset) => post(url.knowledge.look(), { link, ...(dataset ? { dataset } : {}) }),
       create: (body) => post(url.knowledge.sources(), body),
       act: (id, verb, body) => post(url.knowledge.act(id, verb), body),

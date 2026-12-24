@@ -54,6 +54,7 @@ JOBS = (
     Work("data-script", "Scripts: ask()", "Answers what a script that prepares rows asks."),
     Work("train-rows", "Training: example rows", "Writes training examples when a job asks for them."),
     Work("train-prompts", "Training: test questions", "Writes the questions a trained adapter is tested with. The judging stays with this engine."),
+    Work("train-advisor", "Training: advisor", "Reviews the settings and data of a training job or knowledge pack when you or the chat ask it. It changes nothing."),
     Work("lora-about", "Adapters: descriptions", "Sums up an adapter's model card in one or two sentences."),
     Work("lora-alias", "Aliases: auto generate", "Designs an alias from your description."),
     Work("notes-curator", "Notes: curator", "Checks each new note before it is kept."),
@@ -289,6 +290,16 @@ class Job:
         chosen = self.helper.choice(self.key)
         return chosen if chosen and chosen != HELPER and chosen in self.helper.aliases() else self.default()
 
+    def turn(self) -> str | None:
+        """`alias()` for a call that is made now."""
+        self.ran(got := self.alias())
+        return got
+
+    def ran(self, by: str | None) -> None:
+        """Who was asked last, for the page: an alias or HELPER."""
+        if by:
+            self.helper.last[self.key] = {"at": time.time(), "by": by}
+
     def failed(self, why) -> None:
         """The helper could not do it: the default alias does."""
         if isinstance(why, Away):
@@ -298,6 +309,7 @@ class Job:
 
     def did(self) -> None:
         self.helper.trouble.pop(self.key, None)
+        self.ran(HELPER)
 
     def do(self, theirs, ours):
         """`theirs(endpoint)` when the helper is to do it, else, and when that fails, `ours()`."""
@@ -320,6 +332,7 @@ class Helper:
         self.places = Places()
         self.services: list = []            # of this server, for the names of their aliases
         self.jobs: dict[str, Job] = {}      # those this server has
+        self.last: dict[str, dict] = {}     # job -> {"at", "by"}: who was asked last since the start
         self.trouble: dict[str, dict] = {}  # job -> {"at", "why"}: its last call was not done by the helper
         self.away = 0.0                     # until then (monotonic) it is not asked
 
@@ -349,7 +362,7 @@ class Helper:
         rows = []
         for w in (names[k] for k in names if k in self.jobs):
             job = self.jobs[w.key]
-            rows.append({**w._asdict(), "choice": self.choice(w.key), "default": job.default(), "now": HELPER if job.outside() else job.alias(), "trouble": self.trouble.get(w.key)})
+            rows.append({**w._asdict(), "choice": self.choice(w.key), "default": job.default(), "now": HELPER if job.outside() else job.alias(), "trouble": self.trouble.get(w.key), "last": self.last.get(w.key)})
         return {"helper": {**e.spec(), "key": bool(e.key), "public": e.public()} if e else None, "away": time.monotonic() < self.away, "jobs": rows, "aliases": self.aliases()}
 
     def _endpoint(self, spec, errors: dict) -> Endpoint | None:

@@ -59,6 +59,8 @@ export interface MetricsSlotCounts {
   total?: number
   active?: number
   queue_depth?: number
+  /** Of the queue: the server's own work that stands still without a slot. Nobody waits behind it. */
+  aside?: number
 }
 
 export interface MetricsLive {
@@ -270,6 +272,8 @@ export interface SlotRow {
   decode_mode?: string | null
   /** Zero-based native slot index (the decode_mode tooltip carries it). */
   native_slot?: number | null
+  /** The server's own work in it, by its job's name; a request of the user takes the slot when it needs one. */
+  background?: string | null
   /** The server's own work, standing still while a request of the owner runs. Absent from servers that do not say it. */
   held?: boolean
   request_id?: string | null

@@ -20,8 +20,10 @@ import { Sketch } from "@/scene/sketch-view"
 import { duration, fixed, int } from "@/lib/format"
 import { useShow } from "@/scene/show"
 import { Orb } from "./orb"
-import { chatStatus } from "./status"
-import { chat, lastUser, useChat, type Message, type ToolCall } from "./store"
+import { Approval, Code, Questions } from "./cards"
+import { PERMIT_WORDS } from "./permit"
+import { lastUser, type Message, type ToolCall } from "./store"
+import { chat, threads, useChat } from "./threads"
 import { createStream } from "./stream"
 import { INVERSE, isObj, type Obj } from "./tools"
 import { running, waiting } from "./waiting"
@@ -35,7 +37,7 @@ const QUESTIONS: [typeof IconActivity, string][] = [
 ]
 
 export function Conversation({ compact = false }: { compact?: boolean }) {
-  useEffect(() => chatStatus.watch(), [])
+  useEffect(() => threads.watch(), [])
   const busy = useChat((s) => s.busy), empty = useChat((s) => !s.messages.length && !s.busy)
   const question = useChat((s) => s.messages[lastUser(s.messages)])
   const { scroller, content, away, jump, onScroll, hold } = useFollow(!empty)
@@ -44,7 +46,7 @@ export function Conversation({ compact = false }: { compact?: boolean }) {
     <div className="relative min-h-0 flex-1">
       <div ref={scroller} tabIndex={-1} onScroll={onScroll} onClickCapture={hold} data-busy={busy || undefined} className={cn("chat-scroll h-full overflow-y-auto outline-none", compact ? "px-3.5" : "-mx-4 px-4")}>
         <div ref={content} className={cn("mx-auto flex w-full max-w-184 flex-col gap-1.5 py-5", compact ? "text-base" : "text-lg", empty && "min-h-full justify-center")}>
-          {empty ? <Start compact={compact} /> : <><Rows /><Approval /><Ending /></>}
+          {empty ? <Start compact={compact} /> : <><Rows /><Approval /><Questions /><Ending /></>}
         </div>
       </div>
       {away ? <Button size="sm" className="arrive absolute inset-x-0 bottom-2 mx-auto w-fit shadow-float" onClick={() => { jump(); scroller.current?.focus({ preventScroll: true }) }}><IconArrowDown />Latest</Button> : null}
@@ -80,6 +82,7 @@ function useFollow(on: boolean) {
 }
 
 function Start({ compact }: { compact: boolean }) {
+  const permit = useChat((s) => s.permit)
   return (
     <div className={cn("text-base", !compact && "flex min-h-full flex-1 flex-col justify-center py-4")}>
       {/* a wide window has it in the panel at the right */}
@@ -89,13 +92,13 @@ function Start({ compact }: { compact: boolean }) {
           <span className={cn("shrink-0", !compact && "max-sm:hidden")}><Orb state="listening" size={compact ? 56 : 72} /></span>
           <div>
             <h2 className={cn("text-xl font-semibold tracking-tight", compact && "mt-3 text-center")}>Ask about this engine</h2>
-            <p className={cn("mt-1 text-sm text-pretty text-fg-2", compact && "text-center")}>It reads the engine's state, notes, aliases and skills. It changes notes, aliases and the strength or bits of an adapter at once, until a page or a dataset was read: from then on it asks before every change. It always asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
+            <p className={cn("mt-1 text-sm text-pretty text-fg-2", compact && "text-center")}>It reads the engine's state, notes, aliases and skills, and can change them. {PERMIT_WORDS[permit]}</p>
           </div>
         </div>
         <ul className={cn("mt-6 grid gap-2", !compact && "sm:grid-cols-2")}>
           {QUESTIONS.map(([Icon, q]) => (
             <li key={q}>
-              <button type="button" onClick={() => void chat.send(q)} className="flex h-full min-h-12 w-full items-center gap-3 rounded-md border border-line bg-surface/70 px-3.5 py-2.5 text-left text-fg-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-fg [&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-fg-3">
+              <button type="button" onClick={() => void chat().send(q)} className="flex h-full min-h-12 w-full items-center gap-3 rounded-md border border-line bg-surface/70 px-3.5 py-2.5 text-left text-fg-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-fg [&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-fg-3">
                 <Icon aria-hidden="true" /><span className="flex-1 text-pretty">{q}</span>
               </button>
             </li>
@@ -110,7 +113,7 @@ function Start({ compact }: { compact: boolean }) {
 function Rows() {
   const messages = useChat((s) => s.messages), busy = useChat((s) => s.busy)
   // which kind of row is on its way; what is in it, that row asks for itself
-  const live = useChat((s) => (!s.live || s.approval ? "" : s.live.tool ? "tool" : "reply"))
+  const live = useChat((s) => (!s.live || s.cards.length || s.questions ? "" : s.live.tool ? "tool" : "reply"))
   const [confirm, setConfirm] = useState<{ run(): void } | null>(null)
   const [first] = useState(messages.length)   // what was there when the page opened does not come in again
   const at = lastUser(messages), answer = messages.findLastIndex((m, i) => i > at && m.role === "assistant" && !!m.content && !m.tool_calls)
@@ -166,7 +169,7 @@ const Question = memo(function Question({ text, fresh, again }: { text: string; 
     const submit = (e?: FormEvent) => {
       e?.preventDefault()
       if (!edit.trim()) return
-      again(() => { setEdit(null); void chat.editLast(edit) })
+      again(() => { setEdit(null); void chat().editLast(edit) })
     }
     return (
       <form onSubmit={submit} className="flex flex-col gap-2">
@@ -204,7 +207,7 @@ const Reply = memo(function Reply({ message, last, again }: { message?: Message;
         <div className={cn("flex min-h-7.5 flex-wrap items-center gap-x-3", !last && quiet)}>
           <div className="-ml-1.5 flex">
             <IconButton label="Copy reply" size="sm" onClick={() => void copy(content)}><IconCopy /></IconButton>
-            {again ? <IconButton label="Ask again" size="sm" onClick={() => again(() => void chat.retry())}><IconRefresh /></IconButton> : null}
+            {again ? <IconButton label="Ask again" size="sm" onClick={() => again(() => void chat().retry())}><IconRefresh /></IconButton> : null}
           </div>
           {meta?.tokens ? <p className="num text-sm text-fg-3">{int(meta.tokens)} tokens{meta.speed ? ` at ${fixed(meta.speed, 0)} tok/s` : ""}</p> : null}
         </div>
@@ -292,14 +295,6 @@ const pretty = (json: string) => {
   try { return JSON.stringify(JSON.parse(json), null, 2) } catch { return json }
 }
 
-function Code({ label, text }: { label: string; text: string }) {
-  return (
-    <div>
-      <p className="mb-1 text-sm text-fg-3">{label}</p>
-      <pre tabIndex={0} className="max-h-56 overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</pre>
-    </div>
-  )
-}
 
 /** The pages a search found, or the one that was read. Titles are a stranger's: plain text. */
 function Pages({ name, result }: { name: string; result: Obj }) {
@@ -331,7 +326,7 @@ const ToolRow = memo(function ToolRow({ message, call: given, fresh }: { message
     || (name === "set_lora" && !!result.old) || (name === "set_engine_settings" && !!result.undo) || (name === "set_training_config" && isObj(result.old) && Object.keys(result.old).length > 0))
   const undo = async () => {
     setUndoing(true)
-    try { await chat.undo(message!) } catch (e) { toast(`Undo failed: ${(e as Error).message}`, { tone: "err" }) } finally { setUndoing(false) }
+    try { await chat().undo(message!) } catch (e) { toast(`Undo failed: ${(e as Error).message}`, { tone: "err" }) } finally { setUndoing(false) }
   }
   if (busy) {
     const facts = [live?.of && live.of > 1 ? `${live.nth} of ${live.of}` : "", so > 1 ? `${so} s` : ""].filter(Boolean).join(", ")
@@ -360,6 +355,7 @@ const ToolRow = memo(function ToolRow({ message, call: given, fresh }: { message
         </button>
         {reversible && !undone ? <Button size="sm" className="ml-auto" disabled={undoing} onClick={() => void undo()}>Undo</Button> : null}
       </div>
+      {message?.meta?.by && line.tone !== "failed" ? <p className="pl-6 text-sm text-fg-3">{message.meta.by === "auto" ? "Ran without asking: you had asked for it." : "Ran without asking: approvals are off."}</p> : null}
       <Pages name={name} result={result} />
       {undone ? <p role="status" className="flex items-center gap-2 pl-6 text-sm text-fg-3"><IconCheck aria-hidden="true" className="size-4" />{undone}</p> : null}
       <Fold open={open} className="pl-6">
@@ -372,34 +368,12 @@ const ToolRow = memo(function ToolRow({ message, call: given, fresh }: { message
   )
 })
 
-function Approval() {
-  const change = useChat((s) => s.approval)
-  const [shown, setShown] = useState(false)
-  if (!change) return null
-  return (
-    <section aria-label="Approval needed" className="arrive-plate my-2 hud hud-solid p-4 text-base [--tick:linear-gradient(var(--warn),var(--warn))]">
-      <p className="flex items-center gap-2.5 font-medium text-warn"><Orb state="approval" size={26} />Waiting for your approval</p>
-      <p role="alert" className="mt-2.5 text-lg text-pretty">{change.what}</p>
-      {change.details?.length ? <ul className="mt-2 divide-y divide-line text-sm text-fg-2">{change.details.map((d, i) => <li key={i} className="py-1.5 [overflow-wrap:anywhere]">{d}</li>)}</ul> : null}
-      {change.code?.map((c, i) => <div key={i} className="mt-2"><Code label={c.label} text={c.text} /></div>)}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button variant="primary" onClick={() => chat.decide(true)}>Approve</Button>
-        <Button onClick={() => chat.decide(false)}>Decline</Button>
-        {change.path ? <button type="button" aria-expanded={shown} onClick={() => setShown(!shown)} className={cn(fold, "ml-auto")}>
-          <IconChevronRight aria-hidden="true" className={cn("transition-transform", shown && "rotate-90")} />Exact request
-        </button> : null}
-      </div>
-      {shown && change.path ? <pre className="mt-2 overflow-x-auto rounded-md bg-raised px-3 py-2 font-mono text-xs">{`POST ${change.path}\n${JSON.stringify(change.body)}`}</pre> : null}
-    </section>
-  )
-}
-
 /** How the last turn ended, when it did not end with a reply. */
 function Ending() {
   const notice = useChat((s) => s.notice), busy = useChat((s) => s.busy)
   const open = useChat((s) => { const m = s.messages.at(-1); return !!m && (m.role !== "assistant" || !m.content) })
   if (busy) return null
-  const retry = <Button size="sm" onClick={() => void chat.resume()}><IconRefresh />Retry</Button>
+  const retry = <Button size="sm" onClick={() => void chat().resume()}><IconRefresh />Retry</Button>
   if (notice?.failed) return <ErrorNote action={retry}>{notice.text}</ErrorNote>
   if (!notice && !open) return null
   return (

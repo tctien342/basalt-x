@@ -8,7 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { FOLLOW, runTool } from "@/features/chat/tools"
 import { toolLine } from "@/features/chat/words"
 import ModelsPage from "@/features/models"
-import { chosenText, foundText, intervals, learntText, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
+import { asked, chosenText, foundText, intervals, learntText, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
 import { stepOf } from "../due"
 import type { Pack } from "../packData"
 
@@ -147,13 +147,13 @@ describe("knowledge view", () => {
     await waitFor(() => expect(button("Add source").disabled).toBe(false))
     await click(button("Add source"))
     answers["/v1/knowledge/look"] = [{ errors: { link: "only https:// links are read" }, error: { message: "link: only https:// links are read" } }, 400]
-    type(screen.getByLabelText("Link"), "http://x")
+    type(screen.getByLabelText("Link or library name"), "http://x")
     await click(button("Look at the link"))
     expect(await screen.findByText("only https:// links are read")).toBeDefined()
     answers["/v1/knowledge/look"] = [LOOK]
     answers["/v1/knowledge/sources"] = [{ id: "next" }, 202]
     reads["/v1/knowledge/sources/next"] = source()
-    type(screen.getByLabelText("Link"), "https://nextjs.org/docs")
+    type(screen.getByLabelText("Link or library name"), "https://nextjs.org/docs")
     await click(button("Look at the link"))
     expect(await screen.findByText(/375 pages from/)).toBeDefined()
     expect(screen.getByText(/No licence is stated/)).toBeDefined()
@@ -162,6 +162,34 @@ describe("knowledge view", () => {
     expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources", body: { link: "https://nextjs.org/docs", every_h: 168 } })
     await waitFor(() => expect(router.state.location.pathname).toBe("/models/knowledge/next"))
   })
+  it("finds a library by its name: the user takes the library, then the part of its documentation", async () => {
+    open("/models/knowledge")
+    await screen.findByText("No sources yet")
+    await waitFor(() => expect(button("Add source").disabled).toBe(false))
+    await click(button("Add source"))
+    const find = "/v1/knowledge/find", box = within(screen.getByRole("dialog"))
+    type(box.getByLabelText("Link or library name"), "tailwind")
+    answers[find] = [{ libraries: [] }]
+    await click(button("Find the library"))
+    expect(await box.findByText(/No library of this name/)).toBeDefined()
+    answers[find] = [{ libraries: [{ id: "tw/site", name: "Tailwind CSS", about: "A CSS framework", stars: 3524, site: false }] }]
+    await click(button("Find the library"))
+    expect(writes.at(-1)).toEqual({ path: find, body: { name: "tailwind" } })
+    answers[find] = [{ name: "Tailwind CSS", links: [{ link: "https://github.com/tw/site/tree/main/src/docs", label: "tw/site/src/docs", files: 197 }, { link: "https://github.com/tw/site/tree/main/src/blog", label: "tw/site/src/blog", files: 65 }] }]
+    await click(await box.findByRole("button", { name: /Tailwind CSS.*tw\/site, 3,524 stars/ }))
+    expect(writes.at(-1)).toEqual({ path: find, body: { library: "tw/site" } })
+    answers["/v1/knowledge/look"] = [{ ...LOOK, link: "https://github.com/tw/site/tree/main/src/docs" }]
+    await click(await box.findByRole("button", { name: /src\/docs.*197 documents/ }))
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/look", body: { link: "https://github.com/tw/site/tree/main/src/docs" } })
+    expect((await box.findByLabelText("Name") as HTMLInputElement).value).toBe("Tailwind CSS: docs")
+    expect((box.getByLabelText("Link or library name") as HTMLInputElement).value).toBe("https://github.com/tw/site/tree/main/src/docs")
+    expect(box.queryByText(/which part/)).toBeNull()
+  })
+  it("tells a link from a name", () => {
+    expect(["https://nextjs.org/docs", "nextjs.org/docs", "next.js", "vercel/next.js", " tailwind css ", "context7.com/vercel/next.js", "https://context7.com/vercel/next.js/llms.txt", "http://x"].map(asked)).toEqual([
+      { link: "https://nextjs.org/docs" }, { link: "https://nextjs.org/docs" }, { name: "next.js" }, { name: "vercel/next.js" }, { name: "tailwind css" },
+      { library: "https://context7.com/vercel/next.js" }, { library: "https://context7.com/vercel/next.js/llms.txt" }, { link: "http://x" }])
+  })
   it("shows a dataset's rows and columns before it is added", async () => {
     open("/models/knowledge")
     await screen.findByText("No sources yet")
@@ -169,7 +197,7 @@ describe("knowledge view", () => {
     await click(button("Add source"))
     const box = within(screen.getByRole("dialog")), add = () => box.getByRole("button", { name: "Add source" }) as HTMLButtonElement, at = "/v1/knowledge/look", d = ROWS.dataset!
     answers[at] = [ROWS]
-    type(screen.getByLabelText("Link"), "https://huggingface.co/datasets/o/books/viewer")
+    type(screen.getByLabelText("Link or library name"), "https://huggingface.co/datasets/o/books/viewer")
     await click(button("Look at the link"))
     expect(await screen.findByText("10 rows from the dataset o/books on Hugging Face.")).toBeDefined()
     for (const text of ["Who wrote The Valley of Glass?", "Answer: Mira Holt. Name: Valley of Glass", "origin unknown: its card does not say how it was made", "Of the first 10 rows 7 can be used. Left out: 2 because its answer is a yes or no; 1 because the same row again."]) expect(box.getByText(text)).toBeDefined()
@@ -207,7 +235,7 @@ describe("knowledge view", () => {
     await waitFor(() => expect(button("Add source").disabled).toBe(false))
     await click(button("Add source"))
     answers["/v1/knowledge/look"] = [{ ...ROWS, dataset: { ...ROWS.dataset!, why: "most of its answers are long" } }]
-    type(screen.getByLabelText("Link"), ROWS.link)
+    type(screen.getByLabelText("Link or library name"), ROWS.link)
     await click(button("Look at the link"))
     await click(await screen.findByRole("button", { name: "Prepare with blocks" }))
     await click(await screen.findByRole("button", { name: "Use these blocks" }))
@@ -223,7 +251,7 @@ describe("knowledge view", () => {
     await click(button("Add source"))
     const at = "/v1/knowledge/look", d = ROWS.dataset!, tool = async (args: object) => { let r: any; await act(async () => { r = await runTool("script_write", JSON.stringify(args), { approve: async () => false }) }); return r }
     answers[at] = [ROWS]
-    type(screen.getByLabelText("Link"), ROWS.link)
+    type(screen.getByLabelText("Link or library name"), ROWS.link)
     await click(button("Look at the link"))
     answers[at] = [{ ...ROWS, dataset: { ...d, split: "test" } }]
     expect((await tool({ fields: { split: "test", rows: 200 } })).changed).toEqual(["Split to test", "Rows at most to 200"])
@@ -266,7 +294,7 @@ describe("knowledge view", () => {
     await click(button("Add source"))
     const d = ROWS.dataset!
     answers["/v1/knowledge/look"] = [{ ...ROWS, dataset: { ...d, names: ["riddle", "answer", "context"], columns: {}, known: { answer: "answer" }, shape: null, samples: [], tried: null, why: "say which columns hold the question and the answer" } }]
-    type(screen.getByLabelText("Link"), ROWS.link)
+    type(screen.getByLabelText("Link or library name"), ROWS.link)
     await click(button("Look at the link"))
     const dialog = await screen.findByRole("dialog")
     expect((within(dialog).getByLabelText("Answer") as HTMLSelectElement).value).toBe("answer")
@@ -278,7 +306,7 @@ describe("knowledge view", () => {
     await screen.findByText("Next.js")
     await click(button("Add source"))
     answers["/v1/knowledge/look"] = [{ ...LOOK, same: "next" }]
-    type(screen.getByLabelText("Link"), "https://nextjs.org/docs")
+    type(screen.getByLabelText("Link or library name"), "https://nextjs.org/docs")
     await click(button("Look at the link"))
     expect(await screen.findByText("a source already")).toBeDefined()
     expect((within(screen.getByRole("dialog")).getByRole("button", { name: "Add source" }) as HTMLButtonElement).disabled).toBe(true)

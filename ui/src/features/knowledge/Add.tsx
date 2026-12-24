@@ -9,13 +9,14 @@ import { Failure, failed, type Failed } from "@/components/ui/failure"
 import { Field, Input, Select } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
+import { int } from "@/lib/format"
 import { Segmented } from "@/components/ui/segmented"
 import { FlowSheet, MovedFields, sent, startBlock, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { fieldErrors } from "@/features/train/domain"
 import { useOverview } from "./bits"
 import { DatasetChoice, type Choice } from "./Dataset"
 import { FilePicker, sendFiles } from "./Files"
-import { COLUMN_NAMES, INTERVALS, lookText, type Columns, type Look } from "./domain"
+import { asked, COLUMN_NAMES, count, INTERVALS, lookText, type Columns, type Library, type LibraryDocs, type Look } from "./domain"
 
 export function AddSource() {
   const { data, refresh } = useOverview(), [open, setOpen] = useState(false)
@@ -27,14 +28,40 @@ export function AddSource() {
   )
 }
 
+/** A list of which one is taken, by a click. */
+function Choices({ title, hint, rows, busy, pick }: { title: string; hint: string; rows: { key: string; name: string; about: string }[]; busy: boolean; pick(key: string): void }) {
+  return (
+    <section aria-label={title} className="border-t border-line pt-3">
+      <h3 className="text-sm font-medium">{title}</h3><p className="mt-0.5 text-sm text-pretty text-fg-3">{hint}</p>
+      <ul className="-mx-2 mt-2 max-h-72 overflow-y-auto">{rows.map((r) => (
+        <li key={r.key}><button type="button" disabled={busy} onClick={() => pick(r.key)} className="w-full rounded-md px-2 py-1.5 text-left hover:bg-raised disabled:opacity-60">
+          <span className="block text-base [overflow-wrap:anywhere]">{r.name}</span>{r.about ? <span className="num line-clamp-2 text-sm text-fg-3">{r.about}</span> : null}
+        </button></li>
+      ))}</ul>
+    </section>
+  )
+}
+
 function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void }) {
   const navigate = useNavigate(), [from, setFrom] = useState<"link" | "files">("link")
   const [link, setLink] = useState(""), [look, setLook] = useState<Look | null>(null), [name, setName] = useState(""), [every, setEvery] = useState(24)
+  const [libraries, setLibraries] = useState<Library[] | null>(null), [docs, setDocs] = useState<LibraryDocs | null>(null)
   const [rows, setRows] = useState(""), [script, setScript] = useState<Script | null>(null), [writing, setWriting] = useState(false)
   const [files, setFiles] = useState<File[]>([]), [busy, setBusy] = useState(""), [error, setError] = useState<Failed | null>(null), [refused, setRefused] = useState<Record<string, string>>({})
   const run = async (what: string, go: () => Promise<void>) => {
     setBusy(what); setError(null); setRefused({})
     try { await go() } catch (e) { setRefused(fieldErrors(e)); setError(failed(e)) } finally { setBusy("") }
+  }
+  const lookAt = async (at: string, called?: string) => {
+    const got = (await api.knowledge.look(at)) as Look
+    setLink(at); setLibraries(null); setDocs(null)
+    setLook(got); setName(called ?? got.name); setRows(String(got.dataset?.rows ?? ""))
+  }
+  /** A library's own documentation: read at once when it stands in one place, else the user says which part. */
+  const docsOf = async (library: string) => {
+    const got = (await api.knowledge.find({ library })) as LibraryDocs
+    if (got.links.length === 1) return lookAt(got.links[0].link, got.name)
+    setDocs(got)
   }
   const shown = (id: string) => { onClose(); void navigate(`/models/knowledge/${encodeURIComponent(id)}`) }
   const submit = (e: FormEvent) => {
@@ -46,8 +73,11 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
       shown(id)
     })
     if (!look) return void run("look", async () => {
-      const got = (await api.knowledge.look(link.trim())) as Look
-      setLook(got); setName(got.name); setRows(String(got.dataset?.rows ?? ""))
+      const of = asked(link)
+      if ("link" in of) return lookAt(of.link)
+      setDocs(null); setLibraries(null)
+      if ("library" in of) return docsOf(of.library)
+      setLibraries(((await api.knowledge.find(of)) as { libraries: Library[] }).libraries)
     })
     void run("add", async () => {
       const own = name.trim() !== look.name, d = look.dataset
@@ -81,15 +111,24 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
   return (
     <Modal beside open onOpenChange={(o) => { if (!o && busy !== "add") onClose() }} title="Add source" description="A source is read again by itself, so what it holds stays current."
       footer={<>{look?.dataset?.why && !script ? <p role="alert" className="mr-auto min-w-0 text-sm text-pretty text-warn">Not for a pack as it is: {look.dataset.why}. <Link to="/models/training" onClick={onClose} className="underline underline-offset-3">Training</Link></p> : null}<Button onClick={onClose} disabled={busy === "add"}>Cancel</Button><Button type="submit" form="add-source" variant="primary" disabled={!ready || !!busy}>
-        {busy === "look" ? "Looking…" : busy === "add" ? "Adding…" : from === "link" && !look ? "Look at the link" : "Add source"}</Button></>}>
+        {busy === "look" ? "Looking…" : busy === "add" ? "Adding…" : from === "link" && !look ? (!link.trim() || "link" in asked(link) ? "Look at the link" : "Find the library") : "Add source"}</Button></>}>
       <form id="add-source" onSubmit={submit} className="flex flex-col gap-4">
         <Segmented<"link" | "files"> label="Where it comes from" className="self-start" value={from} onChange={(v) => { setFrom(v); setError(null); setRefused({}); if (v === "files") setLook(null) }}
           options={[{ value: "link", label: "A link" }, { value: "files", label: "Files" }]} />
         {from === "link" ? (
-          <Field label="Link" error={refused.link} hint="A documentation site, a GitHub folder, one page or file, or a dataset on Hugging Face. Everything below the link is read.">
-            {(c) => <Input {...c} type="url" autoFocus placeholder="https://nextjs.org/docs" spellCheck={false} value={link} onChange={(e) => { setLink(e.target.value); setLook(null); setScript(null); setRefused({}) }} />}
+          <Field label="Link or library name" error={refused.link ?? refused.name} hint="A documentation site, a GitHub folder, one page or file, or a dataset on Hugging Face: everything below the link is read. Or a library’s name, such as tailwind.">
+            {(c) => <Input {...c} autoFocus autoCapitalize="none" placeholder="https://nextjs.org/docs" spellCheck={false} value={link} onChange={(e) => { setLink(e.target.value); setLook(null); setScript(null); setRefused({}); setLibraries(null); setDocs(null) }} />}
           </Field>
         ) : <>{nameField}<FilePicker accepted={accepted} files={files} onChange={setFiles} disabled={!!busy} /></>}
+        {from === "link" && !look && docs ? (
+          <Choices title={`${docs.name}: which part?`} hint="A part becomes a source and a pack of its own. You can add others later." rows={docs.links.map((l) => ({
+            key: l.link, name: l.label, about: l.files === null ? "" : count(l.files, "document") }))} busy={!!busy}
+            pick={(at) => void run("look", () => lookAt(at, `${docs.name}: ${at.split("/").at(-1)}`))} />
+        ) : from === "link" && !look && libraries ? (
+          libraries.length ? <Choices title="Which library?" hint="Found with Context7. What is read is the library’s own documentation, not Context7’s excerpts." rows={libraries.map((l) => ({
+            key: l.id, name: l.name, about: [l.site ? "website" : l.id, l.stars === null ? "" : `${int(l.stars)} stars`, l.about].filter(Boolean).join(", ") }))} busy={!!busy} pick={(id) => void run("look", () => docsOf(id))} />
+            : <p role="status" className="text-sm text-fg-3">No library of this name was found. Paste the link of its documentation instead.</p>
+        ) : null}
         {from === "link" && look ? (
           <>
             <div role="status" className="border-t border-line pt-3 text-sm">

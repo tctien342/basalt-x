@@ -27,6 +27,9 @@ export interface ChatV1 {
   model?: string
   effort?: string
   mode?: string
+  permit?: string
+  /** The conversation that was open last, when the server keeps them. */
+  thread?: string
   temp?: number
   messages: ChatV1Message[]
 }

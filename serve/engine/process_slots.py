@@ -180,6 +180,7 @@ class EngineSlots:
 
     BDONE_WAIT_S = 2.0   # a leaving consumer waits this long for its slot's BDONE (the request's draft counts)
 
+    YIELD_WAIT_S = 0.3   # so long a background read may take to give way at a chunk's end before it is stopped
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
     def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False, background=None):

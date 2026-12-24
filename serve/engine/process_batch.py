@@ -479,7 +479,7 @@ class EngineBatch:
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
                         self._ctl_erred = False
-                        asked = False
+                        asked, stopped, waits_since = False, False, None
 
                         def ask_yield():    # a shorter request waits: the read gives way at its next chunk boundary
                             nonlocal asked
@@ -487,9 +487,23 @@ class EngineBatch:
                                                                background is not None and background.waits())):
                                 asked = True
                                 self._send(f"BYIELD {slot}")
+
+                        def look():         # on this thread only: a STOP after the read would be the next request's
+                            """The engine gives way between two chunks, and a prompt of up to two is read in one go, for 10 s and more: then the read of a call of
+                            the server's own is stopped, which takes one layer. The slot keeps the last checkpoint; the rest is read again."""
+                            nonlocal stopped, waits_since
+                            ask_yield()
+                            if background is None or not background.waits():
+                                waits_since = None
+                                return
+                            now = time.monotonic()
+                            waits_since = waits_since or now
+                            if not stopped and (background.cancel.is_set() or now - waits_since >= self.YIELD_WAIT_S):
+                                stopped = True
+                                self._send("STOP")
                         if background is not None:
                             background.turn = ask_yield
-                        for x in self._control(cancel, pending.append, idle=ask_yield, prompt_len=size()):
+                        for x in self._control(cancel, pending.append, idle=look, prompt_len=size()):
                             if pending:
                                 sync_resume(admit0)
                             while pending:
@@ -497,8 +511,36 @@ class EngineBatch:
                                 out.append(t)
                                 yield t
                             if x is None:
-                                ask_yield()
+                                look()
                                 yield None
+                        if stopped and self._yielded is None and not cancel.is_set() and self._ctl_result and self._ctl_result[0] == "badm" and not self._ctl_result[1] \
+                                and len(out) == admit0 and (getattr(self, "_last_done", None) or "").split()[5:6] == ["cancel"]:
+                            # stopped for the owner: the slot is free, and the prompt is asked for again after it
+                            self._reset_read()
+                            phase = "none"
+                            if stamped:
+                                stamps.pop("admitted", None)
+                            background.turn = lambda: None
+                            background.in_slot = False
+                            self._hold(slot, 0, cancelled=True)
+                            with self.slot_cv:
+                                self.slot_busy[slot] = False
+                                self.slot_cv.notify_all()
+                            slot, slot_gen = None, None
+                            self._release_control()
+                            holding = False
+                            if not (yield from self._stand_still(background, cancel)):
+                                return
+                            ok = yield from self._take_control(cancel, size(), **by)
+                            if not ok:
+                                return
+                            holding, born = True, self.gen
+                            if held["gen"] == self.gen:     # newer requests may have pushed the held prompt out meanwhile
+                                self._send(f"PFREE {handle}")
+                                handle, _ = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling))
+                                held["handle"] = handle
+                            attach()
+                            continue
                         if self._ctl_result and self._ctl_result[0] == "wait":
                             # no KV room for it now: the slot goes back and the request asks again once a slot ends
                             self._reset_read()

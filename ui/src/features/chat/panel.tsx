@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from "react"
 import { useNavigate } from "react-router"
 import { IconPlus, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -7,13 +6,14 @@ import { Button, IconButton } from "@/components/ui/button"
 import { Composer } from "./composer"
 import { Conversation } from "./conversation"
 import { Orb } from "./orb"
-import { chatStatus, ORB_WORDS, orbState } from "./status"
-import { startOver, useChat } from "./store"
+import { ORB_WORDS } from "./status"
+import { ThreadsButton } from "./thread-list"
+import { threads, useChat, useOrb, useThreads } from "./threads"
 
 /** The quick chat: the same conversation beside whatever page is open. `beside`: a dialog is open, which stands in the middle or on the right. */
 export default function QuickPanel({ beside = false, onClose }: { beside?: boolean; onClose(): void }) {
   const navigate = useNavigate(), empty = useChat((s) => !s.messages.length)
-  const at = orbState(useSyncExternalStore(chatStatus.subscribe, chatStatus.get)), state = at === "idle" ? "listening" : at
+  const at = useOrb(), current = useThreads((t) => t.current), state = at === "idle" ? "listening" : at
   return (
     <section id="quick-chat" role="dialog" aria-label="Quick chat"
       // a popover inside has handled its own Escape already
@@ -22,11 +22,12 @@ export default function QuickPanel({ beside = false, onClose }: { beside?: boole
       <header className="flex items-center gap-1 border-b border-line py-2 pr-2 pl-3.5">
         <Orb state={state} size={26} /><h2 className="ml-1.5 text-base font-semibold">Chat</h2><span className="mr-auto ml-1 text-sm text-fg-3">{state === "listening" ? "" : ORB_WORDS[state]}</span>
         <Button size="sm" variant="ghost" onClick={() => { onClose(); void navigate("/chat") }}>Open in Chat</Button>
-        <IconButton label="New chat" size="sm" disabled={empty} onClick={startOver}><IconPlus /></IconButton>
+        <ThreadsButton short />
+        <IconButton label="New chat" size="sm" disabled={empty} onClick={threads.fresh}><IconPlus /></IconButton>
         <IconButton label="Close chat" size="sm" onClick={onClose}><IconX /></IconButton>
       </header>
-      <Conversation compact />
-      <div className="border-t border-line p-2 has-[textarea:focus-visible]:border-ember"><Composer bare /></div>
+      <Conversation key={current} compact />
+      <div className="border-t border-line p-2 has-[textarea:focus-visible]:border-ember"><Composer key={current} bare /></div>
     </section>
   )
 }

@@ -135,6 +135,7 @@ export const url = {
   /** Documentation and files the server keeps up to date (serve/knowledge). */
   knowledge: {
     overview: () => "/v1/knowledge",
+    find: () => "/v1/knowledge/find",
     look: () => "/v1/knowledge/look",
     sources: () => "/v1/knowledge/sources",
     source: (id: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}`,
@@ -169,6 +170,13 @@ export const url = {
     upload: (id: string, name: string) => withQuery(`/v1/train/jobs/${encodeURIComponent(id)}/upload`, { name }),
     report: (id: string, v: number) => withQuery(`/v1/train/jobs/${encodeURIComponent(id)}/report`, { v }),
     version: (id: string, v: number, verb: string) => `/v1/train/jobs/${encodeURIComponent(id)}/versions/${v}/${verb}`,
+  },
+
+  /** The console's conversations, kept by the server (serve/chats.py). */
+  chats: {
+    list: () => "/v1/chats",
+    one: (id: string) => `/v1/chats/${encodeURIComponent(id)}`,
+    remove: (id: string) => `/v1/chats/${encodeURIComponent(id)}/delete`,
   },
 
   chat: {

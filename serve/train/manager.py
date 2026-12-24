@@ -23,6 +23,7 @@ from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
 from serve.helper import Helper
 from serve.prepare_ask import Asker
+from serve.train import advisor
 from serve.train import data as data_mod
 from serve.train import evaluate as ev
 from serve.train import origin as origin_mod
@@ -67,6 +68,7 @@ class TrainCenter:
         self.sent = set()                       # the cancel events of the writer's and the scripts' calls that are at the engine
         self.scripts = prepare.Scripts(os.path.join(cfg["path"], "scripts"), sandbox, clock)     # the owner's, for these rows and the knowledge sources'
         self.scripts.takers["lora"], self.scripts.asker = self, Asker(self, helper, os.path.join(cfg["path"], "scripts", "answers.sqlite"))
+        self.advisor = advisor.Advisor(self, helper)
         self.imports = threading.Lock()         # one preparation at a time: rows are tokenized beside the serving
 
     def start(self) -> None:
@@ -217,6 +219,12 @@ class TrainCenter:
         job = self._adapter(self._job(ident))
         config = self._checked(spec.get("config"), job, every=True)
         return {"config": config, "plan": self._plan(config, job["data"])}
+
+    def advise(self, ident: str, spec: dict) -> dict:
+        """{"question"?}: what the advisor says of the job as it is; nothing is changed."""
+        job = self._job(ident)
+        check = None if is_pack(job) else lambda change: self._checked(change, job)
+        return self.advisor.advise(advisor.job_facts(job, self.detail(ident), [] if is_pack(job) else self.defaults()["settings"]), spec, check)
 
     @staticmethod
     def _trained(folder: Path) -> dict | None:
@@ -826,7 +834,7 @@ class TrainCenter:
         """(training rows or test prompts, the model that wrote them): the helper or the alias that was chosen for it."""
         who = self.jobs[f"train-{kind}"]
         make = lambda call, model, cancel: (ev.make_list(call, model, cancel, kind, job["name"], job["about"], samples, count), model)
-        return who.do(lambda e: make(e.call, e.model, threading.Event()), lambda: self._ask_patiently(lambda cancel: make(self.call, who.alias(), cancel)))
+        return who.do(lambda e: make(e.call, e.model, threading.Event()), lambda: self._ask_patiently(lambda cancel: make(self.call, who.turn(), cancel)))
 
     def _ask_patiently(self, make):
         """`make(cancel)` once no request runs, again when one of the owner's drops it."""

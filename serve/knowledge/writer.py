@@ -231,8 +231,8 @@ class Writer:
     # -- one source --
     def _ask(self, role: str, think: bool | None = None):
         """`ask` of corpus.py for a role: of the alias or the helper that the owner chose for it when the writing began. `think`: whether the helper does, None: as it is set up."""
-        who = self.doing["models"][role]
-        return (lambda *a: self._outside(role, who, *a, think=think)) if isinstance(who, Endpoint) else lambda *a: self._call(*a, alias=who)
+        who, job = self.doing["models"][role], self.jobs[role]
+        return (lambda *a: self._outside(role, who, *a, think=think)) if isinstance(who, Endpoint) else lambda *a: (job.ran(who), self._call(*a, alias=who))[1]
 
     def _outside(self, role: str, e, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, think: bool | None = None) -> str:
         """One answer of the helper. It costs the engine nothing, so it goes on beside the owner's requests. When the helper is away it is asked
@@ -242,6 +242,7 @@ class Writer:
             if tries == 2 or (not tries and job.outside() is None):
                 doing["by"][role]["also"] = job.default()
                 doing["away"].pop(role, None)
+                job.ran(job.default())
                 return self._call(prompt, schema, temperature, max_tokens, alias=job.default())
             if doing["stop"].is_set():
                 raise Stopped("stopped")
@@ -285,7 +286,7 @@ class Writer:
         doing, runner = self.doing, self.train.runner
         while True:
             cancel = threading.Event()
-            with runner.call(cancel):                   # from here on a request of the owner is seen
+            with runner.call(cancel, "Knowledge: facts and text"):                   # from here on a request of the owner is seen
                 with runner.lock:                       # the queue starts no job between this look and the call
                     why = self.why_not(doing["asap"], own=bool(self.train.sent))
                     if why:

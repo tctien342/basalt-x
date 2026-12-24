@@ -1,10 +1,12 @@
 # features/chat: the Chat page and the quick chat
 
-One conversation with the engine, with tools that read the engine and change notes, aliases, adapters, skills and settings.
+Conversations with the engine, several at a time, with tools that read the engine and change notes, aliases, adapters, skills and settings.
 
 - Entry points: `index.tsx` (`#/chat`, `#/chat?new=1` starts empty) and `quick.tsx` (`<QuickChat/>`, mounted once by the
   shell; it loads `panel.tsx` and the rest only when opened).
-- `store.ts` the conversation, streaming and the tool loop; `tools.ts` tool schemas and calls; `words.ts` a call as one line;
+- `threads.ts` the conversations: each is a store of its own (`createChat`), so one goes on working while another is open; `chat()` and `useChat` are the open one. The server keeps them (`/v1/chats`, `serve/chats.py`), saved 0.4 s after each message with the
+  revision they were made from. One that another page changed meanwhile goes on here as a chat of its own, so neither is lost. The turn itself runs in this page: closing the page ends it, and the browser asks first. `thread-list.tsx` is the list: a column from 1600 px, else behind a button. The round button speaks for all of them.
+- `store.ts` one conversation, streaming and the tool loop; `tools.ts` tool schemas and calls; `words.ts` a call as one line;
   `web.ts` which web addresses may be read; `hub.ts` what Hugging Face says about LoRA adapters
   and whether the engine can run one (its lists mirror `serve/engine/lora*.py`); `status.ts` what the chat is doing, in one state; `waiting.ts` what a question waits for (waking, a slot, how far its prompt is read), from the engine's state; `conversation.tsx`, `composer.tsx`, `chat.css` the view.
 - `orb.tsx`, `orb.css` the orb: ready, reading, thinking, writing, a tool at work, waiting for you, reply ready, failed. It is only a picture, so its state stands beside it in words, or in the button's name. On the round button
@@ -15,8 +17,7 @@ One conversation with the engine, with tools that read the engine and change not
   `Side` (from 1280 px) has the way of the reply and the engine's speed and loads; on a narrower window the way stands in one row over the message field while a reply runs, and there is no picture meanwhile. Nothing in the column moves by itself: the figures change with the engine's reading, once a second. With a bar that ran all the time, or a clock of its own, the 95th-percentile frame of a streamed answer was 20 to 40 % longer. Behind the text the picture's light is kept faint (`.chat-plate`, on the start screen `.chat-lead`).
 - `way.ts` adds up how long a reply read, thought, used tools and wrote, over all its rounds, as this page saw it; waiting for the user's yes is in none of them. It is not saved with the conversation.
 - Depends on `features/overview/readings.ts` (what the engine does, in words and figures), `api.chat.stream`, `api.models`, `api.skills`, `lib/md`, `lib/storage`.
-- Side effects: saves to localStorage `basalt.chat.v1` (the engine's wire messages, at most 200, plus a `meta` field that is
-  not sent). Note, alias and adapter strength or table-bits writes are sent at once (a change of bits is waited for, and so is its Undo); an adapter's testing/live status, settings (also the engine's own,
+- Side effects: saves each conversation to the server (the engine's wire messages, at most 200, plus a `meta` field that is not sent); localStorage `basalt.chat.v1` keeps the settings and which one was open, and the messages too while no server keeps them. Note, alias and adapter strength or table-bits writes are sent at once (a change of bits is waited for, and so is its Undo); an adapter's testing/live status, settings (also the engine's own,
   `get_engine_settings` / `set_engine_settings` over `/v1/engine/settings`, with an Undo that sends the earlier values), alias deletion and adding or removing an
   adapter only after Approve. A training job's settings (`set_training_config`) are changed at once, as nothing runs until its start is approved; Undo sends the earlier values. The adapter tools read `huggingface.co` from the browser, with no credentials and no referrer.
   `inspect_lora` takes a repository or a pasted link, compares the base model it was made for with the library's (`runs`: no with a ground, check when unclear) and
@@ -27,6 +28,10 @@ One conversation with the engine, with tools that read the engine and change not
   question (`webTools`); without a search address there is only `web_fetch`, on an older server neither. A read that failed, whoever refused it, tells the model that the page was not read. Any public address may be read (the
   server refuses private ones). Once a stranger's text stands in the conversation, an address that the model put together itself could carry something out: then only what the user, a search or a page
   wrote, the user's sites, a site's front page and some large public sites (`OPEN`) are read at once, and a card asks for any other (`reading` in `web.ts`). At most ten searches and pages for one answer; those of one round run side by side. The pages stand under the call as links.
+- Changes (`permit.ts`): *Ask* shows a card for each; *Auto* has the engine check the change against the user's own words (`/v1/systemone`, two questions, limits in `SURE`) and asks when it is not sure, cannot check, or the change carries `always` (cannot be undone) or `code`; *Full* shows no card.
+  Neighbouring calls of a round that need a yes (`needsYes`) are brought to their cards first, shown together with a tick each, and run one after the other in their order (`together` in `store.ts`). One that failed before its card is run again in its turn, as it may need what an earlier one made.
+- `ask_user` (`ask.ts`, `cards.tsx`) asks up to five questions in one form, in every mode; each may be left open or answered in own words, and the answers count as the user's words for *Auto*. `ask_advisor` has the advisor (`serve/train/advisor.py`) read a training job or a knowledge source; it only reads.
+  `find_library` names the original documentation of a library.
 - `WRITES` in `tools.ts` lists every tool that writes something lasting. Once a result with a stranger's text (`strangers` in `web.ts`: searches, pages, model cards, dataset rows) stands in the
   conversation, those that otherwise write at once show a card with all they would write, and `runTool` sends nothing without a yes. A new tool belongs in `WRITES`, or in the list of readers in `__tests__/writes.test.ts`, which fails for one that is in neither.
 - Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/web.test.tsx src/features/chat/__tests__/writes.test.ts src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts src/features/chat/__tests__/stream.test.ts src/features/chat/__tests__/waiting.test.ts src/features/chat/__tests__/way.test.ts`

@@ -232,6 +232,14 @@ while True:
         stop.clear()
         # the prompt read: CH tokens a chunk, a PP line each; a BYIELD <s> gives way at a chunk boundary
         given = None
+        if bytes(int(x) & 255 for x in ids).find(b"ONECHUNK") >= 0:     # read in one go, 3 s: only STOP ends it before
+            if stop.wait(3.0):
+                if log:
+                    log.write(f"HALT {slot}\n"); log.flush()
+                print(f"DONE 0 {len(ids)} 5.0 0.0 cancel 0 0 0", flush=True)
+                if bslot is not None:
+                    print(f"BADM {slot} 0", flush=True)
+                continue
         for q in range(CH * (reused // CH + 1) if s0 else CH, len(ids) - 1, CH):
             time.sleep(STEP / 2)
             if not nopp:

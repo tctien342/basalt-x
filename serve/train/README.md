@@ -164,3 +164,9 @@ sources before anything is kept, and names every bad one in `errors` (`sources[1
 `serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_settings.py`, `test_train_library.py`,
 `test_train_sources.py` (sets, search and origins against a fake hub), `test_prepare.py` (the blocks in the real sandbox: order, failing and endless rows, memory, network, several blocks, kept results, drafts, a source and a job; `Ask`: against a stand-in model), `test_ready.py` (every ready-made block in the sandbox), `test_aside.py` (the process of its own: errors, stop, nothing left when the server is killed), `test_train_loan.py` (the lent card: a stand-in engine and trainer)..
 The real hand-over needs the GPU: it is not covered by them.
+
+## Advisor
+
+`advisor.py` (`POST /v1/train/jobs/<id>/advise`, `/v1/knowledge/sources/<id>/advise`, `{question?}`): the model chosen for the job `train-advisor` of `serve/helper.py` reads the goal, settings, figures, a few rows and earlier
+versions, and answers with a verdict, points and questions. It changes nothing and nothing it says is learnt. A setting it proposes has passed the check of the owner's own settings, else it comes as `refused`. One review at a time (409).
+Tests: `serve/tests/test_advisor.py`.

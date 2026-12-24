@@ -282,7 +282,7 @@ test("set: old and new values without approval, and Undo posts the old ones", as
   await chat.send("stronger")
   const message = chat.get().messages.find((m) => m.role === "tool")!
   expect(JSON.parse(message.content)).toEqual({ ok: true, id: "polish", old: { strength: 0.5 }, new: { strength: 0.8 }, aliases: ["m-mix"] })
-  expect(chat.get().approval).toBeNull()
+  expect(chat.get().cards[0]).toBeUndefined()
   await chat.undo(message)
   expect(posts().filter((r) => r.url === "/v1/lora/polish/set").map((r) => r.body)).toEqual([{ strength: 0.8 }, { strength: 0.5 }])
   expect(chat.get().messages.find((m) => m.role === "tool")!.meta!.undone).toBe("Undone. polish is as before.")

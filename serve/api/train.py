@@ -8,6 +8,7 @@ shown Service and return (status, JSON).
     POST /v1/train/jobs                               {name, about, data: {source, repo?, config?, split?, revision?}, config}
     POST /v1/train/jobs/<id>/edit                     {name?, about?, config?, data?}
     POST /v1/train/jobs/<id>/check                    {config}: {config, plan} the job would have with it; nothing is kept
+    POST /v1/train/jobs/<id>/advise                   {question?}: {verdict: go|change|stop, summary, points: [{severity, about, finding, advice, change, refused?}], questions, by, seconds}
     POST /v1/train/jobs/<id>/start|pause|resume|stop|queue|unqueue|duplicate|delete
     POST /v1/train/jobs/<id>/upload?name=F            the file as the raw body (application/octet-stream)
     POST /v1/train/jobs/<id>/data                     {mapping?, limit?, eval_share?, synthetic?}
@@ -38,7 +39,7 @@ SECRETS = "/v1/engine/secrets"
 OWN_WHAT = "training jobs and the Hugging Face token can be changed"
 BODY_MAX = 4 << 20                  # a test set of 100 long prompts
 JOB = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)")
-ACTION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/(edit|check|start|pause|resume|stop|queue|unqueue|duplicate|delete|data|testset|report|upload)")
+ACTION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/(edit|check|advise|start|pause|resume|stop|queue|unqueue|duplicate|delete|data|testset|report|upload)")
 VERSION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/versions/([1-9][0-9]{0,5})/(publish|rollback|delete)")
 OFF = "training is not configured on this server (--train)"
 
@@ -136,6 +137,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             return 200, center.edit(ident, req)
         if verb == "check":
             return 200, center.try_config(ident, req)
+        if verb == "advise":
+            return 200, center.advise(ident, req)
         if verb == "data":
             return 202, center.prepare(ident, req)
         if verb == "testset":

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router"
 import { IconArrowLeft, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRefresh, IconSchool } from "@tabler/icons-react"
 
+import { api } from "@/api/client"
 import { Page } from "@/app/page"
 import { Button } from "@/components/ui/button"
 import { TimeChart } from "@/components/ui/chart"
@@ -15,6 +16,7 @@ import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits
 import { canSetUp, curve, fromText, hasRun, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Way } from "@/features/script"
+import { AdvisorButton } from "./Advisor"
 import { BlocksWaiting } from "./Blocks"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
@@ -75,7 +77,10 @@ function JobPage({ id }: { id: string }) {
 function SetupPage({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const { act, busy } = useAct(refresh), [dropping, setDropping] = useState(false), first = isSetup(job)
   return (
-    <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={first ? <Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button> : null}>
+    <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<>
+      {first ? <Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button> : null}
+      <AdvisorButton of="job" id={job.id} name={job.name} apply={canSetUp(job.state) ? takeOver(job, refresh) : undefined} />
+    </>}>
       <Back job={first ? undefined : job} />
       <div className="mx-auto w-full max-w-220"><BlocksWaiting job={job} refresh={refresh} /></div>
       <Setup job={job} refresh={refresh} />
@@ -92,6 +97,8 @@ function DeleteJob({ job, onClose, act }: { job: JobDetail; onClose(): void; act
   )
 }
 
+const takeOver = (job: JobDetail, refresh: () => void) => async (config: Record<string, unknown>) => { await api.train.act(job.id, "edit", { config }); refresh() }
+
 /** A pack is trained again from its source, so a copy of its job is of no use. */
 const packVerbs = (job: JobDetail): Verb[] => [...(job.state === "ready" ? ["start" as const, "queue" as const] : []), ...verbsOf(job.state, job.mode).filter((v) => v !== "duplicate")]
 
@@ -99,6 +106,7 @@ function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null), navigate = useNavigate()
   return (
     <>
+      <AdvisorButton of="job" id={job.id} name={job.name} apply={!job.pack && canSetUp(job.state) ? takeOver(job, refresh) : undefined} />
       {!job.pack && canSetUp(job.state) && job.state !== "preparing" ? <Button variant="primary" onClick={() => void navigate("?step=settings&from=base")}><IconRefresh />Train again</Button> : null}
       {(job.pack ? packVerbs(job) : verbsOf(job.state, job.mode)).map((verb, i) => {
         const Icon = ICONS[verb]

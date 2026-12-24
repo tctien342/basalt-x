@@ -49,7 +49,7 @@ test("a tool turn: request shape, the served model, the result back to the engin
   const first = llm()[0].body
   expect([first.model, first.reasoning_effort, first.temperature, first.tool_choice, llm()[0].auth]).toEqual(["q-base", "max", 0.7, "auto", "Bearer sekret"])
   expect(first.tools.map((t: any) => t.function.name)).toEqual(["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting",
-    "get_engine_settings", "set_engine_settings", "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "search_loras", "inspect_lora", "add_lora", "set_lora", "remove_lora", "list_training_jobs", "read_training_job", "search_datasets", "inspect_dataset", "create_training_set", "get_training_options", "set_training_config", "control_training", "set_training_beside_chats", "script_read", "script_write", "script_try", "list_knowledge", "add_knowledge_source", "check_knowledge_source", "set_job_model", "write_learning_text", "list_knowledge_packs", "set_alias_packs", "list_skills", "add_skill", "search_skills"])
+    "get_engine_settings", "set_engine_settings", "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "search_loras", "inspect_lora", "add_lora", "set_lora", "remove_lora", "ask_user", "ask_advisor", "list_training_jobs", "read_training_job", "search_datasets", "inspect_dataset", "create_training_set", "get_training_options", "set_training_config", "control_training", "set_training_beside_chats", "script_read", "script_write", "script_try", "list_knowledge", "find_library", "add_knowledge_source", "check_knowledge_source", "set_job_model", "write_learning_text", "list_knowledge_packs", "set_alias_packs", "list_skills", "add_skill", "search_skills"])
   expect(llm()[1].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool"])
   expect(llm()[1].body.messages.some((m: any) => "meta" in m)).toBe(false)
   expect(answered().status).toBe("ok")
@@ -63,8 +63,8 @@ test("a setting is sent only after Approve, and the back-way posts the inverse",
   engine([() => tool("change_setting", { setting: "sleep" }), () => text("ok")], (r) => (r.url === "/sleep" || r.url === "/wake" ? json({ status: "ok" }) : json({}, 404)))
   const chat = createChat()
   const turn = chat.send("sleep")
-  await until(() => chat.get().approval)
-  expect(chat.get().approval).toMatchObject({ path: "/sleep", body: {} })
+  await until(() => chat.get().cards[0]?.change)
+  expect(chat.get().cards[0]?.change).toMatchObject({ path: "/sleep", body: {} })
   expect([posts("/sleep").length, llm().length, orbState(chatStatus.get())]).toEqual([0, 1, "approval"])
   chat.decide(true)
   await turn
@@ -102,8 +102,8 @@ test("Decline, and values that never reach a card", async () => {
   engine([() => tool("change_setting", { setting: "vram_reserve", value: 2048 }), () => text("ok")])
   let chat = createChat()
   const turn = chat.send("reserve")
-  await until(() => chat.get().approval)
-  expect(chat.get().approval!.body).toEqual({ reserve_mib: 2048 })
+  await until(() => chat.get().cards[0]?.change)
+  expect(chat.get().cards[0].change.body).toEqual({ reserve_mib: 2048 })
   chat.decide(false)
   await turn
   expect([posts("/v1/vram").length, answered()]).toEqual([0, { rejected: true }])
@@ -142,7 +142,7 @@ test("aliases: create validates first, delete waits for the user, test_alias is 
   engine([() => tool("delete_alias", { name: "pol" }), () => text("ok")])
   chat = createChat()
   const turn = chat.send("delete")
-  await until(() => chat.get().approval)
+  await until(() => chat.get().cards[0]?.change)
   chat.decide(false)
   await turn
   expect([posts("/v1/lora/aliases/pol/delete").length, answered()]).toEqual([0, { declined: true, message: "declined by user" }])
@@ -209,10 +209,10 @@ test("a locked engine says so, and New chat during a turn leaves nothing behind 
   await chat.send("hi")
   expect(chat.get().notice!.text).toContain("API key")
   const turn = chat.send("wake")
-  await until(() => chat.get().approval)
+  await until(() => chat.get().cards[0]?.change)
   const before = chat.newChat()
   await turn
-  expect([chat.get().messages, chat.get().approval, chat.get().busy, posts("/wake").length]).toEqual([[], null, false, 0])
+  expect([chat.get().messages, chat.get().cards.length, chat.get().busy, posts("/wake").length]).toEqual([[], 0, false, 0])
   chat.restore(before)
   expect(chat.get().messages.map((m) => m.role)).toEqual(["user", "user", "assistant", "tool"])
 })
@@ -262,8 +262,8 @@ test("engine settings: read, approve with old and new values, Undo puts back wha
   engine([() => tool("set_engine_settings", { set: { spec: 2 } }), () => text("ok")], net)
   chat = createChat()
   const turn = chat.send("draft less")
-  await until(() => chat.get().approval)
-  expect([chat.get().approval!.what, sent().length]).toEqual(["Change engine settings while it runs. Drafted tokens: 3 → 2.", 0])
+  await until(() => chat.get().cards[0]?.change)
+  expect([chat.get().cards[0].change.what, sent().length]).toEqual(["Change engine settings while it runs. Drafted tokens: 3 → 2.", 0])
   chat.decide(true)
   await turn
   expect(sent()[0].body).toEqual({ set: { spec: 2 } })
@@ -278,7 +278,7 @@ test("engine settings: read, approve with old and new values, Undo puts back wha
   engine([() => tool("set_engine_settings", { set: { spec: 5 } }), () => text("ok")], net)
   chat = createChat()
   const refused = chat.send("more")
-  await until(() => chat.get().approval)
+  await until(() => chat.get().cards[0]?.change)
   chat.decide(true)
   await refused
   expect(answered()).toEqual({ ok: false, http: 400, errors: ["spec: not now"] })

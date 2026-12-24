@@ -73,6 +73,16 @@ export interface Look {
   dataset?: DatasetLook
 }
 
+/** What was typed instead of a link: a library's name, or its page on Context7, which only names where the documentation is. */
+export interface Library { id: string; name: string; about: string; stars: number | null; site: boolean }
+export interface LibraryDocs { name: string; links: { link: string; label: string; files: number | null }[] }
+export function asked(text: string): { link: string } | { name: string } | { library: string } {
+  const t = text.trim()
+  if (/^(https?:\/\/)?(www\.)?context7\.com\/[^/\s]+\/[^/\s]/i.test(t)) return { library: t.replace(/^(http:\/\/|(?!https:\/\/))/i, "https://") }
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(t)) return { link: t }
+  return /^[\w-]+(\.[\w-]+)+\/\S*$/.test(t) ? { link: `https://${t}` } : { name: t }          // nextjs.org/docs; "next.js" and "vercel/next.js" are names
+}
+
 export const INTERVALS = [{ h: 6, label: "every 6 hours" }, { h: 24, label: "every day" }, { h: 168, label: "every week" }, { h: 0, label: "only when I ask" }]
 /** The choices with the one a source has, which the chat or the API may have set to something else. */
 export const intervals = (h: number) => (INTERVALS.some((x) => x.h === h) ? INTERVALS : [...INTERVALS, { h, label: `every ${h} hours` }])

@@ -8,7 +8,7 @@ import { doing, readings } from "@/features/overview/readings"
 import { duration, gib, int } from "@/lib/format"
 import { Sketch } from "@/scene/sketch-view"
 import type { Phase } from "./status"
-import { useChat } from "./store"
+import { useChat } from "./threads"
 import { spent } from "./way"
 
 const PARTS: { phase: Phase; name: string; now: string; bar: string; text: string }[] = [

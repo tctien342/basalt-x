@@ -576,13 +576,13 @@ class Dream:
 
 
 def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int = MAX_TOKENS,
-             effort: str = EFFORT, temperature: float = TEMPERATURE, hub=None):
+             effort: str = EFFORT, temperature: float = TEMPERATURE, hub=None, what: str = "Notes: nightly dream"):
     """The dream's `ask` (and the curator's, with its own `effort` and `temperature`): one chat completion with the answer constrained to `schema`, sent to
     this bridge's own port; it returns {"content", "usage"} (the reply's usage; a fake ask may return just the str). Setting `cancel` shuts the socket, which the handler's disconnect watcher turns into a
     cancelled generation; the call then raises. `model`: an alias, or a function that names one at each call. `hub` (serve/background.py): nobody waits for the
     answer, so it gives way to the owner's requests, and may set `cancel` itself."""
     def turn(messages, schema, cancel):
-        with hub.turn(cancel) as call:
+        with hub.turn(cancel, what) as call:
             if cancel.is_set():
                 raise RuntimeError("cancelled before it was sent")
             return ask(messages, schema, cancel, {HEADER: call.id})

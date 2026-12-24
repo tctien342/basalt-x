@@ -132,10 +132,11 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, dirty = !!edited && !sameDraft(edited, saved, defaults)
   const set = (patch: Partial<Draft>) => setEdited((d) => ({ ...(d ?? saved), ...patch }))
   const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false), [generate, setGenerate] = useState(false)
-  const check = useValidation(draftBody(draft, defaults), isNew), local = localChecks(draft, isNew)
+  // What it said of an earlier draft is not said of this one.
+  const last = useValidation(draftBody(draft, defaults), isNew), check = last?.key === JSON.stringify(draftBody(draft, defaults)) ? last : null, local = localChecks(draft, isNew)
   // A new form says nothing about its empty name until the person has been at it.
   const unnamed = isNew && !draft.name.trim()
-  const errors = [...local, ...(check?.errors ?? []).filter((m) => !(unnamed && m.startsWith("name")))], warnings = check?.warnings ?? []
+  const errors = [...local, ...(check?.errors ?? []).filter((m) => !(m.startsWith("name") && (unnamed || local.length)))], warnings = check?.warnings ?? []
 
   const leaving = useRef(false)
   const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && !leaving.current && currentLocation.pathname + currentLocation.search !== nextLocation.pathname + nextLocation.search)
@@ -263,7 +264,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 : failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
                 : unnamed ? <p className="text-fg-3">Give the alias a model id to create it.</p>
                 : errors.length ? <p className="text-err">{errors.length === 1 ? "1 problem" : `${errors.length} problems`} to fix{errors.some((m) => sectionOf(m) === "other") ? "" : ", marked above"}.</p>
-                : <p className="text-fg-3">{check?.key !== JSON.stringify(draftBody(draft, defaults)) ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}
+                : <p className="text-fg-3">{!check ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}
               <Messages {...messages} section="other" />
             </div>
             {dirty && !isNew ? <Button variant="ghost" onClick={() => { setEdited(null); setFailed("") }}>Discard changes</Button> : null}

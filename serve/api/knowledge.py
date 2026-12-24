@@ -5,6 +5,7 @@ Service and return (status, JSON).
     GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list, left (facts that did not fit, by section), sample (the first facts of a dataset)
     GET  /v1/knowledge/sources/<id>/page?sha=H      {text, facts, dropped}: what was read of a page, and what was written from it
     GET  /v1/knowledge/sources/<id>/facts?state=S&start=N   {counts, facts}: 100 of the facts that are in, look (the models disagree), weak, left, known, same or dropped
+    POST /v1/knowledge/find                         {name}: libraries of that name in Context7's list | {library}: the links of its own documentation; nothing is kept
     POST /v1/knowledge/look                         {link, dataset?}: what is behind it; nothing is kept
     POST /v1/knowledge/sources                      {link, name?, every_h?, dataset?} (read at once) | {name} (for uploads)
                                                     script?: {text, workers?}, for a dataset: tried before under /v1/scripts
@@ -13,6 +14,7 @@ Service and return (status, JSON).
     POST /v1/knowledge/sources/<id>/check|stop|delete
     POST /v1/knowledge/sources/<id>/write           {languages?, facts?, wordings?, night?, subject?}: the learning text, by the writer that is set
     POST /v1/knowledge/sources/<id>/train           {night?}: a pack from the learning text as it is: a job of /v1/train, started at once or in the night queue -> the job
+    POST /v1/knowledge/sources/<id>/advise          {question?}: what the training advisor says of the pack, as in api/train.py
     POST /v1/knowledge/sources/<id>/fact            {sha, ident | section, do: pin|unpin|drop|take|edit, fact?, answer?}: for the next writing
     POST /v1/knowledge/sources/<id>/remove          {file}: out of an upload source
     POST /v1/knowledge/sources/<id>/upload?name=F   the file as the raw body (application/octet-stream)
@@ -28,7 +30,7 @@ from serve.api.train import OFF, _call, _error
 PREFIX = "/v1/knowledge"
 OWN_WHAT = "knowledge sources can be changed"
 SOURCE = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)")
-ACTION = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)/(page|facts|fact|edit|check|stop|delete|remove|upload|write|train)")
+ACTION = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)/(page|facts|fact|edit|check|stop|delete|remove|upload|write|train|advise)")
 
 
 def owns(path: str) -> bool:
@@ -65,6 +67,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         return _error(404, OFF)
 
     def write():
+        if path == PREFIX + "/find":
+            return 200, center.find(req)
         if path == PREFIX + "/look":
             return 200, center.look(req)
         if path == PREFIX + "/sources":
@@ -73,7 +77,7 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         if not m or m.group(2) in ("page", "facts", "upload"):
             return _error(404, "not found")
         ident, verb = m.groups()
-        if verb in ("edit", "remove", "write", "fact", "train"):
+        if verb in ("edit", "remove", "write", "fact", "train", "advise"):
             return (202 if verb in ("write", "train") else 200), getattr(center, verb)(ident, req)
         return (202 if verb == "check" else 200), getattr(center, verb)(ident)
     return _call(write)

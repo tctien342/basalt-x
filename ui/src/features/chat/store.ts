@@ -1,14 +1,13 @@
-// The one conversation: the page and the quick chat show and drive the same store (port of serve/web/chat.js turn/stream).
+// One conversation: its messages, the streaming and the tool loop (port of serve/web/chat.js turn/stream). Several run side by side, each a store of its own (threads.ts).
 // Messages are kept and saved in the engine's own wire shape, so basalt.chat.v1 stays what the earlier console wrote.
-import { useSyncExternalStore } from "react"
-
 import { api, ApiError } from "@/api/client"
 import { url } from "@/api/endpoints"
 import { changed } from "@/features/script/open"
-import { toast } from "@/components/ui/toast"
-import { getChat, setChat } from "@/lib/storage"
-import { chatStatus, type Phase } from "./status"
-import { errText, follow, http, INVERSE, isObj, openNote, runTool, SETTINGS, toolContent, TOOLS, webTools, type Change, type Obj } from "./tools"
+import { getChat, setChat, type ChatV1 } from "@/lib/storage"
+import { chatStatus, type Phase, type Status } from "./status"
+import { errText, follow, http, INVERSE, isObj, needsYes, openNote, runTool, SETTINGS, toolContent, TOOLS, webTools, type Change, type Obj } from "./tools"
+import type { Answer, Question } from "./ask"
+import { doubt, PERMIT_NOTES, PERMITS, type Permit } from "./permit"
 import { parse, toolLine } from "./words"
 import { step, type Way } from "./way"
 
@@ -53,9 +52,12 @@ export const SYSTEM =
   "then create_training_set, which the user approves and which does not start training; look at its counts, problems and rows, and call it again " +
   "with job to fix the set. get_training_options lists what can be trained and every setting, set_training_config changes them on a job that is " +
   "not running: say what you chose and why, pass on its warnings, and do not present a value as the best one. Tell the user each dataset's licence and origin, and say so when the origin is unknown or a model wrote it. " +
-  "Knowledge: list_knowledge reads the documentation sources this server keeps up to date; add_knowledge_source adds a link and write_learning_text has " +
+  "Knowledge: list_knowledge reads the documentation sources this server keeps up to date; find_library finds a library's documentation by name; add_knowledge_source adds a link and write_learning_text has " +
   "sentences written from one for a knowledge pack, both after the user approves; check_knowledge_source reads one again at once; set_job_model changes who does one of the server's small jobs (that text, the notes' curator and dream, ...), after the user approves. list_knowledge_packs reads the packs in the engine, set_alias_packs changes " +
   "an alias's packs and their strengths after the user approves; set_training_beside_chats sets whether training a pack pauses for a chat and when learning texts are written by themselves, after the user approves. A pack recalls facts only in part, and best when the question names the thing as its documentation writes it: check what matters against its source. " +
+  "ask_advisor has a second model look at a training job or knowledge pack before it is trained; pass on what it found and what you think of it, its settings are proposals. " +
+  "ask_user asks the user up to five questions at once with options: use it when the answer changes what you do and nothing you can read tells it; put the option you recommend first and say so in its label. " +
+  "Never use it to get a yes for a change (a card does that), nor for passwords or tokens. Changes that belong together: call their tools in one round, then the user approves them together. " +
   "Scripts: on the Knowledge and Training pages the user may have a dataset, a source or a job open; the end of their message then says which. script_read, script_write and script_try work on its Python function prepare(row), " +
   "which turns its rows into what is learnt, and script_write also changes the fields of the open dialog. Read first, change little, try it, look at before and after, correct it. Your change is marked on the user's page and they accept or undo it; " +
   "you cannot put a script to work: the user does that on the page, or approves it with create_training_set or add_knowledge_source. After five tries say what is missing. " +
@@ -65,12 +67,15 @@ const SKILL_NOTE = "\n\nIn this console you cannot run `npx skills`; use the `se
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } }
 /** `meta` is for the console only and is not sent to the engine. */
-export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string }
+export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; tool?: ToolCall; nth?: number; of?: number }
 export type Model = { id: string; efforts?: string[] }
 export type Notice = { text: string; failed: boolean }
+
+/** A change on its way: `id` of its call; `doubt`: why Auto asks after all. */
+export interface Card { id: string; change: Change; doubt: string }
 
 export interface State {
   messages: Message[]
@@ -78,13 +83,18 @@ export interface State {
   /** Of the reply on its way, or of the last one; it is not kept with the conversation. */
   way: Way | null
   busy: boolean
-  approval: Change | null
+  /** Changes that wait for the user, those of one round together. */
+  cards: Card[]
+  /** Questions of the agent that wait for the user. */
+  questions: Question[] | null
   notice: Notice | null
   model: string
   models: Model[]
   effort: string
   /** The quality mode it asks for; "" leaves it to the alias and the engine. */
   mode: string
+  /** Who says yes to a change. */
+  permit: Permit
   temp: number
 }
 
@@ -112,23 +122,30 @@ export function tidy(messages: Message[]): Message[] {
 
 export const lastUser = (messages: Message[]): number => messages.findLastIndex((m) => m.role === "user")
 
-function stored(): Pick<State, "messages" | "model" | "effort" | "mode" | "temp"> {
-  const j = getChat()
+/** What is kept of a conversation. */
+export type Kept = Pick<State, "messages" | "model" | "effort" | "mode" | "permit" | "temp">
+/** `j`: as it was saved, by this console or an earlier one. */
+export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
   const messages = (j?.messages ?? []).filter((m) => m && ["user", "assistant", "tool"].includes(m.role) && !m.parts) as unknown as Message[]
   return {
     messages: tidy(messages.map((m) => (typeof m.content === "string" ? m : { ...m, content: "" }))),
     model: typeof j?.model === "string" ? j.model : "",
     effort: EFFORTS.includes(j?.effort ?? "") ? j!.effort! : "max",
     mode: MODES.includes(j?.mode ?? "") ? j!.mode! : "",
+    permit: PERMITS.find((p) => p === j?.permit) ?? "ask",
     temp: Number.isFinite(j?.temp) ? j!.temp! : DEFAULT_TEMP,
   }
 }
 
-export function createChat() {
-  let state: State = { ...stored(), live: null, way: null, busy: false, approval: null, notice: null, models: [] }
+/** Where a conversation lives: `start` what it begins with, `save` where it is kept, `status` who shows what it does. Without them it is the browser's one. */
+export interface Seat { start: Kept; save(kept: Kept): void; status: { set(patch: Partial<Status>): void } }
+
+export function createChat({ start = kept(), save: keep = setChat, status = chatStatus }: Partial<Seat> = {}) {
+  let state: State = { ...start, live: null, way: null, busy: false, cards: [], questions: null, notice: null, models: [] }
   let ctl: AbortController | null = null
-  let answer: ((yes: boolean) => void) | null = null
+  let answer: ((yes: ReadonlySet<string>) => void) | null = null, replied: ((answers: Answer[] | null) => void) | null = null
   let cards: Promise<unknown> = Promise.resolve()
+  const passed = new Map<string, Permit>()     // calls that changed something without a card
   let skill = "", skillLoad: Promise<void> | null = null, listed = false, web: ReturnType<typeof webTools> = []
   const subscribers = new Set<() => void>()
 
@@ -138,12 +155,12 @@ export function createChat() {
   }
   const save = () => {
     if (state.messages.length > MAX_MSGS) set({ messages: tidy(state.messages.slice(-MAX_MSGS)) })
-    setChat({ model: state.model, effort: state.effort, mode: state.mode, temp: state.temp, messages: state.messages })
+    keep({ model: state.model, effort: state.effort, mode: state.mode, permit: state.permit, temp: state.temp, messages: state.messages })
   }
   /** What the reply is at now; null while it stands. */
   const at = (phase: Phase | null) => {
     if (state.way && state.way.at !== phase) set({ way: step(state.way, phase, Date.now()) })
-    if (phase) chatStatus.set({ phase })
+    if (phase) status.set({ phase })
   }
   const push = (m: Message) => { set({ messages: [...state.messages, m] }); save() }
   const patch = (at: number, meta: Meta) => { set({ messages: state.messages.map((m, i) => (i === at ? { ...m, meta: { ...m.meta, ...meta } } : m)) }); save() }
@@ -184,26 +201,90 @@ export function createChat() {
     web = search === undefined ? [] : webTools(isObj(search) ? (Array.isArray(search.sources) ? search.sources.map(String) : []) : null)
   }
 
-  /** One card at a time: pages of one round are read side by side, and more than one may ask. */
-  function approve(change: Change): Promise<boolean> {
-    const turn = ctl
-    const one = cards.then(() => (ctl !== turn || turn?.signal.aborted ? false : new Promise<boolean>((resolve) => {
-      answer = resolve
-      set({ approval: change })
-      at(null)
-      chatStatus.set({ approval: true })
-    })))
+  /** Shows the cards and gives the ids of those the user says yes to. */
+  const show = (rows: Card[]) => new Promise<ReadonlySet<string>>((resolve) => {
+    answer = resolve
+    set({ cards: rows })
+    at(null)
+    status.set({ approval: true })
+  })
+  /** Why the user has to say yes to a change; null when it may run as the permission is set. */
+  async function asks(change: Change, call: string): Promise<string | null> {
+    const why = state.permit === "auto" ? await doubt(change, state.messages, ctl?.signal) : ""
+    if (state.permit === "ask" || why) return why
+    passed.set(call, state.permit)
+    return null
+  }
+  /** One after the other: pages of one round are read side by side, and more than one may ask. */
+  function approve(change: Change, call: string): Promise<boolean> {
+    const turn = ctl, over = () => ctl !== turn || !!turn?.signal.aborted
+    const one = cards.then(async () => {
+      if (over()) return false
+      const why = await asks(change, call)
+      return !over() && (why === null || (await show([{ id: call, change, doubt: why }])).has(call))
+    })
     cards = one
     return one
   }
-  function decide(yes: boolean) {
+  /** `yes`: to all, to none, or the ids of the cards that may go on. */
+  function decide(yes: boolean | ReadonlySet<string>) {
     if (!answer) return
-    const resolve = answer
+    const resolve = answer, ids = yes === true ? new Set(state.cards.map((c) => c.id)) : yes || new Set<string>()
     answer = null
-    set({ approval: null })
+    set({ cards: [] })
     at("tool")
-    chatStatus.set({ approval: false })
-    resolve(yes)
+    status.set({ approval: false })
+    resolve(ids)
+  }
+
+  /** Questions of the agent: they are asked in every permission mode. Null: skipped, or the turn was stopped. */
+  function ask(questions: Question[]): Promise<Answer[] | null> {
+    if (ctl?.signal.aborted) return Promise.resolve(null)
+    return new Promise((resolve) => {
+      replied = resolve
+      set({ questions })
+      at(null)
+      status.set({ approval: true })
+    })
+  }
+  function answerQuestions(answers: Answer[] | null) {
+    if (!replied) return
+    const resolve = replied
+    replied = null
+    set({ questions: null })
+    at("tool")
+    status.set({ approval: false })
+    resolve(answers)
+  }
+
+  /** Neighbouring calls of a round that each need a yes. Every one is brought as far as its card (until then a tool only reads), the cards are shown
+   *  together, then the calls go on one after the other in their order. One that failed before its card may have missed what an earlier one makes: it is run once more in its turn. */
+  async function together(calls: ToolCall[], run: (call: ToolCall, approve: (c: Change) => Promise<boolean>) => Promise<unknown>, done: (call: ToolCall, result: unknown, nth: number) => void) {
+    const turn = ctl, over = () => ctl !== turn || !!turn?.signal.aborted
+    const held = await Promise.all(calls.map(async (call) => {
+      let arrive = (_: Change) => {}, go = (_: boolean) => {}, first = true
+      const card = new Promise<Change>((r) => { arrive = r }), yes = new Promise<boolean>((r) => { go = r })
+      const result = run(call, (c) => { if (!first) return approve(c, call.id); first = false; arrive(c); return yes })
+      return { call, go: (y: boolean) => go(y), result, change: await Promise.race([card, result.then(() => null)]) }
+    }))
+    const rows: Card[] = [], may = new Set<string>()
+    for (const h of held) {
+      if (!h.change || over()) continue
+      const why = await asks(h.change, h.call.id)
+      if (why === null) may.add(h.call.id)
+      else rows.push({ id: h.call.id, change: h.change, doubt: why })
+    }
+    const yes = rows.length && !over() ? await show(rows) : new Set<string>()
+    let ran = false
+    for (const [i, h] of held.entries()) {
+      const go = !over() && (may.has(h.call.id) || yes.has(h.call.id))
+      h.go(go)
+      let result = await h.result
+      if (!h.change && ran && !over() && isObj(result) && ("error" in result || "http" in result)) result = await run(h.call, (c) => approve(c, h.call.id))
+      ran ||= go
+      if (ctl !== turn) return
+      done(h.call, result, i)
+    }
   }
 
   /** One request: streams into `live`, then returns what the reply was. */
@@ -219,7 +300,7 @@ export function createChat() {
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     const stream = await api.chat.stream({
       ...(state.model ? { model: state.model } : {}), tools: [...TOOLS, ...web], tool_choice: "auto", temperature: state.temp, reasoning_effort: state.effort, ...(state.mode ? { quality_mode: state.mode } : {}),
-      messages: [{ role: "system", content: SYSTEM + skill }, ...state.messages.map(({ meta, ...m }) => (meta?.open ? { ...m, content: `${m.content}\n\n[${meta.open}]` } : m))],
+      messages: [{ role: "system", content: SYSTEM + skill + PERMIT_NOTES[state.permit] }, ...state.messages.map(({ meta, ...m }) => (meta?.open ? { ...m, content: `${m.content}\n\n[${meta.open}]` } : m))],
     }, signal)
     try {
       for await (const event of stream.read()) {
@@ -263,7 +344,7 @@ export function createChat() {
     ctl = mine
     const current = () => ctl === mine           // false once New chat has dropped this turn
     set({ busy: true, notice: null, live: { content: "", reasoning: "" }, way: { at: "reading", since: Date.now(), spent: {} } })
-    chatStatus.set({ working: true, failed: false, done: false, phase: "reading" })
+    status.set({ working: true, failed: false, done: false, phase: "reading" })
     const tries = new Map<string, number>()
     let draft: Live | null = null, notice: Notice | null = null, tokens = 0, ms = 0
     try {
@@ -285,14 +366,29 @@ export function createChat() {
           break
         }
         const said = state.messages
-        const start = (call: ToolCall) => runTool(call.function.name, call.function.arguments, { signal: mine.signal, approve, tries, said })
+        const run = (call: ToolCall, yes: (c: Change) => Promise<boolean>) => runTool(call.function.name, call.function.arguments, { signal: mine.signal, approve: yes, ask, tries, said })
+        const start = (call: ToolCall) => run(call, (c) => approve(c, call.id))
         const early = got.calls.map((call) => (call.function.name.startsWith("web_") ? start(call) : null))       // searches and pages of one round run side by side
-        for (const [i, call] of got.calls.entries()) {
-          set({ live: { content: "", reasoning: "", tool: call, nth: i + 1, of: got.calls.length } })
-          at("tool")
+        const begin = (call: ToolCall, i: number) => { set({ live: { content: "", reasoning: "", tool: call, nth: i + 1, of: got.calls.length } }); at("tool") }
+        const done = (call: ToolCall, result: unknown) => {
+          push({ role: "tool", tool_call_id: call.id, content: toolContent(result, call.function.name), ...(passed.has(call.id) ? { meta: { by: passed.get(call.id) } } : {}) })
+          passed.delete(call.id)
+        }
+        for (let i = 0; i < got.calls.length;) {
+          const call = got.calls[i]
+          let end = i
+          while (end < got.calls.length && needsYes(got.calls[end].function.name, said)) end++
+          begin(call, i)
+          if (end - i > 1) {
+            await together(got.calls.slice(i, end), run, (c, result, nth) => { done(c, result); if (i + nth + 1 < end) begin(got.calls[i + nth + 1], i + nth + 1) })
+            if (!current()) return
+            i = end
+            continue
+          }
           const result = await (early[i] ?? start(call))
           if (!current()) return
-          push({ role: "tool", tool_call_id: call.id, content: toolContent(result, call.function.name) })
+          done(call, result)
+          i++
         }
         if (mine.signal.aborted) break
         if (n === MAX_ROUNDS) { notice = { text: `Stopped after ${MAX_ROUNDS} rounds of tool calls. Send a message to go on.`, failed: false }; break }
@@ -307,11 +403,12 @@ export function createChat() {
     } finally {
       if (current()) {
         decide(false)
+        answerQuestions(null)
         at(null)
         ctl = null
         set({ messages: tidy(state.messages), live: null, busy: false, notice })
         save()
-        chatStatus.set({ working: false, failed: !!notice?.failed, done: !notice })
+        status.set({ working: false, failed: !!notice?.failed, done: !notice })
       }
     }
   }
@@ -319,6 +416,7 @@ export function createChat() {
   function stop() {
     ctl?.abort()
     decide(false)
+    answerQuestions(null)
   }
   /** Drops the running turn without a trace of it in the next conversation. */
   function reset(messages: Message[]) {
@@ -326,8 +424,9 @@ export function createChat() {
     ctl = null
     running?.abort()
     decide(false)
+    answerQuestions(null)
     set({ messages, live: null, way: null, busy: false, notice: null })
-    chatStatus.set({ working: false, failed: false, done: false })
+    status.set({ working: false, failed: false, done: false })
     save()
   }
 
@@ -346,6 +445,7 @@ export function createChat() {
     send,
     stop,
     decide,
+    answerQuestions,
     loadModels,
     /** Ask the last question again. */
     async retry() {
@@ -379,6 +479,7 @@ export function createChat() {
     setModel(model: string) { set({ model }); save() },
     setEffort(effort: string) { if (EFFORTS.includes(effort)) { set({ effort }); save() } },
     setMode(mode: string) { if (!mode || MODES.includes(mode)) { set({ mode }); save() } },
+    setPermit(permit: Permit) { set({ permit }); save() },
     setTemp(temp: number) { set({ temp: Number.isFinite(temp) ? Math.min(2, Math.max(0, temp)) : DEFAULT_TEMP }); save() },
     /** Takes back the change of one tool result: a note write, adapter or engine settings, or a setting with an inverse. Throws what went wrong. */
     async undo(message: Message) {
@@ -416,17 +517,4 @@ export function createChat() {
         : back ? `Undone. ${toolLine("change_setting", JSON.stringify({ setting: inverse }), {}).text}.` : `Undone, ${String((r.data as Obj | null)?.reverted ?? 0)} reverted.` })
     },
   }
-}
-
-export const chat = createChat()
-
-/** Starts an empty conversation, with a way back. */
-export function startOver() {
-  const before = chat.newChat()
-  if (before.length) toast("Started a new chat", { action: { label: "Undo", run: () => chat.restore(before) } })
-}
-
-/** One slice of the conversation; a component re-renders only when its slice changes. */
-export function useChat<T>(select: (state: State) => T): T {
-  return useSyncExternalStore(chat.subscribe, () => select(chat.get()))
 }

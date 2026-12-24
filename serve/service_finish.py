@@ -22,7 +22,7 @@ class ServiceFinish:
                       max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),
                       api="anthropic" if path == "/v1/messages" else "openai",
                       model=self.request_model, reasoning_effort=prepared.get("reasoning_effort"),
-                      quality_mode=prepared.get("quality_mode"),
+                      quality_mode=prepared.get("quality_mode"), background=getattr(getattr(self.request_ctx, "background", None), "what", None),
                       vision_route=prepared.get("vision_route"), vision_encode_ms=prepared.get("vision_encode_ms"))
             if par:
                 self.live_reqs[id(st)] = (st, rate)

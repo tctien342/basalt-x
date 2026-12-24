@@ -23,8 +23,9 @@ GENERATES = {"/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/compl
 
 
 class Call:
-    def __init__(self, hub, cancel: threading.Event):
+    def __init__(self, hub, cancel: threading.Event, what: str = ""):
         self.hub, self.cancel, self.id = hub, cancel, secrets.token_hex(8)
+        self.what = what or "Own work"  # for the page, as the jobs of serve/helper.py are called
         self.svc = None                 # the model that answers it, once the request is there
         self.since = None               # held since
         self.in_slot = False
@@ -61,13 +62,13 @@ class Background:
         self.owners, self.ended = 0, float("-inf")
 
     @contextlib.contextmanager
-    def call(self, cancel: threading.Event):
+    def call(self, cancel: threading.Event, what: str = ""):
         """One call, once one of the places is free (or `cancel` is set). A block inside a block of the same `cancel` is the same call."""
         around = next((c for c in self._all() if c.cancel is cancel), None)
         if around is not None:
             yield around
             return
-        call, place = Call(self, cancel), False
+        call, place = Call(self, cancel, what), False
         try:
             while not cancel.is_set() and not (place := self.places.acquire(timeout=0.2)):
                 pass
@@ -81,9 +82,9 @@ class Background:
                 self.places.release()
 
     @contextlib.contextmanager
-    def turn(self, cancel: threading.Event):
+    def turn(self, cancel: threading.Event, what: str = ""):
         """`call` for a task that asks one thing after another: the block begins when no request of the owner runs."""
-        with self.call(cancel) as call:
+        with self.call(cancel, what) as call:
             while call.waits() and not cancel.wait(0.1):
                 pass
             yield call
@@ -130,6 +131,10 @@ class Background:
         until = time.monotonic() + wait_s
         while held and time.monotonic() < until and any(c.id in self.calls for c in held):
             time.sleep(0.02)
+
+    def aside(self, svc) -> int:
+        """The calls to `svc` that stand still without a slot: they are in nobody's way, and no request waits behind them."""
+        return sum(c.svc is svc and c.since is not None and not c.in_slot for c in self._all())
 
     def held(self, cancels) -> bool:
         """Whether a call with one of these `cancel` events stands still."""

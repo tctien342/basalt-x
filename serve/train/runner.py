@@ -118,9 +118,9 @@ class Runner:
         if self.loan.out:
             self.kick.set()
 
-    def call(self, cancel: threading.Event):
+    def call(self, cancel: threading.Event, what: str = ""):
         """A request of the owner holds the call that runs in this block, or sets `cancel` (serve/background.py)."""
-        return self.background.call(cancel)
+        return self.background.call(cancel, what)
 
     @property
     def guest(self) -> str | None:
