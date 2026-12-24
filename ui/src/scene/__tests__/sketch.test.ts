@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { squares } from "../sketch"
-import { LAYERS, lookups, plates, SHELF } from "../training"
+import { BOWL, LAYERS, lookups, plates, SIDE } from "../training"
 
 test("a square of the flat picture has the place of most of its experts and their use", () => {
   const tier = Array.from({ length: 576 }, (_, i) => (i < 36 ? 2 : i % 6 === 0 ? 1 : 0)), all = squares(tier, tier.map(() => 0.5))
@@ -15,8 +15,12 @@ test("only a slot at work looks something up, and a faster one more", () => {
   expect(lookups("read", 1)).toBeGreaterThan(lookups("read", 0))
   expect(lookups("write", 0)).toBeGreaterThan(0)
 })
-test("the plates come from far to near", () => {
+test("the plates stand apart on a bowl under the pipe, look to its middle and come from far to near", () => {
   const all = plates()
-  expect(all).toHaveLength(SHELF.cols * SHELF.rows)
-  expect(all[0][0]).toBeGreaterThan(all.at(-1)![0])
+  for (const [i, { at: [x, y, z], up }] of all.entries()) {
+    expect(y).toBeLessThan(-SIDE / 2); expect(y).toBeGreaterThanOrEqual(BOWL.bottom)
+    expect(Math.hypot(...up)).toBeCloseTo(1); expect(up[0] * x + up[2] * z).toBeLessThanOrEqual(0)
+    for (const other of all.slice(i + 1)) expect(Math.hypot(other.at[0] - x, other.at[2] - z)).toBeGreaterThan(0.3)
+  }
+  expect(all[0].at[0]).toBeGreaterThan(all.at(-1)!.at[0])
 })

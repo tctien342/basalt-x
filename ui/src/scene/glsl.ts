@@ -35,7 +35,8 @@ const BLOCK_VS = `${COMMON}
 layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec3 at; layout(location=3) in vec4 look;   // colour, heat
 layout(location=4) in vec4 by;   // of a lent card: the way to the deck, 1
 uniform vec3 uHalf; uniform float uLive, uLent; uniform int uPart;   // part: 0 all, 1 the deck, 2 the pipe
-out vec3 vl, vn, vw; flat out vec4 vc; flat out vec4 vg;
+uniform float uBowl;   // 1: the plates of the n-gram table, each turned to where by points
+out vec3 vl, vn, vw; flat out vec3 vk; flat out vec4 vc; flat out vec4 vg;
 #ifdef MOODS
 uniform vec3 uSweep; uniform float uDim, uBreath, uFull; flat out vec3 vs;   // vs: how far it sleeps, how solid it is, the light that goes along
 #endif
@@ -61,14 +62,19 @@ void main() {
   vs = vec3(dim, solid, along);
 #endif
   float t = pass(home) * mix(1., by.w, min(1., uLent * 2.)); sum += t; top = max(top, t); tint += t * uLearn;
-  vec3 w = home + corner * uHalf * (1. + .38 * top), v = view(w);
-  if (dot(normal, uEye - w) < 0.) { gl_Position = OUT; return; }   // a face that looks away is not drawn at all
-  gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
+  vec3 off = corner * uHalf * (1. + .38 * top), n = normal;
+  if (uBowl > .5) {
+    // turned about the upright line too, so that its sides follow its ring
+    vec3 k = normalize(vec3(-at.z * 1.85, 1e-4, at.x)); k = normalize(k - by.xyz * dot(k, by.xyz)); mat3 m = mat3(k, by.xyz, cross(k, by.xyz)); off = m * off; n = m * n;
+  }
+  vec3 w = home + off, v = view(w);
+  if (dot(n, uEye - w) < 0.) { gl_Position = OUT; return; }   // a face that looks away is not drawn at all
+  gl_Position = clip(screen(v), v.z); vl = corner; vn = n; vk = normal; vw = w;
   vec3 c = mix(look.rgb, uLearn, .8 * gone); c = mix(vec3(dot(c, vec3(.33))), c, (.2 + .8 * uLive) * (1. - .6 * dim));
   float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * dim);
   vc = vec4(c, mix(heat, .3, gone)); vg = vec4(tint / max(sum, 1e-3), top);
 }`
-const BLOCK_FS = `${HEAD}in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight, uGlow; uniform vec3 uEye;
+const BLOCK_FS = `${HEAD}in vec3 vl, vn, vw; flat in vec3 vk; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight, uGlow; uniform vec3 uEye;
 #ifdef MOODS
 flat in vec3 vs; uniform vec3 uFront;
 #endif
@@ -78,7 +84,7 @@ void main() {
   vec3 l = normalize(vec3(-.35, .85, .5));
   float lit = max(dot(n, l), 0.), rim = 1. - max(dot(n, e), 0.), spec = max(dot(reflect(-l, n), e), 0.);
   rim *= rim * rim; spec *= spec * spec; spec *= spec; spec *= spec; spec *= spec;   // to the third and the 24th: products cost a pixel less than pow
-  vec3 q = abs(vl) * (1. - abs(n)); float m = max(q.x, max(q.y, q.z)), aa = fwidth(m), edge = smoothstep(.88 - aa, .91 + aa, m);
+  vec3 q = abs(vl) * (1. - abs(vk)); float m = max(q.x, max(q.y, q.z)), aa = fwidth(m), edge = smoothstep(.88 - aa, .91 + aa, m);
   vec3 hue = mix(vc.rgb, vg.rgb, min(1., vg.a * 1.1)); float glow = mix(vc.a, .85, vg.a);
   bool day = uLight > .5; vec3 c; float a = .3 * rim + .28 * edge;   // only the colour of the page's own theme is worked out
   if (day) { c = mix(mix(vec3(.97), hue, .36 + .6 * min(glow, 1.)) * (.74 + .3 * lit), hue * .8, edge * .45); a += .4 + .5 * min(glow, 1.); }
@@ -134,23 +140,20 @@ void main() {
 export const LINE_FS = `${HEAD} in float va; out vec4 o; uniform vec3 uColor; uniform float uAlpha, uLight;
 void main() { o = vec4(uColor, uLight) * va * uAlpha; }`
 
-/** A lookup in the n-gram table: a light that rises from its plate and goes into a layer. */
-export const LIFT_VS = `${COMMON}
-layout(location=0) in vec2 q; layout(location=1) in vec4 way; layout(location=2) in vec4 look;   // way: x and z of the plate, x of the layer, a number of its own; look: colour, how far it is
-uniform float uShelf, uWidth; out float vx, va; out vec3 vc;
-vec3 path(float u) {
-  vec3 a = vec3(way.x, uShelf, way.y), b = vec3(way.z, ${f(-SIDE / 2)} + ${f(SIDE * 0.7)} * way.w, (fract(way.w * 7.3) - .5) * ${f(SIDE * 0.86)});
-  float s = u * u * (3. - 2. * u); return vec3(mix(a.x, b.x, s), mix(a.y, b.y, u), mix(a.z, b.z, s));
-}
+/** A lookup in the n-gram table: a beam from its plate straight into a block. It is there at once and goes out. */
+export const BOLT_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 from; layout(location=2) in vec3 to; layout(location=3) in vec3 hue;   // from: the plate, and how old it is, 0..1
+uniform float uWidth; out float vx, vu, va; out vec3 vc;
 void main() {
-  float u = clamp(look.w - .42 * (1. - q.y), 0., 1.); vec3 v = view(path(u)); vec2 p = screen(v), d = screen(view(path(u + .01))) - p; d /= max(length(d), .001);
-  float wide = uWidth * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4);
-  vx = q.x; vc = look.rgb; va = q.y * q.y * smoothstep(0., .08, look.w) * (1. - smoothstep(1., 1.42, look.w)); gl_Position = look.w > 0. && look.w < 1.42 ? clip(p + vec2(-d.y, d.x) * q.x * wide * 3., v.z) : OUT;
+  float shot = min(1., from.w * 9.), u = q.y * shot; vec3 a = from.xyz, v = view(mix(a, to, u)); vec2 p = screen(v), d = screen(view(to)) - screen(view(a)); d /= max(length(d), .001);
+  float left = 1. - from.w, wide = uWidth * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4) * (.55 + .45 * left);
+  vx = q.x; vu = u; va = left * left; vc = hue; gl_Position = from.w > 0. && from.w < 1. ? clip(p + vec2(-d.y, d.x) * q.x * wide * 4., v.z) : OUT;
 }`
-export const LIFT_FS = `${HEAD} in float vx, va; in vec3 vc; out vec4 o; uniform float uLight;
+export const BOLT_FS = `${HEAD} in float vx, vu, va; in vec3 vc; out vec4 o; uniform float uLight;
 void main() {
-  float x = vx * vx, core = exp(-x * 30.), a = (core + exp(-x * 5.) * .35) * va;
-  o = vec4(mix(vc, vec3(1.), core * .35 * (1. - uLight)) * a, a * uLight);
+  // a white core as thin as a hair in a sleeve of light, wider where it strikes and where it leaves
+  float x = vx * vx, ends = exp(-(1. - vu) * 22.) + .5 * exp(-vu * 30.), core = exp(-x * mix(90., 22., min(1., ends))), a = (core + exp(-x * 7.) * (.38 + .5 * ends)) * va;
+  o = vec4(mix(vc, vec3(1.), core * .75 * (1. - uLight)) * a, a * uLight);
 }`
 
 /* ---- a LoRA: two strands of glass, lit as far as the steps are made, and a ring at every layer ---- */

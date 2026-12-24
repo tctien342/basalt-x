@@ -46,11 +46,11 @@ export function createSketch(canvas: HTMLCanvasElement) {
       if (works && still) due[i] = 3
       for (; due[i] >= 1; due[i]--) { const p = Math.floor(Math.random() * PLATES); hot[p] = { at: 1, slot: i }; lights.push({ plate: p, layer: Math.floor(Math.random() * LAYERS), at: still ? 0.6 : 0, slot: i }) }
     }
-    // the strands behind the blocks: gathered at the left, through the lanes between the rows, apart again at the right
+    // the strands behind the blocks, straight through the lanes between the rows
     c.lineCap = "round"
     for (let i = 0; i < 4; i++) for (let n = 0; n < 3 && on[i] > 0.02; n++) {
-      const lane = top + (((i + n * 2) % (ROWS - 1)) + 1) * row, a = h * (0.02 + 0.68 * ((i * 0.31 + n * 0.37) % 1)), b = h * (0.02 + 0.68 * ((i * 0.47 + n * 0.29 + 0.2) % 1))
-      c.beginPath(); c.moveTo(-6, a); c.bezierCurveTo(left * 0.6, a, left * 0.5, lane, left, lane); c.lineTo(left + wide, lane); c.bezierCurveTo(w - left * 0.5, lane, w - left * 0.6, b, w + 6, b)
+      const lane = top + (((i + n * 2) % (ROWS - 1)) + 1) * row
+      c.beginPath(); c.moveTo(-6, lane); c.lineTo(w + 6, lane)
       c.strokeStyle = hue(i); c.globalAlpha = 0.16 * on[i]; c.lineWidth = 1; c.setLineDash([]); c.stroke()
       c.globalAlpha = 0.9 * on[i]; c.lineWidth = 1.4; c.setLineDash([16, 46 + 14 * n]); c.lineDashOffset = -way[i] - n * 23; c.stroke()
     }

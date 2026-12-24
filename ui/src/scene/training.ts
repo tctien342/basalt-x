@@ -62,12 +62,24 @@ export function cells(keys: readonly string[]): [x: number, z: number][] {
   })
 }
 
-/** The n-gram table (PLE) while nothing is trained: plates lying under the pipe, from far to near as they are drawn. */
-export const SHELF = { cols: 18, rows: 7, y: -SIDE / 2 - 1.55 } as const
-export function plates(): [x: number, z: number][] {
-  const out: [number, number][] = []
-  for (let c = SHELF.cols - 1; c >= 0; c--) for (let r = 0; r < SHELF.rows; r++) out.push([(c / (SHELF.cols - 1) - 0.5) * (LENGTH + 0.6), (r / (SHELF.rows - 1) - 0.5) * (SIDE + 0.6)])
-  return out
+/** The n-gram table (PLE) while nothing is trained: plates in rings on a shallow bowl under the pipe. */
+export const BOWL = { x: 6.8, z: 5, bottom: -SIDE / 2 - 3.3, deep: 1.6, rings: 12 } as const
+/** Where each plate is and which way it looks, up and towards the middle; from far to near for the place the camera stands at. */
+export function plates(): { at: V3; up: V3 }[] {
+  const out: { at: V3; up: V3 }[] = []
+  for (let ring = 0; ring < BOWL.rings; ring++) {
+    const r = (ring + 0.55) / (BOWL.rings - 0.45), a = BOWL.x * r, b = BOWL.z * r, steps = 720, way = [0]
+    // along the ring in equal pieces: an ellipse has no equal angles
+    for (let i = 1; i <= steps; i++) { const p = ((i - 0.5) / steps) * Math.PI * 2; way.push(way[i - 1] + Math.hypot(a * Math.sin(p), b * Math.cos(p)) * ((Math.PI * 2) / steps)) }
+    const many = Math.max(5, Math.round(way[steps] / 0.46))
+    for (let n = 0, i = 0; n < many; n++) {
+      while (way[i] < (way[steps] * (n + (ring % 2) / 2)) / many) i++
+      const p = (i / steps) * Math.PI * 2, x = a * Math.cos(p), z = b * Math.sin(p), slope: V3 = [(-2 * BOWL.deep * x) / BOWL.x ** 2, 1, (-2 * BOWL.deep * z) / BOWL.z ** 2], long = Math.hypot(...slope)
+      out.push({ at: [x, BOWL.bottom + BOWL.deep * r * r, z], up: slope.map((v) => v / long) as V3 })
+    }
+  }
+  const near = ({ at: [x, y, z] }: { at: V3 }) => -0.54 * x + 0.35 * y + 0.76 * z
+  return out.sort((p, q) => near(p) - near(q))
 }
 /** Lookups a second to show for a slot: their pace follows its speed, their number does not (every token makes several). */
 export const lookups = (mode: "off" | "read" | "write" | "hold", rate: number): number => (mode === "read" ? 12 + 16 * rate : mode === "write" ? 5 + 9 * rate : 0)
