@@ -169,4 +169,5 @@ The real hand-over needs the GPU: it is not covered by them.
 
 `advisor.py` (`POST /v1/train/jobs/<id>/advise`, `/v1/knowledge/sources/<id>/advise`, `{question?}`): the model chosen for the job `train-advisor` of `serve/helper.py` reads the goal, settings, figures, a few rows and earlier
 versions, and answers with a verdict, points and questions. It changes nothing and nothing it says is learnt. A setting it proposes has passed the check of the owner's own settings, else it comes as `refused`. One review at a time (409).
+It may have a server of its own (`advisor` of `/v1/helper`, choice `@advisor`), apart from the helper; while that is away the default alias reviews.
 Tests: `serve/tests/test_advisor.py`.

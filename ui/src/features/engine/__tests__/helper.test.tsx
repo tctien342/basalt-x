@@ -32,6 +32,23 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 const change = async (label: string, value: string) => { await act(async () => { fireEvent.change(screen.getByLabelText(label), { target: { value } }) }) }
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement
 
+describe("the advisor", () => {
+  it("has a server of its own, and only reviews", async () => {
+    const reviews = { key: "train-advisor", label: "Training: advisor", does: "Reviews.", choice: "@advisor", default: "qwen", now: "@advisor", trouble: null }
+    now = state({ helper: FAR, advisor: { ...FAR, model: "big", public: true, away: false } })
+    now.jobs.push(reviews)
+    open()
+    const options = (name: string) => [...(screen.getByLabelText(`Who does ${name}`) as HTMLSelectElement).options].map((o) => o.textContent)
+    await screen.findByText("Advisor: big at 192.168.1.20:8080")
+    expect(options("Training: advisor")).toContain("Advisor: big")
+    expect(options("Notes: curator")).not.toContain("Advisor: big")
+    screen.getByText("Its address is public: the settings and a few rows of what it reviews leave your network.")
+    await click(button("Change advisor"))
+    await click(button("Save advisor"))
+    expect(Object.keys(writes[0].body)).toEqual(["advisor"])
+  })
+})
+
 describe("the helper", () => {
   it("is found, tried and saved; numbers left empty are the server's", async () => {
     open()

@@ -53,7 +53,7 @@ class Settings(Base):
         self.helper.job("notes-curator", lambda: "base")
         svc = mock.Mock(helper=self.helper)
         code, got = api.post(svc, "/v1/helper", {"helper": {**self.spec, "key": "sekret", "top_p": 0.9, "top_k": 40, "max_tokens": 2000, "seconds": 60, "calls": 6}, "jobs": {"notes-curator": "@helper"}})
-        self.assertEqual((code, got["helper"]), (200, {"url": self.far.url + "/v1", "model": "small", "calls": 6, "key": True, "thinking": None, "temperature": None, "top_p": 0.9, "top_k": 40, "max_tokens": 2000, "seconds": 60, "public": False}))
+        self.assertEqual((code, got["helper"]), (200, {"url": self.far.url + "/v1", "model": "small", "calls": 6, "key": True, "thinking": None, "temperature": None, "top_p": 0.9, "top_k": 40, "max_tokens": 2000, "seconds": 60, "public": False, "away": False}))
         row = got["jobs"][0]
         self.assertEqual((row["choice"], row["default"], row["now"], row["trouble"]), ("@helper", "base", "@helper", None))
         self.assertEqual(got["aliases"], ["base", "uncen"])
@@ -125,6 +125,31 @@ class Settings(Base):
         self.assertEqual((len(self.far.asked), self.far.most), (6, 2))
 
 
+class Advisor(Base):
+    def test_an_endpoint_of_its_own_that_gets_its_job(self):
+        job, other = self.helper.job("train-advisor", lambda: "base"), self.helper.job("notes-dream", lambda: "base")
+        got = self.helper.save({"advisor": {**self.spec, "key": "sekret"}})
+        self.assertEqual((got["helper"], got["advisor"]["model"], got["advisor"]["key"], got["jobs"][0]["choice"], got["jobs"][0]["now"]), (None, "small", True, "@advisor", "@advisor"))
+        self.assertIsNone(other.outside())
+        with self.assertRaises(Invalid) as e:
+            self.helper.save({"jobs": {"notes-dream": "@advisor"}})
+        self.assertIn("only reviews", e.exception.errors["notes-dream"])
+        self.replies = ["{}"]
+        self.assertEqual(job.do(lambda e: e.ask(max_tokens=9, temperature=0)([], {}, threading.Event())["content"], None), "{}")
+        self.assertEqual(self.helper.shown()["jobs"][0]["last"]["by"], "@advisor")
+        self.helper.save({"helper": self.spec, "jobs": {"notes-dream": "@helper"}})
+        self.far.status = 503                                                               # each is away for itself
+        self.assertEqual(quiet(job.do, lambda e: e.ask(max_tokens=9, temperature=0)([], {}, threading.Event()), lambda: "ours")[0], "ours")
+        shown = self.helper.shown()
+        self.assertEqual((shown["advisor"]["away"], shown["away"], other.outside() is not None), (True, False, True))
+        self.far.status = 200
+        self.helper.save({"jobs": {"train-advisor": "uncen"}})
+        self.assertEqual(self.helper.save({"advisor": self.spec})["jobs"][0]["choice"], "uncen")             # a change of it leaves the owner's choice
+        self.helper.save({"jobs": {"train-advisor": "@advisor"}})
+        got = self.helper.save({"advisor": None})
+        self.assertEqual((got["advisor"], got["jobs"][0]["choice"], got["jobs"][1]["choice"]), (None, None, "@helper"))
+
+
 class Jobs(Base):
     def test_the_alias_that_does_a_job(self):
         job = self.helper.job("notes-curator", lambda: "base")
@@ -143,7 +168,7 @@ class Jobs(Base):
         shown = self.helper.shown()
         self.assertEqual((shown["away"], shown["jobs"][0]["now"], "HTTP 503" in shown["jobs"][0]["trouble"]["why"]), (True, "base", True))
         self.assertEqual((job.do(lambda e: self.fail("asked again at once"), lambda: "ours")), "ours")
-        self.far.status, self.replies, self.helper.away = 200, ["{}"], 0.0
+        self.far.status, self.replies, self.helper.away = 200, ["{}"], {}
         self.assertEqual(job.do(lambda e: e.ask(max_tokens=9, temperature=0)([], {}, threading.Event())["content"], None), "{}")
         self.assertIsNone(self.helper.shown()["jobs"][0]["trouble"])
 

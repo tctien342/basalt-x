@@ -995,6 +995,24 @@ class Writing(Written):
         got = self.written(v)["learnt"]
         self.assertEqual((got["facts"], got["found"], got["same"], self.most), (2, 18, 16, writer.AT_ONCE))          # every page says the same
 
+    def test_facts_are_sorted_while_pages_are_read_and_worded_while_others_are_checked(self):
+        for n in range(8):
+            self.add(f"p{n}.md", PAGE.replace("Cache", f"Page {n}"))
+        v, seen, real = self.know.detail(self.ident)["version"], [], writer.Writer._side_by_side
+
+        def lanes(this, *some):
+            seen.append(some)
+            return real(this, *some)
+        with mock.patch.object(writer, "POOL", 0.05), mock.patch.object(writer.Writer, "_side_by_side", lanes):         # two facts are enough to begin
+            self.know.write(self.ident, {"languages": ["en"], "facts": 100})
+            got = self.written(v)["learnt"]
+        self.assertEqual((got["facts"], got["found"], got["same"]), (2, 18, 16))
+        kind = ["read" if "Pick from it" in c else "sort" if "Step 2." in c else "" for c in self.calls]
+        self.assertLess(kind.index("sort"), len(kind) - 1 - kind[::-1].index("read"))
+        self.assertEqual([[x["step"] for x in some] for some in seen][:3], [["facts", "sorting"], ["asking"], ["checking", "wordings"]])
+        self.assertTrue(all(x["done"] == x["total"] for some in seen for x in some), [(x["step"], x["done"], x["total"]) for some in seen for x in some])
+        self.assertLessEqual(self.most, writer.AT_ONCE)
+
     def test_another_subject_is_written_anew(self):
         self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         self.assertEqual(self.written()["learnt"]["subject"], "Next.js")                # the source's name

@@ -150,6 +150,6 @@ class Advisor:
                     except Cancelled:
                         why = "a request of yours came first"
             if time.monotonic() > end:
-                raise Conflict(f"the engine has no room for the advisor now ({why}). A helper can do it at any time: choose it for this job on the Engine page")
+                raise Conflict(f"the engine has no room for the advisor now ({why}). An advisor on another server can do it at any time: set one up on the Engine page")
             if self.train.runner.halt.wait(1.0):
                 raise RuntimeError("the server is stopping")

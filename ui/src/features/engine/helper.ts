@@ -2,13 +2,16 @@
 import { ago, int } from "@/lib/format"
 
 export const HELPER = "@helper"
+/** A second server of its own, that only reviews what is to be trained. */
+export const ADVISOR = "@advisor", ADVISES = "train-advisor"
 export interface Endpoint {
   url: string; model: string; calls: number; key: boolean; public: boolean; thinking: boolean | null; temperature: number | null
-  top_p: number | null; top_k: number | null; max_tokens: number | null; seconds: number
+  top_p: number | null; top_k: number | null; max_tokens: number | null; seconds: number; away?: boolean
 }
-/** `choice`: null (as before), HELPER or an alias. `now`: who does it at present, null: nobody. */
+/** `choice`: null (as before), HELPER, ADVISOR or an alias. `now`: who does it at present, null: nobody. */
 export interface Job { key: string; label: string; does: string; choice: string | null; default: string | null; now: string | null; trouble: { at: number; why: string } | null; last?: { at: number; by: string } | null }
-export interface HelperState { helper: Endpoint | null; away: boolean; jobs: Job[]; aliases: string[] }
+/** `advisor`: absent from servers before it had an endpoint of its own. */
+export interface HelperState { helper: Endpoint | null; advisor?: Endpoint | null; away: boolean; jobs: Job[]; aliases: string[] }
 export interface Look { url: string; models: { id: string; owner: string; refused: boolean }[]; slots: number | null; calls: number; public: boolean; switch: boolean | null }
 export interface Tried { seconds: number; tok_s: number | null; thought: boolean | null; problem: string | null }
 
@@ -16,16 +19,16 @@ export const place = (url: string) => url.replace(/^https?:\/\//, "").replace(/\
 export const helperText = (h: Endpoint) => `${h.model} at ${place(h.url)}`
 
 /** Who does a job now: "nemotron at 192.168.1.20:8080", "qwen". */
-export const doer = (s: HelperState, j: Job) => (j.now === HELPER && s.helper ? helperText(s.helper) : j.now ?? "nobody")
+export const doer = (s: HelperState, j: Job) => (j.now === HELPER && s.helper ? helperText(s.helper) : j.now === ADVISOR && s.advisor ? helperText(s.advisor) : j.now ?? "nobody")
 
 /** Why the helper did not do the last call of a job, null when all is well. */
 export function troubleText(j: Job): string | null {
-  return j.choice === HELPER && j.trouble ? `${j.default ?? "The plain way"} did it ${ago(j.trouble.at)}: ${j.trouble.why}` : null
+  return (j.choice === HELPER || j.choice === ADVISOR) && j.trouble ? `${j.default ?? "The plain way"} did it ${ago(j.trouble.at)}: ${j.trouble.why}` : null
 }
 
 /** When a job last had a reply, and from whom: a choice alone does not show that it is used. Null from an older server. */
 export function lastText(j: Job): string | null {
-  return j.last === undefined ? null : j.last ? `Last done ${ago(j.last.at)} by ${j.last.by === HELPER ? "the helper" : j.last.by}` : "Not needed since the engine started"
+  return j.last === undefined ? null : j.last ? `Last done ${ago(j.last.at)} by ${j.last.by === HELPER ? "the helper" : j.last.by === ADVISOR ? "the advisor" : j.last.by}` : "Not needed since the engine started"
 }
 
 export function tryText(t: Tried): string {

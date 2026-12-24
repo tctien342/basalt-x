@@ -6,7 +6,7 @@ import { before, change, check } from "@/lib/engineSettings"
 import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
-import { doer, HELPER, helperText, place, type HelperState } from "@/features/engine/helper"
+import { ADVISES, ADVISOR, doer, HELPER, helperText, place, type HelperState } from "@/features/engine/helper"
 import { count, doneBy, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
 import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { checkText, CODE, costText, countsText, fitted, freeId, isTried, RETURNS, sent, takesMany, type Block, type Draft, type Place, type Ready, type ReadyBlock } from "@/features/script/domain"
@@ -278,8 +278,8 @@ export const TOOLS = [
   }, ["link"]),
   fn("check_knowledge_source", "Read a knowledge source again now, at once: only what changed is taken over. Returns before it ends; list_knowledge says what it found.", { id: S("source id, as list_knowledge names it") }, ["id"]),
   fn("set_job_model", "Ask the user to approve who does one of the server's small jobs (get_stats section helper lists them with who does each: knowledge reader, writer and checker, training rows and questions, " +
-    "adapter texts, notes curator, dream): default, helper (the second model the user set up on the Engine page, with its address and token; never take those here) or an alias of this engine.", {
-    job: S("the job's key, such as notes-curator"), by: S("default, helper or an alias"),
+    "adapter texts, notes curator, dream): default, helper (the second model the user set up on the Engine page, with its address and token; never take those here), advisor (the same, only for train-advisor) or an alias of this engine.", {
+    job: S("the job's key, such as notes-curator"), by: S("default, helper, advisor or an alias"),
   }, ["job", "by"]),
   fn("write_learning_text", "Ask the user to approve that the writer that is set (list_knowledge, who; the engine here by default) writes the learning text of a source: facts with their quotes, put into sentences and questions, " +
     "for a knowledge pack to be trained and tested on. It trains nothing. It takes long and gives way to requests; list_knowledge shows how far it is.", {
@@ -1111,10 +1111,11 @@ const setJobModel: Run = async (a, { signal, approve }) => {
   const state = r.data as HelperState, job = state.jobs.find((j) => j.key === a.job), by = String(a.by)
   if (!job) return { error: "job: no such job here", jobs: state.jobs.map((j) => j.key) }
   if (by === "helper" && !state.helper) return { error: "no helper is set up: the user does that on the Engine page" }
-  if (by !== "helper" && by !== "default" && !state.aliases.includes(by)) return { error: "by: default, helper or an alias", aliases: state.aliases }
-  const who = by === "helper" ? helperText(state.helper!) : by === "default" ? job.default ?? "nobody" : by, body = { jobs: { [job.key]: by === "helper" ? HELPER : by === "default" ? null : by } }
+  if (by === "advisor" && (!state.advisor || job?.key !== ADVISES)) return { error: state.advisor ? "the advisor does train-advisor only" : "no advisor is set up: the user does that on the Engine page" }
+  if (by !== "helper" && by !== "advisor" && by !== "default" && !state.aliases.includes(by)) return { error: "by: default, helper, advisor or an alias", aliases: state.aliases }
+  const far = by === "helper" ? state.helper : by === "advisor" ? state.advisor : null, who = far ? helperText(far) : by === "default" ? job.default ?? "nobody" : by, body = { jobs: { [job.key]: by === "helper" ? HELPER : by === "advisor" ? ADVISOR : by === "default" ? null : by } }
   if (!(await approve({ what: `Let ${who} do this job: ${job.label}.`, path: url.helper(), body,
-    details: [job.does, ...(by === "helper" ? [`What it works on is sent to ${place(state.helper!.url)}${state.helper!.public ? ", a public address" : ""}`, "While it is away the default does it"] : [])] }))) return DECLINED
+    details: [job.does, ...(far ? [`What it works on is sent to ${place(far.url)}${far.public ? ", a public address" : ""}`, "While it is away the default does it"] : [])] }))) return DECLINED
   const saved = await http(url.helper(), body, signal)
   return saved.ok ? { ok: true, job: job.key, now: doer(saved.data as HelperState, (saved.data as HelperState).jobs.find((j) => j.key === job.key)!) } : badFields(saved)
 }

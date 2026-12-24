@@ -1,5 +1,5 @@
 """The helper: one OpenAI-compatible server of the owner's (another machine, say) that can do the small jobs of this one, and who
-does each job: the helper or an alias served here. A job that nobody chose for is done as before; when the helper is away or gives
+does each job: the helper or an alias served here. The advisor is a second such server, for the reviews of `serve/train/advisor.py` alone. A job that nobody chose for is done as before; when the helper is away or gives
 nothing usable, the job's default alias does it, one log line says so and the page shows it.
 
 Unlike the knowledge sources' links (`serve/knowledge/web.py`) the address may be plain http and private: the owner types it in, no
@@ -29,6 +29,9 @@ from serve.train.store import Invalid, read_json
 
 HERE = "this engine"
 HELPER = "@helper"                  # the choice of a job that the helper does; no alias has such a name
+ADVISOR = "@advisor"                # ... that the advisor does: an endpoint of its own, for ADVISES only
+ADVISES = "train-advisor"
+SAVED = {HELPER: "endpoint", ADVISOR: "advisor"}       # where the settings keep each
 CALLS_MAX, CALLS_DEFAULT = 16, 2
 SPARE_SLOTS = 2                     # of the endpoint's places, left to its owner and to the note search
 LOOK_S = 10.0
@@ -278,17 +281,17 @@ class Job:
         self.helper, self.key, self.default = helper, key, default
 
     def endpoint(self) -> Endpoint | None:
-        """The helper when it was chosen for this job, away or not."""
-        return self.helper.endpoint() if self.helper.choice(self.key) == HELPER else None
+        """The helper or the advisor when it was chosen for this job, away or not."""
+        return self.helper.endpoint(who) if (who := self.helper.choice(self.key)) in SAVED else None
 
     def outside(self) -> Endpoint | None:
         """The helper when it was chosen and is not known to be away: None says that the engine does it."""
-        return self.endpoint() if time.monotonic() >= self.helper.away else None
+        return self.endpoint() if time.monotonic() >= self.helper.away.get(self.helper.choice(self.key), 0.0) else None
 
     def alias(self) -> str | None:
         """The alias that does it here: the chosen one while it is served, else the default."""
         chosen = self.helper.choice(self.key)
-        return chosen if chosen and chosen != HELPER and chosen in self.helper.aliases() else self.default()
+        return chosen if chosen and chosen in self.helper.aliases() else self.default()
 
     def turn(self) -> str | None:
         """`alias()` for a call that is made now."""
@@ -296,20 +299,20 @@ class Job:
         return got
 
     def ran(self, by: str | None) -> None:
-        """Who was asked last, for the page: an alias or HELPER."""
+        """Who was asked last, for the page: an alias, HELPER or ADVISOR."""
         if by:
             self.helper.last[self.key] = {"at": time.time(), "by": by}
 
     def failed(self, why) -> None:
         """The helper could not do it: the default alias does."""
         if isinstance(why, Away):
-            self.helper.away = time.monotonic() + AWAY_S
+            self.helper.away[self.helper.choice(self.key)] = time.monotonic() + AWAY_S
         self.helper.trouble[self.key] = {"at": time.time(), "why": str(why)[:300]}
         print(f"[server] helper: {self.key}: {str(why)[:160]}; {self.default() or 'the plain way'} does it", flush=True)
 
     def did(self) -> None:
         self.helper.trouble.pop(self.key, None)
-        self.ran(HELPER)
+        self.ran(self.helper.choice(self.key))
 
     def do(self, theirs, ours):
         """`theirs(endpoint)` when the helper is to do it, else, and when that fails, `ours()`."""
@@ -329,12 +332,12 @@ class Helper:
     def __init__(self, path: str | None = None):
         self.path, self.lock = path, threading.Lock()
         self.saved = (read_json(Path(path)) if path else None) or {}
-        self.places = Places()
+        self.places = {who: Places() for who in SAVED}
         self.services: list = []            # of this server, for the names of their aliases
         self.jobs: dict[str, Job] = {}      # those this server has
         self.last: dict[str, dict] = {}     # job -> {"at", "by"}: who was asked last since the start
         self.trouble: dict[str, dict] = {}  # job -> {"at", "why"}: its last call was not done by the helper
-        self.away = 0.0                     # until then (monotonic) it is not asked
+        self.away: dict[str, float] = {}    # HELPER or ADVISOR -> until then (monotonic) it is not asked
 
     def job(self, key: str, default) -> Job:
         """The job `key`, for the code that does it; `default()` names the alias that did it before anybody chose."""
@@ -348,22 +351,25 @@ class Helper:
     def aliases(self) -> list[str]:
         return list(dict.fromkeys(name for svc in list(self.services) for name, v in svc.variants().items() if v.refused is None))
 
-    def endpoint(self) -> Endpoint | None:
-        got = self.saved.get("endpoint")
+    def endpoint(self, who: str = HELPER) -> Endpoint | None:
+        got = self.saved.get(SAVED[who])
         if not got:
             return None
         e = Endpoint(**got)
-        self.places.limit, e.places = e.calls, self.places
+        self.places[who].limit, e.places = e.calls, self.places[who]
         return e
 
     def shown(self) -> dict:
         """What the page gets: never the key."""
-        e, names = self.endpoint(), {w.key: w for w in JOBS}
+        names, ends = {w.key: w for w in JOBS}, {}
+        for who in SAVED:
+            e = self.endpoint(who)
+            ends[who[1:]] = {**e.spec(), "key": bool(e.key), "public": e.public(), "away": time.monotonic() < self.away.get(who, 0.0)} if e else None
         rows = []
         for w in (names[k] for k in names if k in self.jobs):
             job = self.jobs[w.key]
-            rows.append({**w._asdict(), "choice": self.choice(w.key), "default": job.default(), "now": HELPER if job.outside() else job.alias(), "trouble": self.trouble.get(w.key), "last": self.last.get(w.key)})
-        return {"helper": {**e.spec(), "key": bool(e.key), "public": e.public()} if e else None, "away": time.monotonic() < self.away, "jobs": rows, "aliases": self.aliases()}
+            rows.append({**w._asdict(), "choice": self.choice(w.key), "default": job.default(), "now": self.choice(w.key) if job.outside() else job.alias(), "trouble": self.trouble.get(w.key), "last": self.last.get(w.key)})
+        return {**ends, "away": bool(ends["helper"] and ends["helper"]["away"]), "jobs": rows, "aliases": self.aliases()}
 
     def _endpoint(self, spec, errors: dict) -> Endpoint | None:
         """`spec` {"url", "model"?, ...}: a key that is left out is the one saved for the same address."""
@@ -375,9 +381,10 @@ class Helper:
         except ValueError as exc:
             errors["url"] = str(exc)
             return None
-        saved, got = self.saved.get("endpoint") or {}, {k: v for k, v in spec.items() if v is not None and k != "url"}
-        if "key" not in got and saved.get("url") == url:
-            got["key"] = saved["key"]
+        kept = next((e["key"] for name in SAVED.values() if (e := self.saved.get(name)) and e["url"] == url), None)
+        got = {k: v for k, v in spec.items() if v is not None and k != "url"}
+        if "key" not in got and kept is not None:
+            got["key"] = kept
         if not isinstance(got.get("key", ""), str) or len(got.get("key", "")) > 500 or re.search(r"[^\x21-\x7e]", got.get("key", "")):
             errors["key"] = "the key without spaces"
         if not isinstance(got.get("model", ""), str) or len(got.get("model", "")) > 200:
@@ -433,26 +440,29 @@ class Helper:
                 "problem": "its answer was wrong" if not good else "it thought although thinking is off" if got["thought"] and e.thinking is False else None}
 
     def save(self, spec: dict) -> dict:
-        """{"helper"?: endpoint or null, "jobs"?: {job: null (as before), "@helper" or an alias}}; what is left out stays."""
-        if not isinstance(spec, dict) or not spec or set(spec) - {"helper", "jobs"} or not isinstance(spec.get("jobs", {}), dict):
-            raise Invalid({"body": "helper, jobs"})
-        e = self._checked(spec["helper"]) if spec.get("helper") is not None else None
+        """{"helper"?, "advisor"?: endpoint or null, "jobs"?: {job: null (as before), "@helper", "@advisor" or an alias}}; what is left out stays. An advisor that is new gets its job."""
+        if not isinstance(spec, dict) or not spec or set(spec) - {"helper", "advisor", "jobs"} or not isinstance(spec.get("jobs", {}), dict):
+            raise Invalid({"body": "helper, advisor, jobs"})
+        ends = {SAVED[who]: self._checked(e).spec() if (e := spec[who[1:]]) is not None else None for who in SAVED if who[1:] in spec}
+        chosen = {**({ADVISES: ADVISOR} if ends.get("advisor") and not self.saved.get("advisor") and ADVISES in self.jobs else {}), **spec.get("jobs", {})}
         with self.lock:
-            new = {"endpoint": (e.spec() if e else None) if "helper" in spec else self.saved.get("endpoint"), "jobs": dict(self.saved.get("jobs") or {})}
+            new = {**{name: self.saved.get(name) for name in SAVED.values()}, **ends, "jobs": dict(self.saved.get("jobs") or {})}
             errors = {}
-            for key, who in spec.get("jobs", {}).items():
+            for key, who in chosen.items():
                 if key not in self.jobs:
                     errors[key] = "no such job on this server"
-                elif who == HELPER and not new["endpoint"]:
-                    errors[key] = "set up a helper first"
-                elif who is not None and who != HELPER and who not in self.aliases():
+                elif who == ADVISOR and key != ADVISES:
+                    errors[key] = "the advisor only reviews what is to be trained"
+                elif who in SAVED and not new[SAVED[who]]:
+                    errors[key] = f"set up {'a helper' if who == HELPER else 'an advisor'} first"
+                elif who is not None and who not in SAVED and who not in self.aliases():
                     errors[key] = "no such alias on this server"
                 new["jobs"][key] = who
             if errors:
                 raise Invalid(errors)
-            new["jobs"] = {k: who for k, who in new["jobs"].items() if who and (who != HELPER or new["endpoint"])}      # without a helper its jobs go back to the default
+            new["jobs"] = {k: who for k, who in new["jobs"].items() if who and (who not in SAVED or new[SAVED[who]])}      # without a helper its jobs go back to the default
             self._write(new)
-            self.saved, self.away, self.trouble = new, 0.0, {}
+            self.saved, self.away, self.trouble = new, {}, {}
         return self.shown()
 
     def _write(self, new: dict) -> None:

@@ -70,7 +70,7 @@ export function AdvisorButton({ of, id, name, apply }: { of: "job" | "source"; i
               <p className="text-sm text-pretty text-fg-3">By {advice.by.model ?? "the advisor"} in {Math.round(advice.seconds)} s. It is a model too: check what matters.</p>
             </div>
           ) : null}
-          <p className="text-sm text-fg-3"><Link to="/engine" className="underline underline-offset-3 hover:text-fg">Choose who the advisor is</Link>, under Helper model and jobs.</p>
+          <p className="text-sm text-fg-3"><Link to="/engine" className="underline underline-offset-3 hover:text-fg">Choose the advisor</Link>: a model on another server, or an alias of this engine.</p>
         </div>
       </Sheet>
     </>

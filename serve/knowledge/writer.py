@@ -35,6 +35,7 @@ RETRY_S = 3600.0                    # by itself, after a failure
 SETTLED_S = 60.0                    # ... and after a change: more files may come, or another choice of the owner
 TICK_S = 5.0
 ABOUT = 1500                        # characters of its section that go with a fact when its questions are written
+POOL = 3                            # so many conversations full of facts lie ready before one is sorted while pages are still read
 AWAY_S = 30.0                       # until an endpoint that did not answer is asked again
 SUBJECT_MAX = 60
 NAME_TOKENS = 3                     # a pack finds a fact by the last three tokens up to the end of its name: a shorter one is another row with every word before it
@@ -152,7 +153,8 @@ class Writer:
         doing = self.doing
         if doing and doing["id"] == doc["id"]:
             paused = {"why": PAUSED} if self.train.runner.background.held(doing["calls"]) else {}
-            return {**{k: doing[k] for k in ("step", "done", "total", "facts", "why")}, **({"why": why} if (run := doing.get("run")) and (why := next((a.why for a in run.askings.values() if a.why), "")) else {}), "auto": not doing["asap"], **paused}
+            at = [{k: lane[k] for k in ("step", "done", "total")} for lane in doing.get("lanes") or () if lane["done"] < lane["total"]]
+            return {**{k: doing[k] for k in ("step", "done", "total", "facts", "why")}, **(at[0] if at else {}), "beside": at[1:], **({"why": why} if (run := doing.get("run")) and (why := next((a.why for a in run.askings.values() if a.why), "")) else {}), "auto": not doing["asap"], **paused}
         return {"step": "facts", "done": 0, "total": 0, "facts": 0, "why": "waiting for its turn", "auto": False} if doc["id"] in self.asked else None
 
     def waits(self, doc: dict) -> str | None:
@@ -311,22 +313,41 @@ class Writer:
                         self.train.sent.discard(cancel)
             doing["stop"].wait(1.0)
 
-    def _side_by_side(self, work, jobs) -> None:
-        """`work(job)` for each of `jobs`, as many at a time as the busier of the two models takes. The first error ends the others' calls and is raised."""
-        doing, jobs, lock, errors = self.doing, iter(jobs), threading.Lock(), []
+    def _side_by_side(self, *lanes: dict) -> None:
+        """The steps of `lanes` at the same time: a later one takes up what the earlier ones finish. Each is {"step", "role": whose model does it, None: the engine, "work": work(job),
+        "take": take(last) gives its next job, or None: nothing now, and with `last` (the earlier ones have ended) nothing any more, "done", "total"}. As many calls of a step at a
+        time as its model takes. The first error ends the others' calls and is raised."""
+        doing, cond, errors = self.doing, threading.Condition(), []
+        busy, ended = [0] * len(lanes), [False] * len(lanes)
+        doing["lanes"] = lanes
 
-        def run():
-            while not errors:
-                with lock:
-                    job = next(jobs, None)
-                if job is None:
-                    return
+        def job_of(k: int):
+            with cond:
+                while not errors and not doing["stop"].is_set() and not ended[k]:
+                    last = all(ended[:k]) and not any(busy[:k])
+                    if (job := lanes[k]["take"](last)) is not None:
+                        busy[k] += 1
+                        return job
+                    if last:
+                        ended[k] = True
+                        cond.notify_all()
+                    else:
+                        cond.wait(1.0)
+            return None
+
+        def run(k: int):
+            while (job := job_of(k)) is not None:
                 try:
-                    work(job)
+                    lanes[k]["work"](job)
                 except Exception as exc:
                     errors.append(exc)
                     self._halt()
-        threads = [threading.Thread(target=run, name=f"knowledge-writer-{n}", daemon=True) for n in range(max(e.calls if isinstance(e, Endpoint) else AT_ONCE for e in doing["models"].values()))]
+                finally:
+                    with cond:
+                        busy[k] -= 1
+                        cond.notify_all()
+        calls = lambda role: e.calls if isinstance(e := doing["models"].get(role), Endpoint) else AT_ONCE
+        threads = [threading.Thread(target=run, args=(k,), name=f"knowledge-writer-{k}-{n}", daemon=True) for k, lane in enumerate(lanes) for n in range(calls(lane["role"]))]
         for t in threads:
             t.start()
         for t in threads:
@@ -335,6 +356,7 @@ class Writer:
                 # what nobody asked for ends for the owner's click on another source, and when it may not run any more; it goes on from there later
                 if not doing["asap"] and not doing["stop"].is_set() and (self.asked or self.train.runner.why_not_prepare()):
                     self._halt()
+        doing.update({k: lanes[-1][k] for k in ("step", "done", "total")}, lanes=())
         if errors:
             raise next((e for e in errors if not isinstance(e, Stopped)), errors[0])
         if doing["stop"].is_set():
@@ -371,23 +393,22 @@ class Writer:
         count = learn.get("wordings", WORDINGS_DEFAULT)
         began = time.monotonic()
         chosen_models, by = {role: job.endpoint() or job.alias() for role, job in self.jobs.items()}, self.who()
-        doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": 0, "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [], "again": set(), "by": by,
+        doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": 0, "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [], "again": set(), "by": by, "lanes": (),
                               "models": chosen_models, "places": {role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}
         if asap:                                    # a click that came just now has its own turn
             self._begun(ident)                      # only now: it is never shown as neither waiting nor written
         lock, write, check = threading.Lock(), self._ask("writer"), self._ask("checker")
         lists = self._ask("reader", think=False) if isinstance(chosen_models["reader"], Endpoint) else None         # measured on the helper: thinking took four times as long and the facts were no better
 
-        def save(shas, n: int) -> None:             # with the lock
+        def save(shas, n: int = 0, step: str = "") -> None:         # with the lock
             for sha in dict.fromkeys(shas):
                 self.store.put_facts(ident, sha, kept[sha])
-            doing["done"] += n
+            for x in doing["lanes"]:
+                x["done"] += n if x["step"] == step else 0
 
-        def step(name: str, work, jobs: list, total: int | None = None) -> bool:
-            if jobs:
-                doing.update(step=name, done=0, total=len(jobs) if total is None else total)
-                self._side_by_side(work, jobs)
-            return bool(jobs)
+        def lane(step: str, role: str | None, work, jobs: list = (), total: int | None = None, take=None) -> dict:
+            some = iter(jobs)
+            return {"step": step, "role": role, "work": work, "take": take or (lambda last: next(some, None)), "done": 0, "total": len(jobs) if total is None else total}
 
         chars = cp.a_fact(x for some in parts.values() for x in some)
 
@@ -398,7 +419,7 @@ class Writer:
             with lock:
                 if got is None:                     # it is read again by the next run
                     doing["unread"] = doing.get("unread", 0) + 1
-                    return save([], 1)
+                    return save([], 1, "facts")
                 there = {f["ident"] for f in kept[sha]["facts"]}
                 for f, why in got:
                     if why:
@@ -406,8 +427,11 @@ class Writer:
                     elif f["quote"] not in had[sha] and f["ident"] not in there:       # a line that stood there before has its facts already
                         kept[sha]["facts"].append({**f, "section": n, "by": {**by, "date": self.clock()}, "forms": {}})
                         doing["facts"] += 1
+                        if early:
+                            pool.append((sha, kept[sha]["facts"][-1]))
+                            sorting["total"] += 1
                 kept[sha]["read"].append(n)
-                save([sha], 1)
+                save([sha], 1, "facts")
 
         def alive() -> list[dict]:
             return self._alive(kept, languages, linked)
@@ -418,7 +442,7 @@ class Writer:
                 for (_, f), (said, why) in zip(some, got or []):          # not read: asked again by the next run
                     f.pop("refused", None)
                     f.update(base=[said], sifted=cp.SIEVE, **({"refused": why} if why else {}))
-                save([sha for sha, _ in some], len(some))
+                save([sha for sha, _ in some], len(some), "sorting")
 
         def ask(batch: list) -> None:               # [(page, fact, number of its question)]
             got = cp.known(self._call, "" if rows else subject, [(f, f["ask"][q]) for _, f, q in batch])
@@ -433,7 +457,7 @@ class Writer:
                     replies[q] = said
                     if len(replies) == len(f["ask"]):
                         f["base"] = [replies[q] for q in sorted(replies)]
-                save([sha for sha, f, _ in batch if "base" in f], len(batch))
+                save([sha for sha, f, _ in batch if "base" in f], len(batch), "asking")
 
         def compare(job: tuple) -> None:            # (page, section), facts
             (sha, n), some = job
@@ -441,7 +465,12 @@ class Writer:
             with lock:
                 for f, (new, why) in zip(some, got):
                     f.update(new, checked=True, **({"out": why} if why else {}))
-                save([sha], len(some))
+                self._long_enough(kept[sha]["facts"], subject)
+                there = {f["ident"] for f in some}
+                for f in kept[sha]["facts"]:        # what holds is put into words while the others are compared
+                    if f["ident"] in there and not f.get("out"):
+                        to_word(f)
+                save([sha], len(some), "checking")
 
         def word(job: tuple) -> None:
             lang, some = job
@@ -453,35 +482,68 @@ class Writer:
                     f["forms"][lang] = got and {**got, "count": count, "by": {**by, "date": self.clock()}, **({"before": old} if old else {})}
                 for p in both:
                     kept[some[p["facts"][0]]["page"]]["pairs"].append({"question": p["question"], "facts": [some[n]["ident"] for n in p["facts"]], "lang": lang})
-                save([f["page"] for f in some], len(some))
+                save([f["page"] for f in some], len(some), "wordings")
+
+        by_name = lambda x: (cp.plain(x[1]["subject"]), cp.plain(x[1]["answer"]))
+        unsorted = lambda: [] if rows else [(sha, f) for sha, k in kept.items() for f in k["facts"] if f.get("sifted") != cp.SIEVE and not any(f.get(x) for x in ("out", "drop", "pin", "edited")) and not fb.left_out(f)]
+
+        def some_to_sift(last: bool) -> list | None:
+            """By name: repeats and names that clash stand together, from whatever pages. While pages are still read, only out of a good number."""
+            with lock:
+                if not pool or not last and len(pool) < POOL * cp.SIFTED:
+                    return None
+                pool.sort(key=by_name)
+                n = math.ceil(len(pool) / math.ceil(len(pool) / cp.SIFTED)) if last else cp.SIFTED
+                some, pool[:n] = pool[:n], []
+                return some
+
+        def to_word(f: dict) -> None:               # with the lock
+            for lang in languages:
+                if f["forms"].get(lang, {}).get("count", 0) < count:
+                    words[lang].append(f)
+                    wording["total"] += 1
+
+        def some_to_word(last: bool) -> tuple | None:
+            with lock:
+                for lang, all_ in words.items():
+                    if all_ and (last or len(all_) >= size):
+                        all_.sort(key=lambda f: order[f["page"]])
+                        some, all_[:size] = all_[:size], []
+                        return lang, some
+            return None
         weak, size = self._weak(ident, v), 1 if rows else cp.TOGETHER
+        # the owner's blocks behind the facts want all of them before they are sorted
+        early = not rows and not doc.get("fact_script") and not any(f.get("blocks") for k in kept.values() for f in k["facts"])
+        pool = unsorted() if early else []
+        reading = lane("facts", "reader", read, [(sha, n) for sha in pages for n in range(len(parts[sha])) if n not in kept[sha]["read"]])
+        sorting = lane("sorting", None, sift, take=some_to_sift, total=len(pool))
         try:
-            step("facts", read, [(sha, n) for sha in pages for n in range(len(parts[sha])) if n not in kept[sha]["read"]])
+            self._side_by_side(reading, *([sorting] if early else []))
             passed = None if rows else self._blocks(doc, pages, parts, kept, doing)
-            save(kept if passed else [], 0)
-            new = [] if rows else sorted(((sha, f) for sha, k in kept.items() for f in k["facts"] if f.get("sifted") != cp.SIEVE and not any(f.get(x) for x in ("out", "drop", "pin", "edited")) and not fb.left_out(f)), key=lambda x: (cp.plain(x[1]["subject"]), cp.plain(x[1]["answer"])))
-            n = math.ceil(len(new) / cp.SIFTED)     # by name: repeats and names that clash stand together, from whatever pages
-            step("sorting", sift, [new[len(new) * at // n:len(new) * (at + 1) // n] for at in range(n)], len(new))
-            asked: dict[int, dict] = {}
-            step("asking", ask, batches := _batches(kept), sum(map(len, batches)))
-            while True:
+            if not early and not rows:
                 with lock:
-                    save([sha for sha, k in kept.items() if not rows and self._long_enough(k["facts"], subject)], 0)
-                # what the checker or the wordings take out is replaced by the next best
+                    save(kept if passed else [])
+                    pool = unsorted()
+                    sorting["total"] = len(pool)
+                self._side_by_side(sorting)
+            asked: dict[int, dict] = {}
+            batches = _batches(kept)
+            self._side_by_side(lane("asking", None, ask, batches, sum(map(len, batches))))
+            while True:                             # what the checker or the wordings take out is replaced by the next best
+                with lock:
+                    save([sha for sha, k in kept.items() if not rows and self._long_enough(k["facts"], subject)])
                 chosen = cp.choose(alive(), learn["facts"], weak)["in"]
                 groups: dict[tuple, list] = {}
+                words: dict[str, list] = {lang: [] for lang in languages}
+                wording = lane("wordings", "writer", word, take=some_to_word, total=0)
                 for f in chosen:
-                    if not f.get("checked"):
+                    if f.get("checked"):
+                        to_word(f)
+                    else:
                         groups.setdefault((f["page"], f["section"]), []).append(f)
-                if step("checking", compare, list(groups.items()), sum(map(len, groups.values()))):
-                    continue
-                jobs = []
-                for lang in languages:
-                    todo = sorted((f for f in chosen if f["forms"].get(lang, {}).get("count", 0) < count), key=lambda f: order[f["page"]])
-                    jobs += [(lang, todo[at:at + size]) for at in range(0, len(todo), size)]
-                if step("wordings", word, jobs, sum(len(some) for _, some in jobs)):
-                    continue
-                break
+                if not groups and not wording["total"]:
+                    break
+                self._side_by_side(lane("checking", "checker", compare, list(groups.items()), sum(map(len, groups.values()))), wording)
             choice = cp.choose(alive(), learn["facts"], weak)
             train, test, used = self.corpus(ident, v)
             left: dict[tuple, int] = {}

@@ -123,7 +123,7 @@ class Search(Bed):
 
     def test_not_behind_the_background_jobs(self):
         search = self.searcher(done("homelab#1"), calls=1)
-        places = self.helper.places
+        places = self.helper.places["@helper"]
         with places.one(threading.Event()):                                                            # the one call that background jobs may make is taken
             self.assertEqual(search("wireguard")["by"], "helper")
 

@@ -11,7 +11,7 @@ import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
-import { doer, fieldsOf, HELPER, helperText, lastText, specOf, troubleText, tryText, wrongNumbers, type Endpoint, type Fields, type HelperState, type Job, type Look, type Tried } from "./helper"
+import { ADVISES, ADVISOR, doer, fieldsOf, HELPER, helperText, lastText, specOf, troubleText, tryText, wrongNumbers, type Endpoint, type Fields, type HelperState, type Job, type Look, type Tried } from "./helper"
 
 const useHelper = () => usePoll("helper", async () => (await api.helper.state()) as HelperState, { intervalMs: 15_000 })
 const errorsOf = (e: unknown) => (e instanceof ApiError ? (e.data as { errors?: Record<string, string> } | null)?.errors : undefined) ?? {}
@@ -28,8 +28,30 @@ export function WhoDoes({ jobs }: { jobs: string[] }) {
   )
 }
 
+/** The two servers of the owner's own, and what is said of each. */
+type Who = "helper" | "advisor"
+const SAID = {
+  helper: { a: "a helper", none: "A second model on another server can do small jobs, so that this engine stays free.", title: "Helper model", refused: "some of its jobs write training data", sent: "The notes and documents of the jobs it does", removed: "its jobs go back to their defaults" },
+  advisor: { a: "an advisor", none: "A stronger model on another server can review a training job or a knowledge pack before it is trained.", title: "Advisor model", refused: "its advice shapes what is trained", sent: "The settings and a few rows of what it reviews", removed: "reviews go back to the default" },
+}
+
+function Server({ who, now, away, onChange, onRemove }: { who: Who; now: Endpoint | null; away: boolean; onChange(): void; onRemove(): void }) {
+  const say = SAID[who]
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line py-3 first:pt-0">
+      <div className="min-w-48 flex-1">
+        <Status tone={!now ? "neutral" : away ? "warn" : "ok"} className="font-medium whitespace-normal [overflow-wrap:anywhere]">{now ? `${who === "helper" ? "Helper" : "Advisor"}: ${helperText(now)}` : `No ${who}`}</Status>
+        <p className="text-sm text-pretty text-fg-3">{!now ? say.none : away ? "It did not answer. This engine does its jobs until it is back." : who === "helper" ? `Up to ${now.calls} calls side by side.` : "Reviews training when you or the chat ask it."}</p>
+        {now?.public ? <p className="text-sm text-pretty text-warn">Its address is public: {say.sent.toLowerCase()} leave your network.</p> : null}
+      </div>
+      <Button size="sm" onClick={onChange}>{now ? `Change ${who}` : `Set up ${say.a}`}</Button>
+      {now ? <Button size="sm" variant="ghost" onClick={onRemove}>Remove {who}</Button> : null}
+    </div>
+  )
+}
+
 export function HelperPanel() {
-  const feed = useHelper(), [open, setOpen] = useState(false), [removing, setRemoving] = useState(false), [busy, setBusy] = useState(""), [error, setError] = useState("")
+  const feed = useHelper(), [open, setOpen] = useState<Who | null>(null), [removing, setRemoving] = useState<Who | null>(null), [busy, setBusy] = useState(""), [error, setError] = useState("")
   const title = "Helper model and small jobs"
   if (feed.error instanceof ApiError && feed.error.status === 404) return null
   if (!feed.data) {
@@ -45,18 +67,11 @@ export function HelperPanel() {
   }
   return (
     <Panel title={title} note="At once, and kept after a restart">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line pb-3">
-        <div className="min-w-48 flex-1">
-          <Status tone={!h ? "neutral" : data.away ? "warn" : "ok"} className="font-medium whitespace-normal [overflow-wrap:anywhere]">{h ? helperText(h) : "No helper"}</Status>
-          <p className="text-sm text-pretty text-fg-3">{!h ? "A second model on another server can do small jobs, so that this engine stays free." : data.away ? "It did not answer. This engine does its jobs until it is back." : `Up to ${h.calls} calls side by side.`}</p>
-          {h?.public ? <p className="text-sm text-pretty text-warn">Its address is public: the notes and documents of its jobs leave your network.</p> : null}
-        </div>
-        <Button size="sm" onClick={() => setOpen(true)}>{h ? "Change helper" : "Set up a helper"}</Button>
-        {h ? <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>Remove helper</Button> : null}
-      </div>
+      <Server who="helper" now={h} away={data.away} onChange={() => setOpen("helper")} onRemove={() => setRemoving("helper")} />
+      {data.advisor === undefined ? null : <Server who="advisor" now={data.advisor} away={!!data.advisor?.away} onChange={() => setOpen("advisor")} onRemove={() => setRemoving("advisor")} />}
       <ul aria-label="Who does which job" className="divide-y divide-line">
         {data.jobs.map((j) => {
-          const trouble = troubleText(j), gone = j.choice && j.choice !== HELPER && !data.aliases.includes(j.choice)
+          const trouble = troubleText(j), gone = j.choice && j.choice !== HELPER && j.choice !== ADVISOR && !data.aliases.includes(j.choice)
           return (
             <li key={j.key} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 last:pb-0">
               <div className="min-w-52 flex-1">
@@ -69,6 +84,7 @@ export function HelperPanel() {
               <Select aria-label={`Who does ${j.label}`} className="w-60 max-w-full" value={j.choice ?? ""} disabled={!!busy} onChange={(e) => void choose(j, e.target.value)}>
                 <option value="">{j.default ? `Default: ${j.default}` : "Default: off"}</option>
                 {h || j.choice === HELPER ? <option value={HELPER}>Helper{h ? `: ${h.model}` : ""}</option> : null}
+                {j.key === ADVISES && data.advisor ? <option value={ADVISOR}>Advisor: {data.advisor.model}</option> : null}
                 {gone ? <option value={j.choice!}>{j.choice}</option> : null}
                 {data.aliases.map((a) => <option key={a} value={a}>{a}</option>)}
               </Select>
@@ -77,17 +93,17 @@ export function HelperPanel() {
         })}
       </ul>
       {error ? <div className="mt-3"><ErrorNote>{error}</ErrorNote></div> : null}
-      {open ? <HelperDialog now={h} onClose={() => setOpen(false)} refresh={feed.refresh} /> : null}
-      {removing ? <Confirm open onOpenChange={setRemoving} title="Remove the helper?" action="Remove helper" description="Its address and key are forgotten, and its jobs go back to their defaults."
-        onConfirm={async () => { await api.helper.save({ helper: null }); feed.refresh() }} /> : null}
+      {open ? <ServerDialog who={open} now={(open === "helper" ? h : data.advisor) ?? null} onClose={() => setOpen(null)} refresh={feed.refresh} /> : null}
+      {removing ? <Confirm open onOpenChange={(o) => { if (!o) setRemoving(null) }} title={`Remove the ${removing}?`} action={`Remove ${removing}`} description={`Its address and key are forgotten, and ${SAID[removing].removed}.`}
+        onConfirm={async () => { await api.helper.save({ [removing]: null }); feed.refresh() }} /> : null}
     </Panel>
   )
 }
 
-function HelperDialog({ now, onClose, refresh }: { now: Endpoint | null; onClose(): void; refresh(): void }) {
+function ServerDialog({ who, now, onClose, refresh }: { who: Who; now: Endpoint | null; onClose(): void; refresh(): void }) {
   const [f, setF] = useState<Fields>(() => fieldsOf(now)), [look, setLook] = useState<Look | null>(null), [tried, setTried] = useState<Tried | null>(null)
   const [busy, setBusy] = useState(""), [errors, setErrors] = useState<Record<string, string>>({}), [error, setError] = useState("")
-  const wrong = wrongNumbers(f), ready = !!f.model && !Object.keys(wrong).length && !busy, same = !!now && f.url === now.url, isPublic = look ? look.public : same && now.public
+  const say = SAID[who], wrong = wrongNumbers(f), ready = !!f.model && !Object.keys(wrong).length && !busy, same = !!now && f.url === now.url, isPublic = look ? look.public : same && now.public
   const put = (change: Partial<Fields>) => { setF((old) => ({ ...old, ...change })); setTried(null) }
   const run = async (what: string, go: () => Promise<void>) => {
     setBusy(what); setErrors({}); setError("")
@@ -102,15 +118,15 @@ function HelperDialog({ now, onClose, refresh }: { now: Endpoint | null; onClose
     setLook(got)
     put({ url: got.url, calls: same ? f.calls : String(got.calls), model: free.some((m) => m.id === f.model) ? f.model : free[0]?.id ?? "" })
   })
-  const save = () => run("save", async () => { await api.helper.save({ helper: specOf(f) }); toast("Saved the helper"); refresh(); onClose() })
+  const save = () => run("save", async () => { await api.helper.save({ [who]: specOf(f) }); toast(`Saved the ${who}`); refresh(); onClose() })
   const text = (key: "calls" | "temperature" | "top_p" | "top_k" | "max_tokens" | "seconds", label: string, hint?: string) => (
     <Field label={label} error={errors[key] ?? wrong[key]} hint={hint}>
       {(c) => <Input {...c} inputMode="decimal" value={f[key]} onChange={(e) => put({ [key]: e.target.value.trim() })} />}
     </Field>
   )
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Helper model" description="Any server that speaks the OpenAI API. A model by Anthropic is refused: some of its jobs write training data."
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready} onClick={() => void save()}>Save helper</Button></>}>
+    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title={say.title} description={`Any server that speaks the OpenAI API. A model by Anthropic is refused: ${say.refused}.`}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready} onClick={() => void save()}>Save {who}</Button></>}>
       <div className="flex flex-col gap-4">
         <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (f.url.trim()) void find() }}>
           <Field label="Address" error={errors.url} hint="Such as http://192.168.1.20:8080">
@@ -146,7 +162,7 @@ function HelperDialog({ now, onClose, refresh }: { now: Endpoint | null; onClose
           </div>
         </> : null}
         <p className={isPublic ? "text-sm text-pretty text-warn" : "text-sm text-pretty text-fg-3"}>
-          {isPublic ? "This address is public: the notes and documents of its jobs leave your network." : "The notes and documents of the jobs it does are sent to this address."}
+          {isPublic ? `This address is public: ${say.sent.toLowerCase()} leave your network.` : `${say.sent} are sent to this address.`}
         </p>
         {error ? <ErrorNote>{error}</ErrorNote> : null}
       </div>

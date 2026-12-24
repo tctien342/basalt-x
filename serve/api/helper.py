@@ -1,10 +1,10 @@
 """The helper's HTTP API (serve/helper.py), guarded like /v1/train. `get` and `post` take the shown Service and return (status, JSON).
 
-    GET  /v1/helper         {helper, away, jobs: [{key, label, does, choice, default, now, trouble}], aliases}
-                            helper: null or {url, model, calls, key, thinking, temperature, top_p, top_k, max_tokens, seconds, public},
-                            `key` only as true or false; choice: null (as before), "@helper" or an alias; now: who does it at present;
+    GET  /v1/helper         {helper, advisor, away, jobs: [{key, label, does, choice, default, now, trouble}], aliases}
+                            helper, advisor: null or {url, model, calls, key, thinking, temperature, top_p, top_k, max_tokens, seconds, public, away},
+                            `key` only as true or false; choice: null (as before), "@helper", "@advisor" (train-advisor only) or an alias; now: who does it at present;
                             trouble: null or {at, why}, why the helper did not do the job's last call
-    POST /v1/helper         {helper?: null or the fields above but `public`, jobs?: {key: choice}} -> the same; at once and kept
+    POST /v1/helper         {helper?, advisor?: null or the fields above but `public` and `away`, jobs?: {key: choice}} -> the same; at once and kept
     POST /v1/helper/look    {url, key?} -> {url, models: [{id, owner, refused}], slots, calls, public, switch}
     POST /v1/helper/try     {url, model, ...} -> {seconds, tok_s, thought, problem}: one small task
 

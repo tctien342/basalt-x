@@ -23,7 +23,7 @@ export type AuthorRole = "reader" | "writer" | "checker"
 type Author = { model: string; at: string; /** The alias that stepped in for it. */ also?: string }
 /** `reader`: not on texts from before it was a job of its own; then the writer read too. */
 export type By = Record<"writer" | "checker", Author> & { reader?: Author; date?: number }
-export interface Writing { step: "facts" | "blocks" | "sorting" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string; /** Nobody asked for it: the server began it. */ auto?: boolean }
+export interface Writing { step: "facts" | "blocks" | "sorting" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string; /** Nobody asked for it: the server began it. */ auto?: boolean; /** The steps at work at the same time. */ beside?: Pick<Writing, "step" | "done" | "total">[] }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; /** The model whose answer a script put into it. */ answered?: string; forms: Record<string, Wordings | null> }
 /** What becomes of a fact. "look": the models disagree about it. "refused": the model that is to learn it found it not worth learning. */
@@ -146,7 +146,7 @@ export function chosenText(l: Learnt): string {
 /** What the model wrote of it for a pack, or what it does about it now. */
 export function learntText(s: Source): string {
   const w = s.writing
-  if (w) return w.why || STEPS[w.step](w)
+  if (w) return w.why || [w, ...(w.beside ?? []).map((b) => ({ ...w, ...b }))].map((x) => STEPS[x.step](x)).join(". ")
   const l = s.learnt
   if (!l?.v) return ""
   return `${count(l.facts ?? 0, "fact")}${l.of ? ` from ${int(l.pages)} of ${count(l.of, things(s))}` : ""}${l.v !== s.version ? `, written for version ${l.v}` : ""}`

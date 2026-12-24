@@ -42,7 +42,7 @@ One screen from 1024 px on; the panels scroll, the page does not.
 **Chat** holds several conversations: one goes on working while you use another, the list says which one waits for you, and they are kept on the server. The page runs the tools, so a reply ends when its page is closed.
 *Ask / Auto / Full* beside the model says who approves changes. Several changes of one step are approved on one card, each with a tick. The agent may put up to five questions at once.
 
-**Feedback with advisor**, on a training job and a knowledge source, has a second model review it before it is trained; who that is stands on the Engine page under *Helper model and jobs*, with when each job last ran and by whom.
+**Feedback with advisor**, on a training job and a knowledge source, has a second model review it before it is trained; the advisor is a model on another server with its own address and token, or an alias of this engine: Engine page, *Helper model and small jobs*, which also says when each job last ran and by whom.
 
 - **Requests:** running and recent requests with a reader (messages, tools, raw request, response, timings) and the server log.
 - **Notes:** the agents' notes by project, kind and tag, a question in plain words (**Ask**), the inbox of the curator, which preferences the model follows (it asks before one written by a model counts), history and undo, and the nightly dream.

@@ -17,6 +17,7 @@ pack. This folder reads the sources, says what changed, and has a model write th
   `python -I` process with limits on time and memory.
 - `dataset.py`: a Hugging Face dataset as a source (below).
 - `store.py`: `knowledge.sqlite` (a document per source, a row per page), `<id>/text/<sha256>` and beside it `<sha256>.facts.json`, `<id>/vN.json` (what version N held; the last 10).
+- `writer.py`: the learning text. Two pairs of its steps run at the same time (`_side_by_side`): facts are sorted while pages are still read (from `POOL` conversations full of them on, by name), and a checked fact is put into words while others are compared. The choice between them needs all facts, so it waits; blocks behind the facts want all of them too and keep reading and sorting apart. It pays when two models share the work: calls of the engine stay at three at a time.
 - `center.py` (`KnowledgeCenter`): the verbs of the page and the one thread that checks what is due.
 
 A check asks for a page only when it may have changed: a new commit and another git blob id, another sitemap date, else `ETag` or
