@@ -181,21 +181,26 @@ class EngineSlots:
     BDONE_WAIT_S = 2.0   # a leaving consumer waits this long for its slot's BDONE (the request's draft counts)
 
     YIELD_WAIT_S = 0.3   # so long a background read may take to give way at a chunk's end before it is stopped
+    reads_done = 0       # admissions that read their prompt (a rider's wait ends with the next one)
+    RIDE_WAIT_S = 0.005  # so long a lone prompt waits for another one to be read with
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False, background=None):
+    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False, background=None, rider: int | None = None,
+                      aside: bool = False):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `after_epoch`: this read gave
         way. Requests under half its length pass it; longer ones wait for it, so long reads do not take turns.
         `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
         lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline.
         A chat request (not `pipe`) that waits while the pipeline has lines written sends `DNOW` once per pipeline: the engine may hold the
         decision lines (its duty-cycle gate beside a chat decode) and runs them now, so `ctl` comes back after one pass, not a gate cycle.
-        `background`: a call of the server's own takes no turn while a request of the owner runs, and nobody waits for it, however short."""
-        entry = [plen, pipe, int(after_epoch is not None)]
+        `background`: a call of the server's own takes no turn while a request of the owner runs, and nobody waits for it, however short.
+        `rider` (`reads_done` when it began to wait): its slot's rows go with another request's read (`_may_ride`), so the waiting requests that do
+        not wait for it go first, until one of them has read. `aside`: too long for company itself, it lets the riders go first in the same way."""
+        entry = [plen, pipe, int(after_epoch is not None), 0 if rider is None else 2 if aside else 1]
         joined = False
 
         def shorter() -> bool:      # a much shorter request waits (slot_cv held)
-            return any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
+            return any(e is not entry and e[3] != 2 and e[0] * 2 <= plen for e in self.wait_lens)
 
         def gave_way() -> bool:     # a read this request may not pass waits (slot_cv held)
             return not entry[2] and any(e[2] and e[0] < plen * 2 for e in self.wait_lens)
@@ -217,7 +222,8 @@ class EngineSlots:
                             self._send("DNOW")
                         except EngineDied:
                             pass                         # the loop below ends this request
-                    turn = (after_epoch is None or self.ctl_epoch > after_epoch or not shorter()) and (background is None or not background.waits())
+                    turn = (after_epoch is None or self.ctl_epoch > after_epoch or not shorter()) and (background is None or not background.waits()) and \
+                        (rider is None or self.reads_done > rider or not (any(e[3] == 1 for e in self.wait_lens) if aside else self._company(plen)))
                     if pipe and self.pipe_open() and all(e[1] for e in self.wait_lens):    # none else waits: a chat request is not held behind decisions
                         joined, acquired = True, True
                         self.pipe_n += 1
@@ -251,6 +257,23 @@ class EngineSlots:
                         self.pipe_n, self.pipe_gen, self.pipe_dnow = 1, self.gen, False
                     self.slot_cv.notify_all()
         return "join" if joined else True
+
+    def _company(self, plen: int) -> bool:
+        """Whether a request waits that would take a rider of this length along (caller holds slot_cv): one that is no rider itself and
+        would not let it go first (`shorter` in _take_control), so of two waiting requests one always goes."""
+        return any(not e[1] and not e[3] and e[0] < 2 * plen for e in self.wait_lens)
+
+    def _await_company(self, slot: int, plen: int) -> None:
+        """Requests sent together arrive a few ms apart: before the first one's read on an idle engine, RIDE_WAIT_S for another
+        (caller holds slot_cv)."""
+        if int(self.info.get("joint_rows") or 0) > 0 and not any(busy and b != slot for b, busy in enumerate(self.slot_busy)):
+            self.slot_cv.wait_for(lambda: self._company(plen), self.RIDE_WAIT_S)
+
+    def _may_ride(self, slot: int, plen: int) -> bool:
+        """Whether this admission leaves its rows to the read of a request that waits already (caller holds slot_cv): nothing decodes, and a
+        slot is left for that request. A lone request waits for company RIDE_WAIT_S at most (`_await_company`); the engine still reads one that does not fit (`joint_rows`)."""
+        return (int(self.info.get("joint_rows") or 0) > 0 and self._company(plen) and
+                any(not busy and b != slot for b, busy in enumerate(self.slot_busy)))
 
     def pipe_open(self) -> bool:
         """Whether a decision may join the pipeline under way (caller holds slot_cv): the engine's `decision_batch` bounds the
