@@ -81,19 +81,31 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   // opaque, on the page's own colour: on a see-through canvas some systems cut off light that covers nothing
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: false, powerPreference: "low-power" })
   if (!gl) return null
+  // The browser compiles beside the page where it can: nothing here asks how it went, which would hold the page until it is done. `built` does.
+  const beside = gl.getExtension("KHR_parallel_shader_compile"), programs: { p: WebGLProgram; parts: WebGLShader[] }[] = []
   const program = (vs: string, fs: string) => {
-    const p = gl.createProgram()
+    const p = gl.createProgram(), parts: WebGLShader[] = []
+    programs.push({ p, parts })
     for (const [kind, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]] as const) {
       const s = gl.createShader(kind)!
       gl.shaderSource(s, src); gl.compileShader(s)
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s) ?? "shader")
-      gl.attachShader(p, s)
+      gl.attachShader(p, s); parts.push(s)
     }
     gl.linkProgram(p)
     const at = new Map<string, WebGLUniformLocation | null>()
     return { p, u: (n: string) => { if (!at.has(n)) at.set(n, gl.getUniformLocation(p, n)); return at.get(n)! } }
   }
   type Program = ReturnType<typeof program>
+  let stage: "building" | "built" | "broken" = "building"
+  /** Whether the programs can draw. With one that cannot there is no picture, and the page goes on. */
+  const built = () => {
+    if (stage !== "building" || gl.isContextLost()) return stage === "built"
+    if (beside && programs.some(({ p }) => !gl.getProgramParameter(p, beside.COMPLETION_STATUS_KHR))) return false
+    const bad = programs.find(({ p }) => !gl.getProgramParameter(p, gl.LINK_STATUS))
+    if (bad) console.error("the 3D picture is off:", gl.getProgramInfoLog(bad.p), ...bad.parts.map((s) => gl.getShaderInfoLog(s)))
+    stage = bad ? "broken" : "built"
+    return !bad
+  }
   const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), table = program(TABLE_VS, TABLE_FS), bolt = program(BOLT_VS, BOLT_FS)
   const spot = program(SPOT_VS, SPOT_FS), beam = program(BEAM_VS, BEAM_FS), thread = program(THREAD_VS, THREAD_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
@@ -239,6 +251,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   }
 
   function draw(now: number) {
+    if (!built()) { if (still && stage === "building") { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw) } return }
     const dt = Math.min(0.05, (now - last) / 1000 || 0), to = layout(), w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(PIXELS / (w * h || 1)))
     last = now
     if (!w || !h || !gl) return

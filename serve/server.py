@@ -563,6 +563,7 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
     lib.packs = packs_of(lib, a.model)
     lib.writer = lora_writer_of(a, svc, lib, host, skills)
     lib.start_checks()
+    lib.prime()
     lib.writer.start_backfill()
     return lib
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import gzip
 import json
 import re
 import sys
@@ -367,6 +368,17 @@ class WebApp(unittest.TestCase):
                 code, ctype, _ = self.get(path)
                 self.assertEqual(code, 200)
                 self.assertIn(types[path.rsplit(".", 1)[1]], ctype)
+
+    def test_page_files_are_compressed_and_kept(self):
+        web = Path(__file__).resolve().parents[1] / "web"
+        script = next(f for f in web.iterdir() if f.name.startswith("index-") and f.suffix == ".js")
+        for path, takes, coding, kept in ((script.name, "gzip, br", "gzip", True), (script.name, "", None, True), ("favicon.svg", "gzip", "gzip", False)):
+            with self.subTest(path=path, takes=takes):
+                req = urllib.request.Request(self.base + "/web/" + path, headers={"Accept-Encoding": takes})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    body = r.read()
+                    self.assertEqual((r.headers.get("Content-Encoding"), "immutable" in r.headers["Cache-Control"]), (coding, kept))
+                self.assertEqual(gzip.decompress(body) if coding else body, (web / path).read_bytes())
 
     def test_old_page_urls_serve_the_same_page(self):
         index = self.get("/")[2]

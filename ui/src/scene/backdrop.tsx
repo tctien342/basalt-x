@@ -16,7 +16,7 @@ export function Backdrop() {
   const { frame, live } = useEngine(), { pathname } = useLocation(), show = useShow()
   // the names of a pack, one by one, only where they can be seen
   const trainer = useJob(show?.job.pack && pathname === "/" ? show.job.id : null).data?.trainer
-  const box = useRef<HTMLDivElement>(null), scene = useRef<Scene | null>(null), tiers = useRef<number[]>([]), both = useRef<number[]>([]), [lost, setLost] = useState(0)
+  const box = useRef<HTMLDivElement>(null), scene = useRef<Scene | null>(null), tiers = useRef<number[]>([]), both = useRef<number[]>([]), [lost, setLost] = useState(0), [up, setUp] = useState(0)
   const inset = useRef({ left: 320, top: 138, right: 352, bottom: 240 })   // the Overview's, until it was measured
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
 
@@ -43,13 +43,15 @@ export function Backdrop() {
       if (place.snap || now > next) { place = measure(); next = now + 160 }
       return place
     }
-    const s = createScene(canvas, layout, still)
-    scene.current = s
+    // the page's own content comes first
+    let s: Scene | null = null
+    const start = () => { s = scene.current = createScene(canvas, layout, still); setUp((n) => n + 1) }
+    const idle = "requestIdleCallback" in window ? requestIdleCallback(start, { timeout: 1000 }) : 0, timer = idle ? 0 : setTimeout(start, 100)
     const onLost = (e: Event) => { e.preventDefault(); setLost((n) => n + 1) }
     canvas.addEventListener("webglcontextlost", onLost)
     const themes = new MutationObserver(() => s?.theme())
     themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
-    return () => { canvas.removeEventListener("webglcontextlost", onLost); themes.disconnect(); s?.destroy(); scene.current = null; canvas.remove() }
+    return () => { if (idle) cancelIdleCallback(idle); clearTimeout(timer); canvas.removeEventListener("webglcontextlost", onLost); themes.disconnect(); s?.destroy(); scene.current = null; canvas.remove() }
   }, [still, lost])
 
   useEffect(() => {
@@ -58,7 +60,7 @@ export function Backdrop() {
     if (!show?.card || show.card === "engine") both.current = tier
     const asleep = rests(show) || frame.live.state === "asleep"
     scene.current?.update({ tier, heat: heat(asleep ? [] : frame.experts_map?.recent, tier.length), streams: asleep ? [] : streams(frame), live, training: training(show, trainer), asleep, filled: filled(frame), waking: frame.live.state === "loading" && frame.live.load?.kind === "wake", lent, table: tableRows(frame) })
-  }, [frame, show, trainer, live, still, lost])
+  }, [frame, show, trainer, live, still, lost, up])
 
   return <div ref={box} aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden opacity-20 transition-opacity duration-500 data-[show=full]:opacity-100 data-[show=off]:hidden" />
 }

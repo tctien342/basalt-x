@@ -1,6 +1,8 @@
 """The HTTP server and its request handler: routes, authentication, CORS and streaming."""
 from __future__ import annotations
 
+import functools
+import gzip
 import json
 import math
 import os
@@ -60,6 +62,15 @@ NOT_IMPLEMENTED_FAMILIES = (
     "/v1/moderations", "/v1/organization", "/v1/realtime", "/v1/skills", "/v1/threads", "/v1/uploads",
     "/v1/vector_stores", "/v1/videos", "/v1/webhooks",
 )
+
+
+PACKED = (".css", ".js", ".svg")                               # the page's files that are sent compressed
+HASHED = re.compile(r"-[A-Za-z0-9_-]{8}\.(?:css|js)$")         # the build's names (ui/vite.config.ts)
+
+
+@functools.lru_cache(maxsize=128)
+def packed_file(path, _changed: int) -> bytes:
+    return gzip.compress(path.read_bytes(), 9, mtime=0)
 
 
 def unimplemented_family(path: str) -> str | None:
@@ -444,10 +455,16 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if "/" in name or "\\" in name or ext not in types or not f.is_file():
                     self._json(404, {"error": {"message": "not found"}})
                     return
-                body = f.read_bytes()
+                small = ext in PACKED and "gzip" in (self.headers.get("Accept-Encoding") or "")
+                body = packed_file(f, f.stat().st_mtime_ns) if small else f.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", types[ext])
-                self.send_header("Cache-Control", "no-cache")
+                # a name with a hash is another file after every change: the browser need not ask again
+                self.send_header("Cache-Control", "max-age=31536000, immutable" if HASHED.search(name) else "no-cache")
+                if ext in PACKED:
+                    self.send_header("Vary", "Accept-Encoding")
+                if small:
+                    self.send_header("Content-Encoding", "gzip")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)

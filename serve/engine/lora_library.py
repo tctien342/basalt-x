@@ -43,6 +43,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+from serve.engine.last_answer import LastAnswer
 from serve.engine.lora import NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, parse_plan, quant_error
 from serve.engine.lora_edit import Edits
 from serve.engine.lora_seats import DEFAULT_R_CAP, START_ZERO, Seats, file_modules
@@ -548,6 +549,7 @@ class LoraLibrary(Edits, Trained):
         self.files, self._file_kv = dict(files or {}), {}
         self._pin_next: set[str] = set()      # engine names to pin that the registry does not hold yet (an update's)
         self.seats = Seats(self)
+        self._shown = LastAnswer(lambda: parse_pool(self.engine.lora_command("LORA", 120.0)))
         self.packs = None      # serve.engine.ple_packs.PackLibrary: the knowledge packs of the same aliases
         self.writer = None     # serve.engine.lora_writer.Writer: the base model's descriptions and generated aliases
 
@@ -564,8 +566,26 @@ class LoraLibrary(Edits, Trained):
         except (OSError, ValueError, RuntimeError, TimeoutError):
             return {}
 
+    def shown(self) -> tuple[dict[str, dict], list[dict]]:
+        """`_pool` for a page: the last answer while the engine is too busy for a new one. What changes something asks `status` or `_pool`."""
+        if self.engine is None or not hasattr(self.engine, "lora_command"):
+            return {}, []
+        try:
+            return self._shown.get()
+        except (OSError, ValueError, RuntimeError, TimeoutError):
+            return {}, []
+
+    def prime(self, every_s: float = 2.0) -> None:
+        """Have an answer of the engine before the first page asks, on a daemon thread."""
+        def loop():
+            while not self.shown()[0] and not self._stop.wait(every_s):
+                pass
+            if self.packs is not None:
+                self.packs.prime()
+        threading.Thread(target=loop, name="lora-prime", daemon=True).start()
+
     def describe(self) -> dict:
-        reg, st = self.registry(), self.status()
+        reg, st = self.registry(), self.shown()[0]
         aliases = {}
         for an, al in reg["aliases"].items():
             for ident in al.get("adapters", []):
@@ -666,7 +686,7 @@ class LoraLibrary(Edits, Trained):
         reg = self.registry()
         plan = self._plan()
         rows = [self._alias_row(reg, name, plan) for name in reg["aliases"]]
-        _, arena = self._pool()
+        _, arena = self.shown()
         info = getattr(self.engine, "info", None) or {}
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, **({"modes": True} if info.get("modes") else {})}
 

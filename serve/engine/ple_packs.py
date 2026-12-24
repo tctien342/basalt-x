@@ -21,6 +21,7 @@ import numpy as np
 from serve.engine import lora_audit
 from serve.engine.errors import EngineError
 from serve.engine.lora import NAME, parse_plan
+from serve.engine.last_answer import LastAnswer
 from serve.engine.lora_library import SERVED, SHA40, Conflict, Refused, expand_registry, pack_strength, stamp, utc
 from serve.engine.ple_pack_file import PackError, convert, digest, read_pack, stock_rows, table_identity, write_pack
 
@@ -54,6 +55,7 @@ class PackLibrary:
         self._ready: set[tuple] = set()          # (engine process, set text): what that engine has mixed
         self._lock = threading.Lock()
         self._ids: dict[str, np.ndarray] = {}    # digest -> its row ids, for `shared`
+        self._shown = LastAnswer(self.status)    # for the page
 
     # -- the engine --
     def _engine_up(self) -> bool:
@@ -113,9 +115,17 @@ class PackLibrary:
                     pass                          # it was not loaded
 
     # -- reading --
+    def prime(self) -> None:
+        """Have an answer of the engine before the first page asks."""
+        try:
+            if self._engine_up():
+                self._shown.get()
+        except (OSError, ValueError, RuntimeError, TimeoutError):
+            pass
+
     def describe(self) -> dict:
         reg = self.lib.registry()
-        st = self.status() if self._engine_up() else {"packs": [], "sets": []}
+        st = self._shown.get() if self._engine_up() else {"packs": [], "sets": []}
         engine = {p["digest"]: p for p in st["packs"]}
         used = {}
         for name, al in reg["aliases"].items():

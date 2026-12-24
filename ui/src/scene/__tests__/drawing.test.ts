@@ -5,19 +5,19 @@ import { createScene, type SceneData } from "../scene"
 import type { Training } from "../training"
 
 /** A WebGL that draws nothing but notes which drawing target every clear and draw goes to: `null` is the screen. */
-function fakeGl() {
+function fakeGl(more: Record<string, (...a: unknown[]) => unknown> = {}) {
   const drawn: unknown[] = []
   let target: unknown = null
   const does: Record<string, (...a: unknown[]) => unknown> = {
     bindFramebuffer: (_, to) => { target = to },
     clear: () => { drawn.push(target) }, drawArraysInstanced: () => { drawn.push(target) }, drawArrays: () => { drawn.push(target) },
-    getShaderParameter: () => true, isContextLost: () => false, getExtension: () => null,
+    isContextLost: () => false, getExtension: () => null, ...more,
   }
   const gl = new Proxy({}, { get: (_, name: string) => does[name] ?? (/^[A-Z_0-9]+$/.test(name) ? name : () => ({})) })
   return { gl, drawn }
 }
-function show(training: Training | null) {
-  const { gl, drawn } = fakeGl(), canvas = document.createElement("canvas"), make = document.createElement
+function show(training: Training | null, more = {}) {
+  const { gl, drawn } = fakeGl(more), canvas = document.createElement("canvas"), make = document.createElement
   let wide = 1200
   Object.defineProperties(canvas, { clientWidth: { get: () => wide }, clientHeight: { value: 800 }, getContext: { value: () => gl } })
   const ink = { canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }
@@ -43,4 +43,15 @@ test("a training draws its haze aside first and the picture on the screen last",
   const { first, resized, after } = show({ kind: "lora", mode: "learn", done: 0.5, step: 3, names: [] })
   for (const frame of [first, resized]) { expect(frame[0]).not.toBeNull(); expect(frame.at(-1)).toBeNull(); expect(frame.filter((to) => to === null).length).toBeGreaterThan(2) }
   expect(after.at(-1)).toBeNull()
+})
+test("nothing is drawn before the programs are ready, and a broken one leaves the page without the picture", () => {
+  const ext = { getExtension: () => ({ COMPLETION_STATUS_KHR: "DONE" }) }, asked: unknown[] = []
+  const waits = show(null, { ...ext, getProgramParameter: (_: unknown, what: unknown) => { asked.push(what); return false } })
+  expect([waits.first, waits.resized]).toEqual([[], []])
+  expect(asked).not.toContain("LINK_STATUS")                         // asking for it would hold the page
+  expect(show(null, { ...ext, getProgramParameter: () => true }).first.length).toBeGreaterThan(2)
+  const said = console.error; let errors = 0
+  console.error = () => { errors++ }
+  try { expect(show(null, { getProgramParameter: () => false }).after).toEqual([]) } finally { console.error = said }
+  expect(errors).toBe(1)
 })
