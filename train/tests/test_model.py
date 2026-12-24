@@ -281,6 +281,34 @@ def test_which_way_the_kl_goes(models):
         torch.testing.assert_close(grad[0], x.grad, atol=1e-6, rtol=1e-3)
 
 
+def test_matrices_of_two_dtypes(models):
+    """bf16 matrices beside f32 ones, as a pack stores them: the loss of the f32 model but for the rounding, and
+    a gradient everywhere. (How near the gradients are says nothing: rounding tips some tokens' experts, with bf16 alone just as far.)"""
+    _, mine, lora = models
+    whole = ("_inject.weight", "ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight", "ssm_alpha.weight", "ssm_beta.weight")
+
+    class Mixed:
+        def __getattr__(self, name):
+            return getattr(mine.pack, name)
+
+        tensors = {k: {"type": "F32" if t.dim() == 1 or "conv1d" in k or k.endswith(whole) else "BF16"} for k, t in mine.pack.t.items()}
+
+        def dense(self, name, dtype=torch.float32, device="cpu"):
+            return mine.pack.t[name].to(device, torch.float32 if name == "token_embd.weight" else dtype)
+    mixed = FlashNext(Mixed(), mine.experts, ["cpu", "cpu"], torch.bfloat16, lora)
+    assert {t.dtype for t in mixed.w[torch.device("cpu")].values()} == {torch.float32, torch.bfloat16}
+    b, got = batch([torch.arange(40) % 300, torch.arange(50, 75)]), []
+    for model in (mine, mixed):
+        for t in lora.parameters():
+            t.grad = None
+        loss, _ = model.step(b, 0.1)
+        got.append((loss, torch.cat([t.grad.flatten() for t in lora.parameters()])))
+    for t in lora.parameters():
+        t.grad = None
+    torch.testing.assert_close(got[1][0], got[0][0], atol=0, rtol=0.02)
+    assert got[1][1].isfinite().all() and torch.equal(got[0][1] != 0, got[1][1] != 0)
+
+
 def test_a_rehearsal_leaves_nothing(models):
     """The working room's rehearsal runs the blocks of a step and gives the LoRA no gradient."""
     _, mine, lora = models

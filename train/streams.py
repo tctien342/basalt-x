@@ -45,7 +45,8 @@ def _call(name: str, of: tuple, dtype: torch.dtype, *tensors) -> None:
 
 class Read(torch.autograd.Function):
     """(read [.., n], back [.., S] or None) of h [.., S n] f32: x = rms_norm of each stream times `norm`, read = the mean over the streams of
-    sigmoid(up silu(down x / S)) x, back = 2 sigmoid(inject x / S). The matrices are frozen and of one dtype, their products are too."""
+    sigmoid(up silu(down x / S)) x, back = 2 sigmoid(inject x / S). The matrices are frozen; down and up have one dtype, their products too,
+    and inject may have another."""
 
     @staticmethod
     def forward(ctx, h, norm, down, up, inject, S: int, eps: float):
@@ -56,7 +57,7 @@ class Read(torch.autograd.Function):
         mix = F.linear(F.silu(low).to(dtype), up)
         read = h.new_empty(*h.shape[:-1], of[2])
         _call("read", of, dtype, h, norm, mix, read)
-        s = None if inject is None else torch.sigmoid(F.linear(x, inject).float() / S)
+        s = None if inject is None else torch.sigmoid(F.linear(x.to(inject.dtype), inject).float() / S)
         ctx.save_for_backward(h, norm, down, up, inject, low, mix, s)
         ctx.of = of
         return read, None if s is None else 2 * s
@@ -70,7 +71,7 @@ class Read(torch.autograd.Function):
         _call("mix_back", of, dtype, h, norm, mix, g_read, g_mix)
         gate = torch.sigmoid(low)
         g_low = (g_mix @ up).float() * (gate + low * gate * (1 - gate)) / S
-        g_x = [g_low.to(dtype) @ down, None if s is None else (g_back * 2 * s * (1 - s) / S).to(dtype) @ inject]
+        g_x = [g_low.to(dtype) @ down, None if s is None else ((g_back * 2 * s * (1 - s) / S).to(inject.dtype) @ inject).to(dtype)]
         g_h = torch.empty_like(h)
         _call("back", of, dtype, h, norm, mix, g_read, *g_x, g_h)
         return g_h, None, None, None, None, None, None

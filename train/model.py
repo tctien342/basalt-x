@@ -214,7 +214,7 @@ def load_linalg(devices) -> None:
 class FlashNext:
     """`devices`: each holds all frozen matrices and computes its share of a micro-batch's rows, beside the others; the routed experts are
     called once for all rows. A device named twice takes two shares (tests). The embedding stays in RAM. `dtype`: the frozen matrices and
-    their products (bf16 on the cards, f32 as the reference); norms, the residual streams, the GDN recurrence and every LoRA are f32.
+    their products (bf16 on the cards, f32 as the reference), but f32 for those the pack stores so (a pack may the router); norms, the residual streams, the GDN recurrence and every LoRA are f32.
     Trained is `lora` or `table`, rows of the n-gram table (ple.PleRows)."""
 
     def __init__(self, pack: Pack, experts, devices: list, dtype=torch.bfloat16, lora: Lora | None = None, table=None):
@@ -277,8 +277,9 @@ class FlashNext:
 
     # ---- layers ----
     def _mm(self, name: str, x: torch.Tensor, target: str | None = None, layer: int = -1, piece: int = 0) -> torch.Tensor:
-        """A frozen projection, with its LoRA when `target` has one; f32 out."""
-        y = F.linear(x.to(self.dtype), self.w[x.device][name]).float()
+        """A frozen projection in its matrix's dtype, with its LoRA when `target` has one; f32 out."""
+        w = self.w[x.device][name]
+        y = F.linear(x.to(w.dtype), w).float()
         if self.lora is not None and target is not None:
             delta = self.lora.delta(layer, target, x, self._mine.part, piece)
             if delta is not None:
@@ -356,7 +357,8 @@ class FlashNext:
         c, p = self.cfg, f"blk.{layer}."
         x, back = self._hc(p + "hc_ffn", h)
         flat = x.flatten(0, 1)[part.real]
-        gate = F.linear(flat.to(self.dtype), self.w[h.device][p + "ffn_gate_inp_shexp.weight"][None]).float()
+        w = self.w[h.device][p + "ffn_gate_inp_shexp.weight"][None]
+        gate = F.linear(flat.to(w.dtype), w).float()
         mid = F.silu(self._mm(p + "ffn_gate_shexp.weight", flat, "gate_proj", layer)) * self._mm(p + "ffn_up_shexp.weight", flat, "up_proj", layer)
         shared = self._mm(p + "ffn_down_shexp.weight", mid, "down_proj", layer) * torch.sigmoid(gate)
         probs = torch.softmax(self._mm(p + "ffn_gate_inp.weight", flat), -1)

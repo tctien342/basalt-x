@@ -65,6 +65,16 @@ def test_f32_against_autograd(device, injects):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_inject_of_another_dtype(device):
+    """bf16 down and up beside an f32 inject matrix: no further from f32 than with all three in bf16."""
+    h, norm, mats, grads = case(device, torch.bfloat16, 1000, 320, 48, True)
+    true = passes(plain, h, norm, [m.float() for m in mats], grads)
+    one, two = passes(Read.apply, h, norm, mats, grads), passes(Read.apply, h, norm, [*mats[:2], mats[2].float()], grads)
+    for x, y, z in zip(true, one, two):
+        assert apart(z, x).median() <= 1.05 * apart(y, x).median()
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("n, low", [(320, 48), (2560, 64)])
 def test_bf16_is_as_near_to_f32_as_autograd(device, n, low):
     """With bf16 products both ways round, each in its own order, so they are compared with the f32 result of the same (bf16) matrices, not
