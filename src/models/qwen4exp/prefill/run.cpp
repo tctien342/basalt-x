@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -20,6 +21,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     err.clear();
     Run run(*this, tokens, n, pos0, err);
     const bool ok = run.execute();
+    run.beside_release.reset();   // (on a beside worker: the lock again, before anything below)
     if (!ok) {
         // Early return skips Run::finish(); Chunk has already unwound and joined the
         // issuer thread while Run's OnDevice guard is still active. Drain all prefill
@@ -71,7 +73,6 @@ bool Prefill::Run::execute() {
     }
     // a chunk read beside the windows (model/beside.hpp) lets them run while its layers do (the drafter rows take the lock
     // again), or keeps the lock and gives way between its layers (Chunk::execute)
-    std::optional<basalt::model::BesideRelease> beside_release;
     if (basalt::model::beside_turn_ms() <= 0) beside_release.emplace();
     for (int64_t c0 = 0; c0 < n; c0 += chunk_len(c0)) {
         // The drain names an error at the boundary it was first seen at, and fails the read on it; a clean drain
@@ -135,9 +136,15 @@ bool Prefill::Run::Chunk::execute() {
             return false;
         }
         if (owner.should_stop && owner.should_stop()) { err = "cancelled"; return false; }
+        if (overlaps && basalt::model::beside_alone().load(std::memory_order_acquire)) {   // the last reply has ended: from here as alone
+            run.beside_release.reset();
+            overlaps = false;
+            ppc = peer_for_rows();
+            basalt::log::info("basalt batch", "nothing decodes any more: the read goes on alone from layer %lld of a chunk of %lld tokens", (long long) l, (long long) T);
+        }
         if (run.looped && !loop_before(l)) return false;
         if (!layer(l)) return false;
-        if (basalt::model::beside_held() && l + 1 < LE && ms_since(turn) >= basalt::model::beside_turn_ms()) {
+        if (basalt::model::beside_held() && basalt::model::beside_turn_ms() > 0 && l + 1 < LE && ms_since(turn) >= basalt::model::beside_turn_ms()) {
             basalt::model::beside_turn();
             turn = Clock::now();
         }

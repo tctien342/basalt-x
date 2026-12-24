@@ -870,7 +870,7 @@ Result Session::prefill_beside(const basalt::model::PrefillRequest& r) {
     if (!reading_) turns_ = e_.turn_ms > 0 && r.total_tokens <= kTurnTokens && e_.peer.valid() && e_.o.prefill_link_cost > 0;
     basalt::model::beside_turn_ms() = turns_ ? e_.turn_ms : 0;
     basalt::model::beside_hook() = [this](bool on) {   // the drafter's PLE session: the read's view while it holds the lock
-        if (on && turns_) e_.ba_join();   // (its CPU share follows a window: that one's own thread is done first)
+        if (on && (turns_ || basalt::model::beside_alone().load(std::memory_order_acquire))) e_.ba_join();   // (its CPU share follows a window: that one's own thread is done first)
         if (e_.mtp_on) e_.mtp.set_ple_session(on ? &e_.rviews[(size_t) b_] : &e_.ss);
     };
     basalt::model::beside_lock();
