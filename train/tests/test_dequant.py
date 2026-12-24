@@ -7,7 +7,7 @@ from train import ROOT, dequant as D
 import ggufq  # noqa: E402
 
 
-@pytest.mark.parametrize("name", ["Q4_K", "Q5_K", "Q6_K", "Q8_0", "IQ4_NL", "IQ4_XS", "IQ2_S", "IQ3_XXS", "IQ3_S"])
+@pytest.mark.parametrize("name", ["Q4_K", "Q5_K", "Q6_K", "Q8_0", "Q5_0", "IQ4_NL", "IQ4_XS", "IQ2_S", "IQ3_XXS", "IQ3_S"])
 def test_format(name):
     q = ggufq.GGMLQuantizationType[name]
     values, size = D.BLOCK[int(q)]

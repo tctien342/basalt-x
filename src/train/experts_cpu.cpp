@@ -63,6 +63,23 @@ void row_iq4_nl(const uint8_t* row, int64_t c0, int64_t cols, float* out) {
     }
 }
 
+void row_q5_0(const uint8_t* row, int64_t c0, int64_t cols, float* out) {
+    // a nibble and a fifth bit: value = code - 16, so a clear bit is 0xF0 above the nibble
+    const __m256i byte_of = _mm256_setr_epi64x(0, 0x0101010101010101, 0x0202020202020202, 0x0303030303030303);
+    const __m256i bit = _mm256_set1_epi64x((int64_t) 0x8040201008040201), high = _mm256_set1_epi8((char) 0xF0);
+    const __m128i m4 = _mm_set1_epi8(15);
+    for (int64_t c = 0; c < cols; c += 32) {
+        const uint8_t* b = row + (c0 + c) / 32 * sizeof(block_q5_0);
+        int32_t bits;
+        std::memcpy(&bits, b + 2, 4);
+        const __m128i q = _mm_loadu_si128((const __m128i*) (b + 6));
+        const __m256i low = _mm256_set_m128i(_mm_and_si128(_mm_srli_epi16(q, 4), m4), _mm_and_si128(q, m4));
+        const __m256i set = _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32(bits), byte_of), bit), bit);
+        const __m256 d = _mm256_set1_ps(h2f(u16(b)));
+        store32(_mm256_or_si256(low, _mm256_andnot_si256(set, high)), d, d, out + c);
+    }
+}
+
 void row_q2_0(const uint8_t* row, int64_t c0, int64_t cols, float* out) {
     // 8 codes of 2 bits a vector: value = code - 1
     const __m256i shift = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14), m2 = _mm256_set1_epi32(3), one = _mm256_set1_epi32(1);
@@ -84,6 +101,7 @@ RowFn row_fn(int type) {
         case GGML_TYPE_IQ2_S: return row_256<22>;
         case GGML_TYPE_IQ4_XS: return row_256<23>;
         case GGML_TYPE_IQ4_NL: return row_iq4_nl;
+        case GGML_TYPE_Q5_0: return row_q5_0;
         case GGML_TYPE_Q2_0: return row_q2_0;
         default: return nullptr;
     }

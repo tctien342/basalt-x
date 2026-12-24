@@ -20,9 +20,10 @@ from model_file import ModelFile, ModelWriter                                   
 from train.experts import LIBRARY, Experts                                          # noqa: E402
 
 N, FF, EXPERTS, K = 512, 128, 24, 4
-IQ3_XXS, IQ4_NL, IQ3_S, IQ2_S, IQ4_XS, Q2_0 = 18, 20, 21, 22, 23, 42
-BLOCK = {IQ3_XXS: (256, 98), IQ3_S: (256, 110), IQ2_S: (256, 82), IQ4_XS: (256, 136), IQ4_NL: (32, 18), Q2_0: (64, 18)}
-LAYERS = [(IQ2_S, Q2_0), (IQ2_S, IQ4_NL), (IQ3_XXS, Q2_0), (IQ3_XXS, IQ4_NL), (IQ3_S, Q2_0), (IQ3_S, IQ4_NL), (IQ4_XS, IQ4_NL)]
+IQ3_XXS, IQ4_NL, IQ3_S, IQ2_S, IQ4_XS, Q2_0, Q5_0 = 18, 20, 21, 22, 23, 42, 6
+BLOCK = {IQ3_XXS: (256, 98), IQ3_S: (256, 110), IQ2_S: (256, 82), IQ4_XS: (256, 136), IQ4_NL: (32, 18), Q2_0: (64, 18), Q5_0: (32, 22)}
+LAYERS = [(IQ2_S, Q2_0), (IQ2_S, IQ4_NL), (IQ3_XXS, Q2_0), (IQ3_XXS, IQ4_NL), (IQ3_S, Q2_0), (IQ3_S, IQ4_NL), (IQ4_XS, IQ4_NL),
+          (IQ3_XXS, Q5_0), (IQ4_XS, Q5_0)]
 CARDS = [int(c) for c in os.environ.get("BASALT_TRAIN_CARDS", "").split(",") if c]
 
 

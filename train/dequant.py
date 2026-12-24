@@ -84,6 +84,12 @@ def _q8_0(b):
     return _half(b[:, :2]) * b[:, 2:].view(torch.int8).float()
 
 
+def _q5_0(b):
+    hi = (b[:, 2:6, None] >> torch.arange(8, device=b.device, dtype=torch.uint8)) & 1
+    lo = _nibbles(b[:, 6:]).transpose(1, 2).reshape(-1, 32)
+    return _half(b[:, :2]) * ((lo | (hi.reshape(-1, 32) << 4)).float() - 16)
+
+
 def _q2_0(b):
     q = (b[:, 2:, None] >> torch.tensor([0, 2, 4, 6], device=b.device, dtype=torch.uint8)) & 3
     return _half(b[:, :2]) * (q.reshape(-1, 64).float() - 1)
@@ -127,7 +133,7 @@ def _iq3_s(b):
     return sc[..., None] * (v * _signs(b.device)[b[:, 74:106].int()].view(n, 8, 32))
 
 
-_OF = {int(QTYPE.Q4_K): _q4_k, int(QTYPE.Q5_K): _q5_k, int(QTYPE.Q6_K): _q6_k, int(QTYPE.Q8_0): _q8_0, Q2_0: _q2_0,
+_OF = {int(QTYPE.Q4_K): _q4_k, int(QTYPE.Q5_K): _q5_k, int(QTYPE.Q6_K): _q6_k, int(QTYPE.Q8_0): _q8_0, int(QTYPE.Q5_0): _q5_0, Q2_0: _q2_0,
        int(QTYPE.IQ4_NL): _iq4_nl, int(QTYPE.IQ4_XS): _iq4_xs, int(QTYPE.IQ2_S): _iq2_s,
        int(QTYPE.IQ3_XXS): _iq3_xxs, int(QTYPE.IQ3_S): _iq3_s}
 CHUNK = 1 << 17                             # blocks per step: a step's temporaries stay small beside its result
