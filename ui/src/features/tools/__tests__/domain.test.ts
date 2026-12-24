@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
 
 import { BUILTIN, own } from "../../../../dev/tools-server"
-import { argsOf, bodyOf, differences, draftOf, isChanged, isOn, lineAt, problems, runKeys, sameDraft, switchBody, valuesOf, withTool, type Run } from "../domain"
+import { argsOf, bodyOf, coming, differences, draftOf, isChanged, isOn, exampleCall, lineAt, limitsText, problems, promptLine, runKeys, sameDraft, soFar, switchBody, valuesOf, withTool, type Run } from "../domain"
 
 test("a tool goes into the form and back out as it was, with its rev and its switches", () => {
   const t = own({ default: true })
-  expect(bodyOf(draftOf(t), t)).toEqual({ name: t.name, label: t.label, about: "", kind: "system", description: t.description!, params: t.params!, code: t.code!, timeout_s: 15, enabled: true, default: true, rev: 3 })
+  expect(bodyOf(draftOf(t), t)).toEqual({ name: t.name, label: t.label, about: "", kind: "system", description: t.description!, params: t.params!, code: t.code!, timeout_s: 15, memory_mib: null, cpus: null, enabled: true, default: true, rev: 3 })
   expect(bodyOf(draftOf(), null)).not.toHaveProperty("rev")          // a new one
   expect(sameDraft(draftOf(t), draftOf(t))).toBe(true)               // the rows of the form have other ids
 })
@@ -20,10 +20,8 @@ test("what is wrong with a draft, by its field", () => {
   expect(of({})).toEqual({})
   expect(of({ name: "Price" }).name).toContain("small letters")
   expect(of({}, ["internal_price"]).name).toContain("already")
-  expect(Object.keys(of({ description: " ", timeout: "1.5", code: "def other():\n    pass\n" }))).toEqual(["description", "timeout", "code"])
+  expect(Object.keys(of({ description: " ", code: "def other():\n    pass\n" }))).toEqual(["description", "code"])
   expect(of({ code: "async def run():\n    pass\n" }).code).toBeTruthy()       // the server calls run, it does not wait for it
-  expect([of({ timeout: "60" }).timeout, problems({ ...d, timeout: "61" }, [], { timeout_s: 60 }).timeout, problems({ ...d, kind: "sandbox", timeout: "21" }, [], { timeout_s: 60, sandbox_timeout_s: 20 }).timeout])
-    .toEqual([undefined, "Whole seconds, 1 to 60.", "Whole seconds, 1 to 20."])
   const [a, b] = d.params
   for (const name of ["Symbol", "class", "args"]) expect(Object.keys(of({ params: [{ ...a, name }] }))).toHaveLength(1)
   expect(Object.values(of({ params: [a, { ...b, name: a.name }] }))[0]).toContain("already")
@@ -40,7 +38,7 @@ test("arguments have the type of their parameter; an empty optional one is left 
 test("differences name only the fields that changed", () => {
   const d = draftOf(own())
   expect(differences(d, d)).toEqual([])
-  expect(differences(d, { ...d, timeout: "20", kind: "sandbox" }).map((x) => x.label)).toEqual(["Kind", "Time limit"])
+  expect(differences(d, { ...d, limits: { ...d.limits, memory_mib: "512" }, kind: "sandbox" }).map((x) => x.label)).toEqual(["Kind", "Limits"])
   expect(lineAt("a\n  b\n", 2)).toBe("b")
 })
 
@@ -57,4 +55,36 @@ test("a run keeps its key when newer ones come in on top", () => {
   const keys = runKeys([r(5), r(5)])
   expect(new Set(keys).size).toBe(2)
   expect(runKeys([r(6), r(5), r(5)]).slice(1)).toEqual(keys)
+})
+
+test("a limit is a number in its range, or none: an empty field sends null", () => {
+  const d = draftOf(own()), of = (limits: object) => ({ ...d, limits: { timeout_s: "", memory_mib: "", cpus: "", ...limits } })
+  const wrong = (limits: object, most = {}) => Object.keys(problems(of(limits), [], most))
+  expect(wrong({ timeout_s: "1", memory_mib: "64", cpus: "0.1" })).toEqual([])
+  expect(wrong({ timeout_s: "1.5", memory_mib: "63", cpus: "0" })).toEqual(["timeout_s", "memory_mib", "cpus"])
+  expect(wrong({ timeout_s: "61", cpus: "x" }, { timeout_s: 60 })).toEqual(["timeout_s", "cpus"])
+  expect(bodyOf(of({ cpus: "1.5" }))).toMatchObject({ timeout_s: null, memory_mib: null, cpus: 1.5 })
+  expect([limitsText(of({})), limitsText(of({ timeout_s: "30", memory_mib: "512" }))]).toEqual(["none", "30 s, 512 MiB"])
+  expect(sameDraft(of({}), of({ timeout_s: "x" }))).toBe(false)      // a text that is wrong is a change all the same
+})
+
+test("the model's line and call are as the server writes them", () => {
+  const d = draftOf(own())
+  expect(promptLine(d)).toBe("- internal_price (symbol: string, ticker, such as NVDA; days: integer (7, 30, 90), optional, how many days back): The closing prices of a share. Use it when the user asks what a share cost.")
+  expect(promptLine({ ...d, params: [] })).toContain("(no args)")
+  expect(JSON.parse(exampleCall(d, { days: "30" }))).toEqual({ id: "a", tool: "internal_price", args: { symbol: "…", days: 30 } })
+})
+
+test("a draft can be read at every point while it is written, and only grows", () => {
+  const whole = { name: "internal_x", description: 'Says "hi"\n', kind: "system", params: [{ name: "a", type: "integer", required: false }], code: 'def run(a: int = 1):\n    return "é\\n"\n' }, json = JSON.stringify(whole).replace("é", "\\u00e9")
+  let code = 0
+  for (let n = 1; n <= json.length; n++) {
+    const got = soFar(json.slice(0, n))
+    if (!got) continue
+    const d = coming(draftOf(), got)
+    expect(whole.code.startsWith(d.code)).toBe(true)
+    expect(d.code.length).toBeGreaterThanOrEqual(code)
+    code = d.code.length
+  }
+  expect(coming(draftOf(), soFar(json)!)).toMatchObject({ name: "x", kind: "system", code: whole.code, params: [{ name: "a", type: "integer", required: false }] })
 })

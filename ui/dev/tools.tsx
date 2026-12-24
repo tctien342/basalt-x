@@ -1,7 +1,8 @@
 /**
  * The Tools page and the alias form on a made-up server: http://localhost:5180/dev/tools.html#/tools and #/models/aliases/m-trader
- * Only `index.html` is built, so this page is never shipped. `theme=light`; `slow=2000`: every answer takes so many ms; `broken`: a try fails.
- * The assistant runs too, with a script instead of a model: what it is asked is answered with the next of the calls in `SAYS`.
+ * Only `index.html` is built, so this page is never shipped. `theme=light`; `slow=2000`: every answer takes so many ms; `broken`: a try fails until the
+ * assistant has repaired the tool; `try=8000`: a try takes so long; `away`: the engine has no model; `nosystem`: no System tools.
+ * The assistant runs too, with a script instead of a model (`SAYS`), written out bit by bit as a model would.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -14,19 +15,53 @@ const query = new URLSearchParams(location.search), theme = query.get("theme") ?
 document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 
-const server = toolsServer(undefined, query.has("broken") ? () => ({ ok: false, result: null, stdout: "asked for 7 days\n", error: "RuntimeError: curl: (6) Could not resolve host: prices.example", line: 7, ms: 1204 }) : undefined)
+const server = toolsServer(undefined, (body) => (/releases/.test(String(body.code)) ? RELEASE(String(body.code)) : query.has("broken") && !String(body.code).includes("timeout=20") ? { ok: false, result: null, stdout: "asked for 7 days\n", error: "RuntimeError: curl: (6) Could not resolve host: prices.example", line: 7, ms: 1204 } : { ok: true, result: [{ day: "2026-12-23", close: 188.4 }], stdout: "asked for 7 days\n", error: null, line: null, ms: 388 }))
 const alias = (name: string, over: object = {}) => ({ name, adapters: [], weights: {}, display: "", purpose: "", about: "", instructions: "", skills: [], status: "live", looped: false, routing_mode: "explicit", served: true, protected: null, tools: server.aliases[name], ...over })
 const ALIASES = [alias("m-base", { protected: "the model's base alias" }), alias("m-trader", { display: "Trader", purpose: "Questions about shares" }), alias("m-writer", { notes: false })]
-const SAYS: [string, object][] = [["tool_read", {}], ["tool_write", { old: "timeout=10", new: "timeout=20", description: "The closing prices of a share, newest first. Use it when the user asks what a share cost." }], ["tool_try", { args: { symbol: "NVDA", days: 7 } }], ["tool_save", {}]]
-let turn = 0
+const CODE = (at: string) => `import requests
+
+
+def run(project: str):
+    answer = requests.get(f"https://api.github.com/repos/{project}/releases/${at}", timeout=20)
+    answer.raise_for_status()
+    newest = answer.json()
+    return {
+        "version": newest["tag_name"],
+        "date": newest["published_at"][:10],
+        "changes": newest["body"],
+    }
+`
+const RELEASE = (code: string) => (code.includes("releases/latest") ? { ok: true, result: { version: "v1.30.0", date: "2026-12-18", changes: "- Faster start\n- Two fixes" }, stdout: "", error: null, line: null, ms: 640 }
+  : { ok: false, result: null, stdout: "", error: "HTTPError: 404 Client Error: Not Found for url: https://api.github.com/repos/ziglang/zig/releases/newest", line: 6, ms: 512 })
+type Say = [string, object] | string
+/** By what the user asked: a new tool, a repair, anything else. */
+const SAYS: Record<"write" | "repair" | "other", Say[]> = {
+  write: [["tool_read", {}], ["tool_write", { name: "github_release", label: "Newest release", description: "Gives the newest release of a GitHub project: its version, date and what changed. Use it when the user asks what is new in a project.", kind: "system",
+    params: [{ name: "project", type: "string", about: "owner and name, such as ziglang/zig" }], code: CODE(query.has("broken") ? "newest" : "latest") }], "The tool asks GitHub for the newest release of a project. Try it with a project of yours, such as `ziglang/zig`."],
+  repair: [["tool_read", {}], ["tool_write", { old: "/releases/newest", new: "/releases/latest" }], "GitHub has no address `newest`: it is called `latest`. I corrected that; try it again."],
+  other: [["tool_read", {}], ["tool_write", { old: "timeout=10", new: "timeout=20", description: "The closing prices of a share, newest first. Use it when the user asks what a share cost." }], ["tool_try", { args: { symbol: "NVDA", days: 7 } }], ["tool_save", {}], "The tool now waits longer for the server, and it is saved."],
+}
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname: path, search } = new URL(input instanceof Request ? input.url : String(input), location.href), method = init?.method ?? "GET", body = typeof init?.body === "string" ? JSON.parse(init.body) : {}
-  const stream = (lines: unknown[]) => new Response(lines.map((l) => `data: ${JSON.stringify(l)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } })
-  if (path === "/api/state/stream") return stream([world("idle", "run", 0).frame])
+  /** Stays open, and comes in pieces when there is a pause between them. */
+  const flow = (lines: unknown[], pause: number, stay = false) => new Response(new ReadableStream({
+    async start(c) {
+      let over = false
+      init?.signal?.addEventListener("abort", () => { over = true; try { c.error(new DOMException("stopped", "AbortError")) } catch { /* it was at its end */ } })
+      for (const l of lines) { if (over) return; c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(l)}\n\n`)); if (pause) await new Promise((r) => setTimeout(r, pause)) }
+      if (!stay && !over) c.close()
+    },
+  }), { headers: { "Content-Type": "text/event-stream" } })
+  if (path === "/api/state/stream") { const { frame } = world("idle", "run", 0); return flow([query.has("away") ? { ...frame, live: { ...frame.live, state: "unloaded" } } : frame], 0, true) }
   if (slow) await new Promise((r) => setTimeout(r, slow))
-  if (path.startsWith("/v1/tools")) { const got = server.answer(method, path + search, body); return json(got.body, got.status) }
+  if (path === "/v1/tools/try" && query.has("try")) await new Promise((r, no) => { setTimeout(r, Number(query.get("try"))); init?.signal?.addEventListener("abort", () => no(new DOMException("stopped", "AbortError"))) })
+  if (path.startsWith("/v1/tools")) {
+    const got = server.answer(method, path + search, body)
+    if (query.has("nosystem") && path === "/v1/tools") Object.assign(got.body as object, { system: { ready: false, why: "the user basalt-tools is missing: run serve/tools_user.sh on the machine", user: "basalt-tools" } })
+    return json(got.body, got.status)
+  }
   if (path === "/v1/lora/aliases/validate") return json({ errors: [], warnings: [] })
   if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES })
   if (path === "/v1/lora") return json({ adapters: [], operation: null, engine_up: true, checked_at: null })
@@ -35,8 +70,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.startsWith("/v1/lora/aliases/") && method === "POST") { const row = ALIASES.find((a) => a.name === decodeURIComponent(path.split("/").pop()!))!; Object.assign(row, body); server.aliases[row.name] = body.tools ?? {}; return json({ alias: row }) }
   if (path === "/v1/models") return json({ data: [{ id: "m-base" }] })
   if (path === "/v1/chat/completions") {
-    const next = SAYS[turn++]
-    return stream([next ? { choices: [{ delta: { tool_calls: [{ index: 0, id: `c${turn}`, function: { name: next[0], arguments: JSON.stringify(next[1]) } }] }, finish_reason: "tool_calls" }] } : { choices: [{ delta: { content: "The tool now waits longer for the server, and it is saved." }, finish_reason: "stop" }] }])
+    const messages = body.messages as { role: string; content: string }[], at = messages.findLastIndex((m) => m.role === "user"), asked = messages[at].content
+    const nth = messages.slice(at).filter((m) => m.role === "assistant").length, says = SAYS[asked.startsWith("Write this tool") ? "write" : asked.startsWith("The last try failed") ? "repair" : "other"], next = says[Math.min(nth, says.length - 1)]
+    const bits = (text: string) => text.match(/[\s\S]{1,6}/g) ?? []
+    if (typeof next === "string") return flow([...bits(next).map((content) => ({ choices: [{ delta: { content } }] })), { choices: [{ delta: {}, finish_reason: "stop" }] }], 15)
+    return flow([...Array.from({ length: 12 }, () => ({ choices: [{ delta: { reasoning_content: "Which address answers this? " } }] })), { choices: [{ delta: { tool_calls: [{ index: 0, id: `c${at} ${nth}`, function: { name: next[0], arguments: "" } }] } }] },
+      ...bits(JSON.stringify(next[1])).map((text) => ({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: text } }] } }] })), { choices: [{ delta: {}, finish_reason: "tool_calls" }] }], 30)
   }
   return json({}, path.startsWith("/v1/") || path.startsWith("/api/") ? 404 : 200)
 }) as typeof fetch

@@ -24,12 +24,12 @@ export const BUILTIN: Tool[] = [
 ]
 export const own = (over: Partial<Tool> = {}): Tool => ({
   name: "internal_price", label: "Price history", about: "", kind: "system", available: true, why: null, enabled: true, default: false, aliases: [], leaves: false,
-  description: "The closing prices of a share. Use it when the user asks what a share cost.", code: PRICE, timeout_s: 15, rev: 3, updated: now() - 7200, last: { at: now() - 340, ok: true, ms: 412 },
+  description: "The closing prices of a share. Use it when the user asks what a share cost.", code: PRICE, timeout_s: 15, memory_mib: null, cpus: null, rev: 3, updated: now() - 7200, last: { at: now() - 340, ok: true, ms: 412 },
   params: [{ name: "symbol", type: "string", about: "ticker, such as NVDA", required: true, choices: null }, { name: "days", type: "integer", about: "how many days back", required: false, choices: [7, 30, 90] }], ...over,
 })
 export const OWN: Tool[] = [
   own(),
-  own({ name: "internal_slug", label: "Slug", kind: "sandbox", description: "Turns a title into the address part of a page.", rev: 1, updated: now() - 86_400 * 3, last: null, params: [{ name: "title", type: "string", about: "", required: true, choices: null }],
+  own({ name: "internal_slug", label: "Slug", kind: "sandbox", description: "Turns a title into the address part of a page.", timeout_s: null, rev: 1, updated: now() - 86_400 * 3, last: null, params: [{ name: "title", type: "string", about: "", required: true, choices: null }],
     code: 'import re\n\n\ndef run(title):\n    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")\n' }),
 ]
 const RUNS: Run[] = [
@@ -46,7 +46,7 @@ export interface Answer { status: number; body: unknown }
 export function toolsServer(tools: Tool[] = [...OWN, ...BUILTIN], attempt?: (body: Record<string, unknown>) => Tried) {
   let list = tools.map((t) => ({ ...t }))
   const aliases = structuredClone(ALIAS_TOOLS), versions = new Map<string, Version[]>()
-  const version = (t: Tool, rev: number, over: Partial<Version> = {}): Version => ({ rev, at: t.updated ?? now(), label: t.label, description: t.description, kind: t.kind as Version["kind"], params: t.params, code: t.code, timeout_s: t.timeout_s, ...over })
+  const version = (t: Tool, rev: number, over: Partial<Version> = {}): Version => ({ rev, at: t.updated ?? now(), label: t.label, description: t.description, kind: t.kind as Version["kind"], params: t.params, code: t.code, timeout_s: t.timeout_s, memory_mib: t.memory_mib, cpus: t.cpus, ...over })
   for (const t of list) if (t.kind !== "builtin") versions.set(t.name, Array.from({ length: t.rev ?? 1 }, (_, i) => version(t, (t.rev ?? 1) - i, i ? { at: (t.updated ?? 0) - i * 5000, timeout_s: 15 - i, code: t.code!.replace("timeout=10", `timeout=${10 - i}`) } : {})))
   const shown = (t: Tool): Tool => ({ ...t, aliases: Object.keys(aliases).filter((a) => t.available && t.enabled && (aliases[a][t.name] ?? t.default)) })
   const refuse = (status: number, message: string, more: object = {}): Answer => ({ status, body: { error: { message }, ...more } })
@@ -60,7 +60,7 @@ export function toolsServer(tools: Tool[] = [...OWN, ...BUILTIN], attempt?: (bod
     aliases,
     answer(method: string, address: string, body: Record<string, any> = {}): Answer {
       const [path, query] = address.split("?"), [name, verb] = path.replace(/^\/v1\/tools\/?/, "").split("/").map(decodeURIComponent), t = list.find((x) => x.name === name)
-      if (!name) return { status: 200, body: { available: true, tools: list.map(shown), limits: { tools: 32, timeout_s: 60, sandbox_timeout_s: 20 }, system: { ready: true, why: null, user: "basalt-tools" } } }
+      if (!name) return { status: 200, body: { available: true, tools: list.map(shown), limits: { tools: 32, timeout_s: 86_400, memory_mib: 1_048_576, cpus: 1024 }, system: { ready: true, why: null, user: "basalt-tools" } } }
       if (name === "runs") { const of = new URLSearchParams(query).get("name"); return { status: 200, body: { runs: RUNS.filter((r) => !of || r.name === of) } } }
       if (name === "try") return { status: 200, body: attempt?.(body) ?? { ok: true, result: [{ day: "2026-12-23", close: 188.4 }], stdout: "asked for 7 days\n", error: null, line: null, ms: 388 } }
       if (verb === "history") return versions.has(name) ? { status: 200, body: { versions: versions.get(name) } } : refuse(404, "no such tool")

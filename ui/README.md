@@ -12,7 +12,7 @@ Read [DESIGN.md](DESIGN.md) before changing anything visible.
   A list with the same key twice fails its test (`src/test-setup.ts`): in the browser, rows that are gone would stay on the page.
 - The training on the Overview, without a trainer: `/dev/show.html?play=lora|pack|beside|chat|idle&at=start|run|late|paused|back|cycle|end|failed|stopped`
   on the same preview (`dev/engine.ts` makes the answers up). It also tells what a frame of the picture costs the graphics card. Never built or shipped.
-- The Tools page and the tools of an alias, on a made-up server: `/dev/tools.html#/tools`, `#/models/aliases/m-trader` (`?theme=light`, `?slow=2000`, `?broken`; `dev/tools-server.ts`). Nothing reaches the engine.
+- The Tools page and the tools of an alias, on a made-up server: `/dev/tools.html#/tools`, `#/models/aliases/m-trader` (`?theme=light`, `?slow=2000`, `?try=8000`, `?broken`, `?away`, `?nosystem`: see `dev/tools.tsx`; `dev/tools-server.ts`), with an assistant that follows a script. Nothing reaches the engine.
 - When the engine is idle there is little to see: send it a few requests to look at the matrix, the waves and the charts.
 
 ## Ship it
