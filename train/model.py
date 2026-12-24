@@ -92,6 +92,7 @@ def gated_delta(q, k, v, g, beta, chunk: int = GDN_CHUNK) -> torch.Tensor:
     """The gated delta rule S_t = S_{t-1} exp(g_t) (I - beta_t k_t k_t^T) + beta_t k_t v_t^T, o_t = q_t S_t, over [B, H, T, D] f32
     inputs (g, beta [B, H, T]) from a zero state. Within a chunk the updates are one triangular solve; the state goes from chunk to chunk."""
     T = q.shape[2]
+    chunk = min(chunk, T)                              # hundreds of bare names of a few tokens: padded to a chunk they would fill the card
     pad = -T % chunk
     if pad:
         q, k, v = (F.pad(x, (0, 0, 0, pad)) for x in (q, k, v))
