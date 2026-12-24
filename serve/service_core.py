@@ -10,6 +10,7 @@ from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
 from serve.engine_settings import EngineSettings
 from serve.helper import Helper
+from serve.system_tools import Tools
 from serve.web_tools import WebTools
 from serve.engine.mock import Engine
 from serve.background import Background
@@ -501,6 +502,7 @@ class ServiceCore:
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
         self.mini_tools_helper = False                   # --mini-tools-helper: thinking replies get internal_mini_batch
         self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
+        self.system_tools = Tools()                      # which internal_ tools an alias has, and those made here (serve/system_tools.py); the server gives it its file
         self.warm = None                                 # reads the server's own part of the prompt ahead (serve/warm.py)
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
         self.engine_settings = EngineSettings()          # the live settings; the server gives it its overrides file

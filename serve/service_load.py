@@ -326,10 +326,8 @@ class ServiceLoad:
             return None
         spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
         if mini and isinstance(spec, dict) and spec.get("tools"):
-            skills = self.alias_skills_requested()
-            spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.uses_notes(),
-                                                                          skills=skills, search=self.notes_searched())[1]],
-                                tool_choice, raw_tools, response_format)
+            batch = self.batch_tool(mini == "python")
+            spec = grammar_spec(self.grammar, [*tools, *([batch[1]] if batch else [])], tool_choice, raw_tools, response_format)
         return spec
 
     EMBED_ROWS = 256     # the most token rows one EMB call computes (the engine refuses a call over it; kEmbedMaxRows)
@@ -371,10 +369,10 @@ class ServiceLoad:
         """Whether the request gets the private internal_mini_batch helper (serve/mini_batch.py; old engine_mini_batch
         accepted too): the server runs with --mini-tools-helper and the reply thinks, with tool choice auto, no
         structured output and no grammar of the request's own. A client tool whose name starts with internal_ is kept
-        untouched and logs a warning; if it takes the helper's own name the helper is off for this request. The answer
-        is False, True (internal_calculate, internal_datetime, internal_regex, internal_context) or "python" (also
-        internal_python: the server has a usable sandbox and the client's own tools, `raw_tools` as it sent them,
-        include none that runs code)."""
+        untouched and logs a warning; if it takes the helper's own name the helper is off for this request, and so it is for
+        an alias that has none of the tools (`batch_tool`). The answer is False, True or "python" (also internal_python, for an
+        alias that has it: the server has a usable sandbox and the client's own tools, `raw_tools` as it sent them, include
+        none that runs code)."""
         if not self.mini_tools_helper or not self.takes_notes(tool_choice, response_format, own_grammar):
             return False
         if not self.thinking_on(self.minimal_off(self.thinking_kwargs(kwargs))):
@@ -390,8 +388,8 @@ class ServiceLoad:
             if mini_batch.TOOL_NAME in internal or mini_batch.OLD_TOOL_NAME in internal:
                 return False       # the client owns the helper's function name: no private helper this request
         if self.mini_sandbox is not None and not mini_batch.client_runs_code(tools if raw_tools is None else raw_tools):
-            return "python"
-        return True
+            return "python" if self.batch_tool(True) else False
+        return bool(self.batch_tool(False))
 
     def load(self):
         """Start the engine if unloaded (POST /load and every generation request); may raise GpuBusy."""

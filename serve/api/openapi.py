@@ -253,6 +253,19 @@ def _schemas() -> dict:
         "ControlRequest": {"type": "object", "properties": {
             "model": {"type": "string", "description": "the model the control names; one loaded: any name"}},
             "additionalProperties": True},
+        "ToolParam": {"type": "object", "required": ["name", "type"], "properties": {
+            "name": {"type": "string"}, "type": {"type": "string", "enum": ["string", "integer", "number", "boolean"]}, "about": {"type": "string"},
+            "required": {"type": "boolean", "default": True}, "choices": {"type": ["array", "null"], "items": {}}}},
+        "ServerTool": {"type": "object", "description": "a built-in tool takes enabled and default only", "properties": {
+            "enabled": {"type": "boolean"}, "default": {"type": "boolean", "description": "what an alias that says nothing gets"},
+            "label": {"type": "string"}, "about": {"type": "string"}, "description": {"type": "string", "description": "what the model reads"},
+            "kind": {"type": "string", "enum": ["sandbox", "system"]}, "params": {"type": "array", "items": _ref("ToolParam")},
+            "code": {"type": "string", "description": "a function run(...) with the params as keyword arguments"},
+            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 30}, "rev": {"type": "integer", "description": "of the entry it was made from; none for a new tool"}}},
+        "ToolVersion": {"type": "object", "required": ["rev"], "properties": {"rev": {"type": "integer"}}},
+        "ToolTry": {"type": "object", "required": ["kind", "code"], "properties": {
+            "kind": {"type": "string", "enum": ["sandbox", "system"]}, "code": {"type": "string"}, "params": {"type": "array", "items": _ref("ToolParam")},
+            "args": {"type": "object"}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 30}}},
         "Health": {"type": "object", "properties": {
             "status": {"type": "string"}, "model": {"type": "string"}, "max_context": {"type": "integer"},
             "images": {"type": "boolean"}, "api_key": {"type": "boolean"}, "loaded": {"type": "boolean"},
@@ -269,6 +282,13 @@ def _paths() -> dict:
         if extra:
             out.update(extra)
         return out
+
+    def tool(op, desc, req=None, params=("name",), body="the answer", more=("404",)):
+        """An operation of the Tools page (serve/api/tools.py)."""
+        where = [{"name": n, "in": "path", "required": True, "schema": {"type": "string"}} for n in params]
+        return {"tags": ["Tools"], "summary": desc, "operationId": op, **({"parameters": where} if where else {}),
+                **({"requestBody": {"required": True, "content": {"application/json": {"schema": _ref(req)}}}} if req else {}),
+                "responses": {"200": {"description": body}, **{code: _err() for code in ("401", *more)}}}
 
     return {
         "/v1/chat/completions": {"post": post(
@@ -340,6 +360,16 @@ def _paths() -> dict:
         "/v1/cache/clear": {"post": post("Control", "clearCache", "empty the conversation cache", "ControlRequest")},
         "/v1/answer_now": {"post": post("Control", "answerNow", "end a running reply's thinking and answer",
                                         "ControlRequest")},
+        "/v1/tools": {"get": tool("listTools", "the server's own internal_ tools, built in and made here", params=(), more=(), body="{available, tools, limits, system}")},
+        "/v1/tools/{name}": {
+            "put": tool("saveTool", "switch a built-in tool, or make or change one", "ServerTool", body="{tool}", more=("400", "409")),
+            "delete": tool("deleteTool", "delete a tool made here; its versions stay for a restore", body="{deleted, rev}", more=("400", "404"))},
+        "/v1/tools/{name}/history": {"get": tool("toolHistory", "the kept versions of a tool, the newest first", body="{versions}")},
+        "/v1/tools/{name}/restore": {"post": tool("restoreTool", "bring a version back as a new one", "ToolVersion", body="{tool}", more=("400", "404"))},
+        "/v1/tools/try": {"post": tool("tryTool", "run a tool's code that is not saved", "ToolTry", (), "{ok, result, stdout, error, line, ms}", ("400",))},
+        "/v1/tools/runs": {"get": {**tool("toolRuns", "the last runs since the start, the newest first", params=(), body="{runs}", more=("400",)), "parameters": [
+            {"name": "name", "in": "query", "schema": {"type": "string"}},
+            {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}]}},
         "/api/v1/generate": {"post": post("Compat", "koboldGenerate", "llama.cpp's generate", "KoboldRequest")},
         "/api/extra/generate/stream": {"post": post(
             "Compat", "koboldGenerateStream", "llama.cpp's streamed generate", "KoboldRequest")},
@@ -360,7 +390,7 @@ def spec(version: str | None = None) -> dict:
         "servers": [{"url": "./"}],   # the document's own place: a proxy prefix keeps every API call under it
         "security": [{"bearerAuth": []}, {"apiKey": []}],
         "tags": [{"name": t} for t in ("Chat", "Messages", "Responses", "Models", "Tokenization", "Server",
-                                       "Control", "Compat")],
+                                       "Control", "Tools", "Compat")],
         "paths": _paths(),
         "components": {"schemas": _schemas(), "securitySchemes": {
             "bearerAuth": {"type": "http", "scheme": "bearer", "description": "`--api-key KEY`"},

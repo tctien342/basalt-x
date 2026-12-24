@@ -1,0 +1,185 @@
+"""Runs the server's own tools (serve/system_tools.py): Python code with a function `run(...)`, in the jail of serve/sandbox.py (kind "sandbox") or, by
+`HostRunner`, with the machine's commands, network and files as the user `basalt-tools` sees them (kind "system"). That user has no login, no groups and a home
+of its own; `serve/tools_user.sh` makes it. Every run is a process scope of its own with limits for memory, CPU, tasks and time, and is ended as a whole.
+Nothing of the server's environment reaches it. More rights exist only where root wrote them into SUDOERS on the machine; no route writes that file.
+Stdlib only."""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import pwd
+import resource
+import secrets
+import shutil
+import signal
+import subprocess
+import threading
+import time
+
+from serve.sandbox import Sandbox, _drain, _Keep
+
+USER = "basalt-tools"
+SETUP = "serve/tools_user.sh"
+SUDOERS = "/etc/sudoers.d/basalt-tools"     # absent by default
+MEM_MIB, TASKS, CPUS, CONCURRENCY = 1024, 64, 2, 4
+FILE_MIB = 64
+AGAIN_S = 30.0                              # so long a failed trial run counts
+RESULT_MIN = 256
+ENDED = "the server ended it: the reply is over"
+
+# The script of a run. What the tool and its commands print goes to stderr, the log; stdout gets one line of JSON and then the result, cut to `keep` bytes.
+_HARNESS = '''import json, os, subprocess, sys, traceback
+class Done:
+    def __init__(self, out, err, code):
+        self.out, self.err, self.code = out, err, code
+    def __str__(self):
+        return self.out
+def sh(cmd, timeout=None):
+    got = subprocess.run(list(cmd) if isinstance(cmd, (list, tuple)) else ["/bin/bash", "-c", cmd], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=timeout)
+    return Done(got.stdout, got.stderr, got.returncode)
+def main(code, args, keep, shell):
+    to = os.dup(1)
+    os.dup2(2, 1)
+    space, text = {"__name__": "__tool__", **({"sh": sh} if shell else {})}, b""
+    try:
+        exec(compile(code, "<tool>", "exec"), space)
+        if not callable(space.get("run")):
+            raise NameError("the code has no function run(...)")
+        got = space["run"](**args)
+        head = {"json": not isinstance(got, str), "cut": 0}
+        text = (got if isinstance(got, str) else json.dumps(got, ensure_ascii=False, allow_nan=False)).encode("utf-8", "replace")
+        if len(text) > keep:
+            head["cut"], half = len(text) - keep, keep // 2
+            text = text[:half].decode("utf-8", "ignore").encode() + f"\\n… {head['cut']} bytes cut …\\n".encode() + text[-half:].decode("utf-8", "ignore").encode()
+    except BaseException as exc:
+        traceback.print_exc()
+        lines = [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == "<tool>"]
+        if isinstance(exc, SyntaxError) and exc.filename == "<tool>":
+            lines.append(exc.lineno)
+        head = {"error": f"{type(exc).__name__}: {exc.msg if isinstance(exc, SyntaxError) else exc}"[:200], "line": lines[-1] if lines else None}
+    for stream in (sys.stdout, sys.stderr):
+        stream.flush()
+    with os.fdopen(to, "wb") as out:
+        out.write(json.dumps(head).encode() + b"\\n" + text)
+    os._exit(0)
+'''
+
+
+def script(code: str, args: dict, keep: int, shell: bool) -> str:
+    return f"{_HARNESS}main({code!r}, {args!r}, {keep}, {shell})\n"
+
+
+def run_tool(runner, code: str, args: dict, timeout: float, stop: threading.Event | None = None) -> dict:
+    """`run(**args)` of `code` by `runner`, a Sandbox or HostRunner -> {"ok", "result", "stdout": what it printed, "error", "line", "ms", "cut": bytes left out}."""
+    host = isinstance(runner, HostRunner)
+    text = script(code, args, max(RESULT_MIN, getattr(runner, "stdout_cap", 4096) - 512), host)
+    got = runner.run(text, timeout, stop) if host else runner.run(text, timeout=timeout)
+    first, _, rest = (got.get("stdout") or "").partition("\n")
+    try:
+        head = json.loads(first)
+        result = json.loads(rest) if head.get("json") and not head["cut"] else rest
+    except (ValueError, AttributeError, KeyError):
+        head, result = {}, None
+    error = head.get("error") or got.get("error") or (None if head else "it ended without a result")
+    return {"ok": error is None, "result": result if error is None else None, "stdout": (got.get("stderr") or "").strip(), "error": error, "line": head.get("line"),
+            "ms": got.get("ms") or 0, "cut": head.get("cut") or 0}
+
+
+class HostRunner(Sandbox):
+    """`prefix`: the command that a run is started with in place of the scope and the change of user, for tests."""
+
+    def __init__(self, prefix: list[str] | None = None, home: str | None = None):
+        super().__init__(mem_mib=MEM_MIB, tmp_mib=0, concurrency=CONCURRENCY, cpus=CPUS, stderr_cap=4096)
+        self.cpu_s = float("inf")           # the scope's share and the time limit hold it, not a sum of seconds
+        self.prefix, self.home, self._tried = prefix, home, float("-inf")
+
+    def problem(self) -> str | None:
+        """Why no such tool can run now. A machine that was set up since is noticed without a restart."""
+        with self._lock:
+            if self._checked and (self._problem is None or time.monotonic() - self._tried < AGAIN_S):
+                return self._problem
+            self._problem = self._check()
+            self._checked, self._tried = True, time.monotonic()
+            return self._problem
+
+    def _check(self) -> str | None:
+        if self.prefix is None:
+            if os.geteuid() != 0:
+                return f"the server does not run as root, so it cannot become the user {USER}"
+            for tool in ("systemd-run", "systemctl", "setpriv"):
+                if not shutil.which(tool):
+                    return f"{tool} is missing on this machine"
+            try:
+                self.home = pwd.getpwnam(USER).pw_dir
+            except KeyError:
+                return f"the user {USER} is missing: run {SETUP} on the machine"
+            if not os.path.isdir(self.home):
+                return f"the home of {USER} is missing: run {SETUP} on the machine"
+        got = self._exec(script("def run(): return 2", {}, RESULT_MIN, True), 10.0)
+        return None if got["stdout"].endswith("\n2") else "a trial run failed: " + (got["error"] or got["stderr"] or "no output").strip()[:150]
+
+    def run(self, code: str, timeout: float | None = None, stop: threading.Event | None = None) -> dict:
+        began, wall = time.monotonic(), float(timeout or self.wall_s)
+        if not self._sem.acquire(timeout=max(0.0, wall - 1)):
+            return self._fail("too many tools run at once; try again")
+        try:
+            return self._exec(code, max(1.0, wall - (time.monotonic() - began)), stop)
+        finally:
+            self._sem.release()
+
+    def _start(self, unit: str, wall: float) -> list[str]:
+        if self.prefix is not None:
+            return self.prefix
+        limits = (f"MemoryMax={MEM_MIB}M", "MemorySwapMax=0", f"CPUQuota={100 * CPUS}%", f"TasksMax={TASKS}", f"RuntimeMaxSec={int(wall) + 5}")
+        return ["systemd-run", "--scope", "--quiet", "--collect", f"--unit={unit}", *(w for x in limits for w in ("-p", x)), "--",
+                "setpriv", f"--reuid={USER}", f"--regid={USER}", "--clear-groups", *([] if os.path.exists(SUDOERS) else ["--no-new-privs"]), "--"]
+
+    def _limits(self) -> None:
+        os.umask(0o077)
+        for res, most in ((resource.RLIMIT_FSIZE, FILE_MIB << 20), (resource.RLIMIT_NOFILE, 256), (resource.RLIMIT_CORE, 0)):
+            resource.setrlimit(res, (most, most))
+
+    def _end(self, proc, unit: str) -> None:
+        """Everything of the run: its process group, and what left the group but not the scope."""
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        if self.prefix is None:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(["systemctl", "kill", "--signal=SIGKILL", f"{unit}.scope"], capture_output=True, timeout=5, env=self._host_env())
+        proc.wait()
+
+    def _exec(self, code: str, wall: float, stop: threading.Event | None = None) -> dict:
+        unit, data = f"basalt-tool-{secrets.token_hex(6)}", code.encode("utf-8", errors="replace")
+        env = {**self._host_env(), "HOME": self.home or "/", "USER": USER, "LOGNAME": USER, "SHELL": "/bin/bash", "PYTHONDONTWRITEBYTECODE": "1"}
+        rfd, wfd = os.pipe()
+        try:
+            with os.fdopen(wfd, "wb", buffering=0) as pipe:
+                fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, max(len(data), 4096))      # the whole script fits: the write never blocks
+                pipe.write(data)
+            began = time.monotonic()
+            proc = subprocess.Popen([*self._start(unit, wall), "/usr/bin/python3", "-s", "-P", "-X", "utf8", "-"], stdin=rfd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    start_new_session=True, preexec_fn=self._limits, cwd=self.home or "/", env=env)
+        except OSError as exc:
+            return self._fail(f"it could not be started: {exc}"[:200])
+        finally:
+            os.close(rfd)
+        out, err = _Keep(self.stdout_cap), _Keep(4 * self.stderr_cap)
+        readers = [threading.Thread(target=_drain, args=(s.fileno(), k), daemon=True) for s, k in ((proc.stdout, out), (proc.stderr, err))]
+        for t in readers:
+            t.start()
+        late = stopped = False
+        while proc.poll() is None and not late and not stopped:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=min(0.1, max(0.01, began + wall - time.monotonic())))
+            late, stopped = time.monotonic() >= began + wall, stop is not None and stop.is_set()
+        cut_off = proc.poll() is None
+        elapsed = time.monotonic() - began
+        self._end(proc, unit)
+        for t in readers:
+            t.join(2)
+        proc.stdout.close()
+        proc.stderr.close()
+        got = self._result(proc.returncode, out, err, cut_off and late, elapsed)
+        return {**got, "ok": False, "error": ENDED} if cut_off and not late else got
