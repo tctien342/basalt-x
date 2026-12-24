@@ -111,15 +111,12 @@ def gated_delta(q, k, v, g, beta, chunk: int = GDN_CHUNK) -> torch.Tensor:
     q = q * total.exp()[..., None]
     k = k * (total[..., -1:] - total).exp()[..., None]
     keep = total[..., -1].exp()[..., None, None]
-    state, out = None, []
-    for a_new, a_old, a_in, a_q, a_k, a_keep in zip(*(x.unbind(2) for x in (new, old, inner, q, k, keep))):
-        if state is None:
-            out.append(a_in @ a_new)
-            state = a_k.mT @ a_new
-            continue
-        upd = a_new - a_old @ state
-        out.append(a_q @ state + a_in @ upd)
-        state = state * a_keep + a_k.mT @ upd
+    state, out, last = None, [], new.shape[2] - 1
+    for i, (a_new, a_old, a_in, a_q, a_k, a_keep) in enumerate(zip(*(x.unbind(2) for x in (new, old, inner, q, k, keep)))):
+        upd = a_new if state is None else a_new - a_old @ state
+        out.append(a_in @ upd if state is None else a_q @ state + a_in @ upd)
+        if i < last:                                    # nothing reads the last one, and a row's costs as much as 128 of its tokens
+            state = a_k.mT @ upd if state is None else state * a_keep + a_k.mT @ upd
     return torch.stack(out, 2).flatten(2, 3)[:, :, :T]
 
 

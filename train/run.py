@@ -29,7 +29,7 @@ from safetensors.torch import load_file, save_file
 
 from train.data import Chat, Rows, collate, load_rows, plan
 from train.lora import Lora
-from train.model import ONE_CARD, FlashNext, Interrupted
+from train.model import GDN_CHUNK, ONE_CARD, FlashNext, Interrupted
 from train.pack import Pack
 from train.ple import GROUP, PleRows
 
@@ -471,7 +471,7 @@ def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device])
     torch.cuda.empty_cache()
     free = [torch.cuda.mem_get_info(d)[0] for d in devices]
     share = share_tokens(c["batch_tokens"], c["max_len"], len(devices))
-    for tokens in (c["max_len"], min(256, c["max_len"])):
+    for tokens in {min(t, c["max_len"]) for t in (c["max_len"], 256, GDN_CHUNK + 1)}:     # the last: rows padded to nearly twice their length
         model.rehearse(share // tokens, tokens)
     need = [a - torch.cuda.mem_get_info(d)[0] + more                              # PyTorch keeps what the rehearsal took
             for a, d, more in zip(free, devices, lora.room(model.devices))]
