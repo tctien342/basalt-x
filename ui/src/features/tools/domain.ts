@@ -50,8 +50,8 @@ export const FINDS: Record<Kind, string> = {
 }
 export const FINDS_ALL: Record<Kind, string> = {
   sandbox: "Python with its standard library, numpy, sympy and mpmath. No network, no files, no sh().",
-  system: "Python with its standard library, requests and yaml, the network, and sh(cmd, timeout=None): cmd is a list (use one whenever a parameter goes into it) or a line for bash; it returns an object with out, err and code and does not raise when a command fails, so check code. " +
-    "Programs: fetch URL (a web page as Markdown; --raw for the page itself), curl, wget, git, jq, rg, ffmpeg, node, npm, npx, bun, bunx, uv, uvx, and python, another Python than the one run() is in, which has requests, httpx, beautifulsoup4, lxml, trafilatura and pyyaml: sh([\"python\", \"-c\", code, argument]).",
+  system: "Python with its standard library and requests, httpx, bs4, lxml, trafilatura and yaml, the network, and sh(cmd, timeout=None): cmd is a list (use one whenever a parameter goes into it) or a line for bash; it returns an object with out, err and code and does not raise when a command fails, so check code. " +
+    "Programs: fetch URL (a web page as Markdown; --raw for the page itself), curl, wget, git, jq, rg, ffmpeg, node, npm, npx, bun, bunx, uv, uvx, and python.",
 }
 
 /* ---- the editor ---- */

@@ -25,6 +25,7 @@ USER = "basalt-tools"
 SETUP = "serve/tools_user.sh"
 SUDOERS = "/etc/sudoers.d/basalt-tools"     # absent by default
 KIT = "/opt/basalt-tools/bin"               # node, bun, uv, python with packages, fetch: serve/tools_kit.sh
+PYTHON = "/opt/basalt-tools/py/bin/python"  # what run() is in: the kit's, with its packages; without the kit the system's
 TASKS, CONCURRENCY = 256, 16                # against a tool that starts itself again and again; runs at once
 FILE_MIB = 512                              # npx, uvx and bunx load packages
 AGAIN_S = 30.0                              # so long a failed trial run counts
@@ -164,7 +165,7 @@ class HostRunner(Sandbox):
                 fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, max(len(data), 4096))      # the whole script fits: the write never blocks
                 pipe.write(data)
             began = time.monotonic()
-            proc = subprocess.Popen([*self._start(unit, wall, memory_mib, cpus), "/usr/bin/python3", "-s", "-P", "-X", "utf8", "-"], stdin=rfd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            proc = subprocess.Popen([*self._start(unit, wall, memory_mib, cpus), PYTHON if os.access(PYTHON, os.X_OK) else "/usr/bin/python3", "-s", "-P", "-X", "utf8", "-"], stdin=rfd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     start_new_session=True, preexec_fn=self._limits, cwd=self.home or "/", env=env)
         except OSError as exc:
             return self._fail(f"it could not be started: {exc}"[:200])
