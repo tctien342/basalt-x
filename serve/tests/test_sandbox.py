@@ -283,7 +283,7 @@ class Queueing(unittest.TestCase):
         sb.live = sb.most = sb.runs = 0
         lock = threading.Lock()
 
-        def fake_exec(code, wall):
+        def fake_exec(code, wall, stop=None):
             with lock:
                 sb.live, sb.runs = sb.live + 1, sb.runs + 1
                 sb.most = max(sb.most, sb.live)

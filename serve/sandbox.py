@@ -3,6 +3,7 @@
 Each run is a fresh process chain: [systemd-run --scope | taskset] -> setpriv (uid basalt-sbx, no_new_privs) -> bwrap
 (all namespaces unshared, read-only /usr + venv, size-capped tmpfs /tmp, no network, no host files) -> python -s -P (not -I: -E would drop PYTHONHASHSEED).
 The caller is expected to run as root. `Sandbox.problem()` says why the sandbox is unusable (None when usable)."""
+import contextlib
 import fcntl
 import os
 import pwd
@@ -49,6 +50,12 @@ def _drain(fd, keep):
         pass
 
 
+def _first_to_go():
+    """When the machine runs out of memory the kernel ends this process and what it starts before anything else."""
+    with contextlib.suppress(OSError), open("/proc/self/oom_score_adj", "w") as f:
+        f.write("1000")
+
+
 def _text(b):
     return bytes(b).decode("utf-8", errors="replace")
 
@@ -59,6 +66,7 @@ class Sandbox:
         self.venv, self.cpu_s, self.wall_s, self.mem_mib, self.tmp_mib = venv, cpu_s, wall_s, mem_mib, tmp_mib
         self.wait_s, self.stdout_cap, self.stderr_cap, self.max_code, self.cpus = wait_s, stdout_cap, stderr_cap, max_code, cpus
         self.background = background     # everything else on the machine goes first
+        self.concurrency = concurrency
         self._sem = threading.Semaphore(concurrency)
         self._lock = threading.Lock()
         self._checked = False
@@ -88,8 +96,8 @@ class Sandbox:
         if not os.access(os.path.join(self.venv, "bin", "python"), os.X_OK):
             return f"venv {self.venv} missing (run tools/sandbox/install.sh)"
         self.stand_in_null = not stat.S_ISCHR(os.stat("/dev/null").st_mode)
-        scope = ["systemd-run", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={self.mem_mib + self.tmp_mib}M",
-                 "-p", "MemorySwapMax=0", "-p", f"CPUQuota={100 * self.cpus}%", "-p", f"TasksMax={TASKS_MAX}", *(["-p", "CPUWeight=1"] if self.background else []), "--"]
+        scope = ["systemd-run", "--scope", "--quiet", "--collect", *(["-p", f"MemoryMax={self.mem_mib + self.tmp_mib}M"] if self.mem_mib else []),
+                 "-p", "MemorySwapMax=0", *(["-p", f"CPUQuota={100 * self.cpus:.0f}%"] if self.cpus else []), "-p", f"TasksMax={TASKS_MAX}", *(["-p", "CPUWeight=1"] if self.background else []), "--"]
         self.confinement, self._prefix = "none", []
         if shutil.which("systemd-run"):
             try:
@@ -97,8 +105,8 @@ class Sandbox:
                     self.confinement, self._prefix = "systemd-run", scope
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        if self.confinement == "none" and shutil.which("taskset"):
-            cpus = sorted(os.sched_getaffinity(0))[-self.cpus:]
+        if self.confinement == "none" and self.cpus and shutil.which("taskset"):
+            cpus = sorted(os.sched_getaffinity(0))[-max(1, int(self.cpus)):]
             self.confinement, self._prefix = "taskset", ["taskset", "-c", ",".join(map(str, cpus))]
         r = self._exec("import sys; print(1 + 1)", 10.0)
         if not r["ok"] or r["stdout"].strip() != "2":
@@ -109,8 +117,13 @@ class Sandbox:
     def _host_env():
         return {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
 
+    def limited(self, mem_mib, cpus):
+        """The same jail with these limits, None for none, and no time limit but the caller's. What else runs on the machine goes first."""
+        return Sandbox(self.venv, cpu_s=float("inf"), wall_s=None, mem_mib=mem_mib, tmp_mib=self.tmp_mib, concurrency=16, wait_s=float("inf"), stdout_cap=self.stdout_cap,
+                       stderr_cap=self.stderr_cap, max_code=self.max_code, cpus=cpus, background=True)
+
     # ---- public run ----
-    def run(self, code, timeout=None):
+    def run(self, code, timeout=None, stop=None):
         t0 = time.monotonic()
         if not code or not code.strip():
             return self._fail("empty code")
@@ -118,15 +131,24 @@ class Sandbox:
             return self._fail(f"code exceeds {self.max_code} bytes")
         # a queued run waits for a free sandbox, but never past its caller's time (less ~1 s left to run in)
         wait = self.wait_s if timeout is None else max(0.0, min(self.wait_s, timeout - 1.0))
-        if not self._sem.acquire(timeout=wait):
+        if not self._turn(wait, stop):
             return self._fail("sandbox busy: no free sandbox in time; run fewer python items at once or retry")
         try:
-            wall = self.wall_s if timeout is None else min(self.wall_s, timeout - (time.monotonic() - t0))
+            most = float("inf") if self.wall_s is None else self.wall_s
+            wall = most if timeout is None else min(most, timeout - (time.monotonic() - t0))
             if wall < 0.5:
                 return self._fail("no time budget left for python; compute directly")
-            return self._exec(code, wall)
+            return self._exec(code, wall, stop)
         finally:
             self._sem.release()
+
+    def _turn(self, wait, stop):
+        """A free place within `wait` seconds (inf: whenever), or False, also when `stop` is set first."""
+        end = time.monotonic() + wait
+        while not self._sem.acquire(timeout=max(0.0, min(end - time.monotonic(), 0.25))):
+            if time.monotonic() >= end or (stop is not None and stop.is_set()):
+                return False
+        return True
 
     def syntax(self, code):
         """serve.py_repair.check of `code` with the sandbox's own interpreter: compile-checked (never run) and, when a
@@ -158,8 +180,9 @@ class Sandbox:
     def _limits(self):
         if self.background:
             os.nice(19)
-        for res, soft, hard in ((resource.RLIMIT_CPU, self.cpu_s, self.cpu_s + 1),
-                                (resource.RLIMIT_AS, self.mem_mib << 20, self.mem_mib << 20),
+            _first_to_go()
+        for res, soft, hard in (*(((resource.RLIMIT_CPU, self.cpu_s, self.cpu_s + 1),) if self.cpu_s != float("inf") else ()),
+                                *(((resource.RLIMIT_AS, self.mem_mib << 20, self.mem_mib << 20),) if self.mem_mib else ()),
                                 (resource.RLIMIT_NPROC, NPROC, NPROC), (resource.RLIMIT_FSIZE, 16 << 20, 16 << 20),
                                 (resource.RLIMIT_NOFILE, 64, 64), (resource.RLIMIT_CORE, 0, 0)):
             resource.setrlimit(res, (soft, hard))
@@ -207,7 +230,7 @@ class Sandbox:
                 pass
             proc.wait()
 
-    def _exec(self, code, wall):
+    def _exec(self, code, wall, stop=None):
         out, err = _Keep(self.stdout_cap), _Keep(4 * self.stderr_cap)
         start = time.monotonic()
         try:
@@ -221,9 +244,11 @@ class Sandbox:
             t.start()
         wall_hit, deadline = False, start + wall
         for t in readers:                      # EOF on both pipes = the whole pid namespace is gone (no polling delay)
-            t.join(max(0.0, deadline - time.monotonic()))
+            while t.is_alive() and time.monotonic() < deadline and not (stop is not None and stop.is_set()):
+                t.join(max(0.0, min(deadline - time.monotonic(), 0.25)))
+        stopped = stop is not None and stop.is_set()
         try:
-            proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+            proc.wait(timeout=0.01 if stopped else min(max(0.01, deadline - time.monotonic()), threading.TIMEOUT_MAX))
         except subprocess.TimeoutExpired:
             wall_hit = True
             try:        # bwrap --die-with-parent, its pid namespace and the scope end whatever is left

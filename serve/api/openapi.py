@@ -13,6 +13,10 @@ from __future__ import annotations
 OPENAPI = "3.1.0"
 
 
+_LIMITS = {"timeout_s": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400}, "memory_mib": {"type": ["integer", "null"], "minimum": 64, "maximum": 1048576},
+           "cpus": {"type": ["number", "null"], "minimum": 0.1, "maximum": 1024}}      # of a tool made here; null: no limit
+
+
 def _ref(name: str) -> dict:
     return {"$ref": f"#/components/schemas/{name}"}
 
@@ -261,11 +265,11 @@ def _schemas() -> dict:
             "label": {"type": "string"}, "about": {"type": "string"}, "description": {"type": "string", "description": "what the model reads"},
             "kind": {"type": "string", "enum": ["sandbox", "system"]}, "params": {"type": "array", "items": _ref("ToolParam")},
             "code": {"type": "string", "description": "a function run(...) with the params as keyword arguments"},
-            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 30}, "rev": {"type": "integer", "description": "of the entry it was made from; none for a new tool"}}},
+            **_LIMITS, "rev": {"type": "integer", "description": "of the entry it was made from; none for a new tool"}}},
         "ToolVersion": {"type": "object", "required": ["rev"], "properties": {"rev": {"type": "integer"}}},
         "ToolTry": {"type": "object", "required": ["kind", "code"], "properties": {
             "kind": {"type": "string", "enum": ["sandbox", "system"]}, "code": {"type": "string"}, "params": {"type": "array", "items": _ref("ToolParam")},
-            "args": {"type": "object"}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 30}}},
+            "args": {"type": "object"}, **_LIMITS}},
         "Health": {"type": "object", "properties": {
             "status": {"type": "string"}, "model": {"type": "string"}, "max_context": {"type": "integer"},
             "images": {"type": "boolean"}, "api_key": {"type": "boolean"}, "loaded": {"type": "boolean"},

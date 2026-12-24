@@ -749,7 +749,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if helper_api.owns(path):
                     return self._json(*helper_api.post(router.shown(), path, req))
                 if tools_api.owns(path):
-                    return self._json(*tools_api.change(router.shown(), self.command, path, req))
+                    return self._json(*tools_api.change(router.shown(), self.command, path, req, self._client_cancel))
                 if chats_api.owns(path):
                     return self._json(*chats_api.post(router.shown(), path, req))
                 if web_api.owns(path):

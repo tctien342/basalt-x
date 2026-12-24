@@ -114,11 +114,15 @@ class Setup(unittest.TestCase):
     def test_the_command_drops_every_right_unless_root_wrote_a_sudoers_file(self):
         box = HostRunner()
         with mock.patch.object(tool_runner.os.path, "exists", lambda p: False):
-            words = box._start("u", 15.0)
+            words = box._start("u", 15.0, 1024, 2)
         for w in ("--scope", "MemoryMax=1024M", "MemorySwapMax=0", "CPUQuota=200%", "TasksMax=256", "RuntimeMaxSec=20", "--reuid=basalt-tools", "--clear-groups", "--no-new-privs"):
             self.assertIn(w, words)
         with mock.patch.object(tool_runner.os.path, "exists", lambda p: p == "/etc/sudoers.d/basalt-tools"):
             self.assertNotIn("--no-new-privs", box._start("u", 15.0))
+        free = " ".join(box._start("u", float("inf")))
+        self.assertIn("CPUWeight=1", free)
+        for w in ("MemoryMax", "CPUQuota", "RuntimeMaxSec"):
+            self.assertNotIn(w, free)
 
 
 @unittest.skipUnless(os.geteuid() == 0 and Sandbox().problem() is None, "needs root and the sandbox")
@@ -130,6 +134,14 @@ class Jail(unittest.TestCase):
         got = run_tool(box, "def run():\n    return 1 / 0", {}, 10)
         self.assertEqual((got["error"], got["line"]), ("ZeroDivisionError: division by zero", 2))
         self.assertIn("timed out", run_tool(box, "def run():\n    while True: pass", {}, 1.5)["error"])
+        free = box.limited(None, None)
+        self.assertIsNone(free.problem())
+        self.assertEqual(run_tool(free, "def run():\n    return [len(bytearray(1500 << 20)) >> 20, open('/proc/self/oom_score_adj').read().strip()]", {}, None)["result"], [1500, "1000"])
+        self.assertIn("MemoryError", run_tool(box.limited(256, 1), "def run():\n    return len(bytearray(1500 << 20))", {}, None)["error"])
+        stop, out = threading.Event(), []
+        t = threading.Thread(target=lambda: out.append(run_tool(free, "import time\ndef run(): time.sleep(60)", {}, None, stop)))
+        t.start(); time.sleep(0.5); stop.set(); t.join(5)
+        self.assertFalse(t.is_alive() or out[0]["ok"])
         self.assertTrue(run_tool(box, "x = 1  # " + "é" * 16000 + "\ndef run(): return 1", {}, 10)["ok"])       # code of the largest size fits
 
 

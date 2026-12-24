@@ -835,7 +835,7 @@ def running(body, source, batch_number, sandbox=None, notes=None, context=None, 
                 row["error"] = job.error
             else:
                 row.update(job.row)
-            ends[id(row)] = job.ended
+            ends[id(row)] = min(job.ended, time.monotonic())
     finally:
         stop.set()                      # nothing goes on for a reply that is over, or a client that left
     if tools is not None:

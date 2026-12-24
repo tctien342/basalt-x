@@ -93,7 +93,7 @@ class Store(Base):
         self.assertEqual((now["label"], now["rev"], now["enabled"], now["updated"]), ("Folder", 3, False, 1005.0))
         rows = self.tools.history(NAME)["versions"]
         self.assertEqual([(r["rev"], r["label"]) for r in rows], [(3, "Folder"), (1, "List")])       # a switch is no version of its own
-        self.assertEqual(set(rows[0]), {"rev", "at", "deleted", "label", "about", "description", "kind", "params", "code", "timeout_s"})
+        self.assertEqual(set(rows[0]), {"rev", "at", "deleted", "label", "about", "description", "kind", "params", "code", "timeout_s", "memory_mib", "cpus"})
         self.tools.restore(NAME, {"rev": 1})
         now = self.tools.entry(NAME)
         self.assertEqual((now["label"], now["rev"], now["enabled"]), ("List", 4, False))
@@ -128,7 +128,7 @@ class Store(Base):
                 self.tools.save(name, SPEC)
         p = SPEC["params"][0]
         for field, bad in (("kind", "builtin"), ("description", " "), ("code", ""), ("code", "def run(:"), ("code", "x = 1"), ("code", "def run(): pass\n#" + "a" * system_tools.CODE_MAX), ("timeout_s", 0),
-                           ("timeout_s", 31), ("timeout_s", True), ("default", 1), ("params", {}), ("params", [p, p]), ("params", [{**p, "name": "id"}]), ("params", [{**p, "name": "class"}]),
+                           ("timeout_s", 86_401), ("timeout_s", True), ("memory_mib", 1), ("cpus", 0), ("default", 1), ("params", {}), ("params", [p, p]), ("params", [{**p, "name": "id"}]), ("params", [{**p, "name": "class"}]),
                            ("params", [{**p, "type": "list"}]), ("params", [{**p, "choices": [1]}]), ("params", [{**p, "x": 1}]), ("label", "a" * 61), ("extra", 1)):
             with self.assertRaises(Invalid) as got:
                 checked({**SPEC, field: bad})
@@ -331,11 +331,17 @@ class Reply(Base):
         self.assertIn("timed out", rows[1]["error"])
         self.assertEqual(rows[2]["error"], "ValueError: no such folder (line 4 of the tool)")
 
-    def test_the_time_of_the_batch_is_the_tools_too(self):
-        self.add(code="def run(path): sh('sleep 9')")
-        with mock.patch.object(mini_batch, "PYTHON_BUDGET_S", 1.5):
-            began = time.monotonic()
-            self.assertIn("timed out", self.ask({"id": "a", "tool": NAME, "args": {"path": "/"}})[0]["error"])
+    def test_a_tool_has_its_own_time_or_none(self):
+        self.add(code="def run(path):\n    sh('sleep 1.5')\n    return 'done'")
+        with mock.patch.object(mini_batch, "PYTHON_BUDGET_S", 0.5), mock.patch.object(mini_batch, "JOIN_MARGIN_S", 0.1):
+            self.assertEqual(self.ask({"id": "a", "tool": NAME, "args": {"path": "/"}})[0]["result"], "done")
+
+    def test_a_tool_without_a_limit_ends_with_the_reply(self):
+        self.add(code="def run(path): sh('sleep 60')")
+        cancel, began = threading.Event(), time.monotonic()
+        threading.Timer(0.6, cancel.set).start()
+        rows = mini_batch.execute(json.dumps({"calls": [{"id": "a", "tool": NAME, "args": {"path": "/"}}]}), "", 1, tools=self.tools.session(self.tools.chosen({}, None), "m", None), cancel=cancel)
+        self.assertIn("did not finish", rows[0]["error"])
         self.assertLess(time.monotonic() - began, 5)
 
     def test_the_advisor_gets_only_what_the_model_wrote(self):
@@ -505,7 +511,7 @@ class Http(Base):
         self.assertEqual((code, got["tool"]["enabled"], got["tool"]["default"], got["tool"]["aliases"]), (200, False, True, []))
         path = f"/v1/tools/{NAME}"
         code, got = self.call("PUT", path, SPEC)
-        self.assertEqual((code, got["tool"]["rev"], got["tool"]["default"], got["tool"]["enabled"], got["tool"]["timeout_s"]), (200, 1, False, True, 15))
+        self.assertEqual((code, got["tool"]["rev"], got["tool"]["default"], got["tool"]["enabled"], got["tool"]["timeout_s"]), (200, 1, False, True, None))
         self.assertEqual(self.call("PUT", path, SPEC), (409, {"error": {"message": "this tool was changed on another page"}, "tool": self.call("GET", "/v1/tools")[1]["tools"][-1]}))
         self.assertEqual(self.call("PUT", path, {**got["tool"], "about": "New."})[1]["tool"]["rev"], 2)
         code, got = self.call("PUT", path, {**got["tool"], "code": "x"})

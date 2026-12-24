@@ -1,6 +1,7 @@
 """Runs the server's own tools (serve/system_tools.py): Python code with a function `run(...)`, in the jail of serve/sandbox.py (kind "sandbox") or, by
 `HostRunner`, with the machine's commands, network and files as the user `basalt-tools` sees them (kind "system"). That user has no login, no groups and a home
-of its own; `serve/tools_user.sh` makes it. Every run is a process scope of its own with limits for memory, CPU, tasks and time, and is ended as a whole.
+of its own; `serve/tools_user.sh` makes it. Every run is a process scope of its own, with the limits for time, memory and CPU that its tool sets, or none, and is ended as a whole.
+The engine goes first: a run has a small share when the CPUs are busy, and is the first to be ended when the machine has no memory left.
 Nothing of the server's environment reaches it. More rights exist only where root wrote them into SUDOERS on the machine; no route writes that file.
 Stdlib only."""
 from __future__ import annotations
@@ -18,13 +19,13 @@ import subprocess
 import threading
 import time
 
-from serve.sandbox import Sandbox, _drain, _Keep
+from serve.sandbox import Sandbox, _drain, _first_to_go, _Keep
 
 USER = "basalt-tools"
 SETUP = "serve/tools_user.sh"
 SUDOERS = "/etc/sudoers.d/basalt-tools"     # absent by default
 KIT = "/opt/basalt-tools/bin"               # node, bun, uv, python with packages, fetch: serve/tools_kit.sh
-MEM_MIB, TASKS, CPUS, CONCURRENCY = 1024, 256, 2, 4
+TASKS, CONCURRENCY = 256, 16                # against a tool that starts itself again and again; runs at once
 FILE_MIB = 512                              # npx, uvx and bunx load packages
 AGAIN_S = 30.0                              # so long a failed trial run counts
 RESULT_MIN = 256
@@ -72,11 +73,11 @@ def script(code: str, args: dict, keep: int, shell: bool) -> str:
     return f"{_HARNESS}main({code!r}, {args!r}, {keep}, {shell})\n"
 
 
-def run_tool(runner, code: str, args: dict, timeout: float, stop: threading.Event | None = None) -> dict:
-    """`run(**args)` of `code` by `runner`, a Sandbox or HostRunner -> {"ok", "result", "stdout": what it printed, "error", "line", "ms", "cut": bytes left out}."""
+def run_tool(runner, code: str, args: dict, timeout: float | None, stop: threading.Event | None = None, memory_mib: int | None = None, cpus: float | None = None) -> dict:
+    """`run(**args)` of `code` by `runner`, a HostRunner or a Sandbox with these limits already (None: no limit) -> {"ok", "result", "stdout": what it printed, "error", "line", "ms", "cut": bytes left out}."""
     host = isinstance(runner, HostRunner)
     text = script(code, args, max(RESULT_MIN, getattr(runner, "stdout_cap", 4096) - 512), host)
-    got = runner.run(text, timeout, stop) if host else runner.run(text, timeout=timeout)
+    got = runner.run(text, timeout, stop, memory_mib, cpus) if host else runner.run(text, timeout=timeout, stop=stop)
     first, _, rest = (got.get("stdout") or "").partition("\n")
     try:
         head = json.loads(first)
@@ -92,7 +93,7 @@ class HostRunner(Sandbox):
     """`prefix`: the command that a run is started with in place of the scope and the change of user, for tests."""
 
     def __init__(self, prefix: list[str] | None = None, home: str | None = None):
-        super().__init__(mem_mib=MEM_MIB, tmp_mib=0, concurrency=CONCURRENCY, cpus=CPUS, stderr_cap=4096)
+        super().__init__(mem_mib=None, tmp_mib=0, concurrency=CONCURRENCY, cpus=None, stderr_cap=4096)
         self.cpu_s = float("inf")           # the scope's share and the time limit hold it, not a sum of seconds
         self.prefix, self.home, self._tried = prefix, home, float("-inf")
 
@@ -121,24 +122,26 @@ class HostRunner(Sandbox):
         got = self._exec(script("def run(): return 2", {}, RESULT_MIN, True), 10.0)
         return None if got["stdout"].endswith("\n2") else "a trial run failed: " + (got["error"] or got["stderr"] or "no output").strip()[:150]
 
-    def run(self, code: str, timeout: float | None = None, stop: threading.Event | None = None) -> dict:
-        began, wall = time.monotonic(), float(timeout or self.wall_s)
-        if not self._sem.acquire(timeout=max(0.0, wall - 1)):
+    def run(self, code: str, timeout: float | None = None, stop: threading.Event | None = None, memory_mib: int | None = None, cpus: float | None = None) -> dict:
+        began, wall = time.monotonic(), float(timeout or "inf")
+        if not self._turn(max(0.0, wall - 1), stop):
             return self._fail("too many tools run at once; try again")
         try:
-            return self._exec(code, max(1.0, wall - (time.monotonic() - began)), stop)
+            return self._exec(code, max(1.0, wall - (time.monotonic() - began)), stop, memory_mib, cpus)
         finally:
             self._sem.release()
 
-    def _start(self, unit: str, wall: float) -> list[str]:
+    def _start(self, unit: str, wall: float, memory_mib: int | None = None, cpus: float | None = None) -> list[str]:
         if self.prefix is not None:
             return self.prefix
-        limits = (f"MemoryMax={MEM_MIB}M", "MemorySwapMax=0", f"CPUQuota={100 * CPUS}%", f"TasksMax={TASKS}", f"RuntimeMaxSec={int(wall) + 5}")
+        limits = (*([f"MemoryMax={memory_mib}M"] if memory_mib else []), "MemorySwapMax=0", *([f"CPUQuota={100 * cpus:.0f}%"] if cpus else []), "CPUWeight=1", f"TasksMax={TASKS}",
+                  *([f"RuntimeMaxSec={int(wall) + 5}"] if wall != float("inf") else []))
         return ["systemd-run", "--scope", "--quiet", "--collect", f"--unit={unit}", *(w for x in limits for w in ("-p", x)), "--",
                 "setpriv", f"--reuid={USER}", f"--regid={USER}", "--clear-groups", *([] if os.path.exists(SUDOERS) else ["--no-new-privs"]), "--"]
 
     def _limits(self) -> None:
         os.umask(0o077)
+        _first_to_go()
         for res, most in ((resource.RLIMIT_FSIZE, FILE_MIB << 20), (resource.RLIMIT_NOFILE, 4096), (resource.RLIMIT_CORE, 0)):
             resource.setrlimit(res, (most, most))
 
@@ -151,7 +154,7 @@ class HostRunner(Sandbox):
                 subprocess.run(["systemctl", "kill", "--signal=SIGKILL", f"{unit}.scope"], capture_output=True, timeout=5, env=self._host_env())
         proc.wait()
 
-    def _exec(self, code: str, wall: float, stop: threading.Event | None = None) -> dict:
+    def _exec(self, code: str, wall: float, stop: threading.Event | None = None, memory_mib: int | None = None, cpus: float | None = None) -> dict:
         unit, data = f"basalt-tool-{secrets.token_hex(6)}", code.encode("utf-8", errors="replace")
         host = self._host_env()
         env = {**host, "PATH": f"{KIT}:{host['PATH']}", "HOME": self.home or "/", "USER": USER, "LOGNAME": USER, "SHELL": "/bin/bash", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -161,7 +164,7 @@ class HostRunner(Sandbox):
                 fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, max(len(data), 4096))      # the whole script fits: the write never blocks
                 pipe.write(data)
             began = time.monotonic()
-            proc = subprocess.Popen([*self._start(unit, wall), "/usr/bin/python3", "-s", "-P", "-X", "utf8", "-"], stdin=rfd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            proc = subprocess.Popen([*self._start(unit, wall, memory_mib, cpus), "/usr/bin/python3", "-s", "-P", "-X", "utf8", "-"], stdin=rfd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     start_new_session=True, preexec_fn=self._limits, cwd=self.home or "/", env=env)
         except OSError as exc:
             return self._fail(f"it could not be started: {exc}"[:200])
@@ -183,5 +186,6 @@ class HostRunner(Sandbox):
             t.join(2)
         proc.stdout.close()
         proc.stderr.close()
-        got = self._result(proc.returncode, out, err, cut_off and late, elapsed)
+        done = self._result(proc.returncode, out, err, cut_off and late, elapsed)
+        got = {**done, "error": f"killed: memory limit {memory_mib} MiB" if memory_mib else "killed: the machine ran out of memory"} if (done["error"] or "").startswith("killed: memory limit") else done
         return {**got, "ok": False, "error": ENDED} if cut_off and not late else got
