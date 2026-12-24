@@ -43,6 +43,8 @@ export interface QueueRow {
   model?: string | null
   prompt_tokens?: number | null
   waited_s?: number | null
+  /** The server's own work, by its job's name: it waits for the user, not the other way round. */
+  background?: string | null
   [key: string]: unknown
 }
 

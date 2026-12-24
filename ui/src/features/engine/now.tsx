@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
-import { slotState, type Frame } from "@/app/engine"
+import { slotState, waiting, type Frame } from "@/app/engine"
 import { Rows } from "@/components/motion"
 import { Button } from "@/components/ui/button"
 import { Legend, Meter, type MeterPart } from "@/components/ui/meter"
@@ -27,12 +27,12 @@ function Line({ label, value, note }: { label: string; value: ReactNode; note?: 
 
 export function Scheduler({ frame }: { frame: Frame }) {
   const l = frame.live, e = frame.engine as EngineInfo, pool = frame.kv_pool, queue = l.queue ?? [], slots = frame.slots ?? []
-  const waited = queue.map((q) => q.waited_s).filter(isNum)
+  const waited = queue.filter((q) => !q.background).map((q) => q.waited_s).filter(isNum)
   return (
     <Panel title="Scheduler" note="Now" signal={queue.length} light="var(--warn)">
       <dl className="divide-y divide-line">
         <Line label="Slots in use" value={`${int(l.slots?.active)} of ${int(l.slots?.total)}`} />
-        <Line label="Requests waiting" value={int(l.queued ?? 0)} note={waited.length ? `Longest wait so far ${duration(Math.max(...waited))}` : undefined} />
+        <Line label="Requests waiting" value={int(waiting(l))} note={waited.length ? `Longest wait so far ${duration(Math.max(...waited))}` : undefined} />
         {isNum(e.preempted) ? <Line label="Slots paused" value={int(e.preempted)} note={isNum(e.preemptions) ? `${int(e.preemptions)} pauses since the engine started, to make room for others` : undefined} /> : null}
       </dl>
       {queue.length ? (

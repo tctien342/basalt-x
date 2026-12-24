@@ -1,6 +1,6 @@
 /** What the engine's frame says, turned into what this page shows: model controls, setup, drafting and pauses. No React. */
 import type { MetricsEngineInfo, ModelEntry } from "@/api/types"
-import type { Frame } from "@/app/engine"
+import { waiting, type Frame } from "@/app/engine"
 import type { Tone } from "@/components/ui/badge"
 import { bytes, int, isNum } from "@/lib/format"
 
@@ -39,7 +39,7 @@ export function traffic(m: Model, f: Frame): { running: number; waiting: number 
   if (isNum(m.running)) return { running: m.running, waiting: m.queued ?? 0 }
   if (m.id !== f.engine.model) return { running: 0, waiting: 0 }
   const active = f.live.slots?.active ?? 0, busy = f.live.state === "reading" || f.live.state === "generating"
-  return { running: active || (busy ? 1 : 0), waiting: f.live.queued ?? 0 }
+  return { running: active || (busy ? 1 : 0), waiting: waiting(f.live) }
 }
 
 export interface Action { path: ControlPath; label: string; off: boolean }

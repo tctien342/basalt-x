@@ -95,3 +95,8 @@ test("background work is said to be that, also when it is all that runs", () => 
   expect(doing(of(own, { state: "decoding", is_processing: true }), 1000).detail).toBe("2 answers")
   expect(readings(of(own)).at(-1)!.note).toBe("1 of them background work")
 })
+
+test("work of the server's own that waits is nobody waiting", () => {
+  const queue = [{ background: "Knowledge: facts and text" }, { background: null }]
+  expect(doing(frame({ live: { state: "generating", queued: 2, queue, slots: { active: 1, total: 4 } }, slots: [{ state: "decoding", is_processing: true }] }), 1000).detail).toBe("1 answer · 1 waiting")
+})

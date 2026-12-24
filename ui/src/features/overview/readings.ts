@@ -1,6 +1,6 @@
 /** What the Overview shows, worked out from one engine frame. No React here. */
 import type { MetricsRequest } from "@/api/types"
-import type { Frame } from "@/app/engine"
+import { waiting, type Frame } from "@/app/engine"
 import type { Tone } from "@/components/ui/badge"
 import { loss, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
 import { ago, aliasName, clock, duration, fixed, int, isNum, NONE, percent, tokens } from "@/lib/format"
@@ -18,7 +18,7 @@ const MIN_WRITTEN = 16
 export function readings(f: Frame): Reading[] {
   const l = f.live, generating = l.state === "generating", reading = l.state === "reading" || (f.slots ?? []).some((s) => s.state === "prefill")
   const asked = clientRequests(f.requests), lastDecode = asked.find((r) => isNum(r.decode_tok_s) && (r.output_tokens ?? 0) >= MIN_WRITTEN), lastRead = asked.find((r) => (fresh(r) ?? 0) >= MIN_READ && isNum(r.prompt_ms) && r.prompt_ms > 0)
-  const active = l.slots?.active ?? 0, total = l.slots?.total ?? 0, queued = l.queued ?? 0, own = (f.slots ?? []).filter((s) => s.background).length
+  const active = l.slots?.active ?? 0, total = l.slots?.total ?? 0, queued = waiting(l), own = (f.slots ?? []).filter((s) => s.background).length
   const t = f.totals
   return [
     {
@@ -47,7 +47,7 @@ const onlyOwn = (at: { background?: string | null; is_processing?: boolean }[]) 
 /** What the engine does this moment, as one says it: the words to the 3D picture. */
 export function doing(f: Frame, now = Date.now() / 1000): Doing {
   const l = f.live, slots = f.slots ?? [], held = slots.filter((s) => s.held).length, at = slots.filter((s) => !s.held)
-  const read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length, queued = l.queued ?? 0
+  const read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length, queued = waiting(l)
   const standing = held ? `${several(held, "background task stands", "background tasks stand")} still` : ""
   const say = (word: string, tone: Tone, busy: boolean, ...detail: string[]): Doing => ({ word, tone, busy, detail: detail.filter(Boolean).join(" · ") })
   if (l.state === "loading") {
@@ -75,7 +75,7 @@ export interface Act extends Doing { figure?: string; unit?: string; rate?: numb
 export function acts(f: Frame, now = Date.now() / 1000): Act[] {
   const d = doing(f, now), at = (f.slots ?? []).filter((s) => !s.held), read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length
   if (f.live.state === "asleep" || f.live.state === "loading" || f.live.state === "unloaded" || !(read.length + write)) return [{ ...d, ...(d.part !== undefined ? { figure: percent(d.part, 1) } : {}) }]
-  const held = (f.slots ?? []).length - at.length, queued = f.live.queued ?? 0
+  const held = (f.slots ?? []).length - at.length, queued = waiting(f.live)
   const rest = [onlyOwn(at) ? "background work" : "", held ? `${several(held, "background task stands", "background tasks stand")} still` : "", queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
   if (read.length) {
     const one = read.length === 1 && isNum(first.prompt_tokens) && first.prompt_tokens > 0, speed = f.live.prefill_tok_s_mean
