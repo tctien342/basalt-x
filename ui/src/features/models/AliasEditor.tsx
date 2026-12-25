@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { ExpertMode } from "./ExpertMode"
 import { Link, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router"
 import { IconArrowDown, IconArrowLeft, IconArrowUp, IconCopyPlus, IconPlus, IconSparkles, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -230,6 +231,10 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   )}
                 </Field>
               ) : null}
+              {data.expert_modes?.length ? <ExpertMode modes={data.expert_modes} value={String(draft.defaults.expert_mode ?? "full")} onChange={(id) => {
+                const { expert_mode: _, ...rest } = draft.defaults
+                set({ defaults: id === "full" ? rest : { ...rest, expert_mode: id } })
+              }} /> : null}
               <label className="flex items-start gap-3">
                 <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
@@ -245,8 +250,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               ) : null}
               <datalist id="note-spaces">{[...new Set(data.aliases.map((a) => a.note_space).filter(Boolean))].map((n) => <option key={n} value={n} />)}</datalist>
             </div>
-            {Object.keys(row?.defaults ?? {}).some((k) => k !== "quality_mode") ? (
-              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => k !== "quality_mode").map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
+            {Object.keys(row?.defaults ?? {}).some((k) => k !== "quality_mode" && k !== "expert_mode") ? (
+              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => k !== "quality_mode" && k !== "expert_mode").map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
             ) : null}
             <Messages {...messages} section="basics" />
           </Panel>

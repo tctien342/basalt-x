@@ -203,6 +203,7 @@ public:
     /// of a retire (the conversations computed with the adapter leave every cache).
     void lora_command(const std::string& line);
     void ple_pack_command(const std::string& line);   ///< `PLEPACK ...` (ple_pack_command.cpp)
+    void expert_set_command(const std::string& line);   ///< `EXPERTS ...` (there too)
     uint32_t lora_busy();
     void lora_tick();
     void lora_purge(const basalt::model::ModelSession::LoraRetired& done);

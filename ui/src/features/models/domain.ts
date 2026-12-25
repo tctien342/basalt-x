@@ -37,7 +37,8 @@ export interface AliasRow {
   /** Why it cannot be changed, or null. */
   protected: string | null
 }
-export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean }
+export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[] }
+export interface ExpertModeRow { id: string; name: string; about: string; source: string; kept: number; of: number; fewest: number; most: number }
 
 export interface Adapter {
   id: string

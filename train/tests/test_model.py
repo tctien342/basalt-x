@@ -1,5 +1,8 @@
 """The trainer's model against transformers' qwen4_exp on a small random model: loss, logits and every LoRA gradient, with the pack's
 names and conventions in between."""
+import copy
+import dataclasses
+
 import numpy as np
 import pytest
 import torch
@@ -258,6 +261,39 @@ def test_parts_change_nothing(models, groups):
         assert all(torch.linalg.norm(x) > 0 for x in seen[0][2]) and len(apart) == 2 * sum(COUNT[x] for x in groups)
         print(f"one part against two, rows of {lengths}: {len(apart)} gradients, the worst {max(apart):.1e} apart")
         assert max(apart) <= 2e-3                       # rounding gives up to 2.4e-4, lost rows 6e-2 and more
+
+
+def test_a_list_of_experts_is_the_pruned_model(models):
+    """The full pack held to a list of experts against a pack that has only those experts: the same loss and gradients."""
+    _, full, _ = models
+    c, n = full.cfg, 9
+    kept = [sorted(torch.randperm(c.n_expert, generator=torch.Generator().manual_seed(l))[:n].tolist()) for l in range(c.n_layers)]
+    table = torch.zeros(c.n_layers, c.n_expert, dtype=torch.bool)
+    small = copy.copy(full.pack)
+    small.t, small.sd, small.cfg = dict(full.pack.t), dict(full.pack.sd), dataclasses.replace(c, n_expert=n)
+    for l, ids in enumerate(kept):
+        table[l, ids] = True
+        small.t[f"blk.{l}.ffn_gate_inp.weight"] = full.pack.t[f"blk.{l}.ffn_gate_inp.weight"][ids]
+        for part in ("gate_up_proj", "down_proj"):
+            name = f"model.layers.{l}.mlp.experts.{part}"
+            small.sd[name] = full.pack.sd[name][ids]
+    lora = Lora(c, ["cpu"] * c.n_layers, 4, 8, ALL, seed=5)
+    with torch.no_grad():
+        for _, b in lora.p.values():
+            b.add_(torch.randn(b.shape, generator=torch.Generator().manual_seed(6)) * 0.02)
+    held = FlashNext(full.pack, full.experts, ["cpu", "cpu"], torch.float32, lora)
+    whole = FlashNext(full.pack, full.experts, ["cpu", "cpu"], torch.float32, lora)
+    held.keep_only(table)
+    pruned = FlashNext(small, TinyExperts(small, group=5), ["cpu", "cpu"], torch.float32, lora)
+    g, seen = torch.Generator().manual_seed(2), []
+    b = batch([torch.randint(0, 300, (k,), generator=g) for k in (50, 44, 9)])
+    for m in (held, pruned, whole):
+        for t in lora.parameters():
+            t.grad = None
+        seen.append((float(m.step(b, 1.0)[0].sum()), [t.grad.clone() for t in lora.parameters()]))
+    assert seen[0][0] == pytest.approx(seen[1][0], rel=1e-6)
+    assert max(float(torch.linalg.norm(x - y) / torch.linalg.norm(y)) for x, y in zip(seen[0][1], seen[1][1])) <= 2e-3
+    assert abs(seen[2][0] - seen[1][0]) > 1e-3 * seen[1][0]                     # the whole model is another one
 
 
 def test_which_way_the_kl_goes(models):

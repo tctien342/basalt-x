@@ -28,6 +28,7 @@ The server writes `job.json`, `data/train.jsonl`, `data/eval.jsonl` (rows `{"mes
 times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, `log.txt`, `checkpoints/step-N/`, `checkpoints/best/` and `versions/vN/`
 (PEFT folder or `pack.plepatch`, and `report.json`). The keys of `job.json` and their defaults are `DEFAULTS` in `run.py`; `base` is the pack's path,
 `expert_profile` (optional) the release's profile, which says which experts the cards should hold.
+`expert_list` (optional): an expert mode's list (`serve/expert_modes.py`): the router picks among those experts only, so the LoRA learns with the experts that will run; the cards hold these first.
 
 - **pause** ends the process (exit code 0) after a checkpoint of that very point, gradients gathered so far included; starting it again with `run` in
   `control` goes on. At most the running micro-batch is lost. SIGTERM is a pause. While loading, a pause ends the process at once.

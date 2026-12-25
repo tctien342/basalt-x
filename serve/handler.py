@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 from serve.api import systemone
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
-from serve import ROOT, background, notes_api
+from serve import ROOT, background, expert_modes, notes_api
 from serve.api import lora as lora_api
 from serve.api import ple as ple_api
 from serve.api import skills as skills_api
@@ -491,6 +491,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if lora_api.owns(path):                         # the LoRA library: a key is needed
                 if self._authorized():
                     self._json(*lora_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
+                return
+            if path == "/v1/expert-modes":                  # the lists of experts an alias can be held to (serve/expert_modes.py)
+                if self._authorized():
+                    lists = expert_modes.LIBRARY
+                    self._json(200, {"available": lists is not None, "experts": lists.layers * lists.experts if lists else 0, "modes": lists.rows() if lists else []})
                 return
             if ple_api.owns(path):                          # the knowledge packs: a key is needed
                 if self._authorized():
@@ -1056,10 +1061,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.svc.load()
             cancel = self._client_cancel()
             try:
-                with svc.adapter_seats() as adapter:      # one mask for every question of the request
+                own = expert_modes.with_digest({"expert_mode": svc.alias_defaults().get("expert_mode")})
+                with svc.adapter_seats(own) as adapter:      # one mask for every question of the request
                     result = systemone.run(parsed, arm, decisions.tokens(self.svc.tok), decisions,
                                            lambda prompt: self.svc.decide(prompt, parsed.parts, cancel, access, adapter,
-                                                                          arm.alias, path, parsed.mode), cancel)
+                                                                          arm.alias, path, parsed.mode, own.get("_experts")), cancel)
             except systemone.Cancelled:
                 raise ClientGone from None
             except systemone.Busy as e:     # the queue is full: nothing of this request ran, the client asks again later

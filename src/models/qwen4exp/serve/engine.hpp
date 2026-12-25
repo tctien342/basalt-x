@@ -10,6 +10,7 @@
 #include "loan_moves.hpp"
 #include "lora_borrow.hpp"
 #include "lora_pool.hpp"
+#include "expert_sets.hpp"
 #include "ple_packs.hpp"
 #include "qfn_decision.hpp"
 #include "pipe_gate.hpp"
@@ -1023,6 +1024,7 @@ private:
 
     // ---- the knowledge packs (ple_packs.cpp); engine thread
     PlePacks ple_packs_;
+    ExpertSets expert_sets_;   // (expert_sets.cpp)
     std::vector<std::shared_ptr<const void>> ple_slot_sets_;   ///< by slot: the set its views name, kept alive
 
     // ---- the LoRA adapter pool (--lora-lazy; lora_pool.cpp, decisions in lora_pool.hpp); engine thread, between windows

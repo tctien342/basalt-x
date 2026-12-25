@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "basalt/models/qwen4exp/kernels/expert_set.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -76,6 +77,8 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     }
     // a router adapter (mlp.gate): onto the logits before the top-k and the routing softmax
     if (!lora(lora::kRouter, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.logits)) return false;
+    // the conversation's expert set, before everything that reads the picks
+    if (m.ss->experts != 0) kernels::expert_set_mask(m.logits, nullptr, m.ss->experts, l, (int) T, m.cs);
     if (owner.decision_cards_ && !mask_to_cards(l)) return false;
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
@@ -85,6 +88,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
         const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
         std::string e2;
         if (wrn != nullptr && bf16_proj(m.gemm, wrn, m.mixed_bf, m.logits, T, vn.name("ffn_gate_inp.weight"), e2)) {
+            if (m.ss->experts != 0) kernels::expert_set_mask(m.logits, nullptr, m.ss->experts, l + 1, (int) T, m.cs);
             route(m.logits, m.guess_ids, m.guess_w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
             copy_i32(m.guess_host_dev, m.guess_ids, T * K, m.cs);
             guess_for = l + 1;

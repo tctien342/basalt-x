@@ -54,6 +54,8 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         bool any_mode = false;
         for (int s = 0; s < S; ++s) any_mode = any_mode || slots_[(size_t) fs[s]]->quality != 0;
         pick_mode_window(R, any_mode && pc == nullptr, true);
+        set_win_ = false;
+        for (int s = 0; s < S; ++s) set_win_ = set_win_ || slots_[(size_t) fs[s]]->experts != 0;
     }
     if (!refresh_ar(err)) return false;
     if (!graph_room) return true;
@@ -148,6 +150,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) fs[sg];
             if (wide_rows_h_) wide_rows_h_[t] = sf.wide;
             mode_rows_h_[t] = sf.quality;
+            set_rows_h_[t] = sf.experts;
             qsa_step_fill(h_step_ + t * kStepCount, pos, s);
             const int32_t rope_pos = basalt::kernels::rope_word((int32_t) pos + ((size_t) fs[sg] < slot_rope_off_.size() ? slot_rope_off_[(size_t) fs[sg]] : 0), sf.rope_prof);
             for (int64_t h = 0; h < g.n_head; ++h) h_pos_[t * g.n_head + h] = rope_pos;
@@ -181,6 +184,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         if (lora_slots_h_) lora_slots_h_[t] = 0;
         if (wide_rows_h_) wide_rows_h_[t] = 0;
         mode_rows_h_[t] = 0;
+        set_rows_h_[t] = 0;
         int32_t* st = h_step_ + t * kStepCount;
         st[kStepPos] = 0;
         st[kStepNKv] = 0;

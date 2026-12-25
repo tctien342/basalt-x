@@ -33,7 +33,7 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
-from serve import ROOT, service  # noqa: E402
+from serve import ROOT, expert_modes, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
@@ -563,11 +563,18 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
         engine_args=cfg.get("args"), skills=skills, files=cfg.get("lora_files"))
     lib.background = svc.background
     lib.packs = packs_of(lib, a.model)
+    if geo := model_geometry(a):
+        expert_modes_of(lib, engine, Path(cfg["log"]).parent / "expert-modes", geo)
     lib.writer = lora_writer_of(a, svc, lib, host, skills)
     lib.start_checks()
     lib.prime()
     lib.writer.start_backfill()
     return lib
+
+
+def expert_modes_of(lib, engine, scratch: Path, geometry) -> None:
+    """The lists of experts of a LoRA library's model (serve/expert_modes.py)."""
+    expert_modes.LIBRARY = expert_modes.Library(lib.models_dir / "expert-modes", engine, scratch, geometry.layers, geometry.experts)
 
 
 def packs_of(lib, model: str):

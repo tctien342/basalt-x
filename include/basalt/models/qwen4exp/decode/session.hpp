@@ -50,6 +50,8 @@ struct SessionState {
     bool wide = false;
     /// The request's quality mode: 0 the model's own routing, 1 balance, 2 performance (kernels/route_mode.hpp).
     uint8_t quality = 0;
+    /// The request's expert set: 0 all experts, else the router picks among those of kernels/expert_set.hpp's place. For every row, prompt rows too.
+    uint8_t experts = 0;
     /// Rope context profile of this slot's conversation (kernels/rope_scaling.hpp): 0 native, 1 the run's scaling.  Its rows'
     /// rotary position words carry it (rope_word), the prompt path rotates by `rope_scaling(rope_prof)`.
     uint8_t rope_prof = 0;

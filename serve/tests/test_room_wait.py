@@ -212,7 +212,7 @@ class Paths(unittest.TestCase):
         second = threading.Thread(target=lambda: out.append(ask()), daemon=True)
         second.start()
         until(lambda: self.svc.lora_room.depth() == 1)
-        self.assertEqual(self.svc.slot_stats(), {"total": 4, "active": 1, "queue_depth": 1})
+        self.assertEqual(self.svc.slot_stats(), {"total": 4, "system": 0, "aside": 0, "active": 1, "queue_depth": 1})
         self.engine.gate.set()
         for thread in (first, second):
             thread.join(10)

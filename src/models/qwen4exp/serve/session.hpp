@@ -238,6 +238,10 @@ private:
     basalt::model::Result ple_pack_set(const std::vector<basalt::model::PlePackUse>& uses, std::shared_ptr<const void>& set) override;
     void set_ple_packs(std::shared_ptr<const void> set) override;
     basalt::model::Result ple_pack_command(const std::string& args, std::string& reply) override;
+    // the expert sets (expert_sets.cpp)
+    basalt::model::Result set_expert_set(uint64_t digest) override;
+    bool has_expert_set(uint64_t digest) const override;
+    basalt::model::Result expert_set_command(const std::string& args, std::string& reply) override;
     bool has_think_wide() const override;
     int wide_rows_cap() const override;
     int batch_class() const override;

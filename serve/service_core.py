@@ -6,6 +6,7 @@ import contextlib
 import threading
 import time
 
+from serve import expert_modes
 from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
 from serve.engine_settings import EngineSettings
@@ -351,11 +352,13 @@ class ServiceCore:
         return lib.seats if lib is not None and hasattr(lib.engine, "lora_command") else None
 
     @contextlib.contextmanager
-    def adapter_seats(self):
+    def adapter_seats(self, sampling: dict | None = None):
         """A block with this request's engine keywords (request_adapter), its adapters seated in the engine until the block
-        ends, and its knowledge packs ready there. The engine must be loaded."""
+        ends, and its knowledge packs and the list of experts that `sampling` names (`_experts`) ready there. The engine must be loaded."""
         seats = self.lora_seats
         with contextlib.nullcontext(self.request_adapter()) if seats is None else seats.hold(self.request_loras, self.request_adapter) as keywords:
+            if digest := (sampling or {}).get("_experts"):
+                expert_modes.LIBRARY.ready(digest)
             if keywords.get("packs"):
                 self.lora_library.packs.ready(keywords["packs"])     # (at once, but for the first request after an engine start)
             yield keywords

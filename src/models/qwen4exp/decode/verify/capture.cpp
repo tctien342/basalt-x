@@ -51,7 +51,7 @@ bool Verifier::capture(int T, std::string& err) {
     if (lora_win_ && exec_t == nullptr && lora_graph_room) {   // an adapter window's graph takes device memory nothing else counts
         std::string room_err;
         while (!lora_graph_room(kLoraWindowGraphBytes, room_err)) {
-            if (!evict_lw_graph(lora_win_, ar_off_, T)) {
+            if (!evict_lw_graph(solo_class(), ar_off_, T)) {
                 basalt::log::warn("basalt verify", "adapter window graph (classes %u, %d tokens) is captured outside the LoRA arena: %s", (unsigned) lora_win_, T,
                                   room_err.c_str());
                 break;
@@ -59,7 +59,7 @@ bool Verifier::capture(int T, std::string& err) {
             room_err.clear();
         }
     }
-    if (lora_win_) lw_used_[lora_win_][ar_off_][T] = ++lw_tick_;
+    if (lora_win_) lw_used_[solo_class()][ar_off_][T] = ++lw_tick_;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
     auto retry_plain = [&](const std::string& why) {
@@ -112,7 +112,7 @@ bool Verifier::capture(int T, std::string& err) {
     if (lora_win_ && basalt::core::gpu_mem_info(&free1, &total_b) == cudaSuccess) {
         const double took = (double) free0 - (double) free1;
         basalt::log::info("basalt verify", "adapter window graph (classes %u, %d tokens): %.1f MiB of VRAM", (unsigned) lora_win_, T, took / 1048576.0);
-        lw_bytes_[lora_win_][ar_off_][T] = took > 0 ? (uint64_t) took : 0;
+        lw_bytes_[solo_class()][ar_off_][T] = took > 0 ? (uint64_t) took : 0;
         if (lora_graph_done) lora_graph_done();
     }
     if (pdl_try)
@@ -127,10 +127,10 @@ bool Verifier::capture(int T, std::string& err) {
 bool Verifier::evict_lw_graph(int keep_cls, int keep_ar, int keep_t) {
     int vc = -1, va = 0, vt = 0;
     uint64_t at = UINT64_MAX;
-    for (int c = 1; c < kLwAdapters; ++c)   // (class 0 is the wide windows', the last ones the quality modes': base graphs)
+    for (int c = 1; c < kLwClasses; ++c)   // (the wide windows', the quality modes' and the expert sets' own are base graphs)
         for (int a = 0; a < 2; ++a)
             for (int t = 0; t < 9; ++t) {
-                if (exec_lw_[c][a][t] == nullptr || (c == keep_cls && a == keep_ar && t == keep_t) || lw_used_[c][a][t] >= at) continue;
+                if (!lw_adapter(c) || exec_lw_[c][a][t] == nullptr || (c == keep_cls && a == keep_ar && t == keep_t) || lw_used_[c][a][t] >= at) continue;
                 at = lw_used_[c][a][t];
                 vc = c; va = a; vt = t;
             }

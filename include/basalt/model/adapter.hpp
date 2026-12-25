@@ -633,6 +633,16 @@ public:
     }
     /// This slot's next rows (prompt and window) read the table with `set` over it; null: the stock table.
     virtual void set_ple_packs(std::shared_ptr<const void> set) { (void) set; }
+    /// Expert sets: this slot's next rows (prompt and window) pick among the experts of the set with this digest; 0: among all.
+    virtual Result set_expert_set(uint64_t digest) {
+        return digest == 0 ? Result{} : Result{Status::NotImplemented, "experts: this model has no expert sets"};
+    }
+    virtual bool has_expert_set(uint64_t digest) const { return digest == 0; }
+    /// `EXPERTS [ADD|DROP ...]` (serve/README.md): the one-line reply.
+    virtual Result expert_set_command(const std::string& args, std::string& reply) {
+        (void) args; (void) reply;
+        return {Status::NotImplemented, "this model has no expert sets"};
+    }
     /// `PLEPACK [ADD|SET|DROP ...]` (serve/README.md): the one-line reply.
     virtual Result ple_pack_command(const std::string& args, std::string& reply) {
         (void) args; (void) reply;

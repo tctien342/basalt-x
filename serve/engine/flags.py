@@ -32,4 +32,10 @@ def quality_key(sampling) -> str:
     """The engine request's ` qmode=N` key; empty for a request that names no mode (the engine's own setting then). With
     `_quality_call` also ` qcall=`: the tokens around a tool call, which is written in quality whatever the mode."""
     mode, call = (sampling or {}).get("quality_mode"), (sampling or {}).get("_quality_call")
-    return (f" qmode={QUALITY_MODES[mode]}" if mode in QUALITY_MODES else "") + (f" qcall={call[0]},{call[1]}" if call else "")
+    return (f" qmode={QUALITY_MODES[mode]}" if mode in QUALITY_MODES else "") + (f" qcall={call[0]},{call[1]}" if call else "") + experts_key(sampling)
+
+
+def experts_key(sampling) -> str:
+    """` experts=<digest>`: the list the router picks among (serve/expert_modes.py); empty for the whole model."""
+    digest = (sampling or {}).get("_experts")
+    return f" experts={digest}" if digest else ""

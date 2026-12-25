@@ -35,7 +35,7 @@ from train.ple import GROUP, PleRows
 
 DEFAULTS = {"rank": 16, "alpha": 16, "dropout": 0.0, "targets": ["attention", "gdn"], "lr": 1e-4, "warmup": 10, "schedule": "cosine",
             "batch_tokens": 4096, "grad_accum": 1, "max_len": 2048, "max_steps": 0, "epochs": 1, "weight_decay": 0.0, "clip": 1.0, "seed": 0,
-            "eval_every": 50, "save_every": 50, "early_stop": None, "init_from": None, "expert_profile": None, "vram_reserve_mib": 0,
+            "eval_every": 50, "save_every": 50, "early_stop": None, "init_from": None, "expert_profile": None, "expert_list": None, "vram_reserve_mib": 0,
             "kl": 0.0}                        # the weight of the KL to the model without the LoRA
 KEEP_CHECKPOINTS = 2
 FIRST_SAVE = 10                 # one early checkpoint: a run that dies soon after its start does not begin again
@@ -45,6 +45,15 @@ OUTLIER = 5.0                               # a gradient norm this many times th
 PROFILE_EVERY = 10                          # steps between two lines of the log that say where the time went (and one after step 2)
 STALL_S = 60                                # a layer that takes this long stands still: native stacks, then again from the checkpoint
 SPARE_MIB = 384                             # VRAM a card keeps free beside what the rehearsal of a step needed
+
+
+def read_list(path: str, layers: int, experts: int) -> torch.Tensor:
+    """An expert mode's list (serve/expert_modes.py) as layers x experts, true = kept."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))["layers"]
+    table = torch.zeros(layers, experts, dtype=torch.bool)
+    for layer in range(layers):
+        table[layer, rows[str(layer)]] = True
+    return table
 
 
 class Failed(Exception):
@@ -140,6 +149,7 @@ class Trainer:
         self.pack = Pack(c["base"]) if model_factory is None else model_factory.pack
         chat = Chat(self.pack) if model_factory is None else model_factory.chat
         self.kl = float(c["kl"])
+        self.keep = read_list(c["expert_list"], self.pack.cfg.n_layers, self.pack.cfg.n_expert) if c.get("expert_list") else None
         self._read(chat)
         for name, rows in (("train", self.train), ("eval", self.eval)):
             print(f"{name}: {len(rows)} rows, {rows.n_tokens} tokens, {rows.cut} cut at {c['max_len']}, skipped {rows.skipped}", flush=True)
@@ -160,6 +170,9 @@ class Trainer:
         self.gathered = [torch.zeros_like(p) for p in self.params]
         self._resume()
         self.model: FlashNext = make(job, self.pack, self.lora, self.split)
+        if self.keep is not None:
+            self.model.keep_only(self.keep)
+            print(f"trains on {int(self.keep.sum())} of {self.keep.numel()} experts", flush=True)
 
     def _read(self, chat: Chat) -> None:
         """The data: `train`, `eval`, the steps in all, and the fingerprint of what a checkpoint must agree with."""
@@ -173,7 +186,7 @@ class Trainer:
         self.total = max(1, min(wanted, c["max_steps"]) if c["max_steps"] else wanted)
         self.fingerprint = hashlib.sha256(json.dumps(
             [[len(r) for r in self.train.ids], int(sum(int(r.sum()) for r in self.train.ids)), c["batch_tokens"], c["seed"], c["rank"],
-             sorted(c["targets"]), *([self.kl] if self.kl else [])]).encode()).hexdigest()[:16]
+             sorted(c["targets"]), *([self.kl] if self.kl else []), *([self.keep.numpy().tobytes().hex()] if self.keep is not None else [])]).encode()).hexdigest()[:16]
 
     def _trained(self) -> Lora | PleRows:
         c = self.job.cfg
@@ -213,7 +226,7 @@ class Trainer:
             return
         facts = json.loads((found[-1] / "trainer.json").read_text(encoding="utf-8"))
         if facts.pop("fingerprint") != self.fingerprint:
-            raise Failed("the data or the batch, rank, targets or seed changed since the last checkpoint: start a new job")
+            raise Failed("the data or the batch, rank, targets, experts or seed changed since the last checkpoint: start a new job")
         for k, v in facts.items():
             setattr(self, k, v)
         self.lora.load(load_file(str(found[-1] / "lora.safetensors")))
@@ -481,6 +494,9 @@ def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device])
     budgets = [max(0, a - (reserve << 20) - experts.room()) for a in free]
     if c["expert_profile"]:
         order = read_profile(c["expert_profile"], pack.cfg.n_layers, pack.cfg.n_expert)
+        if c.get("expert_list"):               # the cards' places go to the experts that can be picked
+            keep = read_list(c["expert_list"], pack.cfg.n_layers, pack.cfg.n_expert).numpy()[order[:, 0], order[:, 1]]
+            order = np.concatenate([order[keep], order[~keep]])
     else:
         order = [(l, e) for e in range(pack.cfg.n_expert) for l in range(pack.cfg.n_layers)]
     home = experts.place(budgets, order)

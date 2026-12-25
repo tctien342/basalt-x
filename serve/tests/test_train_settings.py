@@ -24,7 +24,7 @@ class Check(unittest.TestCase):
             "base": None, "rank": 16, "alpha": 16.0, "dropout": 0.0, "targets": ["attention", "gdn"], "lr": 1e-4, "warmup": 20,
             "schedule": "cosine", "batch_tokens": 4096, "grad_accum": 1, "max_len": 4096, "max_steps": 1000, "epochs": 3.0,
             "weight_decay": 0.01, "clip": 1.0, "seed": 42, "eval_every": 50, "save_every": 50,
-            "early_stop": {"metric": "eval_loss", "patience": 5, "min_delta": 0.002}, "init_from": None})
+            "early_stop": {"metric": "eval_loss", "patience": 5, "min_delta": 0.002}, "init_from": None, "expert_mode": "full"})
         for s in settings.SETTINGS:
             self.assertTrue(s["label"] and s["help"] and s["group"] in ("targets", "common", "advanced", "other"), s["key"])
         self.assertEqual(settings.nested(settings.flat(settings.DEFAULT_CONFIG)), settings.DEFAULT_CONFIG)

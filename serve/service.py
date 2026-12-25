@@ -12,7 +12,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import mini_batch
+from serve import expert_modes, mini_batch
 from serve import skills as skills_mod
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
@@ -122,6 +122,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         prepared["quality_mode"] = self.quality_mode(sampling)
         if sampling and any(k in sampling for k in ("_loop_guard_wire", "_think_wide", "_quality_call")):
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide", "_quality_call")}
+        sampling = expert_modes.with_digest(sampling)
+        prepared["expert_mode"] = (sampling or {}).get("expert_mode")
         call_close = self.tok.encode("</tool_call>", parse_special=True)
         # a faster mode leaves nothing out inside a tool call: the engine is told the tokens around one
         quality_call = (call_open[0], call_close[0]) if prepared["quality_mode"] not in (None, "quality") and len(call_open) == len(call_close) == 1 else None
@@ -294,7 +296,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                     pt_settled = False                  # the engine's PT line was applied to the total cap
                     watch = ThinkWatch()
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
-                    adapter = turn.enter_context(self.adapter_seats())    # seated until the request ends
+                    adapter = turn.enter_context(self.adapter_seats(sampling))    # seated until the request ends
                     if not thinking:                    # a `:looped` alias loops a thinking reply only: a direct one is better without it
                         adapter = {k: v for k, v in adapter.items() if k != "loop"}
                     if thinking and prepared.get("ctx_line"):   # sent as written, so a client that echoes reasoning sends it back
@@ -862,7 +864,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         self._context_anchor(prompt0, prepared)
         yield "done", done
 
-    def decide(self, prompt, parts, cancel, image_access, adapter, model: str, path: str, mode: str | None = None) -> systemone.Reply:
+    def decide(self, prompt, parts, cancel, image_access, adapter, model: str, path: str, mode: str | None = None,
+               experts: str | None = None) -> systemone.Reply:
         """One decision prompt (serve/api/systemone.py): a system turn, the shared state `parts` (chat content parts), the
         question, with thinking off. The engine reads it, sends back the log probability of each of `prompt.ids` at the
         next position (`_lpids`) and decodes nothing; greedy, no grammar, no tools. The prompt is cut where the shared
@@ -900,8 +903,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 affinity += (adapter["lweights"],)
             if adapter.get("packs"):
                 affinity += (adapter["packs"],)
+            if experts:
+                affinity += (experts,)
             sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0,
-                        "_affinity": affinity, **({"_mark": mark} if mark else {}), **({"quality_mode": mode} if mode else {})}
+                        "_affinity": affinity, **({"_mark": mark} if mark else {}), **({"quality_mode": mode} if mode else {}), **({"_experts": experts} if experts else {})}
             st = {}
             prepared = time.monotonic()
             with contextlib.ExitStack() as turn:

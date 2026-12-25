@@ -13,9 +13,9 @@ FILES = ("adapter_config.json", "adapter_model.safetensors")
 
 class Trained:
     def add_trained(self, ident: str, folder, *, job: str, version: int, alias: str | None = None, adapters=(),
-                    about: str = "") -> dict:
+                    about: str = "", defaults: dict | None = None) -> dict:
         """Add version `version` of job `job` as adapter `ident` (status testing, with the hidden alias `alias`, which
-        stacks it over `adapters`), or put it in the place of the version `ident` holds now; the operation started."""
+        stacks it over `adapters` and has `defaults`), or put it in the place of the version `ident` holds now; the operation started."""
         from serve.engine import lora_library as ll
         if not isinstance(ident, str) or not ll.NAME.fullmatch(ident) or "." in ident:
             raise ll.Refused('id: letters, digits, "-" and "_"')
@@ -40,7 +40,7 @@ class Trained:
             peft, files = self._copy_trained(ident, folder, version, step)
             source["files"] = files
             if entry is None:
-                local = {"peft": peft, "files": files, "rev": f"v{version}", "adapters": list(adapters),
+                local = {"peft": peft, "files": files, "rev": f"v{version}", "adapters": list(adapters), "defaults": defaults,
                          "entry": {"source": source, "reason": f"trained on this machine (job {job})",
                                    "canary": {"allow_same": True}, "update": {"available": False}}}
                 self._add(ident, "", local["rev"], "", "", alias, step, 1.0, about, 16, local)

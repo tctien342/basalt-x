@@ -87,6 +87,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) solo_slot_;
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide;
         mode_rows_h_[t] = ss_->quality;
+        set_rows_h_[t] = ss_->experts;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
         const int32_t rope_pos = basalt::kernels::rope_word((int32_t) (pos0 + t) + solo_rope_off_, ss_->rope_prof);
         for (int64_t h = 0; h < g.n_head; ++h) h_pos_[t * g.n_head + h] = rope_pos;
@@ -165,6 +166,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     lora_win_ = lora_classes(ss.lora & lora_layers_);   // the slot's adapters change this stage's layers: their graphs
     pick_wide_window(T, ss.wide != 0, false, false);
     pick_mode_window(T, ss.quality != 0, false);
+    set_win_ = ss.experts != 0;
     if (!capture(T, err) || !capture_commit(err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);
@@ -224,7 +226,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         return false;
     }
     const cudaError_t le = cudaGraphLaunch(solo_exec(T), cs_);
-    if (lora_win_) lw_used_[lora_win_][ar_off_][T] = ++lw_tick_;
+    if (lora_win_) lw_used_[solo_class()][ar_off_][T] = ++lw_tick_;
     in_place_run_ = T == 1 ? (lora_win_ ? -1 : ar_off_ ? 1 : 0) : -1;   // (an adapter window's graph is not a plain variant)
     if (next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);

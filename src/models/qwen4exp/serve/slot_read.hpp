@@ -27,7 +27,7 @@ inline const char* adapter_split_refusal(uint32_t expert, uint32_t missing) {
 }
 
 // What a split read's stages take from the slot it reads, beside the state copied to them: the rope profile (their
-// session's), ucen, the adapters and their weights, the knowledge packs, and the main path's decision mode (their prompt paths'). Bound
+// session's), ucen, the adapters and their weights, the knowledge packs, the expert set, and the main path's decision mode (their prompt paths'). Bound
 // per stage, all taken back when the object goes, however the read ends: a stage keeps its session between reads.
 template <class Stage>
 class StageSlotState {
@@ -42,6 +42,7 @@ public:
             st->ss.lora_w = {};
             st->ss.rope_prof = 0;
             st->ss.ple.packs = nullptr;
+            st->ss.experts = 0;
             st->sp.set_ucen(false);
             st->sp.set_lora(0, nullptr);
             st->sp.set_decision_moe(false);
@@ -55,6 +56,7 @@ public:
         st.ss.lora_w = slot.lora_w;
         st.ss.rope_prof = slot.rope_prof;
         st.ss.ple.packs = slot.ple.packs;
+        st.ss.experts = slot.experts;
         st.sp.set_ucen(st.ss.ucen);
         st.sp.set_lora(st.ss.lora, st.ss.lora_w.w.data());
         st.sp.set_decision_moe(decision_moe, decision_cards);

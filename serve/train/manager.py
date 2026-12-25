@@ -17,6 +17,7 @@ from contextlib import closing
 from itertools import islice
 from pathlib import Path
 
+from serve import expert_modes
 from serve import ROOT, aside, blocks, github, hf, prepare, tokens
 from serve.background import PAUSED
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
@@ -90,9 +91,10 @@ class TrainCenter:
         engine = self.svc.engine
         args = list((getattr(engine, "spawn", None) or (None, []))[1])
         fd, pid = (getattr(engine, "info", None) or {}).get("experts_fd"), getattr(getattr(engine, "proc", None), "pid", None)
+        mode = job["config"].get("expert_mode") or expert_modes.FULL
         profile = args[args.index("--expert-profile") + 1] if "--expert-profile" in args[:-1] else None
         return {"base": getattr(self.svc.engine, "model_path", None), "base_alias": job["config"].get("base") or self.svc.model,
-                "expert_profile": profile, **({"batch_tokens_two": settings.PACK_BATCH_TWO} if is_pack(job) else {}), "experts_ram": f"/proc/{pid}/fd/{fd}" if fd and pid and engine.alive() else None}
+                "expert_profile": profile, **({"expert_list": expert_modes.LIBRARY.path(mode)} if mode != expert_modes.FULL and not is_pack(job) else {}), **({"batch_tokens_two": settings.PACK_BATCH_TWO} if is_pack(job) else {}), "experts_ram": f"/proc/{pid}/fd/{fd}" if fd and pid and engine.alive() else None}
 
     # -- reading --
     def _job(self, ident: str) -> dict:
@@ -169,7 +171,7 @@ class TrainCenter:
 
     def defaults(self) -> dict:
         cap = self._engine_limits(None)["rank_cap"]
-        described = [{**s, "max": min(s["max"], cap)} if s["key"] == "rank" and cap else s for s in settings.SETTINGS]
+        described = [{**s, "max": min(s["max"], cap)} if s["key"] == "rank" and cap else {**s, "choices": expert_modes.choices()} if s["type"] == "experts" else s for s in settings.SETTINGS]
         return {"config": {**settings.DEFAULT_CONFIG, "base": self.svc.model}, "settings": described, "server_settings": settings.SERVER_SETTINGS,
                 "limits": {"rows": data_mod.ROWS_MAX, "upload_mib": data_mod.UPLOAD_MAX >> 20,
                            "test_prompts": ev.PROMPTS_MAX, "synthetic_rows": ev.ROWS_MAX},
@@ -891,13 +893,18 @@ class TrainCenter:
         """The library talks to the engine: it must be awake (a running training pauses)."""
         self.svc.load()
 
+    def _mode_of(self, job: dict, v: int) -> str:
+        """The expert mode version `v` was trained on."""
+        return ((self._trained(self.store.folder(job["id"]) / "versions" / f"v{v}") or {}).get("config") or job["config"]).get("expert_mode") or expert_modes.FULL
+
     def _publish(self, job: dict, v: int, ident: str) -> dict:
         lib = self._library()
         base = job["config"].get("base") or self.svc.model
         stack = (lib.registry()["aliases"].get(base) or {}).get("adapters", [])
         self._wake()
         return lib.add_trained(ident, self.store.folder(job["id"]) / "versions" / f"v{v}", job=job["id"], version=v,
-                               adapters=stack, about=plain(job["about"], MAX_ABOUT - 1))   # the library's limit; no model card to read
+                               adapters=stack, about=plain(job["about"], MAX_ABOUT - 1),
+                               defaults={"expert_mode": mode} if (mode := self._mode_of(job, v)) != expert_modes.FULL else None)   # the library's limit; no model card to read
 
     def publish(self, ident: str, v: int) -> dict:
         """Version `v` as the job's adapter (testing, a hidden alias), or in the place of the version it holds."""

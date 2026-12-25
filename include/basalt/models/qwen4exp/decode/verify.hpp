@@ -704,7 +704,7 @@ private:
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const {
         return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (wide_win_ ? (1ull << 62) : 0ull) | ((uint64_t) (lora_win_ & 7) << 59) | ((uint64_t) (lora_win_ >> 3) << 58) |
-               (mode_win_ ? (1ull << 57) : 0ull);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57)
+               (mode_win_ ? (1ull << 57) : 0ull) | (set_win_ ? (1ull << 56) : 0ull);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57, one with an expert set bit 56)
     }
     /// Instantiates a finished batch capture as the executable of a new key.
     bool instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority = false);
@@ -940,7 +940,9 @@ private:
     cudaGraphExec_t exec_[9] = {};
     cudaGraphExec_t exec_nr_[9] = {};   // the doorbell variant of a stage that is all-resident otherwise
     static constexpr int kLwAdapters = 16;  // the adapter class combinations (exec_lw_'s first index)
-    static constexpr int kLwClasses = kLwAdapters + 1;   // and the solo windows with a quality mode (solo_class)
+    static constexpr int kLwPlain = 2 * (kLwAdapters + 1);   // the solo windows with an expert set and nothing else
+    static constexpr int kLwClasses = kLwPlain + 1;   // the adapters' and the solo windows with a quality mode, each again with an expert set (solo_class)
+    static constexpr bool lw_adapter(int c) { return c < kLwPlain && c % (kLwAdapters + 1) > 0 && c % (kLwAdapters + 1) < kLwAdapters; }   // an adapter window's class
     cudaGraphExec_t exec_lw_[kLwClasses][2][9] = {};   // adapter windows, [lora_win_ (the classes)][ar_off_][T]
     uint64_t lw_used_[kLwClasses][2][9] = {}, lw_tick_ = 0;   // the window counter of each adapter graph's last use (the least lately used go first)
     uint64_t lw_bytes_[kLwClasses][2][9] = {};   // the device memory each adapter graph took at its capture (0: not measured)
@@ -961,13 +963,18 @@ private:
     /// The solo graph of a T-row window as the next window runs it (adapter / doorbell / zero-doorbell).
     // (a wide window, never a lora one, keeps its graphs at class 0 of the adapter table, which no adapter window uses)
     // (a window with a quality mode, which a solo window never has beside an adapter or a wide row, at the last class)
-    int solo_class() const { return mode_win_ ? kLwAdapters : lora_win_; }
-    cudaGraphExec_t& solo_exec(int T) { return lora_win_ || wide_win_ || mode_win_ ? exec_lw_[solo_class()][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
-    bool& solo_stale(int T) { return lora_win_ || wide_win_ || mode_win_ ? stale_lw_[solo_class()][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
-    cudaGraphExec_t solo_exec(int T) const {
-        return lora_win_ || wide_win_ || mode_win_ ? exec_lw_[solo_class()][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T];
+    // (a window with an expert set: the same again behind them, and a class for the one that has nothing else)
+    bool solo_own() const { return lora_win_ || wide_win_ || mode_win_ || set_win_; }
+    int solo_class() const {
+        const int c = mode_win_ ? kLwAdapters : (int) lora_win_;
+        return !set_win_ ? c : lora_win_ || wide_win_ || mode_win_ ? kLwAdapters + 1 + c : kLwPlain;
     }
-    bool solo_stale(int T) const { return lora_win_ || wide_win_ || mode_win_ ? stale_lw_[solo_class()][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
+    cudaGraphExec_t& solo_exec(int T) { return solo_own() ? exec_lw_[solo_class()][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
+    bool& solo_stale(int T) { return solo_own() ? stale_lw_[solo_class()][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
+    cudaGraphExec_t solo_exec(int T) const {
+        return solo_own() ? exec_lw_[solo_class()][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T];
+    }
+    bool solo_stale(int T) const { return solo_own() ? stale_lw_[solo_class()][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
     /// `graph` into `ex`: an update of a graph that points at another session's state, else a new instance.
     bool place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags);
 
@@ -981,6 +988,12 @@ private:
     bool mode_win_ = false;
     uint8_t* mode_rows_h_ = nullptr;   // per row: its slot's mode, mapped
     uint8_t* mode_rows_d_ = nullptr;
+    /// Expert sets (kernels/expert_set.hpp): the window has a row whose slot picks among a part of the experts (SessionState::experts). Its
+    /// graphs are their own: every layer routes with the GEMV and the router kernels, as an adapter window does, the mask between them.
+    /// Every kind of window can have it (wide, adapters, looped pieces), and none leaves it out.
+    bool set_win_ = false;
+    uint8_t* set_rows_h_ = nullptr;   // per row: its slot's set, mapped
+    uint8_t* set_rows_d_ = nullptr;
     bool mode_refused_ = false;   // the window's quality mode could not be recorded: nothing ran
     void pick_mode_window(int rows, bool any, bool batch);
     int wide_k_ = 0;

@@ -262,6 +262,7 @@ class FlashNext:
         """`piece`: the most positions a device computes at once of the dense part; a larger micro-batch goes through in several pieces, with the
         routed experts called once for all. Without it (a LoRA, whose dropout goes by device) a device takes its share whole."""
         self.piece, self.frozen, self._deals = piece, None, []
+        self.keep: dict[torch.device, torch.Tensor] = {}                                # keep_only: the experts of an expert mode, on each card
         self.pack, self.cfg, self.experts, self.dtype, self.lora, self.table = pack, pack.cfg, experts, dtype, lora, table
         self.devices = [torch.device(d) for d in devices]
         self.w: dict[torch.device, dict[str, torch.Tensor]] = {d: {} for d in self.devices}
@@ -284,6 +285,10 @@ class FlashNext:
             torch.set_num_threads(threads)
             self._mine.part = part
         self._hands = [ThreadPoolExecutor(1, initializer=begin, initargs=(i,)) for i in range(len(self.devices))]
+
+    def keep_only(self, table: torch.Tensor) -> None:
+        """The router picks among these experts only: `table`, layers x experts, true = kept."""
+        self.keep = {d: table.to(d) for d in self.devices}
 
     def close(self) -> None:
         """Every frozen tensor and the experts' memory go; the LoRA is the caller's."""
@@ -435,7 +440,10 @@ class FlashNext:
         gate = F.linear(flat.to(w.dtype), w).float()
         mid = F.silu(self._mm(p + "ffn_gate_shexp.weight", flat, "gate_proj", layer)) * self._mm(p + "ffn_up_shexp.weight", flat, "up_proj", layer)
         shared = self._mm(p + "ffn_down_shexp.weight", mid, "down_proj", layer) * torch.sigmoid(gate)
-        probs = torch.softmax(self._mm(p + "ffn_gate_inp.weight", flat), -1)
+        logits = self._mm(p + "ffn_gate_inp.weight", flat)
+        if self.keep:                               # an expert mode: what is not on its list is never picked, as in the engine
+            logits = logits.masked_fill(~self.keep[h.device][layer], float("-inf"))
+        probs = torch.softmax(logits, -1)
         if "ids" not in kept:
             kept["ids"] = probs.topk(c.top_k, -1).indices
         weights = probs.gather(1, kept["ids"])

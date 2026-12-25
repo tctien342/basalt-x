@@ -1,0 +1,135 @@
+"""Expert modes (serve/expert_modes.py): the lists, the engine's copy of them, and a request's or an alias's choice on its way there."""
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from serve import config, expert_modes
+from serve.engine import lora
+from serve.engine.flags import quality_key
+
+
+class FakeEngine:
+    gen = 1
+    places = 2
+
+    def __init__(self):
+        self.sets, self.said = [], []
+
+    def expert_command(self, line, timeout=30.0):
+        self.said.append(line)
+        word = line.split()
+        if len(word) == 1:
+            return json.dumps({"sets": [{"digest": d} for d in self.sets]})
+        if word[1] == "DROP":
+            self.sets.remove(word[2])
+            return "OK dropped"
+        if len(self.sets) >= self.places:
+            raise ValueError("ADD: all 2 places are taken")
+        assert expert_modes.digest_of(Path(word[3]).read_bytes()) == word[2]
+        self.sets.append(word[2])
+        return "OK set"
+
+
+class ExpertModes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / "modes"
+        self.dir.mkdir()
+        self.engine = FakeEngine()
+        self.lib = expert_modes.Library(self.dir, self.engine, Path(self.tmp.name) / "scratch", 2, 8)
+        for i, name in enumerate(("code", "daily", "writing")):
+            self.put(name, {"0": [0, 1, 2 + i], "1": [3, 4]})
+        self.addCleanup(setattr, expert_modes, "LIBRARY", expert_modes.LIBRARY)
+        expert_modes.LIBRARY = self.lib
+
+    def put(self, name, layers):
+        (self.dir / f"{name}.json").write_text(json.dumps({"name": name.title(), "about": "", "source": "x", "layers": layers}))
+
+    def test_the_table_and_its_name(self):
+        table = expert_modes.table_of({"layers": {"0": [0, 7], "1": [3]}}, 2, 8)
+        self.assertEqual(list(table), [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0])
+        self.assertEqual(expert_modes.digest_of(b"a"), "af63dc4c8601ec8c")       # FNV-1a 64 of "a"
+        for bad in ({}, {"0": [1]}, {"0": [1], "1": [8]}, {"0": [1], "1": [1, 1]}, {"0": [1], "1": []}, {"0": [1], "1": [True]}):
+            with self.assertRaises(ValueError):
+                expert_modes.table_of({"layers": bad}, 2, 8)
+
+    def test_a_broken_file_is_left_out_of_the_list_and_refused_by_name(self):
+        self.put("broken", {"0": [1]})
+        self.assertEqual([r["id"] for r in self.lib.rows()], ["code", "daily", "writing"])
+        self.assertEqual(self.lib.rows()[0] | {"about": "", "source": ""}, {"id": "code", "name": "Code", "about": "", "source": "", "kept": 5, "of": 16, "fewest": 2, "most": 3})
+        with self.assertRaises(ValueError):
+            self.lib.digest("broken")
+        for name in ("none", "../code", ""):
+            with self.assertRaises(ValueError):
+                self.lib.digest(name)
+        self.assertIsNone(self.lib.digest("full"))
+
+    def test_the_engine_gets_a_list_once_and_again_after_a_restart(self):
+        d = self.lib.digest("code")
+        self.lib.ready(d)
+        self.lib.ready(d)
+        self.assertEqual([x.split()[:2] for x in self.engine.said], [["EXPERTS"], ["EXPERTS", "ADD"]])
+        self.engine.gen, self.engine.sets = 2, []
+        self.lib.ready(d)
+        self.assertEqual(self.engine.sets, [d])
+
+    def test_a_full_engine_gives_up_the_list_used_longest_ago(self):
+        a, b, c = (self.lib.digest(x) for x in ("code", "daily", "writing"))
+        for d in (a, b, a, c):
+            self.lib.ready(d)
+        self.assertEqual(self.engine.sets, [a, c])
+
+    def test_a_request_names_a_list_there_is(self):
+        config.checked_sampling({"expert_mode": "code"})
+        config.checked_sampling({"expert_mode": "full"})
+        for bad in ("none", 3, ""):
+            with self.assertRaises(ValueError):
+                config.checked_sampling({"expert_mode": bad})
+        expert_modes.LIBRARY = None
+        with self.assertRaises(ValueError):
+            config.checked_sampling({"expert_mode": "code"})
+
+    def test_an_alias_has_one_by_default(self):
+        self.assertEqual(lora.alias_defaults("a", {"expert_mode": "code"}), (("expert_mode", "code"),))
+        for bad in ("Code!", 1, ""):
+            with self.assertRaises(lora.AdapterError):
+                lora.alias_defaults("a", {"expert_mode": bad})
+
+    def test_the_wire_key(self):
+        self.assertEqual(quality_key({"_experts": "0123456789abcdef"}), " experts=0123456789abcdef")
+        self.assertEqual(quality_key({}), "")
+
+    def test_a_reply_runs_with_it_and_a_client_cannot_name_a_digest(self):
+        from serve.tests.test_qwen_mini_tools import service
+        svc, engine = service(["Hi.\n</think>\n\nHello."] * 3)
+        engine.expert_command = self.engine.expert_command
+        self.lib.engine, engine.gen = engine, 1
+
+        def ask(sampling):
+            ids, thinking, cap = svc.prepare([{"role": "user", "content": "q"}], None, {}, 64)
+            list(svc.run(ids, thinking, None, cap, sampling, threading.Event()))
+            return engine.requests[-1][1].get("_experts")
+        self.assertEqual(ask({"expert_mode": "code"}), self.lib.digest("code"))
+        self.assertEqual(self.engine.sets, [self.lib.digest("code")])
+        self.assertIsNone(ask({"_experts": "0123456789abcdef"}))
+        self.assertIsNone(ask({"expert_mode": "full"}))
+        ids = svc.tok.encode("raw", parse_special=True)
+        list(svc.run_raw(ids, 8, {"expert_mode": "daily"}, threading.Event()))
+        self.assertEqual(engine.requests[-1][1].get("_experts"), self.lib.digest("daily"))
+
+    def test_a_training_job_names_one_there_is(self):
+        from serve.train import settings
+        self.assertEqual(settings.check({"expert_mode": "code"})["expert_mode"], "code")
+        self.assertEqual(settings.check({})["expert_mode"], "full")
+        with self.assertRaises(settings.Invalid):
+            settings.check({"expert_mode": "none"})
+        self.assertEqual([c["value"] for c in expert_modes.choices()], ["full", "code", "daily", "writing"])
+
+
+if __name__ == "__main__":
+    unittest.main()

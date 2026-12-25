@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import math
 
+from serve import expert_modes
 from serve.train.store import DEFAULT_QUEUE, RESUME_S, VERSION, Invalid, number_error
 
 TARGETS = [
@@ -32,6 +33,8 @@ SETTINGS = [
      "label": "Longest example, in tokens", "help": "Longer rows are left out when the data is prepared, and cut off when this is lowered later."},
     {"key": "batch_tokens", "group": "common", "type": "int", "min": 256, "max": 32768, "default": 4096,
      "label": "Batch, in tokens", "help": "How much text is computed at once. Larger is steadier and needs more card memory."},
+    {"key": "expert_mode", "group": "common", "type": "experts", "default": expert_modes.FULL,
+     "label": "Experts", "help": "Train on the whole model, or on the part of its experts that an alias with the same setting uses. The version's own alias gets the setting too."},
     {"key": "grad_accum", "group": "advanced", "type": "int", "min": 1, "max": 64, "default": 1,
      "label": "Batches a step", "help": "Batches added up before the weights change: a larger step without more card memory."},
     {"key": "warmup", "group": "advanced", "type": "int", "min": 0, "max": 10000, "default": 20,
@@ -109,6 +112,8 @@ def _error(s: dict, value) -> str | None:
     if s["type"] == "list":
         ok = isinstance(value, list) and value and all(isinstance(v, str) and v in names for v in value)
         return None if ok else "one or more of " + ", ".join(names)
+    if s["type"] == "experts":
+        return None if expert_modes.known(value) else "one of " + ", ".join(c["value"] for c in expert_modes.choices())
     if s["type"] == "choice":
         return None if value in names else "one of " + ", ".join(names)
     if value is None:

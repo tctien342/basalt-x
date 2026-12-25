@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 if __name__ == "__main__":  # basalt-bench runs this file from the caller's working directory
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from serve import ROOT, flag_table
+from serve import ROOT, expert_modes, flag_table
 from serve.engine.flags import QUALITY_MODES
 from serve.engine.image_source import parse_url_host
 from serve.engine.vision import VIDEO_MAX_TOKENS, VISION_MODES, VISION_USAGE, vision_mode
@@ -784,6 +784,9 @@ def checked_sampling(req: dict) -> None:
     qm = req.get("quality_mode")
     if qm is not None and qm not in QUALITY_MODES:
         raise ValueError(f"quality_mode: expected {', '.join(QUALITY_MODES)}, not {qm!r}")
+    em = req.get("expert_mode")
+    if em is not None and not expert_modes.known(em):
+        raise ValueError(f"expert_mode: no list {em!r} on this server")
     sf_mode = req.get("script_filter")
     if sf_mode is not None and sf_mode not in ("off", "auto", "ban-cjk", "ban-latin"):
         raise ValueError(f"script_filter: expected 'off', 'auto', 'ban-cjk' or 'ban-latin', not {sf_mode!r}")

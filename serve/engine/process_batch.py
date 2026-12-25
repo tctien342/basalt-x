@@ -160,8 +160,8 @@ class EngineBatch:
         # the conversation profile: ucen, the adapters that change the K/V (INFO lora_kv; head adapters leave it
         # base) and the loop. A client session does not own another profile's conversation.
         kv = lora & int(self.info.get("lora_kv") or 0)
-        if session is not None and (self.ucen_artifact or kv or loop or lweights or packs):
-            session = (ucen, kv, loop, *([tuple(lweights)] if lweights else []), *([packs] if packs else []), session)
+        if session is not None and (self.ucen_artifact or kv or loop or lweights or packs or (sampling or {}).get("_experts")):
+            session = (ucen, kv, loop, *([tuple(lweights)] if lweights else []), *([packs] if packs else []), *([sampling["_experts"]] if (sampling or {}).get("_experts") else []), session)
         if session is not None and rope:
             session = ("rope", session)          # profile 1's conversations are its own (the engine keys them the same way)
         if isinstance(ids, PromptText) and ids.clip:

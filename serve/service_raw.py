@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Iterator
 
+from serve import expert_modes
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.prompt import PromptText
 from serve.util.text import Detokenizer, StopMatcher, stop_strings
@@ -26,7 +27,7 @@ class ServiceRaw:
         ("piece", str) per decoded piece, ("ping", None) as heartbeat, ("done", {...}) last (finish,
         completion_tokens, prompt_tokens, reused, timings).  `text` may be a PromptText (the engine tokenizes)
         or a list of ids.  The server's sampling defaults fill the fields the request leaves out, as on the chat path."""
-        sampling = self.with_defaults(sampling)
+        sampling = expert_modes.with_digest(self.with_defaults(sampling))
         par = bool(getattr(self.engine, "batch", 0))
         st = {} if par else self.status
         rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
@@ -95,7 +96,7 @@ class ServiceRaw:
                         self.waiting.pop(id(wait_key), None)
                     with (self.fifo if par else contextlib.nullcontext()):
                         self.ensure_loaded()
-                    adapter = turn.enter_context(self.adapter_seats())    # seated until the request ends
+                    adapter = turn.enter_context(self.adapter_seats(sampling))    # seated until the request ends
                     with self.status_lock:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
                                   started=time.time(), first_token=None, tool=None, tail="", max_tokens=max_new,

@@ -149,7 +149,11 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
     <div className="grid gap-4 sm:grid-cols-2">
       {described.filter((s) => s.group === group).map((s) => (
         <Field key={s.key} label={s.label} error={errors[s.key] && errors[s.key][0].toUpperCase() + errors[s.key].slice(1)} hint={hint(s)}>
-          {(c) => <Input {...c} inputMode="decimal" className="num w-40" disabled={s.key === "rank" && !!fixed} value={(s.key === "rank" && fixed?.rank) || (typed[s.key] ?? String(saved[s.key] ?? ""))} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }} />}
+          {(c) => s.type === "experts" ? (
+            <Select {...c} className="w-full" value={typed[s.key] ?? String(saved[s.key] ?? s.default)} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }}>
+              {(s.choices ?? []).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+            </Select>
+          ) : <Input {...c} inputMode="decimal" className="num w-40" disabled={s.key === "rank" && !!fixed} value={(s.key === "rank" && fixed?.rank) || (typed[s.key] ?? String(saved[s.key] ?? ""))} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }} />}
         </Field>
       ))}
     </div>

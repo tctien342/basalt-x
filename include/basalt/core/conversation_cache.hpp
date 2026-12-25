@@ -33,6 +33,15 @@ inline uint32_t mode_tag(uint32_t wtag, int mode) {
     const uint32_t kept = wtag & ((1u << kTagModeShift) - 1);
     return (wtag != 0 && kept == 0 ? 1u : kept) | (uint32_t) mode << kTagModeShift;
 }
+/// The tag with the conversation's expert set in it (0: none, the tag stays what it is). Before mode_tag.
+inline uint32_t experts_tag(uint32_t wtag, uint64_t digest) {
+    if (digest == 0) return wtag;
+    uint64_t h = 14695981039346656037ull ^ 0x45585001u;   // "EXP" and a version
+    for (const uint64_t v : {(uint64_t) wtag, digest})
+        for (int i = 0; i < 8; ++i) h = (h ^ ((v >> (8 * i)) & 0xFFu)) * 1099511628211ull;
+    const uint32_t t = (uint32_t) (h ^ h >> 32);
+    return t != 0 ? t : 1u;
+}
 /// Whether cells of tag `held` may go on in a request of tag `want`: the same weights, and written in its mode or a better one.
 inline bool tag_serves(uint32_t held, uint32_t want) {
     return ((held ^ want) << 2) == 0 && held >> kTagModeShift <= want >> kTagModeShift;

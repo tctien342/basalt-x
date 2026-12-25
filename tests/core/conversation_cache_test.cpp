@@ -721,6 +721,12 @@ int run_conversation_cache_test() {
         check(!disabled.put(image({1,2,3})) && !no_slots.put(image({1,2,3})), "disabled cache stores nothing");
         check(disabled.best(a,{},true).tokens == 0, "disabled cache has no matches");
     }
+    {   // expert sets: each has a tag of its own on each adapter state, and none leaves the tag as it was
+        check(experts_tag(0, 0) == 0 && experts_tag(77, 0) == 77, "without a set the tag stays");
+        check(experts_tag(0, 5) != 0 && experts_tag(0, 5) != experts_tag(0, 6) && experts_tag(77, 5) != experts_tag(0, 5) && experts_tag(77, 5) != 77, "a set changes the tag");
+        for (int mode = 0; mode < 3; ++mode)
+            check(!tag_serves(mode_tag(experts_tag(77, 5), mode), mode_tag(77, mode)) && !tag_serves(mode_tag(77, mode), mode_tag(experts_tag(77, 5), mode)), "a set and the whole model share nothing");
+    }
     {   // quality modes: cells serve requests of their own mode or a lower one, never a higher one
         check(mode_tag(0, 0) == 0 && mode_tag(77, 0) == 77, "a quality conversation keeps its tag");
         for (int held = 0; held < 3; ++held)

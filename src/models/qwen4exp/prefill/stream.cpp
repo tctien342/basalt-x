@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/models/qwen4exp/kernels/expert_set.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -115,7 +116,9 @@ bool Prefill::Run::Chunk::start_stream() {
                 const StreamEntry& en = seq[idx];
                 const int sl = (int) (idx % (size_t) m.ring);
                 const auto th = Clock::now();
-                const bool skip = pinned_copy.skip(en, route_snapshot.counts != nullptr, m.stage_live[sl],
+                const uint8_t* const set = m.ss->experts != 0 ? kernels::expert_set_host(m.ss->experts, en.l) : nullptr;
+                const bool skip = (set != nullptr && en.job < 0 && set[en.e] == 0) ||   // no row picks an expert outside its set
+                    pinned_copy.skip(en, route_snapshot.counts != nullptr, m.stage_live[sl],
                     [&] { return cudaEventQuery(m.used[m.used_of[sl]]) == cudaSuccess; },
                     [&] { return route_snapshot.recorded.load(std::memory_order_acquire); },
                     [&](int32_t layer) -> const uint32_t* {

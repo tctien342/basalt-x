@@ -43,6 +43,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+from serve import expert_modes
 from serve.note_spaces import space_name
 from serve.engine.last_answer import LastAnswer
 from serve.engine.lora import NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, parse_plan, quant_error
@@ -730,7 +731,8 @@ class LoraLibrary(Edits, Trained):
         rows = [self._alias_row(reg, name, plan) for name in reg["aliases"]]
         _, arena = self.shown()
         info = getattr(self.engine, "info", None) or {}
-        return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, **({"modes": True} if info.get("modes") else {})}
+        return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, **({"modes": True} if info.get("modes") else {}),
+                "expert_modes": expert_modes.LIBRARY.rows() if expert_modes.LIBRARY is not None else []}
 
     def note_spaces(self) -> dict[str, list[str]]:
         """{namespace: the aliases whose notes are there} (serve/note_spaces.py); the shared notes are not in it."""
@@ -1025,6 +1027,8 @@ class LoraLibrary(Edits, Trained):
         except AdapterError as e:
             errors.append(str(e).removeprefix("aliases.alias."))
             defaults = {}
+        if (mode := defaults.get("expert_mode")) not in (None, ((current or {}).get("defaults") or {}).get("expert_mode")) and not expert_modes.known(mode):
+            errors.append(f"defaults.expert_mode: no list {mode!r} on this server")
         entry = None
         if creating:
             entry = {"adapters": list(unique), "hidden": hidden, "display": vals["display"], "purpose": vals["purpose"],
@@ -1581,7 +1585,7 @@ class LoraLibrary(Edits, Trained):
                      **({"bits": 8, "q8_error": self._q8_error(name, peft)} if bits == 8 else {}),
                      **({"engine_name": name} if name != ident else {}), **(local["entry"] if local else {})}
             al = {"adapters": [*(local["adapters"] if local else ()), ident], "hidden": True, "display": alias, "purpose": "testing", "status": "testing",
-                  "routing_mode": "manual", "auto_eligible": "no", "about": "", "trigger": "", "guard": "", "defaults": {}, "looped": False, "prefill": "base"}
+                  "routing_mode": "manual", "auto_eligible": "no", "about": "", "trigger": "", "guard": "", "defaults": (local or {}).get("defaults") or {}, "looped": False, "prefill": "base"}
             with self.seats.hold(lambda: [name]):
                 trial = copy.deepcopy(reg)
                 trial["adapters"][ident], trial["aliases"][alias] = entry, al
