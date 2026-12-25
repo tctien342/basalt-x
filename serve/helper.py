@@ -62,6 +62,7 @@ JOBS = (
     Work("lora-alias", "Aliases: auto generate", "Designs an alias from your description."),
     Work("notes-curator", "Notes: curator", "Checks each new note before it is kept."),
     Work("notes-dream", "Notes: nightly dream", "Tidies the notes at night."),
+    Work("web-guard", "Web pages: guard", "Looks for orders to AI in the pages that aliases read with the web tool and in what the chat reads. This engine judges what it finds and cuts it out."),
     Work("notes-search", "Notes: search in plain words", "Finds notes for a question. While somebody is chosen, a thinking chat can ask it too."),
 )
 

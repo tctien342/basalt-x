@@ -58,7 +58,7 @@ test("the list shows both kinds, says what leaves the network, and finds a tool 
   open("/tools")
   await screen.findByText("Price history")
   expect(screen.getByText("Calculator")).toBeTruthy()
-  expect(screen.getAllByText(/outside your network/)).toHaveLength(1)
+  expect(screen.getAllByText(/outside your network/)).toHaveLength(3)
   expect(screen.getByText(/Notes are off on this server/)).toBeTruthy()
   type(screen.getByLabelText("Search tools"), "share cost")
   await waitFor(() => expect(screen.queryByText("Calculator")).toBeNull())

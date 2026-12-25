@@ -7,3 +7,5 @@ The engine's experts, cards and requests as one moving picture behind every page
 - The blocks have two programs (`blockVs`, `blockFs` in `glsl.ts`): the plain one at work, the one with moods while the engine sleeps, loads, wakes or has just come up. A look that only one state needs goes into `MOODS`,
   so that it costs nothing at work: the Overview may not take more than 10 % longer a frame than before a change.
 - Without WebGL there is no picture, and a marked area stays empty.
+
+The slot of the engine's own decisions (`Stream.system`) has the colour `--sys`; while it decides, quick bright beats run through the bowl.

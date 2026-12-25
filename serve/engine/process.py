@@ -145,6 +145,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
     silent_note = None                   # why the server ended a silent engine
     last_err = None                      # an ERR that was the last stdout line
     slot_drafts = {}                     # batch slot -> (accepted, offered, time) of its last BDONE, counts None when absent
+    own_slot = False                     # the last batch slot is for decisions alone (`decisions.own_slot`), see system_slot
     before_read = None                   # callable(tokens to read): None, or a call that says when a prompt that long may be read (serve/train)
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
     takes_text = True                    # generate() accepts a PromptText (sent as GENT when the engine can tokenize)
@@ -497,6 +498,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             self.pipe_n, self.pipe_gen = 0, 0           # decisions in the pipeline (they share the control lines), and its engine process
             self.pipe_dnow = False                      # whether a waiting chat request already sent this pipeline's DNOW
             self.admission = AdmissionQueue()           # requests waiting for a free slot
+            self.own_line = AdmissionQueue()            # decisions waiting for theirs (system_slot)
             self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
             self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
             self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart

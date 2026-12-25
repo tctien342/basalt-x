@@ -30,6 +30,7 @@ class Dialect:
     nothink_lead = ""                       # text between a no-thinking prompt and a forced call's opening
     call_newlines = 2                       # newlines the model writes between its thinking and a call
     image_pad = "<|image_pad|>"             # the prompt token that stands for one row of an image's embeddings
+    image_end = "<|vision_end|>"            # what closes a picture that a private tool shows
     image_start = "<|vision_start|>"        # the token an image's pad run follows ("" : every pad is an image row)
     video_pad = ""                          # the prompt token for one row of a video group ("": the model reads no video)
     video_marker = ""                       # what the template writes for a video, replaced by video_text

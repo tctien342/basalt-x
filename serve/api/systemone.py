@@ -176,8 +176,8 @@ class Gate:
 class Decisions:
     """The model entry's `decisions` block: its arms, the default and the engine-request cap."""
 
-    def __init__(self, default: str, arms: dict[str, Arm], max_slots: int):
-        self.default, self.arms, self.max_slots = default, arms, max_slots
+    def __init__(self, default: str, arms: dict[str, Arm], max_slots: int, own_slot: bool = False):
+        self.default, self.arms, self.max_slots, self.own_slot = default, arms, max_slots, own_slot
         self.gate = Gate(max_slots, max_slots)         # as many may wait as are in flight
         self._tokens = None
         self._lock = threading.Lock()
@@ -205,10 +205,10 @@ class Decisions:
 def parse_decisions(where: str, value, aliases) -> Decisions:
     """The `decisions` block of a model entry; ValueError names what is wrong. `aliases`: the entry's alias names."""
     if not isinstance(value, dict):
-        raise ValueError(f'{where}: {{"default": ARM, "max_slots": N, "arms": {{ARM: {{"alias": ALIAS, "calibration": {{...}}}}}}}}')
+        raise ValueError(f'{where}: {{"default": ARM, "max_slots": N, "own_slot": false, "arms": {{ARM: {{"alias": ALIAS, "calibration": {{...}}}}}}}}')
     for key in value:
-        if key not in ("default", "max_slots", "arms"):
-            raise ValueError(f"{where}.{key}: not a decisions key (default, max_slots, arms)")
+        if key not in ("default", "max_slots", "own_slot", "arms"):
+            raise ValueError(f"{where}.{key}: not a decisions key (default, max_slots, own_slot, arms)")
     arms_in = value.get("arms")
     if not isinstance(arms_in, dict) or not arms_in:
         raise ValueError(f"{where}.arms: an object of at least one arm")

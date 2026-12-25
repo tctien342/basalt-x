@@ -105,3 +105,7 @@ test("a name keeps its plate, and no two names share one while there are plates 
   expect(new Set(seats(["same", "same"], 651)).size).toBe(2)
   expect(seats(many, 50).every((n) => n < 50)).toBe(true)   // more names than plates: they share
 })
+test("the system slot beats while it decides and rests else", () => {
+  const f = { live: {}, slots: [{ state: "prefill", system: true, is_processing: true }, { state: "idle", system: true }] } as unknown as Frame
+  expect(streams(f)).toEqual([{ mode: "read", rate: 1, system: true }, { mode: "off", rate: 0, system: true }])
+})

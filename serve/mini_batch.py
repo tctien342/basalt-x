@@ -853,7 +853,7 @@ def ok_count(results) -> int:
     return sum("error" not in row for row in results)
 
 
-_HIDDEN = frozenset(("expr", "code", "head", "timed_out", "summary"))     # what only the notice reads
+_HIDDEN = frozenset(("expr", "code", "head", "timed_out", "summary", "images"))     # what only the notice reads
 
 
 def budget_line(left: int) -> str:
@@ -891,14 +891,14 @@ QWEN_TURNS = Turns("<|im_end|>\n<|im_start|>user\n<tool_response>\n",
 
 
 def result_ids(tok, results, reasoning: bool, final: bool = False, left=None, turns: Turns = QWEN4_TURNS,
-               think_close: str = "</think>") -> list[int]:
+               think_close: str = "</think>", pictures: list[int] = ()) -> list[int]:
     """The tokens that follow the model's `</tool_call>`: the end of its turn (closing its thinking first, with the
     dialect's `think_close`, when the call was written inside it), the results as a tool turn, and a new assistant turn
     that thinks; `final` (the call past the batch limit): that turn's thinking is closed, so the reply writes its answer
     instead of calling again. `left`: the batches the reply has left, told to the model after the results (not on that
-    final turn, whose result is the limit message)."""
+    final turn, whose result is the limit message). `pictures`: the tokens of those that belong to the results."""
     before = (think_close if reasoning else "") + turns.open
-    return (tok.encode(before, parse_special=True) + tok.encode(packed(results, None if final else left), parse_special=False)
+    return (tok.encode(before, parse_special=True) + tok.encode(packed(results, None if final else left), parse_special=False) + list(pictures)
             + tok.encode(turns.close + turns.answer if final else turns.close, parse_special=True))
 
 

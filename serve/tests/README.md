@@ -25,3 +25,4 @@
 - `test_rope_alias.py`: the `-512k` variants, their engine word and the context of each RoPE profile (no engine).
 
 `test_embed_command.py` drives `ProcessEngine.embed` over a scripted line queue: the EMB line it sends (layer and pool keys, texts joined by `;`), the `EMB OK` / `EV` block decoded (base64 little-endian float32), the engine's `ERR EMB:` refusal as a ValueError, a missing reply retiring the engine, bad arguments never reaching the engine, a vector of the wrong size, `embed_info` / `embed_model_id` from the INFO `embed=` line. No engine process, no CUDA.
+`test_web_guard.py` covers the web tools and pictures inside a reply: what the guard cuts out, a text nobody looked at, addresses with something private, the calls a reply has, cuts of a picture, YouTube's captions.

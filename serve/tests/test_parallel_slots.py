@@ -26,6 +26,25 @@ class ParallelSlots(test_parallel.ParallelCase):
         self.assertEqual(kinds, ["BGEN", "BGEN"], kinds)
         self.assertFalse(any(self.engine.slot_busy))
 
+    def test_the_slot_of_the_decisions_is_theirs_alone(self):
+        self.start(3)
+        self.engine.own_slot = True
+        pick = lambda affinity=None: self.engine.pick_slot([0, 0, 0], 9, affinity=affinity)
+        self.assertEqual((self.engine.system_slot(), pick((0, "s")), pick() in (0, 1)), (2, 2, True))
+        self.engine.slot_busy[:2] = [True, True]
+        self.assertEqual((pick(), pick((0, "s"))), (None, 2))
+        self.engine.slot_busy[:] = [False, False, True]
+        self.assertEqual((pick() in (0, 1), pick((0, "s"))), (True, None))
+        self.engine.slot_busy[2] = False
+        seen, cancel = [], threading.Event()
+        chats = [threading.Thread(target=lambda i=i: list(self.engine.generate(list(b"LONGREPLY %d" % i), 60, {}, cancel))) for i in range(4)]
+        for t in chats:
+            t.start()
+        while any(t.is_alive() for t in chats):
+            seen.append(self.engine.slot_busy[2])
+            time.sleep(0.005)
+        self.assertFalse(any(seen))                     # four chats, two places: the third stays free
+
     def test_next_turn_goes_back_to_its_slot(self):
         self.start(2)
         a = list(b"conversation A, first turn")

@@ -20,6 +20,9 @@ export const BUILTIN: Tool[] = [
   builtin("internal_python", "Python", "Short programs with numpy, sympy and mpmath, with no network and no files."),
   builtin("notes", "Notes", "Reads, finds and saves the agents' notes.", { available: false, why: "Notes are off on this server." }),
   builtin("skills", "Skills", "Loads the skills that are attached to the alias."),
+  builtin("internal_web_search", "Web search", "Searches the web with the address set on the Engine page, at most 5 times in a reply.", { default: false, leaves: true }),
+  builtin("internal_web_fetch", "Read web pages", "Reads a public page, a PDF or a YouTube video's transcript, at most 5 times in a reply. Passages that give orders to AI are cut out.", { default: false, leaves: true }),
+  builtin("internal_view_image", "Look closer at pictures", "Cuts a picture of the conversation into a grid or an area and shows the enlarged parts to the model.", { default: false }),
   builtin("internal_ask_advisor", "Ask the advisor", "Asks the model that is set as advisor on the Engine page. It sees only what the model wrote to it.", { default: false, leaves: true }),
 ]
 export const own = (over: Partial<Tool> = {}): Tool => ({

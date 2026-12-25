@@ -1,10 +1,10 @@
-"""What the console's agent does on the web: search it, and read a page. Only the console asks (serve/api/web.py); no alias and no
-API client has these tools. Nothing is written by them.
+"""What an agent does on the web: search it, and read a page. The console asks for it (serve/api/web.py), and an alias whose tools
+`internal_web_search` and `internal_web_fetch` are on (serve/system_tools.py). Nothing is written by them.
 
 A search goes to the one address that the owner typed in (`POST <address>/search`, with their token; plain http and a private
 address are allowed, as for the helper, and no redirect is followed). Behind it stand several sources, named by `GET <address>/search`:
 those that answered the owner's test are offered, and one that fails or finds nothing is followed once by another. A page is read by the knowledge sources' reader as it is
-(serve/knowledge/web.py and pages.py: https and public addresses only, robots.txt, no token). Which address is read without asking the owner is
+(serve/knowledge/web.py and pages.py: https and public addresses only, robots.txt, no token), a YouTube video by serve/youtube.py. Which address is read without asking the owner is
 decided in the console, which has the conversation (ui/src/features/chat/web.ts). What comes back is a stranger's: data. Stdlib only."""
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urldefrag, urlsplit
 
+from serve import youtube
 from serve.helper import Away, Endpoint, address
 from serve.knowledge import pages
 from serve.knowledge.web import Web, WebError, clean_url
@@ -222,6 +223,9 @@ class WebTools:
         return {"results": [{"title": _plain(r.get("title"), TITLE), "url": r["url"], "excerpt": _plain(_text(r), EXCERPTS // len(rows))} for r in rows], "note": STRANGERS}
 
     def _read(self, url: str, cancel: threading.Event) -> dict:
+        if video := youtube.video_of(url):
+            got = youtube.read(video)
+            return {"url": url, "title": got["title"], "passages": passages(got["text"]), "links": []}
         reply = self.web(seconds=PAGE_S, cancel=cancel).get(url)
         if reply.status != 200:
             raise WebError(f"the site answers HTTP {reply.status}", reply.status)

@@ -238,11 +238,12 @@ class EngineBatch:
         solo_slot, run0, admit0, run_size, ctl_epoch = None, 0, 0, 0, 0
         phase = "none"            # solo -> admit -> slot; "none" once the engine is done with it
         stop_sent = False
-        place = self.admission.arrive()   # this request's place in the line for KV room
         yields, solo_again = 0, 0
         rode, rides = False, None      # its one turn as a rider (_may_ride) is used; `reads_done` when it began to wait as one
         affinity = (sampling or {}).get(AFFINITY_KEY)   # a decision's (adapter mask, system text), else None
         aff = {"affinity": affinity} if affinity is not None else {}   # pick_slot takes it by name, only a decision has one
+        seats = self.own_line if affinity is not None and self.system_slot() is not None else self.admission     # a decision does not wait behind the chats
+        place = seats.arrive()     # this request's place in the line for KV room
         carry = [0, 0, 0]         # draft counts (accepted, offered) and windows of the runs before the current one
         first, last0 = [], self.last   # reused prefix of the first run; `last` before this request's first DONE
         self.read_ms = 0.0             # the prompt-read time of every run this request makes
@@ -373,27 +374,27 @@ class EngineBatch:
                                         refresh = True
                                         break
                                     # a request not yet entitled to ask for room holds no place in the slot line
-                                    if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
+                                    if seats.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         if ticket is None:
-                                            ticket = self.admission.join(session if pin_session else None)
+                                            ticket = seats.join(session if pin_session else None)
                                     elif ticket is not None:
-                                        self.admission.leave(ticket)
+                                        seats.leave(ticket)
                                         ticket = None
                                     cur_meets = meets()
                                     slot = self.pick_slot(cur_meets, size(), session, pin_session, turns, **aff)
                                     if ticket is not None and slot is not None:
                                         busy_sessions = {self.slot_owner[b] for b in self.slot_order
                                                          if self.slot_busy[b] and b in self.slot_owner}
-                                        if self.admission.room or self.admission.may_go(ticket, busy_sessions):
+                                        if seats.room or seats.may_go(ticket, busy_sessions):
                                             self.note_slot_choice(slot, cur_meets, size(), session, turns)
                                             self.slot_busy[slot] = True
                                             slot_gen = self.gen
-                                            self.admission.leave(ticket)
+                                            seats.leave(ticket)
                                             ticket = None
                                             self.slot_cv.notify_all()
                                             break
                                     slot = None
-                                    if background is None and all(self.slot_busy):
+                                    if background is None and all(self.slot_busy[b] for b in self.slots_for(affinity)):
                                         self._drop_background()
                                     if holding:
                                         # never wait for a slot holding the control lines: a read that gave way
@@ -402,7 +403,7 @@ class EngineBatch:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
-                                    self.slot_cv.wait(timeout=0.25 if self.admission.room else 10.0)
+                                    self.slot_cv.wait(timeout=0.25 if seats.room else 10.0)
                             if refresh:
                                 if not holding:
                                     ok = yield from self._take_control(cancel, size(), **by)
@@ -468,12 +469,12 @@ class EngineBatch:
                             ask_ends = self.slot_ends
                             # BDONE or head cancellation may have changed priority while we took control.
                             idle = not any(b != slot and busy for b, busy in enumerate(self.slot_busy))
-                            if not self.admission.room_may_ask(place, ask_ends, idle):
+                            if not seats.room_may_ask(place, ask_ends, idle):
                                 self.slot_busy[slot] = False
                                 slot, slot_gen = None, None
                                 self.slot_cv.notify_all()
                                 continue
-                            backfill = " backfill=1" if self.admission.room_is_backfill(place) else ""
+                            backfill = " backfill=1" if seats.room_is_backfill(place) else ""
                             more = " more=1" if self.waiting > 0 else ""
                             if may_ride and not backfill and self._may_ride(slot, size()):
                                 rode, rides = True, self.reads_done
@@ -561,7 +562,7 @@ class EngineBatch:
                             with self.slot_cv:
                                 if background is None:
                                     self._drop_background()     # what it holds may be the room
-                                self.admission.room_refused(place, ask_ends)
+                                seats.room_refused(place, ask_ends)
                                 self.slot_busy[slot] = False
                                 self.slot_cv.notify_all()
                             slot, slot_gen = None, None
@@ -570,7 +571,7 @@ class EngineBatch:
                             beat = time.monotonic()
                             while not cancel.is_set():
                                 with self.slot_cv:
-                                    if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
+                                    if seats.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         break
                                     self.slot_cv.wait(timeout=0.25)
                                 if time.monotonic() - beat >= 10.0:
@@ -611,8 +612,8 @@ class EngineBatch:
                 finally:
                     with self.slot_cv:
                         if ticket is not None:
-                            self.admission.leave(ticket)
-                        self.admission.room_leave(place)
+                            seats.leave(ticket)
+                        seats.room_leave(place)
                         self.slot_cv.notify_all()
                 self._release_control()
                 holding = False

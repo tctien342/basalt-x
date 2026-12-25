@@ -16,9 +16,10 @@ const MIN_READ = 512
 const MIN_WRITTEN = 16
 
 export function readings(f: Frame): Reading[] {
-  const l = f.live, generating = l.state === "generating", reading = l.state === "reading" || (f.slots ?? []).some((s) => s.state === "prefill")
+  const l = f.live, generating = l.state === "generating", reading = (l.state === "reading" && !(f.slots ?? []).some((s) => s.system && s.is_processing)) || (f.slots ?? []).some((s) => s.state === "prefill" && !s.system)
   const asked = clientRequests(f.requests), lastDecode = asked.find((r) => isNum(r.decode_tok_s) && (r.output_tokens ?? 0) >= MIN_WRITTEN), lastRead = asked.find((r) => (fresh(r) ?? 0) >= MIN_READ && isNum(r.prompt_ms) && r.prompt_ms > 0)
-  const active = l.slots?.active ?? 0, total = l.slots?.total ?? 0, queued = waiting(l), own = (f.slots ?? []).filter((s) => s.background).length
+  const judging = (f.slots ?? []).filter((s) => s.system && s.is_processing).length
+  const active = Math.max(0, (l.slots?.active ?? 0) - judging), total = (l.slots?.total ?? 0) - (l.slots?.system ?? 0), queued = waiting(l), own = (f.slots ?? []).filter((s) => s.background).length
   const t = f.totals
   return [
     {
@@ -34,7 +35,7 @@ export function readings(f: Frame): Reading[] {
       label: "Prompt from cache", value: percent(t?.reused, t?.prompt, 1).replace("%", ""), unit: "%",
       note: t ? `${tokens(t.reused)} of ${tokens(t.prompt)} tokens, all requests` : "No request since the start",
     },
-    { label: "Slots in use", value: String(active), unit: `of ${total}`, dim: active === 0, note: [own ? `${own} of them background work` : "", queued ? `${queued} waiting` : own ? "" : "Nobody is waiting"].filter(Boolean).join(", ") },
+    { label: "Slots in use", value: String(active), unit: `of ${total}`, dim: active === 0, note: [own ? `${own} of them background work` : "", judging ? "System slot is deciding" : "", queued ? `${queued} waiting` : own || judging ? "" : "Nobody is waiting"].filter(Boolean).join(", ") },
   ]
 }
 
@@ -47,7 +48,7 @@ const onlyOwn = (at: { background?: string | null; is_processing?: boolean }[]) 
 /** What the engine does this moment, as one says it: the words to the 3D picture. */
 export function doing(f: Frame, now = Date.now() / 1000): Doing {
   const l = f.live, slots = f.slots ?? [], held = slots.filter((s) => s.held).length, at = slots.filter((s) => !s.held)
-  const read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length, queued = waiting(l)
+  const judging = at.some((s) => s.system && s.is_processing), read = at.filter((s) => s.state === "prefill" && !s.system), write = at.filter((s) => s.state === "decoding").length, queued = waiting(l)
   const standing = held ? `${several(held, "background task stands", "background tasks stand")} still` : ""
   const say = (word: string, tone: Tone, busy: boolean, ...detail: string[]): Doing => ({ word, tone, busy, detail: detail.filter(Boolean).join(" · ") })
   if (l.state === "loading") {
@@ -63,6 +64,7 @@ export function doing(f: Frame, now = Date.now() / 1000): Doing {
   if (read.length && write) return { ...say("Reading and writing", "read", true, reads, `${several(write, "answer")} beside it`, standing, waits), ...part }
   if (read.length) return { ...say("Reading", "read", true, reads, standing, waits), ...part }
   if (write) return say("Writing", "ember", true, several(write, "answer"), standing, waits)
+  if (judging) return say("Deciding", "read", true, "A quick yes or no in the system slot", standing, waits)
   if (held) return say("Standing still", "warn", false, standing, "It goes on after your request")
   const last = clientRequests(f.requests)[0]?.time
   return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : noneListed(f.requests))
@@ -73,10 +75,10 @@ export interface Act extends Doing { figure?: string; unit?: string; rate?: numb
 
 /** What the engine does, one by one: reading and writing are two things when both go on. All else is what `doing` says. */
 export function acts(f: Frame, now = Date.now() / 1000): Act[] {
-  const d = doing(f, now), at = (f.slots ?? []).filter((s) => !s.held), read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length
+  const d = doing(f, now), all = (f.slots ?? []).filter((s) => !s.held), at = all.filter((s) => !s.system), read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length
   if (f.live.state === "asleep" || f.live.state === "loading" || f.live.state === "unloaded" || !(read.length + write)) return [{ ...d, ...(d.part !== undefined ? { figure: percent(d.part, 1) } : {}) }]
-  const held = (f.slots ?? []).length - at.length, queued = waiting(f.live)
-  const rest = [onlyOwn(at) ? "background work" : "", held ? `${several(held, "background task stands", "background tasks stand")} still` : "", queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
+  const held = (f.slots ?? []).length - all.length, queued = waiting(f.live)
+  const rest = [all.length > at.length && all.some((s) => s.system && s.is_processing) ? "a decision beside it" : "", onlyOwn(at) ? "background work" : "", held ? `${several(held, "background task stands", "background tasks stand")} still` : "", queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
   if (read.length) {
     const one = read.length === 1 && isNum(first.prompt_tokens) && first.prompt_tokens > 0, speed = readSpeed(f)
     const part = one ? Math.min(1, (first.prefill_done ?? 0) / first.prompt_tokens!) : undefined

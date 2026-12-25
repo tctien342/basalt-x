@@ -44,7 +44,7 @@ def _schema(categories: list[str]) -> dict:
 def free_places(svc) -> int:
     """How many more requests the engine could take at once."""
     s = svc.slot_stats()
-    return s["total"] - s["active"] - s["queue_depth"]
+    return s["total"] - s.get("system", 0) - s["active"] - s["queue_depth"]
 
 
 class Plain(Exception):

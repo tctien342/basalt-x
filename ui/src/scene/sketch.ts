@@ -4,7 +4,7 @@
  */
 import type { Stream } from "./scene"
 import { LAYERS, lookups } from "./training"
-import { SLOT_KEYS, slotKey } from "@/lib/slots"
+import { SLOT_KEYS, SYSTEM_KEY, slotKey } from "@/lib/slots"
 
 const ROWS = 6, PLATES = 26
 export interface SketchData { tier: readonly number[]; heat: readonly number[]; streams: readonly Stream[]; asleep: boolean; filled: number }
@@ -27,7 +27,7 @@ export function createSketch(canvas: HTMLCanvasElement) {
   let data: SketchData = { tier: [], heat: [], streams: [], asleep: false, filled: 1 }, cells: Cell[] = [], shown: number[] = [], last = 0, ink: Record<string, string> = {}
   const slots = SLOT_KEYS.length, on: number[] = Array(slots).fill(0), way: number[] = Array(slots).fill(0), due: number[] = Array(slots).fill(0), hot = Array.from({ length: PLATES }, () => ({ at: 0, slot: 0 }))
   let lights: { plate: number; layer: number; at: number; slot: number }[] = []
-  const theme = () => { const css = getComputedStyle(canvas); ink = Object.fromEntries([...SLOT_KEYS, "gpu0", "gpu1", "ram", "err", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)])) }
+  const theme = () => { const css = getComputedStyle(canvas); ink = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)])) }
   theme()
 
   function draw(now: number, still = false) {
@@ -38,11 +38,11 @@ export function createSketch(canvas: HTMLCanvasElement) {
     if (canvas.height !== Math.round(h * dpr)) canvas.height = Math.round(h * dpr)
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h)
     const left = w * 0.17, wide = w - 2 * left, step = wide / LAYERS, top = h * 0.1, tall = h * 0.52, row = tall / ROWS, box = Math.min(step, row) * 0.66, shelf = h * 0.9, plate = (w - 16) / PLATES
-    const x = (l: number) => left + (l + 0.5) * step, hue = (slot: number) => ink[slotKey(slot)]
+    const x = (l: number) => left + (l + 0.5) * step, hue = (slot: number) => ink[slotKey(slot, data.streams[slot]?.system)]
 
     for (let i = 0; i < slots; i++) {
       const s = data.streams[i], works = s && (s.mode === "read" || s.mode === "write")
-      on[i] += ((works ? 0.5 + 0.5 * s.rate : 0) - on[i]) * slow; way[i] += dt * (s?.mode === "read" ? 62 : 40)
+      on[i] += ((works ? 0.5 + 0.5 * s.rate : 0) - on[i]) * slow; way[i] += dt * (s?.system ? 130 : s?.mode === "read" ? 62 : 40)
       due[i] = works ? due[i] + dt * lookups(s.mode, s.rate) * 0.4 : 0
       if (works && still) due[i] = 3
       for (; due[i] >= 1; due[i]--) { const p = Math.floor(Math.random() * PLATES); hot[p] = { at: 1, slot: i }; lights.push({ plate: p, layer: Math.floor(Math.random() * LAYERS), at: still ? 0.6 : 0, slot: i }) }

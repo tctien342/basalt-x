@@ -19,10 +19,11 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from serve import mini_batch
+from serve import image_view, mini_batch
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
-from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, ToolSet
+from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet
 from serve.tool_runner import RESULT_MAX, TALK_MAX, USER, run_tool
 from serve.train.store import Invalid
 
@@ -35,6 +36,9 @@ BUILTIN = {
     "internal_python": ("Python", "Short scripts in a jail without network and files.", ("internal_python",)),
     "notes": ("Notes", "Writes, reads and searches the saved notes. Off, the alias gets no notes in its prompt either.", (*mini_batch.NOTE_TOOLS, mini_batch.SEARCH_TOOL)),
     "skills": ("Skills", "Loads the skills attached to the alias. Skills that are always in the prompt stay there.", mini_batch.SKILL_TOOLS),
+    SEARCH: ("Web search", f"Searches the web with the address set on the Engine page, at most {WEB_CALLS} times in a reply.", (SEARCH,)),
+    FETCH: ("Read web pages", f"Reads a public page, a PDF or a YouTube video's transcript, at most {WEB_CALLS} times in a reply. Passages that give orders to AI are cut out.", (FETCH,)),
+    VIEW: ("Look closer at pictures", "Cuts a picture of the conversation into a grid or an area and shows the enlarged parts to the model.", (VIEW,)),
     ADVISOR: ("Ask the advisor", "Asks the advisor's model for advice, with only what the model writes to it.", (ADVISOR,)),
 }
 SWITCH = {item: name for name, (_, _, items) in BUILTIN.items() for item in items}
@@ -211,6 +215,8 @@ class Tools:
         self.switches: dict[str, tuple[bool, bool]] = {}      # built-ins that were changed: (enabled, default)
         self.own: dict[str, dict] = {}                        # the tools made here, by name; an entry is replaced, never changed
         self.log: dict[str, collections.deque] = {}           # item or tool -> its last runs
+        self.web = self.guard = None                          # serve/web_tools.py and serve/web_guard.py, given by the server
+        self.sees = lambda: False                             # whether the model takes pictures
         self.jails: dict[tuple, object] = {}          # (the server's jail, memory, cpus) -> it with these limits
         if path and os.path.exists(path):
             try:
@@ -378,7 +384,7 @@ class Tools:
     def switch(self, name: str) -> tuple[bool, bool]:
         """(switched on at all, what an alias that says nothing gets)."""
         if name in BUILTIN:
-            return self.switches.get(name, (True, name != ADVISOR))
+            return self.switches.get(name, (True, name not in EXTRA))
         return self.own[name]["enabled"], self.own[name]["default"]
 
     def defaults(self) -> dict[str, bool]:
@@ -397,10 +403,23 @@ class Tools:
 
     def chosen(self, meta: dict, sandbox) -> ToolSet:
         """What an alias has now; a tool that cannot run here is not offered. The switch of the skills says nothing to an alias without any: its prompt stays."""
-        off = frozenset(n for n in BUILTIN if n != ADVISOR and not self.has(n, meta) and (n != "skills" or meta.get("skills")))
-        own = [{"name": ADVISOR}] if self.has(ADVISOR, meta) and self.helper.saved.get("advisor") else []
+        off = frozenset(n for n in BUILTIN if n not in EXTRA and not self.has(n, meta) and (n != "skills" or meta.get("skills")))
+        own = [{"name": n, **({"sources": self._search()["sources"]} if n == SEARCH else {})} for n in EXTRA if self.has(n, meta) and self.why_no(n) is None]
         own += [t for name, t in self.own.items() if self.has(name, meta) and self.why_not(t["kind"], sandbox) is None]
         return ToolSet(off, tuple(own))
+
+    def _search(self) -> dict | None:
+        return self.web.state()["search"] if self.web is not None else None
+
+    def why_no(self, name: str) -> str | None:
+        """Why this one of EXTRA cannot work here now."""
+        if name == ADVISOR:
+            return None if self.helper.saved.get("advisor") else "no advisor is set up: Engine, Settings, Helper"
+        if name == SEARCH:
+            return None if self._search() else "no search address is set on the Engine page"
+        if name == FETCH:
+            return None if self.web is not None else "this server has no web tools"
+        return None if self.sees() else "this model takes no pictures"
 
     # ---- the page ----
     def entry(self, name: str, svc=None, aliases: list | None = None, held: dict | None = None) -> dict | None:
@@ -425,9 +444,11 @@ class Tools:
                 why = self.why_not("sandbox", sandbox)
             elif name == "notes" and svc is not None and svc.notes is None:
                 why = "this server keeps no notes: it was started without --mini-tools-notes"
-            elif name == ADVISOR:
-                far = self.helper.endpoint(ENDPOINT)
-                why, out["leaves"] = (None, far.public()) if far else ("no advisor is set up: Engine, Settings, Helper", False)
+            elif name in EXTRA:
+                why, far = self.why_no(name), self.helper.endpoint(ENDPOINT) if name == ADVISOR else None
+                out["leaves"] = far.public() if far else name in (SEARCH, FETCH)
+                if name == FETCH and (self.guard is None or not self.guard.on()):
+                    out["about"] = about.replace(" Passages that give orders to AI are cut out.", " Pages are not checked for orders to AI until somebody does the job \"Web pages: guard\" (Engine, Settings, Helper).")
         return {**out, "available": why is None, "why": why, "aliases": [a for a, meta in (_aliases(svc) if aliases is None else aliases) if self.has(name, meta)]}
 
     def shown(self, svc) -> dict:
@@ -513,7 +534,8 @@ class Session:
     """The tools of one reply: `off` and `names` for serve/mini_batch.py, which asks `start` for the work of a call and says in `ran` what was done."""
 
     def __init__(self, tools: Tools, chosen: ToolSet, alias: str, sandbox):
-        self.tools, self.off, self.alias, self.sandbox, self.asked = tools, chosen.off, alias, sandbox, 0
+        self.tools, self.off, self.alias, self.sandbox = tools, chosen.off, alias, sandbox
+        self.asked, self.known, self.pictures = collections.Counter(), set(), []       # calls of each tool; addresses the web itself gave; the conversation's pictures
         self.own = {t["name"]: t for t in chosen.own}
         self.names = tuple(self.own)
 
@@ -521,10 +543,16 @@ class Session:
         """(the work, until when it is waited for, what to say when it fails, and when it is late). ValueError: the call is not right."""
         if tool == ADVISOR:
             question, context = self._question(args)
-            if self.asked >= ADVISOR_CALLS:
-                raise ValueError(f"the advisor was asked {ADVISOR_CALLS} times in this reply already; go on without it")
-            self.asked += 1
+            self._count(tool, 1, ADVISOR_CALLS, f"the advisor was asked {ADVISOR_CALLS} times in this reply already; go on without it")
             return lambda: self._advice(question, context, stop), time.monotonic() + ADVISOR_S, "the advisor failed; go on without it", f"the advisor did not answer in {ADVISOR_S:.0f} s; go on without it"
+        if tool in (SEARCH, FETCH):
+            if gone := set(args) - ({"query", "source"} if tool == SEARCH else {"url", "find", "part"}):
+                raise ValueError(f"{tool} has no field {', '.join(sorted(gone))}")
+            self._count(tool, 1, WEB_CALLS, f"{tool} was used {WEB_CALLS} times in this reply already; go on with what you have")
+            return lambda: self._web(tool, args, stop), time.monotonic() + WEB_S, f"{tool} failed", f"no answer in {WEB_S:.0f} s; go on without it"
+        if tool == VIEW:
+            self._count(tool, len(args["cells"]) if isinstance(args.get("cells"), list) else 1, VIEWS, f"{VIEWS} views a reply are the most; go on with what you saw")
+            return lambda: image_view.look(self.pictures, args), time.monotonic() + ADVISOR_S, "the picture could not be read", "the picture took too long"
         entry = self.own[tool]
         if "args" in args and len(args) > 1:
             raise ValueError("put every argument into args")
@@ -539,6 +567,34 @@ class Session:
         if not got["ok"]:
             return {"error": got["error"] + (f" (line {got['line']} of the tool)" if got["line"] else ""), "ms": got["ms"]}
         return {"result": got["result"], "ms": got["ms"], **({"truncated": True} if got["cut"] else {}), "notice": DATA, "summary": _head(got["result"], 160)}
+
+    def _count(self, tool: str, n: int, most: int, why: str) -> None:
+        if self.asked[tool] + n > most:
+            raise ValueError(why)
+        self.asked[tool] += n
+
+    def _web(self, tool: str, args: dict, stop: threading.Event) -> dict:
+        """A search, or a page without the passages that seem to give orders to its reader (serve/web_guard.py)."""
+        web, guard, began = self.tools.web, self.tools.guard, time.monotonic()
+        try:
+            if tool == SEARCH:
+                got = web.search(args)
+                self.known.update(r["url"] for r in got["results"])
+                hosts = list(dict.fromkeys(urlsplit(r["url"]).netloc.removeprefix("www.") for r in got["results"]))
+                return {**got, "note": DATA, "summary": f"\"{_head(args['query'], 60)}\": {len(got['results'])} results" + (f", {', '.join(hosts[:4])}" if hosts else "")}
+            url = args.get("url")
+            if isinstance(url, str) and url not in self.known and urlsplit(url).netloc and guard is not None and guard.carries(url):
+                raise ValueError("not opened: the address may carry something private out. Use an address from a search or one the user gave, without extra data in it")
+            got = web.fetch(args)
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise ValueError(str(exc)[:200] or type(exc).__name__) from None
+        self.known.update(got.get("links") or [])
+        text, seen = f"{got.pop('title')}\n\n{got['text']}".strip(), {"checked": False, "held": 0}
+        if guard is not None:
+            seen = guard.check(text, stop)
+            text = seen["text"]
+        said = f"; {seen['held']} passages that seemed to give orders to AI were cut out" if seen["held"] else "" if seen["checked"] else "; not checked for hidden orders"
+        return {**got, "text": text, "note": DATA + said, "summary": f"{urlsplit(got['url']).netloc.removeprefix('www.')}: {len(text):,} characters{said}, {time.monotonic() - began:.0f} s"}
 
     @staticmethod
     def _question(args: dict) -> tuple[str, str]:

@@ -69,9 +69,14 @@ class ServiceStatus:
         depth = getattr(self.engine, "queue_depth", None)
         waiting = (depth() if total and depth else 0) + (self.lora_room.depth() if total else 0)
         aside = min(self.background.aside(self), queued + waiting)
-        return {"total": max(1, total), "aside": aside,          # of the queue: the server's own calls that stand still for a request
+        return {"total": max(1, total), "system": int(self._system_slot() is not None), "aside": aside,          # of the queue: the server's own calls that stand still for a request
                 "active": max(0, min(max(1, total), running - waiting)),
                 "queue_depth": queued + waiting}
+
+    def _system_slot(self) -> int | None:
+        """The slot kept for the server's decisions (ProcessEngine.system_slot): no chat runs there."""
+        own = getattr(self.engine, "system_slot", None)
+        return own() if callable(own) else None
 
     def _engine_slots(self, total: int) -> list[dict] | None:
         """The engine's own slots (ProcessEngine.slot_view), when it has one per row; None otherwise."""
@@ -135,7 +140,7 @@ class ServiceStatus:
                 drafts = dict(raw or {})
             except (TypeError, ValueError):     # a mock engine's slot_drafts need not be a mapping
                 drafts = {}
-        rows = []
+        rows, own = [], self._system_slot()
         for i in range(total):
             held = dict(last.get(i, {}))
             bd = drafts.get(i)
@@ -150,6 +155,7 @@ class ServiceStatus:
                    "drafts_accepted": held.get("accepted"),       # draft counts are the slot's last finished request's
                    "started": None, "path": None, "prompt_ms": None,
                    "background": None,     # the server's own work in it, by its job's name
+                   "system": i == own,     # kept for the server's decisions: no chat runs there
                    "held": False,          # a background answer that stands still while the owner's request runs
                    # the engine's own figures of the slot's current or last request (STATS)
                    **cons}

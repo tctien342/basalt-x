@@ -36,7 +36,7 @@ test("shows the default and what this alias changed, and sends only the differen
   await screen.findByRole("switch", { name: "Price history" })
   expect([on("Price history"), on("Python"), on("Ask the advisor"), on("Slug")]).toEqual(["true", "true", "false", "false"])
   expect(screen.getAllByText("Changed here")).toHaveLength(1)
-  expect(screen.getByText(/outside your network/)).toBeTruthy()
+  expect(screen.getAllByText(/outside your network/)).toHaveLength(3)
   await click(screen.getByRole("switch", { name: "Python" }))
   await click(screen.getByRole("button", { name: "Price history: back to default, off" }))
   expect([on("Price history"), on("Python")]).toEqual(["false", "false"])

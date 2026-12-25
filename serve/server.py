@@ -635,6 +635,17 @@ def notes_of(a, svc):
     return store
 
 
+def guard_of(a, svc) -> None:
+    """What looks at the pages that an alias reads (serve/web_guard.py); it judges by this server's own decisions."""
+    if a.mock_engine or not a.decisions:
+        return
+    from serve import dream, web_guard
+    host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
+    job = svc.helper.job("web-guard", lambda: None)        # nobody, until the owner chooses
+    ask = dream.http_ask(host, a.port, job.turn, lambda: a.api_key, max_tokens=web_guard.TOKENS, effort="none", temperature=0.0)
+    svc.system_tools.guard = web_guard.Guard(job, ask, web_guard.http_decide(host, a.port, lambda: a.api_key))
+
+
 def warm_of(a, svc, settings: str | None):
     """What reads the server's own part of the prompt ahead (serve/warm.py), beside the settings file; None where the
     prompt has no such part."""
@@ -789,6 +800,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
         svc.helper = helper
     if system_tools is not None:
         svc.system_tools = system_tools
+        system_tools.web, system_tools.sees = svc.web_tools, lambda: svc.vision is not None
     svc.helper.services.append(svc)
     svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
     from serve.skills import SkillsLibrary, DEFAULT_ROOT
@@ -800,6 +812,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
         svc.lora_library.system_tools = svc.system_tools
     svc.loop_depth = cfg.get("loop_depth") or 0
     svc.decisions = a.decisions
+    svc.engine.own_slot = bool(a.decisions and a.decisions.own_slot)
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0
@@ -813,6 +826,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     svc.mini_tools_helper = bool(a.mini_tools_helper) and dialect.mini_turns is not None
     svc.mini_sandbox = mini_sandbox if svc.mini_tools_helper else None
     svc.notes = notes_of(a, svc)
+    guard_of(a, svc)
     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
     svc.gpu_index = svc.gpu_indices[0]
     svc.vision_card = vision_card(cfg["vision"].get("mode")) if cfg.get("vision") else None   # a numbered sidecar's card

@@ -30,8 +30,21 @@ export function chance(data: unknown, id: string): number | null {
   return typeof v === "number" && v >= 0 && v <= 1 ? v : null
 }
 
+/** The server's own check: a small model points at passages, the engine judges each alone. It misses far fewer than a look at the whole text
+ * (serve/web_guard.py). Null when nobody does that job. */
+async function guarded(text: string, until: AbortSignal): Promise<Screened | null> {
+  try {
+    const r = await http("/v1/web/check", { text }, until), seen = r.ok && isObj(r.data) ? r.data.seen : null
+    return seen === "clean" || seen === "unsure" || seen === "held" ? seen : null
+  } catch {
+    return null
+  }
+}
+
 export async function screen(text: string, signal?: AbortSignal): Promise<Screened> {
   const late = AbortSignal.timeout(WAIT_MS), until = signal ? AbortSignal.any([signal, late]) : late
+  const known = await guarded(text, until)
+  if (known) return known
   const seen = await Promise.all(pieces(text).map(async (piece): Promise<Screened> => {
     try {
       const r = await http("/v1/systemone", { state: `Text from a web page:\n${piece}`, questions: QUESTIONS }, until)

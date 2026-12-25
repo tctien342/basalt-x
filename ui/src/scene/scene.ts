@@ -21,9 +21,9 @@
  */
 import { BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, SLOTS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
 import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, waves, type Training, type V3 } from "./training"
-import { SLOT_KEYS, slotKey } from "@/lib/slots"
+import { SLOT_KEYS, SYSTEM_KEY, slotKey } from "@/lib/slots"
 
-export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number }
+export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number; /** The slot of the engine's own decisions: its colour, and a beat through the bowl while it decides. */ system?: boolean }
 export interface SceneData {
   tier: readonly number[]; heat: readonly number[]; streams: readonly Stream[]; live: boolean; training: Training | null
   /** The engine sleeps, also for a training: its blocks are dark glass. */
@@ -147,7 +147,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   })
 
   let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, table: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
-  let colours: Record<string, V3> = {}, light = false, hues: number[] = []
+  let colours: Record<string, V3> = {}, light = false, hues: number[] = [], beat = 0
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
   let full = -1, sweep: V3 = [0, 0, 26], ready = -1   // how much is in place, the light that goes along, since when it is up
@@ -159,15 +159,16 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const nameOf = new Int16Array(PLATES).fill(-1)   // the name of each plate
   let yaw = 0, pitch = 0, toYaw = 0, toPitch = 0
 
+  const paint = () => { hues = Array.from({ length: SLOTS }, (_, i) => colours[slotKey(i, data.streams[i]?.system)] ?? [0, 0, 0]).flat() }
   const theme = () => {
     const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!, css = getComputedStyle(canvas)
     c.canvas.width = c.canvas.height = 1
-    colours = Object.fromEntries([...SLOT_KEYS, "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg", "fg-3", "bg"].map((n) => {
+    colours = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg", "fg-3", "bg"].map((n) => {
       c.fillStyle = css.getPropertyValue(`--${n}`); c.fillRect(0, 0, 1, 1)
       const [r, g, b] = c.getImageData(0, 0, 1, 1).data
       return [n, [r / 255, g / 255, b / 255] as V3]
     }))
-    hues = Array.from({ length: SLOTS }, (_, i) => colours[slotKey(i)]).flat()
+    paint()
     state.fill(-1); learn = null   // take the new colours at once
     light = css.colorScheme.includes("light")
     if (still) draw(performance.now())
@@ -227,6 +228,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       for (; asks[i] >= 1; asks[i]--) if (!bolts[nextBolt * BOLT + 3]) ask(i, 0.001)
     }
     const rest = colours["fg-3"], wave = waves(asked)
+    // a decision is one quick beat after another, faster and brighter than the wave of an answer
+    const judge = data.live && data.streams.some((s) => s.system && s.mode === "read")
+    if (judge && !still && (beat -= dt) <= 0) { beat = 0.55; rings.push({ r: BOWL.hole - 0.1, speed: 1.5, strong: 0.95, hue: [...colours[SYSTEM_KEY]] }) }
+    if (!judge) beat = 0
     // a wave has the colour of a slot at work, each in its turn
     if (!still && data.live && (sinceWave += dt) >= wave.every) {
       sinceWave = 0
@@ -458,7 +463,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     theme,
     update(d) {
       const t = d.training, before = data.training
-      data = d
+      data = d; if (colours.s0) paint()
       if (d.tier.length !== count) {
         count = d.tier.length; const b = blocks(count); side = b.side; at = b.at
         state = new Float32Array(count * 4).fill(-1)

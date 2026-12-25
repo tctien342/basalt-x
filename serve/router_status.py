@@ -44,7 +44,7 @@ class RouterStatus:
                              for r, state in zip(self.pools[svc], live)]
             lead = min(live, key=lambda r: LIVE_ORDER.index(r["state"]))
             m["live"].update(lead)
-            m["live"]["slots"] = {key: sum(r["slots"][key] for r in live) for key in ("total", "active", "queue_depth")}
+            m["live"]["slots"] = {key: sum(r["slots"][key] for r in live) for key in ("total", "active", "queue_depth", "system")}
             m["live"]["kv"] = pool_kv([r["kv"] for r in live])
             said = [r["preempted"] for r in live if r["preempted"] is not None]
             m["live"]["preempted"] = sum(said) if said else None

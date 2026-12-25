@@ -1,0 +1,1 @@
+var e=[`s0`,`s1`,`s2`,`s3`,`s4`,`s5`],t=[`bg-s0`,`bg-s1`,`bg-s2`,`bg-s3`,`bg-s4`,`bg-s5`],n=(t,n=!1)=>n?`sys`:e[t%e.length],r=(e,n=!1)=>n?`bg-sys`:t[e%t.length],i=(e,t=!1)=>`var(--${n(e,t)})`,a=(e,t=!1)=>t?`System`:`Slot ${e+1}`;export{a,n as i,r as n,i as r,e as t};

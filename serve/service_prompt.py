@@ -1,6 +1,7 @@
 """A request's prompt: rendering, thinking switches, encoding, images and video, fitting, and its progress lines."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -594,7 +595,7 @@ class ServicePrompt:
         request of serve/warm.py: "own" reads the server's own part ahead (no data notes, the mark at that part's end), "client"
         the system turn of a client (the notes of a new conversation, no row for it). `prefs` (takes_notes): without the
         mini tools, for a reply that does not think, the owner's preferences still stand at the end of the system turn."""
-        self.embeddings.path = None
+        self.embeddings.path = self.embeddings.pictures = None
         self.request_ctx.__dict__.pop("prepared", None)
         kwargs = self.thinking_kwargs(kwargs)
         effective = self.minimal_off(kwargs)
@@ -725,6 +726,17 @@ class ServicePrompt:
         if images:
             ids = self._expand_images(ids, [r for r in results if isinstance(r, int)])
         return ids
+
+    def more_pictures(self, pictures: list[bytes], new: list[bytes]) -> tuple[Path, list[int]]:
+        """(the embeddings file of the request's `pictures` with `new` behind them, the tokens that show the new ones): what a private tool saw
+        while the reply is written. The old ones come from the encoder's cache."""
+        # an engine with one place: this reply holds the fifo already
+        with self.fifo if getattr(self.engine, "batch", 0) else contextlib.nullcontext():
+            if getattr(self.vision, "in_engine", False) or self._vision_down():
+                self.ensure_loaded()
+            path, counts = self.vision.encode([*pictures, *new])
+        ids = self.tok.encode("".join(f"{self.dialect.image_start}{self.dialect.image_pad}{self.dialect.image_end}" for _ in new), parse_special=True)
+        return path, self._expand_images(ids, counts[len(pictures):])
 
     def _expand_images(self, ids: list[int], counts: list[int]) -> list[int]:
         """Each image's pad expanded to one per image token; a pad not after <|vision_start|> is message text."""
@@ -913,6 +925,7 @@ class ServicePrompt:
         finally:
             with self.images_lock:
                 self.images_waiting -= held
+        self.embeddings.pictures = None if videos else datas       # for a closer look (`more_pictures`)
         tokens = sum(r for r in results if isinstance(r, int))
         print(f"[server] images={len(images)} videos={len(videos)} image_tokens={tokens} "
               f"vision_mode={self.vision.mode} media_ms={ms:.1f}", flush=True)

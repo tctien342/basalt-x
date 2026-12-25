@@ -49,6 +49,7 @@ class LongPrefixRoutingTests(unittest.TestCase):
         engine = SimpleNamespace(slot_order=[0, 1], slot_busy=[False, False],
                                  slot_owner={0: (False, "mine"), 1: (False, "other")},
                                  slot_held=[0, 30_000], slot_used=[0, 1], ucen_artifact="test")
+        engine.slots_for = lambda affinity: engine.slot_order
         pick = lambda matches, session: ProcessEngine.pick_slot(engine, matches, 32_000, session)
         self.assertEqual(pick([0, 30_000], (False, "mine")), 1)
         self.assertEqual(pick([0, 0], (True, "mine")), 0)  # PMATCH for the other profile reports no match

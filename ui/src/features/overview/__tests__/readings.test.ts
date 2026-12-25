@@ -121,3 +121,12 @@ test("work of the server's own that waits is nobody waiting", () => {
   const queue = [{ background: "Knowledge: facts and text" }, { background: null }]
   expect(doing(frame({ live: { state: "generating", queued: 2, queue, slots: { active: 1, total: 4 } }, slots: [{ state: "decoding", is_processing: true }] }), 1000).detail).toBe("1 answer · 1 waiting")
 })
+test("the system slot is no conversation: it is not counted, and what it does has its own word", () => {
+  const sys = { state: "prefill", system: true, is_processing: true }, slots = { active: 1, total: 6, system: 1 }
+  const f = frame({ live: { state: "reading", slots }, slots: [{ state: "idle" }, sys] })
+  expect(readings(f)[3]).toMatchObject({ value: "0", unit: "of 5", note: "System slot is deciding" })
+  expect(readings(f)[1].dim).toBe(true)
+  expect(doing(f).word).toBe("Deciding")
+  const beside = frame({ live: { state: "generating", slots: { ...slots, active: 2 } }, slots: [{ state: "decoding", is_processing: true }, sys] })
+  expect(acts(beside).map((a) => [a.word, a.detail])).toEqual([["Writing", "1 answer · a decision beside it"]])
+})

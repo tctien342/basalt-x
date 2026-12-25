@@ -508,6 +508,7 @@ class ServiceCore:
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
         self.engine_settings = EngineSettings()          # the live settings; the server gives it its overrides file
         self.helper = Helper()                           # who does the small jobs (serve/helper.py); the server gives it its file
+        self.system_tools.sees = lambda: self.vision is not None
         self.web_tools = WebTools(lambda: self.train.secrets if getattr(self, "train", None) else None)      # of the console's agent
         self.curator = None                              # the note inbox curator (serve/curator.py), started with the store
         self.notes = None                                # --mini-tools-notes: the shared note store (serve/notes.py), None = no internal_take_notes / internal_get_note

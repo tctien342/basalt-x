@@ -25,6 +25,7 @@ export function places(map: { tier?: number[]; routed?: number[] } | null | unde
 export function streams(f: Frame): Stream[] {
   return (f.slots ?? []).map((s) => {
     if (s.held) return { mode: "hold", rate: 0 }
+    if (s.system) return { mode: s.is_processing ? "read" : "off", rate: s.is_processing ? 1 : 0, system: true }
     if (s.state === "prefill") return { mode: "read", rate: Math.min(1, (readSpeed(f) ?? 0) / 2500) }
     if (s.state === "decoding") return { mode: "write", rate: Math.min(1, (s.tok_s ?? 0) / 100) }
     return { mode: "off", rate: 0 }

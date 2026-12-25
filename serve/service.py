@@ -131,6 +131,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         note_store = self.note_store() if prepared.get("mini_notes") else None
         mini_notes = note_store.bound(self.request_model, session, bool(prepared.get("mini_search"))) if note_store else None
         mini_tools = self.system_tools.session(prepared["mini_tools"], self.request_model, self.mini_sandbox) if prepared.get("mini_tools") else None
+        pictures = getattr(self.embeddings, "pictures", None) or []
+        if mini_tools is not None:
+            mini_tools.pictures = list(pictures)
         mini_skills = None
         if prepared.get("mini_skills"):
             skill_lib = self._skills_library()
@@ -609,8 +612,20 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             # thinking turn would think again with no budget left)
                             final = batches == mini_batch.MAX_BATCHES + 1 or closed_by_server or not thinking
                             left = max(mini_batch.MAX_BATCHES - batches, 0)
+                            shown, emb_new = [], None
+                            if new := [p for row in results for p in row.get("images", ())]:
+                                try:
+                                    emb_new, shown = self.more_pictures(pictures, new)
+                                except (ValueError, RuntimeError, OSError) as exc:
+                                    print(f"[server] warning: a closer look failed: {str(exc)[:160]}", flush=True)
+                                    results = [{"id": row.get("id"), "error": "the picture could not be shown"} if "images" in row else row for row in results]
                             extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
-                                                          self.dialect.reasoning_close)
+                                                          self.dialect.reasoning_close, shown)
+                            if emb_new is not None and len(extra) < max_new - n:
+                                Path(emb).unlink(missing_ok=True)
+                                emb, emb_new, pictures = emb_new, None, [*pictures, *new]
+                            if emb_new is not None:
+                                Path(emb_new).unlink(missing_ok=True)
                             if len(extra) >= max_new - n:
                                 results = [{"error": "the results exceed the reply's remaining token budget"}]
                                 extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,

@@ -80,6 +80,7 @@ export const waiting = (l: Frame["live"]): number => Math.max(0, (l.queued ?? 0)
 /** A slot in words. */
 export function slotState(s: SlotRow): { word: string; tone: Tone; busy: boolean } {
   if (s.held) return { word: "Paused for you", tone: "warn", busy: false }
+  if (s.system) return s.is_processing ? { word: "Deciding", tone: "read", busy: true } : { word: "Idle", tone: "neutral", busy: false }
   switch (s.state) {
     case "prefill": return { word: "Reading", tone: "read", busy: true }
     case "decoding": return { word: "Generating", tone: "ember", busy: true }

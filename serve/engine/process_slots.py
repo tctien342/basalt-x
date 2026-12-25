@@ -273,7 +273,7 @@ class EngineSlots:
         """Whether this admission leaves its rows to the read of a request that waits already (caller holds slot_cv): nothing decodes, and a
         slot is left for that request. A lone request waits for company RIDE_WAIT_S at most (`_await_company`); the engine still reads one that does not fit (`joint_rows`)."""
         return (int(self.info.get("joint_rows") or 0) > 0 and self._company(plen) and
-                any(not busy and b != slot for b, busy in enumerate(self.slot_busy)))
+                any(not self.slot_busy[b] and b != slot for b in self.slots_for(None)))
 
     def pipe_open(self) -> bool:
         """Whether a decision may join the pipeline under way (caller holds slot_cv): the engine's `decision_batch` bounds the
@@ -309,7 +309,7 @@ class EngineSlots:
         """A waiting prompt under half this length is worth giving way to, when `free` slots are free (the one it
         will run in, and the one the read waits in if it holds none yet)."""
         with self.slot_cv:
-            return (sum(1 for b in self.slot_busy if not b) >= free and
+            return (sum(1 for b in self.slots_for(None) if not self.slot_busy[b]) >= free and
                     any(e[0] * 2 <= plen for e in self.wait_lens))
 
     def _hold(self, slot: int, count: int, *, cancelled: bool = False) -> None:
@@ -397,7 +397,16 @@ class EngineSlots:
     def queue_depth(self) -> int:
         """Requests waiting for the engine or a free slot."""
         with self.slot_cv:
-            return self.waiting + len(self.admission)
+            return self.waiting + len(self.admission) + len(self.own_line)
+
+    def system_slot(self) -> int | None:
+        """The batch slot that decisions have to themselves, None without one. The chats have the others."""
+        return self.batch - 1 if self.own_slot and self.batch > 1 else None
+
+    def slots_for(self, affinity: tuple | None) -> list[int]:
+        """The slots a request may run in, a decision by its `affinity`."""
+        own = self.system_slot()
+        return self.slot_order if own is None else [own] if affinity is not None else [b for b in self.slot_order if b != own]
 
     def pick_slot(self, meet: list[int], size: int, session: str | tuple | None = None,
                   pin_session: bool = False, turns=(), *, affinity: tuple | None = None) -> int | None:
@@ -412,14 +421,14 @@ class EngineSlots:
         head with a longer idle conversation saves a few tokens and would cost that conversation its K/V.
         A decision (`affinity` = its (adapter mask, system text)) takes the free slot whose last decision had the same key
         (that slot kept the system prompt's state), else a slot with no key, else any free one: it never waits for a
-        particular slot.
+        particular slot, unless the server keeps one for decisions (`system_slot`): then they run there and nothing else does.
         A session may also continue its own latest turn checkpoint when the client omits the reply's thinking.
         A shared system prompt alone does not continue a conversation.
         Read-only: `claim_slot` records the choice."""
         if pin_session and session is not None:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
                 return None
-        free = [b for b in self.slot_order if not self.slot_busy[b]]
+        free = [b for b in self.slots_for(affinity) if not self.slot_busy[b]]
         if affinity is not None:
             keyed = self.slot_affinity
             for tier in (lambda b: keyed.get(b) == affinity, lambda b: b not in keyed):
