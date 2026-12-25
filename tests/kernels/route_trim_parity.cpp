@@ -36,6 +36,9 @@ int main() {
     uint16_t* rows = nullptr;
     cudaMalloc(&d_l, ROWS * NE * 4); cudaMalloc(&d_w, ROWS * 16 * 4); cudaMalloc(&d_i, ROWS * 16 * 4);
     cudaHostAlloc(&rows, ROWS * 2, cudaHostAllocMapped);
+    uint8_t* all_wide = nullptr;
+    cudaHostAlloc(&all_wide, ROWS, cudaHostAllocMapped);
+    std::memset(all_wide, 1, ROWS);
     cudaStream_t st = nullptr;
     cudaStreamCreate(&st);
     std::vector<uint64_t> picks(SLOTS), seen(SLOTS);
@@ -50,7 +53,8 @@ int main() {
         if (it % 5 == 0) for (int e = 40; e < NE; ++e) l[e] = -INFINITY;   // a small set's row
         for (int t = 0; t < n; ++t) rows[t] = rng() % 4 == 0 ? (uint16_t) 0 : trim_word((int) (rng() % SLOTS), 10 + (int) (rng() % 7));
         cudaMemcpy(d_l, l.data(), l.size() * 4, cudaMemcpyHostToDevice);
-        native_router_multi(d_l, d_i, d_w, n, NE, K, st, true);
+        if (K == 10) native_router_multi(d_l, d_i, d_w, n, NE, K, st, true);
+        else native_router_wide(d_l, d_i, d_w, n, NE, 10, K, all_wide, st, true);
         cudaStreamSynchronize(st);
         cudaMemcpy(id.data(), d_i, id.size() * 4, cudaMemcpyDeviceToHost); cudaMemcpy(w.data(), d_w, w.size() * 4, cudaMemcpyDeviceToHost);
         route_trim(d_l, rows, late, kTrimRule, d_i, d_w, n, K, true, st);
@@ -91,12 +95,14 @@ int main() {
     for (int i = 0; i < L * NE; ++i) keep[i] = i % NE < 10 || rng() % 2;
     if (!expert_set_put(place, keep.data(), L, NE, err) || !expert_set_counts(place, nullptr, err)) { std::printf("FAIL set: %s\n", err.c_str()); return 1; }
     std::vector<double> want(L * NE);
+    uint8_t* const of_set = all_wide;   // (a decode window's rows name their sets; a prompt's are not counted)
+    std::memset(of_set, place, ROWS);
     for (int it = 0; it < 60; ++it) {
         const int n = 1 + (int) (rng() % ROWS), layer = it % L;
         std::vector<float> l(n * NE);
         for (auto& v : l) v = std::normal_distribution<float>(0.0f, 2.0f)(rng);
         cudaMemcpy(d_l, l.data(), l.size() * 4, cudaMemcpyHostToDevice);
-        expert_set_mask(d_l, nullptr, place, layer, n, st);
+        expert_set_mask(d_l, of_set, 0, layer, n, st);
         cudaStreamSynchronize(st);
         for (int t = 0; t < n; ++t) {
             std::vector<int> o(NE);
