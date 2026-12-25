@@ -207,7 +207,7 @@ const KindBadge = ({ kind }: { kind: Kind }) => <Badge>{KINDS[kind].one}</Badge>
 function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest }) {
   const state = rowState(r, slot, ended), c = counts(r), live = isLive(r), now = Date.now() / 1000
   const out = live ? slot?.generated : c.out, rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
-  const name = aliasName(r.model, base), title = r.background && kindOf(r) !== "decision" ? r.task || "The engine's own work" : r.asked
+  const name = aliasName(r.model, base), title = r.background ? r.task || "The engine's own work" : r.asked
   const facts = [
     title ? name : "",
     duration(took(r, now)),

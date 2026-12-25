@@ -654,6 +654,9 @@ class Http(unittest.TestCase):
         self.assertEqual((usage["output_tokens"], usage["cached_tokens"]), (0, 21))      # 3 prompts, 7 reused each
         self.assertEqual(usage["input_tokens"], sum(len(PromptText.ids(PromptText(LabelTok(), c["text"]))) for c in self.engine.calls))
         self.assertEqual(len(self.engine.calls), 3)
+        row = self.svc.monitor.snapshot()["requests"][0]                    # it is on the Requests page, with its answers
+        self.assertEqual((row["kind"], row["model"], row["asked"]), ("decision", "qwen4-decision-system15", "Which team? (+2 more)"))
+        self.assertEqual(json.loads(self.svc.monitor.snapshot(row["id"])["response"])["answers"], a)
 
     def test_a_full_decision_queue_answers_503_with_retry_after_at_once(self):
         self.start(delay=0.6)                                        # max_slots 2: two in flight, two may wait
