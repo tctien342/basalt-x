@@ -13,7 +13,8 @@ import time
 import uuid
 from collections import deque
 
-RECORDS = 100                  # requests kept in memory, per model
+RECORDS = 100                  # requests kept in memory, per model and kind (`_kind`): a run of decisions pushes out no chat
+TAIL = 160                     # characters of what a running request has written, in the list
 CHARS = 131072                 # per field (input, output, reasoning, response, each tool call's arguments)
 TOOLS = 128                    # offered tools kept per request
 TOOL_PARAMS = 64               # parameters kept per tool
@@ -149,29 +150,54 @@ def _asked(req: dict) -> str:
     return bare
 
 
+def _decided(req: dict) -> str:
+    """The first ASKED characters of a decision's first question, and how many more there are."""
+    questions = req.get("questions")
+    if not isinstance(questions, dict) or not questions:
+        return ""
+    name, first = next(iter(questions.items()))
+    text = first.get("instructions") if isinstance(first, dict) else None
+    more = f" (+{len(questions) - 1} more)" if len(questions) > 1 else ""
+    return _line(text if isinstance(text, str) and text.strip() else name, ASKED) + more
+
+
+def _kind(path: str, own: bool) -> str:
+    """"decision", "background" (the server's own work), "chat" or "completion" (raw text continued)."""
+    if path in ("/v1/systemone", "/v1beta/decisions"):
+        return "decision"
+    if own:
+        return "background"
+    return "chat" if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses") else "completion"
+
+
 class Monitor:
-    """The last RECORDS requests of one model, kept in memory until the server restarts."""
+    """The last RECORDS requests of each kind of one model, kept in memory until the server restarts."""
 
     def __init__(self, svc):
         self.svc = svc
-        self.records = deque(maxlen=RECORDS)
+        self.records = deque()
         self.trace = threading.local()                  # .record: this request's record (thread per connection)
         self.lock = svc.status_lock
 
     # ------------------------------------------------------------------ lifecycle
-    def begin(self, path: str, req: dict):
+    def begin(self, path: str, req: dict, model: str | None = None):
+        """`model`: the alias that answers, when the request does not name it that way."""
         try:
             raw = json.dumps(req, ensure_ascii=False, indent=2)
         except (TypeError, ValueError):
             raw = repr(req)
         text, cut = _truncate(raw)
         fmt = req.get("response_format")
-        own = getattr(getattr(self.svc, "request_ctx", None), "background", None) is not None     # the server's own work: not its text
-        record = {"id": uuid.uuid4().hex[:12], "path": path, "model": req.get("model") or self.svc.model,
+        call = getattr(getattr(self.svc, "request_ctx", None), "background", None)
+        own = call is not None                           # the server's own work: not its text
+        kind = _kind(path, own)
+        asked = "" if own else _decided(req) if kind == "decision" else _line(req["prompt"][:20 * ASKED], ASKED) if isinstance(req.get("prompt"), str) else _asked(req)
+        record = {"id": uuid.uuid4().hex[:12], "path": path, "model": model or req.get("model") or self.svc.model, "kind": kind,
+                  "task": getattr(call, "what", "") if own else "",
                   "started_at": time.time(), "finished_at": None, "state": "queued",
                   "stream": bool(req.get("stream")),
                   "response_format": fmt.get("type") if isinstance(fmt, dict) else None,
-                  "input": text, "input_truncated": cut, "asked": "" if own else _asked(req), "background": own,
+                  "input": text, "input_truncated": cut, "asked": asked, "background": own,
                   "output": "", "output_truncated": False,
                   "reasoning": "", "reasoning_truncated": False,
                   "response": "", "response_truncated": False,
@@ -183,6 +209,9 @@ class Monitor:
                   "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
         with self.lock:
             self.records.append(record)
+            same = [r for r in self.records if r["kind"] == kind]
+            for old in same[:-RECORDS]:
+                self.records.remove(old)
         self.trace.record = record
         return record
 
@@ -415,6 +444,9 @@ class Monitor:
         for key in ("usage", "timings", "error"):
             if isinstance(out.get(key), dict):
                 out[key] = dict(out[key])
+        if record["finished_at"] is None and (bufs := record.get("_bufs")):
+            text = "".join((bufs["output"] if bufs["output"].length else bufs["reasoning"]).chunks[-TAIL:])      # a chunk has a character at least
+            out["tail"] = "" if record["background"] else " ".join(text[-TAIL:].split())
         return out
 
     @staticmethod
@@ -447,6 +479,15 @@ class Monitor:
         out["timings"] = timings
         return out
 
+    def more(self, request_id: str, output: int, reasoning: int) -> dict | None:
+        """One record without what does not change while it runs (the request, its tools), and of the texts what follows
+        the first `output` and `reasoning` characters: for a reader that has those, several times a second."""
+        found = self.snapshot(request_id)
+        if found is None:
+            return None
+        out = {k: v for k, v in found.items() if k not in ("input", "tools")}
+        return {**out, "output": found["output"][output:], "reasoning": found["reasoning"][reasoning:]}
+
     def summary(self, record: dict) -> dict:
         with self.lock:
             return self._summary(record)
@@ -470,6 +511,10 @@ class Monitor:
 def clear(services) -> dict:
     """Clear every configured model's finished requests; the count left are those still in flight."""
     return {"remaining": sum(svc.monitor.clear() for svc in services)}
+
+
+def more(services, request_id: str, output: int, reasoning: int):
+    return next((r for svc in services if (r := svc.monitor.more(request_id, output, reasoning)) is not None), None)
 
 
 def gather(services, request_id: str | None = None):

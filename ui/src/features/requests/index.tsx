@@ -9,9 +9,9 @@ import type { MetricsRequest, SlotRow } from "@/api/types"
 import { useEngine } from "@/app/engine"
 import { Page } from "@/app/page"
 import { Rows } from "@/components/motion"
-import { Status } from "@/components/ui/badge"
+import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
-import { SearchInput } from "@/components/ui/fields"
+import { SearchInput, Select } from "@/components/ui/fields"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -22,7 +22,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { Spans } from "./Journey"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, lossyMode, rowState, slotOf, took, watch, when, type Filter, type Rec, type RowState, type Seen, type View } from "./model"
+import { copyable, copyText, counts, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, lossyMode, readOn, rowState, slotOf, took, watch, when, within, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
@@ -49,11 +49,13 @@ export default function RequestsPage() {
   }, { intervalMs: () => (running.current ? 700 : 2000) })
   const all = ((feed.data?.requests ?? []) as Rec[]).filter((r) => !cleared.has(r.id))
   const filter: Filter = params.get("show") === "running" ? "running" : params.get("show") === "failed" ? "failed" : "all"
-  const shown = filtered(all, filter, query, base), n = filterCounts(all), finished = n.all - n.running
+  const kind = params.get("kind") ?? "", model = params.get("model") ?? "", { kinds, models } = facets(all, kind, model)
+  const some = within(all, kind, model), shown = filtered(some, filter, query, base), n = filterCounts(some), kept = filterCounts(all), finished = kept.all - kept.running
+  const pick = (key: string, v: string) => setParams((p) => { const next = new URLSearchParams(p); if (v) next.set(key, v); else next.delete(key); return next }, { replace: true })
   const to = (rid?: string) => ({ pathname: rid ? `/requests/${rid}` : "/requests", search: location.search })
 
   // a wide screen has room for a reader, so it never stands empty
-  const newest = all[0]?.id
+  const newest = shown[0]?.id
   useEffect(() => {
     if (wide && !id && newest) void navigate({ pathname: `/requests/${newest}`, search: location.search }, { replace: true })
   }, [wide, id, newest, navigate, location.search])
@@ -63,7 +65,10 @@ export default function RequestsPage() {
   const detail = usePoll<Detail>("request", async () => {
     const rid = id as string, { slots: now, at } = rows.current
     try {
-      const rec = (await api.monitorDetail(rid)) as Rec | null, seen = last.current?.id === rid ? last.current.seen : undefined
+      const before = last.current?.id === rid ? last.current : null, had = before?.rec, seen = before?.seen
+      // while it is written only what is new is asked for; the last look brings the whole of it
+      let rec = (had && isLive(had) ? await api.monitorMore(rid, had.output?.length ?? 0, had.reasoning?.length ?? 0) : await api.monitorDetail(rid)) as Rec | null
+      if (rec && had && isLive(had)) rec = isLive(rec) ? readOn(had, rec) : (await api.monitorDetail(rid)) as Rec | null
       last.current = { id: rid, rec, seen: rec ? watch(seen, rec, slotOf(rec, now), Date.now() / 1000, !!now && Date.now() - at < FRESH) : undefined }
     }
     catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: rid, rec: null } }
@@ -71,7 +76,7 @@ export default function RequestsPage() {
   }, {
     key: id, active: !!id,
     // a finished request does not change any more
-    intervalMs: () => (last.current && last.current.id === id && (!last.current.rec || !isLive(last.current.rec)) ? 3_600_000 : 700),
+    intervalMs: () => (last.current && last.current.id === id && (!last.current.rec || !isLive(last.current.rec)) ? 3_600_000 : last.current?.rec?.state === "generating" ? 200 : 700),
   })
   const got = id && detail.data?.id === id ? detail.data : undefined
 
@@ -114,7 +119,7 @@ export default function RequestsPage() {
 
   return (
     <Page title="Requests" fill
-      note={feed.data && wide ? `${n.running ? `${n.running} running, ` : ""}${int(n.all)} of ${int(feed.data.capacity)} kept in memory` : undefined}
+      note={feed.data && wide ? `${kept.running ? `${kept.running} running, ` : ""}${int(kept.all)} kept in memory, the last ${int(feed.data.capacity)} of each kind` : undefined}
       actions={<>
         <span className="hidden md:block"><Shortcuts /></span>
         {wide || !id ? <Button disabled={!finished} onClick={() => setClearing(true)}>Clear list</Button> : null}
@@ -124,8 +129,20 @@ export default function RequestsPage() {
           <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
             <div className="flex flex-col gap-2 border-b border-line p-3">
               <SearchInput id="request-filter" label="Filter by question, model or id" value={query} onChange={(e) => setQuery(e.target.value)} />
-              <Segmented label="Which requests" className="self-start" value={filter} onChange={(v) => setParams(v === "all" ? {} : { show: v }, { replace: true })} options={[
+              <Segmented label="Which requests" className="self-start" value={filter} onChange={(v) => pick("show", v === "all" ? "" : v)} options={[
                 { value: "all", label: "All", count: n.all }, { value: "running", label: "Running", count: n.running }, { value: "failed", label: "Failed", count: n.failed }]} />
+              {kinds.length > 1 || models.length > 1 || kind || model ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <Select aria-label="Kind of request" className="w-full min-w-0" value={kind} onChange={(e) => pick("kind", e.target.value)}>
+                    <option value="">Every kind</option>
+                    {kinds.map(([k, c]) => <option key={k} value={k}>{KINDS[k]?.many ?? k} ({int(c)})</option>)}
+                  </Select>
+                  <Select aria-label="Alias" className="w-full min-w-0" value={model} onChange={(e) => pick("model", e.target.value)}>
+                    <option value="">Every alias</option>
+                    {models.map(([m, c]) => <option key={m} value={m}>{aliasName(m, base)} ({int(c)})</option>)}
+                  </Select>
+                </div>
+              ) : null}
               {offline && feed.data ? <ErrorNote>Connection lost. This is the last list; trying again.</ErrorNote> : null}
             </div>
             {!feed.data ? (
@@ -144,7 +161,7 @@ export default function RequestsPage() {
               </Rows>
             ) : all.length ? (
               <Empty title="No request matches" action={<Button size="sm" onClick={() => { setQuery(""); setParams({}, { replace: true }) }}>Show all requests</Button>}>
-                {query ? `Nothing here contains “${query.trim()}”.` : filter === "running" ? "Nothing is running right now." : "No request has failed."}
+                {query ? `Nothing here contains “${query.trim()}”.` : kind || model ? "Nothing of this kind and alias is kept." : filter === "running" ? "Nothing is running right now." : "No request has failed."}
               </Empty>
             ) : <Empty title="No requests in the list">Calls to the API appear here as they happen.</Empty>}
           </Panel>
@@ -185,10 +202,12 @@ const State = ({ tone, busy, word }: RowState) => (
   <Status tone={tone} live={busy} className={cn("num text-sm", tone === "ember" && "text-ember", tone === "read" && "text-read", tone === "err" && "text-err", tone === "warn" && "text-warn")}>{word}</Status>
 )
 
+const KindBadge = ({ kind }: { kind: Kind }) => <Badge>{KINDS[kind].one}</Badge>
+
 function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest }) {
   const state = rowState(r, slot, ended), c = counts(r), live = isLive(r), now = Date.now() / 1000
   const out = live ? slot?.generated : c.out, rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
-  const name = aliasName(r.model, base), title = r.background ? "The engine's own work" : r.asked
+  const name = aliasName(r.model, base), title = r.background && kindOf(r) !== "decision" ? r.task || "The engine's own work" : r.asked
   const facts = [
     title ? name : "",
     duration(took(r, now)),
@@ -206,8 +225,10 @@ function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: Sl
       </span>
       <span className="num flex flex-wrap items-center gap-x-3 text-sm text-fg-3">
         <State {...state} />
+        <KindBadge kind={kindOf(r)} />
         {facts.map((f) => <span key={f}>{f}</span>)}
       </span>
+      {live && r.tail ? <span className="block truncate text-sm text-fg-2 [direction:rtl]"><bdi>{r.tail}</bdi></span> : null}
       <Spans r={r} slot={slot} now={now} />
     </>
   )

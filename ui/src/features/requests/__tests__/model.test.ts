@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import type { SlotRow } from "@/api/types"
-import { conversation, copyable, counts, endedOf, filtered, finishOf, journey, parsePartial, rowState, slotOf, spans, watch, type Rec, type Seen } from "../model"
+import { conversation, copyable, counts, endedOf, filtered, finishOf, journey, parsePartial, readOn, rowState, slotOf, spans, watch, type Rec, type Seen } from "../model"
 
 const rec = (extra: Partial<Rec> = {}): Rec => ({ id: "a1", path: "/v1/responses", model: "m-base", state: "completed", started_at: 1000, ...extra })
 
@@ -153,4 +153,10 @@ describe("the way through the engine", () => {
     expect(spans(rec({ state: "error", wallclock_s: 1 }), undefined, 0)).toEqual([])
     expect(journey(rec({ wallclock_s: 10 }), undefined, 0)[0].seconds).toBeNull()
   })
+})
+
+it("a running request is read on from where the page is; an older server's whole record stands for itself", () => {
+  const had = { id: "a", input: "{}", output: "so ", reasoning: "hm", state: "generating" } as Rec
+  expect(readOn(had, { id: "a", output: "far", reasoning: "", state: "generating" } as Rec)).toMatchObject({ input: "{}", output: "so far", reasoning: "hm" })
+  expect(readOn(had, { id: "a", input: "{}", output: "so far", reasoning: "hm" } as Rec).output).toBe("so far")
 })

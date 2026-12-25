@@ -221,6 +221,48 @@ class MonitorTest(unittest.TestCase):
         row = mon.snapshot()["requests"][0]
         self.assertEqual((row["asked"], row["background"]), ("", True))
 
+    def test_kinds_are_told_apart_and_kept_apart(self):
+        import types
+        from serve import monitor
+        svc = _Svc()
+        svc.request_ctx = types.SimpleNamespace(background=None)
+        mon = Monitor(svc)
+        chat = mon.begin("/v1/chat/completions", {"messages": []})
+        mon.finish()
+        mon.begin("/v1/completions", {"prompt": "Once  upon"})
+        mon.finish()
+        svc.request_ctx.background = types.SimpleNamespace(what="Notes: curator")
+        mon.begin("/v1/chat/completions", {"messages": []})
+        mon.finish()
+        svc.request_ctx.background = None
+        for _ in range(monitor.RECORDS + 5):
+            mon.begin("/v1/systemone", {"questions": {"a": {"instructions": "Is it\nsafe?"}, "b": {}}}, "fn-uncen")
+            mon.json(200, {"answers": {"a": {"noul": 0.9}}, "usage": {"input_tokens": 7}})
+            mon.finish()
+        rows = mon.snapshot()["requests"]
+        self.assertEqual(len(rows), monitor.RECORDS + 3)
+        self.assertEqual((rows[0]["kind"], rows[0]["asked"], rows[0]["model"]), ("decision", "Is it safe? (+1 more)", "fn-uncen"))
+        self.assertEqual([(r["kind"], r["asked"], r["task"]) for r in rows[-3:]],
+                         [("background", "", "Notes: curator"), ("completion", "Once upon", ""), ("chat", "", "")])
+        self.assertEqual(rows[-1]["id"], chat["id"])
+
+    def test_a_running_one_shows_its_last_words_and_can_be_read_on(self):
+        mon = _monitor()
+        rec = mon.begin("/v1/chat/completions", {"messages": [], "stream": True})
+
+        def chunks(*texts):
+            return iter([{"choices": [{"delta": {k: t}}]} for k, t in texts])
+        list(mon.capture(chunks(("reasoning_content", "let me "), ("reasoning_content", "see")), "openai"))
+        self.assertEqual(mon.snapshot()["requests"][0]["tail"], "let me see")
+        list(mon.capture(chunks(("content", "x" * 300), ("content", " the\nend")), "openai"))
+        tail = mon.snapshot()["requests"][0]["tail"]
+        self.assertTrue(tail.endswith("x the end") and len(tail) <= 160)
+        got = mon.more(rec["id"], 300, 7)
+        self.assertEqual((got["output"], got["reasoning"], "input" in got), (" the\nend", "see", False))
+        self.assertIsNone(mon.more("gone", 0, 0))
+        mon.finish()
+        self.assertNotIn("tail", mon.snapshot()["requests"][0])
+
     def test_gather_merges_every_model_newest_first(self):
         a, b = _monitor(), _monitor()
         a.svc.model, b.svc.model = "alpha", "beta"

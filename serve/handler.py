@@ -35,7 +35,7 @@ from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStar
 from serve.security import (frame_ancestors, host_allowed, host_names_for, key_matches, origin_allowed, page_origin,
                             peer_of, remote_reason, url_host)
 from serve.live import AnswerNowRefused
-from serve.monitor import clear as clear_monitor, gather
+from serve.monitor import clear as clear_monitor, gather, more as monitor_more
 from serve.router import POOL_PREFIX_CHARS, Router
 from serve.startup import RETRY_AFTER_S
 from serve.service_core import QUEUE_BEAT_S
@@ -537,7 +537,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return
                 q = parse_qs(urlsplit(self.path).query)
                 rid = (q.get("id") or [None])[0]
-                data = gather(router.services, rid)
+                at = [(q.get(k) or [""])[0] for k in ("output", "reasoning")]      # how much of the two texts the reader has
+                data = monitor_more(router.services, rid, *map(int, at)) if rid and all(re.fullmatch(r"\d{1,7}", n) for n in at) else gather(router.services, rid)
                 if rid is not None and data is None:
                     return self._json(404, {"error": {"message": "request not found"}})
                 return self._json(200, data)
@@ -923,7 +924,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._model_not_available(
                         path, f"The model '{requested}' is not available on this server yet: {variant.refused}")
                 self._whose(path in background.GENERATES)
-                if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
+                if path in background.GENERATES:
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = requested if variant is not None else self.svc.model
@@ -1041,6 +1042,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return self._model_not_available(path, f"The decision model '{arm.name}' (alias '{arm.alias}') is not "
                                                        f"available on this server: {why}")
             self._whose(True)
+            svc.monitor.begin(path, req, arm.alias)
             svc.request_ctx.path = path
             svc.request_ctx.model = arm.alias
             svc.request_ctx.arrived = time.time()

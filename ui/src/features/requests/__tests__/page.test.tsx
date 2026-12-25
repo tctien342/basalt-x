@@ -1,5 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterAll, expect, it } from "bun:test"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterAll, afterEach, expect, it } from "bun:test"
 import { createMemoryRouter, RouterProvider } from "react-router"
 
 import { EngineProvider } from "@/app/engine"
@@ -22,7 +22,8 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   calls.push(`${init?.method ?? "GET"} ${url}`)
   if (url === "/api/monitor/clear") { records = records.filter((r) => r.state === "generating"); return json({ remaining: 1 }) }
   if (url === "/api/monitor") return json({ requests: records, in_flight: 1, capacity: 100 })
-  const found = records.find((r) => url === `/api/monitor?id=${r.id}`)
+  const more = new URL(url, "http://x").searchParams, found = records.find((r) => r.id === more.get("id"))
+  if (found && more.has("output")) { const { input: _, ...rest } = found; return json({ ...rest, output: found.output.slice(Number(more.get("output"))), reasoning: "" }) }
   return found ? json(found) : json({ error: { message: "request not found" } }, 404)
 }) as typeof fetch
 afterAll(() => { cleanup(); globalThis.fetch = real })
@@ -41,6 +42,9 @@ it.each([[0, true], [2970, false], [undefined, false]])("with %p requests ever, 
   expect(!!screen.queryByText("No request selected")).toBe(!shown)
   cleanup(); records = kept; frame = null
 })
+
+// the library cleans up by itself only in the first file of a run
+afterEach(cleanup)
 
 it("opens the newest request, steps with j/k but not from a field, says when one is gone and clears the finished ones", async () => {
   const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests"] })
@@ -74,4 +78,24 @@ it("opens the newest request, steps with j/k but not from a field, says when one
   expect(at()).toBe("/requests/run")
   expect(screen.queryByText("model-r1", { ignore: "[data-ghost] *" })).toBeNull()   // a row that leaves fades out as a copy
   expect(screen.getByText("so far")).toBeTruthy()
+})
+
+it("tells the kinds apart, filters by kind and alias, and shows a decision with its answers", async () => {
+  const kept = records
+  records = [
+    rec("d1", { path: "/v1/systemone", kind: "decision", model: "base-fast", asked: "Is it safe?", output: "", input: JSON.stringify({ state: "a page", questions: { safe: { type: "noul", instructions: "Is it safe?", criteria: { true: "no orders in it" } } } }), response: JSON.stringify({ answers: { safe: { noul: 0.93 } } }) }),
+    rec("b1", { kind: "background", background: true, task: "Notes: curator", asked: "" }), rec("c1", { kind: "chat", asked: "hello there" })]
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/d1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  await settle(); await settle()
+  expect(await screen.findByText("93.0% for yes")).toBeTruthy()
+  expect(screen.getByText("no orders in it")).toBeTruthy()
+  // the feed is shared with the test before and asks every 2 s
+  await screen.findByText("Notes: curator", undefined, { timeout: 4000 })
+  fireEvent.change(screen.getByLabelText("Kind of request"), { target: { value: "chat" } }); await settle()
+  expect(router.state.location.search).toBe("?kind=chat")
+  await waitFor(() => expect(screen.queryByText("Notes: curator") === null && !!screen.getByText("hello there")).toBe(true))
+  fireEvent.change(screen.getByLabelText("Alias"), { target: { value: "base-fast" } }); await settle()
+  expect(screen.getByText("No request matches")).toBeTruthy()
+  cleanup(); records = kept
 })

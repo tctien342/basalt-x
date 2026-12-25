@@ -4,14 +4,15 @@ import { cn } from "cn"
 
 import type { MetricsRequest, SlotRow } from "@/api/types"
 import { Swap } from "@/components/motion"
-import { Status } from "@/components/ui/badge"
+import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { Journey } from "./Journey"
-import { conversation, copyable, counts, fenced, isLive, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
+import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
@@ -36,14 +37,14 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
         {tall ? null : summary}
         <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
           <Segmented label="Part of the request" value={view} onChange={onView} options={[
-            { value: "conversation", label: "Conversation" }, { value: "tools", label: "Tools", count: tools || null },
+            { value: "conversation", label: kindOf(d) === "decision" ? "Questions" : "Conversation" }, { value: "tools", label: "Tools", count: tools || null },
             { value: "request", label: raw ? "Raw request" : "Request" }, { value: "response", label: raw ? "Raw response" : "Response" }]} />
           {roomy ? actions : null}
         </div>
         {!roomy && actions ? <div className="flex px-2 pt-2">{actions}</div> : null}
         {/* the end of the text must not lie under the round chat button */}
         <Swap id={view} order={VIEWS.indexOf(view)} className="px-4 pt-3 pb-20">
-          {view === "conversation" ? <Transcript d={d} writing={slot?.state === "decoding"} /> : view === "tools" ? <Tools d={d} /> : <Raw d={d} view={view} />}
+          {view === "conversation" && kindOf(d) === "decision" ? <Decision d={d} /> : view === "conversation" ? <Transcript d={d} writing={slot?.state === "decoding"} /> : view === "tools" ? <Tools d={d} /> : <Raw d={d} view={view} />}
         </Swap>
       </Follow>
     </article>
@@ -80,11 +81,12 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
   const cached = c.prompt !== null ? c.cached : slot?.reused ?? null
   const rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
   const written = live ? (slot?.generated || null) : c.out
-  const first = d.first_token_s ?? null
+  const first = d.first_token_s ?? null, decides = kindOf(d) === "decision"
   return (
     <div className="@container px-4 pt-3 pb-3.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h2 className="min-w-0 text-lg font-semibold break-all">{aliasName(d.model, base)}</h2>
+        <Badge>{KINDS[kindOf(d)].one}{d.task ? `: ${d.task}` : ""}</Badge>
         <Status tone={state.tone} live={state.busy} className="font-medium">{state.word}</Status>
       </div>
       <p className="mt-0.5 flex flex-wrap gap-x-4 text-sm text-fg-3">
@@ -97,17 +99,47 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
         <div className="mt-3"><ErrorNote>{(d.error?.message ?? "The request failed").replace(/[.!?]?$/, (end) => end || ".")} It was refused after {duration(elapsed)}.</ErrorNote></div>
       ) : (
         <>
-          <Journey r={d} slot={slot} seen={seen} now={Date.now() / 1000} />
+          {/* a decision writes nothing: the engine reads the prompt and looks at the odds of two words */}
+          {decides ? null : <Journey r={d} slot={slot} seen={seen} now={Date.now() / 1000} />}
           <dl className="mt-2.5 grid grid-cols-3 gap-x-3 gap-y-2.5 @xl:grid-cols-5">
             <Stat label="Prompt" value={int(prompt)} note={isNum(prompt) ? "tokens" : undefined} />
             {/* a tenth near the top: 99.6% must not read as all of it */}
             <Stat label="From cache" value={isNum(prompt) ? percent(cached, prompt, isNum(cached) && cached < prompt && cached > prompt * 0.99 ? 1 : 0) : NONE} note={cached && isNum(prompt) ? `${int(cached)} tokens` : undefined} />
-            <Stat label="Speed" value={isNum(rate) ? `${fixed(rate, 0)} tok/s` : NONE} note={lossyMode(slot, ended) || undefined} tone={live && isNum(rate) ? "text-ember" : undefined} />
+            {decides ? null : <><Stat label="Speed" value={isNum(rate) ? `${fixed(rate, 0)} tok/s` : NONE} note={lossyMode(slot, ended) || undefined} tone={live && isNum(rate) ? "text-ember" : undefined} />
             <Stat label="Written" value={int(written)} note={c.thinking ? `${int(c.thinking)} thinking` : written !== null ? "tokens" : undefined} />
+            </>}
             <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} note={first !== null ? `first token after ${duration(first)}` : undefined} />
           </dl>
         </>
       )}
+    </div>
+  )
+}
+
+/* ---------- a decision ---------- */
+
+/** What it was about, and each question with how sure the model is of yes. */
+function Decision({ d }: { d: Rec }) {
+  const got = useMemo(() => decision(d), [d])
+  if (!got) return <Note>The request body could not be read as a decision. It is under Raw request.</Note>
+  return (
+    <div className="@container flex flex-col gap-3">
+      <ol className="divide-y divide-line">
+        <Row who="About"><Body text={got.about || "(nothing)"} fold={FOLD} /></Row>
+        {got.questions.map((q) => (
+          <Row key={q.id} who="Question" sub={q.id}>
+            <Body text={q.ask || q.id} fold={FOLD} />
+            {q.yes || q.no ? <dl className="mt-1.5 grid gap-1 text-sm text-fg-3">{q.yes ? <div><dt className="inline font-medium">Yes: </dt><dd className="inline">{q.yes}</dd></div> : null}{q.no ? <div><dt className="inline font-medium">No: </dt><dd className="inline">{q.no}</dd></div> : null}</dl> : null}
+            {q.noul !== undefined ? (
+              <div className="mt-2 max-w-96">
+                <p className="num font-medium">{q.noul >= 0.5 ? "Yes" : "No"}<span className="ml-2 text-sm font-normal text-fg-3">{percent(q.noul, 1, 1)} for yes</span></p>
+                <Meter className="mt-1" total={1} label={`${percent(q.noul, 1, 1)} for yes`} parts={[{ label: "Yes", value: q.noul, className: "bg-ember" }]} />
+              </div>
+            ) : q.answer ? <pre className="mt-2 font-mono text-sm break-words whitespace-pre-wrap">{q.answer}</pre>
+              : <p className="mt-2 text-sm text-fg-3">{isLive(d) ? "Being decided." : "No answer."}</p>}
+          </Row>
+        ))}
+      </ol>
     </div>
   )
 }

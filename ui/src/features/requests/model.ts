@@ -17,6 +17,10 @@ export type Rec = MonitorRequestRecord & {
   asked?: string
   /** The server's own work: the dream, the curator, the writer of facts. */
   background?: boolean
+  /** Absent from older servers, as `task`: whose work a background request is, and `tail`: the last words of a running one. */
+  kind?: string
+  task?: string
+  tail?: string
   stream?: boolean
   response_format?: string | null
   error?: { message?: string } | null
@@ -34,12 +38,44 @@ export type Rec = MonitorRequestRecord & {
   tool_calls?: MonitorToolCall[]
 }
 
+export type Kind = "chat" | "completion" | "background" | "decision"
+export const KINDS: Record<Kind, { one: string; many: string }> = {
+  chat: { one: "Chat", many: "Chats" }, completion: { one: "Completion", many: "Completions" },
+  background: { one: "Background", many: "Background work" }, decision: { one: "Decision", many: "Decisions" },
+}
+export const kindOf = (r: Pick<Rec, "kind" | "background">): Kind => (r.kind && r.kind in KINDS ? (r.kind as Kind) : r.background ? "background" : "chat")
+
+/** What came since, put behind what is there. An older server's whole record (it has the request in it) stands for itself. */
+export const readOn = (had: Rec, more: Rec): Rec => (more.input !== undefined ? more
+  : { ...had, ...more, output: (had.output ?? "") + (more.output ?? ""), reasoning: (had.reasoning ?? "") + (more.reasoning ?? "") })
+
+/* ---------- a decision ---------- */
+
+export interface Question { id: string; ask: string; type: string; yes?: string; no?: string; /** The probability of yes. */ noul?: number; answer: string }
+const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
+const words = (v: unknown): string => (typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v, null, 2))
+
+/** What a decision was asked about, its questions and their answers; null when the request cannot be read. */
+export function decision(d: Pick<Rec, "input" | "response">): { about: string; questions: Question[] } | null {
+  let req: unknown, res: unknown
+  try { req = JSON.parse(d.input ?? "") } catch { req = parsePartial(d.input ?? "") }
+  try { res = JSON.parse(d.response ?? "") } catch { /* not there yet */ }
+  if (!isRec(req) || !isRec(req.questions)) return null
+  const answers = isRec(res) && isRec(res.answers) ? res.answers : {}
+  const about = req.state !== undefined ? words(req.state) : (Array.isArray(req.input) ? req.input : []).map((b) => (isRec(b) && typeof b.text === "string" ? b.text : "[image]")).join("\n")
+  return { about, questions: Object.entries(req.questions).map(([id, v]) => {
+    const q = isRec(v) ? v : {}, a = answers[id], c = isRec(q.criteria) ? q.criteria : {}, p = isRec(a) && isNum(a.noul) ? a.noul : undefined
+    return { id, ask: words(q.instructions), type: words(q.type), yes: words(c.true) || undefined, no: words(c.false) || undefined, noul: p, answer: p === undefined ? words(a) : "" }
+  }) }
+}
+
 export const isLive = (r: Pick<Rec, "state">) => r.state === "queued" || r.state === "generating"
 
 /* ---------- counts ---------- */
 
 type Num = number | null | undefined
 interface Usage {
+  total_input_tokens?: Num; cached_tokens?: Num
   prompt_tokens?: Num; input_tokens?: Num; completion_tokens?: Num; output_tokens?: Num; cache_read_input_tokens?: Num
   prompt_tokens_details?: { cached_tokens?: Num } | null; input_tokens_details?: { cached_tokens?: Num } | null
   completion_tokens_details?: { reasoning_tokens?: Num } | null; output_tokens_details?: { reasoning_tokens?: Num } | null
@@ -48,9 +84,9 @@ interface Timings { cache_n?: Num; predicted_per_second?: Num; prompt_ms?: Num; 
 
 export function counts(r: Rec) {
   const u = (r.usage ?? {}) as Usage, t = (r.timings ?? {}) as Timings
-  const cached: number = t.cache_n || u.prompt_tokens_details?.cached_tokens || u.input_tokens_details?.cached_tokens || u.cache_read_input_tokens || 0
+  const cached: number = t.cache_n || u.prompt_tokens_details?.cached_tokens || u.input_tokens_details?.cached_tokens || u.cache_read_input_tokens || u.cached_tokens || 0
   // Anthropic's input_tokens leaves out the cached part
-  const prompt = u.prompt_tokens ?? (isNum(u.input_tokens) ? u.input_tokens + (u.cache_read_input_tokens ?? 0) : null)
+  const prompt = u.prompt_tokens ?? u.total_input_tokens ?? (isNum(u.input_tokens) ? u.input_tokens + (u.cache_read_input_tokens ?? 0) : null)
   return {
     prompt,
     cached,
@@ -204,7 +240,7 @@ export function journey(r: Rec, slot: SlotRow | undefined, now: number, seen?: S
 /** Where the time went so far, in seconds: waiting, reading, answering. */
 export function spans(r: Rec, slot: SlotRow | undefined, now: number): [Stage["key"], number][] {
   const total = took(r, now), { waited, read } = before(r), first = r.first_token_s
-  if (r.state === "error") return []
+  if (r.state === "error" || kindOf(r) === "decision") return []
   if (isLive(r) && !writes(r, slot)) return [[slot?.state === "prefill" ? "reading" : "waiting", total]]
   if (!isNum(first)) return [["writing", total]]
   return waited === null ? [["waiting", first], ["writing", Math.max(0, total - first)]] : [["waiting", waited], ["reading", read!], ["writing", Math.max(0, total - first)]]
@@ -218,9 +254,20 @@ const passes: Record<Filter, (r: Rec) => boolean> = { all: () => true, running: 
 
 export const filterCounts = (list: Rec[]) => ({ all: list.length, running: list.filter(isLive).length, failed: list.filter(passes.failed).length })
 
+/** The models in the list by how often they are there, and the kinds; the one chosen is always among them. */
+export function facets(list: Rec[], kind: string, model: string): { kinds: [Kind, number][]; models: [string, number][] } {
+  const count = <K extends string>(keys: K[], chosen: string): [K, number][] => {
+    const n = new Map<K, number>(chosen ? [[chosen as K, 0]] : [])
+    for (const k of keys) n.set(k, (n.get(k) ?? 0) + 1)
+    return [...n].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+  }
+  return { kinds: count(list.map(kindOf), kind), models: count(list.map((r) => r.model), model) }
+}
+export const within = (list: Rec[], kind: string, model: string): Rec[] => list.filter((r) => (!kind || kindOf(r) === kind) && (!model || r.model === model))
+
 export function filtered(list: Rec[], filter: Filter, query: string, base?: string | null): Rec[] {
   const q = query.trim().toLowerCase()
-  return list.filter((r) => passes[filter](r) && `${r.asked ?? ""} ${aliasName(r.model, base)} ${r.model} ${r.path} ${r.id}`.toLowerCase().includes(q))
+  return list.filter((r) => passes[filter](r) && `${r.asked ?? ""} ${r.task ?? ""} ${aliasName(r.model, base)} ${r.model} ${r.path} ${r.id}`.toLowerCase().includes(q))
 }
 
 /* ---------- a request body that was cut short ---------- */

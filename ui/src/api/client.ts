@@ -114,6 +114,8 @@ export interface Api {
   monitor(query?: { id?: string | number }): Promise<MonitorResponse>
   /** GET /api/monitor?id= — one request's detail; null when it left the kept list. */
   monitorDetail(id: string): Promise<MonitorRequestRecord | null>
+  /** The same without the request itself, its two texts from these offsets on. An older server sends the whole record. */
+  monitorMore(id: string, output: number, reasoning: number): Promise<MonitorRequestRecord | null>
   /** GET /api/logs/stream — the server log SSE; `after` resumes past a line id. */
   logsStream(query?: { after?: number; instance?: string | number }, signal?: AbortSignal): Promise<ChatStream>
 
@@ -453,6 +455,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
     props: () => get<Props>(url.props()),
     monitor: (query) => get<MonitorResponse>(url.monitor(query)),
     monitorDetail: (id) => get<MonitorRequestRecord | null>(url.monitor({ id })),
+    monitorMore: (id, output, reasoning) => get<MonitorRequestRecord | null>(url.monitor({ id, output, reasoning })),
     logsStream: async (query, signal) => {
       const headers: Record<string, string> = { Accept: "text/event-stream" }
       const key = getKey()
