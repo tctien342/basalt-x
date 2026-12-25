@@ -248,7 +248,6 @@ private:
     void set_adapt_k(int ceiling) override;
     bool has_q2_misses() const override { return e_.q2_.on(); }
     void set_q2_misses(int rows) override;
-    int priced_drafts() const override { return e_.q2_priced(b_); }
     void choose_experts(const int32_t* ids, int64_t n, int64_t turn) override;
     void prompt_turn_begins() override;
     basalt::model::Result expert_set_command(const std::string& args, std::string& reply) override;

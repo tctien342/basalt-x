@@ -787,6 +787,8 @@ private:
     // replies whose light misses come from Q2_0 copies pay another price for a row: the same rule on times of their own, one a setting (q2miss 1, 2)
     basalt::core::DraftRuleAdapt q2_rules_[2]{};
     int solo_q2_ = 0;          // the setting the running solo reply drafts by (0: not by a measured cost)
+    double q2_tokens_[2] = {}, q2_ms_[2] = {};   // the same rounds' kept tokens and time, decayed
+    float q2_th_ = 0.0f;       // the running solo reply's threshold by that price
     bool solo_longer_ = false; // this round's window takes one draft more than the rule, so that longer windows stay measured
     int64_t solo_rounds_ = 0;
     static constexpr int kLongerEvery = 64;

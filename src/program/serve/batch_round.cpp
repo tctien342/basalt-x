@@ -245,14 +245,6 @@ bool Runtime::batch_round() {
         if (s.full_draft_windows()) return draft_cost_on();
         return s.measured_rounds() && s.routed_experts().first > 0;
     };
-    // the times that price this round's drafts: the model's, or those of the rounds with a slot whose light misses cost less (null: the usual rules)
-    const auto round_price = [&](const std::vector<int>& slots_in) -> DraftCost* {
-        const basalt::model::ModelSession& s = slot_session(slots_in[0]);
-        if (use_draft_cost(s)) return &dcost;
-        int own = 0;
-        for (const int b : slots_in) own = std::max(own, slot_session(b).priced_drafts());
-        return own < 1 || o.reproducible || s.max_window() <= 1 || s.split_pipeline_capable() ? nullptr : &q2cost[(size_t) std::min(own, 2) - 1];
-    };
     const auto plan_windows = [&](const std::vector<int>& slots_in, int total_act, int cap, std::vector<SlotWin>& wins,
                                   std::vector<int>& rows, int& spec_cap, int& per_slot_cap, bool& confident, int share_slots) {
         constexpr int kShortSpecCap = 16;
@@ -265,7 +257,7 @@ bool Runtime::batch_round() {
         rows.resize(slots_in.size());
         confident = false;
         const BSlot& s0 = bs[(size_t) slots_in[0]];
-        if (DraftCost* const price = round_price(slots_in); price != nullptr && total_act > 1) {
+        if (use_draft_cost(slot_session(slots_in[0])) && total_act > 1) {
             // the draft rows the windows' cost model prices best, taken in order of their chance
             const int most = std::max(1, slot_session(slots_in[0]).max_window());
             std::vector<std::vector<double>> joint(slots_in.size());
@@ -274,7 +266,7 @@ bool Runtime::batch_round() {
                 double all = 1.0;
                 for (int k = 0; k < std::min(sl.n_dr, most - 1); ++k) joint[(size_t) i].push_back(all *= bpolicy->chance_rate(sl.dprob[k]));
             }
-            const std::vector<int> share = price->shares(joint, most, cap, price != &dcost);
+            const std::vector<int> share = dcost.shares(joint, most, cap);
             per_slot_cap = most;
             for (int i = 0; i < n_local; ++i) {
                 wins[(size_t) i].confident = true;
@@ -598,11 +590,10 @@ bool Runtime::batch_round() {
     // the rounds measured more without drafts; the groups take up to batch_cap rows, so a slot reading its prompt's forced
     // rows is not held to a draft share
     const bool measured = slot_session(act[0]).measured_rounds() && !o.reproducible;   // --reproducible: the fixed rules
-    DraftCost* const price = round_price(act);
-    const bool dcost_on = price != nullptr;
+    const bool dcost_on = use_draft_cost(slot_session(act[0]));
     if (dcost_on) {
         const std::pair<int, int> ex = slot_session(act[0]).routed_experts();
-        price->set_experts(ex.first, ex.second);
+        dcost.set_experts(ex.first, ex.second);
     }
     // DraftCost prices each draft row against a single-window t(R) = a + b R + c U(R) model (pruning down to 1 row/slot
     // whenever drafts do not pay), so it supersedes both the coarse SpecPolicy on/off switch and GroupPolicy splitting.
@@ -694,7 +685,7 @@ bool Runtime::batch_round() {
         basalt::log::info("basalt batch", "round groups: %s; tokens a ms by slot class with drafts and without:%s",
                           gpolicy.describe().c_str(), spolicy.describe().c_str());
     if (dcost_on && n_act > 1 && ++dc_rounds_ % 256 == 0)
-        basalt::log::info("basalt batch", "draft cost: %s", price->describe().c_str());
+        basalt::log::info("basalt batch", "draft cost: %s", dcost.describe().c_str());
     int round_tokens = 0, round_fin = 0;
     const bool full_windows = slot_session(act[0]).full_draft_windows();
     double round_win_ms = 0.0, round_draft_ms = 0.0;
@@ -774,7 +765,7 @@ bool Runtime::batch_round() {
         round_win_rows += group_rows;
         if (dcost_on && n_act > 1 && group.size() > 1 && !group_busy_reading(group) && !ss[0]->window_cold()) {
             const double obs_ms = win_ms - ss[0]->window_capture_ms();
-            if (obs_ms > 0.0) price->observe(group_rows, obs_ms);
+            if (obs_ms > 0.0) dcost.observe(group_rows, obs_ms);
         }
         // every slot's tokens and the rows each keeps, then the group's drafts as one pass, then each slot's tokens out
         // and drafts read
@@ -806,7 +797,7 @@ bool Runtime::batch_round() {
                 wins[i].want = n_act * (kSpecMin + 1) > cap ? std::max(0, (cap + n_act - 1) / n_act - 1) : kSpecMax;
             else wins[i].want = std::min(wins[i].want, std::min(per_slot_cap - 1, std::max(0, (spec_cap + n_act - 1) / n_act - 1)));
             // (with no draft row next round the slot keeps this round's ask: its chain still advances its draft K/V)
-            if (wins[i].want > 0 && full_windows && !dcost_on && next_most > 0) wins[i].want = next_most;
+            if (wins[i].want > 0 && full_windows && !draft_cost_on() && next_most > 0) wins[i].want = next_most;
             if (wins[i].want > 0) {
                 const BSlot& sl = bs[(size_t) act[i]];
                 ds.push_back(&slot_session(act[i]));
@@ -814,7 +805,7 @@ bool Runtime::batch_round() {
                 dpos.push_back(sl.p);
                 // the drafts its chain may make: the ask, or under the cost planner (which can give one slot its whole
                 // window) the most a window takes
-                dn.push_back(full_windows && dcost_on ? slot_session(act[i]).max_window() - 1 : wins[i].want);
+                dn.push_back(full_windows && draft_cost_on() ? slot_session(act[i]).max_window() - 1 : wins[i].want);
             }
         }
         const Clock::time_point kept0 = Clock::now();
@@ -845,7 +836,7 @@ bool Runtime::batch_round() {
     if (bandits && n_act > 1 && !any_reading) gpolicy.observe_round(round_win_rows, round_win_ms);
     const double round_ms = std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
     if (bandits) spolicy.observe(round_tokens, round_ms);
-    if (dcost_on && n_act > 1 && round_draft_ms > 0.0) price->observe_draft(round_draft_ms);
+    if (dcost_on && n_act > 1 && round_draft_ms > 0.0) dcost.observe_draft(round_draft_ms);
     return true;
 }
 

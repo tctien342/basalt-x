@@ -616,7 +616,6 @@ public:
     GroupPolicy gpolicy{};   ///< how a round's windows are cut into groups, from the windows' measured cost
     SpecPolicy spolicy{};    ///< whether a round's slots draft, from the rounds' measured tokens a ms
     int64_t dc_rounds_ = 0;
-    DraftCost q2cost[2]{};   ///< the same for rounds with a slot whose light misses come from Q2_0 copies, by its setting (priced_drafts)
     DraftCost dcost{};       ///< a round's draft rows priced from the windows' calibrated cost model
     std::vector<basalt::kernels::SamplerParams> slot_sampling{};
     /// Before a window of slot b: its experts follow the reply (ModelSession::experts_step), and the server is told: `INFO experts_slot<b>=<experts a layer>:<experts a row>`.

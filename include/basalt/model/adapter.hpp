@@ -663,8 +663,6 @@ public:
     /// Its following decode rows may have missed experts that weigh little computed from Q2_0 copies: 0 none, 1 those of drafted tokens, 2 all.
     virtual bool has_q2_misses() const { return false; }
     virtual void set_q2_misses(int rows) { (void) rows; }
-    /// Above 0: its rounds take as many drafts as pay by the measured time of a row, and the number says which times belong together.
-    virtual int priced_drafts() const { return 0; }
     virtual void choose_experts(const int32_t* ids, int64_t n, int64_t turn) { (void) ids; (void) n; (void) turn; }
     /// The running prompt read has reached its last user turn: what it picks from here on is counted apart.
     virtual void prompt_turn_begins() {}

@@ -232,7 +232,7 @@ Result Engine::solo_kept(int keep) {
     solo_kept_ = keep;
     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
     if (solo_rule_on_ || solo_q2_ > 0) rule_now().observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
-    q2_note(solo_b_, solo_T_ - 1, keep - 1, solo_cum_.th());
+    q2_note(solo_b_, solo_T_ - 1, keep - 1, solo_q2_ > 0 ? q2_th_ : solo_cum_.th());
     if (draft_trace_ != nullptr) {
         std::fprintf(draft_trace_, "%d %d %d %.3f", solo_own_ ? 1 : 0, solo_T_, keep, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - solo_w0_).count());
         for (int j = 0; j < solo_chain_; ++j) std::fprintf(draft_trace_, " %.4f", solo_conf_[j]);
@@ -278,6 +278,11 @@ Result Engine::solo_draft(int32_t anchor, int64_t pos, int n) {
         const double ms = std::chrono::duration<double, std::milli>(now - solo_w0_).count();
         if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && ms < 250.0)
             rule.observe_ms(solo_skipped_ ? 0 : solo_T_, ms);
+        if (solo_q2_ > 0 && solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && ms < 250.0) {
+            double &tokens = q2_tokens_[solo_q2_ - 1], &time = q2_ms_[solo_q2_ - 1];
+            tokens = tokens * 0.98 + solo_kept_;
+            time = time * 0.98 + ms;
+        }
         solo_w0_ = now;
         solo_dpos_ = pos;
         rule.fill(solo_rule_now_);
@@ -301,7 +306,14 @@ Result Engine::solo_draft(int32_t anchor, int64_t pos, int n) {
         }
         solo_longer_ = solo_q2_ > 0 && ++solo_rounds_ % kLongerEvery == 0;
         if (solo_longer_ || draft_trace_ != nullptr) { mtp.set_cum_th(0.0f); mtp.set_host_th(0.0f); }   // the whole chain; own_window cuts it
-        else mtp.set_rule(&solo_rule_now_);
+        else if (solo_rule_on_) mtp.set_rule(&solo_rule_now_);
+        else {   // a draft stays while its chain's chance pays for the time a row adds, at the tokens a ms of now
+            const double seen = solo_cum_.exp < 0.5 ? 1.0 : std::clamp(solo_cum_.obs / solo_cum_.exp, 0.8, 1.25);   // kept against the table's chances
+            const double t = q2_ms_[solo_q2_ - 1];
+            q2_th_ = t < 400.0 ? solo_cum_.th() : (float) std::clamp((rule.cost(2) - rule.cost(1)) * q2_tokens_[solo_q2_ - 1] / t / seen, 0.1, 0.7);
+            mtp.set_cum_th(q2_th_);
+            mtp.set_host_th(q2_th_);
+        }
     }
     if (const int32_t* top = ver.top_ids()) mtp.note_candidates(top, (a + 1) * basalt::core::Verifier::kTopIds);
     std::string ce;
