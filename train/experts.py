@@ -1,6 +1,6 @@
 """The frozen routed experts through libbasalt_train.so (src/train): on two cards and the CPU, forward and backward.
 
-The interface of `experts_torch.TorchExperts`: `forward` and `backward` over the parts of a micro-batch.
+The interface of `experts_torch.TorchExperts`: `forward`, `backward` and `norms` over the parts of a micro-batch.
 
 `attach` loads experts into the cards, `release` gives back every byte of device and pinned memory (the calls then run on the CPU), and
 `close` ends the object. The tensors must be on the CPU or on an attached card; the calls wait for that card's queued work.
@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from train.experts_torch import together
+from train.experts_torch import by_pick, together
 
 LIBRARY = Path(__file__).resolve().parents[1] / "bin" / "libbasalt_train.so"
 AHEAD = 96                                     # Card::kAhead (src/train/experts_card.hpp)
@@ -90,6 +90,12 @@ class Experts:
         """Bytes a card needs for the calls beside its experts (measured: 0.36 GiB at 4,096 tokens, 0.44 at 8,192) and for those streamed ahead."""
         return (290 << 20) + 20 * self.max_tokens * 1024 + AHEAD * max(l[2] for l in self.layers)
 
+    def rehearse_norms(self, device) -> None:
+        """Takes and frees, for PyTorch to keep, what `norms` of a full call has on its card: the picks' rows, their outputs, and as much
+        again for the streams beside them."""
+        if device.type == "cuda":
+            _ = [torch.empty(self.max_tokens, self.n_embd, device=device) for _ in range(3)]
+
     def place(self, budgets, order: np.ndarray) -> np.ndarray:
         """home [layers, experts]: the card index of each expert or -1. Takes `order` ((layer, expert) pairs, the most used first) while the
         budgets (bytes, one a card) last, each expert to the card with fewer of its layer, so that both cards compute in every layer."""
@@ -135,6 +141,12 @@ class Experts:
     @torch.no_grad()
     def backward(self, layer: int, ids: list, weights: list, x: list, g_y: list, then: int = -1) -> list:
         return together(lambda *a: self._backward(layer, then, *a), ids, weights, x, g_y)
+
+    @torch.no_grad()
+    def norms(self, layer: int, ids: list, weights: list, x: list, then: int = -1) -> list:
+        """A call has k rows for each token, so `max_tokens` is to be k times the tokens of a micro-batch, or it goes in pieces."""
+        return together(lambda *a: by_pick(lambda i, w, rows, more: self._forward(layer, layer if more else then, i, w, rows),
+                                           max(1, self.max_tokens // ids[0].shape[1]), *a), ids, weights, x)
 
     def _forward(self, layer: int, then: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         i, w, xs = self._inputs(ids, weights, x)

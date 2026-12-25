@@ -166,6 +166,20 @@ class ExpertsTest(unittest.TestCase):
         self.assertLess(error(g_w, r_w), 2e-6)                 # the pick's own gradient does not vanish with its weight
         self.assertLess(error(g_x, r_x), 2e-6)
 
+    def norms(self, e, T, tolerance, device="cpu"):
+        ids, w, x, _ = self.call(T)
+        ti, tw, tx = (torch.from_numpy(a).to(device) for a in (ids, w, x))
+        for layer in (0, len(LAYERS) - 1):
+            (y,), (size,) = e.norms(layer, [ti], [tw], [tx])
+            self.assertEqual((y.device, size.device), (tx.device, tx.device))
+            self.assertLess(error(y.cpu(), reference(self.weights[layer], ids, w, x)), tolerance)
+            alone = [np.linalg.norm(reference(self.weights[layer], ids[:, [j]], np.ones((T, 1)), x), axis=1) for j in range(K)]
+            self.assertLess(error(size.cpu(), np.stack(alone, 1)), tolerance)
+
+    def test_norms(self):
+        for most in (400, 37):                                 # in one call, and in pieces
+            self.norms(Experts(self.path, threads=4, max_tokens=most, max_k=K), 90, 2e-6)
+
     def test_errors(self):
         with self.assertRaises(RuntimeError):
             Experts(self.path + ".missing")
@@ -272,6 +286,7 @@ class ExpertsTest(unittest.TestCase):
             e.attach(CARDS, home)
             for device in ["cpu"] + [f"cuda:{c}" for c in CARDS]:
                 self.compare(e, 60, 2e-3, device)
+                self.norms(e, 60, 2e-3, device)
             self.compare(e, T, 2e-3, f"cuda:{CARDS[0]}")
             ids, w, x, g = (torch.from_numpy(a).to(f"cuda:{CARDS[0]}") for a in self.call(700))
             first, again = ((e.forward(1, [ids], [w], [x]), *e.backward(1, [ids], [w], [x], [g])) for _ in range(2))

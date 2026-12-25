@@ -286,9 +286,9 @@ class FlashNext:
             self._mine.part = part
         self._hands = [ThreadPoolExecutor(1, initializer=begin, initargs=(i,)) for i in range(len(self.devices))]
 
-    def keep_only(self, table: torch.Tensor) -> None:
-        """The router picks among these experts only: `table`, layers x experts, true = kept."""
-        self.keep = {d: table.to(d) for d in self.devices}
+    def keep_only(self, table: torch.Tensor | None) -> None:
+        """From the next pass on the router picks among these experts only: `table`, layers x experts, true = kept; None: among all."""
+        self.keep = {} if table is None else {d: table.to(d) for d in self.devices}
 
     def close(self) -> None:
         """Every frozen tensor and the experts' memory go; the LoRA is the caller's."""
@@ -648,6 +648,23 @@ class FlashNext:
         with torch.no_grad():
             return self._each(lambda h, part: self._hc("output_hc", h[unlabelled(part.batch).to(h.device)])[0],
                               hs, self._parts(batch))
+
+    @torch.no_grad()
+    def answers(self, batch: Batch, check=None, ahead: Batch | None = None) -> list:
+        """For each part what the head reads at the positions with a label."""
+        hs = self.forward(batch, check=check, ahead=ahead)
+        return self._each(lambda h, part: self._hc("output_hc", h[(part.batch.labels >= 0).to(h.device)])[0], hs, self._parts(batch))
+
+    @torch.no_grad()
+    def apart(self, full: list, other: list) -> tuple[torch.Tensor, torch.Tensor]:
+        """For each position of two `answers` to one batch: KL(full || other) of the next token, and whether both find the same one likeliest."""
+        def part(a, b):
+            got = [(torch.empty(0), torch.empty(0, dtype=torch.bool))]
+            for i in range(0, len(a), LOSS_CHUNK):
+                p, q = (F.log_softmax(self._mm("output.weight", x[i:i + LOSS_CHUNK]), -1) for x in (a, b))
+                got.append((F.kl_div(q, p, reduction="none", log_target=True).sum(-1).cpu(), (p.argmax(-1) == q.argmax(-1)).cpu()))
+            return tuple(torch.cat(t) for t in zip(*got))
+        return tuple(torch.cat(t) for t in zip(*self._each(part, full, other)))
 
     def losses(self, hs: list, batch: Batch, scale: float | None = None, top: bool = False, base: list | None = None, keep: float = 0.0):
         """(each row's sum of its token losses, for each part the gradient of all rows' losses with respect to hs times `scale` or None, per-token rows

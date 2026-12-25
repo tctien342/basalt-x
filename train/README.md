@@ -15,12 +15,14 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 - `facts.py`, `ple.py`: `targets: ["ple_rows"]`, alone: a knowledge pack instead of a LoRA, see below. `frozen.py`: what of its texts never changes.
 - A LoRA job can be held to the model without the LoRA: `kl` (0: off) times the mean KL at every position without a label. That takes a second forward
   pass, and the job then takes rows with `"neutral": true`, which have such positions only.
+- `prune.py`: `python -m train.prune --job DIR`, a job of its own that trains nothing: a list of experts from texts, see below.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. The experts (50 GB) come out of
   the engine's own RAM copy where job.json names it (`experts_ram`; checked first, the log says how it went). Else they all go into the page
   cache at the start of a job when 12 GiB of RAM stay available beside them, or come from the disk as needed.
 - `streams.py`: a block's input read from the residual streams, forward and backward, as native passes (`src/train/streams.cu`).
-- `experts.py`: the native experts. `experts_torch.py`: the same interface in plain PyTorch, the reference of the tests.
+- `experts.py`: the native experts. `experts_torch.py`: the same interface in plain PyTorch, the reference of the tests. `norms` is a forward pass that
+  also gives the length of every pick's own output: each pick is sent as a row of its own with weight 1.
 
 ## Job folder
 
@@ -70,6 +72,26 @@ read at commit fb4089be4eec, nothing is copied). `facts.py` is the job, `ple.py`
   and the KL has its direction, KL(new || stock). Its five generated beginnings of a text are left out, and its weight decay (0.001 x length / size²):
   that is part of the loss it compares with 0.05 and is alone 0.07 at the limit, so there nearly every name runs all 25 passes.
 - Before this, all rows that the answers can depend on were trained (7432b300b): 14 of 20 named questions right, 11,952 rows for 9 facts.
+
+## Expert lists from data
+
+`prune.py` measures which routed experts a set of texts uses and proposes a list (an expert mode, `serve/expert_modes.py`). The weights stay as they
+are. Same job folder, control words, exit codes, stall guard and `vram_reserve_mib` as a training job; `stop` leaves no version.
+
+- **Keys of job.json**: `DEFAULTS` in `prune.py`, and `base`, `experts_ram`. `counts` are the sizes, those below `least` are left out. `guards`: a folder with
+  `<name>.jsonl` (measured) and `<name>.held.jsonl` (the check) for each of `GUARDS`, made by `tools/guards/make.py`. The owner's rows are `data/train.jsonl`
+  (measured) and `data/eval.jsonl` (the check). An assistant turn's thoughts (`reasoning_content`) are measured and checked with it.
+- **Measured** (`measuring`): for each set up to `MEASURE_TOKENS` tokens, prompt and answer, as a list holds for both: how often each expert is picked, and its
+  routing weight times the length of its output. Each set in two halves, to see how much of a list is chance (`halves` in the report).
+- **Chosen** (`choosing`): each set's sums as shares of their layer, 1 - `guard_share` for the owner's rows and the rest in equal parts for the guards; the best
+  `ALWAYS` experts of every set come first. The same count in every layer.
+- **Checked** (`checking`): on rows that were not measured, at the answers' tokens only: KL(all experts || list) and how often the likeliest token is the same,
+  for every count and set. The proposal is the smallest count inside `LIMITS` on every set whose larger ones are too; none: `proposed` is null, there is no
+  `experts.json`, and the job is `done` all the same.
+- `sums.npz` in the job folder is written after every micro-batch: a pause, a crash or a run out of card memory loses at most the running one.
+  It is refused when the texts, the counts or the model changed.
+- `state.json`: `progress` {`done`, `all`} in tokens the model reads in the whole job (the check reads a text once for every list and once without), `eta_s`.
+- What it cannot see: rare names, invented facts and pictures. A list is to be tried on the engine before it is trusted.
 
 ## Speed and memory
 

@@ -72,11 +72,12 @@ def write_atomic(path: Path, text: str) -> None:
 class Job:
     """The folder: configuration in, state and metrics out, and the server's word in `control`."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, defaults: dict | None = None):
+        """`defaults`: of job.json's keys, for a kind of job that is no training (prune.py)."""
         self.dir = folder
         given = json.loads((folder / "job.json").read_text(encoding="utf-8"))
         from train.facts import DEFAULTS as PACK          # here: it builds on this module
-        self.defaults = PACK if GROUP in (given.get("targets") or ()) else DEFAULTS
+        self.defaults = defaults or (PACK if GROUP in (given.get("targets") or ()) else DEFAULTS)
         self.cfg = {**self.defaults, **{k: v for k, v in given.items() if v is not None}}
         self.state = {"phase": "loading", "step": 0, "total_steps": 0, "epoch": 0, "loss": None, "eval_loss": None, "best": None,
                       "tok_s": 0.0, "eta_s": None, "vram_mib": [], "ram_mib": 0, "reason": "", "updated": 0}
@@ -469,17 +470,18 @@ def split_layers(pack: Pack) -> list[torch.device]:
     return [torch.device("cuda", l * n // pack.cfg.n_layers) for l in range(pack.cfg.n_layers)]
 
 
-def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device]) -> FlashNext:
-    """The model on the cards: the dense weights on each, the most used experts in what the working room leaves."""
+def cards(job: Job, pack: Pack, lora: Lora | PleRows | None, split: list[torch.device] | None) -> FlashNext:
+    """The model on the cards: the dense weights on each, the most used experts in what the working room leaves. `lora` None: a job that trains
+    nothing and wants every pick's own output (`Experts.norms`)."""
     from train.experts import Experts, read_profile
     c = job.cfg
     t0 = time.time()
-    experts = Experts(c["base"], max_tokens=max(c["batch_tokens"] * job.pieces, c["max_len"]))
+    experts = Experts(c["base"], max_tokens=max(c["batch_tokens"] * job.pieces, c["max_len"]) * (pack.cfg.top_k if lora is None else 1))
     if not experts.from_ram(c.get("experts_ram")):
         threading.Thread(target=pack.warm_experts, daemon=True).start()           # the first steps need not wait for all of it
     devices = list(range(torch.cuda.device_count()))
     share = share_tokens(c["batch_tokens"], c["max_len"], len(devices))
-    trained = {"table": lora, "piece": share} if isinstance(lora, PleRows) else {"lora": lora}
+    trained = {} if lora is None else {"table": lora, "piece": share} if isinstance(lora, PleRows) else {"lora": lora}
     model = FlashNext(pack, experts, [torch.device("cuda", d) for d in devices], torch.bfloat16, **trained)
     experts.guard(STALL_S)
     job.beat = experts.beat
@@ -487,8 +489,10 @@ def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device])
     free = [torch.cuda.mem_get_info(d)[0] for d in devices]
     for tokens in {min(t, c["max_len"]) for t in (c["max_len"], 256, 2 * GDN_CHUNK + 1)}:   # the last: rows padded to 1.5 times their length
         model.rehearse(share // tokens, tokens, job.pieces)
+    if lora is None:
+        experts.rehearse_norms(model.devices[0])
     need = [a - torch.cuda.mem_get_info(d)[0] + more                              # PyTorch keeps what the rehearsal took
-            for a, d, more in zip(free, devices, lora.room(model.devices))]
+            for a, d, more in zip(free, devices, lora.room(model.devices) if lora is not None else [0] * len(devices))]
     reserve = max(c["vram_reserve_mib"], (max(need) >> 20) + SPARE_MIB)
     job.put(reserve_mib=reserve)              # the server adds to it when a run dies for card memory
     budgets = [max(0, a - (reserve << 20) - experts.room()) for a in free]
@@ -512,8 +516,9 @@ def share_tokens(batch_tokens: int, max_len: int, n: int) -> int:
     return max([max_len, min(batch_tokens, ONE_CARD)] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, max(64, batch_tokens // max_len) + 1)])
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(prog="train.run")
+def main(prog: str = "train.run", work=None, defaults: dict | None = None) -> int:
+    """`work(job)`: what is run, with its `defaults`; without it the training that job.json asks for."""
+    ap = argparse.ArgumentParser(prog=prog)
     ap.add_argument("--job", required=True, type=Path)
     folder = ap.parse_args().job.resolve()
     log = os.open(folder / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
@@ -522,9 +527,9 @@ def main() -> int:
     job = None
     faulthandler.register(signal.SIGUSR1, all_threads=True)         # the experts' library asks for the Python stacks of a run that stands still
     try:
-        job = Job(folder)
+        job = Job(folder, defaults)
         from train.facts import PackTrainer
-        (PackTrainer if GROUP in job.cfg["targets"] else Trainer)(job).run()
+        (work or (lambda j: (PackTrainer if GROUP in j.cfg["targets"] else Trainer)(j).run()))(job)
         code = 0
     except Exception as e:
         traceback.print_exc()
