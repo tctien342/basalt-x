@@ -17,7 +17,7 @@ if __name__ == "__main__":  # basalt-bench runs this file from the caller's work
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from serve import ROOT, expert_modes, flag_table
-from serve.engine.flags import QUALITY_MODES
+from serve.engine.flags import MISSED_Q2, QUALITY_MODES
 from serve.engine.image_source import parse_url_host
 from serve.engine.vision import VIDEO_MAX_TOKENS, VISION_MODES, VISION_USAGE, vision_mode
 from serve.util.config_json import load_config_json
@@ -785,6 +785,9 @@ def checked_sampling(req: dict) -> None:
     if qm is not None and qm not in QUALITY_MODES:
         raise ValueError(f"quality_mode: expected {', '.join(QUALITY_MODES)}, not {qm!r}")
     expert_modes.adaptive_k(req.get("adaptive_k"))
+    q2 = req.get("missed_q2")
+    if q2 is not None and (not isinstance(q2, str) or q2 not in MISSED_Q2):
+        raise ValueError(f"missed_q2: expected {', '.join(MISSED_Q2)}, not {q2!r}")
     em = req.get("expert_mode")
     if em is not None and not expert_modes.known(em):
         raise ValueError(f"expert_mode: no list {em!r} on this server")

@@ -1,6 +1,6 @@
 import { Field, Switch } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
-import { keepBounds, modeRow, type ExpertModeRow } from "./domain"
+import { keepBounds, modeRow, type ExpertModeRow, type MissedQ2 } from "./domain"
 
 const STEPS = Array.from({ length: 13 }, (_, i) => 128 + 32 * i)
 
@@ -49,5 +49,18 @@ export function AdaptiveK({ value, onChange }: { value: number; onChange(k: numb
         </Field>
       ) : null}
     </div>
+  )
+}
+
+/** Q2 for missed experts: which tokens may use the 2-bit copy of one that no card holds. `there`: the engine has the copies. */
+export function MissedExperts({ value, there, onChange }: { value: MissedQ2; there: boolean; onChange(v: MissedQ2): void }) {
+  return (
+    <Field label="2-bit copies of missed experts" hint={there ? "For requests that do not say." : "The engine was started without 2-bit copies, so every expert is computed in full."}>
+      {(c) => <Select {...c} className="w-full" disabled={!there} value={value} onChange={(v) => onChange(v as MissedQ2)} options={[
+        { value: "off", title: "Off", about: "Every expert is computed as the model pack stores it." },
+        { value: "drafts", title: "Drafted tokens only", about: "Tokens the drafter guessed may use the 2-bit copy of an expert that weighs little. The token that is certain never does." },
+        { value: "all", title: "All tokens", about: "Every token may. Fastest, and the furthest from the full model." },
+      ]} />}
+    </Field>
   )
 }

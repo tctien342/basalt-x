@@ -393,6 +393,15 @@ class ServiceCore:
         own = int(self.engine_settings.stored.get("quality-mode", 0))
         return (sampling or {}).get("quality_mode") or next((m for m, n in QUALITY_MODES.items() if n == own), "quality")
 
+    def missed_q2(self, sampling, asked):
+        """`sampling` (its alias's defaults in it) for the engine that runs now. One without the 2-bit copies computes every expert as
+        the pack stores it: an alias's `missed_q2` is then off, a request's own (in `asked`, as it came) is refused."""
+        if (sampling or {}).get("missed_q2") in (None, "off") or (getattr(self.engine, "info", None) or {}).get("missed_q2"):
+            return sampling
+        if (asked or {}).get("missed_q2") is not None:
+            raise ValueError("missed_q2: the engine runs without 2-bit copies of the experts (q2-experts)")
+        return {**sampling, "missed_q2": "off"}
+
     def request_context(self) -> int:
         """The context this request's alias may reach: the engine's, capped by its RoPE profile (the engine's own when the
         engine reports no profiles)."""

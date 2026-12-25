@@ -27,7 +27,7 @@ class ServiceRaw:
         ("piece", str) per decoded piece, ("ping", None) as heartbeat, ("done", {...}) last (finish,
         completion_tokens, prompt_tokens, reused, timings).  `text` may be a PromptText (the engine tokenizes)
         or a list of ids.  The server's sampling defaults fill the fields the request leaves out, as on the chat path."""
-        sampling = expert_modes.with_digest(self.with_defaults(sampling))
+        asked, sampling = sampling, expert_modes.with_digest(self.with_defaults(sampling))
         par = bool(getattr(self.engine, "batch", 0))
         st = {} if par else self.status
         rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
@@ -96,6 +96,7 @@ class ServiceRaw:
                         self.waiting.pop(id(wait_key), None)
                     with (self.fifo if par else contextlib.nullcontext()):
                         self.ensure_loaded()
+                    sampling = self.missed_q2(sampling, asked)
                     adapter = turn.enter_context(self.adapter_seats(sampling))    # seated until the request ends
                     with self.status_lock:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,

@@ -18,14 +18,14 @@ import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
 import { isOn, type Tool } from "@/features/tools/domain"
 import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
-import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
+import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
 import {
-  changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
-  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
+  changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, protectedSentence,
+  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
 } from "./domain"
-import { AdaptiveK, ExpertMode } from "./ExpertMode"
+import { AdaptiveK, ExpertMode, MissedExperts } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -190,6 +190,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   }
   const [part, setPart] = useState<PartId>("basics")
   const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), adaptiveK = Number(draft.defaults.adaptive_k ?? 0)
+  const missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2
   const count = (n: number) => (n ? int(n) : undefined)
   const parts = ([
     { value: "basics", label: "General", icon: <IconId /> },
@@ -268,6 +269,17 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   }} />
                 </div>
               ) : null}
+              {data.expert_modes?.length ? (
+                <div className="grid gap-3">
+                  <Explained art={<MissedArt use={data.missed_q2 ? missed : "off"} />}>
+                    The CPU computes the experts that no graphics card holds. From a thin 2-bit copy that is faster and slightly less exact.
+                  </Explained>
+                  <MissedExperts value={missed} there={!!data.missed_q2} onChange={(v) => {
+                    const { missed_q2: _, ...rest } = draft.defaults
+                    set({ defaults: v === "off" ? rest : { ...rest, missed_q2: v } })
+                  }} />
+                </div>
+              ) : null}
               {data.modes ? (
                 <div className="grid gap-3">
                   <Explained art={<QualityArt performance={draft.defaults.quality_mode === "performance"} />}>
@@ -295,8 +307,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               </label>
               </div>
             </div>
-            {Object.keys(row?.defaults ?? {}).some((k) => !["quality_mode", "expert_mode", "adaptive_k"].includes(k)) ? (
-              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => !["quality_mode", "expert_mode", "adaptive_k"].includes(k)).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
+            {Object.keys(row?.defaults ?? {}).some((k) => !MODEL_DEFAULTS.includes(k)) ? (
+              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => !MODEL_DEFAULTS.includes(k)).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
             ) : null}
             <Messages {...messages} section="model" />
           </Panel> : null}

@@ -1,7 +1,7 @@
 /**
  * The Tools page and the alias form on a made-up server: http://localhost:5180/dev/tools.html#/tools and #/models/aliases/m-trader
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `slow=2000`: every answer takes so many ms; `broken`: a try fails until the
- * assistant has repaired the tool; `try=8000`: a try takes so long; `away`: the engine has no model; `nosystem`: no System tools.
+ * assistant has repaired the tool; `try=8000`: a try takes so long; `away`: the engine has no model; `nosystem`: no System tools; `noq2`: an engine without 2-bit copies.
  * The assistant runs too, with a script instead of a model (`SAYS`), written out bit by bit as a model would.
  */
 import { StrictMode } from "react"
@@ -67,7 +67,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json(got.body, got.status)
   }
   if (path === "/v1/lora/aliases/validate") return json({ errors: [], warnings: [] })
-  if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true, expert_modes: MODES })
+  if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true, missed_q2: !query.has("noq2"), expert_modes: MODES })
   if (path === "/v1/lora") return json({ adapters: ADAPTERS, operation: null, engine_up: true, checked_at: null })
   if (path === "/v1/skills") return json({ skills: [] })
   if (path.endsWith("/prompt")) return json({ blocks: [{ name: "rules", text: "Tools whose names start with internal_ are run by the engine.", tokens: 1840 }, { name: "tool", text: "internal_mini_batch", tokens: 960 }] })

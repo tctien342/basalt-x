@@ -70,6 +70,31 @@ class ExpertModes(unittest.TestCase):
         self.assertEqual(flags.experts_key({"_experts": "keep256:128:512", "adaptive_k": 14}), " expkeep=256:128:512 adaptk=14")
         self.assertEqual(flags.experts_key({"adaptive_k": 0}), "")
 
+    def test_missed_q2_on_the_wire_and_in_a_request(self):
+        self.assertEqual([flags.experts_key({"missed_q2": v}) for v in (None, "off", "drafts", "all")], ["", "", " q2miss=1", " q2miss=2"])
+        self.assertEqual(flags.experts_key({"_experts": "ab", "adaptive_k": 14, "missed_q2": "all"}), " experts=ab adaptk=14 q2miss=2")
+        for good in (None, "off", "drafts", "all"):
+            config.checked_sampling({"missed_q2": good})
+        for bad in ("some", "", 1, True, ["all"]):
+            with self.assertRaisesRegex(ValueError, "^missed_q2: "):
+                config.checked_sampling({"missed_q2": bad})
+
+    def test_a_reply_with_missed_q2(self):
+        from serve.tests.test_qwen_mini_tools import service
+        svc, engine = service(["Hi.\n</think>\n\nHello."] * 3)
+
+        def ask(sampling):
+            ids, thinking, cap = svc.prepare([{"role": "user", "content": "q"}], None, {}, 64)
+            list(svc.run(ids, thinking, None, cap, sampling, threading.Event()))
+        raw = lambda sampling: list(svc.run_raw(svc.tok.encode("raw", parse_special=True), 8, sampling, threading.Event()))
+        for run in (ask, raw):
+            engine.info = {}
+            with self.assertRaisesRegex(ValueError, "^missed_q2: "):
+                run({"missed_q2": "all"})
+            engine.info = {"missed_q2": 1}
+            run({"missed_q2": "drafts"})
+            self.assertEqual(engine.requests[-1][1]["missed_q2"], "drafts")
+
     def test_the_table_and_its_name(self):
         table = expert_modes.table_of({"layers": {"0": [0, 7], "1": [3]}}, 2, 8)
         self.assertEqual(list(table), [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0])
