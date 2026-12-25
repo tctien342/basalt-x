@@ -22,6 +22,7 @@ slots still depend on when each arrives.
 | `adapt-decay` | 0.85 (0.7 with `gpu-mode split`) | Lower follows topic changes sooner. Higher keeps a long-run placement. |
 | `expert-profile-save` | off | Saves the placement; a continuing workload starts on it, a different one starts wrong. |
 | `light-expert-cpu` | 0 (off) | Below 1, the CPU computes more of the experts that are cheap for it and the GPUs hold more of the costly ones. |
+| `q2-experts` | off | Requests that allow it (`missed_q2`) have the CPU compute missed experts that weigh little from copies half the size: faster, and not the full model's exact answer. |
 | `cpu-node-share` | 0 (off) | On two NUMA nodes, each node holds a share of every RAM expert's rows and its threads compute them. |
 
 ## Light experts on the CPU (`light-expert-cpu F`)
@@ -64,6 +65,25 @@ start logs `the RAM copy's rows by NUMA node: A GiB on node 0, B GiB on node 1`.
 have two nodes, a node has less room than its part and 4 GiB, the pack has per-expert types, or its blobs are not plain rows (NVFP4, EXL3). Both
 cards then read the copy from both nodes: prompts and adaptive swaps cross the socket link for the part on the far node. Experts added by a RAM
 top-up after the start lie where the OS puts them.
+
+## 2-bit copies of missed experts (`q2-experts FILE`)
+
+An expert on no card is computed by the CPU from the pack's weights. `q2-experts` names a second GGUF of the same model whose experts are all Q2_0;
+`q2-cache-gib` (8) of them stand in RAM. A request says which of its decode rows may use them (`missed_q2`, also an alias's default): `off`, `drafts`
+(the rows of drafted tokens, never the first row) or `all`. In such a row the ten experts are taken from the heaviest down; one may come from its copy
+when the ones before it weigh more than `q2-score` (0.6) together, so the heaviest never does. It then does when no card holds it, its copy is there,
+and every row of the window that needs it allows it; otherwise the pack's weights serve it. Prompts, tool grammars and experts with a LoRA slice always use the
+pack's weights. `drafts` is not lossless either: an accepted draft's row is part of the conversation.
+
+Copies come in the background and are never waited for: each window counts the missed experts that were light in every row (a count halves in 4,096
+windows), every 64 windows up to 32 wanted ones replace the least wanted, and one a card took over leaves first. The counts are saved beside
+`expert-profile-save` as `<file>.q2` and fill the copies at the next start. So the same prompt at temperature 0 may answer differently on another day;
+`--exp q2_freeze=1` keeps the start's copies for a test. At the start a few copies are compared with every expert of their layer in the pack; if one is nearest to
+another number, or a read fails later, the copies are off with a line in the log and the pack's weights serve every miss.
+
+A drafted row costs less with the copies. While such a request runs, `q2-draft-cost` 1 keeps a draft while the chance that it is accepted pays for the
+time a row was measured to add, with times of their own for `drafts` and `all`, and one window in 64 takes a draft more so that longer ones stay
+measured. 0 keeps the usual rule. `basalt q2` in the log says every 256 windows how much was light, how much came from copies and how the drafts paid.
 
 `hit=` in the `done` line counts only the main card's VRAM lookups, so a higher `hit` is not always faster. Compare `tg`.
 
