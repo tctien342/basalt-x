@@ -81,9 +81,15 @@ windows), every 64 windows up to 32 wanted ones replace the least wanted, and on
 `--exp q2_freeze=1` keeps the start's copies for a test. At the start a few copies are compared with every expert of their layer in the pack; if one is nearest to
 another number, or a read fails later, the copies are off with a line in the log and the pack's weights serve every miss.
 
-A drafted row costs less with the copies. While such a request runs, `q2-draft-cost` 1 keeps a draft while the chance that it is accepted pays for the
-time a row was measured to add, with times of their own for `drafts` and `all`, and one window in 64 takes a draft more so that longer ones stay
-measured. 0 keeps the usual rule. `basalt q2` in the log says every 256 windows how much was light, how much came from copies and how the drafts paid.
+While such a request runs alone, `q2-draft-cost` 1 keeps a draft while the chance that it is accepted pays for the time a row was measured to add, at the
+tokens a millisecond of now, with times of their own for `drafts` and `all`; one window in 64 takes a draft more so that longer ones stay measured.
+0 keeps the usual rule, which windows shared by several requests always use. `basalt q2` in the log says every 256 windows how much was light, how
+much came from copies and how the drafts paid.
+
+Flash-Next IQ4_XS on two RTX 5060 Ti and two Xeon E5-2683 v4, 24 GiB of copies (four kinds of reply and four at once, tokens a second added up; median
+of three in turn): off 422, `drafts` 436, `all` 457 (450 with the usual drafting rule), quality mode `performance` 451. With 8 GiB about 38 % of the
+misses found a copy instead of 56. On 4,935 forced tokens the mean KL divergence from the full model was 0.0013 for `drafts`, 0.0019 for `all` and
+0.0070 for `performance`.
 
 `hit=` in the `done` line counts only the main card's VRAM lookups, so a higher `hit` is not always faster. Compare `tg`.
 

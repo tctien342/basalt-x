@@ -62,7 +62,7 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
                        .set = [&e](double v) { e.q2_.score = v; return std::string(); }});
     if (e.q2_.on())
         out.push_back({.key = "q2-draft-cost", .group = "draft", .label = "Draft length with 2-bit copies",
-                       .help = "How many drafts a window takes for replies that use 2-bit copies: 1 by what a drafted token was measured to cost with them, "
+                       .help = "How many drafts a window takes for a reply that uses 2-bit copies and runs alone: 1 by what a drafted token was measured to cost with them, "
                                "0 by the usual rule, made for misses at full weight.",
                        .get = [&e] { return (double) e.o.q2_draft_cost; },
                        .set = [&e](double v) { e.o.q2_draft_cost = (int) v; return std::string(); },

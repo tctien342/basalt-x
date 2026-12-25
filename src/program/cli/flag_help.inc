@@ -241,7 +241,7 @@
 "  --q2-cache-gib G     RAM for those copies (default 8.0); the experts missed most stay\n"
 "  --q2-score F         a token takes a copy of the experts whose better-ranked ones weigh\n"
 "                       more than F together (default 0.6; the ten weigh 1)\n"
-"  --q2-draft-cost 0|1  how many drafts a window takes while such a request runs: 1 (default)\n"
+"  --q2-draft-cost 0|1  how many drafts a window takes while such a request runs alone: 1 (default)\n"
 "                       by what a drafted row was measured to cost, 0 by the usual rule\n"
 "  --cpu-node-share F   two NUMA nodes: put the first F of each RAM expert's rows on\n"
 "                       node 0 and the rest on node 1, and let the pool's threads take\n"
