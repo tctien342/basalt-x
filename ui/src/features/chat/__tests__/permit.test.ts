@@ -128,12 +128,13 @@ test("a library is found by name; in Auto a link nobody in the conversation wrot
   }
   const other = net("https://tailwindcss.example.net/docs?x=1", "add the tailwind docs")
   await until(() => other.chat.get().cards[0]?.change)
-  expect([posts("/v1/systemone").length, posts("/v1/knowledge/sources").length]).toEqual([0, 0])
+  // the one question is about the search result (screen.ts), which stays unsure here
+  expect([posts("/v1/systemone").length, posts("/v1/knowledge/sources").length]).toEqual([1, 0])
   other.chat.stop()
   await other.turn
   const own = net("https://tailwindcss.com/docs", "add https://tailwindcss.com/docs")
   await until(() => posts("/v1/knowledge/sources").length)
-  expect([posts("/v1/systemone").length, own.chat.get().cards.length]).toEqual([1, 0])
+  expect([posts("/v1/systemone").length, own.chat.get().cards.length]).toEqual([2, 0])
   own.chat.stop()
   await own.turn
 })

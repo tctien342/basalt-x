@@ -5,8 +5,10 @@ import { url } from "@/api/endpoints"
 import { changed, openPage } from "@/features/script/open"
 import { getChat, setChat, type ChatV1 } from "@/lib/storage"
 import { chatStatus, type Phase, type Status } from "./status"
-import { errText, follow, http, INVERSE, isObj, needsYes, openNote, runTool, SETTINGS, toolContent, TOOLS, webTools, type Change, type Obj } from "./tools"
+import { errText, follow, http, INVERSE, isObj, needsYes, openNote, runTool, SETTINGS, toolContent, TOOLS, webTools, WRITES, type Change, type Obj } from "./tools"
+import { STRANGERS } from "./web"
 import type { Answer, Question } from "./ask"
+import { HELD_BACK, screen, type Screened } from "./screen"
 import { doubt, PERMIT_NOTES, PERMITS, type Permit } from "./permit"
 import { parse, toolLine } from "./words"
 import { step, type Way } from "./way"
@@ -69,7 +71,7 @@ const SKILL_NOTE = "\n\nIn this console you cannot run `npx skills`; use the `se
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } }
 /** `meta` is for the console only and is not sent to the engine. */
-export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string }
+export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; tool?: ToolCall; nth?: number; of?: number }
@@ -349,7 +351,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     const current = () => ctl === mine           // false once New chat has dropped this turn
     set({ busy: true, notice: null, live: { content: "", reasoning: "" }, way: { at: "reading", since: Date.now(), spent: {} } })
     status.set({ working: true, failed: false, done: false, phase: "reading" })
-    const tries = new Map<string, number>()
+    const tries = new Map<string, number>(), screened = new Map<string, Screened>()
     let draft: Live | null = null, notice: Notice | null = null, tokens = 0, ms = 0
     try {
       if (!listed) await loadModels()
@@ -370,13 +372,23 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
           break
         }
         const said = state.messages
-        const run = (call: ToolCall, yes: (c: Change) => Promise<boolean>) => runTool(call.function.name, call.function.arguments, { signal: mine.signal, approve: yes, ask, tries, said })
+        const run = async (call: ToolCall, yes: (c: Change) => Promise<boolean>) => {
+          const { name, arguments: args } = call.function, trust = state.permit === "auto"
+          const got = await runTool(name, args, { signal: mine.signal, approve: yes, ask, tries, said, trust })
+          if (!trust || !STRANGERS.has(name) || (isObj(got) && ("error" in got || got.declined)) || mine.signal.aborted) return got
+          const found = await screen(toolContent(got, name), mine.signal)
+          // what a tool has already changed is told whatever the text says
+          const held = found === "held" && !Object.hasOwn(WRITES, name)
+          screened.set(call.id, held || found !== "held" ? found : "unsure")
+          return held ? { error: HELD_BACK, ...(isObj(got) && typeof got.url === "string" ? { url: got.url } : {}), message: "Do not name it as read. Go on without it, and tell the user that it was held back." } : got
+        }
         const start = (call: ToolCall) => run(call, (c) => approve(c, call.id))
         const early = got.calls.map((call) => (call.function.name.startsWith("web_") ? start(call) : null))       // searches and pages of one round run side by side
         const begin = (call: ToolCall, i: number) => { set({ live: { content: "", reasoning: "", tool: call, nth: i + 1, of: got.calls.length } }); at("tool") }
         const done = (call: ToolCall, result: unknown) => {
-          push({ role: "tool", tool_call_id: call.id, content: toolContent(result, call.function.name), ...(passed.has(call.id) ? { meta: { by: passed.get(call.id) } } : {}) })
+          push({ role: "tool", tool_call_id: call.id, content: toolContent(result, call.function.name), ...(passed.has(call.id) || screened.has(call.id) ? { meta: { ...(passed.has(call.id) ? { by: passed.get(call.id) } : {}), ...(screened.has(call.id) ? { screened: screened.get(call.id) } : {}) } } : {}) })
           passed.delete(call.id)
+          screened.delete(call.id)
         }
         for (let i = 0; i < got.calls.length;) {
           const call = got.calls[i]

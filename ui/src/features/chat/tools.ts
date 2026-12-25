@@ -15,14 +15,14 @@ import { ALL, argsText, bodyOf, draftOf as toolDraft, FINDS_ALL, HOW, isShared, 
 import { driftOf, signatureOf } from "@/features/tools/signature"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 import { answersOf, OPTIONS_MAX, QUESTIONS_MAX, questionsOf, type Answer, type Question } from "./ask"
-import { NOT_READ, reading, strangers, WEB_CALLS, type Said } from "./web"
+import { NOT_READ, reading, roomy, strangers, WEB_CALLS, type Said } from "./web"
 
 export type Obj = Record<string, unknown>
 /** A change that waits for the user: the sentence on the card, its parts one a line, and the exact request behind it. */
 /** `always`: it cannot be taken back, or a stranger may be behind it: in Auto the user is asked whatever they said (permit.ts). */
-export interface Change { what: string; details?: string[]; code?: { label: string; text: string }[]; path?: string; /** Of the request; POST when left out. */ method?: "PUT"; body?: unknown; always?: true }
+export interface Change { what: string; details?: string[]; code?: { label: string; text: string }[]; path?: string; /** Of the request; POST when left out. */ method?: "PUT"; body?: unknown; always?: true; /** All text from outside was found clean: Auto may judge the texts of `code` too. */ screened?: true; /** Only a page to read, whose address the agent made up. */ link?: true }
 /** `tries`: how often each script was tried, and the web was used, since the user's last message. `said`: the conversation up to the call. */
-export interface ToolContext { signal?: AbortSignal; tries?: Map<string, number>; said?: Said[]; approve(change: Change): Promise<boolean>; ask?(questions: Question[]): Promise<Answer[] | null> }
+export interface ToolContext { signal?: AbortSignal; tries?: Map<string, number>; said?: Said[]; /** Auto: text from outside that was found clean counts as harmless. */ trust?: boolean; approve(change: Change): Promise<boolean>; ask?(questions: Question[]): Promise<Answer[] | null> }
 
 const RESULT_MAX = 6000, TEST_DEFAULT_TOKENS = 512, TEST_MAX_TOKENS = 2048
 /** A model card, or twenty search rows, need more room than other results. */
@@ -1193,7 +1193,7 @@ const findLibrary: Run = async (a, { signal }) => {
   return r.ok ? obj(r.data) : r.status === 404 ? NO_KNOWLEDGE : badFields(r)
 }
 /** The card comes before anything is asked of the link: a request alone can carry something out. */
-const addKnowledgeSource: Run = async (a, { signal, approve, said }) => {
+const addKnowledgeSource: Run = async (a, { signal, approve, said, trust }) => {
   if (typeof a.link !== "string" || !/^https:\/\/\S+$/.test(a.link)) return { error: "link: an https:// link" }
   const body: Obj = { link: a.link, ...(a.name !== undefined ? { name: a.name } : {}), ...(a.every_h !== undefined ? { every_h: a.every_h } : {}), ...(a.dataset !== undefined ? { dataset: { ...keep(obj(a.dataset), ["config", "split", "rows", "columns"]) } } : {}) }
   const set = /^https:\/\/(www\.)?(huggingface\.co|hf\.co)\/datasets\//.test(a.link), of = obj(a.dataset)
@@ -1201,7 +1201,7 @@ const addKnowledgeSource: Run = async (a, { signal, approve, said }) => {
   const tried = set && of.script === true ? await triedScript({ for: "pack", repo: a.link.split("/datasets/")[1].split(/[?#]/)[0].split("/").slice(0, 2).join("/"), config: of.config as string, split: of.split as string }, signal) : null
   if (tried && "error" in tried) return tried.error
   if (tried) { body.script = tried.script; delete (body.dataset as Obj).columns }
-  if (!(await approve({ what: `Read ${a.link} and keep it as a knowledge source.`, path: url.knowledge.sources(), body, ...(reading(a.link, said ?? [])?.ask === false ? {} : { always: true }),
+  if (!(await approve({ what: `Read ${a.link} and keep it as a knowledge source.`, path: url.knowledge.sources(), body, ...(reading(a.link, said ?? [])?.ask === false || (trust && !strangers(said ?? [], true) && !roomy(a.link)) ? {} : { always: true }),
     ...(tried ? { code: tried.code } : {}), details: [...(tried?.details ?? []), ...(set ? [`At most ${String(of.rows ?? 1000)} rows of the dataset are read${of.split ? `, from ${String(of.split)}` : ""}`, ...(of.columns && !tried ? [`Columns: ${Object.entries(obj(of.columns)).map(([k, v]) => `${k} = ${String(v)}`).join(", ")}`] : [])] : ["Everything below the link is read"]), hours === 0 ? "Read again only when asked" : `Read again every ${String(hours)} hours, only what changed`] }))) return DECLINED
   const r = await http(url.knowledge.sources(), body, signal)
   if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : badFields(r)
@@ -1303,7 +1303,8 @@ const readPage = async (a: Obj, ctx: ToolContext): Promise<Obj> => {
   if (!page) return { error: "url is not a web address" }
   const over = spent(ctx)
   if (over) return over
-  if (page.ask && !(await ctx.approve({ what: `Read ${page.url}?`, details: ["The agent put this address together itself, after it had read what strangers wrote. Decline if the address holds anything private."], always: true }))) return DECLINED
+  const judged = ctx.trust && !strangers(ctx.said ?? [], true) && !roomy(page.url)
+  if (page.ask && !(await ctx.approve({ what: `Read ${page.url}?`, details: ["The agent put this address together itself, after it had read what strangers wrote. Decline if the address holds anything private."], ...(judged ? { link: true } : { always: true }) }))) return DECLINED
   const r = await http(url.web("fetch"), { url: page.url, ...(typeof a.find === "string" ? { find: a.find } : {}), part: Math.max(1, Math.trunc(Number(a.part)) || 1) }, ctx.signal)
   return r.ok ? obj(r.data) : bad(r)
 }
@@ -1356,11 +1357,13 @@ export const WRITES: Record<string, string> = {
 }
 /** Whether a call comes to a card before it does anything. */
 export const needsYes = (name: string, said: Said[]): boolean => Object.hasOwn(WRITES, name) && (WRITES[name] === "" || strangers(said))
-/** All that a call would write: short values as lines, texts in full. */
-function writeCard(words: string, args: Obj): Change {
+/** These come to the user after text from outside, however clean it was: a deletion, and a script. */
+const NEVER_ALONE = new Set(["note_delete", "script_write"])
+/** All that a call would write: short values as lines, texts in full. `clean`: Auto may let it through. */
+function writeCard(words: string, args: Obj, clean: boolean): Change {
   const flat = (v: unknown) => (isObj(v) && !Object.values(v).some((x) => x !== null && typeof x === "object") ? Object.entries(v).map(([k, x]) => `${k} ${x}`).join(", ") : JSON.stringify(v))
   const rows = Object.entries(args).filter(([k]) => k !== "version").map(([k, v]) => [k, typeof v === "string" ? v : flat(v)]), long = (v: string) => v.length > 160 || v.includes("\n")
-  return { always: true, what: `${words}? The assistant has read text from outside in this conversation, so nothing is written without you.`,
+  return { ...(clean ? { screened: true, what: `${words}.` } : { always: true, what: `${words}? The assistant has read text from outside in this conversation, so nothing is written without you.` }),
     details: rows.filter(([, v]) => !long(v)).map(([k, v]) => `${k}: ${v}`), code: rows.filter(([, v]) => long(v)).map(([label, text]) => ({ label, text })) }
 }
 
@@ -1372,7 +1375,8 @@ export async function runTool(name: string, raw: string, ctx: ToolContext): Prom
   if (!Object.hasOwn(RUN, name)) return { error: `unknown tool ${name}` }
   if (ctx.signal?.aborted) return { error: "stopped" }
   try {
-    if (WRITES[name] && strangers(ctx.said ?? []) && !(await ctx.approve(writeCard(WRITES[name], args)))) return DECLINED
+    const said = ctx.said ?? []
+    if (WRITES[name] && strangers(said) && !(await ctx.approve(writeCard(WRITES[name], args, !!ctx.trust && !strangers(said, true) && !NEVER_ALONE.has(name))))) return DECLINED
     return await RUN[name](args, ctx)
   } catch (e) {
     return { error: (e as Error).name === "AbortError" ? "stopped" : (e as Error).message }
