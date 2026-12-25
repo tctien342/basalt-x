@@ -538,7 +538,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 q = parse_qs(urlsplit(self.path).query)
                 rid = (q.get("id") or [None])[0]
                 at = [(q.get(k) or [""])[0] for k in ("output", "reasoning")]      # how much of the two texts the reader has
-                data = monitor_more(router.services, rid, *map(int, at)) if rid and all(re.fullmatch(r"\d{1,7}", n) for n in at) else gather(router.services, rid)
+                data = monitor_more(router.services, rid, *map(int, at)) if rid and all(re.fullmatch(r"\d{1,7}", n) for n in at) else gather(
+                    router.services, rid, **{k: q[k][0] for k in ("kind", "model", "state", "find") if k in q},
+                    **({"limit": int(q["limit"][0])} if re.fullmatch(r"[1-9]\d{0,5}", (q.get("limit") or [""])[0]) else {}))
                 if rid is not None and data is None:
                     return self._json(404, {"error": {"message": "request not found"}})
                 return self._json(200, data)

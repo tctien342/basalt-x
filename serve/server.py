@@ -653,6 +653,7 @@ def train_of(a, router):
     if not a.train:
         return None
     from serve.chats import Chats
+    from serve.request_log import RequestLog
     from serve.knowledge.center import KnowledgeCenter
     from serve.prepare import jail
     from serve.train.manager import TrainCenter
@@ -662,6 +663,7 @@ def train_of(a, router):
         svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper,
                                 sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
+        svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
         svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
         svc.train = None

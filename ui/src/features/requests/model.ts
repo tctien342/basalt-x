@@ -4,7 +4,7 @@
  */
 import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
-import { aliasName, int, isNum } from "@/lib/format"
+import { aliasName, duration, int, isNum, percent } from "@/lib/format"
 
 /** One record of /api/monitor; the text fields come with the detail only. */
 export type Rec = MonitorRequestRecord & {
@@ -21,6 +21,9 @@ export type Rec = MonitorRequestRecord & {
   kind?: string
   task?: string
   tail?: string
+  /** Seconds until the answer itself began, after the thinking; and the engine's own account, once it is over. */
+  wrote_s?: number | null
+  engine?: MetricsRequest | null
   stream?: boolean
   response_format?: string | null
   error?: { message?: string } | null
@@ -116,9 +119,10 @@ const closest = <T,>(rows: T[], gap: (x: T) => number): T | undefined =>
 export const slotOf = (r: Rec, slots: SlotRow[] = []): SlotRow | undefined =>
   isLive(r) ? closest(slots, (s) => (s.model === r.model && s.path === r.path ? near(s.started, r.started_at) : Infinity)) : undefined
 
-/** The engine's record of a finished request: it has the finish reason, which a streamed reply does not keep. */
+/** The engine's record of a finished request, kept with it (an older server: looked up among its last ones): it has the finish reason, which a streamed reply does not keep. */
 export const endedOf = (r: Rec, ended: MetricsRequest[] = []): MetricsRequest | undefined => {
   if (isLive(r)) return undefined
+  if (r.engine) return r.engine
   const out = counts(r).out
   return closest(ended, (e) => (e.model === r.model && e.path === r.path && (out === null || e.output_tokens === out) ? near(e.time, r.started_at) : Infinity))
 }
@@ -229,8 +233,8 @@ export function journey(r: Rec, slot: SlotRow | undefined, now: number, seen?: S
   ] : [
     stage(0, "waiting", { seconds: waited }),
     stage(1, "reading", { seconds: read }),
-    stage(2, "thinking", { tokens: c.thinking }),
-    stage(3, "writing", { tokens: c.out === null ? null : c.out - (c.thinking ?? 0) }),
+    stage(2, "thinking", { tokens: c.thinking, seconds: thought && isNum(first) && isNum(r.wrote_s) ? r.wrote_s - first : null }),
+    stage(3, "writing", { tokens: c.out === null ? null : c.out - (c.thinking ?? 0), seconds: isNum(r.wrote_s) ? Math.max(0, total - r.wrote_s) : null }),
   ]
   if (at > 2 && !thought) list[2].state = "none"
   if (at === 4 && !said && c.out === c.thinking) list[3].state = "none"
@@ -252,18 +256,21 @@ export type Filter = "all" | "running" | "failed"
 
 const passes: Record<Filter, (r: Rec) => boolean> = { all: () => true, running: isLive, failed: (r) => r.state === "error" }
 
-export const filterCounts = (list: Rec[]) => ({ all: list.length, running: list.filter(isLive).length, failed: list.filter(passes.failed).length })
+/** A request, or (`count`) so many alike. */
+export type Counted = Pick<Rec, "state" | "model" | "kind" | "background"> & { count?: number }
+const sum = (list: Counted[]) => list.reduce((n, r) => n + (r.count ?? 1), 0)
+export const filterCounts = (list: Counted[]) => ({ all: sum(list), running: sum(list.filter(isLive)), failed: sum(list.filter((r) => r.state === "error")) })
 
 /** The models in the list by how often they are there, and the kinds; the one chosen is always among them. */
-export function facets(list: Rec[], kind: string, model: string): { kinds: [Kind, number][]; models: [string, number][] } {
-  const count = <K extends string>(keys: K[], chosen: string): [K, number][] => {
+export function facets(list: Counted[], kind: string, model: string): { kinds: [Kind, number][]; models: [string, number][] } {
+  const count = <K extends string>(of: (r: Counted) => K, chosen: string): [K, number][] => {
     const n = new Map<K, number>(chosen ? [[chosen as K, 0]] : [])
-    for (const k of keys) n.set(k, (n.get(k) ?? 0) + 1)
+    for (const r of list) n.set(of(r), (n.get(of(r)) ?? 0) + (r.count ?? 1))
     return [...n].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
   }
-  return { kinds: count(list.map(kindOf), kind), models: count(list.map((r) => r.model), model) }
+  return { kinds: count(kindOf, kind), models: count((r) => r.model, model) }
 }
-export const within = (list: Rec[], kind: string, model: string): Rec[] => list.filter((r) => (!kind || kindOf(r) === kind) && (!model || r.model === model))
+export const within = <T extends Counted>(list: T[], kind: string, model: string): T[] => list.filter((r) => (!kind || kindOf(r) === kind) && (!model || r.model === model))
 
 export function filtered(list: Rec[], filter: Filter, query: string, base?: string | null): Rec[] {
   const q = query.trim().toLowerCase()
@@ -439,6 +446,21 @@ export function conversation(input: string, truncated = false): Conversation | n
 export const lossyMode = (slot?: SlotRow, ended?: MetricsRequest): string => {
   const mode = slot?.quality_mode ?? ended?.quality_mode
   return mode && mode !== "quality" ? `${mode} mode` : ""
+}
+
+/** What the engine says of a finished request beyond the figures: how it ran. */
+export function ran(e: MetricsRequest | undefined): string[] {
+  if (!e) return []
+  const n = (k: string) => (isNum(e[k]) ? (e[k] as number) : null), offered = n("drafts_offered"), hit = n("hit_rate"), pcie = n("pcie_share"), ssd = n("ssd_share"), slot = n("slot")
+  return [
+    e.reasoning_effort ? (e.reasoning_effort === "off" ? "no thinking" : `${e.reasoning_effort} effort`) : "",
+    slot !== null ? `slot ${slot + 1}` : "",
+    offered ? `${percent(n("drafts_accepted"), offered)} of the drafts accepted` : "",
+    hit !== null ? `${percent(hit)} of the experts found on the cards` : "",
+    pcie ? `${percent(pcie)} read over PCIe` : "",
+    ssd ? `${percent(ssd)} from the SSD` : "",
+    isNum(e.vision_encode_ms) ? `pictures read in ${duration(e.vision_encode_ms / 1000)}` : "",
+  ].filter(Boolean)
 }
 
 /** Prose with ``` fences split out: odd parts are code. */

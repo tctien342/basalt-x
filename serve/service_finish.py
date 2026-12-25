@@ -139,6 +139,7 @@ class ServiceFinish:
             "drafts_offered": last.get("drafts_offered"), "drafts_accepted": last.get("drafts_accepted"),
             "ttft_s": round(ttft, 2) if ttft is not None else None,
             "draft_len": round(dl, 2) if dl is not None else None})
+        self.monitor.settled(self.history[-1])
         self._note_best(self.history[-1])
         timings = None
         fresh = getattr(self.engine, "last", None)

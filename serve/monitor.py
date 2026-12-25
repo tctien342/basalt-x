@@ -1,6 +1,7 @@
 """API request monitor: the recent calls' input, output, reasoning and raw response.
 
-Always on, within RECORDS per model. Self-contained on purpose: the hooks in `serve/handler.py` and `serve/service.py`
+Always on. In memory within RECORDS per model; with a log (`serve/request_log.py`, `svc.request_log`) the finished ones are kept on disk
+for days, and the list and a finished request's text come from there. Self-contained on purpose: the hooks in `serve/handler.py` and `serve/service.py`
 are one call each, so a server update touches at most those few lines. The page lives at /api-monitor, data at
 /api/monitor, the page is part of the web console (ui/).
 """
@@ -12,6 +13,8 @@ import threading
 import time
 import uuid
 from collections import deque
+
+from serve.request_log import DAYS, text_only
 
 RECORDS = 100                  # requests kept in memory, per model and kind (`_kind`): a run of decisions pushes out no chat
 TAIL = 160                     # characters of what a running request has written, in the list
@@ -171,7 +174,7 @@ def _kind(path: str, own: bool) -> str:
 
 
 class Monitor:
-    """The last RECORDS requests of each kind of one model, kept in memory until the server restarts."""
+    """The last RECORDS requests of each kind of one model in memory; the log keeps the finished ones longer."""
 
     def __init__(self, svc):
         self.svc = svc
@@ -182,8 +185,9 @@ class Monitor:
     # ------------------------------------------------------------------ lifecycle
     def begin(self, path: str, req: dict, model: str | None = None):
         """`model`: the alias that answers, when the request does not name it that way."""
+        log = getattr(self.svc, "request_log", None)
         try:
-            raw = json.dumps(req, ensure_ascii=False, indent=2)
+            raw = json.dumps(text_only(req), ensure_ascii=False, indent=2)       # a picture's bytes would push the text out
         except (TypeError, ValueError):
             raw = repr(req)
         text, cut = _truncate(raw)
@@ -204,8 +208,9 @@ class Monitor:
                   "tools": _offered(req.get("tools")),
                   "tool_calls": [], "tool_calls_truncated": False, "_slots": {},
                   "error": None, "http_status": None, "usage": {}, "timings": {},
-                  "wallclock_s": None, "first_token_s": None,
+                  "wallclock_s": None, "first_token_s": None, "wrote_s": None, "engine": None,
                   "_clock": time.perf_counter(), "_cleared": False,
+                  "_raw": raw if cut and log is not None else None, "_saved": False,      # the log keeps the whole request
                   "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
         with self.lock:
             self.records.append(record)
@@ -250,6 +255,13 @@ class Monitor:
                 record["_bufs"] = None
                 record["_slots"].clear()
 
+    def settled(self, row: dict) -> None:
+        """The engine's own account of this request (finish reason, slot, speed, drafts, experts), as in the status page's
+        history, which keeps only the last few. Called with the lock held."""
+        record = getattr(self.trace, "record", None)
+        if record is not None:
+            record["engine"] = dict(row)
+
     def finish(self):
         """Close this request's record; safe to call more than once."""
         record = getattr(self.trace, "record", None)
@@ -270,6 +282,14 @@ class Monitor:
                     last = getattr(self.svc, "last_timings", None)
                     if isinstance(last, dict):
                         record["timings"] = dict(last)
+            raw, record["_raw"] = record["_raw"], None
+            log = None if record["_cleared"] or record["_saved"] else getattr(self.svc, "request_log", None)
+            if log is not None:
+                summary, detail = self._summary(record), self._detail(record)
+        if log is not None:
+            if raw is not None:
+                detail["input"], detail["input_truncated"] = raw, False
+            log.add(summary, detail, lambda: record.__setitem__("_saved", True))
         self.trace.record = None
 
     # ------------------------------------------------------------------ capture
@@ -384,6 +404,8 @@ class Monitor:
                 record["usage"] = dict(usage) if isinstance(usage, dict) else usage
             if timings:
                 record["timings"] = dict(timings) if isinstance(timings, dict) else timings
+            if record["wrote_s"] is None and (content or calls):
+                record["wrote_s"] = round(time.perf_counter() - record["_clock"], 3)      # the thinking is over
             if record["first_token_s"] is None and (content or reasoning or calls):
                 record["first_token_s"] = round(time.perf_counter() - record["_clock"], 3)
                 record["state"] = "generating"
@@ -505,21 +527,35 @@ class Monitor:
                         return self._detail(record)
                 return None
             in_flight = len(getattr(self.svc, "live_reqs", {}) or {})
-            return {"requests": [self._summary(r) for r in reversed(self.records)], "in_flight": in_flight}
+            return {"requests": [self._summary(r) for r in reversed(self.records) if not r["_saved"]], "in_flight": in_flight}
 
 
 def clear(services) -> dict:
-    """Clear every configured model's finished requests; the count left are those still in flight."""
-    return {"remaining": sum(svc.monitor.clear() for svc in services)}
+    """Clear every configured model's finished requests, the log's too; the count left are those still in flight."""
+    remaining = sum(svc.monitor.clear() for svc in services)
+    if (log := _log(services)) is not None:
+        log.clear()
+    return {"remaining": remaining}
+
+
+def _log(services):
+    return next((log for svc in services if (log := getattr(svc, "request_log", None)) is not None), None)
 
 
 def more(services, request_id: str, output: int, reasoning: int):
     return next((r for svc in services if (r := svc.monitor.more(request_id, output, reasoning)) is not None), None)
 
 
-def gather(services, request_id: str | None = None):
-    """The monitor's answer over every configured model: one list, newest first, each record naming its model."""
+LISTED = (100, 1000)            # rows of the log in the list: when not asked otherwise, and at most
+
+
+def gather(services, request_id: str | None = None, limit: int = LISTED[0], kind: str = "", model: str = "", state: str = "", find: str = ""):
+    """The monitor's answer over every configured model: one list, newest first, each record naming its model.
+    With a log: the running ones and the log's newest that fit the filters, and how many the log has of each kind, model and state."""
+    log = _log(services)
     if request_id:
+        if log is not None and (found := log.get(request_id)) is not None:          # the whole of it; memory has its start
+            return found
         for svc in services:
             found = svc.monitor.snapshot(request_id)
             if found is not None:
@@ -527,5 +563,14 @@ def gather(services, request_id: str | None = None):
         return None
     parts = [svc.monitor.snapshot() for svc in services]
     requests = sorted((r for part in parts for r in part["requests"]), key=lambda r: r["started_at"], reverse=True)
+    if log is not None:
+        def fits(r):
+            return (not kind or r["kind"] == kind) and (not model or r["model"] == model) and (not state or (r["finished_at"] is None if state == "running" else r["state"] == state)) \
+                and find.casefold() in " ".join(str(r[k]) for k in ("asked", "task", "model", "path", "id")).casefold()
+        kept = log.list(min(limit, LISTED[1]) + 1, kind, model, state, find)
+        new = {r["id"] for r in requests}
+        rows = sorted([r for r in requests if fits(r)] + [r for r in kept[:min(limit, LISTED[1])] if r["id"] not in new], key=lambda r: r["started_at"], reverse=True)
+        return {"requests": rows, "in_flight": sum(part["in_flight"] for part in parts), "days": DAYS, "more": len(kept) > min(limit, LISTED[1]) and limit < LISTED[1],
+                "groups": log.groups() + [{"kind": r["kind"], "model": r["model"], "state": r["state"], "count": 1} for r in requests]}
     return {"requests": requests,
             "in_flight": sum(part["in_flight"] for part in parts), "capacity": RECORDS * len(services)}

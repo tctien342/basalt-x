@@ -54,7 +54,7 @@ describe("URL shapes", () => {
     await api.models()
     await api.props()
     await api.monitor()
-    await api.monitor({ id: "r-1" })
+    await api.monitorDetail("r-1")
     expect(calls.map((c) => c.url)).toEqual([
       "/metrics",
       "/slots",

@@ -454,6 +454,7 @@ class ServiceCore:
         self.host_names: set[str] = set(LOOPBACK_NAMES)
         self.status = {"busy": False, "queued": 0}      # what the model is doing now
         self.gpu_tenant = None                          # the training runner (serve/train) that shares the cards
+        self.request_log = None                         # the finished requests of the last days (serve/request_log.py), beside the conversations
         self.chats = None                               # the console's conversations (serve/chats.py), kept where the training pages keep theirs
         self.knowledge = None                           # the same page's knowledge sources (serve/knowledge/center.py)
         self.train = None                               # --train: the training pages' operations (serve/train/manager.py)

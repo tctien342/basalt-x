@@ -357,7 +357,12 @@ export interface MonitorRequestRecord {
 export interface MonitorResponse {
   requests?: MonitorRequestRecord[]
   in_flight?: number
+  /** A server without a log on disk: so many of each kind in memory. */
   capacity?: number
+  /** With one: how long they are kept, whether older ones fit the filters, and how many there are in all. */
+  days?: number
+  more?: boolean
+  groups?: { kind: string; model: string; state: string; count: number }[]
 }
 
 /* ---------- /api/logs ---------- */

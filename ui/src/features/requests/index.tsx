@@ -22,9 +22,11 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { Spans } from "./Journey"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, lossyMode, readOn, rowState, slotOf, took, watch, when, within, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
+import { copyable, copyText, counts, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, lossyMode, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 
+/** Rows asked for at first, and more at each "Show older"; the server sends 1,000 at most. */
+const PAGE = 100, MOST = 1000
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 const KEYS: [string, string][] = [["j  k", "Next or previous request"], ["1 – 4", "Conversation, tools, raw request, raw response"], ["c", "Copy what is shown"], ["/", "Filter the list"], ["Esc", "Back to the list on a phone"]]
 
@@ -41,16 +43,20 @@ export default function RequestsPage() {
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set())
   const base = frame?.engine.model, slots = frame?.slots, ended = frame?.requests
 
+  const filter: Filter = params.get("show") === "running" ? "running" : params.get("show") === "failed" ? "failed" : "all"
+  const kind = params.get("kind") ?? "", model = params.get("model") ?? "", ask = { kind: kind || undefined, model: model || undefined, state: filter === "all" ? undefined : filter === "failed" ? "error" : "running", find: query.trim() || undefined }
+  const about = JSON.stringify(ask), [older, setOlder] = useState({ about, limit: PAGE }), limit = older.about === about ? older.limit : PAGE
+
   const running = useRef(false)
   const feed = usePoll("requests", async () => {
-    const got = await api.monitor()
+    const got = await api.monitor({ limit, ...ask })
     running.current = ((got.requests ?? []) as Rec[]).some(isLive)
     return got
-  }, { intervalMs: () => (running.current ? 700 : 2000) })
+  }, { intervalMs: () => (running.current ? 700 : 2000), key: `${about} ${limit}` })
   const all = ((feed.data?.requests ?? []) as Rec[]).filter((r) => !cleared.has(r.id))
-  const filter: Filter = params.get("show") === "running" ? "running" : params.get("show") === "failed" ? "failed" : "all"
-  const kind = params.get("kind") ?? "", model = params.get("model") ?? "", { kinds, models } = facets(all, kind, model)
-  const some = within(all, kind, model), shown = filtered(some, filter, query, base), n = filterCounts(some), kept = filterCounts(all), finished = kept.all - kept.running
+  // a server with a log on disk counts all it has; the list holds the newest of them
+  const every: Counted[] = feed.data?.groups ?? all, { kinds, models } = facets(every, kind, model)
+  const shown = filtered(within(all, kind, model), filter, query, base), n = filterCounts(within(every, kind, model)), kept = filterCounts(every), finished = kept.all - kept.running
   const pick = (key: string, v: string) => setParams((p) => { const next = new URLSearchParams(p); if (v) next.set(key, v); else next.delete(key); return next }, { replace: true })
   const to = (rid?: string) => ({ pathname: rid ? `/requests/${rid}` : "/requests", search: location.search })
 
@@ -114,12 +120,12 @@ export default function RequestsPage() {
   }
 
   // nothing was ever asked: how to ask stands in the reader's place, on a phone in the list's
-  const first = feed.data && !all.length && !id && base && neverAsked(frame) ? <FirstRequest model={base} className="min-h-0" /> : null
+  const first = feed.data && !kept.all && !id && base && neverAsked(frame) ? <FirstRequest model={base} className="min-h-0" /> : null
   const offline = feed.error ? (feed.error instanceof Error ? feed.error.message : String(feed.error)) : ""
 
   return (
     <Page title="Requests" fill
-      note={feed.data && wide ? `${kept.running ? `${kept.running} running, ` : ""}${int(kept.all)} kept in memory, the last ${int(feed.data.capacity)} of each kind` : undefined}
+      note={feed.data && wide ? `${kept.running ? `${kept.running} running, ` : ""}${int(kept.all)} kept${feed.data.days ? `, for ${feed.data.days} days` : ` in memory, the last ${int(feed.data.capacity)} of each kind`}` : undefined}
       actions={<>
         <span className="hidden md:block"><Shortcuts /></span>
         {wide || !id ? <Button disabled={!finished} onClick={() => setClearing(true)}>Clear list</Button> : null}
@@ -158,8 +164,10 @@ export default function RequestsPage() {
                     </Link>
                   </li>
                 ))}
+                {feed.data.more ? <li className="p-3 text-center"><Button size="sm" onClick={() => setOlder({ about, limit: limit + PAGE })}>Show older</Button></li>
+                  : feed.data.groups && shown.length >= MOST ? <li className="p-3 text-sm text-fg-3">These are the newest {int(MOST)}. Search or filter to find older ones.</li> : null}
               </Rows>
-            ) : all.length ? (
+            ) : kept.all ? (
               <Empty title="No request matches" action={<Button size="sm" onClick={() => { setQuery(""); setParams({}, { replace: true }) }}>Show all requests</Button>}>
                 {query ? `Nothing here contains “${query.trim()}”.` : kind || model ? "Nothing of this kind and alias is kept." : filter === "running" ? "Nothing is running right now." : "No request has failed."}
               </Empty>
@@ -180,7 +188,7 @@ export default function RequestsPage() {
               </>
             ) : got ? (
               <Empty title="This request is no longer kept" action={newest && newest !== id ? <Button size="sm" onClick={() => void navigate(to(newest), { replace: true })}>Show the newest request</Button> : undefined}>
-                The engine keeps the latest requests in memory, until it restarts or the list is cleared.
+                {feed.data?.days ? `Requests are kept for ${feed.data.days} days, or until the list is cleared.` : "The engine keeps the latest requests in memory, until it restarts or the list is cleared."}
               </Empty>
             ) : id && detail.error ? (
               <div className="p-4"><ErrorNote action={<Button size="sm" onClick={detail.refresh}>Try again</Button>}>The request did not load: {detail.error instanceof Error ? detail.error.message : String(detail.error)}.</ErrorNote></div>
@@ -193,7 +201,7 @@ export default function RequestsPage() {
         ) : null}
       </div>
       <Confirm open={clearing} onOpenChange={setClearing} title="Clear the request list?" action="Clear list"
-        description={`Removes ${finished === 1 ? "the finished request" : `the ${int(finished)} finished requests`} the engine keeps in memory. Running ones stay. This cannot be undone.`} onConfirm={clear} />
+        description={`${feed.data?.days ? "Deletes" : "Removes"} ${finished === 1 ? "the finished request" : `the ${int(finished)} finished requests`} the engine keeps${feed.data?.days ? ` of the last ${feed.data.days} days` : " in memory"}. Running ones stay. This cannot be undone.`} onConfirm={clear} />
     </Page>
   )
 }

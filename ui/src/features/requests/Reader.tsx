@@ -12,7 +12,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { Journey } from "./Journey"
-import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
+import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ran, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
@@ -110,6 +110,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
             </>}
             <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} note={first !== null ? `first token after ${duration(first)}` : undefined} />
           </dl>
+          {ran(ended).length ? <p className="num mt-2.5 flex flex-wrap gap-x-4 text-sm text-fg-3">{ran(ended).map((f) => <span key={f}>{f}</span>)}</p> : null}
         </>
       )}
     </div>

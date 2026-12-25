@@ -29,7 +29,7 @@ export const url = {
   health: () => "/health",
   models: () => "/v1/models",
   props: () => "/props",
-  monitor: (query: { id?: string | number; output?: number; reasoning?: number } = {}) => withQuery("/api/monitor", { id: query.id, output: query.output, reasoning: query.reasoning }),
+  monitor: (query: { id?: string | number; output?: number; reasoning?: number; limit?: number; kind?: string; model?: string; state?: string; find?: string } = {}) => withQuery("/api/monitor", query),
   monitorClear: () => "/api/monitor/clear",
   stateStream: () => "/api/state/stream",
   logsStream: (query: { after?: number; instance?: string | number } = {}) =>

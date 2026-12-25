@@ -16,7 +16,7 @@ function detail(s: Stage): string {
   if (s.state === "next") return ""
   if (s.state === "none") return "nothing"
   if (s.part !== null) return `${percent(s.part, 1)} of the prompt`
-  return s.tokens !== null ? `${int(s.tokens)} tokens` : isNum(s.seconds) ? `${s.upTo ? "up to " : ""}${duration(s.seconds)}` : ""
+  return [s.tokens !== null ? `${int(s.tokens)} tokens` : "", isNum(s.seconds) ? `${s.upTo ? "up to " : ""}${duration(s.seconds)}` : ""].filter(Boolean).join(", ")
 }
 
 /** A request on its way: waiting, reading, thinking, writing. The bar of the stage it is at moves. */

@@ -111,7 +111,7 @@ export interface Api {
   /** GET /props — the server's own description (llama.cpp shape + the basalt block). */
   props(): Promise<Props>
   /** GET /api/monitor — the request monitor's list (newest first). */
-  monitor(query?: { id?: string | number }): Promise<MonitorResponse>
+  monitor(query?: { limit?: number; kind?: string; model?: string; state?: string; find?: string }): Promise<MonitorResponse>
   /** GET /api/monitor?id= — one request's detail; null when it left the kept list. */
   monitorDetail(id: string): Promise<MonitorRequestRecord | null>
   /** The same without the request itself, its two texts from these offsets on. An older server sends the whole record. */

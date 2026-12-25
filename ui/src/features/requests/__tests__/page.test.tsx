@@ -12,7 +12,7 @@ const rec = (id: string, extra: object = {}) => ({
 })
 
 let records = [rec("r1"), rec("r2"), rec("run", { state: "generating", wallclock_s: null, output: "so far" })]
-let frame: object | null = null
+let frame: object | null = null, log: object = {}
 const calls: string[] = []
 const real = globalThis.fetch
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
@@ -21,7 +21,7 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   if (url.includes("/api/state/stream")) return frame ? Promise.resolve(new Response(`event: state\ndata: ${JSON.stringify(frame)}\n\n`)) : new Promise<Response>(() => {})
   calls.push(`${init?.method ?? "GET"} ${url}`)
   if (url === "/api/monitor/clear") { records = records.filter((r) => r.state === "generating"); return json({ remaining: 1 }) }
-  if (url === "/api/monitor") return json({ requests: records, in_flight: 1, capacity: 100 })
+  if (url.startsWith("/api/monitor?limit=")) return json({ requests: records, in_flight: 1, capacity: 100, ...log })
   const more = new URL(url, "http://x").searchParams, found = records.find((r) => r.id === more.get("id"))
   if (found && more.has("output")) { const { input: _, ...rest } = found; return json({ ...rest, output: found.output.slice(Number(more.get("output"))), reasoning: "" }) }
   return found ? json(found) : json({ error: { message: "request not found" } }, 404)
@@ -98,4 +98,24 @@ it("tells the kinds apart, filters by kind and alias, and shows a decision with 
   fireEvent.change(screen.getByLabelText("Alias"), { target: { value: "base-fast" } }); await settle()
   expect(screen.getByText("No request matches")).toBeTruthy()
   cleanup(); records = kept
+})
+
+it("with a log on the server: its counts, its filters, older ones on demand, and a request as it was when it ended", async () => {
+  const kept = records
+  records = [rec("k1", { kind: "chat", asked: "last week", first_token_s: 0.5, wrote_s: 0.75, reasoning: "hm", timings: { prompt_ms: 400 },
+    engine: { finish: "length", slot: 2, reasoning_effort: "high", quality_mode: "performance", drafts_offered: 10, drafts_accepted: 6, hit_rate: 0.84 } })]
+  log = { days: 7, more: true, groups: [{ kind: "chat", model: "model-k1", state: "completed", count: 230 }, { kind: "decision", model: "base", state: "error", count: 4 }] }
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/k1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  await screen.findByText("Show older", undefined, { timeout: 4000 })
+  expect(screen.getByText("Chats (230)")).toBeTruthy()
+  expect(screen.getByText("234 kept, for 7 days")).toBeTruthy()
+  for (const text of ["high effort", "slot 3", "60% of the drafts accepted", "84% of the experts found on the cards", "performance mode"]) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
+  expect(screen.getAllByText("Hit the limit").length).toBeGreaterThan(0)
+  expect(screen.getByText(/^20 tokens, 0\.50 s$/)).toBeTruthy()
+  fireEvent.click(screen.getByText("Show older")); await settle()
+  expect(calls.at(-1)).toBe("GET /api/monitor?limit=200")
+  fireEvent.change(screen.getByLabelText("Kind of request"), { target: { value: "decision" } }); await settle()
+  expect(calls.at(-1)).toBe("GET /api/monitor?limit=100&kind=decision")
+  cleanup(); records = kept; log = {}
 })

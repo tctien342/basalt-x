@@ -70,7 +70,7 @@ export const SETTINGS: Record<string, Setting> = {
   wake: fixedSetting("/wake", "Wake the engine."),
   unload: fixedSetting("/unload", "Unload the model from the graphics cards."),
   load: fixedSetting("/load", "Load the model."),
-  monitor_clear: fixedSetting("/api/monitor/clear", "Clear the list of past requests. This cannot be undone."),
+  monitor_clear: fixedSetting("/api/monitor/clear", "Delete the finished requests of the last days from the Requests page. This cannot be undone."),
   dream_run: fixedSetting("/notes/dream/run", "Start a notes clean-up run (a dream) now."),
   dream_cancel: fixedSetting("/notes/dream/cancel", "Cancel the notes clean-up run."),
 }
