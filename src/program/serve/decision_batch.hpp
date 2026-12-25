@@ -26,7 +26,8 @@ struct DecisionLine {
     uint64_t handle = 0;    ///< or the held prompt's (`#<handle>`, no ids after it: what the bridge sends); the mark is then the prompt's
     /// what the answer of the line is kept under
     uint64_t key() const { return seq != 0 ? seq : (handle | (1ull << 63)); }
-    std::string profile;    ///< the keys that change how the prompt is read: ucen, lora, cvec; equal for one pass
+    int mode = -1;          ///< `qmode=`: 0 quality, 2 performance (-1: the engine's setting)
+    std::string profile;    ///< the keys that change how the prompt is read: ucen, lora, cvec, qmode; equal for one pass
     int64_t mark = -1;      ///< `mark=N`: the first N tokens are the system prompt every decision of its arm shares (-1: none)
     std::string lpids;      ///< the `lpids=` value: the label token ids
     bool plain = false;     ///< no control vector (`cvec=1`): the settings a stored root is read with are the ucen flag and the LoRA mask
@@ -80,13 +81,17 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
             lweights = stored;
         }
         else if (key == "cvec") cvec = val;
+        else if (key == "qmode") {
+            if (val != "0" && val != "2") return false;
+            out.mode = val == "2" ? 2 : 0;
+        }
         else if (key == "packs") return false;   // knowledge packs: the ordinary path reads them
         else if (key == "rope_profile") { if (val != "0") return false; }   // the slotless pass reads with native RoPE only
         else if (key == "mark") out.mark = std::strtoll(val.c_str(), nullptr, 10);
         else if (key == "temperature") { if (std::strtof(val.c_str(), nullptr) != 0.0f) return false; }
         else if (key == "reply" || key == "gprompt" || key == "ppl" || key == "ppl_t" || key == "score" || key == "score_top" ||
                  key == "backfill" || key == "loop" || key == "loop_mode" || key == "loop_phase" || key == "loop_close" ||
-                 key == "loop_tool" || key == "logit_bias" || key == "grammar" || key == "think_wide" || key == "qmode" || key == "qcall" || key == "penalty_last_n" ||
+                 key == "loop_tool" || key == "logit_bias" || key == "grammar" || key == "think_wide" || key == "qcall" || key == "penalty_last_n" ||
                  key == "penalty_repeat" || key == "penalty_freq" || key == "penalty_present" || key == "tfs" || key == "typ" ||
                  key == "top_a" || key == "xtc_p" || key == "xtc_t" || key == "dyna_lo" || key == "dyna_hi" || key == "dyna_exp" ||
                  key == "sm_f" || key == "sm_c")
@@ -97,7 +102,8 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
     out.slot = (int) slot;
     out.seq = seq;
     out.handle = handle;
-    out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec + (lweights.empty() ? "" : " lweights=" + lweights);
+    out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec + (lweights.empty() ? "" : " lweights=" + lweights) +
+                  (out.mode < 0 ? "" : " qmode=" + std::to_string(out.mode));
     out.ucen = ucen == "1";
     out.lora = (uint32_t) std::strtoul(lora.c_str(), nullptr, 16);
     out.plain = cvec == "1";

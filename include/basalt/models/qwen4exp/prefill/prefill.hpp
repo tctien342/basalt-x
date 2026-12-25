@@ -150,8 +150,11 @@ public:
     /// The next runs are a decision's (`wread=0`: the serial read, the slotless pass): the MoE products take no stream-k split
     /// (`mmq::Product::tiling`), the CPU and peer shares are off and the LoRA hooks take the row kernels at any T
     /// (`lora_window_path`), so a row computes the same bits whatever else is in the run.  A run of 1024 rows or more (NVFP4 experts) is not covered; the pass keeps below it (`mmq::kMmqOnlyRows`).
-    void set_decision_moe(bool on) { decision_moe_ = on; }
+    /// `cards` (performance mode): the router picks among the experts the cards hold when the layer runs, and the peer computes its
+    /// own, so nothing comes over PCIe; the bits then follow what the cards hold.
+    void set_decision_moe(bool on, bool cards = false) { decision_moe_ = on; decision_cards_ = on && cards; }
     bool decision_moe() const { return decision_moe_; }
+    bool decision_cards() const { return decision_cards_; }
 
     /// The next `run()` (once; cleared by it, also when it fails) reads as this piece instead of the stage's whole layer
     /// range: layers [p.lb, p.le), with `p.in` as its input rows when set.  It never hands a chunk to the next stage, never
@@ -348,7 +351,7 @@ private:
     bool ucen_ = false;
     uint32_t lora_ = 0;
     basalt::model::LoraWeights lora_w_;
-    bool decision_moe_ = false;
+    bool decision_moe_ = false, decision_cards_ = false;
     int64_t head_chunk_ = 0;
     int64_t stage_want_ = 0;    // the cells the next layout stages (<= 0: all), and what the carve gave: stage_cells_
     int64_t stage_cells_ = 0;

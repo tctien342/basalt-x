@@ -250,7 +250,7 @@ Flow Request::parse() {
         return Flow::next;
     }
     if (!runtime_.slot_session(0).has_quality_modes()) quality.mode = 0;   // the model has one mode: its cells are all the same
-    else if (quality.mode < 0) quality.mode = req_ppl >= 0 || req_score >= 0 ? 0 : runtime_.default_qmode;   // (a scored text is a check: in quality unless it asks)
+    else if (quality.mode < 0) quality.mode = req_ppl >= 0 || req_score >= 0 ? 0 : lpids_given && req_wread == 0 ? runtime_.default_dmode : runtime_.default_qmode;   // (a scored text is a check: in quality unless it asks)
     if (req_wread < 0) {
         std::printf("ERR sampling wread: 0 or 1\n");
         return Flow::next;

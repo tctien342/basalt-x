@@ -174,7 +174,7 @@ struct StagePath {
         lora = mask;
         w1 = w != nullptr ? w[1] : 1.0f;
     }
-    void set_decision_moe(bool on) { decision = on; }
+    void set_decision_moe(bool on, bool = false) { decision = on; }
 };
 struct SplitStage {
     SlotSession ss;
@@ -202,7 +202,7 @@ bool check_stage_slot_state() {
         const auto read = [&] {
             StageSlotState<SplitStage> bound;
             for (SplitStage& st : stages) {
-                bound.bind(st, slot, true);
+                bound.bind(st, slot, true, false);
                 if (!stage_has(st, true, 6, 0.25f, 1, true) || st.ss.ple.packs != &pack) return false;
                 if (success == 0) return false;   // the read fails with only some stages bound
             }

@@ -15,6 +15,32 @@
 namespace basalt::prefill {
 using namespace detail;
 
+// A decision in performance mode: the logits of the layer's experts that neither this card nor the peer holds go to -inf, so that the
+// router's picks need no copy.  A layer with fewer than K experts on the cards keeps its whole choice.
+bool Prefill::Run::Chunk::mask_to_cards(int64_t l) {
+    const int64_t E = m.g->n_expert;
+    const size_t bytes = (size_t) (m.g->n_layers * E) * sizeof(float);
+    if ((m.on_host == nullptr && cudaHostAlloc((void**) &m.on_host, bytes, cudaHostAllocPortable) != cudaSuccess) ||
+        (m.on_dev == nullptr && cudaMalloc((void**) &m.on_dev, bytes) != cudaSuccess)) {
+        err = "prefill: no memory for the table of the experts on the cards";
+        return false;
+    }
+    float* on = m.on_host + l * E;   // (one part of the table a layer: the last run's copy of it has long ended)
+    int64_t n_on = 0;
+    for (int64_t e = 0; e < E; ++e) {
+        const bool here = m.host_res && m.cache && m.host_res[l * E + e] >= 0;
+        on[e] = here || (ppc && ppc->peer && ppc->peer->has(l, (int32_t) e)) ? 1.0f : 0.0f;
+        n_on += on[e] != 0.0f;
+    }
+    if (n_on < K) return true;
+    if (cudaMemcpyAsync(m.on_dev + l * E, on, (size_t) E * sizeof(float), cudaMemcpyHostToDevice, m.cs) != cudaSuccess) {
+        err = "prefill: cannot submit the table of the experts on the cards";
+        return false;
+    }
+    mask_logits(m.logits, m.on_dev + l * E, T, E, m.cs);
+    return true;
+}
+
 bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     if (g.dense()) {
         // ======================= a dense model's feed-forward =======================
@@ -50,6 +76,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     }
     // a router adapter (mlp.gate): onto the logits before the top-k and the routing softmax
     if (!lora(lora::kRouter, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.logits)) return false;
+    if (owner.decision_cards_ && !mask_to_cards(l)) return false;
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
     if (!publish_route(l)) return false;

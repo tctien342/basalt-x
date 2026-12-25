@@ -42,6 +42,13 @@ void test_shape() {
               !(decision_shape(dec(3, 7, " cvec=2"), d) && d.plain),
           "ucen and a LoRA mask are read by the pass; a control vector is not");
     check(!decision_shape(dec(3, 7, " backfill=1"), d), "a backfill may wait: no");
+    {
+        DecisionLine own, best, fast;
+        check(decision_shape(dec(3, 7), own) && own.mode == -1 && decision_shape(dec(3, 7, " qmode=0"), best) && best.mode == 0 &&
+                  decision_shape(dec(3, 7, " qmode=2"), fast) && fast.mode == 2 && !decision_shape(dec(3, 7, " qmode=1"), d),
+              "a decision's mode: quality, performance, or the engine's setting");
+        check(own.profile != best.profile && best.profile != fast.profile && own.profile != fast.profile, "a pass has one mode");
+    }
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
     check(decision_shape(dec(3, 7, " rope_profile=0"), d) && d.plain, "native RoPE (profile 0): the slotless pass reads it");
     check(!decision_shape(dec(3, 7, " rope_profile=1"), d), "a profile-1 read: not for the pass (it reads with native RoPE)");

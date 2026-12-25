@@ -69,6 +69,15 @@ export const SETTING_TEXT: Record<string, SettingText> = {
     cost: "No memory. Performance changes the answers; how much faster and how much worse it is has not been measured yet.",
     when: "Leave it on Quality and choose Performance for one alias or one request where speed matters more. A reply keeps the mode it began with.",
   },
+  "decision-mode": {
+    group: "speed", label: "Mode of quick decisions", line: "How a one-word decision is made when its request names no mode.",
+    choices: {
+      "0": ["Quality", "Every expert the model picks is used. Missing ones are copied to the card first, which takes seconds."],
+      "2": ["Performance", "Only experts that are on a graphics card right now are used. Much faster, and the same question may get another answer later."],
+    },
+    cost: "No memory. On this machine 0.6 s instead of 4.5 s for a question, with 67.1% instead of 68.2% right on 368 test questions.",
+    when: "Performance suits sorting, filtering and routing. Choose Quality where the same question must get the same answer. A request can ask for either one.",
+  },
   "light-expert-cpu": {
     group: "speed", label: "Cheap experts on the CPU", line: "Leaves experts that are cheap for the CPU to it, so that the cards hold more of the costly ones.",
     more: "Towards 1 this preference gets weaker; at 1 every expert is judged by use alone.",
@@ -93,6 +102,21 @@ export const SETTING_TEXT: Record<string, SettingText> = {
     group: "reading", label: "Replies' share during a prompt read", line: "How much time running replies get while a long prompt is read.",
     more: "Running replies keep flowing; the new prompt is ready later.", less: "The prompt is read faster; other replies slow down until it is done.",
     cost: "Only how the time is shared. No memory.", when: "Raise it when replies stall while somebody sends a long text.",
+  },
+  "prompt-alone-rows": {
+    group: "reading", label: "Short prompts read alone", line: "A prompt with at most this many new tokens is read at full speed while running replies wait a moment.",
+    more: "Longer prompts are read this way too, and running replies pause for longer.", less: "Fewer prompts pause the replies, and short prompts take longer to read.",
+    cost: "A short pause of the other replies. With four agents a turn took 12.1 s instead of 14.8 s.", when: "Lower it when replies must never pause.", zero: "Off",
+  },
+  "prompt-joint-rows": {
+    group: "reading", label: "Prompts read together", line: "Prompts that wait at the same moment are read in one go, up to this many new tokens together.",
+    more: "Longer prompts can share a read.", less: "Fewer prompts share a read.",
+    cost: "No memory. It did not help agents, whose prompts rarely arrive together.", when: "When many short questions reach a resting engine at once.", zero: "Off",
+  },
+  "prompt-turn-ms": {
+    group: "reading", label: "Turns of a short prompt with replies", line: "How long a short prompt reads before the running replies write one step.",
+    more: "The prompt is ready sooner and the replies slow down more.", less: "The replies slow down less and the prompt takes longer.",
+    cost: "Speed of the running replies. It missed its goals when it was measured.", when: "Leave it off, except to try it out.", zero: "Off",
   },
   "prefill-link-cost": {
     group: "reading", label: "Cost of streaming a prompt expert", line: "Balances the CPU and the cards' links for a short prompt: how costly it is to send one expert to a card.",

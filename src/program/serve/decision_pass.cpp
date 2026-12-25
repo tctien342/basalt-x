@@ -54,6 +54,7 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
     basalt::model::ModelSession& ses = slot_session(0);
     const int cap = std::min(ses.decision_batch(), kPassMax);
     if (cap < (virt ? 1 : 2)) return false;   // a pass of one is the serial path's (a slotless decision has no other)
+    const bool cards = ses.has_quality_modes() && (d.mode < 0 ? default_dmode : d.mode) == 2;   // (one mode a pass: it is in the profile)
     const auto slot_free = [&](int s) {   // a slot of the engine: idle; past them: a slotless decision's number
         return s >= 0 && ((size_t) s < bs.size() ? !bs[(size_t) s].active && !bs[(size_t) s].partial : s < kVirtualSlots);
     };
@@ -87,7 +88,7 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
             }
         }
         const int64_t n = (int64_t) ids.size();
-        if (mark < 2 || mark >= n || n + 9 > slot_context((size_t) sl < bs.size() ? sl : 0) || !ses.decision_ready(ids.data(), n, mark, l.ucen, l.lora, l.lora_w.w.data())) return -1;
+        if (mark < 2 || mark >= n || n + 9 > slot_context((size_t) sl < bs.size() ? sl : 0) || !ses.decision_ready(ids.data(), n, mark, l.ucen, l.lora, l.lora_w.w.data(), cards)) return -1;
         ids_of[l.key()] = std::move(ids);
         mark_of[l.key()] = mark;
         return n - mark;
@@ -122,7 +123,7 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
         if (!parse_lpids(lines[i].lpids, n_vocab, lpids[i], err)) return false;   // (the ordinary path says why)
         const std::vector<int32_t>& ids = ids_of[lines[i].key()];
         asks.push_back({ids.data(), (int64_t) ids.size(), mark_of[lines[i].key()], lines[i].ucen, lines[i].lora,
-                        lines[i].lora_w.w.data()});
+                        lines[i].lora_w.w.data(), cards});
     }
     std::vector<basalt::model::ModelSession::DecisionPick> picks;
     const bool chat = batch_on();   // a slot decodes: the gate's budget (decision_batch.hpp) counts this pass

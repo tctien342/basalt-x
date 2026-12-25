@@ -90,6 +90,13 @@ void SessionRuntime::live_settings(std::vector<basalt::model::LiveSetting>& out)
                        .get = [this] { return (double) default_qmode; },
                        .set = [this](double v) { default_qmode = (int) v; return std::string(); },
                        .choices = {0, 2}});
+    if (slot_session(0).decision_batch() > 0 && slot_session(0).has_quality_modes())
+        out.push_back({.key = "decision-mode", .group = "cpu", .label = "Mode of quick decisions",
+                       .help = "The mode of decisions that name none: 2 performance uses only experts the graphics cards hold, so the same "
+                               "question may be answered differently at another time; 0 quality uses every expert.",
+                       .get = [this] { return (double) default_dmode; },
+                       .set = [this](double v) { default_dmode = (int) v; return std::string(); },
+                       .choices = {0, 2}});
     if (lookup_on())
         out.push_back({.key = "suffix-draft", .group = "draft", .label = "Copy drafting: shortest match",
                        .help = "Drafts the text that followed an earlier copy of the last tokens; this many must match. "

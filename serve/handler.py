@@ -1055,7 +1055,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 with svc.adapter_seats() as adapter:      # one mask for every question of the request
                     result = systemone.run(parsed, arm, decisions.tokens(self.svc.tok), decisions,
                                            lambda prompt: self.svc.decide(prompt, parsed.parts, cancel, access, adapter,
-                                                                          arm.alias, path), cancel)
+                                                                          arm.alias, path, parsed.mode), cancel)
             except systemone.Cancelled:
                 raise ClientGone from None
             except systemone.Busy as e:     # the queue is full: nothing of this request ran, the client asks again later

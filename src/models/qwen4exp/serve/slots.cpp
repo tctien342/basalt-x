@@ -1335,7 +1335,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
     sp.set_ucen(slot.ucen);
     sp.set_lora(slot.lora, slot.lora_w.w.data());
-    sp.set_decision_moe(r.whole);   // a decision's read: MoE bits that do not follow the run's size (cleared with the stage bindings below)
+    sp.set_decision_moe(r.whole, r.cards);   // a decision's read: MoE bits that do not follow the run's size (cleared with the stage bindings below)
     // A layer split's later stages read into the slot's own state on their cards too, not their solo session. The
     // binding ends with this part (on every exit, cancellation included): the stages' Prefill holds its solo session
     // between parts, as the verifier resumes the slot.
@@ -1360,7 +1360,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         stages[k]->sp.set_session(sviews[k][(size_t) b]);
         stages[k]->sp.set_ucen(sviews[k][(size_t) b].ucen);
         stages[k]->sp.set_lora(sviews[k][(size_t) b].lora, sviews[k][(size_t) b].lora_w.w.data());
-        stages[k]->sp.set_decision_moe(r.whole);
+        stages[k]->sp.set_decision_moe(r.whole, r.cards);
     }
     // further sequences in this pass (a decision batch): one token array, and the prompt paths' tables; cleared on every exit
     std::vector<int64_t> multi_tok;

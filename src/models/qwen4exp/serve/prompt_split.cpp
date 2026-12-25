@@ -150,7 +150,7 @@ bool PromptRead::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
             return false;
         }
         basalt::core::prompt_session_clear(st.ss, rt_.g, (void*) st.stream);
-        slot_state.bind(st, *view, rt_.sp.decision_moe());
+        slot_state.bind(st, *view, rt_.sp.decision_moe(), rt_.sp.decision_cards());
     }
     // a part after the start of the context: each stage's layers' state so far, every cell (after the clear),
     // all cards at once

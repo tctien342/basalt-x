@@ -402,6 +402,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.between = gs.between;
             pr.others = rt_.batch_running();
             pr.whole = req_wread == 0;
+            pr.cards = pr.whole && !req_lpids.empty() && quality.mode == 2;
             for (ConvCheckpoint& c : inside_)
                 if ((int64_t) c.ids.size() <= end) pr.taps.push_back({(int64_t) c.ids.size(), c.state_a.data()});
             bool failed = false;
@@ -467,7 +468,7 @@ Flow SessionRequest::read_to(int64_t to) {
     // a decision's mark (the end of its shared system prompt): the model may keep the state as a root the slotless decision pass
     // resumes from; the slot holds exactly that state now
     if (to == mark_at && !req_lpids.empty() && req_wread == 0 && req_turn == 0 && req_keep == 0 && ppl == nullptr)
-        rt_.session().capture_root(ids32.data(), to);
+        rt_.session().capture_root(ids32.data(), to, quality.mode == 2);
     if (part_checkpoint(to) && to == turn_at && to != root_at && turn_anchor) mark_turn_anchor(runtime_.checks, to);
     if (after_image && can_yield && n - 1 - at > kWindowReadMax && !runtime_.halted() && yield_requested()) return park_prompt(0);
     return Flow::proceed;

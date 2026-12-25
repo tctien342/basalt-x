@@ -24,6 +24,8 @@ import time
 from concurrent.futures import FIRST_EXCEPTION, Future, InvalidStateError, ThreadPoolExecutor, wait
 from dataclasses import asdict, astuple, dataclass, field, replace
 
+from serve.engine.flags import QUALITY_MODES
+
 BACKEND = "qwen4-logprob-v1"            # X-Decision-Backend
 PATHS = ("/v1/systemone", "/v1beta/decisions")
 MAX_QUESTIONS = 32
@@ -252,6 +254,7 @@ class Request:
     questions: list
     model: str | None
     beta: bool                          # /v1beta/decisions: the reference's answer fields
+    mode: str | None = None             # `quality_mode`; None: the engine's setting decision-mode
 
 
 def _text(value) -> str:
@@ -382,8 +385,16 @@ def state_parts(state, files=()) -> list[dict]:
     return parts
 
 
+def parse_mode(body: dict) -> str | None:
+    """`quality_mode`: "performance" answers with the experts the graphics cards hold, "quality" with every expert."""
+    mode = body.get("quality_mode")
+    if mode is not None and mode not in QUALITY_MODES:
+        raise ValueError(f"quality_mode: expected {', '.join(QUALITY_MODES)}, not {mode!r}")
+    return mode
+
+
 def parse_systemone(body: dict) -> Request:
-    """`POST /v1/systemone`: {"state", "questions": {id: {type, instructions, criteria}}, "model"?}."""
+    """`POST /v1/systemone`: {"state", "questions": {id: {type, instructions, criteria}}, "model"?, "quality_mode"?}."""
     if "state" not in body or body["state"] is None:
         raise ValueError('"state" must be provided')
     files = []
@@ -394,7 +405,7 @@ def parse_systemone(body: dict) -> Request:
             files += body[key]
     if body.get("videos"):
         raise ValueError('"videos" is not supported; send a video as a chat part in "state"')
-    return Request(state_parts(body["state"], files), parse_questions(body), body.get("model"), False)
+    return Request(state_parts(body["state"], files), parse_questions(body), body.get("model"), False, parse_mode(body))
 
 
 def parse_decisions_request(body: dict) -> Request:
@@ -420,7 +431,7 @@ def parse_decisions_request(body: dict) -> Request:
             raise ValueError(f"input[{i}]: \"type\" must be text or image")
     if sum(1 for p in parts if p["type"] != "text") > MAX_MEDIA:
         raise ValueError(f"at most {MAX_MEDIA} media parts are supported")
-    return Request(parts, parse_questions(body), body.get("model"), True)
+    return Request(parts, parse_questions(body), body.get("model"), True, parse_mode(body))
 
 
 # ---- prompts and label tokens ----

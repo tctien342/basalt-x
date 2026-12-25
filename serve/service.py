@@ -846,7 +846,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         self._context_anchor(prompt0, prepared)
         yield "done", done
 
-    def decide(self, prompt, parts, cancel, image_access, adapter, model: str, path: str) -> systemone.Reply:
+    def decide(self, prompt, parts, cancel, image_access, adapter, model: str, path: str, mode: str | None = None) -> systemone.Reply:
         """One decision prompt (serve/api/systemone.py): a system turn, the shared state `parts` (chat content parts), the
         question, with thinking off. The engine reads it, sends back the log probability of each of `prompt.ids` at the
         next position (`_lpids`) and decodes nothing; greedy, no grammar, no tools. The prompt is cut where the shared
@@ -885,7 +885,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             if adapter.get("packs"):
                 affinity += (adapter["packs"],)
             sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0,
-                        "_affinity": affinity, **({"_mark": mark} if mark else {})}
+                        "_affinity": affinity, **({"_mark": mark} if mark else {}), **({"quality_mode": mode} if mode else {})}
             st = {}
             prepared = time.monotonic()
             with contextlib.ExitStack() as turn:

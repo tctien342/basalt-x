@@ -949,9 +949,9 @@ Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {
     return {Status::Error, err};
 }
 
-void Session::capture_root(const int32_t* ids, int64_t n) {
+void Session::capture_root(const int32_t* ids, int64_t n, bool cards) {
     std::string err;
-    if (!e_.decision_capture_root(b_, ids, n, err)) {
+    if (!e_.decision_capture_root(b_, ids, n, cards, err)) {
         basalt::log::warn("basalt serve", "decision root: %s", err.c_str());
         (void) cudaGetLastError();   // (our own failed copy: not an error for the next request to trip over)
     }
@@ -975,16 +975,16 @@ Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int layer,
 }
 int64_t Session::decision_rows() const { return e_.decision_rows(); }
 bool Session::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                             const float* lora_w) const {
-    return e_.decision_ready(ids, n, mark, ucen, lora, lora_w);
+                             const float* lora_w, bool cards) const {
+    return e_.decision_ready(ids, n, mark, ucen, lora, lora_w, cards);
 }
 
 Result Session::decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
     std::vector<DecisionRead> reads;
     for (const DecisionPrompt& p : prompts) {
-        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora, p.lora_w);
+        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora, p.lora_w, p.cards);
         if (root == nullptr) return {Status::Error, "decide: no root for a prompt"};
-        reads.push_back({root, p.ids, p.n});
+        reads.push_back({root, p.ids, p.n, p.cards});
     }
     std::vector<DecisionOut> got;
     std::string err;

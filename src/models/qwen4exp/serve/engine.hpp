@@ -876,11 +876,11 @@ private:
     RootSeen dec_seen_;                                      ///< the prefixes decisions showed lately: a root is captured the second time
     mutable uint64_t dec_clock_ = 0;                         ///< stamps the roots' use
     bool running_blob(const basalt::core::RunningState& rs, basalt::core::CheckpointBytes& blob, std::string& e);   ///< head + regions, one buffer
-    bool decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e);
+    bool decision_capture_root(int b, const int32_t* ids, int64_t n, bool cards, std::string& e);
     const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                                           const float* lora_w = nullptr) const;
+                                           const float* lora_w, bool cards) const;   ///< (`cards`: a decision in performance mode)
     bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                        const float* lora_w = nullptr) const;   ///< pockets made, a root for the first `mark` tokens, the prompt fits one
+                        const float* lora_w, bool cards) const;   ///< pockets made, a root for the first `mark` tokens, the prompt fits one
     int64_t decision_rows() const;                                           ///< the rows one pass takes in all
     std::unique_ptr<DecisionKit> dec_;                       ///< the pockets (--decision-batch), made at the start
     bool decision_init(std::string& e);

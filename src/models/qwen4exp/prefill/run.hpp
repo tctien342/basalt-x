@@ -158,6 +158,7 @@ struct Prefill::Run::Chunk {
     bool ple_rows_multi();
     void steps_multi();
     bool moe(int64_t l, const core::LayerView& v);
+    bool mask_to_cards(int64_t l);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);
     int finish();
@@ -213,7 +214,7 @@ struct Prefill::Run::Chunk {
     // the peer takes the rows of a routed-only chunk up to its buffers' size; past kPeerSlowRows only with the
     // link cost (a live setting: without it the rows come back unsummed) and not while decode windows run
     PeerPrefill* peer_for_rows() const {
-        return m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max &&
+        return m.pp && m.peer_share && (!owner.decision_moe_ || owner.decision_cards_) && !run.xl_on && T <= m.pp->T_max &&
                        (T <= kPeerSlowRows || (m.link_cost > 0 && !overlaps))
                    ? m.pp.get() : nullptr;
     }

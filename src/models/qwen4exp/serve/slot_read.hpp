@@ -48,7 +48,7 @@ public:
         }
     }
     template <class SlotState>
-    void bind(Stage& st, const SlotState& slot, bool decision_moe) {
+    void bind(Stage& st, const SlotState& slot, bool decision_moe, bool decision_cards) {
         bound_.push_back(&st);
         st.ss.ucen = slot.ucen;
         st.ss.lora = slot.lora;
@@ -57,7 +57,7 @@ public:
         st.ss.ple.packs = slot.ple.packs;
         st.sp.set_ucen(st.ss.ucen);
         st.sp.set_lora(st.ss.lora, st.ss.lora_w.w.data());
-        st.sp.set_decision_moe(decision_moe);
+        st.sp.set_decision_moe(decision_moe, decision_cards);
     }
 
 private:

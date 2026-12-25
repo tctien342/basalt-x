@@ -23,6 +23,7 @@ struct DecisionRoot {
     bool ucen = false;                                 ///< read with the ucen projection and
     uint32_t lora = 0;                                 ///< this LoRA mask (the slot's settings at capture): a pass takes one setting
     basalt::model::LoraWeights lora_w;                 ///< ... and its per-adapter weights
+    bool cards = false;                                ///< read in performance mode: only decisions of that mode resume from it
     bool pinned = false;                               ///< `blob` is page-locked: the passes read its GDN rows from the device
     mutable uint64_t stamp = 0;                        ///< when it was captured or last found for a prompt (the engine's decision clock): the oldest goes first
     DecisionRoot() = default;
@@ -69,6 +70,7 @@ struct DecisionRead {
     const DecisionRoot* root = nullptr;
     const int32_t* ids = nullptr;
     int64_t n = 0;
+    bool cards = false;   ///< performance mode (Prefill::set_decision_moe); one for the pass
 };
 
 /// What a pass found for a decision: its greedy pick (the likeliest id of the prompt's last row, ties to the lower id), the pick's log

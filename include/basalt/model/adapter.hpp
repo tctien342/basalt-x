@@ -200,6 +200,7 @@ struct PrefillRequest {
     bool others = false;                 ///< other sessions are decoding: their windows go on after this read
     bool whole = false;                  ///< the request's own wread=0 (a decision): this part goes through the batched prompt path, never a model's
                                          ///< short-read decode windows (they cost ~2 ms a token against ~0.5, a short part of a decision was 2x slower)
+    bool cards = false;                  ///< with `whole`, performance mode: only experts the cards hold are used, the answer follows what they hold
     const int32_t* next_tokens = nullptr;///< optional: tokens of the next grid chunk right after tokens[0..n_tokens) for prefetch
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)
     const PrefillImageSpan* images = nullptr; ///< optional: sorted image blocks inside [pos, pos + n_tokens)
@@ -347,7 +348,8 @@ public:
     virtual void warm_prompt(const int32_t* ids, int64_t n) { (void) ids; (void) n; }
     /// The slot has read the first `n` tokens of a decision prompt, its shared prefix (the request's `mark`): the model may keep that
     /// state as a root the slotless decision pass resumes from (decide_batch).  Nothing else changes.
-    virtual void capture_root(const int32_t* ids, int64_t n) { (void) ids; (void) n; }
+    /// `cards`: it was read in performance mode (PrefillRequest::cards), so only decisions of that mode resume from it.
+    virtual void capture_root(const int32_t* ids, int64_t n, bool cards) { (void) ids; (void) n; (void) cards; }
     /// Decisions read slotless: `decision_batch` is the most prompts one `decide` takes (0: this model has none; the serial path
     /// answers every decision), `decision_rows` the most rows after their roots it takes in all.  `decision_ready`: a root exists for
     /// the prompt's first `mark` tokens and the prompt fits a pocket.  `decide` reads the prompts' rows after their roots (mark..n-1,
@@ -360,6 +362,7 @@ public:
         bool ucen = false;   ///< read with the ucen projection ...
         uint32_t lora = 0;   ///< ... and this LoRA mask (the decision arms are adapters): a pass takes prompts of one setting only
         const float* lora_w = nullptr;   ///< ... and their per-adapter weights (kLoraAdapters floats; null: 1.0)
+        bool cards = false;              ///< performance mode, one for the pass (PrefillRequest::cards)
     };
     struct DecisionPick {
         int32_t pick = 0;
@@ -384,8 +387,8 @@ public:
     virtual int decision_batch() const { return 0; }
     virtual int64_t decision_rows() const { return 0; }
     virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                               const float* lora_w = nullptr) const {
-        (void) ids; (void) n; (void) mark; (void) ucen; (void) lora; (void) lora_w;
+                               const float* lora_w = nullptr, bool cards = false) const {
+        (void) ids; (void) n; (void) mark; (void) ucen; (void) lora; (void) lora_w; (void) cards;
         return false;
     }
     virtual Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {

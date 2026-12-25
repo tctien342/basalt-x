@@ -507,7 +507,7 @@ private:
     // a decision that resumes at its mark (the slot holds its shared system prompt's state): the model may keep it as a root
     void prompt_parts_begin() override {
         if (req_mark >= 2 && read_from == req_mark && !req_lpids.empty() && req_wread == 0 && req_turn == 0 && req_keep == 0 && ppl == nullptr)
-            rt_.session().capture_root(ids32.data(), req_mark);
+            rt_.session().capture_root(ids32.data(), req_mark, quality.mode == 2);
     }
     Flow prompt_end() override;
     bool turn_checkpoint_at_last_token() const override { return true; }

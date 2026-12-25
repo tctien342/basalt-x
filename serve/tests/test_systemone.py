@@ -57,6 +57,13 @@ class Schema(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, why):
             s1.parse_systemone(body)
 
+    def test_the_quality_mode_of_a_request(self):
+        body = {"state": "hi", "questions": {"a": choice(2)}}
+        self.assertIsNone(s1.parse_systemone(body).mode)
+        self.assertEqual([s1.parse_systemone({**body, "quality_mode": m}).mode for m in ("quality", "performance")], ["quality", "performance"])
+        self.assertEqual(s1.parse_decisions_request({"input": [{"type": "text", "text": "hi"}], "questions": body["questions"], "quality_mode": "performance"}).mode, "performance")
+        self.bad({**body, "quality_mode": "fast"}, "quality_mode: expected quality, performance")
+
     def test_the_october_request(self):
         r = s1.parse_systemone({"state": "hi", "questions": {
             "a": choice(2), "b": {"type": "noul", "instructions": "x?"},

@@ -377,6 +377,7 @@ public:
     uint64_t check_clock{};
     uint32_t cvec_cached{};   // the profile (Conversation::cvec) of the solo session's cells
     int default_qmode = 0;    // the quality mode of a request that names none (the live setting quality-mode)
+    int default_dmode = 2;    // ... of a decision that names none (the live setting decision-mode)
     uint32_t wtag_cached{};   // its adapter-weight identity tag (0: all weights 1.0)
     std::optional<basalt::core::ConversationCache> conversations;
     // Only the serve thread handles the live model and the recycle pool. The worker publishes storage in its job.
