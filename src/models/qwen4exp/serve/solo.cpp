@@ -231,7 +231,13 @@ Result Engine::solo_kept(int keep) {
     pw_.accepted = keep - 1;
     solo_kept_ = keep;
     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
-    if (solo_rule_on_) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
+    if (solo_rule_on_ || solo_q2_ > 0) rule_now().observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
+    q2_note(solo_b_, solo_T_ - 1, keep - 1, solo_cum_.th());
+    if (draft_trace_ != nullptr) {
+        std::fprintf(draft_trace_, "%d %d %d %.3f", solo_own_ ? 1 : 0, solo_T_, keep, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - solo_w0_).count());
+        for (int j = 0; j < solo_chain_; ++j) std::fprintf(draft_trace_, " %.4f", solo_conf_[j]);
+        std::fputc('\n', draft_trace_);
+    }
     if (solo_rule_on_ && solo_rule_.use_top1 && solo_T_ == 1) {   // a window without drafts: the target's confidence
         float lp[basalt::kernels::kLogprobStride];
         if (ver.row_logprobs(0, 1, solo_out, 1, lp, true)) solo_rule_.top1 = expf(lp[3]);
@@ -259,16 +265,22 @@ Result Engine::solo_draft(int32_t anchor, int64_t pos, int n) {
     solo_out[a] = anchor;
     mtp.set_cum_th(solo_cum_.th());
     mtp.set_host_th(solo_cum_.th());
-    if (solo_rule_on_) {
+    const int priced = q2_priced(solo_b_);
+    if (priced != solo_q2_) { solo_q2_ = priced; solo_dpos_ = -1; }
+    solo_rule_now_ = {};
+    solo_longer_ = false;
+    if (draft_trace_ != nullptr) { mtp.set_cum_th(0.0f); mtp.set_host_th(0.0f); solo_w0_ = std::chrono::steady_clock::now(); }
+    if (solo_rule_on_ || solo_q2_ > 0) {
+        basalt::core::DraftRuleAdapt& rule = rule_now();
         // a round runs from one draft's start to the next's: its chain and the window it drew, priced by that
         // window's rows (timed from window start to window start, a window's drafts would price the one before it)
         const auto now = std::chrono::steady_clock::now();
         const double ms = std::chrono::duration<double, std::milli>(now - solo_w0_).count();
-        if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && ms < 50.0)
-            solo_rule_.observe_ms(solo_skipped_ ? 0 : solo_T_, ms);
+        if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && ms < 250.0)
+            rule.observe_ms(solo_skipped_ ? 0 : solo_T_, ms);
         solo_w0_ = now;
         solo_dpos_ = pos;
-        solo_rule_.fill(solo_rule_now_);
+        rule.fill(solo_rule_now_);
         if (solo_skip_on_ && mtp.can_defer() && basalt::core::DraftRuleAdapt::skip_drafts(solo_rule_now_, S_mtp)) {
             // no drafts: the kept rows wait in the main sequence's store for the next round that drafts (NInfer's
             // bypass), and the commit goes out now
@@ -287,7 +299,9 @@ Result Engine::solo_draft(int32_t anchor, int64_t pos, int n) {
             if (mtp.kept_end(ms_id) != solo_pos_) mtp.drop_rows(ms_id);
             else if (!mtp.flush(ms_id, e)) return {Status::Error, e};
         }
-        mtp.set_rule(&solo_rule_now_);
+        solo_longer_ = solo_q2_ > 0 && ++solo_rounds_ % kLongerEvery == 0;
+        if (solo_longer_ || draft_trace_ != nullptr) { mtp.set_cum_th(0.0f); mtp.set_host_th(0.0f); }   // the whole chain; own_window cuts it
+        else mtp.set_rule(&solo_rule_now_);
     }
     if (const int32_t* top = ver.top_ids()) mtp.note_candidates(top, (a + 1) * basalt::core::Verifier::kTopIds);
     std::string ce;

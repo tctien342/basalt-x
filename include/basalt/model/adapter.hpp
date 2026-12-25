@@ -660,6 +660,11 @@ public:
     /// Adaptive K: its following decode rows use as many experts as they need, at most 10, and at most `ceiling` in the last layers; 0: the model's own number.
     virtual bool can_adapt_k(int ceiling) const { return ceiling == 0; }
     virtual void set_adapt_k(int ceiling) { (void) ceiling; }
+    /// Its following decode rows may have missed experts that weigh little computed from Q2_0 copies: 0 none, 1 those of drafted tokens, 2 all.
+    virtual bool has_q2_misses() const { return false; }
+    virtual void set_q2_misses(int rows) { (void) rows; }
+    /// Above 0: its rounds take as many drafts as pay by the measured time of a row, and the number says which times belong together.
+    virtual int priced_drafts() const { return 0; }
     virtual void choose_experts(const int32_t* ids, int64_t n, int64_t turn) { (void) ids; (void) n; (void) turn; }
     /// The running prompt read has reached its last user turn: what it picks from here on is counted apart.
     virtual void prompt_turn_begins() {}

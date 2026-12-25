@@ -100,6 +100,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || ss_->adapt > basalt::kernels::kTrimOwn;
         trim_rows_h_[t] = basalt::kernels::trim_word(solo_slot_, ss_->adapt);
         mode_rows_h_[t] = ss_->quality;
+        q2_rows_[(size_t) t] = ss_->q2miss > (t == 0 ? 1 : 0);
         set_rows_h_[t] = ss_->experts;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
         const int32_t rope_pos = basalt::kernels::rope_word((int32_t) (pos0 + t) + solo_rope_off_, ss_->rope_prof);
@@ -388,9 +389,12 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         if (tail_on()) {   // the ring's own rows and tiers: the pool computes the CPU's entries only
             const basalt::kernels::DmRing& R = dm_->h_ring[k];
             sink_.ext_kind = R.kind;
+            sink_.ext_w = dm_->h_pw != nullptr ? dm_->h_pw + (size_t) k * kDmCap : nullptr;
+            sink_.q2_rows = q2_rows_.data();
             if (pool != nullptr)
                 pool(user, dm_->h_x + (size_t) k * dm_->x_stride, R.ids, n, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
+            sink_.ext_w = nullptr;
         } else if (pool != nullptr)
             pool(user, h_x_, h_ids_, n, layer_k(l),
                  h_ymiss_, l);

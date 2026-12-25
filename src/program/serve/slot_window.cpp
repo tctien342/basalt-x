@@ -25,11 +25,12 @@ void Runtime::experts_step(int b, basalt::model::ModelSession& s, int64_t pos) {
     if (s.experts_step(pos, now)) std::printf("INFO experts_slot%d=%.0f:%.2f\n", std::max(b, 0), now.kept, now.k);
 }
 
-void Runtime::slot_rows(int b, bool wide, int mode, int adaptk) {
+void Runtime::slot_rows(int b, bool wide, int mode, int adaptk, int q2miss) {
     BSlot& sl = bs[(size_t) b];
     if (sl.wide_set != wide) slot_session(b).set_think_wide(sl.wide_set = wide);
     if (sl.quality_set != mode) slot_session(b).set_quality_mode(sl.quality_set = mode);
     if (sl.adaptk_set != adaptk) slot_session(b).set_adapt_k(sl.adaptk_set = adaptk);
+    if (sl.q2miss_set != q2miss) slot_session(b).set_q2_misses(sl.q2miss_set = q2miss);
 }
 
 // The slot's next window: its anchor and the drafts its drafter left (as many as the draft policy takes, as its drafter's
@@ -49,7 +50,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.win[0] = sl.x;
         std::copy(sl.pend.begin(), sl.pend.begin() + (w.T - 1), w.win.begin() + 1);
         w.history.clear();
-        slot_rows(b, false, 0, 0);   // prompt rows: the model's own expert count, in quality
+        slot_rows(b, false, 0, 0, 0);   // prompt rows: the model's own expert count, in quality
         w.d = {};
         w.d.tokens = w.win.data();
         w.d.n_tokens = w.T;
@@ -91,9 +92,10 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         const int32_t* prop = w.from_sfx ? sl.sbuf : sl.dr;
         if (std::find(prop, prop + (w.T - 1), sl.wide_close) != prop + (w.T - 1)) w.T = 1;
     }
-    const int mode = sl.quality.rows(false, sl.wide_close >= 0, sl.guard != nullptr && sl.guard->on() && !sl.guard->waiting());
+    const bool strict = sl.guard != nullptr && sl.guard->on() && !sl.guard->waiting();
+    const int mode = sl.quality.rows(false, sl.wide_close >= 0, strict);
     if (mode != 0 && sl.quality.opens_call(w.from_sfx ? sl.sbuf : sl.dr, w.T - 1)) w.T = 1;
-    slot_rows(b, sl.wide_close >= 0, mode, adaptk);
+    slot_rows(b, sl.wide_close >= 0, mode, adaptk, strict ? 0 : sl.q2miss);
     experts_step(b, s, sl.p);
     int T = w.T;
     std::copy(sl.dprob, sl.dprob + std::min(T - 1, sl.n_dr), w.chance);

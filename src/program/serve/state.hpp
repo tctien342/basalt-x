@@ -505,6 +505,7 @@ public:
         bool wide_set = false;          ///< what the session's rows were last told (ModelSession::set_think_wide)
         QualityRows quality;            ///< the reply's quality mode, and what the session's rows were last told of it
         int quality_set = 0;
+        int q2miss = 0, q2miss_set = 0;   ///< missed experts from their Q2_0 copies (request key q2miss=), and what the session was last told
         int adaptk = 0, adaptk_set = 0;   ///< the reply's adaptive K (request key adaptk=), and what the session was last told
         int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
         int64_t p = 0;                 ///< its position
@@ -615,11 +616,12 @@ public:
     GroupPolicy gpolicy{};   ///< how a round's windows are cut into groups, from the windows' measured cost
     SpecPolicy spolicy{};    ///< whether a round's slots draft, from the rounds' measured tokens a ms
     int64_t dc_rounds_ = 0;
+    DraftCost q2cost[2]{};   ///< the same for rounds with a slot whose light misses come from Q2_0 copies, by its setting (priced_drafts)
     DraftCost dcost{};       ///< a round's draft rows priced from the windows' calibrated cost model
     std::vector<basalt::kernels::SamplerParams> slot_sampling{};
     /// Before a window of slot b: its experts follow the reply (ModelSession::experts_step), and the server is told: `INFO experts_slot<b>=<experts a layer>:<experts a row>`.
     void experts_step(int b, basalt::model::ModelSession& s, int64_t pos);
-    void slot_rows(int b, bool wide, int mode, int adaptk);   // the next window's rows (max thinking, quality mode): told to the slot's session when they change
+    void slot_rows(int b, bool wide, int mode, int adaptk, int q2miss);   // the next window's rows (max thinking, quality mode): told to the slot's session when they change
     void slot_window_begin(int b, SlotWin& w, int limit);
     bool slot_window_finish(int b, SlotWin& w);
     bool slot_window_accept(int b, SlotWin& w);

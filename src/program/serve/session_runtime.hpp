@@ -272,6 +272,7 @@ public:
     void set_think_wide(bool on) { rt_.session().set_think_wide(on); }
     void set_quality_mode(int mode) { rt_.session().set_quality_mode(mode); }
     void set_adapt_k(int ceiling) { rt_.session().set_adapt_k(ceiling); }
+    void set_q2_misses(int rows) { rt_.session().set_q2_misses(rows); }
     void experts_step(int64_t pos) { runtime_.experts_step(rt_.active_slot(), rt_.session(), pos); }
     void count_round() {}
     // The next window's drafts start before this window's tokens go out, which run in their shadow.
@@ -485,6 +486,10 @@ private:
         }
         if (!rt_.session().can_choose_experts(req_expkeep)) {
             runtime_.err = "expkeep: no predictor is loaded, or it is no number of experts for this model";
+            return false;
+        }
+        if (req_q2miss != 0 && !rt_.session().has_q2_misses()) {
+            runtime_.err = "q2miss: the engine has no Q2_0 copies (--q2-experts)";
             return false;
         }
         if (!rt_.session().can_adapt_k(req_adaptk)) {

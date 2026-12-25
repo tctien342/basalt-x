@@ -181,8 +181,10 @@ Flow Request::complete() {
             runtime_.slot_session(runtime_.admit_slot).set_think_wide(false);   // prompt rows first; the windows say when
             runtime_.slot_session(runtime_.admit_slot).set_quality_mode(0);
             runtime_.slot_session(runtime_.admit_slot).set_adapt_k(0);
+            runtime_.slot_session(runtime_.admit_slot).set_q2_misses(0);
             sl.quality = quality;
             sl.adaptk = req_adaptk;
+            sl.q2miss = req_q2miss;
             sl.active = true;
             sl.pen_n = req_sp.penalty_last_n;
             slot_init(sl);

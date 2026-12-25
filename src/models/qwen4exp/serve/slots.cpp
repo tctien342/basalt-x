@@ -73,6 +73,7 @@ void Engine::loop_flags(int b) {
             l.wide = r.wide;
             l.quality = r.quality;
             l.adapt = r.adapt;
+            l.q2miss = r.q2miss;
             l.experts = r.experts;
             l.rope_prof = r.rope_prof;
             l.ple.packs = r.ple.packs;

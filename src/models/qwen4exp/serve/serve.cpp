@@ -59,6 +59,7 @@ int Engine::init_slots() {
     pw_up_ = 0;
     if (pw_on_ && drive.d.pool != nullptr) drive.d.pool->straggle_on = true;
     solo_rule_on_ = basalt::core::exp_flag("mtp_rule", 0) != 0;
+    if (const char* p = std::getenv("BASALT_DRAFT_TRACE"); p != nullptr && basalt::core::exp_flag("draft_trace", 0) != 0) draft_trace_ = std::fopen(p, "w");
     solo_skip_on_ = solo_rule_on_ && basalt::core::exp_flag("mtp_skip", 0) != 0;
     solo_rule_.use_top1 = solo_rule_on_ && basalt::core::exp_flag("mtp_top1", 0) != 0;
     // adaptive tier rounds in the batch windows (routing counts from every row of every slot)

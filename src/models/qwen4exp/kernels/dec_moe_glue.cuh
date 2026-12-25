@@ -59,6 +59,7 @@ __device__ void dm_ring_head(const DmRouteArgs& a, const int32_t* res0, const in
     dm_xring_headers(a, r_ids, r_kind, n, tid, r_cnt + 3, r_cnt[2], r_cnt[0]);
     if (tid < n) {
         a.ring_m->ids[tid] = r_ids[tid];
+        if (a.w_m != nullptr) a.w_m[tid] = a.w[tid];
         a.ring_m->kind[tid] = r_kind[tid] == kDmPad ? -1 : r_kind[tid];
         if (a.kinds) a.plan->kind[tid] = r_kind[tid];
     }

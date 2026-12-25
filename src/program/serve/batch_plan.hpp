@@ -460,7 +460,8 @@ public:
     /// Every slot's rows (one at least, `most` at most) from each slot's chances that its drafts 1.. are all accepted
     /// (joint[i][j], falling in j): the drafts taken in order of their chance while the expected tokens a ms grow.
     /// rounds_: the calls so far, for the exploration rounds before the fit holds.
-    std::vector<int> shares(const std::vector<std::vector<double>>& joint, int most, int cap) {
+    /// `longer`: every kLongerEvery-th round takes one draft more than pays, so that wider windows stay measured.
+    std::vector<int> shares(const std::vector<std::vector<double>>& joint, int most, int cap, bool longer = false) {
         const int n = (int) joint.size();
         std::vector<int> out((size_t) n, 1);
         ++rounds_;
@@ -483,6 +484,7 @@ public:
                     take = m;
                 }
             }
+            if (longer && rounds_ % kLongerEvery == 0) take = std::min(take + 1, room);
         }
         for (int m = 0; m < take; ++m) ++out[(size_t) marg[(size_t) m].second];
         return out;
@@ -526,7 +528,7 @@ private:
         for (int i = 0; i < 3; ++i) p_[i] = p[i];
         ok_ = true;
     }
-    static constexpr int64_t kMinWindows = 24;
+    static constexpr int64_t kMinWindows = 24, kLongerEvery = 64;
     int e_ = 0, k_ = 0;
     double m_[3][3] = {}, v_[3] = {}, p_[3] = {}, w_ = 0.0;
     double draft_ms_ = 0.0;

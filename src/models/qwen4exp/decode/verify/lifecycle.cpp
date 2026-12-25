@@ -490,6 +490,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     const uint64_t NH = (uint64_t) g.n_head, NKV = (uint64_t) g.n_head_kv, IQ = (uint64_t) g.idx_q_heads;
     const uint64_t nG = (uint64_t) g.n_gdn_layers();
 
+    q2_rows_.assign((size_t) T, 0);
     // ---- mapped staging
     bool ok = (!basalt::kernels::ucen_loaded() || mapped(T, (void**) &ucen_rows_h_, (void**) &ucen_rows_d_)) &&
               (wide_k_ <= 0 || mapped(T, (void**) &wide_rows_h_, (void**) &wide_rows_d_)) &&

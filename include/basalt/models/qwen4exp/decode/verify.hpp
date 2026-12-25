@@ -197,6 +197,8 @@ public:
     /// the next layer's CPU experts (its router on this layer's FFN input) and read the likeliest into their caches.
     /// Before init; only with the device-planned MoE tail.
     void set_cpu_warm(basalt::kernels::cpu::ExpertPool* pool, ExpertSource* src) { warm_pool_ = pool; warm_src_ = src; }
+    /// The host gets each ring's picks with their weights (GpuPlanSink::ext_w): it computes light misses from Q2_0 copies. Before init.
+    void set_pick_weights() { pick_weights_ = true; }
     /// Stops the warm-up batch if one is live.
     void stop_cpu_warm() { if (warm_pool_ != nullptr) warm_pool_->idle_stop(); }
     /// Opt-in routing changes, each of which changes the output; before init, and only with the device-planned MoE
@@ -990,6 +992,8 @@ private:
     /// thinking is a mechanism of its own, its rows are of mode 0), nor does a window with an expert adapter, a looped piece, or one outside the device-planned tail.
     bool mode_win_ = false;
     uint8_t* mode_rows_h_ = nullptr;   // per row: its slot's mode, mapped
+    bool pick_weights_ = false;        // (set_pick_weights)
+    std::vector<uint8_t> q2_rows_;     // per row: its light misses may come from Q2_0 copies
     uint8_t* mode_rows_d_ = nullptr;
     /// Expert sets (kernels/expert_set.hpp): the window has a row whose slot picks among a part of the experts (SessionState::experts). Its
     /// graphs are their own: every layer routes with the GEMV and the router kernels, as an adapter window does, the mask between them.

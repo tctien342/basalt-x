@@ -3,6 +3,7 @@
 
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/expert_source.hpp"
+#include "basalt/core/q2_experts.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 
@@ -14,6 +15,8 @@ class PeerExperts;
 struct ExpertDispatch {
     basalt::kernels::cpu::ExpertPool* pool = nullptr;
     ExpertSource* src = nullptr;
+    Q2Experts* q2 = nullptr;     ///< Q2_0 copies for the misses that weigh little (null: none)
+    int64_t q2_layer = -1;       ///< the layer before: a lower one begins a window
     int64_t n_expert = basalt::kernels::cpu::NE;
 
     /// Counters, for the driver to report rather than for control flow.

@@ -129,6 +129,7 @@ bool Verifier::dm_init(std::string& err) {
               cudaMemset(d->res1, 0xff, (size_t) LE * 4) == cudaSuccess &&
               (d->numa_ring || mapped((size_t) d->rings * sizeof(DmRing), (void**) &d->h_ring, (void**) &d->m_ring)) &&
               mapped((size_t) d->rings * d->x_stride * 4, (void**) &d->h_x, (void**) &d->m_x) &&
+              (!pick_weights_ || mapped((size_t) d->rings * kDmCap * 4, (void**) &d->h_pw, (void**) &d->m_pw)) &&
               (d->numa_xq || mapped((size_t) d->rings * d->xq_stride, (void**) &d->h_xq, (void**) &d->m_xq)) &&
               (d->numa_w || mapped(256, (void**) &d->h_w, (void**) &d->m_w)) &&
               (d->numa_rows || mapped((size_t) (T * KR * N) * 4, (void**) &d->h_rows, (void**) &d->m_rows)) &&

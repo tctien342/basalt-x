@@ -155,6 +155,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (wide_rows_h_) wide_rows_h_[t] = sf.wide || sf.adapt > kTrimOwn;
             trim_rows_h_[t] = trim_word(fs[sg], sf.adapt);
             mode_rows_h_[t] = sf.quality;
+            q2_rows_[(size_t) t] = pc == nullptr && sf.q2miss > (j == 0 ? 1 : 0);
             set_rows_h_[t] = sf.experts;
             qsa_step_fill(h_step_ + t * kStepCount, pos, s);
             const int32_t rope_pos = basalt::kernels::rope_word((int32_t) pos + ((size_t) fs[sg] < slot_rope_off_.size() ? slot_rope_off_[(size_t) fs[sg]] : 0), sf.rope_prof);
@@ -190,6 +191,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         if (wide_rows_h_) wide_rows_h_[t] = 0;
         trim_rows_h_[t] = 0;
         mode_rows_h_[t] = 0;
+        q2_rows_[(size_t) t] = 0;
         set_rows_h_[t] = 0;
         int32_t* st = h_step_ + t * kStepCount;
         st[kStepPos] = 0;
@@ -338,8 +340,11 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
         if (dm) {   // the ring's own rows and tiers: the pool computes the CPU's entries only
             const basalt::kernels::DmRing& Rg = dm_->h_ring[k];
             sink_.ext_kind = Rg.kind;
+            sink_.ext_w = dm_->h_pw != nullptr ? dm_->h_pw + (size_t) k * kDmCap : nullptr;
+            sink_.q2_rows = q2_rows_.data();
             if (pool != nullptr) pool(user, dm_->h_x + (size_t) k * dm_->x_stride, Rg.ids, R, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
+            sink_.ext_w = nullptr;
         } else if (pool != nullptr) pool(user, h_x_, h_ids_, R, layer_k(l), h_ymiss_, l);
         note_pool_k(l);
         progress_tick();

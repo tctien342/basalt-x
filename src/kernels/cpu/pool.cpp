@@ -1005,7 +1005,7 @@ void ExpertPool::finish_split_multi_native() {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pend_t0_).count();
         ms_multi_gu += ms * pend_gu_share_;
         ms_multi_down += ms * (1.0 - pend_gu_share_);
-        multi_bytes += (int64_t) pend_n_ * (int64_t) nfmt_->bytes;
+        for (int e = 0; e < pend_n_; ++e) multi_bytes += (int64_t) (mjobs_[e].fmt != nullptr ? mjobs_[e].fmt : nfmt_)->bytes;
         mode_ = 0;
         pend_tasks_ = 0;
         if (tune_low_ > 0) tune_step(ms, (double) pend_n_ * (double) nfmt_->bytes);

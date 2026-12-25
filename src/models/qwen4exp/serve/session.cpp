@@ -228,6 +228,7 @@ Result Session::decode_kept(basalt::model::ModelSession* const* sessions, const 
         nk[i] = s.kept_ = kept[i];
         const int a = kept[i] - 1, Tw = s.rows_;
         if (Tw > 1 && s.own_) s.cum_.observe(s.dp_, Tw - 1, a);
+        rt.q2_note(s.b_, Tw - 1, a, s.cum_.th());
         if (Tw > 1 && !s.reading_win_) s.acc_ = 0.8 * s.acc_ + 0.2 * ((double) a / (double) (Tw - 1));
         rt.bt_slotwin += 1;
         rt.bt_tokens += kept[i];
@@ -465,7 +466,7 @@ Result Session::draft_batch(basalt::model::ModelSession* const* peers, const int
         rt.mtp.set_ple_session(rt.bslot_ss[0][(size_t) s.b_].get());
         s.n_dr_ = 0;
         if (ci < nfull) {
-            rt.mtp.set_cum_th(s.cum_.th());
+            rt.mtp.set_cum_th(rt.q2_priced(s.b_) > 0 ? std::min(s.cum_.th(), 0.2f) : s.cum_.th());   // (a priced round chooses among more drafts)
             rt.mtp.set_draft_cap(want != nullptr ? want[ord[ci]] : 0);   // the drafts the next round can take
             int nd = 0;
             const bool ok = rt.mtp.draft_seq(s.b_, rows, s.rows_, picks, s.pos0_, s.kept_ - 1, s.dr_, err, s.dp_, &nd);
@@ -520,7 +521,10 @@ Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, const Dr
 // the drafts the draft-length rule keeps, as the chain applied it, within the drafter's windows
 int Session::own_window(const float* chance, int n) const {
     const int cap = (e_.df_on || e_.dm_on) ? e_.S : e_.S_mtp;
-    if (solo_now() && e_.solo_rule_on_ && !e_.df_on && !e_.dm_on) return basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap);
+    if (solo_now() && e_.solo_rule_now_.on > 0.5f && !e_.df_on && !e_.dm_on) {
+        const int T = basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap);
+        return e_.solo_longer_ ? std::min({T + 1, n + 1, cap}) : T;
+    }
     int T = 1;
     const basalt::core::DraftCumAdapt& cum = solo_now() ? e_.solo_cum_ : cum_;
     // DMTP has already paid for both T1 and the parallel block. Keep more of that block when the extra verification

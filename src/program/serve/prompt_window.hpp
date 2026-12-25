@@ -93,6 +93,7 @@ auto read_prompt_rows(Session& s, const int32_t* ids, int64_t& at, int64_t to, i
     s.set_think_wide(false);
     s.set_quality_mode(0);
     s.set_adapt_k(0);
+    s.set_q2_misses(0);
     Session* const one = &s;
     int32_t pick = 0;
     decltype(s.decode_window(Request{})) r{};

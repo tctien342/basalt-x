@@ -87,6 +87,49 @@ constexpr int64_t kMaxWindowEntries = kMaxWindowRows * 10;
 constexpr int kGroupMaxEntries = 8;
 }  // namespace
 
+// Marks the entries the pool computes from their Q2_0 copies: missed ones whose expert is light in every row that asks for it and has its copy here.
+static void pick_q2(ExpertDispatch& d, const int32_t* ids, const int32_t* kind, int64_t n_tok, int64_t k, uint8_t* light) {
+    Q2Experts& q = *d.q2;
+    const auto& xl = basalt::kernels::cpu::expert_xl();
+    if (d.layers <= d.q2_layer) q.window([&](int64_t l, int64_t e) {
+        return (d.host_res != nullptr && d.host_res[(size_t) (l * d.n_expert + e)] >= 0) || (d.peer != nullptr && d.peer->has(l, e));
+    });
+    d.q2_layer = d.layers;
+    if (!q.on()) return;
+    int32_t seen[kMaxWindowEntries];
+    int ns = 0;
+    for (int64_t t = 0; t < n_tok; ++t) {
+        const float* const w = d.plan->ext_w + t * k;
+        float sum = 0, before = 0;
+        for (int64_t j = 0; j < k; ++j) sum += w[j];
+        for (int64_t j = 0; j < k; ++j) {   // best first, as the router left them
+            const int64_t i = t * k + j;
+            if (kind[i] < 0 && ids[i] >= 0 && ids[i] < d.n_expert) {
+                seen[ns++] = (int32_t) i;
+                light[i] = d.plan->q2_rows[t] != 0 && before > q.score * sum && !(xl.xtab != nullptr && xl.xtab[(size_t) d.layers * xl.n_expert + (size_t) ids[i]] != 0ull);
+            }
+            before += w[j];
+        }
+    }
+    for (int a = 0; a < ns; ++a) {
+        const int32_t e = ids[seen[a]];
+        bool first = true, all = true;
+        for (int b = 0; b < ns; ++b)
+            if (ids[seen[b]] == e) { if (b < a) first = false; all = all && light[seen[b]] != 0; }
+        if (!first) continue;
+        ++q.stats.missed;
+        bool use = false;
+        if (all) {
+            ++q.stats.allowed;
+            q.want(d.layers, e);
+            use = q.find(d.layers, e) != nullptr;
+            q.stats.used += use;
+        }
+        for (int b = a; b < ns; ++b)
+            if (ids[seen[b]] == e) { light[seen[b]] = use ? 2 : 0; q.stats.entries += use; }
+    }
+}
+
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out) {
     using namespace basalt::kernels::cpu;
@@ -286,11 +329,19 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     for (int64_t i = 0; i < n; ++i)
         if (kind[i] < 0) { any_cpu = true; break; }
     const auto c1 = std::chrono::steady_clock::now();
+    uint8_t light[kMaxWindowEntries];   // 2: from its Q2_0 copy
+    const bool q2 = ext && native && d.q2 != nullptr && d.q2->on() && d.plan->ext_w != nullptr && !d.prompt;
+    if (q2) {
+        std::memset(light, 0, (size_t) n);
+        pick_q2(d, ids, kind, n_tok, k, light);
+    }
     if (any_cpu) {
         // a token whose experts all run on a GPU (CUDA0 or the peer) needs no CPU activation
         for (int64_t t = 0; t < n_tok; ++t) {
-            bool cpu = false;   // an id of -1 (dropped by the route tail skip) needs no activation
-            for (int64_t j = t * k; j < (t + 1) * k; ++j) cpu |= kind[j] < 0 && ids[j] >= 0;
+            bool cpu = false, copy = false;   // an id of -1 (dropped by the route tail skip) needs no activation
+            for (int64_t j = t * k; j < (t + 1) * k; ++j)
+                if (kind[j] < 0 && ids[j] >= 0) (q2 && light[j] == 2 ? copy : cpu) = true;
+            if (copy) act_quant_any(x_f + (size_t) t * H, H, d.act_multi[(size_t) t]);
             if (!cpu) continue;
             if (native && basalt::kernels::cpu::q2_native_kernels(lay.fmt[(size_t) d.layers].gu_type))   // a native Q2_0 pack: the Q2_0 kernels' activations
                 act_quant_any(x_f + (size_t) t * H, H, d.act_multi[(size_t) t]);
@@ -339,7 +390,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             int16_t& jo = d.job_of[(size_t) e];
             if (jo >= 0 && d.jobs_multi[(size_t) jo].nt == MAXT) jo = -1;   // a full job: the next entries of the expert start another
             if (jo < 0) {
-                const uint8_t* b = d.src->blob(d.layers, e);
+                const bool from_q2 = q2 && light[i] == 2;
+                const uint8_t* b = from_q2 ? d.q2->find(d.layers, e) : d.src->blob(d.layers, e);
                 if (b == nullptr) {
                     d.failed = true;
                     d.fail = "the expert source could not produce a blob";
@@ -352,7 +404,9 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 ExpertJobMulti& nj = d.jobs_multi[(size_t) jo];
                 nj.blob = b;
                 nj.nt = 0;
-                if (per_exp) {
+                if (from_q2) {
+                    nj.fmt = &d.q2->fmt(d.layers);
+                } else if (per_exp) {
                     const auto& lf = lay.fmt[(size_t) d.layers];
                     NativeFmt ef;
                     std::string ferr;

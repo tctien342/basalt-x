@@ -62,6 +62,7 @@ protected:
     std::vector<basalt::model::PlePackUse> req_packs;   ///< packs=<digest>:<strength>,...: the request's knowledge packs
     std::string req_packs_text;                         ///< the raw key (parsed after the whole line)
     basalt::model::ModelSession::ExpertsKept req_expkeep;   ///< expkeep=<n>[:<least>:<most>]: the reply's experts are chosen from the prompt, n a layer (0: not), then between the bounds as it writes
+    int req_q2miss = 0;         ///< q2miss=1|2: missed experts from their Q2_0 copies, in drafted tokens' rows or all; 0: not
     int req_adaptk = 0;         ///< adaptk=<ceiling>: adaptive K, 0: not
     uint64_t req_experts = 0;   ///< experts=<digest>: the request's expert set (EXPSET ADD), 0: all experts
     std::string req_lweights_text;           ///< the raw key (parsed after the whole line)

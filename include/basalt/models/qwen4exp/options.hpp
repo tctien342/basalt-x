@@ -84,6 +84,11 @@ struct Options : CommonOptions {
     /// --cpu-node-share F: node 0's share of every RAM expert's rows on a machine with two NUMA nodes, and of the pool's
     /// work on them (FileExpertSource::set_node_share).  0 (the default): off.
     double cpu_node_share = model::flag_default::cpu_node_share;
+    /// --q2-experts FILE, --q2-cache-gib G, --q2-score F: Q2_0 copies of the missed experts that weigh little (core::Q2Experts).
+    std::string q2_experts;
+    double q2_cache_gib = model::flag_default::q2_cache_gib;
+    double q2_score = model::flag_default::q2_score;
+    int q2_draft_cost = model::flag_default::q2_draft_cost;   ///< 1: a request that uses them drafts by the measured cost of a row (DraftRule, DraftCost)
     /// Capture each layer as THREE graphs and time them from outside the capture, which is the only
     /// valid way to get a per-stage table on the real graph.  Prints and exits; it is a measurement, not a run.
     bool gpu_stages = false;

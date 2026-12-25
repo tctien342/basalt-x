@@ -96,6 +96,8 @@ struct DmRouteArgs {
     void* xq = nullptr;              ///< device: n_tok q8_1 rows (block_q8_1, n_embd / 32 per row)
     DmRing* ring_m = nullptr;        ///< mapped: this ring's header
     float* x_m = nullptr;            ///< mapped: this ring's FFN input (written when the CPU has entries)
+    const float* w = nullptr;        ///< device: the picks' weights, and
+    float* w_m = nullptr;            ///< mapped: where the host reads this ring's (null: it does not)
     void* xq_m = nullptr;            ///< mapped: this ring's q8_1 rows (written when the peer has entries, or `rows`)
     bool rows = false;               ///< publish the rows in every ring (the peer's warm-up predicts from them)
     /// the peers' rows are f16 (the tensor-core experts' activations, DmPeerArgs::xh_m) instead of q8_1: the ring's rows go

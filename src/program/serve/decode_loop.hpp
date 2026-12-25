@@ -59,6 +59,8 @@ Flow Request::decode_loop(B& b) {
     int quality_set = 0;
     b.set_adapt_k(0);
     int adaptk_set = 0;
+    b.set_q2_misses(0);
+    int q2miss_set = 0;
     while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
         runtime_.answer_queued_console_lines();   // (SET and EXPERTS: a solo run takes no commands through dispatch)
         Host::mark(-1);
@@ -115,13 +117,15 @@ Flow Request::decode_loop(B& b) {
                 b.set_think_wide(wide);
                 wide_set = wide;
             }
-            const int mode = quality.rows(e0 > 0, wide, gguard != nullptr && gguard->on() && !gguard->waiting());
+            const bool strict = gguard != nullptr && gguard->on() && !gguard->waiting();
+            const int mode = quality.rows(e0 > 0, wide, strict);
             if (mode != 0 && ppl == nullptr && quality.opens_call(window.data() + 1, T - 1)) T = 1;
             if (mode != quality_set) {
                 b.set_quality_mode(mode);
                 quality_set = mode;
             }
             if (const int k = wide || e0 > 0 || ppl != nullptr ? 0 : req_adaptk; k != adaptk_set) b.set_adapt_k(adaptk_set = k);
+            if (const int q = strict || e0 > 0 ? 0 : req_q2miss; q != q2miss_set) b.set_q2_misses(q2miss_set = q);
             if (e0 == 0 && ppl == nullptr) b.experts_step(p);
         }
         int TB = 0;
@@ -399,6 +403,7 @@ Flow Request::decode_loop(B& b) {
     if (wide_set) b.set_think_wide(false);
     if (quality_set != 0) b.set_quality_mode(0);
     if (adaptk_set != 0) b.set_adapt_k(0);
+    if (q2miss_set != 0) b.set_q2_misses(0);
     if (gguard != nullptr)
         basalt::log::info("basalt grammar",
                           "%lld windows checked, %lld masked resamples, %lld drafts pruned, %lld forced, %.3f ms in grammar code (%.2f us/window)",

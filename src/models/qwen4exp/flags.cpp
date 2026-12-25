@@ -193,6 +193,16 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         if (!(value.real >= 0.0 && value.real <= 1.0)) { basalt::log::error("basalt", "--light-expert-cpu: F must be in [0, 1]"); code = 2; return true; }
         o.light_expert_cpu = value.real;
         break;
+    case Flag::q2_experts: o.q2_experts = text; break;
+    case Flag::q2_draft_cost: o.q2_draft_cost = (int) value.number; break;
+    case Flag::q2_cache_gib:
+        if (!(value.real > 0.0)) { basalt::log::error("basalt", "--q2-cache-gib: G must be above 0"); code = 2; return true; }
+        o.q2_cache_gib = value.real;
+        break;
+    case Flag::q2_score:
+        if (!(value.real >= 0.0 && value.real <= 1.0)) { basalt::log::error("basalt", "--q2-score: F must be in [0, 1]"); code = 2; return true; }
+        o.q2_score = value.real;
+        break;
     case Flag::cpu_node_share:
         if (!(value.real >= 0.0 && value.real < 1.0)) { basalt::log::error("basalt", "--cpu-node-share: F must be in [0, 1)"); code = 2; return true; }
         o.cpu_node_share = value.real;

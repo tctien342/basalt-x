@@ -465,6 +465,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         const int64_t r = rord(l);
         ra.ring_m = v_.dm_->m_ring + r; ra.x_m = v_.dm_->m_x + (size_t) r * v_.dm_->x_stride;
         ra.xq_m = v_.dm_->m_xq + (size_t) r * v_.dm_->xq_stride;
+        if (v_.dm_->m_pw != nullptr) { ra.w = v_.w_; ra.w_m = v_.dm_->m_pw + (size_t) r * kDmCap; }
         ra.xh = v_.dm_->ptile;
         if (ra.xh) ra.xh_m = v_.dm_->m_xh + (size_t) r * v_.dm_->xh_stride;
         ra.host_seq_m = v_.m_seq_; ra.peer_seq_m = v_.dm_->m_w;

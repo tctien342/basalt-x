@@ -784,6 +784,17 @@ private:
     bool solo_skip_on_ = false;   // mtp_skip: a round makes no drafts when the rule expects none to pay
     bool solo_skipped_ = false;   // the last solo round made none (its rows wait in the drafter's store)
     basalt::core::DraftRuleAdapt solo_rule_{};
+    // replies whose light misses come from Q2_0 copies pay another price for a row: the same rule on times of their own, one a setting (q2miss 1, 2)
+    basalt::core::DraftRuleAdapt q2_rules_[2]{};
+    int solo_q2_ = 0;          // the setting the running solo reply drafts by (0: not by a measured cost)
+    bool solo_longer_ = false; // this round's window takes one draft more than the rule, so that longer windows stay measured
+    int64_t solo_rounds_ = 0;
+    static constexpr int kLongerEvery = 64;
+    int q2_priced(int b) const { return o.q2_draft_cost != 0 && q2_.on() ? stage_state(0, b >= 0 ? b : 0).q2miss : 0; }
+    basalt::core::DraftRuleAdapt& rule_now() { return solo_q2_ > 0 ? q2_rules_[solo_q2_ - 1] : solo_rule_; }
+    struct Q2Windows { int64_t windows = 0, drafts = 0, kept = 0; basalt::core::Q2Experts::Stats at; } q2w_{};   // since the last log line
+    void q2_note(int b, int drafts, int kept, float threshold);
+    FILE* draft_trace_ = nullptr;   // --exp draft_trace=1: every chain runs to its end, a line a solo window to $BASALT_DRAFT_TRACE
     basalt::core::DraftRule solo_rule_now_{};   // the rule the last chain ran by
     std::chrono::steady_clock::time_point solo_w0_{};
     int64_t solo_dpos_ = -1;   // where the last timed draft started (the window after it starts there)
@@ -1028,6 +1039,7 @@ private:
     // ---- the knowledge packs (ple_packs.cpp); engine thread
     PlePacks ple_packs_;
     ExpertSets expert_sets_;   // (expert_sets.cpp)
+    basalt::core::Q2Experts q2_;   // --q2-experts: copies of missed experts (the dispatch uses them, tiers.cpp opens them)
     ExpertKeep keep_;          // what chooses a reply's experts from its prompt (there too)
     std::vector<std::shared_ptr<const void>> ple_slot_sets_;   ///< by slot: the set its views name, kept alive
 

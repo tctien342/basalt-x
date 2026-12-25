@@ -63,6 +63,27 @@ void Session::set_adapt_k(int ceiling) {
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].adapt = c;
 }
 
+// A window of a reply that uses Q2_0 copies: how much came from them and how its drafts paid, a line every so often.
+void Engine::q2_note(int b, int drafts, int kept, float threshold) {
+    if (!q2_.on() || stage_state(0, b >= 0 ? b : 0).q2miss == 0) return;
+    ++q2w_.windows; q2w_.drafts += drafts; q2w_.kept += kept;
+    if (q2w_.windows < 256) return;
+    const auto &s = q2_.stats, &a = q2w_.at;
+    const double w = (double) q2w_.windows, missed = std::max<double>(1.0, (double) (s.missed - a.missed));
+    char price[96] = "usual rule";
+    if (solo_q2_ > 0) std::snprintf(price, sizeof price, "%.1f ms a window of one, %.2f ms a row more", q2_rules_[solo_q2_ - 1].cost(1), q2_rules_[solo_q2_ - 1].cost(2) - q2_rules_[solo_q2_ - 1].cost(1));
+    basalt::log::info("basalt q2", "%.0f windows: %.1f experts missed a window, %.0f%% light enough, %.0f%% from a copy (%llu of %llu places); drafts %.2f a window, %.2f kept, "
+                      "%.0f%% of the tokens from drafted rows; threshold %.2f, %s", w, missed / w, 100.0 * (double) (s.allowed - a.allowed) / missed, 100.0 * (double) (s.used - a.used) / missed,
+                      (unsigned long long) s.held, (unsigned long long) s.places, (double) q2w_.drafts / w, (double) q2w_.kept / w, 100.0 * (double) q2w_.kept / (double) (q2w_.kept + q2w_.windows), threshold, price);
+    q2w_ = {};
+    q2w_.at = s;
+}
+
+void Session::set_q2_misses(int rows) {
+    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).q2miss = (uint8_t) rows;
+    if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].q2miss = (uint8_t) rows;
+}
+
 bool Session::experts_step(int64_t pos, ExpertsNow& now) {
     const bool trims = e_.stage_state(0, b_).adapt != 0;
     if (!list_.on() && !trims) return false;

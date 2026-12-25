@@ -803,6 +803,16 @@ int Engine::init_tiers() {
                           o.expert_profile_save.c_str(), o.expert_profile_save_min);
     }
     profile_saved_at = Clock::now();
+    if (!o.q2_experts.empty()) {
+        std::string why;
+        const basalt::core::Q2Experts::Options q{.path = o.q2_experts, .gib = o.q2_cache_gib,
+                                                 .heat_path = o.expert_profile_save.empty() ? "" : o.expert_profile_save + ".q2",
+                                                 .node_share = drive.d.pool != nullptr && drive.d.pool->groups() > 0 ? o.cpu_node_share : 0,
+                                                 .freeze = basalt::core::exp_flag("q2_freeze", 0) != 0};
+        if (drive.d.pool == nullptr || !g.n_expert || o.no_pool) why = "the CPU computes no experts here";
+        else if (q2_.open(q, *drive.d.src, why)) { q2_.score = o.q2_score; drive.d.q2 = &q2_; }
+        if (!why.empty()) basalt::log::error("basalt serve", "--q2-experts is off: %s", why.c_str());
+    }
     adapt_stream = nullptr;
     if (cudaStreamCreateWithFlags(&adapt_stream, cudaStreamNonBlocking) != cudaSuccess) {
         basalt::log::error("basalt serve", "cannot create the refill stream");

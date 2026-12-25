@@ -237,6 +237,9 @@ struct GpuPlanSink {
     /// the window planned this layer on the device; ext_kind[i] is entry i's tier (0 CUDA0, 2 the peer, -1 the CPU).
     /// The pool then computes only the CPU entries, publishes no plan and launches no peer.
     const int32_t* ext_kind = nullptr;
+    /// ... with each entry's weight, and per row whether its light misses may come from a Q2_0 copy (Q2Experts). ext_w null: none may.
+    const float* ext_w = nullptr;
+    const uint8_t* q2_rows = nullptr;
 };
 
 
