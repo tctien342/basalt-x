@@ -427,7 +427,7 @@ Flow Runtime::dispatch() {
         ple_pack_command(line);
         return Flow::next;
     }
-    if (line == "EXPERTS" || line.rfind("EXPERTS ", 0) == 0) {   // the expert sets: status, add, drop (between requests and windows)
+    if (line == "EXPSET" || line.rfind("EXPSET ", 0) == 0) {   // the expert sets: status, add, drop (between requests and windows)
         const BusyScope busy_scope("experts");
         expert_set_command(line);
         return Flow::next;

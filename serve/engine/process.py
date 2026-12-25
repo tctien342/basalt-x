@@ -581,7 +581,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     if self.proc is proc:
                         cache_q.put(line)
                     continue
-                if line.startswith(("LORA ", "ERR LORA:", "PLEPACK ", "ERR PLEPACK:", "EXPERTS ", "ERR EXPERTS:", NOT_KNOWN)):   # the answer to a LORA or PLEPACK command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
+                if line.startswith(("LORA ", "ERR LORA:", "PLEPACK ", "ERR PLEPACK:", "EXPSET ", "ERR EXPSET:", NOT_KNOWN)):   # the answer to a LORA or PLEPACK command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
                     if self.proc is proc:
                         lora_q.put(line)
                     continue
@@ -881,15 +881,15 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         return self._library_command("PLEPACK", command, timeout)
 
     def expert_command(self, command: str, timeout: float = 30.0) -> str:
-        """An EXPERTS command (expert modes: serve/expert_modes.py), likewise."""
-        return self._library_command("EXPERTS", command, timeout)
+        """An EXPSET command (expert modes: serve/expert_modes.py), likewise."""
+        return self._library_command("EXPSET", command, timeout)
 
     def _library_command(self, word: str, command: str, timeout: float) -> str:
         if not self.alive():
             raise EngineDied("the engine is not running")
         if self.asleep:                                   # its process is suspended: the command would not be read
             raise ValueError("the model is asleep: wake it first")
-        what = {"PLEPACK": "knowledge packs", "EXPERTS": "expert modes"}.get(word, f"{word} commands")
+        what = {"PLEPACK": "knowledge packs", "EXPSET": "expert modes"}.get(word, f"{word} commands")
         with self.lora_lock:
             if word in self.unknown:                      # asked once: it is not asked again until it is started anew
                 raise ValueError(f"this engine takes no {what}")

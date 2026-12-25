@@ -120,7 +120,7 @@ class Library:
         with self.lock:
             gen = (id(self.engine), getattr(self.engine, "gen", 0))
             if self._gen != gen:
-                self._gen, self._there = gen, [s["digest"] for s in json.loads(self.engine.expert_command("EXPERTS"))["sets"]]
+                self._gen, self._there = gen, [s["digest"] for s in json.loads(self.engine.expert_command("EXPSET"))["sets"]]
             if digest in self._there:
                 self._there.remove(digest)
                 self._there.append(digest)
@@ -132,10 +132,10 @@ class Library:
             file = self.scratch / f"{digest}.bin"
             file.write_bytes(table)
             try:
-                self.engine.expert_command(f"EXPERTS ADD {digest} {file}")
+                self.engine.expert_command(f"EXPSET ADD {digest} {file}")
             except ValueError as e:
                 if "places are taken" not in str(e) or not self._there:
                     raise
-                self.engine.expert_command(f"EXPERTS DROP {self._there.pop(0)}")
-                self.engine.expert_command(f"EXPERTS ADD {digest} {file}")
+                self.engine.expert_command(f"EXPSET DROP {self._there.pop(0)}")
+                self.engine.expert_command(f"EXPSET ADD {digest} {file}")
             self._there.append(digest)

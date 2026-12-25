@@ -14,12 +14,12 @@ void Runtime::ple_pack_command(const std::string& line) {
     std::fflush(stdout);
 }
 
-// `EXPERTS ...`: the expert sets, likewise (qwen4exp serve/expert_sets.cpp).
+// `EXPSET ...`: the expert sets, likewise (qwen4exp serve/expert_sets.cpp).
 void Runtime::expert_set_command(const std::string& line) {
     std::string reply;
-    const basalt::model::Result r = slot_session(0).expert_set_command(line.size() > 8 ? line.substr(8) : std::string(), reply);
-    if (r.ok()) std::printf("EXPERTS %s\n", reply.c_str());
-    else std::printf("ERR EXPERTS: %s\n", r.message.c_str());
+    const basalt::model::Result r = slot_session(0).expert_set_command(line.size() > 7 ? line.substr(7) : std::string(), reply);
+    if (r.ok()) std::printf("EXPSET %s\n", reply.c_str());
+    else std::printf("ERR EXPSET: %s\n", r.message.c_str());
     std::fflush(stdout);
 }
 

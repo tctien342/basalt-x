@@ -74,7 +74,7 @@ class ExpertModes(unittest.TestCase):
         d = self.lib.digest("code")
         self.lib.ready(d)
         self.lib.ready(d)
-        self.assertEqual([x.split()[:2] for x in self.engine.said], [["EXPERTS"], ["EXPERTS", "ADD"]])
+        self.assertEqual([x.split()[:2] for x in self.engine.said], [["EXPSET"], ["EXPSET", "ADD"]])
         self.engine.gen, self.engine.sets = 2, []
         self.lib.ready(d)
         self.assertEqual(self.engine.sets, [d])

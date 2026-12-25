@@ -1,9 +1,9 @@
-// src/models/qwen4exp/serve/expert_sets.cpp - the `EXPERTS` commands and the slots' side of the expert sets (expert_sets.hpp):
+// src/models/qwen4exp/serve/expert_sets.cpp - the `EXPSET` commands and the slots' side of the expert sets (expert_sets.hpp):
 //
-//   EXPERTS                         -> EXPERTS {"layers":48,"experts":512,"places":15,"sets":[{"digest":"..","fewest":256}]}
-//   EXPERTS ADD <digest> <file>     -> EXPERTS OK ..     the file: layers x experts bytes, 1 = kept
-//   EXPERTS DROP <digest>           -> EXPERTS OK ..     a reply that runs with it goes on; its place is given again once no slot names it
-//                                      or  ERR EXPERTS: <why>
+//   EXPSET                         -> EXPSET {"layers":48,"experts":512,"places":15,"sets":[{"digest":"..","fewest":256}]}
+//   EXPSET ADD <digest> <file>     -> EXPSET OK ..     the file: layers x experts bytes, 1 = kept
+//   EXPSET DROP <digest>           -> EXPSET OK ..     a reply that runs with it goes on; its place is given again once no slot names it
+//                                      or  ERR EXPSET: <why>
 #include "expert_sets.hpp"
 
 #include "basalt/model/ple_packs.hpp"
