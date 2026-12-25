@@ -1,6 +1,7 @@
 """A request's bookkeeping on the status page: its start, the engine passes it counts and the settling at its end."""
 from __future__ import annotations
 
+import re
 import threading
 import time
 
@@ -12,6 +13,7 @@ class ServiceFinish:
 
     def _start_request(self, st, rate, par, wait_key, path, ids, max_new, prepared) -> None:
         """The request leaves the queue and the engine starts reading its prompt."""
+        loras = [re.sub(r"\.[0-9a-f]{8}$", "", n) for n in self.request_loras()]     # (an updated adapter: <id>.<rev8>)
         with self.status_lock:
             self.status["queued"] -= 1
             self.waiting.pop(id(wait_key), None)
@@ -22,7 +24,7 @@ class ServiceFinish:
                       max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),
                       api="anthropic" if path == "/v1/messages" else "openai",
                       model=self.request_model, reasoning_effort=prepared.get("reasoning_effort"),
-                      quality_mode=prepared.get("quality_mode"), expert_mode=prepared.get("expert_mode"), background=getattr(getattr(self.request_ctx, "background", None), "what", None),
+                      quality_mode=prepared.get("quality_mode"), expert_mode=prepared.get("expert_mode"), loras=loras, background=getattr(getattr(self.request_ctx, "background", None), "what", None),
                       vision_route=prepared.get("vision_route"), vision_encode_ms=prepared.get("vision_encode_ms"))
             if par:
                 self.live_reqs[id(st)] = (st, rate)

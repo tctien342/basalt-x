@@ -9,3 +9,6 @@ The engine's experts, cards and requests as one moving picture behind every page
 - Without WebGL there is no picture, and a marked area stays empty.
 
 The slot of the engine's own decisions (`Stream.system`) has the colour `--sys`; while it decides, quick bright beats run through the bowl.
+
+What a slot at work shows of its experts and adapters (`Stream.keep`, `fan`, `loras`): blocks it may not pick stay dark and strands that would go there end at the mouth; a light goes through the layers when the number changes;
+a fan from above for a word that uses as many experts as it needs; a braid with LoRA adapters, one thread for the slot and one for each. The numbers are the server's (`SlotRow.experts`, `loras`); which block is meant is made up. Preview: `dev/show.html?play=experts`.

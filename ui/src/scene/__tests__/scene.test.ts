@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import type { Frame } from "@/app/engine"
 import type { Overview, Summary } from "@/features/train/domain"
 import { createFollower, filled, heat, places, rests, showOf, streams, training } from "../feed"
-import { blocks, LATE, pass, seats, type TrainingMode } from "../training"
+import { blocks, LATE, pass, seats, spread, type TrainingMode } from "../training"
 
 test("every sampled expert gets its own place, layers from left to right", () => {
   const { side, at } = blocks(576)
@@ -16,6 +16,21 @@ test("a slot's stream follows its state, and its rate stays in 0..1", () => {
   const f = { live: { prefill_tok_s_mean: 5000 }, slots: [{ state: "prefill" }, { state: "decoding", tok_s: 50 }, { state: "idle" }, { state: "decoding", tok_s: null }] } as unknown as Frame
   expect(streams(f)).toEqual([{ mode: "read", rate: 1 }, { mode: "write", rate: 0.5 }, { mode: "off", rate: 0 }, { mode: "write", rate: 0 }])
   expect(streams({ live: {} } as unknown as Frame)).toEqual([])
+})
+test("a slot that may pick a part of the experts sends that along; one that chooses reads with all of them", () => {
+  const at = (state: string, experts: object) => streams({ live: {}, slots: [{ state, tok_s: 50, experts }] } as unknown as Frame)[0]
+  expect(at("decoding", { kept: 256, of: 512 })).toEqual({ mode: "write", rate: 0.5, keep: 0.5 })
+  expect(at("prefill", { kept: 256, of: 512 }).keep).toBe(0.5)
+  expect([at("prefill", { kept: 256, of: 512, auto: true }).keep, at("decoding", { kept: 256, of: 512, auto: true }).keep]).toEqual([1, 0.5])
+  expect(streams({ live: {}, slots: [{ state: "decoding", tok_s: 50, loras: ["a", "b"] }] } as unknown as Frame)[0]).toEqual({ mode: "write", rate: 0.5, loras: 2 })
+  const k = { least: 7, most: 16, mean: 9 }
+  expect(at("decoding", { kept: 512, of: 512, k })).toEqual({ mode: "write", rate: 0.5, fan: k })
+  expect(at("prefill", { kept: 512, of: 512, k })).toEqual({ mode: "read", rate: 0 })
+})
+test("a share of the experts is the same share of the blocks in every layer", () => {
+  const own = spread(576, 36)
+  for (let l = 0; l < 16; l++) expect([0.25, 0.5, 0.75].map((k) => own.slice(l * 36, l * 36 + 36).filter((v) => v < k).length)).toEqual([9, 18, 27])
+  expect(spread(40, 36).length).toBe(40)
 })
 test("held work stands still, whatever its slot says", () => {
   expect(streams({ live: {}, slots: [{ state: "decoding", tok_s: 50, held: true }] } as unknown as Frame)).toEqual([{ mode: "hold", rate: 0 }])

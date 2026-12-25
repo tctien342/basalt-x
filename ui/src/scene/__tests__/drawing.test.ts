@@ -55,3 +55,15 @@ test("nothing is drawn before the programs are ready, and a broken one leaves th
   try { expect(show(null, { getProgramParameter: () => false }).after).toEqual([]) } finally { console.error = said }
   expect(errors).toBe(1)
 })
+test("the fans of a slot whose words use what they need are drawn on top, and only while it writes", () => {
+  const { gl, drawn } = fakeGl(), canvas = document.createElement("canvas"), make = document.createElement
+  Object.defineProperties(canvas, { clientWidth: { value: 1200 }, clientHeight: { value: 800 }, getContext: { value: () => gl } })
+  document.createElement = (() => ({ getContext: () => ({ canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }) })) as never
+  try {
+    const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, snap: false }), true)!
+    const count = (stream: SceneData["streams"][number]) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [stream], live: true, training: null, asleep: false, filled: 1, waking: false, table: null }); return drawn.length }
+    const plain = count({ mode: "write", rate: 1 }), fan = { least: 7, most: 16 }
+    expect(count({ mode: "write", rate: 1, keep: 0.25, fan })).toBe(plain + 1)
+    expect(count({ mode: "read", rate: 1, fan })).toBeLessThanOrEqual(plain)
+  } finally { document.createElement = make }
+})

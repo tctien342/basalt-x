@@ -22,6 +22,7 @@ import { rests } from "@/scene/feed"
 import { useShow } from "@/scene/show"
 import { FirstRequest, neverAsked } from "./first"
 import { FloatLog } from "./float-log"
+import { SlotExperts } from "./slot-experts"
 import { last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
 import { StageLine, StatusPanel } from "./stage-status"
 import { LossPanel, NamesPanel } from "./training"
@@ -148,6 +149,7 @@ function Slots({ frame, narrow, rest }: { frame: Frame; narrow?: boolean; rest?:
                 <>
                   <p className="flex items-baseline justify-between gap-3 text-sm text-fg-2"><span className="min-w-0 truncate">{s.is_processing ? <>{s.background ? <span title={`${s.background}, ${slotAlias(s, frame)}`}>{s.background}</span> : slotAlias(s, frame)}{isNum(s.generated) && s.generated > 0 ? <span className="num text-fg-3">, {int(s.generated)} tokens</span> : null}</> : <span className="text-fg-3">{s.system ? "For checks and decisions" : used ? "Keeps its last conversation" : "Free"}</span>}</span><span className="num shrink-0 text-xs text-fg-3">{used && (!s.system || s.is_processing) ? `${tokens(used)} of ${tokens(limit)}` : ""}</span></p>
                   <Meter className={cn("mt-2 mb-0.5 h-1", s.system && !s.is_processing && "invisible")} live={s.state === "prefill" && !s.held} total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: s.is_processing && !s.background ? slotBg(i, frame.slots?.[i]?.system) : "bg-fg-3" }]} />
+                  <SlotExperts slot={s} color={slotColor(i, s.system)} />
                 </>
               )}
             </li>
@@ -242,6 +244,7 @@ function Device({ name, model, color, load, used, total, memory, parts, children
 
 function Experts({ frame }: { frame: Frame }) {
   const r = room(frame), map = frame.experts_map
+  const part = (frame.slots ?? []).some((x) => x.is_processing && x.experts && x.experts.kept < x.experts.of)
   if (!r) return null
   const all = r.card0 + r.card1, short = r.total - all
   const parts = [{ label: "Card 0", value: r.card0, className: "bg-gpu0" }, { label: "Card 1", value: r.card1, className: "bg-gpu1" }].filter((x) => x.value > 0)
@@ -249,7 +252,7 @@ function Experts({ frame }: { frame: Frame }) {
     <Panel title="Experts" note={short > 0 ? `${percent(all, r.total)} fit on the cards` : "All fit on the cards"} className="shrink-0">
       <Meter className="h-2" total={Math.max(all, r.total)} label={`Room for ${int(r.card0)} experts on card 0 and ${int(r.card1)} on card 1, of ${int(r.total)}`} parts={parts} />
       <div className="mt-2.5"><Legend items={[...parts.map((x) => ({ ...x, value: int(x.value) })), ...(map?.tier?.includes(2) ? [{ label: "Used from RAM", className: "bg-ram" }] : [])]} /></div>
-      {map?.tier?.length ? <p className="lg:[@media(max-height:64rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more. The plates under them stand for the n-gram table (PLE), lit at the pace of its lookups.</p> : null}
+      {map?.tier?.length ? <p className="lg:[@media(max-height:64rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.{part ? " Dark ones stand for the experts that no running slot may pick: how many, not which." : ""} The plates under them stand for the n-gram table (PLE), lit at the pace of its lookups.</p> : null}
     </Panel>
   )
 }

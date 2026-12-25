@@ -70,7 +70,7 @@ createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictM
 if (!query.has("bare")) {
   const bar = document.createElement("nav"), link = (p: Play, a: At) => `<a style="text-decoration:${p === play && a === at ? "underline" : "none"}" href="?play=${p}&at=${a}&theme=${query.get("theme") ?? "dark"}">${p} ${a}</a>`
   bar.style.cssText = "position:fixed;z-index:99;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;gap:2px 12px;padding:4px 10px;font-size:12px;background:var(--surface);border-top:1px solid var(--line)"
-  bar.innerHTML = [link("idle", "run"), link("chat", "run"), ...(["lora", "pack"] as const).flatMap((p) => (["start", "run", "late", "end", "failed", "stopped"] as const).map((a) => link(p, a))),
+  bar.innerHTML = [link("idle", "run"), link("chat", "run"), ...(["run", "start", "late", "paused", "back", "cycle"] as const).map((a) => link("experts", a)), ...(["lora", "pack"] as const).flatMap((p) => (["start", "run", "late", "end", "failed", "stopped"] as const).map((a) => link(p, a))),
     ...(["run", "cycle", "paused", "back"] as const).map((a) => link("beside", a))].join("")
   const said = document.createElement("b")
   bar.append(said); document.body.append(bar)

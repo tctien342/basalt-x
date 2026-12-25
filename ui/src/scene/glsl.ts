@@ -34,6 +34,8 @@ export const blockVs = (moods: boolean): string => withMoods(BLOCK_VS, moods), b
 const BLOCK_VS = `${COMMON}
 layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec3 at; layout(location=3) in vec4 look;   // colour, heat
 layout(location=4) in vec3 up;   // of a plate: where it looks
+layout(location=5) in float own;   // of a block: its turn among those a slot keeps
+uniform vec3 uKeep[N];   // slot: the share of the blocks it may pick, before and behind the light that chooses, and where that light is
 uniform vec3 uHalf; uniform float uLive;
 uniform float uBowl;   // 1: the plates of the n-gram table
 out vec3 vl, vn, vw; flat out vec3 vk; flat out vec4 vc; flat out vec4 vg;
@@ -42,10 +44,17 @@ uniform vec3 uSweep; uniform float uDim, uBreath, uFull; flat out vec3 vs;   // 
 #endif
 void main() {
   // the wave of each slot at work: a steep front and a longer tail, layer after layer; what it reaches swells and takes its colour
-  float x = at.x / ${f(LENGTH)} + .5, sum = 0., top = 0.; vec3 tint = vec3(0.);
+  float x = at.x / ${f(LENGTH)} + .5, sum = 0., top = 0., work = 0., held = 0.; vec3 tint = vec3(0.);
   for (int i = 0; i < N; i++) {
     if (uSlot[i].y < .004) continue;
     float d = x - fract(uSlot[i].x + float(i) * .27) * 1.8 + .4, g = exp(-d * d * (d > 0. ? 420. : 90.)) * uSlot[i].y;
+    if (min(uKeep[i].x, uKeep[i].y) < .999) {
+      // a slot that may not pick this block passes it by; the light that chooses goes from layer to layer and shines on what stays
+      float turn = fract(own + float(i) * .618), was = step(turn, uKeep[i].x), is = step(turn, uKeep[i].y), late = (uKeep[i].z - x) * 9.;
+      float on = mix(was, is, clamp(late, 0., 1.)), front = exp(-late * late) * step(uKeep[i].z, 1.12) * uSlot[i].y;
+      g = g * on + front * (.35 + .65 * is); held = max(held, on * uSlot[i].y);
+    } else held = max(held, uSlot[i].y);
+    work = max(work, uSlot[i].y);
     sum += g; top = max(top, g); tint += g * uHue[i];
   }
   vec3 home = at;
@@ -60,7 +69,9 @@ void main() {
   vs = vec3(dim, solid, along);
 #endif
   float t = pass(home); sum += t; top = max(top, t); tint += t * uLearn;
-  vec3 off = corner * uHalf * (1. + .38 * top), n = normal;
+  // what no slot at work may pick draws back
+  float stay = work > .004 ? mix(1., held / work, min(1., work * 2.)) : 1.;
+  vec3 off = corner * uHalf * (1. + .38 * top) * (.62 + .38 * stay), n = normal;
   if (uBowl > .5) {
     // turned about the upright line too, so that its sides follow its ring
     vec3 k = normalize(vec3(-at.z * 1.85, 1e-4, at.x)); k = normalize(k - up * dot(k, up)); mat3 m = mat3(k, up, cross(k, up)); off = m * off; n = m * n;
@@ -69,7 +80,7 @@ void main() {
   if (dot(n, uEye - w) < 0.) { gl_Position = OUT; return; }   // a face that looks away is not drawn at all
   gl_Position = clip(screen(v), v.z); vl = corner; vn = n; vk = normal; vw = w;
   vec3 c = look.rgb; c = mix(vec3(dot(c, vec3(.33))), c, (.2 + .8 * uLive) * (1. - .6 * dim));
-  float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * dim);
+  float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * dim) * (.12 + .88 * stay);
   vc = vec4(c, heat); vg = vec4(tint / max(sum, 1e-3), top);
 }`
 const BLOCK_FS = `${HEAD}in vec3 vl, vn, vw; flat in vec3 vk; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight, uGlow; uniform vec3 uEye;
@@ -101,7 +112,9 @@ export const WIND_VS = `${COMMON}
 layout(location=0) in vec2 q; layout(location=1) in vec4 seed; layout(location=2) in vec3 fly;
 // q: side, place along the strand; seed: slot, lane in the pipe, chance; fly: how far its head is, its length, its breadth
 uniform vec3 uGust[6]; uniform float uWidth, uTime;
-out vec2 vq; out vec4 vc;
+uniform vec3 uAir[N];   // slot: the share of the experts it may pick, how much the number a word uses moves, how many adapters it has
+uniform vec3 uThread[${SLOTS * 3}];   // slot: the colours of its first three adapters
+out vec2 vq; out vec4 vc; out float vp; flat out float vm; flat out vec3 t1, t2, t3;
 float pipe(float x) { return smoothstep(-19., -6., x) * (1. - smoothstep(6., 21., x)); }
 vec3 path(float u) {
   float x = mix(-25., 25., u), in_ = pipe(x), out_ = 1. - in_, g = seed.w * 6.283;
@@ -114,14 +127,32 @@ void main() {
   int i = int(seed.x); float u = clamp(fly.x - fly.y * (1. - q.y), 0., 1.);
   vec3 w = path(u), v = view(w), v2 = view(path(u + .004)); vec2 p = screen(v), d = screen(v2) - p;
   d /= max(length(d), .001);
-  float wide = uWidth * fly.z * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4);
+  // a word that uses more experts is a swelling in the strand
+  float bead = .5 + .5 * sin(w.x * 1.3 - uTime * 2.6 + seed.w * 40.); bead *= bead * bead;
+  float wide = uWidth * fly.z * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4) * (1. + uAir[i].y * (2.6 * bead - .45)) * (1. + .9 * min(1., uAir[i].z));
   gl_Position = fly.y > 0. && v.z > 2. ? clip(p + vec2(-d.y, d.x) * q.x * wide * 3., v.z) : OUT;
   // most strands have the slot's colour; some pick up the others
   vec3 c = mix(uHue[i], uGust[int(seed.w * 5.99)], fract(seed.w * 13.) > .6 ? .7 : .08);
-  vq = q; vc = vec4(c, smoothstep(0., .1, u) * (1. - smoothstep(.85, 1., u)) * (.45 + .55 * fract(seed.w * 3.3)) * mix(1., .7, pipe(w.x)));
+  // adapters: the strand is a braid, a thread in the slot's colour and one more for each of them
+  vm = uAir[i].z; vp = w.x * 1.5 - uTime * 1.1 + seed.w * 30.; t1 = uThread[i * 3]; t2 = uThread[i * 3 + 1]; t3 = uThread[i * 3 + 2];
+  c = mix(c, uHue[i], min(1., vm));
+  // what the slot may not pick is stopped at the mouth, and flares there
+  float cut = smoothstep(uAir[i].x - .02, uAir[i].x + .02, fract(seed.w * 5.37)), gate = w.x + 6.2;
+  float air = (1. - cut * smoothstep(-.4, .5, gate)) * (1. + cut * 2. * exp(-gate * gate * 5.)) * (1. + .5 * uAir[i].y * bead);
+  vq = q; vc = vec4(c, air * smoothstep(0., .1, u) * (1. - smoothstep(.85, 1., u)) * (.45 + .55 * fract(seed.w * 3.3)) * mix(1., .7, pipe(w.x)));
 }`
-export const WIND_FS = `${HEAD} in vec2 vq; in vec4 vc; out vec4 o; uniform float uLight;
+export const WIND_FS = `${HEAD} in vec2 vq; in vec4 vc; in float vp; flat in float vm; flat in vec3 t1, t2, t3; out vec4 o; uniform float uLight;
 void main() {
+  if (vm > .02) {
+    // threads that wind around each other: the one in front is the brighter
+    vec3 sum = vec3(0.); float all = 0., ends = smoothstep(0., .5, vq.y) * (1. - smoothstep(.8, 1., vq.y)), side = 1. - vq.x * vq.x;
+    for (int k = 0; k < 4; k++) {
+      float there = k == 0 ? 1. : clamp(vm - float(k) + 1., 0., 1.); if (there < .01) break;
+      float turn = vp + 6.2832 * float(k) / (vm + 1.), d = vq.x - sin(turn) * .52, thread = (exp(-d * d * 110.) + exp(-d * d * 14.) * .2 * (1. - uLight * .5)) * (.7 + .3 * cos(turn)) * there;
+      sum += (k == 0 ? vc.rgb : k == 1 ? t1 : k == 2 ? t2 : t3) * thread; all += thread;
+    }
+    float a = min(all, 1.) * ends * side * vc.a * 1.25; o = vec4(sum / max(all, .001) * a, a * uLight); return;
+  }
   float x = abs(vq.x), t = vq.y, taper = smoothstep(0., .6, t) * (1. - smoothstep(.75, 1., t));
   float core = exp(-x * x * 40.), glow = exp(-x * x * 6.) * .4 * (1. - uLight * .5), a = (core + glow) * taper * vc.a;
   o = vec4(mix(vc.rgb, vec3(1.), core * .25 * (1. - uLight)) * a, a * uLight);

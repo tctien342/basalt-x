@@ -65,6 +65,19 @@ def choices() -> list[dict]:
             *({"value": r["id"], "label": r["name"], "help": r["about"]} for r in (LIBRARY.rows() if LIBRARY is not None else ()) if r["id"] not in AUTO)]
 
 
+def shown(mode: str | None) -> dict | None:
+    """What a slot at work says of its experts; None with the whole model. `kept`: how many a layer, on average over the layers of a list."""
+    if mode in (None, FULL) or LIBRARY is None:
+        return None
+    if mode in AUTO:
+        return {"name": "Auto", "auto": True, "kept": AUTO[mode], "of": LIBRARY.experts}
+    try:
+        row = LIBRARY._entry(mode)[3]
+    except (KeyError, ValueError, OSError):
+        return None
+    return {"name": row["name"], "auto": False, "kept": round(row["kept"] / LIBRARY.layers), "of": LIBRARY.experts}
+
+
 def for_decision(mode: str | None) -> dict:
     """The sampling part of a decision under an alias with `mode`: its answer is the prompt's last row, which `auto` reads with all experts."""
     return with_digest({"expert_mode": None if mode in AUTO else mode})

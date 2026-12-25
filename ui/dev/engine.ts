@@ -2,7 +2,7 @@
  * An engine and a trainer made up for the development page: every answer the Overview reads, as the server would send it,
  * as a function of the seconds since the page was opened. Nothing here is a measurement.
  */
-export type Play = "idle" | "chat" | "lora" | "pack" | "beside"
+export type Play = "idle" | "chat" | "experts" | "lora" | "pack" | "beside"
 /** Where in the run the page opens. `cycle`: beside a chat, card 1 goes to the training and back, again and again. */
 export type At = "start" | "run" | "late" | "paused" | "back" | "cycle" | "end" | "failed" | "stopped"
 
@@ -43,7 +43,16 @@ export function world(play: Play, at: At, t: number) {
   }
   const detail = { ...job, config: { batch_tokens: 1024, grad_accum: 4 }, data: null, prompts: [], versions: [], log_tail: [], metrics, trainer: loading ? { phase: "loading" } : { phase: "training", ...progress, total_steps: total, ...(pack ? { names: { all: names.length, learnt, missed: [], weak: names.filter((n) => n.weak).map((n) => n.name), each: names } } : {}) } }
 
-  const asleep = (play === "lora" || play === "pack") && !over, busy = play === "chat" || (play === "beside" && !over)
+  const asleep = (play === "lora" || play === "pack") && !over, busy = play === "chat" || play === "experts" || (play === "beside" && !over)
+  // five slots: a list, Auto, Auto that grows, a word that uses what it needs, and two LoRA adapters
+  const round = (t + 3) % 24, kinds = [{ name: "Coding", kept: 256, of: 512 }, { name: "Auto", auto: true, kept: 256, of: 512 }, { name: "Auto", auto: true, kept: Math.min(384, 128 + 32 * Math.floor(Math.max(0, round - 6) / 2.5)), of: 512, least: 128, most: 512 },
+    { kept: 512, of: 512, k: { least: 7, most: 16, mean: 9.2 + 1.6 * Math.sin(t / 2) } }]
+  const alone = ["start", "late", "paused", "back", "cycle"].indexOf(at)   // `at` one of these: only that slot works
+  const other = (i: number) => {
+    if (alone >= 0 && alone !== i) return { id: i, n_ctx: 131072, is_processing: false, state: "idle", ctx_used: 0 }
+    const reads = (i === 1 || i === 2) && round < 6
+    return { id: i, n_ctx: 131072, is_processing: true, state: reads ? "prefill" : "decoding", model: ["code-lead", "assistant", "coordinator", "flash-next", "story-teller"][i], tok_s: reads ? null : 38 + 3 * i, generated: reads ? null : Math.floor(t * 38), prompt_tokens: 24000, prefill_done: reads ? 4000 * round : 24000, ctx_used: 24000, experts: kinds[i], loras: i === 4 ? ["old-letters", "vietnamese-natural-3"] : [] }
+  }
   const slot = (i: number) => {
     const on = play === "chat" ? i < 2 : busy && i === 0, reads = play === "chat" && i === 1
     return { id: i, n_ctx: 131072, is_processing: on, state: on ? (reads ? "prefill" : "decoding") : "idle", model: "flash-next", tok_s: on && !reads ? 71 + 4 * Math.sin(t) : null, generated: on && !reads ? Math.floor(t * 71) : null, prompt_tokens: 24000, prefill_done: reads ? (t * 2300) % 24000 : 24000, ctx_used: on ? 38000 : i === 2 ? 12400 : 0 }
@@ -54,7 +63,7 @@ export function world(play: Play, at: At, t: number) {
   const frame = {
     engine: { model: "flash-next", expert_slots: 10703, expert_slots_primary: 4676, expert_total: 10240, conversation_cache_mib: 32768 },
     live: { state: asleep ? "asleep" : busy ? "generating" : "idle", tok_s: rate, prefill_tok_s_mean: play === "chat" ? 2300 : 0, slots: { active: play === "chat" ? 2 : busy ? 1 : 0, total: 4 }, queued: 0 },
-    slots: [0, 1, 2, 3].map(slot), gaps: null, totals: { prompt: 41_000_000, reused: 37_300_000 },
+    slots: play === "experts" ? [0, 1, 2, 3, 4].map(other) : [0, 1, 2, 3].map(slot), gaps: null, totals: { prompt: 41_000_000, reused: 37_300_000 },
     requests: Array.from({ length: 9 }, (_, i) => ({ id: `r${i}`, model: "flash-next", prompt_tokens: 24000 + i * 3100, reused: 21000 + i * 2900, prompt_ms: 1500, output_tokens: 700 + i * 90, decode_tok_s: 78 - i, ttft_s: 1.2, time: Date.now() / 1000 - 700 - i * 340 })),
     experts_map: { total: 10240, tier, routed: Array(count).fill(90), recent: Array.from({ length: count }, (_, i) => (asleep ? 0 : noise(i + 40 + (busy ? Math.floor(t / 3) : 0)) ** 2)) },
     table_rows: { held: 3_300_000, room: 7_864_320, bytes: 297_000_000, ssd_share: busy ? 0.12 : null },

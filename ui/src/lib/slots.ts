@@ -8,3 +8,6 @@ export const slotKey = (i: number, system = false): string => (system ? SYSTEM_K
 export const slotBg = (i: number, system = false): string => (system ? "bg-sys" : BG[i % BG.length])
 export const slotColor = (i: number, system = false): string => `var(--${slotKey(i, system)})`
 export const slotName = (i: number, system = false): string => (system ? "System" : `Slot ${i + 1}`)
+/** The colours of a slot's LoRA adapters, in its wind: far from the slot's own and from each other. */
+const THREADS = [["s1", "s3", "s2"], ["s0", "s3", "s2"], ["s3", "s1", "s0"], ["s2", "s1", "s0"], ["s3", "s0", "s1"], ["s2", "s0", "s4"]]
+export const threadKey = (i: number, n: number): string => THREADS[i % THREADS.length][n % 3]

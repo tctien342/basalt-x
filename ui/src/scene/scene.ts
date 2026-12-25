@@ -10,6 +10,11 @@
  * are empty frames, and as it is loaded each block comes down into its own. When the engine is up a light runs through all of it once.
  * Under the pipe stands a bowl of plates, the n-gram table (PLE). While a slot is at work its lookups light up plates in its colour, and each
  * shoots a beam into a block, which flashes. The pace follows the speed; which plate and which block it is, is not measured.
+ * A slot that may pick a part of the experts only lights that part of the blocks, and what no slot at work may pick draws back into the dark.
+ * With `auto` it reads with all of them; then a light goes through the layers and chooses, and again whenever their number changes. Where a
+ * token uses as many experts as it needs, it is a fan of so many rays from above into one layer; those past ten are white and in the last layers only.
+ * The wind tells it too: strands the slot may not pick end at the mouth, a word that uses more is a swelling in its strand, and with LoRA
+ * adapters a strand is a braid: a thread in the slot's colour and one for each adapter. How many it is comes from the engine, which blocks they are does not.
  *
  * Training has a picture of its own, and the experts, which are not trained, are dark glass in it:
  * - a LoRA: its two small matrices wind around the pipe as a double coil of glass, lit as far as the steps are made. A light runs
@@ -20,10 +25,10 @@
  *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
 import { BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, SLOTS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
-import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, waves, type Training, type V3 } from "./training"
-import { SLOT_KEYS, SYSTEM_KEY, slotKey } from "@/lib/slots"
+import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, spread, waves, type Training, type V3 } from "./training"
+import { SLOT_KEYS, SYSTEM_KEY, slotKey, threadKey } from "@/lib/slots"
 
-export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number; /** The slot of the engine's own decisions: its colour, and a beat through the bowl while it decides. */ system?: boolean }
+export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number; /** The slot of the engine's own decisions: its colour, and a beat through the bowl while it decides. */ system?: boolean; /** 0..1, the share of the experts it may pick. */ keep?: number; /** A token uses between `least` and `most` experts, `mean` lately. */ fan?: { least: number; most: number; mean?: number | null }; /** How many LoRA adapters it runs with. */ loras?: number }
 export interface SceneData {
   tier: readonly number[]; heat: readonly number[]; streams: readonly Stream[]; live: boolean; training: Training | null
   /** The engine sleeps, also for a training: its blocks are dark glass. */
@@ -41,6 +46,7 @@ export interface Scene { update(d: SceneData): void; theme(): void; destroy(): v
 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
 const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
+const RAYS = 96, OWN_K = 10, WIDE_FROM = 2 / 3   // rays of the fans; how many experts the model itself uses; the share of the layers in front of those that may use more
 const BOLTS = 64, BOLT = 10, PLATES = plates().length
 const COIL = 240, FLOOR = -SIDE / 2 - 1.9   // pieces of a coil; the height of the floor
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
@@ -112,8 +118,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const strip = (pieces: number) => buffer(new Float32Array(Array.from({ length: pieces + 1 }, (_, i) => [-1, i / pieces, 1, i / pieces]).flat()))
 
   // glass has to be drawn from far to near; seen from the left and above that is the last expert first
-  const box = buffer(cube()), blockAt = buffer(), blockState = buffer()
-  const blockVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(blockAt, 2, 3, 1); attr(blockState, 3, 4, 1) })
+  const box = buffer(cube()), blockAt = buffer(), blockState = buffer(), blockOwn = buffer()
+  const blockVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(blockAt, 2, 3, 1); attr(blockState, 3, 4, 1); attr(blockOwn, 5, 1, 1) })
 
   let rnd = 7
   const random = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647
@@ -136,6 +142,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const bolts = new Float32Array(BOLTS * BOLT), boltFrom = new Int16Array(BOLTS), boltAt = buffer(), asks = new Float32Array(SLOTS), rings: { r: number; speed: number; strong: number; hue: number[] }[] = [], QUIET = new Float32Array(SLOTS * 2)
   const boltVao = vao(() => { attr(ribbon, 0, 2, 0); attr(boltAt, 1, 4, 1, 40); attr(boltAt, 2, 3, 1, 40, 16); attr(boltAt, 3, 3, 1, 40, 28) })
   let nextBolt = 0, sinceWave = 0, waveSlot = 0
+  const fans = new Float32Array(RAYS * BOLT), fanAt = buffer(), burst = new Float32Array(SLOTS), keep = new Float32Array(SLOTS * 3).fill(1), air = new Float32Array(SLOTS * 3).map((_, i) => (i % 3 ? 0 : 1.1))
+  const fanVao = vao(() => { attr(ribbon, 0, 2, 0); attr(fanAt, 1, 4, 1, 40); attr(fanAt, 2, 3, 1, 40, 16); attr(fanAt, 3, 3, 1, 40, 28) })
+  let nextRay = 0, own: number[] = []   // each block's turn among those a slot keeps
 
   // the haze: what shines is drawn small, blurred twice and laid over the picture. Two sheets of a quarter, two of an eighth
   const sheets = Array.from({ length: 4 }, () => ({ tex: gl.createTexture(), to: gl.createFramebuffer(), w: 0, h: 0 }))
@@ -147,7 +156,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   })
 
   let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, table: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
-  let colours: Record<string, V3> = {}, light = false, hues: number[] = [], beat = 0
+  let colours: Record<string, V3> = {}, light = false, hues: number[] = [], threads: number[] = [], beat = 0
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
   let full = -1, sweep: V3 = [0, 0, 26], ready = -1   // how much is in place, the light that goes along, since when it is up
@@ -159,7 +168,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const nameOf = new Int16Array(PLATES).fill(-1)   // the name of each plate
   let yaw = 0, pitch = 0, toYaw = 0, toPitch = 0
 
-  const paint = () => { hues = Array.from({ length: SLOTS }, (_, i) => colours[slotKey(i, data.streams[i]?.system)] ?? [0, 0, 0]).flat() }
+  const paint = () => { threads = Array.from({ length: SLOTS }, (_, i) => [0, 1, 2].flatMap((n) => colours[threadKey(i, n)] ?? [0, 0, 0])).flat(); hues = Array.from({ length: SLOTS }, (_, i) => colours[slotKey(i, data.streams[i]?.system)] ?? [0, 0, 0]).flat() }
   const theme = () => {
     const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!, css = getComputedStyle(canvas)
     c.canvas.width = c.canvas.height = 1
@@ -258,6 +267,42 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     seat.forEach((id, i) => names.set(where[id], i * 5))
   }
 
+  /** What each slot may pick: a new number goes through the layers behind a light. */
+  function choose(dt: number) {
+    const soon = still ? 1 : 1 - Math.exp(-dt * 1.6)
+    for (let i = 0; i < SLOTS; i++) {
+      const s = data.streams[i], k = i * 3, to = s && s.mode !== "off" ? s.keep ?? (s.mode === "hold" ? keep[k + 1] : 1) : keep[k + 1]
+      keep[k + 2] = Math.min(2, keep[k + 2] + dt * 0.95)
+      if (still || pulse[i * 2 + 1] < 0.02) { keep[k] = keep[k + 1] = to; keep[k + 2] = 2 }   // nobody sees it: it is simply so
+      else if (Math.abs(to - keep[k + 1]) > 0.004 && keep[k + 2] > 1.15) { keep[k] = keep[k + 1]; keep[k + 1] = to; keep[k + 2] = -0.1 }
+      // a slot that has ended keeps the look of its last strands
+      if (s && s.mode !== "off") [keep[k + 1] > 0.999 ? 1.1 : keep[k + 1], s.fan ? 1 : 0, Math.min(3, s.loras ?? 0)].forEach((v, n) => { air[k + n] += (v - air[k + n]) * soon })
+    }
+  }
+  /** Tokens that use as many experts as they need, one at a time: a fan of rays from a point over a layer into its blocks. */
+  function fan(dt: number) {
+    if (still) { fans.fill(0); nextRay = 0 }
+    for (let i = 0; i < RAYS; i++) { const k = i * BOLT + 3; if (fans[k]) { fans[k] += dt * 1.2; if (fans[k] >= 1) fans[k] = 0 } }
+    const each = side * side, layers = Math.floor(count / each)
+    for (let i = 0; i < SLOTS; i++) {
+      const s = data.streams[i], f = data.live && s?.mode === "write" ? s.fan : undefined
+      if (!f || !layers) { burst[i] = 0; continue }
+      burst[i] = still ? 1 : burst[i] + dt * (1 + 1.6 * s!.rate)
+      for (; burst[i] >= 1; burst[i]--) {
+        const layer = Math.floor(random() * layers), wide = layer / layers >= WIDE_FROM, top = wide ? f.most : Math.min(f.most, OWN_K)
+        // around the mean it tells, or anywhere between the bounds when it tells none
+        const many = Math.round(Math.max(f.least, Math.min(top, f.mean ? f.mean + (random() + random() - 1) * 3 + (wide ? 1.5 : -0.5) : f.least + random() * (top - f.least))))
+        const mine = Array.from({ length: each }, (_, n) => layer * each + n).filter((b) => (own[b] + i * 0.618) % 1 < keep[i * 3 + 1]), hue = hues.slice(i * 3, i * 3 + 3)
+        for (let n = 0; n < many && mine.length; n++) {
+          const b = mine.splice(Math.floor(random() * mine.length), 1)[0], c = n < OWN_K ? hue : colours.fg
+          fans.set([at[b][0], SIDE / 2 + 1.5, 0, still ? 0.25 : 0.001, ...at[b], ...c], nextRay * BOLT)
+          nextRay = (nextRay + 1) % RAYS
+          state.set([...c.map((v) => v + (1 - v) * 0.35), 1.5], (count - 1 - b) * 4)
+        }
+      }
+    }
+  }
+
   function draw(now: number) {
     if (!built()) { if (still && stage === "building") { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw) } return }
     const dt = Math.min(0.05, (now - last) / 1000 || 0), to = layout(), w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(PIXELS / (w * h || 1)))
@@ -330,7 +375,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       for (let n = 0; n < 3; n++) state[k + n] = fresh ? c[n] : state[k + n] + (c[n] - state[k + n]) * slow
       state[k + 3] = Math.max(0, state[k + 3]) + ((data.heat[i] ?? 0) - Math.max(0, state[k + 3])) * slow
     }
+    choose(dt)
     look(dt, p)
+    fan(dt)
     gl.bindBuffer(gl.ARRAY_BUFFER, blockState); gl.bufferData(gl.ARRAY_BUFFER, state, gl.DYNAMIC_DRAW)
     gl.bindBuffer(gl.ARRAY_BUFFER, nameAt); gl.bufferData(gl.ARRAY_BUFFER, names, gl.DYNAMIC_DRAW)
 
@@ -342,7 +389,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.useProgram(g.p)
       gl.uniform3fv(g.u("uEye"), eye); gl.uniform3fv(g.u("uRight"), right); gl.uniform3fv(g.u("uUp"), up); gl.uniform3fv(g.u("uFwd"), fwd)
       gl.uniform2f(g.u("uCentre"), cx, cy); gl.uniform2f(g.u("uSize"), w, h); gl.uniform1f(g.u("uFocal"), focal)
-      gl.uniform1f(g.u("uLight"), light ? 1 : 0); gl.uniform2fv(g.u("uSlot"), pulse); gl.uniform3fv(g.u("uHue"), hues)
+      gl.uniform1f(g.u("uLight"), light ? 1 : 0); gl.uniform2fv(g.u("uSlot"), pulse); gl.uniform3fv(g.u("uKeep"), keep); gl.uniform3fv(g.u("uHue"), hues)
       gl.uniform3f(g.u("uPass"), p.at, strength * inside, p.way); gl.uniform3fv(g.u("uLearn"), learnt); gl.uniform3fv(g.u("uBand"), band)
       gl.uniform1f(g.u("uGlow"), glowing)
     }
@@ -409,11 +456,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     glow(); drawRays()
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
     glow()
-    if (bolts.some((v, i) => i % BOLT === 3 && v > 0) && coiled < 0.5) {
+    for (const [rays, to, from, many] of [[bolts, boltAt, boltVao, BOLTS], [fans, fanAt, fanVao, RAYS]] as const) {
+      if (coiled >= 0.5 || !rays.some((v, i) => i % BOLT === 3 && v > 0)) continue
       bind(bolt)
       gl.uniform1f(bolt.u("uWidth"), light ? 1.8 : 2.2)
-      gl.bindBuffer(gl.ARRAY_BUFFER, boltAt); gl.bufferData(gl.ARRAY_BUFFER, bolts, gl.DYNAMIC_DRAW)
-      gl.bindVertexArray(boltVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, BOLTS)
+      gl.bindBuffer(gl.ARRAY_BUFFER, to); gl.bufferData(gl.ARRAY_BUFFER, rays, gl.DYNAMIC_DRAW)
+      gl.bindVertexArray(from); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
     }
     if (shown > 0.01) {
       gl.useProgram(haze.p); gl.uniform1f(haze.u("uLight"), light ? 1 : 0); gl.uniform1i(haze.u("uFrom"), 0); gl.uniform1i(haze.u("uWide"), 1)
@@ -431,7 +479,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     }
     if (!fly.some((v, i) => i % 3 === 1 && v > 0)) return   // no strand is under way
     bind(wind)
-    gl.uniform1f(wind.u("uWidth"), light ? 1.8 : 2.2); gl.uniform1f(wind.u("uTime"), time)
+    gl.uniform1f(wind.u("uWidth"), light ? 1.8 : 2.2); gl.uniform1f(wind.u("uTime"), time); gl.uniform3fv(wind.u("uAir"), air); gl.uniform3fv(wind.u("uThread"), threads)
     gl.uniform3fv(wind.u("uGust"), ["s0", "s1", "s2", "s3", "gpu0", "gpu1"].flatMap((n) => colours[n]))
     gl.bindBuffer(gl.ARRAY_BUFFER, flyAt); gl.bufferData(gl.ARRAY_BUFFER, fly, gl.DYNAMIC_DRAW)
     gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, SLOTS * STRANDS)
@@ -468,6 +516,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
         count = d.tier.length; const b = blocks(count); side = b.side; at = b.at
         state = new Float32Array(count * 4).fill(-1)
         gl.bindBuffer(gl.ARRAY_BUFFER, blockAt); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...b.at].reverse().flat()), gl.STATIC_DRAW)
+        // every layer has the turns 0..1 spread evenly over its blocks, so that a slot keeps its share in each
+        own = spread(count, side * side); gl.bindBuffer(gl.ARRAY_BUFFER, blockOwn); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...own].reverse()), gl.STATIC_DRAW)
       }
       if (t) {
         kept = t; setNames(t.names)

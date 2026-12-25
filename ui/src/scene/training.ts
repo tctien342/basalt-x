@@ -30,6 +30,14 @@ export function blocks(n: number): { side: number; at: V3[] } {
   return { side, at: Array.from({ length: n }, (_, i): V3 => [layerX(Math.min(LAYERS - 1, Math.floor(i / (side * side)))), (mid - (Math.floor(i / side) % side)) * step, ((i % side) - mid) * step]) }
 }
 
+/** Each block's turn, 0..1, spread evenly over the blocks of its layer in an order that looks like none: a share `k` of a layer is those below `k`. */
+export function spread(n: number, each: number): number[] {
+  const key = (i: number) => { const v = Math.sin(i * 127.1 + 11.7) * 43758.5453; return v - Math.floor(v) }
+  const out = new Array<number>(n)
+  for (let from = 0; from < n; from += each) Array.from({ length: Math.min(each, n - from) }, (_, i) => from + i).sort((a, b) => key(a) - key(b)).forEach((b, i, all) => { out[b] = (i + 0.5) / all.length })
+  return out
+}
+
 /** The n-gram table (PLE): plates in rings on a shallow bowl under the pipe, open in the middle. */
 export const BOWL = { x: 6.8, z: 5, bottom: -SIDE / 2 - 3.3, deep: 1.6, rings: 12, hole: 0.25 } as const
 // each ring: its share of the radius, how many plates, and the angle at equal pieces of the way around (an ellipse has no equal angles)

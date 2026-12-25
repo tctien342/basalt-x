@@ -248,7 +248,24 @@ export interface Metrics {
 /* ---------- /slots ---------- */
 
 /** One scheduler slot row (logical context, not the physical KV pool). */
+/** Which experts a slot at work may pick, and how many a token uses. Absent: all of them, ten a token. */
+export interface SlotExperts {
+  name?: string
+  /** Chosen from the prompt, once it is read. */
+  auto?: boolean
+  /** How many of a layer's experts it may pick, now. */
+  kept: number
+  of: number
+  /** The bounds between which `kept` moves while it writes. */
+  least?: number
+  most?: number
+  /** How many experts one token uses, when that follows the token: the bounds, and the mean lately. */
+  k?: { least: number; most: number; mean?: number | null } | null
+}
 export interface SlotRow {
+  experts?: SlotExperts | null
+  /** The LoRA adapters it runs with. */
+  loras?: string[] | null
   id?: number
   n_ctx?: number
   is_processing?: boolean

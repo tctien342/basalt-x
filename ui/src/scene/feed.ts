@@ -23,11 +23,15 @@ export function places(map: { tier?: number[]; routed?: number[] } | null | unde
 
 /** What each slot sends through the picture. The rates are full at what one slot reaches on a good day. */
 export function streams(f: Frame): Stream[] {
-  return (f.slots ?? []).map((s) => {
+  return (f.slots ?? []).map((s): Stream => {
+    const x = s.experts, writes = s.state === "decoding"
+    // chosen from the prompt: that is read with all of them
+    const own = x && x.of > 0 ? { ...(x.kept < x.of ? { keep: x.auto && !writes ? 1 : x.kept / x.of } : {}), ...(x.k && writes ? { fan: x.k } : {}) } : {}
+    const more = { ...own, ...(s.loras?.length ? { loras: s.loras.length } : {}) }
     if (s.held) return { mode: "hold", rate: 0 }
     if (s.system) return { mode: s.is_processing ? "read" : "off", rate: s.is_processing ? 1 : 0, system: true }
-    if (s.state === "prefill") return { mode: "read", rate: Math.min(1, (readSpeed(f) ?? 0) / 2500) }
-    if (s.state === "decoding") return { mode: "write", rate: Math.min(1, (s.tok_s ?? 0) / 100) }
+    if (s.state === "prefill") return { mode: "read", rate: Math.min(1, (readSpeed(f) ?? 0) / 2500), ...more }
+    if (s.state === "decoding") return { mode: "write", rate: Math.min(1, (s.tok_s ?? 0) / 100), ...more }
     return { mode: "off", rate: 0 }
   })
 }

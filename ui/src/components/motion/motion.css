@@ -109,3 +109,8 @@ html[data-hidden] *, html[data-hidden] ::before, html[data-hidden] ::after { ani
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* a slot with LoRA adapters: a bar of many colours that runs */
+@keyframes lora-wind { to { background-position: -200% 0; } }
+.lora-wind { background: linear-gradient(90deg, var(--own), var(--s1), var(--s2), var(--s3), var(--own)) 0 0 / 200% 100%; animation: lora-wind 4s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .lora-wind { animation: none; } }
