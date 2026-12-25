@@ -5,7 +5,7 @@ import { url } from "@/api/endpoints"
 import { changed, openPage } from "@/features/script/open"
 import { getChat, setChat, type ChatV1 } from "@/lib/storage"
 import { chatStatus, type Phase, type Status } from "./status"
-import { errText, follow, http, INVERSE, isObj, needsYes, openNote, runTool, SETTINGS, toolContent, TOOLS, webTools, WRITES, type Change, type Obj } from "./tools"
+import { errText, follow, http, INVERSE, isObj, keep as only, needsYes, openNote, runTool, SETTINGS, toolContent, TOOLS, webTools, WRITES, type Change, type Obj } from "./tools"
 import { STRANGERS } from "./web"
 import type { Answer, Question } from "./ask"
 import { HELD_BACK, screen, type Screened } from "./screen"
@@ -523,7 +523,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
       const back = inverse ? SETTINGS[inverse] : undefined
       if (!old && typeof batch !== "string" && !back) return
       const r = old ? await http(`/v1/lora/${encodeURIComponent(String(result.id))}/set`, old)
-        : await http(back ? back.path : "/notes/undo", back ? {} : { batch })
+        : await http(back ? back.path : "/notes/undo", back ? {} : { batch, ...only(parse(call?.function.arguments ?? ""), ["space"]) })
       if (!r.ok) throw new Error(errText(r.data) || `HTTP ${r.status}`)
       // other bits are converted back first: wait for that
       const end = old && r.status === 202 ? await follow(r.data) : undefined

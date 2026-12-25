@@ -265,12 +265,12 @@ class ServicePrompt:
             messages = self._context_echo(messages, keys, prepared)
         prefs = ""
         try:
-            row = self.notes.conv_get(keys) if keys else None
-            rev, block = (row["rev"], self.notes.global_at(row["rev"])) if row else self.notes.global_rev()
+            row = self.note_store().conv_get(keys) if keys else None
+            rev, block = (row["rev"], self.note_store().global_at(row["rev"])) if row else self.note_store().global_rev()
             if keys:
-                self.notes.conv_put(keys[-1], rev)
+                self.note_store().conv_put(keys[-1], rev)
             if self.dialect.own_part_before:                 # else they stay in front of the data, one block
-                prefs, block = self.notes.parts(block)
+                prefs, block = self.note_store().parts(block)
                 if row:
                     messages = self._with_notices(messages, keys, rev, data)
         except sqlite3.Error as exc:
@@ -288,14 +288,14 @@ class ServicePrompt:
         after it is found again; behind a tool's result, not in it (`_NOTICE`). One notice for all that changed since the
         last one; the same messages asked again have the one they had."""
         mark = {k: k if data else k + "-" for k in keys}      # without the data another text, and another prompt from the front on
-        told = self.notes.notices(list(mark.values()))
+        told = self.note_store().notices(list(mark.values()))
         last = messages[-1]
         if mark[keys[-1]] not in told and last.get("role") in ("user", "tool"):
-            now = self.notes.global_rev()[0]
+            now = self.note_store().global_rev()[0]
             known = next((told[mark[k]][0] for k in reversed(keys) if mark[k] in told), rev)
             if now != known:
-                told[mark[keys[-1]]] = got = (now, self.notes.changes(known, now, getattr(self.request_ctx, "session", None), data))
-                self.notes.notice_put(mark[keys[-1]], *got)
+                told[mark[keys[-1]]] = got = (now, self.note_store().changes(known, now, getattr(self.request_ctx, "session", None), data))
+                self.note_store().notice_put(mark[keys[-1]], *got)
         out = list(messages)
         for i, key in enumerate(keys):
             text = told.get(mark[key], (0, ""))[1]
@@ -311,7 +311,7 @@ class ServicePrompt:
         renders what the model read; no reasoning sent, nothing to put back. Also reads the conversation's milestone row
         for `_context_line` (`prepared["ctx"]`). Never fails the request."""
         try:
-            row, lines = self.notes.ctx_get(keys)
+            row, lines = self.note_store().ctx_get(keys)
             out = list(messages)
             for i in range(len(messages) - 1):
                 line, nxt = lines.get(keys[i]), messages[i + 1]
@@ -394,7 +394,7 @@ class ServicePrompt:
                     level, line = got
                     print(f"[server] context milestone {level}%: {used:,} / {ctx:,} tokens "
                           f"(count {(time.monotonic() - began) * 1000:.0f} ms)", flush=True)
-                self.notes.ctx_put(key, level, line)     # the level goes on to this request's key
+                self.note_store().ctx_put(key, level, line)     # the level goes on to this request's key
             if text and nxt is not None:
                 prepared["ctx_anchor"] = (key, k0)
             if line is None:
@@ -417,13 +417,13 @@ class ServicePrompt:
         """After a request: store the token count of the text prompt's part before the generation prompt (the engine's count of the
         whole, minus the tokens of it and the line), so the next request counts only what it adds."""
         anchor = prepared.get("ctx_anchor")
-        if anchor is None or not isinstance(prompt, PromptText) or prompt.n is None or self.notes is None:
+        if anchor is None or not isinstance(prompt, PromptText) or prompt.n is None or self.note_store() is None:
             return
         try:
             key, k0 = anchor
             tail = self._tail_count(prompt, k0)
             if tail is not None and prompt.n > tail:
-                self.notes.ctx_anchor(key, k0, hashlib.sha256(prompt.body[:k0].encode("utf-8")).hexdigest(), prompt.n - tail)
+                self.note_store().ctx_anchor(key, k0, hashlib.sha256(prompt.body[:k0].encode("utf-8")).hexdigest(), prompt.n - tail)
         except Exception as exc:
             print(f"[server] context: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
 
@@ -499,7 +499,12 @@ class ServicePrompt:
 
     def uses_notes(self) -> bool:
         """Whether this request's alias uses the saved notes: its switch and the tool's, on unless the owner turned one off."""
-        return self.notes is not None and self.system_tools.has("notes", self._alias_meta())
+        return self.system_tools.has("notes", self._alias_meta()) and self.note_store() is not None
+
+    def note_store(self):
+        """The note store of this request's alias: the shared one, or that of its namespace (serve/note_spaces.py); None for none."""
+        name = self._alias_meta().get("note_space") if self.notes is not None and self.note_spaces is not None else ""
+        return self.note_spaces.get(name, make=True) if name else self.notes
 
     def batch_tool(self, python: bool, ctx: int | None = None):
         """(the helper's instructions, its tool, what `run` needs to know of them) for this request's alias; None when it has none of the

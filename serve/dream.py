@@ -79,7 +79,7 @@ Op shapes (ids exactly as given, like "quizlm#4"):
 - {"op":"describe","category":"a","about":"one line, at most 120 characters, saying what the category holds"}
 - {"op":"rename","category":"old-slug","to":"new-slug"}: move every note of a category to another slug (a new one, or an existing category: the two merge); the old slug stays as an alias.
 - {"op":"retag","from":"tests","to":"testing"}: rename a tag on every note (two synonymous tags become one).
-Categories: `global` is only for durable rules or preferences of the user that apply everywhere, and must stay small; `general` holds lessons, tips and facts that serve several projects; every other category is one project (a repository or product) with all that is specific to it, mistakes included. `mistakes`, `prefs` and `decisions` are not categories. Tags are 0-3 lowercase topic slugs, never a kind or the project's name.
+Categories: `global` is only for durable rules or preferences of the user that apply everywhere, and must stay small; `general` holds lessons, tips and facts that serve several projects; every other category is one project (a repository or product) with all that is specific to it, mistakes included. `mistakes`, `prefs` and `decisions` are not categories. Tags are 0-3 lowercase topic slugs, never a kind or the project's name; a tag u-NAME says which user a note is about: leave it, and never merge notes with different ones.
 Rules: never invent facts; never drop a unique fact; prefer fewer and clearer notes; titles at most 8 words; kinds are pref, fact, decision, mistake."""
 
 GOALS = {
@@ -145,7 +145,8 @@ class Dream:
     `idle_min` minutes after the last request that was not its own. `clock` is time.time (injectable). `job`
     (serve.helper.Job): whether the helper does it instead of `ask`."""
 
-    def __init__(self, store, ask, *, window: str, tz: str, idle_min: float, busy, clock=time.time, job=None, hub=None):
+    def __init__(self, store, ask, *, window: str, tz: str, idle_min: float, busy, clock=time.time, job=None, hub=None, stores=None):
+        self.home, self.stores = store, stores or (lambda: [store])      # `home` keeps the night and the log; a run goes over every store (serve/note_spaces.py)
         self.store, self.ask, self.busy, self.idle_min, self.clock, self.job, self.hub = store, ask, busy, idle_min, clock, job, hub
         self.beside = False               # the run goes on beside the requests: the helper does it
         self.engine_night = None          # the night the helper could not do: the engine's rules hold for the rest of it
@@ -176,8 +177,9 @@ class Dream:
             return None
         return (local.date() - dt.timedelta(days=1) if wrap and t < self.until else local.date()).isoformat()
 
-    def meta(self, key: str, value: str | None = None) -> str | None:
-        with self.store.lock, closing(self.store._db()) as db, db:
+    def meta(self, key: str, value: str | None = None, store=None) -> str | None:
+        store = store or self.store
+        with store.lock, closing(store._db()) as db, db:
             if value is not None:
                 db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
                 return value
@@ -221,36 +223,42 @@ class Dream:
         thread.start()
         return thread
 
-    def run(self, force: bool = False, now: bool = False) -> dict:
+    def run(self, force: bool = False, now: bool = False, only=None) -> dict:
         """One dream when due: inside the window, not yet done tonight, idle and not busy. `force` ignores the window and
         the once-per-night rule, and the GPU lock and quiet flag of `busy` (a request in flight still stops it). `now` (the
         notes page's "Run now") ignores the window, the once-per-night rule and the idle wait, but not `busy` (a request
-        in flight, the GPU lock, the quiet flag). Only a scheduled run that was not cancelled marks the night done. Returns
-        the summary of the run, or {"run": None, "skipped": why}."""
+        in flight, the GPU lock, the quiet flag). Only a scheduled run that was not cancelled marks the night done. `only`: one store
+        instead of all. Returns the summary of the first store's run (each has its own in the log), or {"run": None, "skipped": why}."""
         night = self.night()
         if not force and not now:
             if night is None:
                 return {"run": None, "skipped": "outside the window"}
-            if self.meta("dream_last") == night:
+            if self.meta("dream_last", store=self.home) == night:
                 return {"run": None, "skipped": "done tonight"}
         why = self.why_not(force, now)
         if why:
             return {"run": None, "skipped": why}
         if not self.running.acquire(blocking=False):
             return {"run": None, "skipped": "a dream is already running"}
-        self.mode = (force, now)
+        self.mode, done = (force, now), []
         try:
-            summary = self.dream()
+            for store in [only] if only else self.stores():
+                if done and not store.count():
+                    continue
+                self.store = store
+                done.append(self.dream())
+                self.log(done[-1])
+                if done[-1]["cancelled"] or self.cancel.is_set():
+                    break
         finally:
             with self.lock:
-                self.active, self.current, self.beside = False, None, False
+                self.active, self.current, self.beside, self.store = False, None, False, self.home
             self.running.release()
-        if not force and not now and not summary["cancelled"]:
-            self.meta("dream_last", night)
-        self.log(summary)
-        return summary
+        if not force and not now and not done[-1]["cancelled"]:
+            self.meta("dream_last", night, self.home)
+        return done[0]
 
-    def start_now(self) -> dict:
+    def start_now(self, only=None) -> dict:
         """Run one dream now (`run(now=True)`) in a daemon thread: {"started": True}, or {"started": False, "skipped":
         why} (busy, or already running), decided before this returns."""
         why = "a dream is already running" if self.running.locked() else self.why_not(now=True)
@@ -259,7 +267,7 @@ class Dream:
 
         def go():
             try:
-                self.run(now=True)
+                self.run(now=True, only=only)
             except Exception as exc:
                 print(f"[server] notes dream: error: {str(exc)[:160]}", flush=True)
         threading.Thread(target=go, name="notes-dream-now", daemon=True).start()
@@ -281,27 +289,27 @@ class Dream:
         if step and self.hub and self.hub.held([self.cancel]):
             step = f"{step} ({PAUSED})"
         return {"active": active, "run": run, "step": step, "started": started, "window": self.window, "tz": self.tz,
-                "idle_min": self.idle_min, "last_night": self.meta("dream_last")}
+                "idle_min": self.idle_min, "last_night": self.meta("dream_last", store=self.home), "space": self.store.space if active else None}
 
-    def history(self, limit: int = 20) -> list[dict]:
-        """The last `limit` (1-100) run summaries of `dream.jsonl`, newest first, each with `undone` (the store holds an
+    def history(self, limit: int = 20, store=None) -> list[dict]:
+        """The last `limit` (1-100) run summaries of `store` (the shared one) in `dream.jsonl`, newest first, each with `undone` (the store holds an
         undo of its batch). A missing file or a bad line is skipped."""
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise ValueError("limit is a whole number of 1-100")
-        runs = []
+        runs, store = [], store or self.home
         try:
-            with open(os.path.join(os.path.dirname(os.path.abspath(self.store.path)), "dream.jsonl")) as f:
+            with open(os.path.join(os.path.dirname(os.path.abspath(self.home.path)), "dream.jsonl")) as f:
                 for line in f:
                     try:
                         run = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(run, dict) and isinstance(run.get("run"), str):
+                    if isinstance(run, dict) and isinstance(run.get("run"), str) and run.get("space", "") == store.space:
                         runs.append(run)
         except OSError:
             return []
         runs = runs[-limit:][::-1]
-        with closing(self.store._db()) as db:
+        with closing(store._db()) as db:
             undone = {r[0] for r in db.execute(
                 f"SELECT DISTINCT batch FROM revs WHERE op = 'undo' AND batch IN ({','.join('?' * len(runs))})",
                 [r["run"] for r in runs])}
@@ -312,8 +320,9 @@ class Dream:
 
     def dream(self) -> dict:
         run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
+        run_id += f"-{self.store.space}" if self.store.space else ""
         t0 = time.monotonic()
-        s = {"run": run_id, "done": [], "skipped": [], "applied": Counter(), "refused": Counter(), "cancelled": False,
+        s = {"run": run_id, **({"space": self.store.space} if self.store.space else {}), "done": [], "skipped": [], "applied": Counter(), "refused": Counter(), "cancelled": False,
              "left_alone": 0, "steps": [], "notes_before": len(self.store.dump()), "global_before": self.tokens(self.store.global_text())}
         with self.lock:
             self.cancel.clear()
@@ -569,7 +578,7 @@ class Dream:
     def log(self, s: dict) -> None:
         print(f"[server] notes dream {s['run']}: " + ", ".join(f"{k}={v}" for k, v in s.items() if k not in ("run", "steps")), flush=True)
         try:
-            with open(os.path.join(os.path.dirname(os.path.abspath(self.store.path)), "dream.jsonl"), "a") as f:
+            with open(os.path.join(os.path.dirname(os.path.abspath(self.home.path)), "dream.jsonl"), "a") as f:
                 f.write(json.dumps(s, ensure_ascii=False) + "\n")
         except OSError as exc:
             print(f"[server] notes dream: cannot write dream.jsonl: {str(exc)[:120]}", flush=True)

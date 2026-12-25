@@ -2,7 +2,6 @@ import { useRef, useState } from "react"
 import { Link } from "react-router"
 import { IconChevronRight } from "@tabler/icons-react"
 
-import { api } from "@/api/client"
 import type { NoteSearch } from "@/api/types"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/fields"
@@ -12,15 +11,17 @@ import { WhoDoes } from "@/features/engine/helper-panel"
 import { Chips } from "./List"
 import { message } from "./data"
 import { catLabel, plural } from "./model"
+import { useNotes } from "./space"
 
 /** A question in plain words: somebody (a job chosen on the Engine page) searches in several ways, and what they searched stands folded below. */
 export function AskSheet({ open, onOpenChange, href }: { open: boolean; onOpenChange(open: boolean): void; href(ref: string): string }) {
+  const notes = useNotes()
   const [text, setText] = useState(""), [got, setGot] = useState<NoteSearch | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false)
   const last = useRef(0)
   const ask = async () => {
     const mine = ++last.current
     setBusy(true); setError(""); setGot(null)
-    try { const out = await api.notes.search({ question: text.trim() }); if (mine === last.current) setGot(out) } catch (e) { if (mine === last.current) setError(message(e)) } finally { if (mine === last.current) setBusy(false) }
+    try { const out = await notes.search({ question: text.trim() }); if (mine === last.current) setGot(out) } catch (e) { if (mine === last.current) setError(message(e)) } finally { if (mine === last.current) setBusy(false) }
   }
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="Ask the notes" description="Ask in your own words. The words of a note need not be in it." className="max-w-140">

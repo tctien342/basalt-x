@@ -43,6 +43,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+from serve.note_spaces import space_name
 from serve.engine.last_answer import LastAnswer
 from serve.engine.lora import NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, parse_plan, quant_error
 from serve.engine.lora_edit import Edits
@@ -703,7 +704,7 @@ class LoraLibrary(Edits, Trained):
         return {"name": name, "adapters": ads, "weights": weights, "effective": effective, "display": al.get("display") or "",
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
                 "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
-                "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
+                "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
                 "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
                 "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served, "protected": alias_protection(reg, name)}
@@ -731,9 +732,17 @@ class LoraLibrary(Edits, Trained):
         info = getattr(self.engine, "info", None) or {}
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, **({"modes": True} if info.get("modes") else {})}
 
+    def note_spaces(self) -> dict[str, list[str]]:
+        """{namespace: the aliases whose notes are there} (serve/note_spaces.py); the shared notes are not in it."""
+        out: dict[str, list[str]] = {}
+        for name, al in self.registry()["aliases"].items():
+            if space := al.get("note_space"):
+                out.setdefault(space, []).append(name)
+        return out
+
     def alias_meta(self, name: str) -> dict:
         """The registry alias's prompt extras for a request that names it (the alias, or its NAME:looped / NAME-512k
-        form): {instructions, skills, notes, tools}. Empty for an unknown alias."""
+        form): {instructions, skills, notes, note_space, tools}. Empty for an unknown alias."""
         try:
             aliases = self.registry()["aliases"]
         except (OSError, ValueError):
@@ -745,7 +754,7 @@ class LoraLibrary(Edits, Trained):
         for c in cands:
             if isinstance(c, str) and c in aliases:
                 al = aliases[c]
-                return {"instructions": al.get("instructions") or "", "skills": list(al.get("skills") or []), "notes": al.get("notes") is not False, "tools": al.get("tools") or {}}
+                return {"instructions": al.get("instructions") or "", "skills": list(al.get("skills") or []), "notes": al.get("notes") is not False, "note_space": al.get("note_space") or "", "tools": al.get("tools") or {}}
         return {"instructions": "", "skills": [], "notes": True}
 
     @staticmethod
@@ -757,7 +766,7 @@ class LoraLibrary(Edits, Trained):
         if not isinstance(spec, dict):
             return {"ok": False, "errors": ["send a JSON object"], "warnings": [], "entry": None}
         allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped", "weights",
-                   "instructions", "skills", "notes", "tools", "defaults"}
+                   "instructions", "skills", "notes", "note_space", "tools", "defaults"}
         extra = sorted(set(spec) - allowed)
         if extra:
             errors.append("send only " + ", ".join(sorted(allowed)) + f" (got {', '.join(extra)})")
@@ -1005,6 +1014,11 @@ class LoraLibrary(Edits, Trained):
         if not isinstance(notes, bool):
             errors.append("notes: true or false")
         tools = {k: on for k, on in {**tools, "notes": notes}.items() if k in preset and on != preset[k]}
+        try:
+            note_space = space_name(spec.get("note_space", (current or {}).get("note_space")))
+        except ValueError as e:
+            errors.append(f"note_space: {e}")
+            note_space = ""
         defaults = spec.get("defaults", (current or {}).get("defaults")) or {}
         try:
             alias_defaults("alias", defaults)
@@ -1048,13 +1062,16 @@ class LoraLibrary(Edits, Trained):
         if entry is not None:
             entry.pop("notes", None)
             entry.pop("tools", None)
+            entry.pop("note_space", None)
+            if note_space:
+                entry["note_space"] = note_space
             if notes is False and preset.get("notes", True):
                 entry["notes"] = False
             if tools := {k: on for k, on in tools.items() if k != "notes" or on}:
                 entry["tools"] = tools
         return {"ok": not errors, "errors": errors, "warnings": warnings, "entry": entry, "name": name,
                 "adapters": list(unique), "weights": clean_w, "status": status, "hidden": hidden, "looped": bool(looped),
-                "instructions": instructions, "skills": clean_sk, "notes": notes, "tools": tools,
+                "instructions": instructions, "skills": clean_sk, "notes": notes, "note_space": note_space, "tools": tools,
                 "packed_rank": ranks, "r_cap": r_cap, "lm_head": lm_head, "routed_expert": routed, "arena": arena}
 
     def validate_alias(self, spec, name=None, creating: bool | None = None) -> dict:

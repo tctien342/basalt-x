@@ -128,7 +128,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
-        mini_notes = self.notes.bound(self.request_model, session, bool(prepared.get("mini_search"))) if prepared.get("mini_notes") and self.notes else None
+        note_store = self.note_store() if prepared.get("mini_notes") else None
+        mini_notes = note_store.bound(self.request_model, session, bool(prepared.get("mini_search"))) if note_store else None
         mini_tools = self.system_tools.session(prepared["mini_tools"], self.request_model, self.mini_sandbox) if prepared.get("mini_tools") else None
         mini_skills = None
         if prepared.get("mini_skills"):

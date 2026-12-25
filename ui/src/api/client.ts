@@ -59,6 +59,35 @@ export class ApiError extends Error {
   }
 }
 
+export interface NotesApi {
+  list(query?: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string; kind?: string; tag?: string }): Promise<NotesListResponse>
+  get(id: string): Promise<NoteDetail>
+  overview(): Promise<NotesOverview>
+  stamp(): Promise<NotesStamp>
+  global(): Promise<NotesGlobal>
+  batch(id: string): Promise<NotesBatch>
+  inbox(query?: { limit?: number; offset?: number }): Promise<NotesInboxListing>
+  create(body: Record<string, unknown>): Promise<NotesBatchResult>
+  edit(body: Record<string, unknown>): Promise<NotesBatchResult>
+  delete(body: Record<string, unknown>): Promise<NotesBatchResult>
+  restore(body: Record<string, unknown>): Promise<NotesBatchResult>
+  revert(body: Record<string, unknown>): Promise<NotesBatchResult>
+  undo(body: { batch?: string }): Promise<NotesBatchResult>
+  /** POST /notes/decide: the owner's answer to a global preference. */
+  decide(body: { id?: string; follow: boolean }): Promise<NotesBatchResult>
+  /** POST /notes/project {category, about?, aliases?}. */
+  project(body: Record<string, unknown>): Promise<NotesBatchResult>
+  /** The notes for a question in plain words; writes nothing. */
+  search(body: { question: string }): Promise<NoteSearch>
+  inboxRestore(body: Record<string, unknown>): Promise<NotesBatchResult>
+  inboxDismiss(body: Record<string, unknown>): Promise<NotesBatchResult>
+  dream: {
+    log(query?: { limit?: number }): Promise<DreamLogResponse>
+    run(body?: Record<string, unknown>): Promise<NotesBatchResult>
+    cancel(): Promise<NotesBatchResult>
+  }
+}
+
 export interface ApiClientOptions {
   /** Prefix for every request; the default "" keeps URLs same-origin relative. */
   baseUrl?: string
@@ -88,34 +117,8 @@ export interface Api {
   /** GET /api/logs/stream — the server log SSE; `after` resumes past a line id. */
   logsStream(query?: { after?: number; instance?: string | number }, signal?: AbortSignal): Promise<ChatStream>
 
-  notes: {
-    list(query?: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string; kind?: string; tag?: string }): Promise<NotesListResponse>
-    get(id: string): Promise<NoteDetail>
-    overview(): Promise<NotesOverview>
-    stamp(): Promise<NotesStamp>
-    global(): Promise<NotesGlobal>
-    batch(id: string): Promise<NotesBatch>
-    inbox(query?: { limit?: number; offset?: number }): Promise<NotesInboxListing>
-    create(body: Record<string, unknown>): Promise<NotesBatchResult>
-    edit(body: Record<string, unknown>): Promise<NotesBatchResult>
-    delete(body: Record<string, unknown>): Promise<NotesBatchResult>
-    restore(body: Record<string, unknown>): Promise<NotesBatchResult>
-    revert(body: Record<string, unknown>): Promise<NotesBatchResult>
-    undo(body: { batch?: string }): Promise<NotesBatchResult>
-    /** POST /notes/decide: the owner's answer to a global preference. */
-    decide(body: { id?: string; follow: boolean }): Promise<NotesBatchResult>
-    /** POST /notes/project {category, about?, aliases?}. */
-    project(body: Record<string, unknown>): Promise<NotesBatchResult>
-    /** The notes for a question in plain words; writes nothing. */
-    search(body: { question: string }): Promise<NoteSearch>
-    inboxRestore(body: Record<string, unknown>): Promise<NotesBatchResult>
-    inboxDismiss(body: Record<string, unknown>): Promise<NotesBatchResult>
-    dream: {
-      log(query?: { limit?: number }): Promise<DreamLogResponse>
-      run(body?: Record<string, unknown>): Promise<NotesBatchResult>
-      cancel(): Promise<NotesBatchResult>
-    }
-  }
+  /** The shared notes; `in` gives those of a namespace. */
+  notes: NotesApi & { in(space: string): NotesApi }
 
   lora: {
     /** GET /v1/lora — adapters + any running operation. */
@@ -411,6 +414,36 @@ export function createApi(options: ApiClientOptions = {}): Api {
   /** POST with the vanilla convention: no body given still sends `{}` (control routes read a body). */
   const post = <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body: body ?? {} })
 
+  const notesIn = (space: string): NotesApi => {
+    const read = <T>(path: string) => get<T>(space ? `${path}${path.includes("?") ? "&" : "?"}space=${encodeURIComponent(space)}` : path)
+    const write = <T>(path: string, body?: object) => post<T>(path, space ? { ...body, space } : body)
+    return {
+      list: (query) => read<NotesListResponse>(url.notes.list(query)),
+      get: (id) => read<NoteDetail>(url.notes.note(id)),
+      overview: () => read<NotesOverview>(url.notes.overview()),
+      stamp: () => read<NotesStamp>(url.notes.stamp()),
+      global: () => read<NotesGlobal>(url.notes.global()),
+      batch: (id) => read<NotesBatch>(url.notes.batch(id)),
+      inbox: (query) => read<NotesInboxListing>(url.notes.inbox(query)),
+      create: (body) => write<NotesBatchResult>(url.notes.create(), body),
+      edit: (body) => write<NotesBatchResult>(url.notes.edit(), body),
+      delete: (body) => write<NotesBatchResult>(url.notes.delete(), body),
+      restore: (body) => write<NotesBatchResult>(url.notes.restore(), body),
+      revert: (body) => write<NotesBatchResult>(url.notes.revert(), body),
+      undo: (body) => write<NotesBatchResult>(url.notes.undo(), body),
+      decide: (body) => write<NotesBatchResult>(url.notes.decide(), body),
+      project: (body) => write<NotesBatchResult>(url.notes.project(), body),
+      search: (body) => write<NoteSearch>(url.notes.search(), body),
+      inboxRestore: (body) => write<NotesBatchResult>(url.notes.inboxRestore(), body),
+      inboxDismiss: (body) => write<NotesBatchResult>(url.notes.inboxDismiss(), body),
+      dream: {
+        log: (query) => read<DreamLogResponse>(url.notes.dreamLog(query)),
+        run: (body) => write<NotesBatchResult>(url.notes.dreamRun(), body),
+        cancel: () => write<NotesBatchResult>(url.notes.dreamCancel()),
+      },
+    }
+  }
+
   return {
     metrics: (query) => get<Metrics>(url.metrics(query)),
     slots: () => get<SlotRow[]>(url.slots()),
@@ -442,31 +475,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       return sseStream(response)
     },
 
-    notes: {
-      list: (query) => get<NotesListResponse>(url.notes.list(query)),
-      get: (id) => get<NoteDetail>(url.notes.note(id)),
-      overview: () => get<NotesOverview>(url.notes.overview()),
-      stamp: () => get<NotesStamp>(url.notes.stamp()),
-      global: () => get<NotesGlobal>(url.notes.global()),
-      batch: (id) => get<NotesBatch>(url.notes.batch(id)),
-      inbox: (query) => get<NotesInboxListing>(url.notes.inbox(query)),
-      create: (body) => post<NotesBatchResult>(url.notes.create(), body),
-      edit: (body) => post<NotesBatchResult>(url.notes.edit(), body),
-      delete: (body) => post<NotesBatchResult>(url.notes.delete(), body),
-      restore: (body) => post<NotesBatchResult>(url.notes.restore(), body),
-      revert: (body) => post<NotesBatchResult>(url.notes.revert(), body),
-      undo: (body) => post<NotesBatchResult>(url.notes.undo(), body),
-      decide: (body) => post<NotesBatchResult>(url.notes.decide(), body),
-      project: (body) => post<NotesBatchResult>(url.notes.project(), body),
-      search: (body) => post<NoteSearch>(url.notes.search(), body),
-      inboxRestore: (body) => post<NotesBatchResult>(url.notes.inboxRestore(), body),
-      inboxDismiss: (body) => post<NotesBatchResult>(url.notes.inboxDismiss(), body),
-      dream: {
-        log: (query) => get<DreamLogResponse>(url.notes.dreamLog(query)),
-        run: (body) => post<NotesBatchResult>(url.notes.dreamRun(), body),
-        cancel: () => post<NotesBatchResult>(url.notes.dreamCancel()),
-      },
-    },
+    notes: { ...notesIn(""), in: notesIn },
 
     lora: {
       list: () => get<LoraListResponse>(url.lora.list()),

@@ -91,3 +91,23 @@ test("a server without tools shows no section and gets no field", async () => {
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0]).not.toHaveProperty("tools")
 })
+
+test("an alias gets notes of its own by a name, and an older server is not asked for it", async () => {
+  const served = globalThis.fetch
+  globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+    const r = await served(path, init)
+    if (path !== "/v1/lora/aliases") return r
+    const d = await r.json() as any
+    return new Response(JSON.stringify({ ...d, aliases: d.aliases.map((a: any) => ({ ...a, note_space: a.name === "m-base" ? "law" : "" })) }))
+  }) as typeof fetch
+  open("m-trader")
+  const field = await screen.findByLabelText("Notes of its own") as HTMLInputElement
+  expect(field.value).toBe("")
+  await act(async () => { fireEvent.change(field, { target: { value: "Trading " } }) })
+  await click(save())
+  await waitFor(() => expect(sent[0]?.note_space).toBe("trading"))
+  cleanup(); globalThis.fetch = served
+  open("m-trader")
+  await screen.findByRole("switch", { name: "Price history" })
+  expect(screen.queryByLabelText("Notes of its own")).toBeNull()
+})

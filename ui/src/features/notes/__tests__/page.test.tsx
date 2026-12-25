@@ -12,12 +12,14 @@ const note = (n: number, category: string, over: object = {}) =>
   ({ id: `${category}#${n}`, note: n, category, title: `Note ${n}`, kind: "fact", tags: ["testing"], text: `text ${n}`, created: 1, updated: 2, hits: 1, deleted: null, revs: 1, history: [], ...over })
 let notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
 let asked: object[] = [], waiting: object[] = []
+let spaces: object[] | undefined
+let reads: string[] = []
 let posts: [string, Record<string, unknown>][] = []
 let reply: Record<string, [number, object]> = {}
 const realFetch = globalThis.fetch
 
 beforeEach(() => {
-  posts = []; reply = {}; asked = []; waiting = []; notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
+  sessionStorage.clear(); spaces = undefined; reads = []; posts = []; reply = {}; asked = []; waiting = []; notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     const url = new URL(input, "http://localhost"), path = url.pathname
     if (init?.method === "POST") {
@@ -25,9 +27,10 @@ beforeEach(() => {
       const [status, body] = reply[path] ?? [200, { batch: "ui-1", result: { id: "quizlm#2" }, results: [{}], reverted: 1 }]
       return new Response(JSON.stringify(body), { status })
     }
+    reads.push(path + url.search)
     const one = notes.find((n) => n.note === Number(url.searchParams.get("id")))
     const data = path === "/notes/stamp" ? { stamp: 1, dream_active: false }
-      : path === "/notes/overview" ? { stats: { live: 2, deleted: 0, categories: [{ slug: "quizlm", live: 2, about: "the app", aliases: ["mai-tools"] }], inbox: { processing: waiting.length } }, tags: [{ tag: "testing", notes: 2 }], kinds: {}, asked }
+      : path === "/notes/overview" ? { stats: { live: 2, deleted: 0, categories: [{ slug: "quizlm", live: 2, about: "the app", aliases: ["mai-tools"] }], inbox: { processing: waiting.length } }, tags: [{ tag: "testing", notes: 2 }], kinds: {}, asked, spaces }
       : path === "/notes/list" ? { total: notes.length, notes }
       : path === "/notes/note" ? one
       : path === "/notes/inbox" ? { total: waiting.length, items: waiting }
@@ -203,4 +206,29 @@ test("what the curator is checking stands over the notes of its project alone", 
   expect((await screen.findByRole("link", { name: "Fresh" })).getAttribute("href")).toBe("/notes/inbox/5")
   expect(screen.getByText("The curator is checking it")).toBeTruthy()
   expect([screen.queryByText("Elsewhere"), screen.queryByText("Refused")]).toEqual([null, null])
+})
+
+test("the notes of a namespace are read and written apart from the shared ones", async () => {
+  spaces = [{ name: "", live: 2, aliases: [] }, { name: "trading", live: 2, aliases: ["trader", "trader-fast"] }]
+  const { router } = await open("/notes/quizlm/3")
+  expect(reads.some((r) => r.includes("space="))).toBe(false)
+  reads = []
+  await act(async () => { type("Whose notes", "trading") })
+  await screen.findByText("Only trader, trader-fast")
+  await screen.findByRole("heading", { level: 2, name: EVIL })
+  expect(router.state.location.pathname).not.toBe("/notes/quizlm/3")
+  const of = reads.filter((r) => r.startsWith("/notes/"))
+  expect(of.length > 0 && of.every((r) => r.includes("space=trading"))).toBe(true)
+  await act(async () => { await router.navigate("/notes/quizlm/3") })
+  await screen.findByRole("heading", { level: 2, name: "Note 3" })
+  await key(document.body, "e")
+  type("Title", "New title")
+  await key(screen.getByLabelText("Title"), "Enter", { ctrlKey: true })
+  await waitFor(() => expect(posts).toEqual([["/notes/edit", { id: "quizlm#3", title: "New title", space: "trading" }]]))
+})
+
+test("one store shows no choice", async () => {
+  spaces = [{ name: "", live: 2, aliases: [] }]
+  await open("/notes/quizlm/3")
+  expect(screen.queryByLabelText("Whose notes")).toBeNull()
 })

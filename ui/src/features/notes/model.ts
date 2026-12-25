@@ -221,9 +221,9 @@ export const total = (o: Record<string, number> | undefined | null): number => O
 export const counts = (o: Record<string, number> | undefined | null): string => Object.entries(o ?? {}).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(", ")
 export const plural = (n: number, word: string) => `${int(n)} ${word}${n === 1 ? "" : "s"}`
 
-/** A run's id is its UTC start, 20261216T031200Z. */
+/** A run's id is its UTC start, 20261216T031200Z, and behind that the name of the notes it went over (none for the shared ones). */
 export function runEpoch(id: string | undefined): number | null {
-  const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/.exec(id ?? "")
+  const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z(?:-|$)/.exec(id ?? "")
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000 : null
 }
 

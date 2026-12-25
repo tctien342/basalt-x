@@ -510,6 +510,7 @@ class ServiceCore:
         self.web_tools = WebTools(lambda: self.train.secrets if getattr(self, "train", None) else None)      # of the console's agent
         self.curator = None                              # the note inbox curator (serve/curator.py), started with the store
         self.notes = None                                # --mini-tools-notes: the shared note store (serve/notes.py), None = no internal_take_notes / internal_get_note
+        self.note_spaces = None                          # ... and those of the aliases with a namespace (serve/note_spaces.py)
         self.notes_embed_layer, self.notes_embed_pool = 0, "last"     # its vectors: the engine's embed layer (0 = final) and pooling
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
         self._stop_ids = None

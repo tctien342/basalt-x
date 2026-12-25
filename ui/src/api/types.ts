@@ -515,9 +515,16 @@ export interface DreamState {
   tz?: string | null
   idle_min?: number | null
   last_night?: string | null
+  /** The store it is at while it runs: "" the shared one. */
+  space?: string | null
 }
 
+/** One note store: the shared one has no name, the others are those of aliases with notes of their own. */
+export interface NotesSpace { name: string; live: number; aliases: string[] }
+
 export interface NotesOverview {
+  /** Absent on a server that keeps one store. */
+  spaces?: NotesSpace[]
   stamp?: number
   /** Most used first, live notes. */
   tags?: { tag: string; notes: number }[]

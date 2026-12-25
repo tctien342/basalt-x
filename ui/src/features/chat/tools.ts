@@ -94,6 +94,7 @@ const S = (description: string) => ({ type: "string", description })
 const fn = (name: string, description: string, properties: Obj = {}, required: string[] = []) =>
   ({ type: "function" as const, function: { name, description, parameters: { type: "object", properties, required } } })
 const ID = S("note id, like quizlm#12")
+const SPACE = S("notes of an alias that has its own (its note_space, as list_aliases names it); leave out for the shared notes")
 const CATEGORY = S("global (the owner's rules, shown in every conversation), general (lessons for several projects) or a project slug")
 const KIND = { type: "string", enum: ["pref", "fact", "decision", "mistake"] }
 const TAGS = { type: "array", items: { type: "string" }, maxItems: 3, description: "0-3 lowercase topic slugs such as testing or git; never a kind or the project's name" }
@@ -112,6 +113,7 @@ const ALIAS: Obj = {
     type: "array", description: "attached skill ids, or {id, force:true} objects (force injects SKILL.md on every request); send [] to clear",
     items: { anyOf: [{ type: "string" }, { type: "object", properties: { id: { type: "string" }, force: { type: "boolean" } }, required: ["id"] }] },
   },
+  note_space: S("a name (a-z, 0-9, - and _) for notes of its own: it then reads and writes only those, not the shared ones, and not the user's preferences kept there (put what it needs of them in instructions). Aliases with the same name share them. For a special-purpose alias whose notes would disturb the others; empty string: the shared notes, as by default"),
   status: { type: "string", enum: ["live", "testing"], description: "testing is hidden from /v1/models" },
 }
 const ADAPTER_ID = S("adapter id, as list_adapters names it")
@@ -151,12 +153,12 @@ const SOURCE: Obj = {
 
 export const TOOLS = [
   fn("get_stats", "Read-only engine state. No section: a compact summary of health, metrics, slots and notes.", { section: { type: "string", enum: Object.keys(SECTIONS) } }),
-  fn("notes_list", "List notes newest first (max 20), or search them with query.", { category: CATEGORY, query: S("search text"), kind: KIND, tag: S("only notes with this topic tag"), deleted: { type: "boolean", description: "list deleted notes" } }),
-  fn("note_read", "Read one note with its history.", { id: ID }, ["id"]),
-  fn("note_create", "Create a note.", { category: CATEGORY, title: S("short title"), text: S("the note"), kind: KIND, tags: TAGS }, ["category", "text"]),
-  fn("note_edit", "Edit a note; category moves it.", { id: ID, title: S("new title"), text: S("new text"), kind: KIND, category: CATEGORY, tags: { ...TAGS, description: `${TAGS.description}; [] clears` } }, ["id"]),
-  fn("note_delete", "Soft-delete a note.", { id: ID, why: S("reason") }, ["id"]),
-  fn("note_restore", "Restore a deleted note.", { id: ID }, ["id"]),
+  fn("notes_list", "List notes newest first (max 20), or search them with query.", { category: CATEGORY, query: S("search text"), kind: KIND, tag: S("only notes with this topic tag"), deleted: { type: "boolean", description: "list deleted notes" }, space: SPACE }),
+  fn("note_read", "Read one note with its history.", { id: ID, space: SPACE }, ["id"]),
+  fn("note_create", "Create a note.", { category: CATEGORY, title: S("short title"), text: S("the note"), kind: KIND, tags: TAGS, space: SPACE }, ["category", "text"]),
+  fn("note_edit", "Edit a note; category moves it.", { id: ID, title: S("new title"), text: S("new text"), kind: KIND, category: CATEGORY, tags: { ...TAGS, description: `${TAGS.description}; [] clears` }, space: SPACE }, ["id"]),
+  fn("note_delete", "Soft-delete a note.", { id: ID, why: S("reason"), space: SPACE }, ["id"]),
+  fn("note_restore", "Restore a deleted note.", { id: ID, space: SPACE }, ["id"]),
   fn("change_setting", "Ask the user to approve a runtime change. Settings: vram_reserve (value: MiB or null), pricing (value: {cost_input_per_million, " +
     "cost_output_per_million, cost_cache_write_per_million, cost_cache_hit_per_million}), totals_reset, sleep, wake, unload, load, monitor_clear, " +
     "dream_run, dream_cancel.", { setting: { type: "string", enum: Object.keys(SETTINGS) }, value: { description: "only for vram_reserve and pricing" } }, ["setting"]),
@@ -431,19 +433,20 @@ const notesList: Run = async (a, { signal }) => {
   if (a.kind) q.set("kind", String(a.kind))
   if (a.tag) q.set("tag", String(a.tag))
   if (a.deleted) q.set("deleted", "1")
+  if (a.space) q.set("space", String(a.space))
   const r = await http(`/notes/list?${q}`, undefined, signal)
   return r.ok ? { total: obj(r.data).total, notes: list(obj(r.data).notes).map(slim) } : bad(r)
 }
 
 const noteRead: Run = async (a, { signal }) => {
-  const r = await http(`/notes/note?id=${encodeURIComponent(String(a.id ?? ""))}`, undefined, signal)
+  const r = await http(`/notes/note?id=${encodeURIComponent(String(a.id ?? ""))}${a.space ? `&space=${encodeURIComponent(String(a.space))}` : ""}`, undefined, signal)
   return r.ok ? { ...obj(r.data), history: list(obj(r.data).history).slice(0, 8) } : bad(r)
 }
 
-const keep = (a: Obj, keys: string[]) => Object.fromEntries(keys.filter((k) => a[k] !== undefined).map((k) => [k, a[k]]))
+export const keep = (a: Obj, keys: string[]) => Object.fromEntries(keys.filter((k) => a[k] !== undefined).map((k) => [k, a[k]]))
 
 const noteWrite = (path: string, keys: string[]): Run => async (a, { signal }) => {
-  const r = await http(path, keep(a, keys), signal)
+  const r = await http(path, keep(a, [...keys, "space"]), signal)
   if (!r.ok) return bad(r)
   const d = obj(r.data)
   return { id: obj(d.result).id || obj(list(d.results)[0]).id || a.id, ...d }
@@ -489,7 +492,7 @@ const listAliases: Run = async (_a, { signal }) => {
     aliases: list(d.aliases).map((v) => {
       const x = obj(v)
       return { name: x.name, adapters: x.adapters || [], weights: x.weights || {}, effective: x.effective || {}, status: x.status, hidden: !!x.hidden, served: !!x.served,
-        prefill: x.prefill, looped: !!x.looped, protected: x.protected || "", instructions: x.instructions || "", skills: x.skills || [], ...(x.generated ? { auto_generated: true } : {}) }
+        prefill: x.prefill, looped: !!x.looped, protected: x.protected || "", instructions: x.instructions || "", skills: x.skills || [], ...(x.note_space ? { note_space: x.note_space } : {}), ...(x.generated ? { auto_generated: true } : {}) }
     }),
   }
 }

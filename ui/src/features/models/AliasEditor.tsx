@@ -81,7 +81,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => { const w = shownWeight(row, id); return <Badge key={id}>{id}{w !== undefined ? ` ×${weightText(w)}` : ""}</Badge> })}</span> : "None: the base model"],
     ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
     ["Skills", row.skills.map((s) => (typeof s === "string" ? s : `${s.id}${s.force ? " (always loaded)" : ""}`)).join(", ")],
-    ["Notes", row.notes === false ? "Not used" : ""],
+    ["Notes", row.notes === false ? "Not used" : row.note_space ? `Its own: ${row.note_space}` : ""],
     ["Tools", changedTools(tools, row.tools)],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
   ]
@@ -238,6 +238,12 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 <Switch label="Uses the notes" checked={draft.notes} onCheckedChange={(notes) => set({ notes, ...(draft.tools ? { tools: toolsOf(tools, { ...draft, notes }) } : {}) })} />
                 <span>Uses the notes<span className="block text-sm text-fg-3">{draft.notes ? "Follows your preferences, and reads and writes the saved notes." : "Knows neither your preferences nor the saved notes, and saves none."}</span></span>
               </label>
+              {data.aliases.some((a) => a.note_space !== undefined) ? (
+                <Field label="Notes of its own" hint={draft.note_space?.trim() ? "It sees only these notes, not the shared ones or the preferences kept there. Aliases with the same name share them." : "Empty: the shared notes. A name, such as trading, keeps its notes apart from every other alias."}>
+                  {(p) => <Input {...p} className="font-mono" list="note-spaces" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={40} placeholder="Shared" disabled={!draft.notes} value={draft.note_space ?? ""} onChange={(e) => set({ note_space: e.target.value })} />}
+                </Field>
+              ) : null}
+              <datalist id="note-spaces">{[...new Set(data.aliases.map((a) => a.note_space).filter(Boolean))].map((n) => <option key={n} value={n} />)}</datalist>
             </div>
             {Object.keys(row?.defaults ?? {}).some((k) => k !== "quality_mode") ? (
               <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => k !== "quality_mode").map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>

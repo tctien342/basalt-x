@@ -22,6 +22,8 @@ export interface AliasRow {
   skills: (string | { id: string; force?: boolean })[]
   /** False when its requests get neither the owner's preferences nor the saved notes. */
   notes?: boolean
+  /** The notes it has for itself and the other aliases with the same name; empty for the shared ones. */
+  note_space?: string
   /** The server's tools it has other than by default; absent on an older server. */
   tools?: AliasTools
   status: string
@@ -168,6 +170,8 @@ export interface Draft {
   defaults: Record<string, number | string>
   /** Undefined until there is something to say: an older server does not know the field. */
   tools?: AliasTools
+  /** Likewise. */
+  note_space?: string
 }
 
 export function draftOf(a?: AliasRow): Draft {
@@ -176,7 +180,7 @@ export function draftOf(a?: AliasRow): Draft {
     status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped, notes: a?.notes !== false,
     adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) }, defaults: { ...(a?.defaults ?? {}) },
     skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
-    ...(a?.tools ? { tools: a.tools } : {}),
+    ...(a?.tools ? { tools: a.tools } : {}), ...(a?.note_space !== undefined ? { note_space: a.note_space } : {}),
   }
 }
 
@@ -201,7 +205,7 @@ export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
   for (const id of d.adapters) if (isNum(d.weights[id]) && d.weights[id] !== defaults[id]) weights[id] = d.weights[id]
   return {
     name: d.name.trim(), display: d.display.trim(), purpose: d.purpose.trim(), about: d.about.trim(), instructions: d.instructions.trim(),
-    status: d.status, looped: d.status === "live" && d.looped, notes: d.notes,
+    status: d.status, looped: d.status === "live" && d.looped, notes: d.notes, ...(d.note_space !== undefined ? { note_space: d.note_space.trim().toLowerCase() } : {}),
     adapters: d.adapters, weights, defaults: d.defaults,
     skills: d.skills.map((s) => (s.force ? { id: s.id, force: true } : s.id)),
     // in one order, so that a switch turned there and back is no change
@@ -214,7 +218,7 @@ export type Section = "basics" | "adapters" | "instructions" | "skills" | "tools
 
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
-  if (/^(name|display|purpose|about|status|looped|notes|defaults)\b/.test(message)) return "basics"
+  if (/^(name|display|purpose|about|status|looped|notes|note_space|defaults)\b/.test(message)) return "basics"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"
   if (message.startsWith("skills")) return "skills"

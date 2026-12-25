@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { IconChevronRight } from "@tabler/icons-react"
 
-import { api, ApiError } from "@/api/client"
+import { ApiError } from "@/api/client"
 import type { DreamRun, DreamState, DreamStep, NoteRevision } from "@/api/types"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,6 +13,7 @@ import { duration, int, isNum } from "@/lib/format"
 import { message, useLoad } from "./data"
 import { changes, counts, dateTime, nextRun, plural, runEpoch, runResult, total } from "./model"
 import { ChangeList, OPS } from "./Life"
+import { useNotes } from "./space"
 
 interface Props {
   open: boolean
@@ -28,6 +29,7 @@ const summary = "flex list-none items-center gap-2 rounded-sm [&::-webkit-detail
 const chevron = <IconChevronRight aria-hidden="true" className="size-4 shrink-0 text-fg-3 transition-transform group-open:rotate-90" />
 
 export function DreamSheet({ open, onOpenChange, dream, runs, runsError, onChanged }: Props) {
+  const notes = useNotes()
   const [said, setSaid] = useState<{ text: string; bad?: boolean } | null>(null), [busy, setBusy] = useState(false)
   const [undoing, setUndoing] = useState<DreamRun | null>(null)
 
@@ -39,8 +41,8 @@ export function DreamSheet({ open, onOpenChange, dream, runs, runsError, onChang
       setSaid({ text: skipped ? `Not started: ${skipped}.` : message(e), bad: true })
     } finally { setBusy(false); onChanged() }
   }
-  const run = () => act(async () => { await api.notes.dream.run({}); return "Dream started." })
-  const cancel = () => act(async () => ((await api.notes.dream.cancel()).cancelled ? "Cancelling the run." : "There is no run to cancel."))
+  const run = () => act(async () => { await notes.dream.run({}); return "Dream started." })
+  const cancel = () => act(async () => ((await notes.dream.cancel()).cancelled ? "Cancelling the run." : "There is no run to cancel."))
   const next = nextRun(dream), hours = dream.window?.split("-").map((h) => toOwn(h, dream.tz ?? ""))
 
   return (
@@ -64,7 +66,7 @@ export function DreamSheet({ open, onOpenChange, dream, runs, runsError, onChang
       <Confirm open={undoing !== null} onOpenChange={(o) => { if (!o) setUndoing(null) }} title="Undo this dream run" action="Undo run"
         description={undoing ? `The ${plural(total(undoing.applied), "change")} of ${dateTime(runEpoch(undoing.run))} are taken back.` : ""}
         onConfirm={async () => {
-          const out = await api.notes.undo({ batch: undoing!.run })
+          const out = await notes.undo({ batch: undoing!.run })
           setSaid({ text: `Run undone: ${plural(out.reverted ?? 0, "change")} taken back.` })
           onChanged()
         }} />
@@ -132,8 +134,9 @@ function Step({ step: s }: { step: DreamStep }) {
 
 /** What one run changed, fetched when the run is first opened. */
 function Ops({ run }: { run: string }) {
+  const notes = useNotes()
   const [open, setOpen] = useState(false)
-  const { data, error } = useLoad(open ? run : null, run, () => api.notes.batch(run))
+  const { data, error } = useLoad(open ? run : null, run, () => notes.batch(run))
   const title = (r: NoteRevision) => String(r.after?.title ?? r.before?.title ?? r.after?.slug ?? r.before?.slug ?? "")
   return (
     <details className="group/ops mt-2" onToggle={(e) => setOpen(e.currentTarget.open)}>

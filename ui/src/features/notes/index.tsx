@@ -35,10 +35,18 @@ import {
 import { GlobalMeter, PlaceColumn, PlaceSelect } from "./Places"
 import { ProjectSheet } from "./ProjectSheet"
 import { Reader } from "./Reader"
+import { getSpace, keepSpace, Notes, spaceLabel, spaceUsers, useNotes } from "./space"
 
 const isNew = (l: Location) => new URLSearchParams(l.search).has("new")
 
 export default function NotesPage() {
+  const [space, setSpace] = useState(getSpace), navigate = useNavigate()
+  const pick = (name: string) => { keepSpace(name); setSpace(name); void navigate("/notes") }
+  return <Notes.Provider value={space ? api.notes.in(space) : api.notes}><NotesOf key={space} space={space} onSpace={pick} /></Notes.Provider>
+}
+
+function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): void }) {
+  const notes = useNotes()
   const params = useParams(), [search] = useSearchParams(), navigate = useNavigate()
   const category = params.category ?? "global", id = noteNum(params.note ?? null)
   const kind = search.get("kind") ?? "", tag = search.get("tag") ?? "", q = search.get("q") ?? "", creating = search.has("new")
@@ -47,8 +55,8 @@ export default function NotesPage() {
 
   /* ---- reading: poll the stamp, fetch again only when it moves ---- */
   const dreaming = useRef(false)
-  const stamp = usePoll("notes:stamp", async () => {
-    const s = await api.notes.stamp()
+  const stamp = usePoll(`notes:stamp:${space}`, async () => {
+    const s = await notes.stamp()
     return { ...s, at: s.dream_active ? Date.now() : 0 }
   }, { intervalMs: () => (dreaming.current ? 2000 : 3000) })
   useEffect(() => { dreaming.current = !!stamp.data?.dream_active })
@@ -58,23 +66,23 @@ export default function NotesPage() {
   const [paging, setPaging] = useState({ view, offset: 0 })
   const offset = paging.view === view ? paging.offset : 0
 
-  const overview = useLoad("overview", version && `${version}:${stamp.data?.at}`, () => api.notes.overview())
-  const list = useLoad(inbox ? null : `${view}|${offset}`, version, () => api.notes.list({
+  const overview = useLoad("overview", version && `${version}:${stamp.data?.at}`, () => notes.overview())
+  const list = useLoad(inbox ? null : `${view}|${offset}`, version, () => notes.list({
     limit: q ? SEARCH_MAX : PAGE, offset: q ? 0 : offset, q: q || undefined, kind: kind || undefined, tag: tag || undefined,
     ...(q ? {} : { sort, deleted: category === "deleted", category: isView(category) ? undefined : category }),
   }))
-  const waiting = useLoad(inbox ? `inbox|${offset}` : null, version, () => api.notes.inbox({ limit: PAGE, offset }))
-  const detail = useLoad(id && !inbox ? String(id) : null, version, () => api.notes.get(String(id)))
+  const waiting = useLoad(inbox ? `inbox|${offset}` : null, version, () => notes.inbox({ limit: PAGE, offset }))
+  const detail = useLoad(id && !inbox ? String(id) : null, version, () => notes.get(String(id)))
   const ov = overview.data
-  const log = useLoad(ov?.dream ? "dream" : null, version, async () => (await api.notes.dream.log({ limit: 20 })).runs ?? [])
+  const log = useLoad(ov?.dream ? "dream" : null, version, async () => (await notes.dream.log({ limit: 20 })).runs ?? [])
 
   // what the curator is checking stands over the notes of its project, until it is one of them
   const among = !q && !kind && !tag && !offset && !inbox && category !== "deleted"
-  const checking = useLoad(among && ov?.stats?.inbox?.processing ? "checking" : null, version, () => api.notes.inbox({ limit: PAGE }))
+  const checking = useLoad(among && ov?.stats?.inbox?.processing ? "checking" : null, version, () => notes.inbox({ limit: PAGE }))
   const pending = (checking.data?.items ?? []).filter((i) => i.status === "processing" && (category === "all" || i.category === category))
   // what the last dream changed, or this one so far
   const run = ov?.dream?.active ? ov.dream.run : log.data?.[0] && !log.data[0].undone && sum(log.data[0].applied) ? log.data[0].run : null
-  const touched = useLoad(run ? `batch|${run}` : null, version, () => api.notes.batch(run!))
+  const touched = useLoad(run ? `batch|${run}` : null, version, () => notes.batch(run!))
   const dreamed = new Set((touched.data?.revs ?? []).map((r) => noteNum(r.note_id)))
 
   const groups = list.data && q ? searchGroups(list.data.notes ?? [], q, ["global", "general", ...(ov ? projects(ov) : [])]) : null
@@ -127,12 +135,12 @@ export default function NotesPage() {
   const isEditing = editing !== null && editing === id && !!note
   const [project, setProject] = useState<string | null>(null), [dreamOpen, setDreamOpen] = useState(false), [blockOpen, setBlockOpen] = useState(false), [askOpen, setAskOpen] = useState(false)
   const projectRow = ov?.stats?.categories?.find((c) => c.slug === category)
-  const block = useLoad(blockOpen ? "block" : null, version, () => api.notes.global())
+  const block = useLoad(blockOpen ? "block" : null, version, () => notes.global())
 
   /* ---- writes ---- */
   const changed = () => stamp.refresh()
   const undo = async (batch: string) => {
-    try { toast(`Undone: ${plural((await api.notes.undo({ batch })).reverted ?? 0, "change")} taken back`) } catch (e) { toast(`Undo failed. ${message(e)}`, { tone: "err" }) }
+    try { toast(`Undone: ${plural((await notes.undo({ batch })).reverted ?? 0, "change")} taken back`) } catch (e) { toast(`Undo failed. ${message(e)}`, { tone: "err" }) }
     changed()
   }
   const done = (text: string, batch?: string) => {
@@ -144,7 +152,7 @@ export default function NotesPage() {
   }
   const save = async (fields: Fields, before: Fields) => {
     if (creating) {
-      const out = await api.notes.create(createBody(fields))
+      const out = await notes.create(createBody(fields))
       if (out.result?.status === "similar") throw new Error(`Nothing saved: ${String(out.result.similar)} already says nearly the same. Edit that note instead.`)
       dirty.current = false
       const made = out.result?.id ?? ""
@@ -155,34 +163,34 @@ export default function NotesPage() {
     const body = editBody(note!.id!, before, fields)
     if (body) {
       let out
-      try { out = await api.notes.edit(body) } catch (e) { if (e instanceof ApiError && e.status === 409) changed(); throw e }
+      try { out = await notes.edit(body) } catch (e) { if (e instanceof ApiError && e.status === 409) changed(); throw e }
       done(`Saved ${note!.id}`, out.batch)
     }
     dirty.current = false
     setEditing(null)
     if (body?.category && !isView(category)) {
-      const moved = await api.notes.get(String(id))
+      const moved = await notes.get(String(id))
       go(notesPath(moved.category!, id, where), true)
     }
   }
   const remove = async (why: string) => {
-    const out = await api.notes.delete({ id: note!.id, why: why || "deleted in the notes page" })
+    const out = await notes.delete({ id: note!.id, why: why || "deleted in the notes page" })
     done(`Deleted ${note!.id}`, out.batch)
   }
   const decide = (n: NoteSummary, follow: boolean) => attempt("Saving your answer", async () => {
-    const out = await api.notes.decide({ id: n.id, follow })
+    const out = await notes.decide({ id: n.id, follow })
     done(follow ? `${n.id} is followed from the next conversation on` : `${n.id} is kept as data`, out.batch)
   })
-  const drop = (n: NoteSummary) => attempt("Delete", async () => { const out = await api.notes.delete({ id: n.id, why: "not wanted as a preference" }); done(`Deleted ${n.id}`, out.batch) })
-  const restore = () => void attempt("Restore", async () => { const out = await api.notes.restore({ id: note!.id }); done(`Restored ${note!.id}`, out.batch) })
-  const revert = (rev: number) => void attempt("Revert", async () => { const out = await api.notes.revert({ rev }); done(`Reverted revision ${rev}`, out.batch) })
+  const drop = (n: NoteSummary) => attempt("Delete", async () => { const out = await notes.delete({ id: n.id, why: "not wanted as a preference" }); done(`Deleted ${n.id}`, out.batch) })
+  const restore = () => void attempt("Restore", async () => { const out = await notes.restore({ id: note!.id }); done(`Restored ${note!.id}`, out.batch) })
+  const revert = (rev: number) => void attempt("Revert", async () => { const out = await notes.revert({ rev }); done(`Reverted revision ${rev}`, out.batch) })
   const inboxRestore = () => void attempt("Restore", async () => {
-    const out = await api.notes.inboxRestore({ id: item!.id })
+    const out = await notes.inboxRestore({ id: item!.id })
     done(`Restored as ${out.result?.note ?? item!.id}`, out.batch)
   })
-  const inboxDismiss = async () => { await api.notes.inboxDismiss({ id: item!.id }); done(`Dismissed ${item!.id}`); go(to(null), true) }
+  const inboxDismiss = async () => { await notes.inboxDismiss({ id: item!.id }); done(`Dismissed ${item!.id}`); go(to(null), true) }
   const saveProject = async (body: Record<string, unknown>) => {
-    const out = await api.notes.project(body)
+    const out = await notes.project(body)
     dirty.current = false
     done(`Saved project ${catLabel(project)}`, out.batch)
     setProject(null)
@@ -220,6 +228,9 @@ export default function NotesPage() {
   }, !project && !dreamOpen && !blockOpen && !askOpen && !ask && blocker.state !== "blocked")
 
   /* ---- drawing ---- */
+  if (space && !ov && [stamp.error, overview.error].some((e) => e instanceof ApiError && e.status === 404)) {
+    return <Page title="Notes"><Empty icon={<IconNotebook />} title={`There are no notes named ${space}`} action={<Button size="sm" onClick={() => onSpace("")}>Open the shared notes</Button>}>No alias has them any more.</Empty></Page>
+  }
   if (overview.error && !ov && overview.error instanceof ApiError && overview.error.status === 404) {
     return <Page title="Notes"><Empty icon={<IconNotebook />} title="This model has no notes">Load a model with notes turned on (--mini-tools-notes) to see what agents remember.</Empty></Page>
   }
@@ -261,6 +272,15 @@ export default function NotesPage() {
   }
 
   const dream = ov?.dream
+  const spaces = ov?.spaces ?? [], here = spaces.find((s) => s.name === space)
+  const spacePick = spaces.length > 1 || space ? (
+    <div className="shrink-0">
+      <Select aria-label="Whose notes" className="w-full" value={space} onChange={(e) => { const name = e.target.value; guard(() => { dirty.current = false; onSpace(name) }) }}>
+        {spaces.map((s) => <option key={s.name} value={s.name}>{spaceLabel(s)}</option>)}
+      </Select>
+      {here ? <p className="mt-1 px-0.5 text-sm text-fg-3">{spaceUsers(here)}</p> : null}
+    </div>
+  ) : null
   return (
     <Page title="Notes" fill
       note={dream ? (
@@ -280,10 +300,10 @@ export default function NotesPage() {
         {ov?.asked?.length ? <FollowQuestion key={ov.asked[0].id} className={cn(open && "max-md:hidden")} asked={ov.asked} onDecide={decide} onDelete={drop} /> : null}
         {ov?.dream ? <DreamBand dream={ov.dream} last={log.data && (log.data[0] ?? null)} className={cn("shrink-0", open && "max-md:hidden")} /> : null}
         {columns ? null : (
-          <div className={cn("md:max-w-88", open && "max-md:hidden")}>{ov ? <PlaceSelect places={allPlaces} active={active} onPick={(p) => go(placeHref(p))} /> : <Skeleton className="h-9" />}</div>
+          <div className={cn("grid gap-2 md:max-w-88", open && "max-md:hidden")}>{spacePick}{ov ? <PlaceSelect places={allPlaces} active={active} onPick={(p) => go(placeHref(p))} /> : <Skeleton className="h-9" />}</div>
         )}
         <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[13.5rem_minmax(0,1fr)]">
-          {columns ? (ov ? <PlaceColumn places={allPlaces} active={active} dreaming={dream?.active ? dreamStage(dream.step).detail : undefined} overview={ov} href={placeHref} /> : <Skeleton />) : null}
+          {columns ? <div className="flex min-h-0 flex-col gap-3 [&>nav]:flex-1">{spacePick}{ov ? <PlaceColumn places={allPlaces} active={active} dreaming={dream?.active ? dreamStage(dream.step).detail : undefined} overview={ov} href={placeHref} /> : <Skeleton />}</div> : null}
           <Panel className="min-h-0 overflow-hidden" bodyClassName="grid min-h-0 p-0 pt-0 md:grid-cols-[18rem_minmax(0,1fr)] lg:grid-cols-[22rem_minmax(0,1fr)]">
             <div className={cn("flex min-h-0 min-w-0 flex-col md:border-r md:border-line", open && "max-md:hidden")}>
               <header className="border-b border-line px-4 pt-3 pb-3">
@@ -300,7 +320,7 @@ export default function NotesPage() {
                   </>}
                 {!q && category === "global" && ov?.global ? (
                   <div className="mt-1 flex items-center gap-3">
-                    {columns ? <p className="min-w-0 flex-1 text-sm text-fg-2">Sent to every new conversation.</p> : <GlobalMeter block={ov.global} className="min-w-0 flex-1" />}
+                    {columns ? <p className="min-w-0 flex-1 text-sm text-fg-2">Sent to every new conversation{space ? " of these aliases" : ""}.</p> : <GlobalMeter block={ov.global} className="min-w-0 flex-1" />}
                     <Button size="sm" variant="ghost" className="-mr-2 shrink-0" onClick={() => setBlockOpen(true)}>Show block</Button>
                   </div>
                 ) : null}
@@ -359,7 +379,7 @@ export default function NotesPage() {
       ) : null}
       {dream ? <DreamSheet open={dreamOpen} onOpenChange={setDreamOpen} dream={dream} runs={log.data} runsError={log.error} onChanged={changed} /> : null}
       <AskSheet open={askOpen} onOpenChange={setAskOpen} href={toNote} />
-      <Sheet open={blockOpen} onOpenChange={setBlockOpen} title="Global block" description="The exact text every new conversation receives. Running conversations keep the block they started with.">
+      <Sheet open={blockOpen} onOpenChange={setBlockOpen} title="Global block" description={`The exact text every new conversation ${space ? "of these aliases " : ""}receives. Running conversations keep the block they started with.`}>
         {ov?.global ? <GlobalBlockMeter block={ov.global} /> : null}
         {block.error ? <ErrorNote>The block could not be read: {message(block.error)}</ErrorNote> : null}
         {block.data ? <pre ref={focusOnMount} tabIndex={-1} className="mt-4 font-mono text-sm leading-6 break-words whitespace-pre-wrap text-fg-2 outline-none">{block.data.text || "(empty)"}</pre> : block.error ? null : <Skeleton className="mt-4 h-40" />}

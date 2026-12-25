@@ -8,6 +8,8 @@ words (serve/note_search.py) with what was searched, a POST because the question
 `/notes/decide` {id, follow} is the owner's answer to a global preference (the overview's `asked` lists the open ones); the
 console's chat has no tool for it. `/notes/note` alone carries `around`, the notes closest in meaning (`Notes.around`),
 and `alias`, the agent that wrote it.
+`space`, in the query or the JSON, names another store than the shared one (serve/note_spaces.py; 404 for an unknown one); the
+overview lists them in `spaces`.
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import re
 import sqlite3
 
 from serve import notes as store_mod
+from serve.note_spaces import space_name
 
 GET = frozenset({"/notes/overview", "/notes/stamp", "/notes/list", "/notes/note", "/notes/global", "/notes/batch",
                  "/notes/inbox", "/notes/dream/log"})
@@ -23,6 +26,7 @@ POST = frozenset({"/notes/create", "/notes/edit", "/notes/delete", "/notes/resto
                   "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel"})
 PLACEMENT = "system message after the client's leading system messages; new conversations only"
 WHY = "deleted in the notes page"
+NO_SPACE = "there are no notes of that name"
 _BATCH = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -75,11 +79,25 @@ def _written(batch: str, results: list, many: bool = False) -> tuple[int, dict]:
     return (200, out) if refused is None else (409, {**out, "error": {"message": refused}})
 
 
+def _space(svc, shared, value):
+    """The store a request names with `space` (serve/note_spaces.py): one there is, or one that an alias has; None for none."""
+    spaces = getattr(svc, "note_spaces", None)
+    try:
+        name = space_name(value)
+    except ValueError:
+        return None
+    if not name or spaces is None:
+        return None if name else shared
+    return spaces.get(name, make=name in spaces.used())
+
+
 def get(svc, path: str, query: dict) -> tuple[int, dict]:
     """GET `path` (one of GET) with the parsed query string."""
     store = getattr(svc, "notes", None)
     if store is None:
         return _error(404, "this model has no notes (--mini-tools-notes)")
+    if (store := _space(svc, store, (query.get("space") or [""])[0])) is None:
+        return _error(404, NO_SPACE)
     try:
         if path == "/notes/overview":
             stamp = store.stamp()                      # first: a write during the reads shows as a newer stamp
@@ -87,6 +105,7 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
             dream = getattr(svc, "dream", None)
             return 200, {"stamp": stamp, "stats": stats, "dream": dream.state() if dream else None,
                          "tags": store.tags(), "kinds": store.kinds(), "asked": store.asked(),
+                         "space": store.space, "spaces": svc.note_spaces.listing() if getattr(svc, "note_spaces", None) else [],
                          "global": {"rev": rev, "tokens": stats["global_tokens"], "cap": stats["global_cap"],
                                     "target": stats["global_target"]}}
         if path == "/notes/stamp":
@@ -107,7 +126,7 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
             return 200, store.inbox_listing(_number(query, "limit", 50, 1, store_mod.MAX_LIST),
                                             _number(query, "offset", 0, 0, 10 ** 9))
         dream = getattr(svc, "dream", None)            # /notes/dream/log
-        return 200, {"runs": dream.history(_number(query, "limit", 20, 1, 100)) if dream else []}
+        return 200, {"runs": dream.history(_number(query, "limit", 20, 1, 100), store) if dream else []}
     except ValueError as exc:
         return _error(400, str(exc))
     except sqlite3.Error:
@@ -137,11 +156,13 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
     store, dream = getattr(svc, "notes", None), getattr(svc, "dream", None)
     if store is None:
         return _error(404, "this model has no notes (--mini-tools-notes)")
+    if (store := _space(svc, store, req.get("space"))) is None:
+        return _error(404, NO_SPACE)
     if dream is None and path.startswith("/notes/dream/"):
         return _error(404, "this model has no notes dream (--mini-tools-notes dream)")
     try:
         if path == "/notes/dream/run":
-            out = dream.start_now()
+            out = dream.start_now(store)
             return (202 if out["started"] else 409), out
         if path == "/notes/dream/cancel":
             return 200, dream.cancel_now()

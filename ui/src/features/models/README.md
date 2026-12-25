@@ -16,6 +16,7 @@ Switching an adapter's table bits is an operation of the engine (the old file se
 The server's rules are in `serve/engine/lora_library.py` and `serve/skills.py`.
 
 "Uses the notes" (on unless turned off) decides whether an alias gets the notes block, the followed preferences and the note tools.
+"Notes of its own" (`note_space`) names a store that only the aliases with that name use; shown when the server knows the field.
 `PromptBlocks.tsx` shows what the model reads before a message of an alias, block by block with tokens, as one bar in the order it is read, beside the form, from `GET /v1/lora/aliases/<name>/prompt`;
 the size of an attached skill (`tokens` of `/v1/skills`) stands beside its "always in the prompt" switch.
 

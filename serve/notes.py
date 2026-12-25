@@ -1,6 +1,6 @@
 """Agent notes behind the take_notes / get_note mini tools (serve/mini_batch.py), store v2.
 
-ONE SQLite store for the whole server (every conversation and alias share it) at a release-independent path, with FTS5
+One SQLite store that every conversation and alias shares (an alias with a namespace has another one of the same kind: serve/note_spaces.py) at a release-independent path, with FTS5
 for keyword search (BM25) and a vector per note from the model's own base weights (the engine's embed command, reached
 through `embed`: texts -> (vectors, model id)). A note's vector carries the model id; a note with none or another id is
 re-embedded lazily when a search runs. Search fuses the keyword and vector rankings (`fusion`: rrf or sum).
@@ -8,7 +8,8 @@ re-embedded lazily when a search runs. Search fuses the keyword and vector ranki
 A note is {category, title, text, kind, tags}, shown as `category#id` (the id is the row id, unique across categories, and
 stays when the note moves). A category is `global`, `general` (what serves several projects; a search within a project
 looks there too) or a project, which may have `aliases`: other slugs that mean it, resolved in one place (`_resolve`)
-wherever a category is read or written. `kind` is one of KINDS, `tags` are 0-3 topic slugs. The old categories RETIRED
+wherever a category is read or written. `kind` is one of KINDS, `tags` are 0-3 topic slugs; one `u-NAME` says which user the note is about (`people`): the model
+that writes the note sets it, curator and dream keep it, and never join notes about different people. The old categories RETIRED
 are still taken into the inbox but are never a final category. Notes are never deleted, only soft-deleted (`deleted` = time, `replaced_by` = the note that
 supersedes it); every write appends a `revs` row with the before/after fields, so a dream run (`batch`) can be undone.
 The `global` category is shown in every conversation (`global_text`, versioned by `global_rev`, with the projects);
@@ -47,6 +48,7 @@ MAX_TITLE = 80              # characters of a title
 MAX_TITLE_WORDS = 12        # words of a title
 MAX_ABOUT = 120             # characters of a category description
 MAX_TAGS = 3                # tags of one note
+PERSON = "u-"               # how a tag begins that names the user a note is about
 MAX_PROJECTS = 5            # projects internal_find_project returns
 PROJECT_TAGS = 5            # tags shown for each of them
 MAX_QUERY = 300             # characters of one query
@@ -271,6 +273,22 @@ def _tags(tags) -> list[str]:
     return out
 
 
+def people(tags) -> list[str]:
+    """The tags that say whom a note is about: `u-NAME`."""
+    return [t for t in tags if t.startswith(PERSON) and len(t) > len(PERSON)]
+
+
+def _apart(a, b) -> bool:
+    """Whether two notes' tags name different people: the same words are then two notes."""
+    return bool(people(a) and people(b)) and set(people(a)) != set(people(b))
+
+
+def _for_people(tags, was) -> list[str]:
+    """`tags` with the people of `was` and no others: whom a note is about is said by who wrote it (or the owner), never by a tidy-up."""
+    who = people(was)
+    return [*who, *(t for t in tags if t not in people(tags))][:MAX_TAGS]
+
+
 def good_tags(tags) -> list[str]:
     """The valid tags among a model reply's `tags` (at most 3): one bad tag must not cost the whole reply."""
     out = []
@@ -340,6 +358,7 @@ class Notes:
     def __init__(self, path: str, embed, fusion: str = "rrf", weight: float = 0.5, max_notes: int = MAX_NOTES,
                  count_tokens=None, near: float = NEAR_HINT):
         self.path, self.embed, self.fusion, self.weight, self.max_notes = path, embed, fusion, weight, max_notes
+        self.space = ""                     # the namespace it is the store of (serve/note_spaces.py), "" the shared one
         self.near = near                    # the cosine from which two live notes are near (the embed model's own cut)
         self.count_tokens = count_tokens or (lambda t: (len(t) + 2) // 3)
         self.lock = threading.Lock()        # one writer in this process (other processes wait on SQLite's own lock)
@@ -575,10 +594,12 @@ class Notes:
 
     def _global_text(self, db) -> str:
         """The preferences the owner approved, to be followed, then the other global notes and the projects as data."""
-        rows = db.execute("SELECT id, kind, text, verdict FROM notes WHERE category = ? AND deleted IS NULL ORDER BY id", (_GLOBAL,)).fetchall()
+        rows = db.execute("SELECT id, kind, text, verdict, tags FROM notes WHERE category = ? AND deleted IS NULL ORDER BY id", (_GLOBAL,)).fetchall()
+        whom = {i: f" [only for the user {', '.join(p[len(PERSON):] for p in who)}]" for i, *_, g in rows if (who := people(g.split()))}
+        rows = [r[:4] for r in rows]
         prefs = [(i, t) for i, k, t, v in rows if self._verdict(_GLOBAL, k, t, v) == "follow"]
         rows = [(i, k, t) for i, k, t, v in rows if self._verdict(_GLOBAL, k, t, v) != "follow"]
-        head = "\n".join([PREFS, *(f"- ({display_id(_GLOBAL, i)}) {' '.join(t.split())}" for i, t in prefs)]) if prefs else ""
+        head = "\n".join([PREFS, *(f"- ({display_id(_GLOBAL, i)}) {' '.join(t.split())}{whom.get(i, '')}" for i, t in prefs)]) if prefs else ""
         cats = db.execute("SELECT n.category, COALESCE(c.about, ''), COALESCE(c.aliases, '') FROM notes n "
                           "LEFT JOIN categories c ON c.slug = n.category WHERE n.deleted IS NULL AND n.category != ? "
                           "GROUP BY n.category ORDER BY n.category", (_GLOBAL,)).fetchall()
@@ -586,7 +607,7 @@ class Notes:
             return head
         lines = [*([head, ""] if head else []), HEADER]
         if rows:
-            lines += ["Global notes:"] + [f"- {display_id(_GLOBAL, i)} ({k}) {' '.join(t.split())}" for i, k, t in rows]
+            lines += ["Global notes:"] + [f"- {display_id(_GLOBAL, i)} ({k}) {' '.join(t.split())}{whom.get(i, '')}" for i, k, t in rows]
         projects = [s + (f" (also {', '.join(x.split())})" if x else "") + (f": {' '.join(a.split())}" if a.strip() else "")
                     for s, a, x in cats if s not in RESERVED]
         if projects:
@@ -784,11 +805,20 @@ class Notes:
         by = iter(vectors)
         return cleaned, [next(by, None) if isinstance(c, dict) and vectors else None for c in cleaned], model
 
-    def _nearest(self, db, category, model, vec):
-        """(id, cosine, title) of the live note of `category` closest to `vec` among vectors of `model`, or None."""
+    @staticmethod
+    def _same_text(db, category, c):
+        """The live note of `category` with the text of the clean item `c`, about nobody else, or None."""
+        return next((i for i, tags in db.execute("SELECT id, tags FROM notes WHERE category = ? AND text = ? AND deleted IS NULL ORDER BY id",
+                                                 (category, c["text"])) if not _apart(c["tags"], tags.split())), None)
+
+    def _nearest(self, db, category, model, vec, mine):
+        """(id, cosine, title) of the live note of `category` closest to `vec` among vectors of `model`, or None; not one about
+        other people than the tags `mine`."""
         best = None
-        for i, title, blob in db.execute("SELECT id, title, vec FROM notes WHERE category = ? AND deleted IS NULL AND model = ?",
-                                         (category, model)):
+        for i, title, blob, tags in db.execute("SELECT id, title, vec, tags FROM notes WHERE category = ? AND deleted IS NULL AND model = ?",
+                                               (category, model)):
+            if _apart(mine, tags.split()):
+                continue
             v = array.array("f")
             v.frombytes(blob)
             cos = math.sumprod(vec, v)
@@ -805,11 +835,11 @@ class Notes:
                 old = self._live(db, rep)
             except _Refuse:
                 raise _Refuse(f"replaces: no live note {c['replaces']}; internal_get_note finds ids") from None
-        dup = db.execute("SELECT id FROM notes WHERE category = ? AND text = ? AND deleted IS NULL", (cat, c["text"])).fetchone()
-        if dup:
-            return {"id": display_id(cat, dup[0]), "status": "duplicate"}
+        dup = self._same_text(db, cat, c)
+        if dup is not None:
+            return {"id": display_id(cat, dup), "status": "duplicate"}
         if rep is None and vec is not None:
-            near = self._nearest(db, cat, model, vec)
+            near = self._nearest(db, cat, model, vec, c["tags"])
             if near and near[1] >= SIMILAR:
                 other = display_id(cat, near[0])
                 return {"status": "similar", "similar": other, "title": near[2],
@@ -857,11 +887,11 @@ class Notes:
             except _Refuse:
                 raise _Refuse(f"replaces: no live note {c['replaces']}; internal_get_note finds ids") from None
         status, note, reason = PENDING, None, None
-        dup = db.execute("SELECT id FROM notes WHERE category = ? AND text = ? AND deleted IS NULL", (cat, c["text"])).fetchone()
-        if dup:
-            status, note, reason = MERGED, dup[0], "exact duplicate"
+        dup = self._same_text(db, cat, c)
+        if dup is not None:
+            status, note, reason = MERGED, dup, "exact duplicate"
         elif rep is None and vec is not None:
-            near = self._nearest(db, cat, model, vec)
+            near = self._nearest(db, cat, model, vec, c["tags"])
             if near and near[1] >= SIMILAR:
                 status, note, reason = MERGED, near[0], f"near duplicate (cosine {near[1]:.2f})"
         cur = db.execute("INSERT INTO inbox (category, title, text, kind, replaces, alias, conv, created, status, note, reason, at, "
@@ -949,7 +979,7 @@ class Notes:
         if op.get("kind") is not None:
             new["kind"] = _kind(op["kind"])
         if op.get("tags") is not None:
-            new["tags"] = _tags(op["tags"])
+            new["tags"] = _tags(op["tags"]) if source == "ui" else _for_people(_tags(op["tags"]), cur["tags"])
         if not new:
             raise _Refuse("edit needs a text, title, kind or tags")
         before = self._gtok(db) if cur["category"] == _GLOBAL else 0
@@ -978,9 +1008,12 @@ class Notes:
             raise _Refuse("ids is a list of at least 2 different note ids")
         olds = {i: self._live(db, i) for i in ids}
         text = _text(op.get("text"))
-        tags = list(dict.fromkeys(t for o in olds.values() for t in o["tags"]))[:MAX_TAGS]    # the sources', unless given
+        if any(_apart(a["tags"], b["tags"]) for a in olds.values() for b in olds.values()):
+            raise _Refuse("the notes are about different people")
+        tags = list(dict.fromkeys(t for o in olds.values() for t in o["tags"]))               # the sources', unless given
+        tags = _for_people(tags if op.get("tags") is None else _tags(op["tags"]), tags)
         c = {"category": _final(self._resolve(db, _category(op.get("category")))), "title": _title(op.get("title"), text),
-             "text": text, "kind": _kind(op.get("kind")), "tags": tags if op.get("tags") is None else _tags(op["tags"])}
+             "text": text, "kind": _kind(op.get("kind")), "tags": tags}
         before = self._gtok(db) if c["category"] == _GLOBAL else 0
         nid = self._insert(db, c, source, batch)
         touched.add(nid)
@@ -1113,6 +1146,8 @@ class Notes:
         (old,), (new,) = _tags([op.get("from")]), _tags([op.get("to")])
         if old == new:
             raise _Refuse("the new tag is the old one")
+        if source != "ui" and people([old, new]):
+            raise _Refuse(f"a tag that begins with {PERSON} names a person")
         where, args = _where("notes", tag=old)
         rows = db.execute(f"SELECT id, tags FROM notes WHERE deleted IS NULL{where} ORDER BY id", args).fetchall()
         if not rows:
@@ -1390,10 +1425,10 @@ class Notes:
         iid = inbox_id(d.get("id"))
         if iid is None:
             raise _Refuse('id is an inbox id like "inbox#3"')
-        row = db.execute("SELECT category, title, text, kind, replaces, alias, conv, status FROM inbox WHERE id = ?", (iid,)).fetchone()
+        row = db.execute("SELECT category, title, text, kind, replaces, alias, conv, status, tags FROM inbox WHERE id = ?", (iid,)).fetchone()
         if row is None:
             raise _Refuse(f"no inbox note {iid}")
-        raw = dict(zip(("category", "title", "text", "kind", "replaces", "alias", "conv", "status"), row))
+        raw = {**dict(zip(("category", "title", "text", "kind", "replaces", "alias", "conv", "status"), row)), "tags": row[-1].split()}
         if raw["status"] != PENDING:
             raise _Refuse(f"inbox note {iid} is {raw['status']}")
         action = d.get("action")
@@ -1406,7 +1441,7 @@ class Notes:
             c = self.clean_item({k: d.get(k) for k in ("category", "title", "text", "kind", "tags")})
             if c["category"] == _GLOBAL and raw["category"] != _GLOBAL:
                 raise _Refuse("global is only written by a note the model wrote for global")
-            c["replaces"] = raw["replaces"]
+            c["replaces"], c["tags"] = raw["replaces"], _for_people(c["tags"], raw["tags"])
             vecs, model = self._embed([_etext(c["title"], c["text"])])
             vec = vecs[0] if len(vecs) == 1 else None
             db.execute("SAVEPOINT curate_apply")
@@ -1435,6 +1470,8 @@ class Notes:
                 return self._resolved(db, iid, REJECTED, None, f"store refused: no live note {note}"[:MAX_REASON], None, batch)
             if cur["category"] == _GLOBAL and raw["category"] != _GLOBAL:
                 raise _Refuse("global is only written by a note the model wrote for global")
+            if _apart(cur["tags"], raw["tags"]):
+                raise _Refuse("the two notes are about different people")
             op = {"id": display_id(cur["category"], note), "text": d.get("text")}
             if d.get("title") is not None:
                 op["title"] = d["title"]
