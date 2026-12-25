@@ -70,8 +70,8 @@ void Engine::q2_note(int b, int drafts, int kept, float threshold) {
     if (q2w_.windows < 256) return;
     const auto &s = q2_.stats, &a = q2w_.at;
     const double w = (double) q2w_.windows, missed = std::max<double>(1.0, (double) (s.missed - a.missed));
-    char price[96] = "usual rule";
-    if (solo_q2_ > 0) std::snprintf(price, sizeof price, "%.1f ms a window of one, %.2f ms a row more", q2_rules_[solo_q2_ - 1].cost(1), q2_rules_[solo_q2_ - 1].cost(2) - q2_rules_[solo_q2_ - 1].cost(1));
+    char price[96] = "shared window";
+    if (b == solo_b_ && solo_q2_ > 0) std::snprintf(price, sizeof price, "%.1f ms a window of one, %.2f ms a row more", q2_rules_[solo_q2_ - 1].cost(1), q2_rules_[solo_q2_ - 1].cost(2) - q2_rules_[solo_q2_ - 1].cost(1));
     basalt::log::info("basalt q2", "%.0f windows: %.1f experts missed a window, %.0f%% light enough, %.0f%% from a copy (%llu of %llu places); drafts %.2f a window, %.2f kept, "
                       "%.0f%% of the tokens from drafted rows; threshold %.2f, %s", w, missed / w, 100.0 * (double) (s.allowed - a.allowed) / missed, 100.0 * (double) (s.used - a.used) / missed,
                       (unsigned long long) s.held, (unsigned long long) s.places, (double) q2w_.drafts / w, (double) q2w_.kept / w, 100.0 * (double) q2w_.kept / (double) (q2w_.kept + q2w_.windows), threshold, price);
