@@ -504,7 +504,8 @@ class Config(unittest.TestCase):
 
     def test_valid(self):
         d = s1.parse_decisions("m", self.block, self.aliases)
-        self.assertEqual((d.default, d.max_slots), ("system-1.5", 2))
+        self.assertEqual((d.default, d.max_slots, d.own_slot), ("system-1.5", 2, False))
+        self.assertTrue(s1.parse_decisions("t", {"arms": {"d": {"alias": "a"}}, "own_slot": True}, {"a"}).own_slot)
         self.assertEqual(d.arms["base"].calibration.temperature_noul, 6.0)
         self.assertEqual(d.arms["system-1.5"].calibration.temperature_noul, 1.0)
         self.assertEqual([a.calibrated for a in d.arms.values()], [True, True, False])
@@ -523,6 +524,7 @@ class Config(unittest.TestCase):
         broken(lambda b: b.update(extra=1), r"m\.decisions\.extra: not a decisions key")
         broken(lambda b: b.update(default="nope"), r"m\.decisions\.default: 'nope'")
         broken(lambda b: b.update(max_slots=0), r"max_slots: a whole number of 1 or more")
+        broken(lambda b: b.update(own_slot=1), r"own_slot: true or false")
         broken(lambda b: b.update(arms={}), r"arms: an object of at least one arm")
         broken(lambda b: b["arms"]["base"].update(alias="ghost"), r"arms\.base\.alias: 'ghost' is not an alias")
         broken(lambda b: b["arms"]["base"].update(extra=1), r"arms\.base\.extra: not an arm key")

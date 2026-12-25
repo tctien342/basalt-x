@@ -215,6 +215,9 @@ def parse_decisions(where: str, value, aliases) -> Decisions:
     slots = value.get("max_slots", 2)
     if isinstance(slots, bool) or not isinstance(slots, int) or slots < 1:
         raise ValueError(f"{where}.max_slots: a whole number of 1 or more, not {slots!r}")
+    own = value.get("own_slot", False)
+    if not isinstance(own, bool):
+        raise ValueError(f"{where}.own_slot: true or false, not {own!r}")
     arms = {}
     for name, arm in arms_in.items():
         here = f"{where}.arms.{name}"
@@ -233,7 +236,7 @@ def parse_decisions(where: str, value, aliases) -> Decisions:
     default = value.get("default", next(iter(arms)))
     if default not in arms:
         raise ValueError(f"{where}.default: {default!r} is not one of the arms ({', '.join(arms)})")
-    return Decisions(default, arms, slots)
+    return Decisions(default, arms, slots, own)
 
 
 # ---- the request ----
