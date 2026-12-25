@@ -94,7 +94,7 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
     if (notes_.size() > kNotes) notes_.pop_back();
 }
 
-std::vector<uint8_t> ExpertKeep::choose(int keep, int k) const {
+std::vector<uint8_t> ExpertKeep::choose(int keep, int k, std::vector<float>* scores) const {
     const int64_t E = experts_;
     std::vector<uint8_t> out((size_t) (layers_ * E), 0);
     std::vector<float> score((size_t) E);
@@ -115,6 +115,7 @@ std::vector<uint8_t> ExpertKeep::choose(int keep, int k) const {
         unit(score.data(), E);
         const float* p = prior_.data() + l * E;
         for (int64_t m = 0; m < E; ++m) score[(size_t) m] = a * score[(size_t) m] + (1.0f - a) * p[m];
+        if (scores != nullptr) scores->insert(scores->end(), score.begin(), score.end());
         std::iota(order.begin(), order.end(), 0);
         const int64_t n = std::min<int64_t>(keep, E);
         std::partial_sort(order.begin(), order.begin() + n, order.end(),
@@ -122,6 +123,57 @@ std::vector<uint8_t> ExpertKeep::choose(int keep, int k) const {
         for (int64_t i = 0; i < n; ++i) out[(size_t) (l * E + order[(size_t) i])] = 1;
     }
     return out;
+}
+
+void ExpertList::begin(std::vector<uint8_t> table, std::vector<float> score, int64_t layers, int64_t experts, int least, int most) {
+    layers_ = layers; experts_ = experts; least_ = least; most_ = (int) std::min<int64_t>(most, experts);
+    table_ = std::move(table);
+    score_ = std::move(score);
+    missed_.assign(table_.size(), 0.0f);
+    recent_.assign(table_.size(), 0.0f);
+    size_.resize((size_t) layers);
+    for (int64_t l = 0; l < layers; ++l) size_[(size_t) l] = (int) std::count(table_.begin() + l * experts, table_.begin() + (l + 1) * experts, (uint8_t) 1);
+}
+
+float ExpertList::mean() const {
+    return size_.empty() ? 0.0f : (float) std::accumulate(size_.begin(), size_.end(), 0) / (float) size_.size();
+}
+
+bool ExpertList::look(const std::vector<float>& used, float tokens) {
+    const float fade = std::pow(0.5f, tokens / kHalf);
+    bool changed = false;
+    std::vector<int> order;
+    for (int64_t l = 0; l < layers_; ++l) {
+        const size_t at = (size_t) (l * experts_);
+        const float *u = used.data() + at, *s = score_.data() + at;
+        float *miss = missed_.data() + at, *lately = recent_.data() + at;
+        uint8_t* have = table_.data() + at;
+        int& size = size_[(size_t) l];
+        double all = 0, in = 0, was = 0, was_in = 0;
+        for (int64_t e = 0; e < experts_; ++e) {
+            lately[e] = lately[e] * fade + u[e];
+            all += u[e]; was += lately[e];
+            if (have[e]) { in += u[e]; was_in += lately[e]; } else miss[e] += u[e];
+        }
+        if (all <= 0) continue;
+        const bool grow = in < kLimit * all;
+        const int n = grow ? std::min(kStep, most_ - size) : std::min(kStep, size - least_);
+        if (n <= 0) continue;
+        order.clear();
+        for (int e = 0; e < (int) experts_; ++e) if ((have[e] != 0) != grow) order.push_back(e);
+        const float* first = grow ? miss : lately;
+        const auto more = [&](int a, int b) { return first[a] != first[b] ? first[a] > first[b] : s[a] != s[b] ? s[a] > s[b] : a < b; };
+        std::partial_sort(order.begin(), order.begin() + n, order.end(), [&](int a, int b) { return grow ? more(a, b) : more(b, a); });
+        if (!grow) {
+            double gone = 0;
+            for (int i = 0; i < n; ++i) gone += lately[order[(size_t) i]];
+            if (was_in - gone < std::min(kLimit + kSlack, 1.0f) * was) continue;
+        }
+        for (int i = 0; i < n; ++i) have[order[(size_t) i]] = grow;
+        size += grow ? n : -n;
+        changed = true;
+    }
+    return changed;
 }
 
 }  // namespace basalt::models::qwen4exp::serve

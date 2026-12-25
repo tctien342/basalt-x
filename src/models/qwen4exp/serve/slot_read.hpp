@@ -86,6 +86,7 @@ template <class Session, class Request>
 auto prompt_window(Session& s, const Request& d) {
     s.set_think_wide(false);
     s.set_quality_mode(0);
+    s.set_adapt_k(0);
     Session* const one = &s;
     const int keep = d.n_tokens;
     auto r = s.decode_window(d);

@@ -7,6 +7,7 @@
 // every card (graphs carry it), made with the first set: an engine that has none holds nothing.
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace basalt::kernels {
 
@@ -25,6 +26,11 @@ const uint8_t* expert_set_host(int index, int64_t layer);
 
 /// The logits [n_tok, experts] of layer `layer`, in place, on the current device. `rows`: each row's set (mapped host memory), or null:
 /// all rows are of set `all`. Throws when no table is there.
+/// The rows of a slot's own set also add the weights of the ten experts they would pick among all (a row's sum is 1) to that slot's counts.
 void expert_set_mask(float* logits, const uint8_t* rows, int all, int64_t layer, int n_tok, void* stream);
+
+/// Adds the counts of the slot's place `index` over all cards to `out` (layers x experts) and starts them again; null: only that. No row may
+/// be running with that index; the other slots' rows may, neither this nor `expert_set_put` waits for them.
+bool expert_set_counts(int index, std::vector<float>* out, std::string& err);
 
 }  // namespace basalt::kernels

@@ -48,6 +48,9 @@ struct SessionState {
     basalt::model::LoraWeights lora_w;
     /// Max thinking: this slot's verify rows route the wide expert count in the last layers (Verifier::set_wide).
     bool wide = false;
+    /// Adaptive K: how many experts its verify rows may use in the last layers, 10 to the wide count (kernels/route_trim.hpp); 0: the router's
+    /// own number. Above 10 its windows are wide windows. Never with `wide`.
+    uint8_t adapt = 0;
     /// The request's quality mode: 0 the model's own routing, 1 balance, 2 performance (kernels/route_mode.hpp).
     uint8_t quality = 0;
     /// The request's expert set: 0 all experts, else the router picks among those of kernels/expert_set.hpp's place. For every row, prompt rows too.

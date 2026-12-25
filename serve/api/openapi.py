@@ -124,6 +124,7 @@ def _schemas() -> dict:
                 "description": "`json_object` and `json_schema` are held to their schema by the engine's grammar"},
             "reasoning_effort": {"type": "string", "description": "the model's effort tiers, highest first in `/v1/models`' `reasoning.supported_efforts`; `none` or `minimal` leaves thinking off"},
             "expert_mode": {"type": "string", "description": "Basalt's own: a list of `/v1/expert-modes` (the router picks among its experts only), or `full`; the alias's when a request names none"},
+            "adaptive_k": {"type": "integer", "enum": [0, *range(10, 17)], "description": "Basalt's own: each token uses as many experts as it needs, 7 to 10, and in the last third of the layers up to this many; 0: the model's own number"},
             "quality_mode": {"type": "string", "enum": ["quality", "performance"], "description": "Basalt's own: `performance` lets the engine leave out light experts that no card holds, to answer faster; the alias's, then the engine's setting when absent"},
             "thinking": {"type": "boolean", "description": "Basalt's own: the thinking switch a request names"},
             "thinking_temperature": {"type": "number", "description": "Basalt's own: the thinking block's sampling"},

@@ -109,8 +109,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode and expert_mode")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "adaptive_k"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode and adaptive_k")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -118,6 +118,11 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k == "quality_mode":
             if v not in QUALITY_MODES:
                 raise AdapterError(f"aliases.{name}.defaults.quality_mode: one of {', '.join(QUALITY_MODES)}")
+        elif k == "adaptive_k":
+            try:
+                expert_modes.adaptive_k(v)
+            except ValueError as e:
+                raise AdapterError(f"aliases.{name}.defaults.{e}") from None
         elif k == "expert_mode":
             if not isinstance(v, str) or not expert_modes.ID.fullmatch(v):
                 raise AdapterError(f"aliases.{name}.defaults.expert_mode: the name of a list (serve/expert_modes.py)")

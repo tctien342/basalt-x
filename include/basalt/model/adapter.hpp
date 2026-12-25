@@ -640,8 +640,26 @@ public:
     virtual bool has_expert_set(uint64_t digest) const { return digest == 0; }
     /// A set chosen for the conversation: this slot's prompt rows pick among all experts, and `choose_experts`, called when the prompt
     /// (`ids`, n tokens; its last user turn begins at `turn`, -1: not known) is read, holds the reply's rows to the `keep` a layer that the prompt's own picks call for. 0: not.
-    virtual void set_experts_kept(int keep) { (void) keep; }
-    virtual bool can_choose_experts(int keep) const { return keep == 0; }
+    /// With `least` < `most` the number moves between them while the reply is written (`experts_step`).
+    struct ExpertsKept {
+        int keep = 0, least = 0, most = 0;   ///< experts a layer at the start; the bounds, 0: it stays
+        bool moves() const { return least > 0 && least < most; }
+        static ExpertsKept parse(const char* s) {   ///< "256" or "192:128:512"
+            ExpertsKept k;
+            if (std::sscanf(s, "%d:%d:%d", &k.keep, &k.least, &k.most) != 3) k.least = k.most = 0;
+            return k.keep > 0 ? k : ExpertsKept{};
+        }
+        int name() const { return keep + (least / 16 << 10) + (most / 16 << 17); }   ///< in a conversation's tag
+    };
+    virtual void set_experts_kept(const ExpertsKept& kept) { (void) kept; }
+    virtual bool can_choose_experts(const ExpertsKept& kept) const { return kept.keep == 0; }
+    /// How many experts this slot's rows used lately.
+    struct ExpertsNow { float kept = 0, k = 0; };   ///< a layer may pick among; a row uses (0: not counted)
+    /// Before a window of this slot whose first row is at `pos`: every few tokens its list of experts follows what its rows ask for. True when `now` has news.
+    virtual bool experts_step(int64_t pos, ExpertsNow& now) { (void) pos; (void) now; return false; }
+    /// Adaptive K: its following decode rows use as many experts as they need, at most 10, and at most `ceiling` in the last layers; 0: the model's own number.
+    virtual bool can_adapt_k(int ceiling) const { return ceiling == 0; }
+    virtual void set_adapt_k(int ceiling) { (void) ceiling; }
     virtual void choose_experts(const int32_t* ids, int64_t n, int64_t turn) { (void) ids; (void) n; (void) turn; }
     /// The running prompt read has reached its last user turn: what it picks from here on is counted apart.
     virtual void prompt_turn_begins() {}

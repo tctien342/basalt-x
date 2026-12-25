@@ -26,3 +26,5 @@ the size of an attached skill (`tokens` of `/v1/skills`) stands beside its "alwa
 The tool "Notes" and "Uses the notes" are one switch to the server, so turning either turns both (`toolsOf`, `withTools`).
 
 Marking an adapter live asks one question when it has a testing alias of its own (one naming no other lora adapter): make that alias live too, ticked when there is exactly one. The chat tool `set_lora` answers with `testing_aliases`.
+
+The Model tab: `expert_mode` (`ExpertMode.tsx`; the bounds of `auto-<least>-<most>` are two selects) and `adaptive_k` (`AdaptiveK`), each with its picture in `Art.tsx`. Both live in the draft's `defaults` and are left out when off.

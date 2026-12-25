@@ -8,6 +8,7 @@
 #include "expert_sets.hpp"
 
 #include "basalt/model/ple_packs.hpp"
+#include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "engine.hpp"
 #include "session.hpp"
 
@@ -38,12 +39,57 @@ Result Session::set_expert_set(uint64_t digest) {
     return {};
 }
 
-bool Session::can_choose_experts(int keep) const {
+bool Session::can_choose_experts(const ExpertsKept& k) const {
+    if (k.keep == 0) return true;
     const int64_t least = std::max<int64_t>(e_.g.n_expert_used, e_.o.target_k_thinking_num);
-    return keep == 0 || (e_.keep_.loaded() && b_ < basalt::kernels::kSlotSets && keep >= least && keep <= e_.g.n_expert);
+    return e_.keep_.loaded() && b_ < basalt::kernels::kSlotSets && k.keep >= least && k.keep <= e_.g.n_expert &&
+           (k.least == 0 || (k.least >= least && k.least <= k.keep && k.keep <= k.most && k.most <= e_.g.n_expert));
 }
 
-void Session::set_experts_kept(int keep) { keep_n_ = can_choose_experts(keep) ? keep : 0; }
+void Session::set_experts_kept(const ExpertsKept& kept) {
+    kept_ask_ = can_choose_experts(kept) ? kept : ExpertsKept{};
+    list_.end();
+    looked_ = -1;
+}
+
+bool Session::can_adapt_k(int ceiling) const {
+    return ceiling == 0 || (e_.ver.has_modes() && e_.g.n_expert_used == basalt::kernels::kTrimOwn && b_ < basalt::kernels::kTrimSlots && ceiling >= basalt::kernels::kTrimOwn &&
+                            ceiling <= std::max<int64_t>(basalt::kernels::kTrimOwn, e_.o.target_k_thinking_num));
+}
+
+void Session::set_adapt_k(int ceiling) {
+    const uint8_t c = (uint8_t) (can_adapt_k(ceiling) ? ceiling : 0);
+    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).adapt = c;
+    if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].adapt = c;
+}
+
+bool Session::experts_step(int64_t pos, ExpertsNow& now) {
+    const bool trims = e_.stage_state(0, b_).adapt != 0;
+    if (!list_.on() && !trims) return false;
+    const int place = basalt::kernels::kExpertSets + 1 + b_;
+    std::string err;
+    uint64_t picks = 0, rows = 0;
+    if (looked_ < 0) {   // the reply's first window: whatever an earlier one left is gone
+        if (list_.on()) (void) basalt::kernels::expert_set_counts(place, nullptr, err);
+        if (trims) basalt::kernels::route_trim_counts(b_, picks, rows);
+        looked_ = pos;
+        now.kept = list_.mean();
+        return true;
+    }
+    if (pos - looked_ < ExpertList::kLook) return false;
+    if (list_.on()) {
+        if (!basalt::kernels::expert_set_counts(place, &asked_, err) || (list_.look(asked_, (float) (pos - looked_)) &&
+             !basalt::kernels::expert_set_put(place, list_.table().data(), e_.g.n_layers, e_.g.n_expert, err))) {
+            basalt::log::warn("basalt serve", "slot %d: its list of experts stays as it is: %s", b_, err.c_str());
+            list_.end();
+        }
+    }
+    looked_ = pos;
+    now.kept = list_.mean();
+    if (trims) basalt::kernels::route_trim_counts(b_, picks, rows);
+    now.k = rows > 0 ? (float) ((double) picks / (double) rows) : 0.0f;
+    return true;
+}
 
 void Session::prompt_turn_begins() {
     turn_hist_.clear();
@@ -64,8 +110,10 @@ void Session::choose_experts(const int32_t* ids, int64_t n, int64_t turn) {
     prompt_hist_tokens_ = 0;
     turn_hist_.clear();
     turn_hist_tokens_ = 0;
-    if (keep_n_ == 0) return;
-    const std::vector<uint8_t> table = e_.keep_.choose(keep_n_, (int) e_.g.n_expert_used);
+    const int keep = kept_ask_.keep;
+    if (keep == 0) return;
+    std::vector<float> scores;
+    std::vector<uint8_t> table = e_.keep_.choose(keep, (int) e_.g.n_expert_used, kept_ask_.moves() ? &scores : nullptr);
     const int place = basalt::kernels::kExpertSets + 1 + b_;
     std::string err;
     if (!basalt::kernels::expert_set_put(place, table.data(), e_.g.n_layers, e_.g.n_expert, err)) {
@@ -73,7 +121,9 @@ void Session::choose_experts(const int32_t* ids, int64_t n, int64_t turn) {
         return;
     }
     use_expert_place(place);
-    basalt::log::info("basalt serve", "slot %d: %d experts a layer chosen from %lld prompt tokens (%lld in the last user turn) in %.1f ms", b_, keep_n_, (long long) e_.keep_.tokens(),
+    if (kept_ask_.moves()) list_.begin(std::move(table), std::move(scores), e_.g.n_layers, e_.g.n_expert, kept_ask_.least, kept_ask_.most);
+    looked_ = -1;
+    basalt::log::info("basalt serve", "slot %d: %d experts a layer chosen from %lld prompt tokens (%lld in the last user turn) in %.1f ms", b_, keep, (long long) e_.keep_.tokens(),
                       (long long) e_.keep_.turn_tokens(),
                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }

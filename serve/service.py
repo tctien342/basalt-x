@@ -124,6 +124,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide", "_quality_call")}
         sampling = expert_modes.with_digest(sampling)
         prepared["expert_mode"] = (sampling or {}).get("expert_mode")
+        prepared["adaptive_k"] = (sampling or {}).get("adaptive_k") or None
         call_close = self.tok.encode("</tool_call>", parse_special=True)
         # a faster mode leaves nothing out inside a tool call: the engine is told the tokens around one
         quality_call = (call_open[0], call_close[0]) if prepared["quality_mode"] not in (None, "quality") and len(call_open) == len(call_close) == 1 else None

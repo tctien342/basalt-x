@@ -784,6 +784,7 @@ def checked_sampling(req: dict) -> None:
     qm = req.get("quality_mode")
     if qm is not None and qm not in QUALITY_MODES:
         raise ValueError(f"quality_mode: expected {', '.join(QUALITY_MODES)}, not {qm!r}")
+    expert_modes.adaptive_k(req.get("adaptive_k"))
     em = req.get("expert_mode")
     if em is not None and not expert_modes.known(em):
         raise ValueError(f"expert_mode: no list {em!r} on this server")

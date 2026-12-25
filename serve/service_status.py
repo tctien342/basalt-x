@@ -124,6 +124,7 @@ class ServiceStatus:
         reading = [i for i, (st, _) in by_slot.items() if st.get("first_token") is None]
         pre = str((getattr(self.engine, "info", {}) or {}).get("preempted_slots") or "")
         preempted = {int(x) for x in pre.split(",") if x.strip().isdigit()}
+        moving = getattr(self.engine, "info", {}) or {}     # experts_slot<b>: what a slot with moving numbers uses now
         progress = getattr(self.engine, "progress", None)
         dispatch_of = getattr(self.engine, "dispatch_of", None)
         console = getattr(self.engine, "console", None)
@@ -177,7 +178,7 @@ class ServiceStatus:
                 windows = (st.get("windows") or 0) + (st.get("run_windows") or 0)
                 win_tokens = (st.get("window_tokens") or 0) + (st.get("run_tokens") or 0)
                 row.update(state="decoding" if decoding else "prefill", background=st.get("background"), api=st.get("api"), model=st.get("model"),
-                           reasoning_effort=st.get("reasoning_effort"), quality_mode=st.get("quality_mode"), expert_mode=st.get("expert_mode"), experts=expert_modes.shown(st.get("expert_mode")), loras=list(st.get("loras") or ()), vision_route=st.get("vision_route"),
+                           reasoning_effort=st.get("reasoning_effort"), quality_mode=st.get("quality_mode"), expert_mode=st.get("expert_mode"), experts=expert_modes.shown(st.get("expert_mode"), st.get("adaptive_k"), moving.get("experts_slot%d" % i)), loras=list(st.get("loras") or ()), vision_route=st.get("vision_route"),
                            vision_encode_ms=st.get("vision_encode_ms"),
                            tok_s=round(self._rate_of(st, rate), 1), generated=gen, max_tokens=st.get("max_tokens"),
                            prompt_tokens=prompt, prefill_done=done, ctx_used=prompt + gen, reused=st.get("reused"),

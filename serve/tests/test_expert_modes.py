@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from serve import config, expert_modes
-from serve.engine import lora
+from serve.engine import flags, lora
 from serve.engine.flags import quality_key
 
 
@@ -52,6 +52,23 @@ class ExpertModes(unittest.TestCase):
 
     def put(self, name, layers):
         (self.dir / f"{name}.json").write_text(json.dumps({"name": name.title(), "about": "", "source": "x", "layers": layers}))
+
+    def test_a_number_that_moves_and_adaptive_k(self):
+        self.assertEqual(expert_modes.auto("auto-128-512"), (256, 128, 512))
+        self.assertEqual(expert_modes.auto("auto-320-448"), (320, 320, 448))
+        self.assertEqual(expert_modes.auto("auto-128-192"), (192, 128, 192))
+        self.assertEqual(expert_modes.auto("auto-256"), (256, 0, 0))
+        for bad in ("auto-096-512", "auto-130-512", "auto-256-256", "auto-512-128", "auto-128-544", "code", None, 7):
+            self.assertIsNone(expert_modes.auto(bad), bad)
+        self.assertEqual([expert_modes.adaptive_k(v) for v in (None, 0, 10, 16)], [None, 0, 10, 16])
+        for bad in (9, 17, True, "16", 12.0):
+            with self.assertRaises(ValueError):
+                expert_modes.adaptive_k(bad)
+        self.assertEqual(lora.alias_defaults("a", {"adaptive_k": 16, "expert_mode": "auto-128-512"}), (("adaptive_k", 16), ("expert_mode", "auto-128-512")))
+        with self.assertRaises(lora.AdapterError):
+            lora.alias_defaults("a", {"adaptive_k": 9})
+        self.assertEqual(flags.experts_key({"_experts": "keep256:128:512", "adaptive_k": 14}), " expkeep=256:128:512 adaptk=14")
+        self.assertEqual(flags.experts_key({"adaptive_k": 0}), "")
 
     def test_the_table_and_its_name(self):
         table = expert_modes.table_of({"layers": {"0": [0, 7], "1": [3]}}, 2, 8)
@@ -138,7 +155,7 @@ class ExpertModes(unittest.TestCase):
             self.lib.digest("auto-256")
         (self.dir / expert_modes.PREDICTOR).write_bytes(b"x")
         self.lib.experts = 512
-        self.assertEqual([r["id"] for r in self.lib.rows()][:3], ["auto-384", "auto-256", "auto-192"])
+        self.assertEqual([r["id"] for r in self.lib.rows()][:4], ["auto-128-512", "auto-384", "auto-256", "auto-192"])
         d = self.lib.digest("auto-256")
         self.assertEqual(quality_key({"_experts": d}), " expkeep=256")
         self.lib.ready(d)

@@ -110,8 +110,8 @@ Flow Request::read_prompt() {
         mark_at = req_mark;
     // the experts of the reply are chosen from what the prompt picks, the last user turn (or tool result) weighing more: a stop at its start
     ask_at = -1;
-    if (req_expkeep > 0) req_wread = 0;   // (the decode windows' reads, and those shared with other requests, count no picks)
-    if (req_expkeep > 0 && runtime_.o.turn_token >= 0)
+    if (req_expkeep.keep > 0) req_wread = 0;   // (the decode windows' reads, and those shared with other requests, count no picks)
+    if (req_expkeep.keep > 0 && runtime_.o.turn_token >= 0)
         for (int64_t i = n - 2; i >= 0 && ask_at < 0; --i) {
             const int64_t role = ids[(size_t) i + 1];
             if (ids[(size_t) i] == runtime_.o.turn_token && role != runtime_.o.reply_role_token && role != runtime_.o.system_role_token) ask_at = i;

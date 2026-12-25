@@ -57,6 +57,8 @@ Flow Request::decode_loop(B& b) {
     if (b.has_think_wide()) b.set_think_wide(false);   // whatever an earlier reply left
     b.set_quality_mode(0);
     int quality_set = 0;
+    b.set_adapt_k(0);
+    int adaptk_set = 0;
     while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
         runtime_.answer_queued_console_lines();   // (SET and EXPERTS: a solo run takes no commands through dispatch)
         Host::mark(-1);
@@ -119,6 +121,8 @@ Flow Request::decode_loop(B& b) {
                 b.set_quality_mode(mode);
                 quality_set = mode;
             }
+            if (const int k = wide || e0 > 0 || ppl != nullptr ? 0 : req_adaptk; k != adaptk_set) b.set_adapt_k(adaptk_set = k);
+            if (e0 == 0 && ppl == nullptr) b.experts_step(p);
         }
         int TB = 0;
         const Clock::time_point kv0 = Clock::now();
@@ -394,6 +398,7 @@ Flow Request::decode_loop(B& b) {
     }
     if (wide_set) b.set_think_wide(false);
     if (quality_set != 0) b.set_quality_mode(0);
+    if (adaptk_set != 0) b.set_adapt_k(0);
     if (gguard != nullptr)
         basalt::log::info("basalt grammar",
                           "%lld windows checked, %lld masked resamples, %lld drafts pruned, %lld forced, %.3f ms in grammar code (%.2f us/window)",

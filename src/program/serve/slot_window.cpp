@@ -20,10 +20,16 @@
 
 namespace basalt::program::serve {
 
-void Runtime::slot_rows(int b, bool wide, int mode) {
+void Runtime::experts_step(int b, basalt::model::ModelSession& s, int64_t pos) {
+    basalt::model::ModelSession::ExpertsNow now;
+    if (s.experts_step(pos, now)) std::printf("INFO experts_slot%d=%.0f:%.2f\n", std::max(b, 0), now.kept, now.k);
+}
+
+void Runtime::slot_rows(int b, bool wide, int mode, int adaptk) {
     BSlot& sl = bs[(size_t) b];
     if (sl.wide_set != wide) slot_session(b).set_think_wide(sl.wide_set = wide);
     if (sl.quality_set != mode) slot_session(b).set_quality_mode(sl.quality_set = mode);
+    if (sl.adaptk_set != adaptk) slot_session(b).set_adapt_k(sl.adaptk_set = adaptk);
 }
 
 // The slot's next window: its anchor and the drafts its drafter left (as many as the draft policy takes, as its drafter's
@@ -43,7 +49,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.win[0] = sl.x;
         std::copy(sl.pend.begin(), sl.pend.begin() + (w.T - 1), w.win.begin() + 1);
         w.history.clear();
-        slot_rows(b, false, 0);   // prompt rows: the model's own expert count, in quality
+        slot_rows(b, false, 0, 0);   // prompt rows: the model's own expert count, in quality
         w.d = {};
         w.d.tokens = w.win.data();
         w.d.n_tokens = w.T;
@@ -54,7 +60,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     const int own_limit = s.window_limit(sl.p);
     const bool guarded = sl.loop_guard && sl.loop_guard->suppress_drafts();
     if (guarded) limit = 1;
-    const int wide_cap = sl.wide_close >= 0 ? s.wide_rows_cap() : 0;   // max thinking: a wide window's rows
+    const int adaptk = sl.wide_close >= 0 ? 0 : sl.adaptk;   // (max thinking uses the whole wide count)
+    const int wide_cap = sl.wide_close >= 0 || adaptk > 10 ? s.wide_rows_cap() : 0;   // max thinking, adaptive K: a wide window's rows
     const int most = (int) std::min<int64_t>({(int64_t) s.max_window(), slot_context(b) - sl.p, (int64_t) std::size(sl.dr) + 1, (int64_t) limit,
                                               own_limit > 0 ? (int64_t) own_limit : INT64_MAX,
                                               wide_cap > 0 ? (int64_t) wide_cap : INT64_MAX});
@@ -86,7 +93,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     }
     const int mode = sl.quality.rows(false, sl.wide_close >= 0, sl.guard != nullptr && sl.guard->on() && !sl.guard->waiting());
     if (mode != 0 && sl.quality.opens_call(w.from_sfx ? sl.sbuf : sl.dr, w.T - 1)) w.T = 1;
-    slot_rows(b, sl.wide_close >= 0, mode);
+    slot_rows(b, sl.wide_close >= 0, mode, adaptk);
+    experts_step(b, s, sl.p);
     int T = w.T;
     std::copy(sl.dprob, sl.dprob + std::min(T - 1, sl.n_dr), w.chance);
     w.win.assign((size_t) std::max(T, most), 0);

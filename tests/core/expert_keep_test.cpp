@@ -104,6 +104,24 @@ int main() {
     check(k.tokens() == 29 && k.choose(20, K) == want(none, next, 20), "other tokens, other counts");
     k.add(c.data() + 5, 20, {}, 3, {});
     check(k.tokens() == 0 && k.choose(20, K) == want(none, none, 20), "nothing known: the prior");
+    {   // a list that follows its reply: one layer of 256 experts, 128 at the start, between 96 and 192
+        using basalt::models::qwen4exp::serve::ExpertList;
+        std::vector<uint8_t> on(256);
+        std::vector<float> score(256), used(256);
+        for (int e = 0; e < 256; ++e) { on[e] = e < 128; score[e] = (float) (256 - e); }
+        ExpertList l;
+        check(!l.on(), "no list yet");
+        l.begin(on, score, 1, 256, 96, 192);
+        used[5] = 8; used[200] = 8;
+        check(l.look(used, 16) && l.mean() == 160 && l.table()[200] && l.table()[128 + 30] && !l.table()[128 + 31], "half of it missed: what was asked for comes in, then the prompt's next best");
+        used[200] = 0;
+        check(l.look(used, 16) && l.mean() == 128 && l.table()[5] && l.table()[200] && !l.table()[158] && !l.table()[127], "covered: the least used go, the worst scores first");
+        check(l.look(used, 16) && l.mean() == 96 && !l.look(used, 16) && l.mean() == 96, "never under the least");
+        for (int e = 0; e < 256; ++e) used[e] = 1;
+        for (int i = 0; i < 9; ++i) (void) l.look(used, 16);
+        check(l.mean() == 192, "never over the most");
+        check(!l.look(std::vector<float>(256), 16), "nothing counted changes nothing");
+    }
     std::printf("expert_keep_test: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

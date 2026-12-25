@@ -1,6 +1,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/diag.hpp"
 #include "common.hpp"
+#include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
@@ -74,6 +75,17 @@ void Verifier::pick_mode_window(int rows, bool any, bool batch) {
                 (batch ? batch_dm_ && !(lora_win_ & kLwExperts) : lora_win_ == 0 && !wide_win_);
 }
 
+// Whether the window about to be recorded or run lets rows use fewer or more experts as they need (trim_win_). `any`: some row does.
+void Verifier::pick_trim_window(int rows, bool any, bool batch) {
+    trim_win_ = any && has_modes() && ss_->k == basalt::kernels::kTrimOwn && rows <= dm_rows_ && (batch ? batch_dm_ && !(lora_win_ & kLwExperts) : lora_win_ == 0);
+    std::string why;
+    const OnDevice on_device(device_);
+    if (trim_win_ && !basalt::kernels::route_trim_ready(why)) {
+        trim_win_ = false;
+        basalt::log::warn("basalt verify", "adaptive K: %s", why.c_str());
+    }
+}
+
 void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;
@@ -85,7 +97,8 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (ucen_rows_h_) ucen_rows_h_[t] = ss_->ucen;
         if (lora_rows_h_) lora_rows_h_[t] = ss_->lora;
         if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) solo_slot_;
-        if (wide_rows_h_) wide_rows_h_[t] = ss_->wide;
+        if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || ss_->adapt > basalt::kernels::kTrimOwn;
+        trim_rows_h_[t] = basalt::kernels::trim_word(solo_slot_, ss_->adapt);
         mode_rows_h_[t] = ss_->quality;
         set_rows_h_[t] = ss_->experts;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
@@ -164,9 +177,10 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
     if (!refresh_ar(err)) return false;
     lora_win_ = lora_classes(ss.lora & lora_layers_);   // the slot's adapters change this stage's layers: their graphs
-    pick_wide_window(T, ss.wide != 0, false, false);
+    pick_wide_window(T, ss.wide || ss.adapt > kTrimOwn, false, false);
     pick_mode_window(T, ss.quality != 0, false);
     set_win_ = ss.experts != 0;
+    pick_trim_window(T, ss.adapt != 0, false);
     if (!capture(T, err) || !capture_commit(err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);

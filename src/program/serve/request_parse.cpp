@@ -59,7 +59,8 @@ Flow Request::parse() {
     req_packs.clear();
     req_packs_text.clear();
     req_experts = 0;
-    req_expkeep = 0;
+    req_expkeep = {};
+    req_adaptk = 0;
     req_loop = false;
     req_rope = 0;
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
@@ -121,7 +122,8 @@ Flow Request::parse() {
             else if (key == "lora") req_lora = (uint32_t) std::strtoul(tok.c_str() + eq + 1, nullptr, 16);
             else if (key == "lweights") req_lweights_text = tok.substr(eq + 1);
             else if (key == "packs") req_packs_text = tok.substr(eq + 1);
-            else if (key == "expkeep") req_expkeep = std::max(0, std::atoi(tok.c_str() + eq + 1));
+            else if (key == "expkeep") req_expkeep = basalt::model::ModelSession::ExpertsKept::parse(tok.c_str() + eq + 1);
+            else if (key == "adaptk") req_adaptk = std::max(0, std::atoi(tok.c_str() + eq + 1));
             else if (key == "experts") req_experts = std::strtoull(tok.c_str() + eq + 1, nullptr, 16);
             else if (key == "loop") req_loop = tok.substr(eq + 1) == "1";
             else if (key == "rope_profile") {

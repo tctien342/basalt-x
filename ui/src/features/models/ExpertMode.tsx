@@ -1,21 +1,53 @@
-import { Field } from "@/components/ui/fields"
+import { Field, Switch } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
-import type { ExpertModeRow } from "./domain"
+import { keepBounds, modeRow, type ExpertModeRow } from "./domain"
 
-/** Which experts an alias's router picks among: the whole model, or a list the server has. */
+const STEPS = Array.from({ length: 13 }, (_, i) => 128 + 32 * i)
+
+/** Which experts an alias's router picks among: the whole model, a list the server has, or its own choice for each message. */
 export function ExpertMode({ modes, value, onChange }: { modes: ExpertModeRow[]; value: string; onChange(id: string): void }) {
-  const now = modes.find((m) => m.id === value), total = now?.of ?? 0
+  const now = modeRow(modes, value), total = now?.of ?? 0, bounds = keepBounds(value)
+  const amount = (n: number) => ({ value: String(n), title: String(n), about: n === 512 ? "All of them" : `${Math.round(n / 5.12)}% of a layer` })
   return (
-    <Field label="Experts" className="sm:col-span-2" hint={now
-      ? `${now.about}${total ? ` ${Math.round((100 * now.kept) / total)}% of the experts, so more of them are on the cards.` : ""}`
-      : value === "full" ? "All of them. A smaller set is a better fit for the cards, but knows less outside its field." : "This list is no longer on the server: requests to the alias fail until another is picked."}>
-      {(c) => (
-        <Select {...c} className="w-full" value={value} onChange={onChange} options={[
-          { value: "full", title: "Full model", about: "All experts: knows the most." },
-          ...modes.map((m) => ({ value: m.id, title: m.name, about: m.about, group: m.id.startsWith("auto-") ? "Chosen for each message" : "Fixed lists" })),
-          ...(!now && value !== "full" ? [{ value, title: `${value} (gone)`, about: "No longer on the server." }] : []),
-        ]} />
-      )}
-    </Field>
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Field label="Experts" className="sm:col-span-2" hint={now
+        ? `${now.about}${total && !bounds ? ` ${Math.round((100 * now.kept) / total)}% of the experts, so more of them are on the cards.` : ""}`
+        : value === "full" ? "All of them. A smaller set is a better fit for the cards, but knows less outside its field." : "This list is no longer on the server: requests to the alias fail until another is picked."}>
+        {(c) => (
+          <Select {...c} className="w-full" value={now?.id ?? value} onChange={onChange} options={[
+            { value: "full", title: "Full model", about: "All experts: knows the most." },
+            ...modes.map((m) => ({ value: m.id, title: m.name, about: m.about, group: m.id.startsWith("auto-") ? "Chosen for each message" : "Fixed lists" })),
+            ...(!now && value !== "full" ? [{ value, title: `${value} (gone)`, about: "No longer on the server." }] : []),
+          ]} />
+        )}
+      </Field>
+      {bounds ? <>
+        <Field label="At least" hint="Fewer is faster. Under 192, answers in a language other than the prompt's suffer first.">
+          {(c) => <Select {...c} className="w-full" value={String(bounds[0])} onChange={(n) => onChange(`auto-${n}-${bounds[1]}`)} options={STEPS.filter((n) => n < bounds[1]).map(amount)} />}
+        </Field>
+        <Field label="At most" hint="How far it may go when the answer asks for more experts.">
+          {(c) => <Select {...c} className="w-full" value={String(bounds[1])} onChange={(n) => onChange(`auto-${bounds[0]}-${n}`)} options={STEPS.filter((n) => n > bounds[0]).map(amount)} />}
+        </Field>
+      </> : null}
+    </div>
+  )
+}
+
+/** Adaptive K: how many experts one word uses. 0 is off: the model's own ten, always. */
+export function AdaptiveK({ value, onChange }: { value: number; onChange(k: number): void }) {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      <label className="flex items-start gap-3 sm:col-span-2">
+        <Switch label="As many experts a word as it needs" checked={value > 0} onCheckedChange={(on) => onChange(on ? 16 : 0)} />
+        <span>As many experts a word as it needs<span className="block text-sm text-fg-3">Off, every word uses 10 in each layer. Max thinking always uses its full number.</span></span>
+      </label>
+      {value > 0 ? (
+        <Field label="At most" hint="In the last third of the layers, for words that spread over many experts. Elsewhere it is 10.">
+          {(c) => <Select {...c} className="w-full" value={String(value)} onChange={(n) => onChange(Number(n))} options={[16, 15, 14, 13, 12, 11, 10].map((n) => ({
+            value: String(n), title: `${n} experts`, about: n === 16 ? "As max thinking does" : n === 10 ? "Never more than usual: the fastest" : undefined,
+          }))} />}
+        </Field>
+      ) : null}
+    </div>
   )
 }

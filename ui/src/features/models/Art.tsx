@@ -31,6 +31,26 @@ export function ExpertsArt({ share, auto }: { share: number; auto?: boolean }) {
   )
 }
 
+/** Experts by weight for a sure word and one that spreads; `most` 0: ten for both. */
+export function SpreadArt({ most }: { most: number }) {
+  return (
+    <Frame>
+      {[0.68, 0.93].map((fall, row) => {
+        const uses = most ? (row ? most : 7) : PICKS
+        return Array.from({ length: 16 }, (_, i) => {
+          const h = 32 * fall ** i + 3, y = 38 + row * 44 - h
+          return (
+            <g key={`${row}-${i}`}>
+              <rect x={4 + i * 10.6} y={y} width="8" height={h} rx="1.5" className={cn("transition-[opacity,fill] duration-500", i < uses ? "fill-gpu0 opacity-45" : "fill-fg-3 opacity-15")} />
+              {i < uses ? <rect x={4 + i * 10.6} y={y} width="8" height={h} rx="1.5" className="art-pulse fill-ember" style={at(i)} /> : null}
+            </g>
+          )
+        })
+      })}
+    </Frame>
+  )
+}
+
 /** Ten experts answer for each word. Quality waits for all; performance leaves out light ones that no card holds. */
 export function QualityArt({ performance }: { performance: boolean }) {
   return (

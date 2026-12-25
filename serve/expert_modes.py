@@ -5,7 +5,8 @@ not on the list is simply never picked (engine: kernels/expert_set.hpp).
 A list is a file `<id>.json` in the folder `expert-modes` beside the model's adapters:
 {"name", "about", "source", "n_expert": 512, "layers": {"0": [expert numbers], ...}}. `full` is the whole model and has no file.
 `auto-<n>` is no list: the prompt is read with all experts, and the engine then chooses the n of each layer that its picks call for
-(serve/expert_keep.hpp of the engine); there with the predictor's file `predictor.keep` in the same folder.
+(serve/expert_keep.hpp of the engine); there with the predictor's file `predictor.keep` in the same folder. `auto-<least>-<most>`: that
+number then follows the reply, between the two (steps of 32).
 
 The engine names a list by the digest of its table; its conversations are kept apart by that digest."""
 from __future__ import annotations
@@ -18,9 +19,34 @@ from pathlib import Path
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 FULL = "full"
 AUTO = {"auto-384": 384, "auto-256": 256, "auto-192": 192}
+MOVING = re.compile(r"auto-(\d{3})-(\d{3})")
+LEAST, MOST, STEP, START = 128, 512, 32, 256     # the bounds a moving number may have; where it starts, if they let it
+ADAPT_K = range(10, 17)                          # `adaptive_k`: the most experts a token may use in the last layers (the engine's wide count is 16)
 PREDICTOR = "predictor.keep"
 KEEP = "keep"                             # before the number in what `digest` gives for one of AUTO
 LIBRARY: "Library | None" = None          # the server's (serve/server.py); None: no model with expert modes
+
+
+def auto(mode) -> tuple[int, int, int] | None:
+    """(start, least, most) of an `auto-...` mode, bounds 0 for a number that stays; None for anything else."""
+    if mode in AUTO:
+        return AUTO[mode], 0, 0
+    m = MOVING.fullmatch(mode) if isinstance(mode, str) else None
+    if m is None:
+        return None
+    least, most = int(m[1]), int(m[2])
+    if not LEAST <= least < most <= MOST or least % STEP or most % STEP:
+        return None
+    return min(max(START, least), most), least, most
+
+
+def adaptive_k(value) -> int | None:
+    """A request's or an alias's `adaptive_k`, 0 for off; ValueError."""
+    if value is None:
+        return None
+    if type(value) is not int or value and value not in ADAPT_K:
+        raise ValueError(f"adaptive_k: 0 (off) or {ADAPT_K[0]} to {ADAPT_K[-1]}")
+    return value
 
 
 def digest_of(table: bytes) -> str:
@@ -56,7 +82,7 @@ def known(ident) -> bool:
 
 def listed(ident) -> bool:
     """The whole model or a list: what a LoRA can be trained on."""
-    return ident not in AUTO and known(ident)
+    return auto(ident) is None and known(ident)
 
 
 def choices() -> list[dict]:
@@ -65,12 +91,24 @@ def choices() -> list[dict]:
             *({"value": r["id"], "label": r["name"], "help": r["about"]} for r in (LIBRARY.rows() if LIBRARY is not None else ()) if r["id"] not in AUTO)]
 
 
-def shown(mode: str | None) -> dict | None:
-    """What a slot at work says of its experts; None with the whole model. `kept`: how many a layer, on average over the layers of a list."""
-    if mode in (None, FULL) or LIBRARY is None:
+def shown(mode: str | None, k: int | None = None, now: str | None = None) -> dict | None:
+    """What a slot at work says of its experts; None with the whole model and its own number a token. `kept`: how many a layer, on average
+    over the layers of a list. `now`: the engine's `<experts a layer>:<experts a token>` of the last tokens, for the numbers that move."""
+    if LIBRARY is None:
         return None
-    if mode in AUTO:
-        return {"name": "Auto", "auto": True, "kept": AUTO[mode], "of": LIBRARY.experts}
+    kept, used = (float(x) for x in now.split(":")) if now else (0.0, 0.0)
+    out = _set_shown(mode, kept)
+    if k:
+        out = {**(out or {"kept": LIBRARY.experts, "of": LIBRARY.experts}), "k": {"least": 7, "most": k, "mean": used or None}}
+    return out
+
+
+def _set_shown(mode: str | None, kept: float) -> dict | None:
+    if mode in (None, FULL):
+        return None
+    if (a := auto(mode)) is not None:
+        start, least, most = a
+        return {"name": "Auto", "auto": True, "kept": round(kept) if least and kept else start, "of": LIBRARY.experts, **({"least": least, "most": most} if least else {})}
     try:
         row = LIBRARY._entry(mode)[3]
     except (KeyError, ValueError, OSError):
@@ -80,7 +118,7 @@ def shown(mode: str | None) -> dict | None:
 
 def for_decision(mode: str | None) -> dict:
     """The sampling part of a decision under an alias with `mode`: its answer is the prompt's last row, which `auto` reads with all experts."""
-    return with_digest({"expert_mode": None if mode in AUTO else mode})
+    return with_digest({"expert_mode": None if auto(mode) is not None else mode})
 
 
 def with_digest(sampling: dict | None) -> dict | None:
@@ -133,6 +171,9 @@ class Library:
         out = [{"id": k, "name": f"Auto, {n} a layer", "about": f"Reads the prompt with all experts, then answers with the {n} of {self.experts} in each layer that this prompt calls for.",
                 "source": "KEEP, arXiv 2611.36547, fitted on this model", "kept": n * self.layers, "of": self.layers * self.experts, "fewest": n, "most": n}
                for k, n in AUTO.items() if n <= self.experts] if self._predictor_stat() else []
+        if out and self.experts == MOST:
+            out.insert(0, {"id": f"auto-{LEAST}-{MOST}", "name": "Auto, as few as it can", "about": f"Reads the prompt with all experts, starts the answer with the {START} of each layer that it calls for, and then follows the answer: more when it asks for others, fewer when it does not need them.",
+                           "source": "KEEP, arXiv 2611.36547, fitted on this model", "kept": START * self.layers, "of": self.layers * self.experts, "fewest": LEAST, "most": MOST})
         for path in sorted(self.dir.glob("*.json")):
             try:
                 out.append(self._entry(path.stem)[3])
@@ -149,10 +190,10 @@ class Library:
         """What the engine calls the list `ident`; None for the whole model. ValueError for one there is not."""
         if ident is None or ident == FULL:
             return None
-        if ident in AUTO:
+        if (a := auto(ident)) is not None:
             if self._predictor_stat() is None:
                 raise ValueError(f"expert_mode: {ident} needs a predictor, and this server has none")
-            return f"{KEEP}{AUTO[ident]}"
+            return KEEP + (":".join(map(str, a)) if a[1] else str(a[0]))
         try:
             return self._entry(ident)[1]
         except KeyError:

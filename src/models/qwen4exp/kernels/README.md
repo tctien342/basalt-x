@@ -45,4 +45,8 @@ Knowledge packs (`ple_pack.{hpp,cpp}`): `PlePack` is one PLEOVLY1 file (rows of 
 
 `expert_set.cu`: which experts a row's router may pick (an expert mode: the lists that published pruned models kept). A set is a table of 48 x 512 bytes, 1 = kept, at one of 15 places on every
 card; the tables take memory with the first set. `expert_set_mask` puts -inf on the logits of the others, by row (decode) or for all rows (prompt), before the router. A row of place 0 is left as it is.
-`tests/kernels/expert_set_parity.cpp`: the picks are those of a model that has only the set's experts.
+`tests/kernels/expert_set_parity.cpp`: the picks are those of a model that has only the set's experts. For the places behind the 15 (a slot's own list) the rows also add up what they
+would have picked among all experts; `expert_set_counts` takes the sums on a stream of its own, so it waits for no window (the serve side's `ExpertList` moves the list by them).
+
+`route_trim.cu`: adaptive K. After the router a flagged row keeps its best picks until they weigh `kTrimRule.share` of its best 16, never under 7, at most 10 and in the last layers its own ceiling;
+the rest become pads (id -1, weight 0). One warp a row; picks and rows are counted per slot. `tests/kernels/route_trim_parity.cpp` checks both kernels' numbers against the host.

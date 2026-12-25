@@ -28,7 +28,8 @@ public:
 
     /// The `keep` best experts of each layer as a table of an expert set, from the counts of `add`'s last call. The last user turn counts
     /// b = max(u / (u + v), u / (u + 32)) of the whole (u: its tokens, v: those before it), or a long system prompt decides alone.
-    std::vector<uint8_t> choose(int keep, int k) const;
+    /// `scores`, if given, takes every expert's score.
+    std::vector<uint8_t> choose(int keep, int k, std::vector<float>* scores = nullptr) const;
     int64_t tokens() const { return before_.tokens + turn_.tokens; }
     int64_t turn_tokens() const { return turn_.tokens; }
 
@@ -40,6 +41,30 @@ private:
     std::vector<float> prior_, t_;
     Picks before_, turn_;            // of the last `add`: before the last user turn, and in it
     std::deque<Note> notes_;         // the newest first
+};
+
+/// A reply's experts while it writes (tools/keep/adaptive_shrink.py): each layer looks at what the last tokens would have picked among all experts.
+/// Under kLimit of their weight in the list: kStep more, first those asked for and missed, then by the prompt's score. Else the kStep used least
+/// lately go, if the rest still covers kLimit + kSlack of what was used lately.
+class ExpertList {
+public:
+    static constexpr int kStep = 32, kLook = 16;   ///< experts at a time; tokens between two looks
+    static constexpr float kLimit = 0.95f, kSlack = 0.03f, kHalf = 64.0f;   ///< kHalf: tokens after which a use counts half
+
+    void begin(std::vector<uint8_t> table, std::vector<float> score, int64_t layers, int64_t experts, int least, int most);
+    /// `used`: the weights that `tokens` rows gave each expert (layers x experts). True when the table changed.
+    bool look(const std::vector<float>& used, float tokens);
+    const std::vector<uint8_t>& table() const { return table_; }
+    float mean() const;   ///< experts a layer
+    bool on() const { return !table_.empty(); }
+    void end() { table_.clear(); }
+
+private:
+    int64_t layers_ = 0, experts_ = 0;
+    int least_ = 0, most_ = 0;
+    std::vector<uint8_t> table_;
+    std::vector<int> size_;
+    std::vector<float> score_, missed_, recent_;
 };
 
 }  // namespace basalt::models::qwen4exp::serve

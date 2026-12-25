@@ -3,6 +3,7 @@
 #include "diagnostics.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/load_progress.hpp"
+#include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/on_device.hpp"
@@ -46,7 +47,7 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
     {   // max thinking: a window with a thinking row is a wide window (a looped piece never is); the other rows keep the model's picks
         bool any_wide = false, all_wide = true;
         for (int s = 0; s < S; ++s) {
-            const bool w = slots_[(size_t) fs[s]]->wide != 0;
+            const bool w = slots_[(size_t) fs[s]]->wide || slots_[(size_t) fs[s]]->adapt > basalt::kernels::kTrimOwn;
             any_wide = any_wide || w;
             all_wide = all_wide && w;
         }
@@ -54,6 +55,9 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         bool any_mode = false;
         for (int s = 0; s < S; ++s) any_mode = any_mode || slots_[(size_t) fs[s]]->quality != 0;
         pick_mode_window(R, any_mode && pc == nullptr, true);
+        bool any_trim = false;
+        for (int s = 0; s < S; ++s) any_trim = any_trim || slots_[(size_t) fs[s]]->adapt != 0;
+        pick_trim_window(R, any_trim && pc == nullptr, true);
         set_win_ = false;
         for (int s = 0; s < S; ++s) set_win_ = set_win_ || slots_[(size_t) fs[s]]->experts != 0;
     }
@@ -148,7 +152,8 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (ucen_rows_h_) ucen_rows_h_[t] = sf.ucen;
             if (lora_rows_h_) lora_rows_h_[t] = sf.lora | piece_bits;
             if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) fs[sg];
-            if (wide_rows_h_) wide_rows_h_[t] = sf.wide;
+            if (wide_rows_h_) wide_rows_h_[t] = sf.wide || sf.adapt > kTrimOwn;
+            trim_rows_h_[t] = trim_word(fs[sg], sf.adapt);
             mode_rows_h_[t] = sf.quality;
             set_rows_h_[t] = sf.experts;
             qsa_step_fill(h_step_ + t * kStepCount, pos, s);
@@ -183,6 +188,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         if (lora_rows_h_) lora_rows_h_[t] = 0;
         if (lora_slots_h_) lora_slots_h_[t] = 0;
         if (wide_rows_h_) wide_rows_h_[t] = 0;
+        trim_rows_h_[t] = 0;
         mode_rows_h_[t] = 0;
         set_rows_h_[t] = 0;
         int32_t* st = h_step_ + t * kStepCount;

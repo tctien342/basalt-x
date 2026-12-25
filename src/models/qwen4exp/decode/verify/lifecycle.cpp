@@ -200,7 +200,7 @@ Verifier::~Verifier() {
     }
     if (arena_) cudaFree(arena_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
-                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, wide_rows_h_, mode_rows_h_, set_rows_h_, lora_rows_h_, lora_slots_h_};
+                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, wide_rows_h_, mode_rows_h_, set_rows_h_, trim_rows_h_, lora_rows_h_, lora_slots_h_};
     for (void* h : hosts)
         if (h) cudaFreeHost(h);
 }
@@ -495,6 +495,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
               (wide_k_ <= 0 || mapped(T, (void**) &wide_rows_h_, (void**) &wide_rows_d_)) &&
               mapped(T, (void**) &mode_rows_h_, (void**) &mode_rows_d_) &&
               mapped(T, (void**) &set_rows_h_, (void**) &set_rows_d_) &&
+              mapped(T * 2, (void**) &trim_rows_h_, (void**) &trim_rows_d_) &&
               mapped(T * 4, (void**) &h_tok_, (void**) &m_tok_) &&
               mapped(T * basalt::kernels::kStepCount * 4, (void**) &h_step_, (void**) &m_step_) &&
               mapped(T * (NH + NKV + IQ) * 4, (void**) &h_pos_, (void**) &m_pos_) &&

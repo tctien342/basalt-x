@@ -4,6 +4,7 @@
 #include "basalt/log.hpp"
 #include "basalt/model/beside.hpp"
 #include <cstdlib>
+#include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
@@ -631,7 +632,7 @@ int Session::wide_rows_cap() const { return e_.ver.wide_rows_cap(); }
 
 // 1 for a thinking slot of an engine that serves experts from host RAM: the window it joins is a wide window (every row takes the
 // wide stride in the device-planned tail), which holds at most wide_rows_cap rows (Verifier::pick_wide_window)
-int Session::batch_class() const { return e_.ver.wide_rows_cap() > 0 && e_.stage_state(0, b_).wide ? 1 : 0; }
+int Session::batch_class() const { return e_.ver.wide_rows_cap() > 0 && (e_.stage_state(0, b_).wide || e_.stage_state(0, b_).adapt > basalt::kernels::kTrimOwn) ? 1 : 0; }
 
 void Session::set_think_wide(bool enabled) {
     const bool on = enabled && has_think_wide();

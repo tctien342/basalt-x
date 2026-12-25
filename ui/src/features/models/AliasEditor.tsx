@@ -18,14 +18,14 @@ import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
 import { isOn, type Tool } from "@/features/tools/domain"
 import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
-import { AdaptersArt, Explained, ExpertsArt, InstructionsArt, LoopArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
+import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
 import {
-  changedSections, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
+  changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
 } from "./domain"
-import { ExpertMode } from "./ExpertMode"
+import { AdaptiveK, ExpertMode } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -189,7 +189,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     }
   }
   const [part, setPart] = useState<PartId>("basics")
-  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = data.expert_modes?.find((m) => m.id === expert)
+  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), adaptiveK = Number(draft.defaults.adaptive_k ?? 0)
   const count = (n: number) => (n ? int(n) : undefined)
   const parts = ([
     { value: "basics", label: "General", icon: <IconId /> },
@@ -257,6 +257,17 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               }} />
                 </div>
               ) : null}
+              {data.expert_modes?.length ? (
+                <div className="grid gap-3">
+                  <Explained art={<SpreadArt most={adaptiveK} />}>
+                    {adaptiveK ? `A sure word stops at 7 experts. One that spreads over many goes up to ${adaptiveK} in the last layers.` : "Every word uses ten experts in each layer, however sure it is."}
+                  </Explained>
+                  <AdaptiveK value={adaptiveK} onChange={(k) => {
+                    const { adaptive_k: _, ...rest } = draft.defaults
+                    set({ defaults: k ? { ...rest, adaptive_k: k } : rest })
+                  }} />
+                </div>
+              ) : null}
               {data.modes ? (
                 <div className="grid gap-3">
                   <Explained art={<QualityArt performance={draft.defaults.quality_mode === "performance"} />}>
@@ -284,8 +295,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               </label>
               </div>
             </div>
-            {Object.keys(row?.defaults ?? {}).some((k) => k !== "quality_mode" && k !== "expert_mode") ? (
-              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => k !== "quality_mode" && k !== "expert_mode").map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
+            {Object.keys(row?.defaults ?? {}).some((k) => !["quality_mode", "expert_mode", "adaptive_k"].includes(k)) ? (
+              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => !["quality_mode", "expert_mode", "adaptive_k"].includes(k)).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
             ) : null}
             <Messages {...messages} section="model" />
           </Panel> : null}

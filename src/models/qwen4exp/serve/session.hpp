@@ -241,8 +241,11 @@ private:
     // the expert sets (expert_sets.cpp)
     basalt::model::Result set_expert_set(uint64_t digest) override;
     bool has_expert_set(uint64_t digest) const override;
-    void set_experts_kept(int keep) override;
-    bool can_choose_experts(int keep) const override;
+    void set_experts_kept(const ExpertsKept& kept) override;
+    bool can_choose_experts(const ExpertsKept& kept) const override;
+    bool experts_step(int64_t pos, ExpertsNow& now) override;
+    bool can_adapt_k(int ceiling) const override;
+    void set_adapt_k(int ceiling) override;
     void choose_experts(const int32_t* ids, int64_t n, int64_t turn) override;
     void prompt_turn_begins() override;
     basalt::model::Result expert_set_command(const std::string& args, std::string& reply) override;
@@ -269,7 +272,10 @@ private:
     bool own_ = false;
     bool reading_win_ = false;   ///< the last batch window was a forced prompt-fold read (not speculative drafts)
     void use_expert_place(int i);
-    int keep_n_ = 0;                       // set_experts_kept
+    ExpertsKept kept_ask_;                 // set_experts_kept
+    ExpertList list_;                      // the list of a reply whose number moves
+    std::vector<float> asked_;             // experts_step's
+    int64_t looked_ = -1;                  // the position of its last look, -1: none yet in this reply
     std::vector<uint32_t> prompt_hist_;    // what the prompt read last picked, for choose_experts
     int64_t prompt_hist_tokens_ = 0;
     std::vector<uint32_t> turn_hist_;      // the part of it before the last user turn (prompt_turn_begins)

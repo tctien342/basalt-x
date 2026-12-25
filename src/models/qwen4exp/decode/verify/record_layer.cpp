@@ -2,6 +2,7 @@
 #include "record.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/kernels/expert_set.hpp"
+#include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -432,6 +433,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (v_.route_tail_skip_ > 0)   // then drop the tail experts no GPU holds
             route_tail_skip(v_.ids_, v_.w_, held, n * (int) K, (int) K, v_.route_tail_skip_, (int) g.n_expert,
                             v_.dm_->route_counts, cs);
+    }
+    if (dm && v_.trim_win_) {   // adaptive K: what each row does without
+        PdlScope pt(false);
+        try {
+            route_trim(v_.logits_, v_.trim_rows_d_, l >= v_.wide_from_, kTrimRule, v_.ids_, v_.w_, n, (int) k_at(l), g.norm_topk, cs);
+        } catch (const std::exception& e) { err = "verify adaptive K: " + std::string(e.what()); return false; }
     }
     if (dm && v_.mode_win_ && !wide_at(l)) {   // the rows' quality modes: what each leaves out of its picks
         ResidentTabs held;

@@ -271,6 +271,8 @@ public:
     bool has_think_wide() const { return rt_.session().has_think_wide(); }
     void set_think_wide(bool on) { rt_.session().set_think_wide(on); }
     void set_quality_mode(int mode) { rt_.session().set_quality_mode(mode); }
+    void set_adapt_k(int ceiling) { rt_.session().set_adapt_k(ceiling); }
+    void experts_step(int64_t pos) { runtime_.experts_step(rt_.active_slot(), rt_.session(), pos); }
     void count_round() {}
     // The next window's drafts start before this window's tokens go out, which run in their shadow.
     template <class After>
@@ -350,7 +352,7 @@ private:
     Flow prepare_image() override;
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
-    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expkeep)), quality.mode); }
+    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expkeep.name())), quality.mode); }
     uint32_t cvec_wanted() const override {
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
                (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |
@@ -483,6 +485,10 @@ private:
         }
         if (!rt_.session().can_choose_experts(req_expkeep)) {
             runtime_.err = "expkeep: no predictor is loaded, or it is no number of experts for this model";
+            return false;
+        }
+        if (!rt_.session().can_adapt_k(req_adaptk)) {
+            runtime_.err = "adaptk: 10 to the engine's wide count (--target-k-thinking-num), on a model with experts in RAM";
             return false;
         }
         if (!req_ucen || rt_.session().has_ucen()) return true;
