@@ -187,9 +187,9 @@ bool Q2Experts::open(const Options& o, ExpertSource& pack, std::string& err) {
     slot_bytes_ = (fmt_[0].bytes + 63) / 64 * 64;
     const int64_t all = n_layers_ * n_expert_;
     n_slots_ = std::min<int64_t>(all, (int64_t) (o.gib * 1073741824.0 / (double) slot_bytes_));
-    if (n_slots_ < 1) { err = "no room for one expert"; return false; }
+    if (n_slots_ < 1 && o.gib > 0) { err = "no room for one expert"; return false; }
     if (!same_model(pack, err)) return false;
-    if (!ram_.allocate((uint64_t) n_slots_ * slot_bytes_, false, false) || ram_.data() == nullptr) { err = "no memory for the copies"; return false; }
+    if (n_slots_ > 0 && (!ram_.allocate((uint64_t) n_slots_ * slot_bytes_, false, false) || ram_.data() == nullptr)) { err = "no memory for the copies"; return false; }
     base_ = (uint8_t*) ram_.data();
     map_.assign((size_t) all, -1);
     owner_.assign((size_t) n_slots_, -1);

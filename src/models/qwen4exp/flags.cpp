@@ -196,7 +196,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::q2_experts: o.q2_experts = text; break;
     case Flag::q2_draft_cost: o.q2_draft_cost = (int) value.number; break;
     case Flag::q2_cache_gib:
-        if (!(value.real > 0.0)) { basalt::log::error("basalt", "--q2-cache-gib: G must be above 0"); code = 2; return true; }
+        if (!(value.real >= 0.0)) { basalt::log::error("basalt", "--q2-cache-gib: G must be 0 or more (0: no copies)"); code = 2; return true; }
         o.q2_cache_gib = value.real;
         break;
     case Flag::q2_score:
