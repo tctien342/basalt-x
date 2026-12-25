@@ -1,28 +1,30 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { ExpertMode } from "./ExpertMode"
 import { Link, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router"
-import { IconArrowDown, IconArrowLeft, IconArrowUp, IconCopyPlus, IconPlus, IconSparkles, IconTrash, IconX } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowLeft, IconArrowUp, IconBook2, IconCopyPlus, IconGridDots, IconId, IconMessage2, IconNote, IconPlus, IconSparkles, IconStack2, IconTool, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Page } from "@/app/page"
-import { Outcome, Progress, Rows } from "@/components/motion"
+import { Outcome, Progress, Rows, Swap } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, Select, Switch, Textarea } from "@/components/ui/fields"
 import { Confirm } from "@/components/ui/overlay"
 import { Meter } from "@/components/ui/meter"
 import { Empty, Panel } from "@/components/ui/panel"
+import { PartTabs, type Part } from "@/components/ui/part-tabs"
 import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
-import type { Tool } from "@/features/tools/domain"
-import { changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
+import { isOn, type Tool } from "@/features/tools/domain"
+import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
+import { AdaptersArt, Explained, ExpertsArt, InstructionsArt, LoopArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
 import {
-  copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
+  changedSections, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
 } from "./domain"
+import { ExpertMode } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -101,6 +103,8 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     </Page>
   )
 }
+
+type PartId = Exclude<Section, "other">
 
 interface Check { key: string; errors: string[]; warnings: string[]; packed?: [string, number]; cap?: number }
 
@@ -183,6 +187,19 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
       setFailed(errorText(x))
     }
   }
+  const [part, setPart] = useState<PartId>("basics")
+  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = data.expert_modes?.find((m) => m.id === expert)
+  const count = (n: number) => (n ? int(n) : undefined)
+  const parts = ([
+    { value: "basics", label: "General", icon: <IconId /> },
+    { value: "model", label: "Model", icon: <IconGridDots /> },
+    { value: "adapters", label: "Adapters", icon: <IconStack2 />, state: count(draft.adapters.length) },
+    { value: "instructions", label: "Instructions", icon: <IconMessage2 /> },
+    { value: "skills", label: "Skills", icon: <IconBook2 />, state: count(draft.skills.length) },
+    { value: "notes", label: "Notes", icon: <IconNote />, state: draft.notes ? undefined : "off" },
+    ...(tools === null ? [] : [{ value: "tools", label: "Tools", icon: <IconTool />, state: count(changedCount(tools, toolsOf(tools, draft))) }]),
+  ] as Part<PartId>[]).map((p) => ({ ...p, changed: changed.has(p.value), bad: errors.some((m) => sectionOf(m) === p.value) }))
+  const elsewhere = parts.filter((p) => p.bad)
   const arena = data.arena?.map((a) => `card ${a.dev} ${a.total_mib} MiB`).join(", ")
 
   return (
@@ -204,7 +221,9 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               <p className="mt-1 text-sm text-fg-3 [overflow-wrap:anywhere]">Asked for: {row.generated.request}</p>
             </Panel>
           ) : null}
-          <Panel title="Basics">
+          <PartTabs<PartId> label="Parts of the alias" panel="alias-part" value={part} onChange={setPart} parts={parts} />
+          <Swap id={part} order={parts.findIndex((p) => p.value === part)}><div id="alias-part" role="tabpanel" aria-labelledby={`alias-part-${part}`} className="flex flex-col gap-4">
+          {part === "basics" ? <Panel title="General" note="How clients see it">
             <div className="grid gap-4 sm:grid-cols-2">
               {isNew ? (
                 <Field label="Model id" hint="What a client asks for. Letters, digits, - _ and ." className="sm:col-span-2">
@@ -219,7 +238,28 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 {(c) => <Textarea {...c} rows={1} className="field-sizing-content min-h-9 resize-none py-1.5" value={draft.purpose} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault() }} onChange={(e) => set({ purpose: e.target.value.replace(/\n/g, " ") })} />}
               </Field>
               <Field label="About" className="sm:col-span-2">{(c) => <Textarea {...c} rows={2} className="field-sizing-content min-h-16" value={draft.about} onChange={(e) => set({ about: e.target.value })} />}</Field>
+            </div>
+            <Messages {...messages} section="basics" />
+          </Panel> : null}
+
+          {part === "model" ? <Panel title="Model" note="How it thinks, and how fast">
+            <div className="divide-y divide-line *:py-5 *:first:pt-0 *:last:pb-0">
+              {data.expert_modes?.length ? (
+                <div className="grid gap-3">
+                  <Explained art={<ExpertsArt share={list ? list.kept / list.of : 1} auto={expert.startsWith("auto-")} />}>
+                    {expert.startsWith("auto-") ? "Your message is read with every expert. The ones it calls for then write the answer." : list ? "Each word picks its few experts among the lit ones only." : "Each word picks its few experts among all of them."} At max thinking it picks more, still among the same ones.
+                  </Explained>
+                  <ExpertMode modes={data.expert_modes} value={expert} onChange={(id) => {
+                const { expert_mode: _, ...rest } = draft.defaults
+                set({ defaults: id === "full" ? rest : { ...rest, expert_mode: id } })
+              }} />
+                </div>
+              ) : null}
               {data.modes ? (
+                <div className="grid gap-3">
+                  <Explained art={<QualityArt performance={draft.defaults.quality_mode === "performance"} />}>
+                    {draft.defaults.quality_mode === "performance" ? "Faster: light experts that no graphics card holds are left out, so the reply waits less for the CPU." : "Every picked expert is waited for, wherever it lies."}
+                  </Explained>
                 <Field label="Quality mode" hint="For requests that name none. What each mode does is on the Engine page." className="sm:col-span-2">
                   {(c) => (
                     <Select {...c} className="w-full" value={String(draft.defaults.quality_mode ?? "")} onChange={(e) => {
@@ -230,15 +270,46 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                     </Select>
                   )}
                 </Field>
+                </div>
               ) : null}
-              {data.expert_modes?.length ? <ExpertMode modes={data.expert_modes} value={String(draft.defaults.expert_mode ?? "full")} onChange={(id) => {
-                const { expert_mode: _, ...rest } = draft.defaults
-                set({ defaults: id === "full" ? rest : { ...rest, expert_mode: id } })
-              }} /> : null}
+              <div className="grid gap-3">
+                <Explained art={<LoopArt on={draft.status === "live" && draft.looped} />}>The looped form sends each word through the layers again before it answers: slower, for harder questions.</Explained>
               <label className="flex items-start gap-3">
                 <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
               </label>
+              </div>
+            </div>
+            {Object.keys(row?.defaults ?? {}).some((k) => k !== "quality_mode" && k !== "expert_mode") ? (
+              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => k !== "quality_mode" && k !== "expert_mode").map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
+            ) : null}
+            <Messages {...messages} section="model" />
+          </Panel> : null}
+
+          {part === "adapters" ? <Panel title="Adapters" note="Applied in this order">
+            <div className="mb-4"><Explained art={<AdaptersArt key={draft.adapters.length} strengths={draft.adapters.map((id) => draft.weights[id] ?? defaults[id] ?? 1)} />}>Each adapter lies on the model like a thin layer: a style, a language or a skill it was trained for. A stronger one shows more.</Explained></div>
+            <Stack draft={draft} adapters={adapters} set={set} />
+            {draft.status === "live" ? <StillTesting ids={testingAmong(draft.adapters, adapters)} aliases={data.aliases} adapters={adapters} onChange={() => onSaved()} className="mt-3" /> : null}
+            <Messages {...messages} section="adapters" />
+            {data.r_cap && check?.packed ? <Meter className="mt-4 h-1" total={data.r_cap} label={`This stack needs rank ${int(check.packed[1])} of ${int(data.r_cap)}`} parts={[{ label: "This stack", value: Math.min(check.packed[1], data.r_cap), className: check.packed[1] > data.r_cap ? "bg-err" : "bg-ok" }]} /> : null}
+            {data.r_cap ? <p className="num mt-2 text-sm text-fg-3">Rank limit {int(data.r_cap)}{check?.packed ? `, this stack needs ${int(check.packed[1])}` : ""}{arena ? `. Table space: ${arena}.` : "."}</p> : null}
+          </Panel> : null}
+
+          {part === "instructions" ? <Panel title="Instructions" note="Added to every request">
+            <div className="mb-4"><Explained art={<InstructionsArt length={draft.instructions.trim().length} />}>The model reads this before every message. The engine keeps it ready, so it is not read anew each time.</Explained></div>
+            <Textarea aria-label="Instructions" rows={5} className="field-sizing-content max-h-96 min-h-32" maxLength={MAX_INSTRUCTIONS} placeholder="Written as the owner of the alias: how it should behave." value={draft.instructions} onChange={(e) => set({ instructions: e.target.value })} />
+            <p className={cn("num mt-1 text-right text-sm", draft.instructions.length >= MAX_INSTRUCTIONS ? "text-warn" : "text-fg-3")}>{int(draft.instructions.length)} / {int(MAX_INSTRUCTIONS)}</p>
+            <Messages {...messages} section="instructions" />
+          </Panel> : null}
+
+          {part === "skills" ? <>
+            <Panel><Explained art={<SkillsArt forced={draft.skills.map((x) => !!x.force)} />}>A skill stays closed until the model needs it, and costs one line until then. One that is always loaded is read with every request.</Explained></Panel>
+            <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
+          </> : null}
+
+          {part === "notes" ? <Panel title="Notes" note="What it remembers between chats">
+            <div className="mb-5"><Explained art={<NotesArt on={draft.notes} own={!!draft.note_space?.trim()} />}>{!draft.notes ? "It remembers nothing between chats." : draft.note_space?.trim() ? "It reads and writes notes of its own, which other aliases do not see." : "It reads and writes the notes that all aliases share."}</Explained></div>
+            <div className="grid gap-4 sm:grid-cols-2">
               <label className="flex items-start gap-3">
                 <Switch label="Uses the notes" checked={draft.notes} onCheckedChange={(notes) => set({ notes, ...(draft.tools ? { tools: toolsOf(tools, { ...draft, notes }) } : {}) })} />
                 <span>Uses the notes<span className="block text-sm text-fg-3">{draft.notes ? "Follows your preferences, and reads and writes the saved notes." : "Knows neither your preferences nor the saved notes, and saves none."}</span></span>
@@ -250,38 +321,23 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               ) : null}
               <datalist id="note-spaces">{[...new Set(data.aliases.map((a) => a.note_space).filter(Boolean))].map((n) => <option key={n} value={n} />)}</datalist>
             </div>
-            {Object.keys(row?.defaults ?? {}).some((k) => k !== "quality_mode" && k !== "expert_mode") ? (
-              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => k !== "quality_mode" && k !== "expert_mode").map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
-            ) : null}
-            <Messages {...messages} section="basics" />
-          </Panel>
+            <Messages {...messages} section="notes" />
+          </Panel> : null}
 
-          <Panel title="Adapters" note="Applied in this order">
-            <Stack draft={draft} adapters={adapters} set={set} />
-            {draft.status === "live" ? <StillTesting ids={testingAmong(draft.adapters, adapters)} aliases={data.aliases} adapters={adapters} onChange={() => onSaved()} className="mt-3" /> : null}
-            <Messages {...messages} section="adapters" />
-            {data.r_cap && check?.packed ? <Meter className="mt-4 h-1" total={data.r_cap} label={`This stack needs rank ${int(check.packed[1])} of ${int(data.r_cap)}`} parts={[{ label: "This stack", value: Math.min(check.packed[1], data.r_cap), className: check.packed[1] > data.r_cap ? "bg-err" : "bg-ok" }]} /> : null}
-            {data.r_cap ? <p className="num mt-2 text-sm text-fg-3">Rank limit {int(data.r_cap)}{check?.packed ? `, this stack needs ${int(check.packed[1])}` : ""}{arena ? `. Table space: ${arena}.` : "."}</p> : null}
-          </Panel>
-
-          <Panel title="Instructions" note="Added to every request">
-            <Textarea aria-label="Instructions" rows={5} className="field-sizing-content max-h-96 min-h-32" maxLength={MAX_INSTRUCTIONS} placeholder="Written as the owner of the alias: how it should behave." value={draft.instructions} onChange={(e) => set({ instructions: e.target.value })} />
-            <p className={cn("num mt-1 text-right text-sm", draft.instructions.length >= MAX_INSTRUCTIONS ? "text-warn" : "text-fg-3")}>{int(draft.instructions.length)} / {int(MAX_INSTRUCTIONS)}</p>
-            <Messages {...messages} section="instructions" />
-          </Panel>
-
-          <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
-
-          {tools === null ? null : <ToolsSection tools={tools} own={toolsOf(tools, draft)} set={(own) => set(withTools(tools ?? [], own))}><Messages {...messages} section="tools" /></ToolsSection>}
+          {part === "tools" && tools !== null ? <>
+            <Panel><Explained art={<ToolsArt of={tools?.length ?? 5} on={tools ? tools.filter((t) => isOn(t, toolsOf(tools, draft))).length : 0} />}>While it writes, the model can call a tool, and goes on with what comes back.</Explained></Panel>
+            <ToolsSection tools={tools} own={toolsOf(tools, draft)} set={(own) => set(withTools(tools ?? [], own))}><Messages {...messages} section="tools" /></ToolsSection>
+          </> : null}
+          </div></Swap>
 
           {/* It follows the window only while there is something to save; then, on a phone, it keeps clear of the chat button. */}
           <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
             {busy ? <div className="w-full"><Progress value={null} label="Saving the alias" /></div> : null}
-            <div className="min-w-0 flex-1 text-sm">
+            <div className="min-w-0 flex-1 text-sm max-sm:basis-full">
               {done && !dirty && !failed ? <p className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
                 : failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
                 : unnamed ? <p className="text-fg-3">Give the alias a model id to create it.</p>
-                : errors.length ? <p className="text-err">{errors.length === 1 ? "1 problem" : `${errors.length} problems`} to fix{errors.some((m) => sectionOf(m) === "other") ? "" : ", marked above"}.</p>
+                : errors.length ? <p className="text-err">{errors.length === 1 ? "1 problem" : `${errors.length} problems`} to fix{elsewhere.length ? " in " : "."}{elsewhere.map((p, i) => <span key={p.value}>{i ? ", " : ""}<button type="button" className="underline underline-offset-3" onClick={() => setPart(p.value)}>{p.label}</button></span>)}{elsewhere.length ? "." : ""}</p>
                 : <p className="text-fg-3">{!check ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}
               <Messages {...messages} section="other" />
             </div>

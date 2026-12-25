@@ -18,6 +18,8 @@ localStorage.setItem("basalt.theme", theme)
 const KEPT = { state: { set: { "NVDA 7": [{ day: "2026-12-23", close: 188.4 }], asked: { NVDA: 42, AMD: 7 } }, gone: ["NVDA 30"] }, shared: { set: { exchange_open: false }, gone: [] } }
 const server = toolsServer(undefined, (body) => (/state\[project\]/.test(String(body.code)) ? { ok: true, result: { new: "bun-v1.4.2", before: null, date: "2026-12-18", changes: "- Faster start\n- Two fixes" }, stdout: "", error: null, line: null, ms: 640, state: { set: { "oven-sh/bun": "bun-v1.4.2" }, gone: [] }, shared: null } : /releases/.test(String(body.code)) ? RELEASE(String(body.code)) : query.has("broken") && !String(body.code).includes("timeout=20") ? { ok: false, result: null, stdout: "asked for 7 days\n", error: "RuntimeError: curl: (6) Could not resolve host: prices.example", line: 7, ms: 1204 } : { ok: true, result: [{ day: "2026-12-23", close: 188.4 }], stdout: "asked for 7 days\n", error: null, line: null, ms: 388, ...KEPT }))
 const alias = (name: string, over: object = {}) => ({ name, adapters: [], weights: {}, display: "", purpose: "", about: "", instructions: "", skills: [], status: "live", looped: false, routing_mode: "explicit", served: true, protected: null, tools: server.aliases[name], ...over })
+const MODES = [["auto-256", "Auto, 256 a layer", "Reads the prompt with all experts, then answers with the 256 of 512 in each layer that this prompt calls for.", 256], ["code", "Coding", "For code and agents. Knows less of everything else.", 256], ["daily", "General English", "For everyday English.", 320]]
+  .map(([id, name, about, n]) => ({ id, name, about, source: "made up", kept: 48 * (n as number), of: 48 * 512, fewest: n, most: n }))
 const ALIASES = [alias("m-base", { protected: "the model's base alias" }), alias("m-trader", { display: "Trader", purpose: "Questions about shares" }), alias("m-writer", { notes: false })]
 const CODE = (at: string) => `import requests
 
@@ -64,7 +66,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json(got.body, got.status)
   }
   if (path === "/v1/lora/aliases/validate") return json({ errors: [], warnings: [] })
-  if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES })
+  if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true, expert_modes: MODES })
   if (path === "/v1/lora") return json({ adapters: [], operation: null, engine_up: true, checked_at: null })
   if (path === "/v1/skills") return json({ skills: [] })
   if (path.endsWith("/prompt")) return json({ blocks: [{ name: "rules", text: "Tools whose names start with internal_ are run by the engine.", tokens: 1840 }, { name: "tool", text: "internal_mini_batch", tokens: 960 }] })

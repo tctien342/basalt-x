@@ -75,6 +75,35 @@
 .panel-light { position: absolute; inset: -1px; z-index: 1; border-radius: inherit; opacity: 0; pointer-events: none;
   box-shadow: inset 0 0 0 1px var(--light, var(--fg-2)), inset 0 0 28px color-mix(in oklab, var(--light, var(--fg-2)) 24%, transparent); }
 
+/* the pictures of an alias's parts (features/models/Art.tsx): each still shows its setting when nothing moves */
+@utility art-pick { opacity: 0; animation: art-pick 3.2s ease-in-out calc(var(--i, 0) * 0.8s) infinite; }
+@keyframes art-pick { 0%, 28%, to { opacity: 0; } 8%, 18% { opacity: 0.95; } }
+@utility art-read { opacity: 0; animation: art-read 6.4s ease-in-out calc(var(--i, 0) * 50ms) infinite; }
+@keyframes art-read { 0%, 16%, to { opacity: 0; } 6% { opacity: 0.85; } }
+@utility art-pick-late { opacity: 0; animation: art-pick-late 6.4s ease-in-out calc(var(--i, 0) * 0.8s) infinite; }
+@keyframes art-pick-late { 0%, 26%, 42%, to { opacity: 0; } 31%, 37% { opacity: 0.95; } }
+@utility art-pulse { opacity: 0; animation: art-pulse 2.4s ease-in-out calc(var(--i, 0) * 0.09s) infinite; }
+@keyframes art-pulse { 0%, 60%, to { opacity: 0; } 25% { opacity: 0.8; } }
+@utility art-climb { animation: art-climb 2.6s ease-in-out infinite; }
+@keyframes art-climb { from { transform: none; opacity: 0; } 12%, 80% { opacity: 1; } 90%, to { transform: translateY(-68px); opacity: 0; } }
+@utility art-loop { animation: art-loop 5.2s linear infinite; }
+@keyframes art-loop { from { transform: none; opacity: 0; } 5% { opacity: 1; } 36% { transform: translateY(-64px); } 42% { transform: translate(60px, -64px); } 56% { transform: translateX(60px); } 62% { transform: none; } 90% { transform: translateY(-64px); opacity: 1; } to { transform: translateY(-74px); opacity: 0; } }
+@utility art-drop { animation: art-drop 520ms var(--ease-out) calc(var(--i, 0) * 90ms) backwards; }
+@keyframes art-drop { from { opacity: 0; transform: translateY(-22px); } }
+@utility art-write { transform-box: fill-box; transform-origin: left; animation: art-write 5s var(--ease-out) calc(var(--i, 0) * 0.22s) infinite; }
+@keyframes art-write { from { transform: scaleX(0); } 16%, 92% { transform: none; opacity: 1; } to { transform: none; opacity: 0; } }
+@utility art-arrive { animation: art-arrive 5s var(--ease-out) infinite; }
+@keyframes art-arrive { 0%, 24% { opacity: 0; transform: translateX(16px); } 36%, 92% { opacity: 1; transform: none; } to { opacity: 0; } }
+@utility art-lift { animation: art-lift 5.4s ease-in-out calc(var(--i, 0) * 0.9s) infinite; }
+@keyframes art-lift { 0%, 18%, to { transform: none; } 6%, 12% { transform: translateY(-22px); } }
+@utility art-go { animation: art-go 3.2s ease-in-out infinite; }
+@keyframes art-go { 0%, 48%, to { opacity: 0; } 8%, 34% { opacity: 1; } from { transform: none; } 44%, to { transform: translateX(62px); } }
+@utility art-come { animation: art-come 3.2s ease-in-out 1.6s infinite backwards; }
+@keyframes art-come { 0%, 48%, to { opacity: 0; } 8%, 34% { opacity: 1; } from { transform: translateX(62px); } 44%, to { transform: none; } }
+/* once along a short line: a paint, but of one small picture */
+@utility art-call { stroke-dashoffset: 8; animation: art-call 4s ease-in-out calc(var(--i, 0) * 0.8s) infinite; }
+@keyframes art-call { from { stroke-dashoffset: 8; } 22% { stroke-dashoffset: -100; } 26% { stroke-dashoffset: -100; } 48%, to { stroke-dashoffset: 8; } }
+
 /* nothing moves in a tab nobody sees */
 html[data-hidden] *, html[data-hidden] ::before, html[data-hidden] ::after { animation-play-state: paused !important; }
 @media (prefers-reduced-motion: reduce) {

@@ -46,6 +46,8 @@ function open(path: string) {
 }
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement
 const click = async (el: Element) => { await act(async () => { fireEvent.click(el) }) }
+/** Opens a part of the alias form. */
+const part = async (name: string) => click(await screen.findByRole("tab", { name: new RegExp(`^${name}`) }))
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
 
 describe("alias page", () => {
@@ -54,6 +56,7 @@ describe("alias page", () => {
     const purpose = await screen.findByLabelText("Purpose")
     expect(button("Save alias").disabled).toBe(true)
     type(purpose, "New purpose")
+    await part("Adapters")
     const strength = await screen.findByLabelText("Strength of stem, number") as HTMLInputElement
     await waitFor(() => expect(strength.value).toBe("0.5"))
     type(strength, "1")
@@ -100,6 +103,7 @@ describe("alias page", () => {
   it("adds a skill from the sheet without saving the alias, and attaches it", async () => {
     open("/models/aliases/m-mix")
     type(await screen.findByLabelText("Purpose"), "Half written")
+    await part("Skills")
     await click(button("Add from skills.sh"))
     type(await screen.findByLabelText("Source"), "o/repo")
     await click(button("Add skill"))

@@ -24,6 +24,9 @@ const nameOf = (t: Tool) => t.label || t.name
 /** "Python off, Price history on": for an alias that cannot be edited. "" when all is as by default. The notes have a line of their own there. */
 export const changedTools = (tools: Tool[] | null | undefined, own: AliasTools = {}): string => (tools ?? []).filter((t) => t.name !== NOTES && isChanged(t, own)).map((t) => `${nameOf(t)} ${own[t.name] ? "on" : "off"}`).join(", ")
 
+/** How many tools it has other than by default. */
+export const changedCount = (tools: Tool[] | null | undefined, own: AliasTools = {}): number => (tools ?? []).filter((t) => isChanged(t, own)).length
+
 /** Why no switch of the alias can turn it on; "" when one can. */
 const blocked = (t: Tool): string => (!t.available ? `Not available: ${t.why ?? "the server does not say why"}`
   : !t.enabled ? "Switched off for every alias on the Tools page" : "")

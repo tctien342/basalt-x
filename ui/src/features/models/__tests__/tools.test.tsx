@@ -28,11 +28,14 @@ afterEach(() => { cleanup(); globalThis.fetch = real })
 
 const open = (name: string) => render(<TooltipProvider><EngineProvider><RouterProvider router={createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [`/models/aliases/${name}`] })} /></EngineProvider></TooltipProvider>)
 const click = async (el: Element) => { await act(async () => { fireEvent.click(el) }) }
+/** Opens a part of the form. */
+const part = async (name: string) => click(await screen.findByRole("tab", { name: new RegExp(`^${name}`) }))
 const on = (name: string) => screen.getByRole("switch", { name }).getAttribute("aria-checked")
 const save = () => screen.getByRole("button", { name: "Save alias" }) as HTMLButtonElement
 
 test("shows the default and what this alias changed, and sends only the differences", async () => {
   open("m-trader")
+  await part("Tools")
   await screen.findByRole("switch", { name: "Price history" })
   expect([on("Price history"), on("Python"), on("Ask the advisor"), on("Slug")]).toEqual(["true", "true", "false", "false"])
   expect(screen.getAllByText("Changed here")).toHaveLength(1)
@@ -47,6 +50,7 @@ test("shows the default and what this alias changed, and sends only the differen
 
 test("a switch turned there and back is no change; all go back with one button", async () => {
   open("m-trader")
+  await part("Tools")
   const python = await screen.findByRole("switch", { name: "Python" })
   await click(python); expect(save().disabled).toBe(false)
   await click(python); expect(save().disabled).toBe(true)
@@ -57,6 +61,7 @@ test("a switch turned there and back is no change; all go back with one button",
 
 test("a tool that is not available cannot be switched, and says why", async () => {
   open("m-trader")
+  await part("Tools")
   const notes = await screen.findByRole("switch", { name: "Notes" }) as HTMLButtonElement
   expect([notes.disabled, on("Notes")]).toEqual([true, "false"])
   expect(screen.getByText("Not available: Notes are off on this server.")).toBeTruthy()
@@ -65,16 +70,32 @@ test("a tool that is not available cannot be switched, and says why", async () =
 test("the notes have one switch, shown in two places", async () => {
   notes = true
   open("m-trader")
-  const tool = await screen.findByRole("switch", { name: "Notes" }), uses = () => on("Uses the notes")
+  await part("Tools")
+  const tool = await screen.findByRole("switch", { name: "Notes" })
   await waitFor(() => expect((tool as HTMLButtonElement).disabled).toBe(false))
   await click(tool)
-  expect([on("Notes"), uses()]).toEqual(["false", "false"])
+  expect(on("Notes")).toBe("false")
+  await part("Notes")
+  expect(on("Uses the notes")).toBe("false")
   await click(screen.getByRole("switch", { name: "Uses the notes" }))
-  expect([on("Notes"), uses(), save().disabled]).toEqual(["true", "true", true])
+  expect([on("Uses the notes"), save().disabled]).toEqual(["true", true])
+  await part("Tools")
+  expect(on("Notes")).toBe("true")
+  await part("Notes")
   await click(screen.getByRole("switch", { name: "Uses the notes" }))
   await click(save())
   await waitFor(() => expect(sent).toHaveLength(1))
   expect([sent[0].notes, sent[0].tools]).toEqual([false, { internal_price: true, notes: false }])
+})
+
+test("a tab says what changed in it, and arrow keys go through them", async () => {
+  open("m-trader")
+  fireEvent.change(await screen.findByLabelText("Purpose"), { target: { value: "New" } })
+  expect(screen.getByRole("tab", { name: "General changed" }).getAttribute("aria-selected")).toBe("true")
+  await act(async () => { fireEvent.keyDown(screen.getByRole("tablist"), { key: "End" }) })
+  expect(screen.getByRole("tab", { name: /^Tools/ }).getAttribute("aria-selected")).toBe("true")
+  await act(async () => { fireEvent.keyDown(screen.getByRole("tablist"), { key: "ArrowRight" }) })
+  expect((screen.getByLabelText("Purpose") as HTMLTextAreaElement).value).toBe("New")
 })
 
 test("a protected alias shows its differences", async () => {
@@ -86,7 +107,7 @@ test("a server without tools shows no section and gets no field", async () => {
   older = true
   open("m-trader")
   fireEvent.change(await screen.findByLabelText("Purpose"), { target: { value: "New" } })
-  await waitFor(() => expect(screen.queryByRole("heading", { name: "Tools" })).toBeNull())
+  await waitFor(() => expect(screen.queryByRole("tab", { name: /^Tools/ })).toBeNull())
   await click(save())
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0]).not.toHaveProperty("tools")
@@ -101,6 +122,7 @@ test("an alias gets notes of its own by a name, and an older server is not asked
     return new Response(JSON.stringify({ ...d, aliases: d.aliases.map((a: any) => ({ ...a, note_space: a.name === "m-base" ? "law" : "" })) }))
   }) as typeof fetch
   open("m-trader")
+  await part("Notes")
   const field = await screen.findByLabelText("Notes of its own") as HTMLInputElement
   expect(field.value).toBe("")
   await act(async () => { fireEvent.change(field, { target: { value: "Trading " } }) })
@@ -108,6 +130,7 @@ test("an alias gets notes of its own by a name, and an older server is not asked
   await waitFor(() => expect(sent[0]?.note_space).toBe("trading"))
   cleanup(); globalThis.fetch = served
   open("m-trader")
-  await screen.findByRole("switch", { name: "Price history" })
+  await part("Notes")
+  await screen.findByRole("switch", { name: "Uses the notes" })
   expect(screen.queryByLabelText("Notes of its own")).toBeNull()
 })

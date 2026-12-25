@@ -6,6 +6,7 @@
 // row wide or not at random, normalised and not.  A row that is not wide must equal native_router_multi's picks and weights
 // bit for bit, padded with id -1 and weight 0 up to the stride; a wide row must pick the k_wide largest probabilities (ties to
 // the lower id) in rank order, its weights the double-precision softmax of those picks (renormalised over them when `norm`).
+#include "basalt/models/qwen4exp/kernels/expert_set.hpp"
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
 
 #include <cuda_runtime.h>
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <numeric>
 #include <random>
+#include <string>
 #include <vector>
 
 using namespace basalt::kernels;
@@ -100,10 +102,70 @@ int main() {
             }
         }
     }
+    // expert sets under max thinking: rows of up to four sets and of none in one window, wide and not. Every pick is of its row's set, and is
+    // what the host picks among that set's experts alone, also when the set has just as many as a wide row picks
+    constexpr int NE = 512, K = 10, KW = 16, LAYERS = 2, SETS = 4;
+    long set_rows = 0, set_bad = 0, outside = 0;
+    std::vector<std::vector<uint8_t>> keep(SETS + 1, std::vector<uint8_t>(LAYERS * NE, 1));
+    for (int q = 1; q <= SETS; ++q) {
+        for (int l = 0; l < LAYERS; ++l) {
+            std::vector<int> o(NE);
+            std::iota(o.begin(), o.end(), 0);
+            std::shuffle(o.begin(), o.end(), rng);
+            for (int i = q == 1 ? KW : 64 * q; i < NE; ++i) keep[(size_t) q][(size_t) (l * NE + o[(size_t) i])] = 0;
+        }
+        std::string err;
+        // the last one where a slot's own, chosen set is put
+        if (!expert_set_put(q == SETS ? kSetPlaces : q, keep[(size_t) q].data(), LAYERS, NE, err)) { std::printf("route_wide_parity: %s\n", err.c_str()); return 1; }
+    }
+    uint8_t* d_set;
+    cudaMalloc(&d_set, MAXT);
+    for (int it = 0; it < 400; ++it) {
+        const int nt = 1 + (int) (rng() % MAXT), layer = it % LAYERS;
+        std::vector<float> lg((size_t) nt * NE), w((size_t) nt * KW);
+        std::vector<int32_t> ids((size_t) nt * KW);
+        std::vector<uint8_t> flag((size_t) nt), of((size_t) nt), place((size_t) nt);
+        std::normal_distribution<float> nrm(0.0f, 2.0f);
+        for (auto& x : lg) x = nrm(rng);
+        for (int t = 0; t < nt; ++t) {
+            flag[(size_t) t] = (uint8_t) (rng() % 2);
+            of[(size_t) t] = (uint8_t) (rng() % (SETS + 1));
+            place[(size_t) t] = of[(size_t) t] == SETS ? (uint8_t) kSetPlaces : of[(size_t) t];
+        }
+        cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
+        cudaMemcpy(d_flag, flag.data(), flag.size(), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_set, place.data(), place.size(), cudaMemcpyHostToDevice);
+        expert_set_mask(d_l, d_set, 0, layer, nt, s);
+        native_router_wide(d_l, d_i, d_w, nt, NE, K, KW, d_flag, s, true);
+        if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("route_wide_parity: CUDA error\n"); return 1; }
+        cudaMemcpy(ids.data(), d_i, ids.size() * 4, cudaMemcpyDeviceToHost);
+        cudaMemcpy(w.data(), d_w, w.size() * 4, cudaMemcpyDeviceToHost);
+        for (int t = 0; t < nt; ++t) {
+            const uint8_t* const in = keep[of[(size_t) t]].data() + layer * NE;
+            const float* const l = &lg[(size_t) t * NE];
+            const int kk = flag[(size_t) t] ? KW : K;
+            std::vector<int> ord;
+            for (int e = 0; e < NE; ++e) if (in[e]) ord.push_back(e);
+            std::stable_sort(ord.begin(), ord.end(), [&](int a, int b) { return l[a] > l[b]; });
+            double sel = 0.0;
+            for (int r = 0; r < kk; ++r) sel += std::exp((double) l[ord[(size_t) r]] - l[ord[0]]);
+            bool ok = true;
+            for (int r = 0; r < KW; ++r) {
+                const int32_t e = ids[(size_t) (t * KW + r)];
+                const double got = w[(size_t) (t * KW + r)];
+                if (r >= kk) { ok = ok && e == -1 && got == 0.0; continue; }
+                outside += e < 0 || e >= NE || !in[e];
+                const double want = std::exp((double) l[ord[(size_t) r]] - l[ord[0]]) / sel;
+                ok = ok && e == ord[(size_t) r] && std::fabs(got - want) <= 1e-5 * want + 1e-7;
+            }
+            ++set_rows; set_bad += !ok;
+        }
+    }
+    std::printf("route_wide_parity: expert sets: %ld rows, %ld mismatches, %ld picks outside their set\n", set_rows, set_bad, outside);
     // an unbuilt pair is refused, not routed narrow
     const bool refuses = !native_router_wide_supported(512, 10, 10) && !native_router_wide_supported(512, 10, 24) &&
                          !native_router_wide_supported(256, 8, 8) && !native_router_wide_supported(256, 8, 16) && !native_router_wide_supported(384, 8, 12);
     std::printf("route_wide_parity: %ld windows, %ld wide rows, %ld narrow rows, %ld mismatches, unbuilt refused: %s\n", windows,
                 rows_wide, rows_narrow, bad, refuses ? "yes" : "NO");
-    return bad == 0 && refuses && unsupported == 0 ? 0 : 1;
+    return bad == 0 && set_bad == 0 && outside == 0 && refuses && unsupported == 0 ? 0 : 1;
 }

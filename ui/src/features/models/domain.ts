@@ -215,16 +215,28 @@ export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
 }
 export const sameDraft = (a: Draft, b: Draft, defaults?: Record<string, number>): boolean => JSON.stringify(draftBody(a, defaults)) === JSON.stringify(draftBody(b, defaults))
 
-export type Section = "basics" | "adapters" | "instructions" | "skills" | "tools" | "other"
+export type Section = "basics" | "model" | "adapters" | "instructions" | "skills" | "notes" | "tools" | "other"
 
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
-  if (/^(name|display|purpose|about|status|looped|notes|note_space|defaults)\b/.test(message)) return "basics"
+  if (/^(name|display|purpose|about|status)\b/.test(message)) return "basics"
+  if (/^(looped|defaults|quality_mode|expert_mode)\b/.test(message)) return "model"
+  if (/^(notes|note_space)\b/.test(message)) return "notes"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"
   if (message.startsWith("skills")) return "skills"
   if (message.startsWith("tools")) return "tools"
   return "other"
+}
+
+const FIELDS: Record<Exclude<Section, "other">, readonly string[]> = {
+  basics: ["name", "display", "purpose", "about", "status"], model: ["defaults", "looped"], adapters: ["adapters", "weights"],
+  instructions: ["instructions"], skills: ["skills"], notes: ["notes", "note_space"], tools: ["tools"],
+}
+/** The parts of the form that a save would change. */
+export function changedSections(a: Draft, b: Draft, defaults?: Record<string, number>): Set<Section> {
+  const x = draftBody(a, defaults) as Record<string, unknown>, y = draftBody(b, defaults) as Record<string, unknown>
+  return new Set((Object.keys(FIELDS) as (keyof typeof FIELDS)[]).filter((k) => FIELDS[k].some((f) => JSON.stringify(x[f]) !== JSON.stringify(y[f]))))
 }
 
 /** What this form can tell before the server does. */
