@@ -31,6 +31,8 @@ void act_quant_q8_1_avx2(const float* x, int n, ActQ& a) {
     const __m256 half = _mm256_set1_ps(0.5f), mhalf = _mm256_set1_ps(-0.5f), zero = _mm256_setzero_ps();
     const __m256i lo = _mm256_set1_epi32(-127), hi = _mm256_set1_epi32(127);
     const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    const __m256i planes = _mm256_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
+                                            0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
     for (int k = 0; k < a.nchunks; ++k) {
         const float* xb = x + k * QKA;
         __m256 v[4];
@@ -68,6 +70,22 @@ void act_quant_q8_1_avx2(const float* x, int n, ActQ& a) {
         a.scale[k] = s;
         a.sum[k] = total;
         a.hx[k] = s * (float) total;
+        // the rows' form: each 128-bit lane's dwords collect a code plane, then the planes' halves meet
+        const __m256i byplane = _mm256_permutevar8x32_epi32(_mm256_shuffle_epi8(packed, planes), perm);
+        alignas(32) int64_t p8[4];
+        _mm256_store_si256((__m256i*) p8, byplane);
+        int8_t* const pl = a.plane + (size_t) (k / 4) * 128 + (size_t) (k % 4) * 8;
+        for (int i = 0; i < 4; ++i) std::memcpy(pl + 32 * i, &p8[i], 8);
+        const __m256i two = _mm256_maddubs_epi16(_mm256_set1_epi8(1), byplane);   // each plane's 4 pair sums
+        __m128i s16 = _mm_add_epi16(_mm256_castsi256_si128(two), _mm256_extracti128_si256(two, 1));
+        s16 = _mm_slli_epi16(_mm_add_epi16(s16, _mm_unpackhi_epi64(s16, s16)), 2);
+        _mm_storel_epi64((__m128i*) (a.sum4 + (size_t) k * 4), s16);
+        a.scale4[2 * k] = a.scale4[2 * k + 1] = 0.25f * s;
+    }
+    for (int k = a.nchunks; k % 4 != 0; ++k) {   // a step the values do not fill counts zeros
+        for (int i = 0; i < 4; ++i) std::memset(a.plane + (size_t) (k / 4) * 128 + (size_t) (k % 4) * 8 + 32 * i, 0, 8);
+        std::memset(a.sum4 + (size_t) k * 4, 0, 8);
+        a.scale4[2 * k] = a.scale4[2 * k + 1] = 0.f;
     }
 }
 

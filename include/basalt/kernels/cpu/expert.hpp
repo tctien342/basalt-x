@@ -46,6 +46,12 @@ struct ActQ {
     int32_t sum[MAXC];
     float hx[MAXC];
     int nchunks;
+    /// The same values as the AVX2 rows read them (q2_avx2_rows.inc), written by `act_quant_q8_1_avx2` only: per step of
+    /// two weight blocks (chunks c = 0..3) the four code planes, value c * 32 + 4 * j + k at byte k * 32 + c * 8 + j;
+    /// 4 * the sum of the eight values behind each 16-bit lane; scale[c] / 4 for the two 32-bit lanes of a chunk.
+    alignas(32) int8_t plane[kActMaxWidth];
+    alignas(32) int16_t sum4[MAXC * 4];
+    alignas(32) float scale4[MAXC * 2];
 };
 
 /// Runtime CPU feature check.  The kernel uses AVX512-VNNI + AVX512-VBMI + AVX512VL, and code compiled with

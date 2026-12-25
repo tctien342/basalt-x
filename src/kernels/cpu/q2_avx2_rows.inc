@@ -1,35 +1,52 @@
 // src/kernels/cpu/q2_avx2_rows.inc - the Q2_0 expert rows in 256-bit lanes, several tokens at once.
 //
 // Included by q2_avx2.cpp (BASALT_Q2_VNNI 0: `maddubs` and `madd`) and q2_avx2_vnni.cpp (BASALT_Q2_VNNI 1: the AVX-VNNI
-// instruction that does both), which name the exported function through BASALT_Q2_EXPORT.  The arithmetic is the
-// AVX-512 kernels': codes 0..3 against the int8 activation per 32-value chunk, times the weight scale and the chunk
-// scale, minus the weight scale times the chunk's `hx` (the -1 code offset).  The four-wise integer sums are exact on
-// both builds (codes 0..3, activations -127..127), so the two give the same bits.
+// instruction that does both), which name the exported function through BASALT_Q2_EXPORT.
+//
+// A step takes two weight blocks (128 codes, 32 bytes).  The codes are never put back in value order: bits 2k..2k+1 of
+// every byte are plane k, and the quantizer left the activation in the same order (ActQ::plane).  Each plane is brought
+// to bits 2..3, so three shifts and four masks decode the step for every token, and the sums carry a factor 4 that
+// ActQ::scale4 takes out.  The planes' products, less the -1 code offset (ActQ::sum4), add up in 16-bit lanes (at most
+// 4 * 8 * 3 * 127), so a step has one widening and one float multiply-add per token, and a row one horizontal sum.  The
+// integer sums are exact on both builds, so the two give the same bits, and every token has its own accumulator with
+// the same order of additions, so a row's value does not depend on the tokens beside it.
 
 namespace basalt::kernels::cpu {
 namespace {
 
-inline float h2f(const uint8_t* p) {
-    uint16_t h;
-    std::memcpy(&h, p, 2);
-    return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((int) h)));
+// [d of the block at p] x 4, [d of the block at q] x 4: each load takes the fp16 scale and three code halfwords, which
+// the shuffle drops.
+inline __m256 q2_scales(const uint8_t* p, const uint8_t* q) {
+    const __m128 a = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i*) p));
+    const __m128 b = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i*) q));
+    return _mm256_shuffle_ps(_mm256_insertf128_ps(_mm256_castps128_ps256(a), b, 1),
+                             _mm256_insertf128_ps(_mm256_castps128_ps256(a), b, 1), 0);
 }
 
-// 8 bytes of 2-bit codes (value i in byte i/4, bits 2*(i%4)) -> 32 unsigned byte codes in value order.
-inline __m256i unpack32(const uint8_t* codes8) {
-    const __m256i b = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*) codes8));
-    const __m256i a = _mm256_or_si256(b, _mm256_slli_epi32(b, 12));
-    const __m256i even = _mm256_and_si256(a, _mm256_set1_epi32(0x00030003));
-    const __m256i odd = _mm256_and_si256(_mm256_slli_epi32(a, 6), _mm256_set1_epi32(0x03000300));
-    return _mm256_or_si256(even, odd);
+struct Q2Codes {   // the four planes, each as 4 * (0..3)
+    __m256i p0, p1, p2, p3;
+};
+
+inline Q2Codes q2_codes(__m256i v) {
+    const __m256i m = _mm256_set1_epi8(0x0C);
+    return {_mm256_and_si256(_mm256_slli_epi16(v, 2), m), _mm256_and_si256(v, m),
+            _mm256_and_si256(_mm256_srli_epi16(v, 2), m), _mm256_and_si256(_mm256_srli_epi16(v, 4), m)};
 }
 
-// Four-wise sums of u8 x s8 products into int32 lanes.
-inline __m256i q2_dot4(__m256i u8, __m256i s8) {
+// 4 * sum (code - 1) * q over each int32 lane's sixteen codes (chunk c of the step: lanes 2c and 2c + 1).
+inline __m256i q2_dot(const Q2Codes& w, const int8_t* plane, const int16_t* sum4) {
+    const __m256i* q = (const __m256i*) plane;
+    const __m256i corr = _mm256_load_si256((const __m256i*) sum4), ones = _mm256_set1_epi16(1);
 #if BASALT_Q2_VNNI
-    return _mm256_dpbusd_avx_epi32(_mm256_setzero_si256(), u8, s8);
+    __m256i a = _mm256_dpbusd_avx_epi32(_mm256_setzero_si256(), w.p0, q[0]);
+    a = _mm256_dpbusd_avx_epi32(a, w.p1, q[1]);
+    a = _mm256_dpbusd_avx_epi32(a, w.p2, q[2]);
+    a = _mm256_dpbusd_avx_epi32(a, w.p3, q[3]);
+    return _mm256_sub_epi32(a, _mm256_madd_epi16(corr, ones));
 #else
-    return _mm256_madd_epi16(_mm256_maddubs_epi16(u8, s8), _mm256_set1_epi16(1));
+    const __m256i a = _mm256_add_epi16(_mm256_maddubs_epi16(w.p0, q[0]), _mm256_maddubs_epi16(w.p1, q[1]));
+    const __m256i b = _mm256_add_epi16(_mm256_maddubs_epi16(w.p2, q[2]), _mm256_maddubs_epi16(w.p3, q[3]));
+    return _mm256_madd_epi16(_mm256_sub_epi16(_mm256_add_epi16(a, b), corr), ones);
 #endif
 }
 
@@ -39,91 +56,30 @@ inline float hsum8(__m256 acc) {
     return _mm_cvtss_f32(_mm_add_ss(s, _mm_movehdup_ps(s)));
 }
 
-template <int I, int NT, class T>
-inline T pick_ptr(T const* arr) {
-    if constexpr (I < NT) return arr[I];
-    else return nullptr;
-}
-
-// an ActQ holds at most MAXC chunks, so nblocks <= MAXC / 2
 template <int NT>
 void rows(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, float* const* out, int r0, int r1) {
-    if (r0 >= r1) return;
-    if (nblocks <= 0) {
-        for (int t = 0; t < NT; ++t)
-            for (int r = r0; r < r1; ++r) out[t][r] = 0.f;
-        return;
-    }
-    // hxs[b * 8 + t]: the block's two chunk corrections summed per token (zero-padded to 8 lanes), computed once per call.
-    alignas(32) float hxs[(MAXC / 2) * 8];
-    for (int b = 0; b < nblocks; ++b) {
-        float* hb = hxs + (size_t) b * 8;
-        for (int t = 0; t < NT; ++t) hb[t] = a[t]->hx[2 * b] + a[t]->hx[2 * b + 1];
-        if constexpr (NT < 8) {
-            for (int t = NT; t < 8; ++t) hb[t] = 0.f;
-        }
-    }
-    const ActQ* const p0 = pick_ptr<0, NT>(a);
-    [[maybe_unused]] const ActQ* const p1 = pick_ptr<1, NT>(a);
-    [[maybe_unused]] const ActQ* const p2 = pick_ptr<2, NT>(a);
-    [[maybe_unused]] const ActQ* const p3 = pick_ptr<3, NT>(a);
-    [[maybe_unused]] const ActQ* const p4 = pick_ptr<4, NT>(a);
-    [[maybe_unused]] const ActQ* const p5 = pick_ptr<5, NT>(a);
-    [[maybe_unused]] const ActQ* const p6 = pick_ptr<6, NT>(a);
-    [[maybe_unused]] const ActQ* const p7 = pick_ptr<7, NT>(a);
-    float* const o0 = pick_ptr<0, NT>(out);
-    [[maybe_unused]] float* const o1 = pick_ptr<1, NT>(out);
-    [[maybe_unused]] float* const o2 = pick_ptr<2, NT>(out);
-    [[maybe_unused]] float* const o3 = pick_ptr<3, NT>(out);
-    [[maybe_unused]] float* const o4 = pick_ptr<4, NT>(out);
-    [[maybe_unused]] float* const o5 = pick_ptr<5, NT>(out);
-    [[maybe_unused]] float* const o6 = pick_ptr<6, NT>(out);
-    [[maybe_unused]] float* const o7 = pick_ptr<7, NT>(out);
+    constexpr size_t kStep = 2 * BB;   // two blocks
+    const int steps = nblocks / 2;
     for (int r = r0; r < r1; ++r) {
-        __m256 a0 = _mm256_setzero_ps();
-        [[maybe_unused]] __m256 a1 = _mm256_setzero_ps();
-        [[maybe_unused]] __m256 a2 = _mm256_setzero_ps();
-        [[maybe_unused]] __m256 a3 = _mm256_setzero_ps();
-        [[maybe_unused]] __m256 a4 = _mm256_setzero_ps();
-        [[maybe_unused]] __m256 a5 = _mm256_setzero_ps();
-        [[maybe_unused]] __m256 a6 = _mm256_setzero_ps();
-        [[maybe_unused]] __m256 a7 = _mm256_setzero_ps();
-        __m256 vcorr = _mm256_setzero_ps();
-        const uint8_t* blk = w + (size_t) r * row_bytes;
-        int b = 0;
-        do {
-            const __m256 vd = _mm256_set1_ps(h2f(blk));
-            vcorr = _mm256_add_ps(vcorr, _mm256_mul_ps(vd, _mm256_load_ps(hxs + (size_t) b * 8)));
-            auto mac = [&](__m256& acc, const int8_t* qp, const float* sp, __m256i wv) {
-                const __m256i dot = q2_dot4(wv, _mm256_loadu_si256((const __m256i*) qp));
-                acc = _mm256_fmadd_ps(_mm256_mul_ps(vd, _mm256_broadcast_ss(sp)), _mm256_cvtepi32_ps(dot), acc);
-            };
-            // Decode 32 codes at a time (lo then hi) so only one weight register is live across all NT tokens.
-            for (int h = 0; h < 2; ++h) {
-                const __m256i wv = unpack32(blk + 2 + (size_t) h * 8);
-                const size_t qoff = (size_t) b * 64 + (size_t) h * 32;
-                const size_t soff = (size_t) b * 2 + (size_t) h;
-                if constexpr (NT > 0) mac(a0, p0->q + qoff, p0->scale + soff, wv);
-                if constexpr (NT > 1) mac(a1, p1->q + qoff, p1->scale + soff, wv);
-                if constexpr (NT > 2) mac(a2, p2->q + qoff, p2->scale + soff, wv);
-                if constexpr (NT > 3) mac(a3, p3->q + qoff, p3->scale + soff, wv);
-                if constexpr (NT > 4) mac(a4, p4->q + qoff, p4->scale + soff, wv);
-                if constexpr (NT > 5) mac(a5, p5->q + qoff, p5->scale + soff, wv);
-                if constexpr (NT > 6) mac(a6, p6->q + qoff, p6->scale + soff, wv);
-                if constexpr (NT > 7) mac(a7, p7->q + qoff, p7->scale + soff, wv);
+        __m256 acc[NT];
+        for (int t = 0; t < NT; ++t) acc[t] = _mm256_setzero_ps();
+        const uint8_t* p = w + (size_t) r * row_bytes;
+        const auto step = [&](int s, __m256i v, __m256 d) {
+            const Q2Codes c = q2_codes(v);
+            for (int t = 0; t < NT; ++t) {
+                const __m256i dot = q2_dot(c, a[t]->plane + (size_t) s * 128, a[t]->sum4 + (size_t) s * 16);
+                const __m256 x = _mm256_mul_ps(_mm256_cvtepi32_ps(dot), _mm256_load_ps(a[t]->scale4 + (size_t) s * 8));
+                acc[t] = _mm256_fmadd_ps(d, x, acc[t]);
             }
-            blk += 18;
-        } while (++b < nblocks);
-        alignas(32) float corr[8];
-        _mm256_store_ps(corr, vcorr);
-        if constexpr (NT > 0) o0[r] = hsum8(a0) - corr[0];
-        if constexpr (NT > 1) o1[r] = hsum8(a1) - corr[1];
-        if constexpr (NT > 2) o2[r] = hsum8(a2) - corr[2];
-        if constexpr (NT > 3) o3[r] = hsum8(a3) - corr[3];
-        if constexpr (NT > 4) o4[r] = hsum8(a4) - corr[4];
-        if constexpr (NT > 5) o5[r] = hsum8(a5) - corr[5];
-        if constexpr (NT > 6) o6[r] = hsum8(a6) - corr[6];
-        if constexpr (NT > 7) o7[r] = hsum8(a7) - corr[7];
+        };
+        for (int s = 0; s < steps; ++s, p += kStep) {
+            const __m128i lo = _mm_loadu_si128((const __m128i*) (p + 2));
+            step(s, _mm256_inserti128_si256(_mm256_castsi128_si256(lo), _mm_loadu_si128((const __m128i*) (p + BB + 2)), 1),
+                 q2_scales(p, p + BB));
+        }
+        if (nblocks & 1)   // the last block alone: the quantizer left zeros in the step's upper half
+            step(steps, _mm256_zextsi128_si256(_mm_loadu_si128((const __m128i*) (p + 2))), q2_scales(p, p));
+        for (int t = 0; t < NT; ++t) out[t][r] = hsum8(acc[t]);
     }
 }
 
