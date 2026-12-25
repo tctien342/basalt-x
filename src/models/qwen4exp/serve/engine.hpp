@@ -790,7 +790,7 @@ private:
     bool solo_longer_ = false; // this round's window takes one draft more than the rule, so that longer windows stay measured
     int64_t solo_rounds_ = 0;
     static constexpr int kLongerEvery = 64;
-    int q2_priced(int b) const { return o.q2_draft_cost != 0 && q2_.on() ? stage_state(0, b >= 0 ? b : 0).q2miss : 0; }
+    int q2_priced(int b) { return o.q2_draft_cost != 0 && q2_.on() ? stage_state(0, b >= 0 ? b : 0).q2miss : 0; }
     basalt::core::DraftRuleAdapt& rule_now() { return solo_q2_ > 0 ? q2_rules_[solo_q2_ - 1] : solo_rule_; }
     struct Q2Windows { int64_t windows = 0, drafts = 0, kept = 0; basalt::core::Q2Experts::Stats at; } q2w_{};   // since the last log line
     void q2_note(int b, int drafts, int kept, float threshold);
