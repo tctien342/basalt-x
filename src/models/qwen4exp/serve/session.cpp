@@ -1001,6 +1001,17 @@ void Session::end_prompt() {
     std::vector<uint32_t> hist;
     int64_t hist_tokens = 0;
     if (!e_.read_finish(b_, hist, hist_tokens, err)) basalt::log::warn("basalt serve", "the prompt path's buffers: %s", err.c_str());
+    if (e_.keep_.loaded()) {   // for choose_experts: what this read's rows picked, its split parts too
+        prompt_hist_ = hist;
+        prompt_hist_tokens_ = hist.empty() ? 0 : hist_tokens;
+        if (!e_.read_hist_.empty()) {
+            if (prompt_hist_.empty()) prompt_hist_.assign(e_.read_hist_.size(), 0u);
+            for (size_t i = 0; i < prompt_hist_.size(); ++i) prompt_hist_[i] += e_.read_hist_[i];
+            prompt_hist_tokens_ += e_.read_hist_tokens_;
+        }
+        e_.read_hist_.clear();
+        e_.read_hist_tokens_ = 0;
+    }
     // the prompt's pictures are read: the slot's text cells rotate by the shifted identity rows, and its range of the
     // image position table is the next picture read's
     if (!e_.mrope_host.empty()) (void) e_.vis_set(b_, e_.vis_slot[(size_t) b_].imgs, false, err);

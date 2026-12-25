@@ -309,6 +309,7 @@ Flow SessionRequest::prompt_end() {
     rt_.session().admissions_follow(runtime_.admit_hold);
     rt_.session().end_prompt();
     rt_.session().admissions_follow(false);
+    rt_.session().choose_experts(ids32.data(), (int64_t) ids32.size());
     return Flow::proceed;
 }
 

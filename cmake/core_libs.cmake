@@ -274,6 +274,8 @@ if(BUILD_TESTING)
   set_tests_properties(expert_layout_test PROPERTIES TIMEOUT 60)
   endif()
   # core sizing/retention tests (CPU, no GPU, no file)
+  add_executable(expert_keep_test tests/core/expert_keep_test.cpp src/models/qwen4exp/serve/expert_keep.cpp)
+  basalt_cpu_test(NAME expert_keep_test COMMAND expert_keep_test)
   add_executable(core_header_tests
     tests/core/core_header_suite_main.cpp
     tests/core/conversation_cache_test.cpp

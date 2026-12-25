@@ -38,4 +38,6 @@ def quality_key(sampling) -> str:
 def experts_key(sampling) -> str:
     """` experts=<digest>`: the list the router picks among (serve/expert_modes.py); empty for the whole model."""
     digest = (sampling or {}).get("_experts")
+    if digest and digest.startswith("keep"):
+        return f" expkeep={digest[4:]}"
     return f" experts={digest}" if digest else ""

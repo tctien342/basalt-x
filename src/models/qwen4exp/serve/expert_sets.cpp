@@ -3,6 +3,7 @@
 //   EXPSET                         -> EXPSET {"layers":48,"experts":512,"places":15,"sets":[{"digest":"..","fewest":256}]}
 //   EXPSET ADD <digest> <file>     -> EXPSET OK ..     the file: layers x experts bytes, 1 = kept
 //   EXPSET DROP <digest>           -> EXPSET OK ..     a reply that runs with it goes on; its place is given again once no slot names it
+//   EXPSET PREDICTOR <file>        -> EXPSET OK ..     what chooses a reply's experts from its prompt (expert_keep.hpp)
 //                                      or  ERR EXPSET: <why>
 #include "expert_sets.hpp"
 
@@ -11,6 +12,7 @@
 #include "session.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -22,13 +24,44 @@ namespace basalt::models::qwen4exp::serve {
 using basalt::model::Result;
 using basalt::model::Status;
 
-Result Session::set_expert_set(uint64_t digest) {
-    const int i = e_.expert_sets_.find(digest);
-    if (i < 0) return {Status::Refused, "experts: the set is not loaded"};
+// this slot's rows pick among the experts of place i
+void Session::use_expert_place(int i) {
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).experts = (uint8_t) i;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].experts = (uint8_t) i;
     e_.loop_flags(b_);
+}
+
+Result Session::set_expert_set(uint64_t digest) {
+    const int i = e_.expert_sets_.find(digest);
+    if (i < 0) return {Status::Refused, "experts: the set is not loaded"};
+    use_expert_place(i);
     return {};
+}
+
+bool Session::can_choose_experts(int keep) const {
+    const int64_t least = std::max<int64_t>(e_.g.n_expert_used, e_.o.target_k_thinking_num);
+    return keep == 0 || (e_.keep_.loaded() && b_ < basalt::kernels::kSlotSets && keep >= least && keep <= e_.g.n_expert);
+}
+
+void Session::set_experts_kept(int keep) { keep_n_ = can_choose_experts(keep) ? keep : 0; }
+
+void Session::choose_experts(const int32_t* ids, int64_t n) {
+    if (!e_.keep_.loaded()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    e_.keep_.add(ids, n, prompt_hist_, prompt_hist_tokens_);   // (for every request: the next one may go on from here with a choice)
+    prompt_hist_.clear();
+    prompt_hist_tokens_ = 0;
+    if (keep_n_ == 0) return;
+    const std::vector<uint8_t> table = e_.keep_.choose(keep_n_, (int) e_.g.n_expert_used);
+    const int place = basalt::kernels::kExpertSets + 1 + b_;
+    std::string err;
+    if (!basalt::kernels::expert_set_put(place, table.data(), e_.g.n_layers, e_.g.n_expert, err)) {
+        basalt::log::warn("basalt serve", "the reply runs with all experts: %s", err.c_str());
+        return;
+    }
+    use_expert_place(place);
+    basalt::log::info("basalt serve", "slot %d: %d experts a layer chosen from %lld prompt tokens in %.1f ms", b_, keep_n_, (long long) e_.keep_.tokens(),
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
 bool Session::has_expert_set(uint64_t digest) const { return e_.expert_sets_.find(digest) >= 0; }
@@ -41,7 +74,7 @@ Result Session::expert_set_command(const std::string& args, std::string& reply) 
     std::string verb, name, file;
     in >> verb >> name;
     if (verb.empty()) {
-        reply = "{\"layers\":" + std::to_string(L) + ",\"experts\":" + std::to_string(E) + ",\"places\":" + std::to_string(basalt::kernels::kExpertSets) + ",\"sets\":[";
+        reply = "{\"layers\":" + std::to_string(L) + ",\"experts\":" + std::to_string(E) + ",\"places\":" + std::to_string(basalt::kernels::kExpertSets) + ",\"predictor\":" + (e_.keep_.loaded() ? "true" : "false") + ",\"sets\":[";
         const char* sep = "";
         for (const ExpertSets::Place& p : sets.at) {
             if (p.digest == 0) continue;
@@ -51,6 +84,13 @@ Result Session::expert_set_command(const std::string& args, std::string& reply) 
             sep = ",";
         }
         reply += "]}";
+        return {};
+    }
+    if (verb == "PREDICTOR") {
+        std::getline(in >> std::ws, file);
+        std::string why;
+        if (!e_.keep_.load(name + (file.empty() ? "" : " " + file), L, E, why)) return {Status::Refused, "PREDICTOR: " + why};
+        reply = "OK predictor";
         return {};
     }
     uint64_t digest = 0;
@@ -80,7 +120,8 @@ Result Session::expert_set_command(const std::string& args, std::string& reply) 
     if (fewest < least) return {Status::Refused, "ADD: a layer keeps " + std::to_string(fewest) + " experts, a token picks up to " + std::to_string(least)};
     // a free place that no slot's state names (an idle slot's names its last request's)
     std::vector<bool> named(sets.at.size());
-    for (size_t b = 0; b < std::max<size_t>(e_.bslot_ss.size(), 1); ++b) named[e_.stage_state(0, (int) b).experts] = true;
+    for (size_t b = 0; b < std::max<size_t>(e_.bslot_ss.size(), 1); ++b)
+        if (const size_t i = e_.stage_state(0, (int) b).experts; i < named.size()) named[i] = true;   // (else its own, chosen one)
     for (size_t i = 1; i < sets.at.size(); ++i) {
         if (sets.at[i].digest != 0 || named[i]) continue;
         std::string why;

@@ -350,7 +350,7 @@ private:
     Flow prepare_image() override;
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
-    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), req_experts), quality.mode); }
+    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expkeep)), quality.mode); }
     uint32_t cvec_wanted() const override {
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
                (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |
@@ -365,6 +365,7 @@ private:
         rt_.session().set_ucen(req_ucen);
         rt_.session().set_lora(req_lora, req_lora_w.w.data());
         rt_.session().set_ple_packs(pack_set_);
+        rt_.session().set_experts_kept(req_expkeep);
         (void) rt_.session().set_expert_set(req_experts);   // (there: asked for with the packs below)
         rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
         rt_.session().set_rope_profile(req_rope != 0 ? 1 : 0);
@@ -478,6 +479,10 @@ private:
         }
         if (!rt_.session().has_expert_set(req_experts)) {
             runtime_.err = "experts: the set is not loaded";
+            return false;
+        }
+        if (!rt_.session().can_choose_experts(req_expkeep)) {
+            runtime_.err = "expkeep: no predictor is loaded, or it is no number of experts for this model";
             return false;
         }
         if (!req_ucen || rt_.session().has_ucen()) return true;

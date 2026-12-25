@@ -25,6 +25,8 @@ class FakeEngine:
         word = line.split()
         if len(word) == 1:
             return json.dumps({"sets": [{"digest": d} for d in self.sets]})
+        if word[1] == "PREDICTOR":
+            return "OK predictor"
         if word[1] == "DROP":
             self.sets.remove(word[2])
             return "OK dropped"
@@ -130,6 +132,24 @@ class ExpertModes(unittest.TestCase):
         server.expert_modes_of(types.SimpleNamespace(models_dir=self.dir.parent), self.engine, self.dir.parent / "s", geo)
         lib = expert_modes.LIBRARY
         self.assertEqual((lib.layers, lib.experts, lib.dir.name), (2, 8, "expert-modes"))
+
+    def test_auto_needs_the_predictor_and_gives_it_to_the_engine_once(self):
+        with self.assertRaises(ValueError):
+            self.lib.digest("auto-256")
+        (self.dir / expert_modes.PREDICTOR).write_bytes(b"x")
+        self.lib.experts = 512
+        self.assertEqual([r["id"] for r in self.lib.rows()][:3], ["auto-384", "auto-256", "auto-192"])
+        d = self.lib.digest("auto-256")
+        self.assertEqual(quality_key({"_experts": d}), " expkeep=256")
+        self.lib.ready(d)
+        self.lib.ready(self.lib.digest("auto-192"))
+        self.assertEqual([x for x in self.engine.said if "PREDICTOR" in x], [f"EXPSET PREDICTOR {self.dir / expert_modes.PREDICTOR}"])
+        self.engine.gen = 2
+        self.lib.ready(d)
+        self.assertEqual(sum("PREDICTOR" in x for x in self.engine.said), 2)
+        self.assertNotIn("_experts", expert_modes.for_decision("auto-256"))
+        self.assertFalse(expert_modes.listed("auto-256"))
+        self.assertNotIn("auto-256", [c["value"] for c in expert_modes.choices()])
 
     def test_a_training_job_names_one_there_is(self):
         from serve.train import settings

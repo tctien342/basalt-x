@@ -377,6 +377,11 @@ bool PromptRead::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
     rt_.split_hist_tokens = 0;
     if (!rt_.drive.d.usage.empty())
         for (PromptStage* st : run) st->sp.route_hist_take(rt_.split_hist, rt_.split_hist_tokens);
+    if (rt_.keep_.loaded() && !rt_.split_hist.empty()) {
+        if (rt_.read_hist_.size() != rt_.split_hist.size()) rt_.read_hist_.assign(rt_.split_hist.size(), 0u);
+        for (size_t i = 0; i < rt_.split_hist.size(); ++i) rt_.read_hist_[i] += rt_.split_hist[i];
+        rt_.read_hist_tokens_ += rt_.split_hist_tokens;
+    }
     if (!ok) return false;
     const basalt::prefill::PrefillStats& sm1 = rt_.sp.stats();
     std::string where, cards;

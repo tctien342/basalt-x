@@ -113,7 +113,7 @@ def _error(s: dict, value) -> str | None:
         ok = isinstance(value, list) and value and all(isinstance(v, str) and v in names for v in value)
         return None if ok else "one or more of " + ", ".join(names)
     if s["type"] == "experts":
-        return None if expert_modes.known(value) else "one of " + ", ".join(c["value"] for c in expert_modes.choices())
+        return None if expert_modes.listed(value) else "one of " + ", ".join(c["value"] for c in expert_modes.choices())
     if s["type"] == "choice":
         return None if value in names else "one of " + ", ".join(names)
     if value is None:

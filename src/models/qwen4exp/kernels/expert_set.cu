@@ -15,7 +15,7 @@ namespace {
 
 struct Tables {
     int64_t layers = 0, experts = 0;
-    std::vector<uint8_t> host;     // (kExpertSets + 1) x layers x experts; place 0 keeps all
+    std::vector<uint8_t> host;     // (kSetPlaces + 1) x layers x experts; place 0 keeps all
     std::vector<uint8_t*> dev;     // the same on each card
 };
 Tables& tables() { static Tables t; return t; }
@@ -43,8 +43,8 @@ uint64_t expert_set_digest(const uint8_t* keep, int64_t n) {
 
 bool expert_set_put(int index, const uint8_t* keep, int64_t layers, int64_t experts, std::string& err) {
     Tables& t = tables();
-    const size_t one = (size_t) (layers * experts), whole = one * (kExpertSets + 1);
-    if (index < 1 || index > kExpertSets) { err = "no such place"; return false; }
+    const size_t one = (size_t) (layers * experts), whole = one * (kSetPlaces + 1);
+    if (index < 1 || index > kSetPlaces) { err = "no such place"; return false; }
     if (t.dev.empty()) {
         int n = 0;
         if (cudaGetDeviceCount(&n) != cudaSuccess || n < 1) { err = "no card"; return false; }

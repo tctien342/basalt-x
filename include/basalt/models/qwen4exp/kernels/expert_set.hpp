@@ -10,12 +10,14 @@
 
 namespace basalt::kernels {
 
-inline constexpr int kExpertSets = 15;   ///< sets held at a time, numbered from 1
+inline constexpr int kExpertSets = 15;   ///< named sets held at a time, numbered from 1
+inline constexpr int kSlotSets = 16;     ///< and one a slot, chosen for its conversation: slot b's is at kExpertSets + 1 + b
+inline constexpr int kSetPlaces = kExpertSets + kSlotSets;
 
 /// FNV-1a over the table: what names a set, in a request and in a conversation's tag.
 uint64_t expert_set_digest(const uint8_t* keep, int64_t n);
 
-/// Puts a table at place `index` (1..kExpertSets) on every card. No row may be running with that index.
+/// Puts a table at place `index` (1..kSetPlaces) on every card. No row may be running with that index.
 bool expert_set_put(int index, const uint8_t* keep, int64_t layers, int64_t experts, std::string& err);
 
 /// One layer of set `index` on the host (the prompt path's copies); null without sets.

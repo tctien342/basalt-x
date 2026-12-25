@@ -11,6 +11,7 @@
 #include "lora_borrow.hpp"
 #include "lora_pool.hpp"
 #include "expert_sets.hpp"
+#include "expert_keep.hpp"
 #include "ple_packs.hpp"
 #include "qfn_decision.hpp"
 #include "pipe_gate.hpp"
@@ -289,6 +290,8 @@ private:
     bool split_ready{};
     std::vector<uint32_t> split_hist{};   // the routed entries the stages counted in the last split read
     int64_t split_hist_tokens{};
+    std::vector<uint32_t> read_hist_;     // the same of every split part of the running read, until its slot's end_prompt
+    int64_t read_hist_tokens_{};
     // the penalty-history buffer: one row per verify-window row (`penalty_rows`), each the last `penalty_last_n`
     // tokens that row's pick follows, -1 padded in front.  Allocated once at the cap for the widest window; a
     // request without penalties gets a null buffer and takes the byte-for-byte neutral path (no upload, no buffer
@@ -1025,6 +1028,7 @@ private:
     // ---- the knowledge packs (ple_packs.cpp); engine thread
     PlePacks ple_packs_;
     ExpertSets expert_sets_;   // (expert_sets.cpp)
+    ExpertKeep keep_;          // what chooses a reply's experts from its prompt (there too)
     std::vector<std::shared_ptr<const void>> ple_slot_sets_;   ///< by slot: the set its views name, kept alive
 
     // ---- the LoRA adapter pool (--lora-lazy; lora_pool.cpp, decisions in lora_pool.hpp); engine thread, between windows

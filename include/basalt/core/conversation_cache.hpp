@@ -33,6 +33,8 @@ inline uint32_t mode_tag(uint32_t wtag, int mode) {
     const uint32_t kept = wtag & ((1u << kTagModeShift) - 1);
     return (wtag != 0 && kept == 0 ? 1u : kept) | (uint32_t) mode << kTagModeShift;
 }
+/// What `experts_tag` takes for a request: its set's digest, or a name for "chosen from the prompt, `keep` a layer".
+inline uint64_t experts_name(uint64_t digest, int keep) { return digest != 0 || keep <= 0 ? digest : 0x4B45455000000000ull | (uint32_t) keep; }
 /// The tag with the conversation's expert set in it (0: none, the tag stays what it is). Before mode_tag.
 inline uint32_t experts_tag(uint32_t wtag, uint64_t digest) {
     if (digest == 0) return wtag;

@@ -85,7 +85,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
             if (val != "0" && val != "2") return false;
             out.mode = val == "2" ? 2 : 0;
         }
-        else if (key == "packs" || key == "experts") return false;   // knowledge packs, an expert set: the ordinary path reads them
+        else if (key == "packs" || key == "experts" || key == "expkeep") return false;   // knowledge packs, an expert set: the ordinary path reads them
         else if (key == "rope_profile") { if (val != "0") return false; }   // the slotless pass reads with native RoPE only
         else if (key == "mark") out.mark = std::strtoll(val.c_str(), nullptr, 10);
         else if (key == "temperature") { if (std::strtof(val.c_str(), nullptr) != 0.0f) return false; }
