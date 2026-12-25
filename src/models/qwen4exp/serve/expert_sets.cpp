@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <numeric>
 #include <sstream>
 #include <vector>
 
@@ -110,6 +111,31 @@ bool Session::experts_step(int64_t pos, ExpertsNow& now) {
     if (trims) basalt::kernels::route_trim_counts(b_, picks, rows);
     now.k = rows > 0 ? (float) ((double) picks / (double) rows) : 0.0f;
     return true;
+}
+
+void Session::count_prompt_windows(bool begin, int64_t rows) {
+    const int place = basalt::kernels::kExpertSets + 1 + b_;
+    const size_t all = (size_t) (e_.g.n_layers * e_.g.n_expert);
+    std::string err;
+    if (begin) {
+        counts_windows_ = kept_ask_.keep > 0 && basalt::kernels::expert_set_put(place, std::vector<uint8_t>(all, basalt::kernels::kCountPicks).data(), e_.g.n_layers, e_.g.n_expert, err) &&
+                          basalt::kernels::expert_set_counts(place, nullptr, err);
+        if (counts_windows_) use_expert_place(place);
+        return;
+    }
+    if (!counts_windows_) return;
+    counts_windows_ = false;
+    use_expert_place(0);
+    std::vector<float> n;
+    if (rows <= 0 || !basalt::kernels::expert_set_counts(place, &n, err)) return;
+    const double got = std::accumulate(n.begin(), n.end(), 0.0), due = (double) (rows * e_.g.n_layers * e_.g.n_expert_used);
+    if (got != due) {
+        basalt::log::warn("basalt serve", "slot %d: %.0f picks counted in %lld prompt rows, %.0f expected: they do not help to choose its experts", b_, got, (long long) rows, due);
+        return;
+    }
+    if (e_.read_hist_.size() != all) e_.read_hist_.assign(all, 0u);
+    for (size_t i = 0; i < all; ++i) e_.read_hist_[i] += (uint32_t) n[i];
+    e_.read_hist_tokens_ += rows;
 }
 
 void Session::prompt_turn_begins() {

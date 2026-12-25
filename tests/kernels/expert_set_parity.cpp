@@ -79,6 +79,29 @@ int main() {
             bad += !(std::fabs(sum - 1.0f) < 1e-4f);
         }
     }
+    // a slot's table full of kCountPicks: nothing is masked, and its counts are its rows' picks; the other rows' are not in them
+    long miscounted = 0;
+    {
+        const int place = kExpertSets + 1;
+        std::string err;
+        if (!expert_set_put(place, std::vector<uint8_t>(L * NE, kCountPicks).data(), L, NE, err) || !expert_set_counts(place, nullptr, err)) { std::printf("FAIL slot: %s\n", err.c_str()); return 1; }
+        std::vector<float> want(L * NE, 0.0f), got;
+        for (int it = 0; it < 100; ++it) {
+            const int n = 1 + (int) (rng() % ROWS), layer = (int) (rng() % L);
+            std::vector<float> l(n * NE);
+            for (auto& v : l) v = std::normal_distribution<float>(0.0f, 2.0f)(rng);
+            std::vector<int32_t> a, b;
+            std::vector<float> wa, wb;
+            for (int t = 0; t < n; ++t) rows[t] = (uint8_t) (rng() % 3 != 0 ? place : 0);
+            route(l, n, layer, true, -1, a, wa);
+            route(l, n, layer, false, 0, b, wb);
+            bad += a != b || std::memcmp(wa.data(), wb.data(), wa.size() * 4) != 0;
+            for (int t = 0; t < n; ++t) for (int k = 0; k < K && rows[t] == place; ++k) want[layer * NE + b[t * K + k]] += 1.0f;
+        }
+        if (!expert_set_counts(place, &got, err)) { std::printf("FAIL counts: %s\n", err.c_str()); return 1; }
+        for (size_t i = 0; i < want.size(); ++i) miscounted += want[i] != got[i];
+    }
+    std::printf("expert_set_parity: a slot's picks of 100 windows, %ld of %d counts differ\n", miscounted, L * NE);
     std::printf("expert_set_parity: 600 windows, %ld differ, %ld picks outside their set\n", bad, outside);
-    return bad == 0 && outside == 0 ? 0 : 1;
+    return bad == 0 && outside == 0 && miscounted == 0 ? 0 : 1;
 }

@@ -1426,7 +1426,9 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         // The prompt's routes stay with the read for its usage seed, so this return goes in profile order.
         PromptRead back(*this, nullptr, nullptr, 0, b);
         if (!back.finish({}, e)) return false;
+        self->count_prompt_windows(true, r.n_tokens);
         const basalt::model::Result res = read_windows(*self, ids, r.pos, r.pos + r.n_tokens, r);
+        self->count_prompt_windows(false, res.ok() ? r.n_tokens : 0);
         refused = res.status == basalt::model::Status::Refused;
         if (!res.ok()) e = res.message;
         return res.ok();

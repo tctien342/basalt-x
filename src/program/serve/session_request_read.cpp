@@ -109,7 +109,7 @@ Flow SessionRequest::prepare_image() {
 // part of its own would cost another loan and another pass over the experts.  Text only; not a decision's read, nor the
 // client's mark.
 bool SessionRequest::stop_inside(int64_t to) {
-    if (runtime_.o.prompt_cache <= 0 || !part_checkpoint(to) || to == mark_at || to < 2 || n - 1 - to <= kWindowReadMax || ppl != nullptr || req_wread == 0 ||
+    if (runtime_.o.prompt_cache <= 0 || !part_checkpoint(to) || to == mark_at || to < 2 || n - 1 - to <= kWindowReadMax || ppl != nullptr || req_wread == 0 || to == ask_at ||
         !rt_.session().prefill_taps() ||
         std::any_of(blocks_.begin(), blocks_.end(), [&](const Block& b) { return b.at + b.n_rows > at; }))
         return false;
@@ -146,7 +146,7 @@ bool SessionRequest::ride() {
     int64_t to = n - 1;
     for (const int64_t s : {root_at, media_prefix_at, media_at, tail_at[0], tail_at[1], mark_at, turn_at})
         if (s > at) to = std::min(to, s - 1);
-    if (!admission_can_yield(b, runtime_.bs.size(), ppl != nullptr, runtime_.o.prompt_cache) || !runtime_.req_imgs.empty() || req_wread == 0 ||
+    if (!admission_can_yield(b, runtime_.bs.size(), ppl != nullptr, runtime_.o.prompt_cache) || !runtime_.req_imgs.empty() || req_wread == 0 || req_expkeep.keep > 0 ||
         rt_.batch_running() || n - 1 - to > kWindowReadMax || to - at <= kWindowReadMax || to - at > std::min(rt_.session().prefill_joint_rows(), kRiderRows))
         return false;
     park_admission();
@@ -212,7 +212,7 @@ Flow SessionRequest::read_to(int64_t to) {
     const int fw = rt_.session().prompt_fold_window();
     // (wread=0: not at all: the prompt path reads the whole prompt, only its last token is the first window's)
     if (fw > 1 && to > at && n - 1 - at <= kWindowReadMax && next_block_ >= blocks_.size() && ppl == nullptr &&
-        req_wread != 0) {
+        req_wread != 0 && req_expkeep.keep == 0) {   // (a reply's experts are chosen from every row before it)
         // The slot reads the remaining text in batch windows, stopping at its turn checkpoint before the reply header.
         const bool batch = batch_first || (runtime_.slot0_solo() && runtime_.admit_slot == 0);
         if (batch && (to == n - 1 || fold_turn_prefix(at, to, turn_at, rt_.session().prompt_fold_turn_limit(),
@@ -406,7 +406,7 @@ Flow SessionRequest::read_to(int64_t to) {
             for (ConvCheckpoint& c : inside_)
                 if ((int64_t) c.ids.size() <= end) pr.taps.push_back({(int64_t) c.ids.size(), c.state_a.data()});
             bool failed = false;
-            if (grid == 0 && pr.taps.empty() && pr.yield == nullptr && !pr.whole && !pr.others && next_block_ >= blocks_.size()) take_riders(pr);
+            if (grid == 0 && pr.taps.empty() && pr.yield == nullptr && !pr.whole && !pr.others && req_expkeep.keep == 0 && next_block_ >= blocks_.size()) take_riders(pr);   // (read together, they share their counts)
             bool together = false;
             if (!pr.extra.empty()) pr.progress = [&together, report = pr.progress](int k) { together = true; report(k); };
             {

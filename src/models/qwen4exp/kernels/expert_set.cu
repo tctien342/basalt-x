@@ -24,8 +24,8 @@ struct Tables {
 };
 Tables& tables() { static Tables t; return t; }
 
-// The first warp of a block: adds the normalised weights of the row's ten best experts of 512 to `count`.
-__device__ void count_row(const float* row, float* count) {
+// The first warp of a block: adds the normalised weights of the row's ten best experts of 512 to `count`, or 1 for each of them (`picks`).
+__device__ void count_row(const float* row, float* count, bool picks) {
     const int lane = threadIdx.x;
     float v[16], top = -INFINITY;
 #pragma unroll
@@ -51,7 +51,7 @@ __device__ void count_row(const float* row, float* count) {
         if ((e & 31) == lane) { v[e / 32] = -INFINITY; mine[n] = best; pick[n++] = e; }
     }
     if (!(sum > 0.0f)) return;
-    for (int i = 0; i < n; ++i) atomicAdd(&count[pick[i]], mine[i] / sum);
+    for (int i = 0; i < n; ++i) atomicAdd(&count[pick[i]], picks ? 1.0f : mine[i] / sum);
 }
 
 // one block a row, so that a row's set is read once
@@ -64,7 +64,7 @@ __global__ void set_mask_kernel(float* logits, const uint8_t* __restrict__ rows,
     const uint8_t* const keep = tab + (int64_t) set * set_bytes;
     float* const row = logits + (int64_t) blockIdx.x * ne;
     if (set > kExpertSets && rows != nullptr && ne == 512) {
-        if (threadIdx.x < 32) count_row(row, counts + (int64_t) (set - kExpertSets - 1) * set_bytes);
+        if (threadIdx.x < 32) count_row(row, counts + (int64_t) (set - kExpertSets - 1) * set_bytes, keep[0] == kCountPicks);
         __syncthreads();
     }
     for (int e = threadIdx.x; e < ne; e += blockDim.x)

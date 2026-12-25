@@ -250,6 +250,8 @@ private:
     void set_q2_misses(int rows) override;
     void choose_experts(const int32_t* ids, int64_t n, int64_t turn) override;
     void prompt_turn_begins() override;
+    /// Around a prompt part that decode windows read: its `rows` rows' picks join the prompt's counts, for choose_experts.
+    void count_prompt_windows(bool begin, int64_t rows);
     basalt::model::Result expert_set_command(const std::string& args, std::string& reply) override;
     bool has_think_wide() const override;
     int wide_rows_cap() const override;
@@ -274,6 +276,7 @@ private:
     bool own_ = false;
     bool reading_win_ = false;   ///< the last batch window was a forced prompt-fold read (not speculative drafts)
     void use_expert_place(int i);
+    bool counts_windows_ = false;          // count_prompt_windows
     ExpertsKept kept_ask_;                 // set_experts_kept
     ExpertList list_;                      // the list of a reply whose number moves
     std::vector<float> asked_;             // experts_step's
