@@ -243,7 +243,8 @@ private:
     bool has_expert_set(uint64_t digest) const override;
     void set_experts_kept(int keep) override;
     bool can_choose_experts(int keep) const override;
-    void choose_experts(const int32_t* ids, int64_t n) override;
+    void choose_experts(const int32_t* ids, int64_t n, int64_t turn) override;
+    void prompt_turn_begins() override;
     basalt::model::Result expert_set_command(const std::string& args, std::string& reply) override;
     bool has_think_wide() const override;
     int wide_rows_cap() const override;
@@ -271,6 +272,8 @@ private:
     int keep_n_ = 0;                       // set_experts_kept
     std::vector<uint32_t> prompt_hist_;    // what the prompt read last picked, for choose_experts
     int64_t prompt_hist_tokens_ = 0;
+    std::vector<uint32_t> turn_hist_;      // the part of it before the last user turn (prompt_turn_begins)
+    int64_t turn_hist_tokens_ = 0;
     int chain_ = 0;   ///< the window chain (Engine::chain) its last batch window ran on: every hook after the window reads this one
     // the drafter's side: the draft-length rule, the share of drafts accepted and the windows since it last drafted (who
     // takes a draft chain when not every slot can), the drafts it made and their probabilities

@@ -522,6 +522,7 @@ private:
         if (req_mark >= 2 && read_from == req_mark && !req_lpids.empty() && req_wread == 0 && req_turn == 0 && req_keep == 0 && ppl == nullptr)
             rt_.session().capture_root(ids32.data(), req_mark, quality.mode == 2);
     }
+    void turn_begins() override { rt_.session().prompt_turn_begins(); }
     Flow prompt_end() override;
     bool turn_checkpoint_at_last_token() const override { return true; }
     DoneCounts done_counts() override;

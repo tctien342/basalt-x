@@ -34,10 +34,9 @@ void Prefill::route_hist_reset() {
     if (next_ != nullptr) next_->route_hist_reset();
 }
 
-bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
+bool Prefill::route_hist_peek(std::vector<uint32_t>& out, int64_t& tokens) {
     Impl& m = *impl_;
     if (!m.hist_on) return false;
-    m.hist_on = false;
     {
         const core::OnDevice od(m.device);
         cudaStreamSynchronize(m.cs);
@@ -47,8 +46,14 @@ bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
         for (size_t i = 0; i < h.size(); ++i) out[i] += h[i];
         tokens = std::max(tokens, m.hist_tokens);
     }
-    if (next_ != nullptr) next_->route_hist_take(out, tokens);
+    if (next_ != nullptr) next_->route_hist_peek(out, tokens);
     return true;
+}
+
+bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
+    const bool got = route_hist_peek(out, tokens);
+    for (Prefill* p = this; p != nullptr; p = p->next_) p->impl_->hist_on = false;
+    return got;
 }
 
 void Prefill::set_ple_warm(const int64_t* tokens, int64_t run_pos0, int64_t from, int64_t to) {

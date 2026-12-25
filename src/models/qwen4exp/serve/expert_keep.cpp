@@ -10,12 +10,20 @@
 namespace basalt::models::qwen4exp::serve {
 namespace {
 
-constexpr size_t kNotes = 64;   // conversations whose counts are kept, 98 KB each
+constexpr size_t kNotes = 64;   // conversations whose counts are kept, 197 KB each
+constexpr double kTurn = 32;    // tokens at which the last user turn counts half at least (tools/keep/turns.py: 32 to 64 is flat)
 
 void unit(float* x, int64_t n) {
     double sum = 0;
     for (int64_t i = 0; i < n; ++i) sum += x[i] = std::max(x[i], 0.0f);
     if (sum > 0) for (int64_t i = 0; i < n; ++i) x[i] = (float) (x[i] / sum);
+}
+
+void put(ExpertKeep::Picks& to, const ExpertKeep::Picks& x) {
+    if (x.tokens <= 0) return;
+    if (to.n.size() != x.n.size()) to.n.assign(x.n.size(), 0u);
+    for (size_t i = 0; i < x.n.size(); ++i) to.n[i] += x.n[i];
+    to.tokens += x.tokens;
 }
 
 }  // namespace
@@ -41,7 +49,8 @@ bool ExpertKeep::load(const std::string& path, int64_t layers, int64_t experts, 
     return true;
 }
 
-void ExpertKeep::add(const int32_t* ids, int64_t n, const std::vector<uint32_t>& hist, int64_t tokens) {
+void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t turn, const Picks& before) {
+    const int64_t tokens = read.tokens;
     // the hash of every prefix that a note has, in one pass
     std::vector<int64_t> at;
     for (const Note& x : notes_) if (x.n <= n) at.push_back(x.n);
@@ -61,16 +70,27 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const std::vector<uint32_t>&
         if (i == at.end() || *i != x.n || of[(size_t) (i - at.begin())] != x.hash) continue;
         if (x.n - 1 <= from || tokens == 0) { if (best == nullptr || x.n > best->n) best = &x; }
     }
-    counts_.assign((size_t) (layers_ * experts_), 0u);
-    tokens_ = 0;
-    if (best != nullptr) { counts_ = best->counts; tokens_ = best->tokens; }
-    if (tokens > 0 && hist.size() == counts_.size()) {
-        for (size_t i = 0; i < hist.size(); ++i) counts_[i] += hist[i];
-        tokens_ += tokens;
+    Picks old_before, old_turn;
+    if (best != nullptr) {
+        // the turn began in what is noted already: it goes on; else all of that is before it
+        if (turn >= 0 && best->n > turn) { old_before = best->before; old_turn = best->in_turn; }
+        else { put(old_before, best->before); put(old_before, best->in_turn); }
     }
-    if (tokens_ == 0) return;
+    before_ = std::move(old_before);
+    turn_ = std::move(old_turn);
+    if (tokens > 0 && (int64_t) read.n.size() == layers_ * experts_) {
+        const bool cut = turn >= 0 && before.tokens > 0 && before.tokens <= tokens && before.n.size() == read.n.size();
+        Picks rest = read;
+        if (cut) {
+            for (size_t i = 0; i < rest.n.size(); ++i) rest.n[i] -= std::min(rest.n[i], before.n[i]);
+            rest.tokens -= before.tokens;
+            put(before_, before);
+        }
+        put(turn_, rest);
+    }
+    if (this->tokens() == 0) return;
     notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& x) { return x.n == n && x.hash == h; }), notes_.end());
-    notes_.push_front({n, h, tokens_, counts_});
+    notes_.push_front({n, h, turn, before_, turn_});
     if (notes_.size() > kNotes) notes_.pop_back();
 }
 
@@ -79,17 +99,19 @@ std::vector<uint8_t> ExpertKeep::choose(int keep, int k) const {
     std::vector<uint8_t> out((size_t) (layers_ * E), 0);
     std::vector<float> score((size_t) E);
     std::vector<int> order((size_t) E);
-    const float a = tokens_ > 0 ? (float) ((double) tokens_ / ((double) tokens_ + l0_)) : 0.0f;
+    const double u = (double) turn_.tokens, v = (double) before_.tokens;
+    const float a = u + v > 0 ? (float) ((u + v) / (u + v + l0_)) : 0.0f;
+    const double b = u > 0 ? std::max(u / (u + v), u / (u + kTurn)) : 0.0;
+    const double in_turn = u > 0 ? (v > 0 ? b : 1.0) / (k * u) : 0.0, in_front = v > 0 ? (1.0 - b) / (k * v) : 0.0;
     for (int64_t l = 0; l < layers_; ++l) {
         std::fill(score.begin(), score.end(), 0.0f);
-        if (tokens_ > 0)
-            for (int64_t j = 0; j < E; ++j) {
-                const uint32_t c = counts_[(size_t) (l * E + j)];
-                if (c == 0) continue;
-                const float r = (float) ((double) c / ((double) k * (double) tokens_));
-                const float* row = t_.data() + (l * E + j) * E;
-                for (int64_t m = 0; m < E; ++m) score[(size_t) m] += r * row[m];
-            }
+        for (int64_t j = 0; j < E; ++j) {
+            const size_t at = (size_t) (l * E + j);
+            const float r = (float) ((u > 0 ? in_turn * turn_.n[at] : 0.0) + (v > 0 ? in_front * before_.n[at] : 0.0));
+            if (r == 0.0f) continue;
+            const float* row = t_.data() + (l * E + j) * E;
+            for (int64_t m = 0; m < E; ++m) score[(size_t) m] += r * row[m];
+        }
         unit(score.data(), E);
         const float* p = prior_.data() + l * E;
         for (int64_t m = 0; m < E; ++m) score[(size_t) m] = a * score[(size_t) m] + (1.0f - a) * p[m];

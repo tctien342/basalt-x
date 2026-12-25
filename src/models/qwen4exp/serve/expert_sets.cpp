@@ -45,12 +45,25 @@ bool Session::can_choose_experts(int keep) const {
 
 void Session::set_experts_kept(int keep) { keep_n_ = can_choose_experts(keep) ? keep : 0; }
 
-void Session::choose_experts(const int32_t* ids, int64_t n) {
+void Session::prompt_turn_begins() {
+    turn_hist_.clear();
+    turn_hist_tokens_ = 0;
+    if (!e_.keep_.loaded()) return;
+    if (!e_.drive.d.usage.empty() && e_.stages.empty() && !e_.sp.route_hist_peek(turn_hist_, turn_hist_tokens_)) turn_hist_.clear();
+    if (e_.read_hist_.empty()) return;   // (its split parts)
+    if (turn_hist_.empty()) turn_hist_.assign(e_.read_hist_.size(), 0u);
+    for (size_t i = 0; i < turn_hist_.size(); ++i) turn_hist_[i] += e_.read_hist_[i];
+    turn_hist_tokens_ += e_.read_hist_tokens_;
+}
+
+void Session::choose_experts(const int32_t* ids, int64_t n, int64_t turn) {
     if (!e_.keep_.loaded()) return;
     const auto t0 = std::chrono::steady_clock::now();
-    e_.keep_.add(ids, n, prompt_hist_, prompt_hist_tokens_);   // (for every request: the next one may go on from here with a choice)
+    e_.keep_.add(ids, n, {std::move(prompt_hist_), prompt_hist_tokens_}, turn, {std::move(turn_hist_), turn_hist_tokens_});   // (for every request: the next one may go on from here with a choice)
     prompt_hist_.clear();
     prompt_hist_tokens_ = 0;
+    turn_hist_.clear();
+    turn_hist_tokens_ = 0;
     if (keep_n_ == 0) return;
     const std::vector<uint8_t> table = e_.keep_.choose(keep_n_, (int) e_.g.n_expert_used);
     const int place = basalt::kernels::kExpertSets + 1 + b_;
@@ -60,7 +73,8 @@ void Session::choose_experts(const int32_t* ids, int64_t n) {
         return;
     }
     use_expert_place(place);
-    basalt::log::info("basalt serve", "slot %d: %d experts a layer chosen from %lld prompt tokens in %.1f ms", b_, keep_n_, (long long) e_.keep_.tokens(),
+    basalt::log::info("basalt serve", "slot %d: %d experts a layer chosen from %lld prompt tokens (%lld in the last user turn) in %.1f ms", b_, keep_n_, (long long) e_.keep_.tokens(),
+                      (long long) e_.keep_.turn_tokens(),
                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 

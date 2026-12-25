@@ -108,6 +108,14 @@ Flow Request::read_prompt() {
     mark_at = -1;
     if (runtime_.o.prompt_cache > 0 && req_mark > std::max(resume, read_from) && req_mark < n && runtime_.req_imgs.empty())
         mark_at = req_mark;
+    // the experts of the reply are chosen from what the prompt picks, the last user turn (or tool result) weighing more: a stop at its start
+    ask_at = -1;
+    if (req_expkeep > 0) req_wread = 0;   // (the decode windows' reads, and those shared with other requests, count no picks)
+    if (req_expkeep > 0 && runtime_.o.turn_token >= 0)
+        for (int64_t i = n - 2; i >= 0 && ask_at < 0; --i) {
+            const int64_t role = ids[(size_t) i + 1];
+            if (ids[(size_t) i] == runtime_.o.turn_token && role != runtime_.o.reply_role_token && role != runtime_.o.system_role_token) ask_at = i;
+        }
     limit_parts();
     at = read_from;
     // the last window of the last windowed part carries the last prompt token too: the first generated
@@ -115,7 +123,7 @@ Flow Request::read_prompt() {
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
-    std::array<int64_t, 8> stops{root_at, media_prefix_at, media_at, tail_at[0], tail_at[1], mark_at, turn_at, n - 1};
+    std::array<int64_t, 9> stops{root_at, media_prefix_at, media_at, tail_at[0], tail_at[1], mark_at, ask_at, turn_at, n - 1};
     std::sort(stops.begin(), stops.end());   // (the mark can fall between any two of the others)
     const bool rides = (req_ride && ride()) || riders_first();
     for (const int64_t to : stops) {
@@ -124,6 +132,7 @@ Flow Request::read_prompt() {
         const Flow flow = read_to(to);
         if (flow == Flow::quit) break;   // stopped while reading: the rest of the request runs, and ends as cancelled
         if (flow != Flow::proceed) return flow;
+        if (to == ask_at) turn_begins();
     }
     if (const Flow flow = prompt_end(); flow != Flow::proceed) return flow;
     const auto t_end = Clock::now();

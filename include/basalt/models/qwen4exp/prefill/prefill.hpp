@@ -255,6 +255,8 @@ public:
     /// Adds the counts since `route_hist_reset` (n_layers x n_expert, each stage fills its own layers) into `out`
     /// and the prompt tokens they cover into `tokens`, and stops counting.  False when counting was not started.
     bool route_hist_take(std::vector<uint32_t>& out, int64_t& tokens);
+    /// The same in the middle of a read: the count goes on.
+    bool route_hist_peek(std::vector<uint32_t>& out, int64_t& tokens);
 
     /// multi-GPU: the experts the peer GPU holds are computed THERE for every routed-only prompt chunk up to a fixed size,
     /// with the rows crossing through host memory.  Allocates the peer's buffers for those chunks.

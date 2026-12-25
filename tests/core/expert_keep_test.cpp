@@ -1,5 +1,6 @@
 // tests/core/expert_keep_test.cpp - which experts a reply gets from its prompt's picks (qwen4exp serve/expert_keep.hpp), against the
-// formula written out: score = a * unit(max(r T, 0)) + (1 - a) * unit(prior), a = tokens / (tokens + l0).
+// formula written out: score = a * unit(max(r T, 0)) + (1 - a) * unit(prior), a = tokens / (tokens + l0);
+// r = (1 - b) * the picks before the last user turn + b * those in it, each as shares.
 #include "../../src/models/qwen4exp/serve/expert_keep.hpp"
 
 #include <algorithm>
@@ -36,45 +37,73 @@ int main() {
     std::remove(path.c_str());
 
     const auto counts = [&](int tokens) { std::vector<uint32_t> h(L * E); for (int l = 0; l < L; ++l) for (int i = 0; i < tokens * K; ++i) ++h[l * E + (g() % (unsigned) E) * (g() % 2)]; return h; };
-    const auto want = [&](const std::vector<uint32_t>& h, double n, int keep) {
+    using Picks = ExpertKeep::Picks;
+    // h: picks before the last user turn, q: in it, with their tokens
+    const auto want = [&](const Picks& h, const Picks& q, int keep) {
         std::vector<uint8_t> out(L * E);
+        const double u = (double) q.tokens, v = (double) h.tokens, n = u + v;
+        const double b = u == 0 ? 0 : v == 0 ? 1 : std::max(u / n, u / (u + 32));
         for (int l = 0; l < L; ++l) {
-            std::vector<double> s(E), q(E);
+            std::vector<double> s(E), z(E);
             double sum = 0, ps = 0;
             for (int m = 0; m < E; ++m) {
-                if (n > 0) for (int j = 0; j < E; ++j) s[m] += h[l * E + j] / (K * n) * t[(l * E + j) * E + m];
+                for (int j = 0; j < E; ++j) {
+                    double r = 0;
+                    if (u > 0) r += b * q.n[l * E + j] / (K * u);
+                    if (v > 0) r += (1 - b) * h.n[l * E + j] / (K * v);
+                    s[m] += r * t[(l * E + j) * E + m];
+                }
                 s[m] = std::max(s[m], 0.0); sum += s[m]; ps += prior[l * E + m];
             }
             const double a = n / (n + l0);
-            for (int m = 0; m < E; ++m) q[m] = a * (sum > 0 ? s[m] / sum : 0) + (1 - a) * prior[l * E + m] / ps;
+            for (int m = 0; m < E; ++m) z[m] = a * (sum > 0 ? s[m] / sum : 0) + (1 - a) * prior[l * E + m] / ps;
             std::vector<int> o(E);
             for (int m = 0; m < E; ++m) o[m] = m;
-            std::stable_sort(o.begin(), o.end(), [&](int x, int y) { return q[x] > q[y]; });
+            std::stable_sort(o.begin(), o.end(), [&](int x, int y) { return z[x] > z[y]; });
             for (int i = 0; i < keep; ++i) out[l * E + o[i]] = 1;
         }
         return out;
     };
-    std::vector<int32_t> a(100), b(160);
+    const auto plus = [](Picks x, const Picks& y) { for (size_t i = 0; i < y.n.size(); ++i) x.n[i] += y.n[i]; x.tokens += y.tokens; return x; };
+    const auto picks = [&](int tokens) { return Picks{counts(tokens), tokens}; };
+    const Picks none{std::vector<uint32_t>(L * E), 0};
+    std::vector<int32_t> b(300);
     for (size_t i = 0; i < b.size(); ++i) b[i] = (int32_t) (i * 7 % 50);
-    std::copy(b.begin(), b.begin() + 100, a.begin());
-    const auto ha = counts(99), hb = counts(59);
-    k.add(a.data(), 100, ha, 99);
-    for (int keep : {5, 20, 40}) check(k.choose(keep, K) == want(ha, 99, keep), "the formula");
-    // the next turn reads only what is new: the first turn's counts are found by its tokens
-    auto both = ha;
-    for (size_t i = 0; i < both.size(); ++i) both[i] += hb[i];
-    k.add(b.data(), 160, hb, 59);
-    check(k.tokens() == 158 && k.choose(20, K) == want(both, 158, 20), "a second turn goes on from the first");
-    k.add(b.data(), 160, {}, 0);
-    check(k.tokens() == 158 && k.choose(20, K) == want(both, 158, 20), "a prompt that was all there has its counts");
-    // a prompt read whole does not count its first part twice, and another conversation takes nothing
-    k.add(b.data(), 160, hb, 159);
-    check(k.tokens() == 159, "a prompt read whole counts once");
+
+    // 100 tokens: 70 of a system prompt, then the user's turn (the last token is the first window's)
+    const Picks sys = picks(70), ask = picks(29);
+    k.add(b.data(), 100, plus(sys, ask), 70, sys);
+    for (int keep : {5, 20, 40}) check(k.choose(keep, K) == want(sys, ask, keep), "the formula, a turn after a system prompt");
+    check(k.tokens() == 99 && k.turn_tokens() == 29, "its tokens");
+    // the same prompt again, all of it there
+    k.add(b.data(), 100, {}, 70, {});
+    check(k.choose(20, K) == want(sys, ask, 20), "a prompt that was all there has its counts, still apart");
+    // the next turn reads the reply (up to 130) and the new user turn: all from before is in front of it
+    const Picks reply = picks(30), next = picks(29);
+    k.add(b.data(), 160, plus(reply, next), 130, reply);
+    const Picks front = plus(plus(sys, ask), reply);
+    check(k.choose(20, K) == want(front, next, 20) && k.tokens() == 158, "a second turn goes on from the first");
+    // more of the same turn (it began in what is noted)
+    const Picks more = picks(20);
+    k.add(b.data(), 180, more, 130, {});
+    check(k.choose(20, K) == want(front, plus(next, more), 20), "a turn that goes on in a second read");
+    // where the turn begins is not known, or was not seen: all the same weight
     std::vector<int32_t> c = b; c[3] ^= 1;
-    k.add(c.data(), 160, hb, 59);
-    check(k.tokens() == 59 && k.choose(20, K) == want(hb, 59, 20), "other tokens, other counts");
-    k.add(c.data() + 5, 20, {}, 0);
-    check(k.tokens() == 0 && k.choose(20, K) == want(hb, 0, 20), "nothing known: the prior");
+    const Picks all = picks(99);
+    k.add(c.data(), 100, all, -1, {});
+    check(k.choose(20, K) == want(none, all, 20), "no turn known: every token the same");
+    c[4] ^= 1;
+    k.add(c.data(), 100, all, 70, {});
+    check(k.choose(20, K) == want(none, all, 20), "a turn no stop was made for: every token the same");
+    // a prompt read whole does not count its first part twice, and another conversation takes nothing
+    const Picks whole = picks(159);
+    k.add(b.data(), 160, whole, 130, front);
+    check(k.tokens() == 159, "a prompt read whole counts once");
+    c[5] ^= 1;
+    k.add(c.data(), 160, next, 130, {});
+    check(k.tokens() == 29 && k.choose(20, K) == want(none, next, 20), "other tokens, other counts");
+    k.add(c.data() + 5, 20, {}, 3, {});
+    check(k.tokens() == 0 && k.choose(20, K) == want(none, none, 20), "nothing known: the prior");
     std::printf("expert_keep_test: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

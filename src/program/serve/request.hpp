@@ -173,6 +173,7 @@ protected:
     bool turn_anchor{};
     int64_t root_at{};
     int64_t media_at{};
+    int64_t ask_at{-1};    ///< with expkeep=: where the last user turn begins, -1 for not known
     int64_t mark_at{-1};   ///< mark=: the client's shared-prefix stop (req_mark when it is a stop of this read), -1 for none
     /// near-tail stops of a long read (tail_stops), -1 for none
     int64_t tail_at[2]{-1, -1};
@@ -235,6 +236,7 @@ protected:
     virtual Flow read_to(int64_t to) = 0;
     /// Whether the checkpoint at `to` is saved while the read goes on past it, so no part ends there.
     virtual bool stop_inside(int64_t) { return false; }
+    virtual void turn_begins() {}   ///< the read has reached ask_at
     /// ride=1: leaves the slot as a read that gave way before its first row, for the next read to take along; false: it reads now.
     virtual bool ride() { return false; }
     virtual bool riders_first() { return false; }   ///< a read too long for company let the prompts that wait for it go first

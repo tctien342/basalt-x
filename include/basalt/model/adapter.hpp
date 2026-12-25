@@ -639,10 +639,12 @@ public:
     }
     virtual bool has_expert_set(uint64_t digest) const { return digest == 0; }
     /// A set chosen for the conversation: this slot's prompt rows pick among all experts, and `choose_experts`, called when the prompt
-    /// (`ids`, n tokens) is read, holds the reply's rows to the `keep` a layer that the prompt's own picks call for. 0: not.
+    /// (`ids`, n tokens; its last user turn begins at `turn`, -1: not known) is read, holds the reply's rows to the `keep` a layer that the prompt's own picks call for. 0: not.
     virtual void set_experts_kept(int keep) { (void) keep; }
     virtual bool can_choose_experts(int keep) const { return keep == 0; }
-    virtual void choose_experts(const int32_t* ids, int64_t n) { (void) ids; (void) n; }
+    virtual void choose_experts(const int32_t* ids, int64_t n, int64_t turn) { (void) ids; (void) n; (void) turn; }
+    /// The running prompt read has reached its last user turn: what it picks from here on is counted apart.
+    virtual void prompt_turn_begins() {}
     /// `EXPERTS [ADD|DROP ...]` (serve/README.md): the one-line reply.
     virtual Result expert_set_command(const std::string& args, std::string& reply) {
         (void) args; (void) reply;
