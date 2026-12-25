@@ -1061,7 +1061,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.svc.load()
             cancel = self._client_cancel()
             try:
-                own = expert_modes.for_decision(svc.alias_defaults().get("expert_mode"))
+                own = expert_modes.for_decision(svc.alias_defaults())
                 with svc.adapter_seats(own) as adapter:      # one mask for every question of the request
                     result = systemone.run(parsed, arm, decisions.tokens(self.svc.tok), decisions,
                                            lambda prompt: self.svc.decide(prompt, parsed.parts, cancel, access, adapter,

@@ -70,6 +70,23 @@ class ExpertModes(unittest.TestCase):
         self.assertEqual(flags.experts_key({"_experts": "keep256:128:512", "adaptive_k": 14}), " expkeep=256:128:512 adaptk=14")
         self.assertEqual(flags.experts_key({"adaptive_k": 0}), "")
 
+    def test_a_list_for_the_reply_only(self):
+        self.assertEqual([flags.experts_key({"_experts": "ab", "expert_reads": v}) for v in (None, "list", "full")], [" experts=ab", " experts=ab", " experts=ab expreads=0"])
+        self.assertEqual(flags.experts_key({"_experts": "keep256", "expert_reads": "full"}), " expkeep=256")
+        self.assertEqual(flags.experts_key({"expert_reads": "full"}), "")
+        for good in (None, "list", "full"):
+            config.checked_sampling({"expert_reads": good})
+        for bad in ("all", "", 1, True, ["full"]):
+            with self.assertRaisesRegex(ValueError, "^expert_reads: "):
+                config.checked_sampling({"expert_reads": bad})
+        self.assertEqual(lora.alias_defaults("a", {"expert_mode": "code", "expert_reads": "full"}), (("expert_mode", "code"), ("expert_reads", "full")))
+        with self.assertRaisesRegex(lora.AdapterError, "expert_reads"):
+            lora.alias_defaults("a", {"expert_reads": "all"})
+        code = {"expert_mode": "code"}                          # a decision's answer is a row of the prompt
+        self.assertEqual(expert_modes.for_decision(code)["_experts"], self.lib.digest("code"))
+        self.assertEqual(expert_modes.for_decision({**code, "expert_reads": "list"})["_experts"], self.lib.digest("code"))
+        self.assertNotIn("_experts", expert_modes.for_decision({**code, "expert_reads": "full"}))
+
     def test_missed_q2_on_the_wire_and_in_a_request(self):
         self.assertEqual([flags.experts_key({"missed_q2": v}) for v in (None, "off", "drafts", "all")], ["", "", " q2miss=1", " q2miss=2"])
         self.assertEqual(flags.experts_key({"_experts": "ab", "adaptive_k": 14, "missed_q2": "all"}), " experts=ab adaptk=14 q2miss=2")
@@ -189,7 +206,7 @@ class ExpertModes(unittest.TestCase):
         self.engine.gen = 2
         self.lib.ready(d)
         self.assertEqual(sum("PREDICTOR" in x for x in self.engine.said), 2)
-        self.assertNotIn("_experts", expert_modes.for_decision("auto-256"))
+        self.assertNotIn("_experts", expert_modes.for_decision({"expert_mode": "auto-256"}))
         self.assertFalse(expert_modes.listed("auto-256"))
         self.assertNotIn("auto-256", [c["value"] for c in expert_modes.choices()])
 

@@ -109,8 +109,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "adaptive_k", "missed_q2"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, adaptive_k and missed_q2")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k and missed_q2")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -118,9 +118,9 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k == "quality_mode":
             if v not in QUALITY_MODES:
                 raise AdapterError(f"aliases.{name}.defaults.quality_mode: one of {', '.join(QUALITY_MODES)}")
-        elif k == "adaptive_k":
+        elif k in ("adaptive_k", "expert_reads"):
             try:
-                expert_modes.adaptive_k(v)
+                getattr(expert_modes, k)(v)
             except ValueError as e:
                 raise AdapterError(f"aliases.{name}.defaults.{e}") from None
         elif k == "missed_q2":
