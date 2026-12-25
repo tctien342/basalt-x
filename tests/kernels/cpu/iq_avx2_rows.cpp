@@ -248,6 +248,67 @@ int iq_rows_cases(bool vnni, bool avx512, int& bad, int& compared, std::mt19937&
             if (st512.max_rel > 1e-3) { std::printf("AVX-512 Q2_0 down rows too far from AVX2\n"); ++bad; }
         }
     }
+    // ---- Q2_0 rows of every width: gate/up (40 blocks), down (10) and an odd count.  With d = 1 and activations whose
+    // chunks peak at 127 (scale 1) or are zero, every float is an integer below 2^24, so the rows must equal the scalar sum
+    // of (code - 1) * q exactly; for every token count and row cut.
+    {
+        constexpr int kRows = 24;
+        int exact_bad = 0;
+        for (int nb : {40, 10, 7, 1}) {
+            const int n = nb * 64;
+            const size_t row = (size_t) nb * 18;
+            for (int codes = 0; codes < 3; ++codes) {        // random, all 0, all 3
+                for (int acts = 0; acts < 4; ++acts) {       // random, +-127, all 127, random with zero chunks
+                    std::vector<uint8_t> blob(row * kRows);
+                    std::mt19937_64 wr(2700 + (uint64_t) (nb * 16 + codes * 4 + acts));
+                    for (auto& b : blob) b = codes == 0 ? (uint8_t) wr() : codes == 1 ? 0x00 : 0xFF;
+                    for (size_t b = 0; b < blob.size(); b += 18) {
+                        const uint16_t one = 0x3C00;
+                        std::memcpy(&blob[b], &one, 2);
+                    }
+                    std::vector<cpu::ActQ> a(MAXT + 1);
+                    std::vector<std::vector<float>> want(MAXT + 1, std::vector<float>(kRows)), got(want);
+                    const cpu::ActQ* ap[MAXT + 1];
+                    float* gp[MAXT + 1];
+                    std::vector<float> h((size_t) n);
+                    for (int t = 0; t <= MAXT; ++t) {
+                        for (int i = 0; i < n; ++i) {
+                            const float v = acts == 0 || acts == 3 ? (float) ((int) (wr() % 255) - 127) : acts == 2 || (wr() & 1) ? 127.f : -127.f;
+                            h[(size_t) i] = acts == 3 && (i / 32 + t) % 3 == 0 ? 0.f : i % 32 == 5 ? 127.f : v;
+                        }
+                        std::memset((void*) &a[(size_t) t], 0x5A, sizeof(cpu::ActQ));   // leftovers of a wider activation
+                        cpu::act_quant_q8_1_avx2(h.data(), n, a[(size_t) t]);
+                        ap[t] = &a[(size_t) t];
+                        gp[t] = got[(size_t) t].data();
+                        for (int r = 0; r < kRows; ++r) {
+                            int64_t s = 0;
+                            for (int i = 0; i < n; ++i) {
+                                const int code = (blob[(size_t) r * row + (size_t) (i / 64) * 18 + 2 + (size_t) (i % 64) / 4] >> (2 * (i % 4))) & 3;
+                                if (a[(size_t) t].scale[i / 32] != 0.f) s += (code - 1) * a[(size_t) t].q[i];
+                            }
+                            want[(size_t) t][(size_t) r] = (float) s;
+                        }
+                    }
+                    for (int v = 0; v < (vnni ? 2 : 1); ++v) {
+                        auto fn = v ? cpu::q2_0_gguf_rows_multi_avx2_vnni : cpu::q2_0_gguf_rows_multi_avx2_base;
+                        for (int nt = 1; nt <= MAXT + 1; ++nt)
+                            for (int cut = 0; cut <= kRows; ++cut) {
+                                for (auto& g : got) std::fill(g.begin(), g.end(), -77.5f);
+                                fn(blob.data(), row, nb, ap, nt, gp, 0, cut);
+                                fn(blob.data(), row, nb, ap, nt, gp, cut, kRows);
+                                for (int t = 0; t < nt; ++t) {
+                                    ++compared;
+                                    if (std::memcmp(gp[t], want[(size_t) t].data(), kRows * 4) != 0) ++exact_bad;
+                                }
+                            }
+                    }
+                }
+            }
+        }
+        std::printf("  Q2_0 rows, integer sums against the scalar rule (1, 7, 10 and 40 blocks, nt=1..%d, every cut): %d differ\n",
+                    MAXT + 1, exact_bad);
+        bad += exact_bad;
+    }
     // Q8_K hidden activation quantization (`native_quant_h`) and exact multi-token IQ down rows (`iq_exact_256_rows`
     // and `native_down_rows`) against ggml's scalar quantizer and single-token vec_dot, bit for bit.
     {
