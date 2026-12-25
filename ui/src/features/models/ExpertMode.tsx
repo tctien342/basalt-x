@@ -44,7 +44,7 @@ export function AdaptiveK({ value, onChange }: { value: number; onChange(k: numb
       {value > 0 ? (
         <Field label="At most" hint="In the last third of the layers, for words that spread over many experts. Elsewhere it is 10.">
           {(c) => <Select {...c} className="w-full" value={String(value)} onChange={(n) => onChange(Number(n))} options={[16, 15, 14, 13, 12, 11, 10].map((n) => ({
-            value: String(n), title: `${n} experts`, about: n === 16 ? "As max thinking does" : n === 10 ? "Never more than usual: the fastest" : undefined,
+            value: String(n), title: `${n} experts`, about: n === 16 ? "As max thinking does" : n === 10 ? "Never more than usual: the fastest, a little less exact" : undefined,
           }))} />}
         </Field>
       ) : null}

@@ -8,7 +8,7 @@ namespace basalt::kernels {
 /// A row keeps its best picks until they weigh `share` of its best kTrimOf, and at least `fewest`: at most 10 in a layer, or the row's own
 /// ceiling in the last layers, where max thinking uses more too (tools/keep/adaptive_late.py, "share").
 struct TrimRule { float share; int fewest; };
-inline constexpr TrimRule kTrimRule = {0.879661f, 7};
+inline constexpr TrimRule kTrimRule = {0.825798f, 7};
 inline constexpr int kTrimOf = 16, kTrimOwn = 10, kTrimSlots = 16;
 
 /// A row's word: its slot and its ceiling in the last layers; 0 for a row that keeps what the router picked.
