@@ -61,7 +61,7 @@ def listed(ident) -> bool:
 
 def choices() -> list[dict]:
     """What a training job's form offers: the whole model and every list."""
-    return [{"value": FULL, "label": "Full model"},
+    return [{"value": FULL, "label": "Full model", "help": "All experts: for an adapter that any alias can use."},
             *({"value": r["id"], "label": r["name"], "help": r["about"]} for r in (LIBRARY.rows() if LIBRARY is not None else ()) if r["id"] not in AUTO)]
 
 

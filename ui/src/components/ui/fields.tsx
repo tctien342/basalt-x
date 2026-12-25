@@ -1,24 +1,16 @@
 import { useId, type ComponentProps, type ReactNode } from "react"
-import { IconChevronDown, IconSearch } from "@tabler/icons-react"
+import { IconSearch } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Switch as RSwitch } from "radix-ui"
 
-const box = "w-full rounded-md border border-line-strong bg-surface text-base text-fg placeholder:text-fg-3 transition-colors hover:border-fg-3 focus-visible:border-ember focus-visible:outline-1 focus-visible:outline-offset-0 aria-invalid:border-err disabled:opacity-50"
+/** The look of what is typed or picked in. */
+export const box = "w-full rounded-md border border-line-strong bg-surface text-base text-fg placeholder:text-fg-3 transition-colors hover:border-fg-3 focus-visible:border-ember focus-visible:outline-1 focus-visible:outline-offset-0 aria-invalid:border-err disabled:opacity-50"
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return <input className={cn(box, "h-9 px-3", className)} {...props} />
 }
 export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
   return <textarea className={cn(box, "min-h-20 px-3 py-2 leading-relaxed", className)} {...props} />
-}
-/** A native select: right on every device, and keyboard search works. */
-export function Select({ className, children, ...props }: ComponentProps<"select">) {
-  return (
-    <span className={cn("relative inline-flex", className)}>
-      <select className={cn(box, "h-9 appearance-none truncate pr-8 pl-3 [&>option]:bg-surface [&>option]:text-fg")} {...props}>{children}</select>
-      <IconChevronDown aria-hidden="true" className="pointer-events-none absolute top-2.5 right-2.5 size-4 text-fg-3" />
-    </span>
-  )
 }
 export function SearchInput({ className, label, ...props }: ComponentProps<"input"> & { label: string }) {
   return (

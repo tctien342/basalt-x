@@ -4,12 +4,15 @@ import { IconPlus, IconX } from "@tabler/icons-react"
 
 import { Rows } from "@/components/motion"
 import { Button, IconButton } from "@/components/ui/button"
-import { Input, Select, Switch } from "@/components/ui/fields"
+import { Input, Switch } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Panel } from "@/components/ui/panel"
 import { paramDraft, PARAMS_MAX, type ParamDraft, type ParamType, type Place } from "./domain"
 import { driftOf, fromCode, intoCode, missingIn, signatureOf } from "./signature"
 
-const TYPES: Record<ParamType, string> = { string: "Text", integer: "Whole number", number: "Number", boolean: "Yes or no" }
+const TYPES: Record<ParamType, [string, string]> = {
+  string: ["Text", "Any words, a name, a link."], integer: ["Whole number", "Such as 30, without a fraction."], number: ["Number", "Also with a fraction, such as 0.5."], boolean: ["Yes or no", "A switch."],
+}
 
 export function Params({ list, set, code, setCode, said }: { list: ParamDraft[]; set(next: ParamDraft[]): void; code: string; setCode(code: string): void; said(at: Place): string | undefined }) {
   const [few, setFew] = useState<number[]>([])          // the rows whose field for the choices was asked for
@@ -24,7 +27,7 @@ export function Params({ list, set, code, setCode, said }: { list: ParamDraft[];
             return (
               <li key={p.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 py-3 first:pt-0 sm:grid-cols-[minmax(0,1fr)_9rem_auto_auto]">
                 <Input aria-label={`Name of parameter ${i + 1}`} aria-invalid={why ? true : undefined} placeholder="name" autoComplete="off" autoCapitalize="off" spellCheck={false} className="font-mono" value={p.name} onChange={(e) => edit(p.id, { name: e.target.value })} />
-                <Select aria-label={`Type of ${at}`} className="max-sm:order-1" value={p.type} onChange={(e) => edit(p.id, { type: e.target.value as ParamType })}>{Object.entries(TYPES).map(([v, label]) => <option key={v} value={v}>{label}</option>)}</Select>
+                <Select aria-label={`Type of ${at}`} className="max-sm:order-1" value={p.type} onChange={(type) => edit(p.id, { type: type as ParamType })} options={Object.entries(TYPES).map(([value, [title, about]]) => ({ value, title, about }))} />
                 <label className="flex items-center gap-2 text-sm max-sm:order-1"><Switch label={`${at} is required`} checked={p.required} onCheckedChange={(required) => edit(p.id, { required })} />Required</label>
                 <IconButton label={`Remove ${at}`} onClick={() => set(list.filter((x) => x.id !== p.id))}><IconX /></IconButton>
                 <div className="col-span-full flex flex-wrap items-center gap-2 max-sm:order-2">

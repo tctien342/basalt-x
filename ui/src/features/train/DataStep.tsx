@@ -6,7 +6,8 @@ import { cn } from "cn"
 import { api } from "@/api/client"
 import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Field, Input, Select } from "@/components/ui/fields"
+import { Field, Input } from "@/components/ui/fields"
+import { named, Select } from "@/components/ui/select"
 import { ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
@@ -103,10 +104,8 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   const column = (label: string, key: keyof Mapping, optional = false) => (
     <Field label={label}>
       {(c) => (
-        <Select {...c} value={mapping[key] ?? ""} onChange={(e) => setMapping({ ...mapping, [key]: e.target.value || undefined })}>
-          {optional || !mapping[key] ? <option value="">{optional ? "None" : "Pick a column"}</option> : null}
-          {columns.map((name) => <option key={name} value={name}>{name}</option>)}
-        </Select>
+        <Select {...c} value={mapping[key] ?? ""} onChange={(name) => setMapping({ ...mapping, [key]: name || undefined })}
+          options={[...(optional || !mapping[key] ? [{ value: "", title: optional ? "None" : "Pick a column", about: optional ? "The data have no such column." : undefined }] : []), ...named(columns)]} />
       )}
     </Field>
   )
@@ -173,8 +172,8 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
               {source === "hf" ? <OriginNote origin={found.origin} /> : null}
               {(found.configs?.length ?? 0) > 1 || (found.splits?.length ?? 0) > 1 ? (
                 <div className="flex flex-wrap gap-4">
-                  <Field label="Configuration">{(c) => <Select {...c} value={config} onChange={(e) => { setConfig(e.target.value); setScript(null); setSplit(""); void inspect({ config: e.target.value, split: "" }) }}>{found.configs?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
-                  <Field label="Split">{(c) => <Select {...c} value={split} onChange={(e) => { setSplit(e.target.value); setScript(null); void inspect({ split: e.target.value }) }}>{found.splits?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
+                  <Field label="Configuration">{(c) => <Select {...c} value={config} onChange={(v) => { setConfig(v); setScript(null); setSplit(""); void inspect({ config: v, split: "" }) }} options={named(found.configs ?? [])} />}</Field>
+                  <Field label="Split">{(c) => <Select {...c} value={split} onChange={(v) => { setSplit(v); setScript(null); void inspect({ split: v }) }} options={named(found.splits ?? [])} />}</Field>
                 </div>
               ) : null}
               {columns.length ? (

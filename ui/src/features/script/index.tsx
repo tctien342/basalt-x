@@ -5,7 +5,8 @@ import { IconArrowDown, IconArrowUp, IconCopy, IconRefresh, IconTrash } from "@t
 
 import { ApiError, api } from "@/api/client"
 import { Button, IconButton } from "@/components/ui/button"
-import { Field, Input, Select, Switch } from "@/components/ui/fields"
+import { Field, Input, Switch } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
 import { ErrorNote, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -265,9 +266,8 @@ function BlockPanel({ block: b, n, of, draft, given, rows, busy, test, did, stal
                 <Field key={s.name} label={s.label} hint={s.hint || undefined} className={typeof s.value === "number" ? "w-32" : s.column ? "w-48" : "min-w-56 flex-1"}
                   error={s.column && s.value !== "" && columns.length && !columns.includes(String(s.value)) ? "The rows have no such column" : undefined}>
                   {(c) => s.column && columns.length ? (
-                    <Select {...c} value={String(s.value)} onChange={(e) => set(e.target.value)}>
-                      {[...new Set([String(s.value), ...columns, ""])].map((v) => <option key={v} value={v}>{v || "None"}</option>)}
-                    </Select>
+                    <Select {...c} value={String(s.value)} onChange={set}
+                      options={[...new Set([String(s.value), ...columns, ""])].map((v) => ({ value: v, title: v || "None", about: v ? undefined : "The step goes without it." }))} />
                   ) : typeof s.value === "number" ? <NumberInput {...c} value={s.value} set={set} /> : <Input {...c} value={String(s.value)} onChange={(e) => set(e.target.value)} />}
                 </Field>
               )

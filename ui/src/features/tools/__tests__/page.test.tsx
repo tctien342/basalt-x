@@ -12,6 +12,7 @@ import ToolsPage from "../index"
 import { argsOf, draftOf, problems, type Tried } from "../domain"
 import { driftOf, signatureOf } from "../signature"
 import { STARTS } from "../starts"
+import { pickOption } from "../../../test-select"
 
 const real = globalThis.fetch
 /** What the assistant does, a call or its last words a round. */
@@ -93,7 +94,7 @@ test("a try sends what is in the editor, with typed arguments, and shows what ca
   await click(tries())
   expect(sent).toEqual([])                                            // a required one is empty
   expect(form.getByText("Needed")).toBeTruthy()
-  type(form.getByRole("textbox"), "NVDA"); type(form.getByRole("combobox"), "30")
+  type(form.getByRole("textbox"), "NVDA"); await pickOption(form.getByRole("combobox"), "30")
   await click(tries())
   expect(sent[0]).toMatchObject({ method: "POST", path: "/v1/tools/try", body: { kind: "system", args: { symbol: "NVDA", days: 30 }, timeout_s: 15 } })
   await form.findByText(/188\.4/)
@@ -306,7 +307,7 @@ test("the last runs, of all tools or of one", async () => {
   expect(sums()).toBeGreaterThan(0)
   await act(async () => { await new Promise((r) => setTimeout(r, 200)) })
   expect(asked.filter((p) => p.startsWith("/v1/tools/runs")).length).toBeLessThan(3)      // no answer starts the next question at once
-  type(screen.getByLabelText("Which tool"), "internal_price")
+  await pickOption(screen.getByLabelText("Which tool"), "internal_price")
   await waitFor(() => expect(sums()).toBe(0))
   expect(screen.getAllByText("symbol: NVDAA").length).toBeGreaterThan(0)
 })

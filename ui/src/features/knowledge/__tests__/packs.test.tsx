@@ -8,6 +8,7 @@ import { runTool } from "@/features/chat/tools"
 import ModelsPage from "@/features/models"
 import { MEMORISED } from "@/features/train/domain"
 import { changed, rowsOf, sharedText, testLines, type Pack, type PacksData } from "../packData"
+import { pickOption } from "../../../test-select"
 
 const pack = (over: Partial<Pack> = {}): Pack => ({ name: "React", status: "live", version: 2, digest: "d1", rows: 14032, bytes: 2_500_000, state: "ready", hit: 0.031, used_by: [{ alias: "m", on: true }, { alias: "other", on: false }], origin: { type: "trained", source: "react", version: 5 },
   tests: { free_questions: "35 of 98" }, versions: [{ version: 2, digest: "d1", rows: 14032 }, { version: 1, digest: "d0", rows: 13000 }], ...over })
@@ -141,7 +142,7 @@ describe("packs on the page", () => {
     open("/models/knowledge")
     const choice = await screen.findByLabelText("When a chat arrives"), wait = screen.getByLabelText("Go on after, in seconds")
     expect(screen.getByText(/being trained on card 1/)).toBeDefined()
-    await act(async () => { fireEvent.change(choice, { target: { value: "keep" } }) })
+    await pickOption(choice, "keep")
     fireEvent.change(wait, { target: { value: "5" } })
     await act(async () => { fireEvent.blur(wait) })
     expect(screen.getByText("A whole number from 10 to 3600")).toBeDefined()
@@ -153,7 +154,7 @@ describe("packs on the page", () => {
     training(BESIDE)
     open("/models/training")
     const when = await screen.findByLabelText("Prepare data by itself")
-    await act(async () => { fireEvent.change(when, { target: { value: "ask" } }) })
+    await pickOption(when, "ask")
     expect(writes).toEqual([{ path: "/v1/train/queue", body: { window: { prepare: "ask" } } }])
   })
   it("sets it from the chat only after approval", async () => {

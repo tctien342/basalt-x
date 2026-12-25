@@ -4,7 +4,7 @@ import { cn } from "cn"
 
 import type { NotesOverview } from "@/api/types"
 import { Glider, Roll } from "@/components/motion"
-import { Select } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Meter } from "@/components/ui/meter"
 import { bytes, int } from "@/lib/format"
 import type { Place } from "./model"
@@ -51,14 +51,11 @@ export function PlaceColumn({ places, active, dreaming, overview, href }: Props)
 }
 
 export function PlaceSelect({ places, active, onPick }: { places: Place[]; active: string; onPick(p: Place): void }) {
-  const option = (p: Place) => <option key={p.key} value={p.key}>{p.label} ({int(p.count)})</option>
-  const group = (g: Place["group"]) => places.filter((p) => p.group === g).map(option)
+  const notes = (n: number) => `${int(n)} ${n === 1 ? "note" : "notes"}`
   return (
-    <Select aria-label="Project or view" className="w-full" value={active} onChange={(e) => { const p = places.find((x) => x.key === e.target.value); if (p) onPick(p) }}>
-      {group("fixed")}
-      <optgroup label="Projects">{group("project")}</optgroup>
-      <optgroup label="Views">{group("view")}</optgroup>
-      {places.some((p) => p.key === active) ? null : <option value={active}>{active}</option>}
-    </Select>
+    <Select aria-label="Project or view" className="w-full" value={active} onChange={(key) => { const p = places.find((x) => x.key === key); if (p) onPick(p) }} options={[
+      ...places.map((p) => ({ value: p.key, title: p.label, about: [notes(p.count), p.title].filter(Boolean).join(". "), group: { fixed: undefined, project: "Projects", view: "Views" }[p.group] })),
+      ...(places.some((p) => p.key === active) ? [] : [{ value: active, title: active }]),
+    ]} />
   )
 }

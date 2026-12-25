@@ -8,7 +8,8 @@ import { Page } from "@/app/page"
 import { Outcome, Progress, Rows, Swap } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
-import { Field, Input, Select, Switch, Textarea } from "@/components/ui/fields"
+import { Field, Input, Switch, Textarea } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Confirm } from "@/components/ui/overlay"
 import { Meter } from "@/components/ui/meter"
 import { Empty, Panel } from "@/components/ui/panel"
@@ -232,7 +233,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               ) : null}
               <Field label="Display name">{(c) => <Input {...c} value={draft.display} onChange={(e) => set({ display: e.target.value })} />}</Field>
               <Field label="Listed" hint={draft.status === "testing" ? "Served, but left out of the model list." : "Clients see it in the model list."}>
-                {(c) => <Select {...c} className="w-full" value={draft.status} onChange={(e) => set({ status: e.target.value === "testing" ? "testing" : "live" })}><option value="live">Live</option><option value="testing">Testing, hidden</option></Select>}
+                {(c) => <Select {...c} className="w-full" value={draft.status} onChange={(v) => set({ status: v === "testing" ? "testing" : "live" })} options={[
+                  { value: "live", title: "Live", about: "Clients see it in the model list." }, { value: "testing", title: "Testing", about: "Served to whoever knows its name, but not in the list." }]} />}
               </Field>
               <Field label="Purpose" className="sm:col-span-2">
                 {(c) => <Textarea {...c} rows={1} className="field-sizing-content min-h-9 resize-none py-1.5" value={draft.purpose} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault() }} onChange={(e) => set({ purpose: e.target.value.replace(/\n/g, " ") })} />}
@@ -262,12 +264,14 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   </Explained>
                 <Field label="Quality mode" hint="For requests that name none. What each mode does is on the Engine page." className="sm:col-span-2">
                   {(c) => (
-                    <Select {...c} className="w-full" value={String(draft.defaults.quality_mode ?? "")} onChange={(e) => {
+                    <Select {...c} className="w-full" value={String(draft.defaults.quality_mode ?? "")} onChange={(mode) => {
                       const { quality_mode: _, ...rest } = draft.defaults
-                      set({ defaults: e.target.value ? { ...rest, quality_mode: e.target.value } : rest })
-                    }}>
-                      <option value="">As the engine is set</option><option value="quality">Quality</option><option value="performance">Performance</option>
-                    </Select>
+                      set({ defaults: mode ? { ...rest, quality_mode: mode } : rest })
+                    }} options={[
+                      { value: "", title: "As the engine is set", about: "Follows the Engine page, also when that changes." },
+                      { value: "quality", title: "Quality", about: "Waits for every expert that a word picks." },
+                      { value: "performance", title: "Performance", about: "Leaves out light experts that no card holds. Max thinking, tool calls and JSON stay in full quality." },
+                    ]} />
                   )}
                 </Field>
                 </div>
@@ -381,11 +385,10 @@ function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | u
           })}
         </Rows>
       )}
-      <Select aria-label="Add an adapter" className="mt-3 w-full sm:w-auto sm:max-w-full" disabled={!rest.length} value=""
-        onChange={(e) => { const id = e.target.value; if (id) { const { [id]: _was, ...weights } = draft.weights; set({ adapters: [...ids, id], weights }) } }}>
-        <option value="">{!adapters ? "Reading the adapter library…" : rest.length ? "Add an adapter…" : "No other adapter to add"}</option>
-        {rest.map((a) => <option key={a.id} value={a.id}>{[a.id, targetsSummary(a.targets)].filter(Boolean).join(": ")}</option>)}
-      </Select>
+      <Select aria-label="Add an adapter" className="mt-3 w-full sm:w-auto sm:max-w-full sm:min-w-64" disabled={!rest.length} value=""
+        placeholder={!adapters ? "Reading the adapter library…" : rest.length ? "Add an adapter…" : "No other adapter to add"}
+        onChange={(id) => { const { [id]: _was, ...weights } = draft.weights; set({ adapters: [...ids, id], weights }) }}
+        options={rest.map((a) => ({ value: a.id, title: a.id, about: [a.about, targetsSummary(a.targets) && `Changes ${targetsSummary(a.targets)}.`].filter(Boolean).join(" ") || undefined, group: a.status === "testing" ? "Testing" : "Live" })).sort((a, b) => a.group.localeCompare(b.group))} />
     </>
   )
 }
@@ -416,10 +419,9 @@ function SkillsSection({ draft, saved, skills, set, setDraft, onLibrary, errors,
       )}
       {forced ? <p className={cn("num mt-2 text-sm", forced > MAX_FORCED_BYTES ? "text-err" : "text-fg-3")}>Always in the prompt: {int(tokens)} tokens on every request ({bytes(forced)} of {bytes(MAX_FORCED_BYTES)} allowed).</p> : null}
       <div className="mt-3 flex flex-wrap gap-2">
-        <Select aria-label="Attach a skill" className="min-w-0 max-sm:w-full sm:max-w-88" disabled={!rest.length} value="" onChange={(e) => { if (e.target.value) set({ skills: [...attached, { id: e.target.value, force: false }] }) }}>
-          <option value="">{!skills ? "Reading the skills library…" : rest.length ? "Attach a skill…" : "No other skill in the library"}</option>
-          {rest.map((s) => <option key={s.id} value={s.id}>{s.name || s.id}</option>)}
-        </Select>
+        <Select aria-label="Attach a skill" className="min-w-0 max-sm:w-full sm:max-w-88 sm:min-w-64" disabled={!rest.length} value="" onChange={(id) => set({ skills: [...attached, { id, force: false }] })}
+          placeholder={!skills ? "Reading the skills library…" : rest.length ? "Attach a skill…" : "No other skill in the library"}
+          options={rest.map((s) => ({ value: s.id, title: s.name || s.id, about: s.description }))} />
         <Button variant="ghost" onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button>
       </div>
       <Messages errors={errors} warnings={warnings} section="skills" />

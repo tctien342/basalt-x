@@ -5,7 +5,8 @@ import { IconChevronRight } from "@tabler/icons-react"
 import type { EngineSetting, SettingValue } from "@/api/types"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Input, Select, Switch } from "@/components/ui/fields"
+import { Input, Switch } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { check, shown } from "@/lib/engineSettings"
 import { isNum } from "@/lib/format"
 import { SETTING_TEXT, switchesOf, type SettingText } from "./settings-text"
@@ -87,9 +88,8 @@ export function LiveRow({ s, raw, edited, error, disabled, put }: {
             <span aria-hidden="true" className="text-sm text-fg-2">{now ? "On" : "Off"}</span>
           </span>
         ) : s.type === "choice" ? (
-          <Select id={id} className="max-w-full" value={String(now)} disabled={disabled} onChange={(e) => pick(s.choices?.find((c) => String(c) === e.target.value) ?? e.target.value)} {...described}>
-            {s.choices?.map((c) => <option key={c} value={String(c)}>{say(s, c)}</option>)}
-          </Select>
+          <Select id={id} className="max-w-full min-w-52" value={String(now)} disabled={disabled} onChange={(v) => pick(s.choices?.find((c) => String(c) === v) ?? v)} {...described}
+            options={(s.choices ?? []).map((c) => ({ value: String(c), title: say(s, c), about: t?.choices?.[String(c)]?.[1] }))} />
         ) : (
           <div className="flex items-center gap-3">
             {range ? (

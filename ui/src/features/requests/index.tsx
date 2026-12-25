@@ -11,7 +11,8 @@ import { Page } from "@/app/page"
 import { Rows } from "@/components/motion"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
-import { SearchInput, Select } from "@/components/ui/fields"
+import { SearchInput } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -139,14 +140,10 @@ export default function RequestsPage() {
                 { value: "all", label: "All", count: n.all }, { value: "running", label: "Running", count: n.running }, { value: "failed", label: "Failed", count: n.failed }]} />
               {kinds.length > 1 || models.length > 1 || kind || model ? (
                 <div className="grid grid-cols-2 gap-2">
-                  <Select aria-label="Kind of request" className="w-full min-w-0" value={kind} onChange={(e) => pick("kind", e.target.value)}>
-                    <option value="">Every kind</option>
-                    {kinds.map(([k, c]) => <option key={k} value={k}>{KINDS[k]?.many ?? k} ({int(c)})</option>)}
-                  </Select>
-                  <Select aria-label="Alias" className="w-full min-w-0" value={model} onChange={(e) => pick("model", e.target.value)}>
-                    <option value="">Every alias</option>
-                    {models.map(([m, c]) => <option key={m} value={m}>{aliasName(m, base)} ({int(c)})</option>)}
-                  </Select>
+                  <Select aria-label="Kind of request" className="w-full min-w-0" value={kind} onChange={(k) => pick("kind", k)}
+                    options={[{ value: "", title: "Every kind" }, ...kinds.map(([k, c]) => ({ value: k, title: `${KINDS[k]?.many ?? k} (${int(c)})`, about: KINDS[k]?.about }))]} />
+                  <Select aria-label="Alias" className="w-full min-w-0" value={model} onChange={(m) => pick("model", m)}
+                    options={[{ value: "", title: "Every alias" }, ...models.map(([m, c]) => ({ value: m, title: aliasName(m, base), about: `${int(c)} ${c === 1 ? "request" : "requests"}` }))]} />
                 </div>
               ) : null}
               {offline && feed.data ? <ErrorNote>Connection lost. This is the last list; trying again.</ErrorNote> : null}

@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { runTool } from "@/features/chat/tools"
 import { fieldsOf, specOf, wrongNumbers, type Endpoint, type HelperState } from "../helper"
 import { HelperPanel, WhoDoes } from "../helper-panel"
+import { optionsOf, pickOption } from "../../../test-select"
 
 const FAR: Endpoint = { url: "http://192.168.1.20:8080/v1", model: "small", calls: 6, key: true, public: false, thinking: null, temperature: null, top_p: null, top_k: null, max_tokens: null, seconds: 600 }
 const LOOKED = { url: FAR.url, models: [{ id: "claude-x", owner: "anthropic", refused: true }, { id: "small", owner: "llamacpp", refused: false }], slots: 8, calls: 6, public: false, switch: true }
@@ -38,10 +39,10 @@ describe("the advisor", () => {
     now = state({ helper: FAR, advisor: { ...FAR, model: "big", public: true, away: false } })
     now.jobs.push(reviews)
     open()
-    const options = (name: string) => [...(screen.getByLabelText(`Who does ${name}`) as HTMLSelectElement).options].map((o) => o.textContent)
+    const options = async (name: string) => (await optionsOf(screen.getByLabelText(`Who does ${name}`))).map((o) => o.text)
     await screen.findByText("Advisor: big at 192.168.1.20:8080")
-    expect(options("Training: advisor")).toContain("Advisor: big")
-    expect(options("Notes: curator")).not.toContain("Advisor: big")
+    expect(await options("Training: advisor")).toContain("Advisor: big")
+    expect(await options("Notes: curator")).not.toContain("Advisor: big")
     screen.getByText("Its address is public: the settings and a few rows of what it reviews leave your network.")
     await click(button("Change advisor"))
     await click(button("Save advisor"))
@@ -59,8 +60,8 @@ describe("the helper", () => {
     answers["/v1/helper/look"] = [LOOKED]
     await click(button("Find its models"))
     const model = await screen.findByLabelText("Model") as HTMLSelectElement
-    expect([model.value, model.options[0].disabled, (screen.getByLabelText("Calls side by side") as HTMLInputElement).value]).toEqual(["small", true, "6"])
-    await change("Thinking", "false"); await change("Top P", "0,9")
+    expect([model.value, (await optionsOf(model))[0].disabled, (screen.getByLabelText("Calls side by side") as HTMLInputElement).value]).toEqual(["small", true, "6"])
+    await pickOption(screen.getByLabelText("Thinking"), "false"); await change("Top P", "0,9")
     answers["/v1/helper/try"] = [{ seconds: 1.4, tok_s: 80, thought: true, problem: "it thought although thinking is off" }]
     await click(button("Try it"))
     await screen.findByText("Not usable as it is: it thought although thinking is off. 1.4 s, 80 tokens a second.")
@@ -91,8 +92,8 @@ describe("who does which job", () => {
   it("offers the helper only when there is one, and changes a job at once", async () => {
     open()
     const pick = await screen.findByLabelText("Who does Notes: curator") as HTMLSelectElement
-    expect([...pick.options].map((o) => o.text)).toEqual(["Default: qwen-uncen", "qwen", "qwen-uncen"])
-    await act(async () => { fireEvent.change(pick, { target: { value: "qwen" } }) })
+    expect((await optionsOf(pick)).map((o) => o.text)).toEqual(["Default: qwen-uncen", "qwen", "qwen-uncen"])
+    await pickOption(pick, "qwen")
     expect(writes[0].body).toEqual({ jobs: { "notes-curator": "qwen" } })
   })
   it("says that the helper is away, why, and that the address is public", async () => {

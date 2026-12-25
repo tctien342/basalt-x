@@ -5,6 +5,8 @@ import { ago, int, isNum } from "@/lib/format"
 export const PAGE = 50, SEARCH_MAX = 20, TEXT_MAX = 1000, TITLE_MAX = 80, ABOUT_MAX = 120, MAX_TAGS = 3, STALE_DAYS = 14
 export const KINDS = ["pref", "fact", "decision", "mistake"] as const
 const KIND_WORDS: Record<string, string> = { pref: "Pref", fact: "Fact", decision: "Decision", mistake: "Mistake" }
+/** What belongs in a note of the kind. */
+export const KIND_ABOUT: Record<string, string> = { pref: "How you like things done.", fact: "Something that is so.", decision: "What was chosen, and why.", mistake: "What went wrong, so that it is not done again." }
 export const kindLabel = (k: string | null | undefined): string => KIND_WORDS[k ?? ""] ?? String(k ?? "")
 
 export const catLabel = (c: string | null | undefined): string => {

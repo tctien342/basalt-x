@@ -3,7 +3,8 @@ import { useEffect, useState } from "react"
 
 import { api } from "@/api/client"
 import { Status } from "@/components/ui/badge"
-import { Field, Input, Select } from "@/components/ui/fields"
+import { Field, Input } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { usePoll } from "@/lib/usePoll"
@@ -31,7 +32,7 @@ export function Prepares() {
   if (!data?.available || !when || now?.prepare === undefined) return null
   return (
     <Field label={when.label} hint={when.help} error={refused.prepare} className="mt-3 border-t border-line pt-3">
-      {(c) => <Select {...c} value={now.prepare} disabled={busy} onChange={(e) => void save({ prepare: e.target.value })}>{(when.choices ?? []).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</Select>}
+      {(c) => <Select {...c} value={now.prepare ?? ""} disabled={busy} onChange={(prepare) => void save({ prepare })} options={(when.choices ?? []).map((x) => ({ value: x.value, title: x.label, about: x.help }))} />}
     </Field>
   )
 }
@@ -51,14 +52,14 @@ export function Beside() {
       {card ? <Status tone="read" live className="mt-1 whitespace-normal">{card}</Status> : null}
       <div className="mt-2 grid gap-3 sm:grid-cols-2">
         <Field label={answer.label} hint={answer.help} error={refused.on_request}>
-          {(c) => <Select {...c} value={now.on_request} disabled={busy} onChange={(e) => void save({ on_request: e.target.value })}>{(answer.choices ?? []).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</Select>}
+          {(c) => <Select {...c} value={now.on_request ?? ""} disabled={busy} onChange={(on_request) => void save({ on_request })} options={(answer.choices ?? []).map((x) => ({ value: x.value, title: x.label, about: x.help }))} />}
         </Field>
         <Field label={wait.label} hint={wait.help} error={refused.resume_after_s ?? (wrong ? `A whole number from ${wait.min} to ${wait.max}` : undefined)}>
           {(c) => <Input {...c} inputMode="numeric" className="num w-24" value={seconds} disabled={busy} onChange={(e) => setSeconds(e.target.value)} onBlur={saveSeconds} onKeyDown={(e) => { if (e.key === "Enter") saveSeconds() }} />}
         </Field>
         {night && now.night_cards !== undefined ? (
           <Field label={night.label} hint={night.help} error={refused.night_cards} className="sm:col-span-2">
-            {(c) => <Select {...c} value={now.night_cards} disabled={busy} onChange={(e) => void save({ night_cards: e.target.value })}>{(night.choices ?? []).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</Select>}
+            {(c) => <Select {...c} value={now.night_cards ?? ""} disabled={busy} onChange={(night_cards) => void save({ night_cards })} options={(night.choices ?? []).map((x) => ({ value: x.value, title: x.label, about: x.help }))} />}
           </Field>
         ) : null}
       </div>

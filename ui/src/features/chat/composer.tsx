@@ -5,11 +5,12 @@ import { Command } from "cmdk"
 import { Popover } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
-import { Field, Input, Select } from "@/components/ui/fields"
+import { Field, Input } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Segmented } from "@/components/ui/segmented"
 import { aliasName } from "@/lib/format"
 import { PERMITS, PERMIT_WORDS } from "./permit"
-import { EFFORTS, MODES } from "./store"
+import { EFFORTS, MODE_ABOUT, MODES } from "./store"
 import { chat, useChat } from "./threads"
 
 /** `bare`: inside the quick chat, which is its own frame. */
@@ -140,9 +141,8 @@ function Settings() {
       </div>
       <Field label="Quality mode" hint="What each mode does is on the Engine page.">
         {(control) => (
-          <Select {...control} className="w-full" value={mode} onChange={(e) => chat().setMode(e.target.value)}>
-            <option value="">As the alias or the engine is set</option>{MODES.map((m) => <option key={m} value={m}>{cap(m)}</option>)}
-          </Select>
+          <Select {...control} className="w-full" value={mode} onChange={chat().setMode} options={[
+              { value: "", title: "Not set here", about: "As the alias or the engine is set." }, ...MODES.map((m) => ({ value: m, title: cap(m), about: MODE_ABOUT[m] }))]} />
         )}
       </Field>
       <Field label="Temperature" hint="Lower is more predictable, higher more varied.">

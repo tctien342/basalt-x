@@ -8,7 +8,8 @@ import { api } from "@/api/client"
 import { Page } from "@/app/page"
 import { Button, IconButton } from "@/components/ui/button"
 import { Failure } from "@/components/ui/failure"
-import { Field, Input, SearchInput, Select } from "@/components/ui/fields"
+import { Field, Input, SearchInput } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Meter } from "@/components/ui/meter"
 import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
@@ -119,9 +120,7 @@ function Current({ source: s, run, change }: { source: SourceDetail; run: Run; c
       {s.pages || s.script ? <Button size="sm" className="mt-3" onClick={change}>{s.script ? "Change the blocks" : "Prepare with blocks"}</Button> : null}
       {s.kind !== "upload" ? (
         <Field label="Read it again" className="mt-4" hint={nextText(s) ? nextText(s)[0].toUpperCase() + nextText(s).slice(1) : undefined}>
-          {(c) => <Select {...c} className="self-start" value={s.every_h} onChange={(e) => void run("change it", () => api.knowledge.act(s.id, "edit", { every_h: Number(e.target.value) }))}>
-            {intervals(s.every_h).map((i) => <option key={i.h} value={i.h}>{i.label[0].toUpperCase() + i.label.slice(1)}</option>)}
-          </Select>}
+          {(c) => <Select {...c} className="min-w-56 self-start" value={String(s.every_h)} onChange={(h) => void run("change it", () => api.knowledge.act(s.id, "edit", { every_h: Number(h) }))} options={intervals(s.every_h).map((i) => ({ value: String(i.h), title: i.label[0].toUpperCase() + i.label.slice(1), about: i.h ? undefined : "It stays as it is until you press the button." }))} />}
         </Field>
       ) : null}
     </Panel>

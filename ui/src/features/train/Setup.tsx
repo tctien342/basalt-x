@@ -7,7 +7,8 @@ import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
-import { Field, Input, Select, Textarea } from "@/components/ui/fields"
+import { Field, Input, Textarea } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
 import { useChanged, useOpenPage } from "@/features/script"
@@ -150,9 +151,8 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
       {described.filter((s) => s.group === group).map((s) => (
         <Field key={s.key} label={s.label} error={errors[s.key] && errors[s.key][0].toUpperCase() + errors[s.key].slice(1)} hint={hint(s)}>
           {(c) => s.type === "experts" ? (
-            <Select {...c} className="w-full" value={typed[s.key] ?? String(saved[s.key] ?? s.default)} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }}>
-              {(s.choices ?? []).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
-            </Select>
+            <Select {...c} className="w-full" value={typed[s.key] ?? String(saved[s.key] ?? s.default)} onChange={(v) => { setTyped({ ...typed, [s.key]: v }); setRefused({}) }}
+              options={(s.choices ?? []).map((x) => ({ value: x.value, title: x.label, about: x.help }))} />
           ) : <Input {...c} inputMode="decimal" className="num w-40" disabled={s.key === "rank" && !!fixed} value={(s.key === "rank" && fixed?.rank) || (typed[s.key] ?? String(saved[s.key] ?? ""))} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }} />}
         </Field>
       ))}
@@ -166,11 +166,11 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
             hint={!begin ? "A new adapter. Or go on from the weights of a version." : fixed ? "It goes on from these weights. Another alpha than before rescales what it learned."
               : "Its report does not say what it was trained with: keep the parts and the rank it had."}>
             {(c) => (
-              <Select {...c} value={begin ?? ""} onChange={(e) => { setStart(e.target.value || null); setRefused({}) }}>
-                <option value="">The base model</option>
-                {job.versions.map((v) => <option key={v.v} value={`v${v.v}`}>Version {v.v}{v.eval_loss != null ? `, eval loss ${loss(v.eval_loss)}` : ""}</option>)}
-                {begin && !version ? <option value={begin}>{begin}, deleted</option> : null}
-              </Select>
+              <Select {...c} value={begin ?? ""} onChange={(v) => { setStart(v || null); setRefused({}) }} options={[
+                { value: "", title: "The base model", about: "A new adapter from nothing." },
+                ...job.versions.map((v) => ({ value: `v${v.v}`, title: `Version ${v.v}`, about: v.eval_loss != null ? `Eval loss ${loss(v.eval_loss)}. Goes on from what it learned.` : "Goes on from what it learned." })),
+                ...(begin && !version ? [{ value: begin, title: `${begin}, deleted` }] : []),
+              ]} />
             )}
           </Field>
         ) : null}

@@ -9,7 +9,8 @@ import { Page } from "@/app/page"
 import { Rows } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { SearchInput, Select } from "@/components/ui/fields"
+import { SearchInput } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Modal, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -29,7 +30,7 @@ import { FollowQuestion } from "./Follow"
 import { InboxNote } from "./InboxNote"
 import { InboxRow, ListSkeleton, NoteRow, Pager, type Filter } from "./List"
 import {
-  catLabel, createBody, dreamLine, dreamStage, editBody, isView, KINDS, kindLabel, moveSel, noteNum, notesPath, PAGE, placeKey, places, plural, projects, SEARCH_MAX, searchGroups, total as sum,
+  catLabel, createBody, dreamLine, dreamStage, editBody, isView, KINDS, KIND_ABOUT, kindLabel, moveSel, noteNum, notesPath, PAGE, placeKey, places, plural, projects, SEARCH_MAX, searchGroups, total as sum,
   type Fields, type Place,
 } from "./model"
 import { GlobalMeter, PlaceColumn, PlaceSelect } from "./Places"
@@ -275,9 +276,8 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
   const spaces = ov?.spaces ?? [], here = spaces.find((s) => s.name === space)
   const spacePick = spaces.length > 1 || space ? (
     <div className="shrink-0">
-      <Select aria-label="Whose notes" className="w-full" value={space} onChange={(e) => { const name = e.target.value; guard(() => { dirty.current = false; onSpace(name) }) }}>
-        {spaces.map((s) => <option key={s.name} value={s.name}>{spaceLabel(s)}</option>)}
-      </Select>
+      <Select aria-label="Whose notes" className="w-full" value={space} onChange={(name) => guard(() => { dirty.current = false; onSpace(name) })}
+        options={spaces.map((s) => ({ value: s.name, title: spaceLabel(s), about: spaceUsers(s) }))} />
       {here ? <p className="mt-1 px-0.5 text-sm text-fg-3">{spaceUsers(here)}</p> : null}
     </div>
   ) : null
@@ -331,21 +331,14 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
                       options={[{ value: "", label: "All" }, ...KINDS.map((k) => ({ value: k as string, label: kindLabel(k) }))]} /> : null}
                     <div className="mt-2 flex gap-2">
                       {wide ? null : (
-                        <Select aria-label="Kind" className="min-w-0 flex-1" value={kind} onChange={(e) => filter({ kind: e.target.value })}>
-                          <option value="">All kinds</option>
-                          {KINDS.map((k) => <option key={k} value={k}>{kindLabel(k)}</option>)}
-                        </Select>
+                        <Select aria-label="Kind" className="min-w-0 flex-1" value={kind} onChange={(k) => filter({ kind: k })}
+                          options={[{ value: "", title: "All kinds" }, ...KINDS.map((k) => ({ value: k, title: kindLabel(k), about: KIND_ABOUT[k] }))]} />
                       )}
-                      <Select aria-label="Tag" className="min-w-0 flex-1" value={tag} onChange={(e) => filter({ tag: e.target.value })}>
-                        <option value="">All tags</option>
-                        {(ov?.tags ?? []).map((t) => <option key={t.tag} value={t.tag}>#{t.tag} ({int(t.notes)})</option>)}
-                        {tag && !ov?.tags?.some((t) => t.tag === tag) ? <option value={tag}>#{tag} (0)</option> : null}
-                      </Select>
-                      <Select aria-label="Sort by" className="min-w-0 flex-1" disabled={!!q} value={sort} onChange={(e) => { const s = e.target.value as NotesSort; setSort(s); setNotesSort(s) }}>
-                        <option value="updated">Updated</option>
-                        <option value="hits">Most used</option>
-                        <option value="created">Newest</option>
-                      </Select>
+                      <Select aria-label="Tag" className="min-w-0 flex-1" value={tag} onChange={(t) => filter({ tag: t })} options={[
+                        { value: "", title: "All tags" }, ...(ov?.tags ?? []).map((t) => ({ value: t.tag, title: `#${t.tag}`, about: `${int(t.notes)} ${t.notes === 1 ? "note" : "notes"}` })),
+                        ...(tag && !ov?.tags?.some((t) => t.tag === tag) ? [{ value: tag, title: `#${tag}`, about: "0 notes" }] : [])]} />
+                      <Select aria-label="Sort by" className="min-w-0 flex-1" disabled={!!q} value={sort} onChange={(v) => { const s = v as NotesSort; setSort(s); setNotesSort(s) }} options={[
+                        { value: "updated", title: "Updated", about: "Last changed first." }, { value: "hits", title: "Most used", about: "Those the agents read most." }, { value: "created", title: "Newest", about: "Last written first." }]} />
                     </div>
                   </>
                 )}

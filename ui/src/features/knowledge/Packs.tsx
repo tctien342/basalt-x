@@ -5,7 +5,8 @@ import { Link, useSearchParams } from "react-router"
 import { api } from "@/api/client"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Field, Input, Select, Switch } from "@/components/ui/fields"
+import { Field, Input, Switch } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
 import { ErrorNote, Panel } from "@/components/ui/panel"
 import { errorText, isMissing, type AliasRow } from "@/features/models/domain"
@@ -36,7 +37,7 @@ export function Packs() {
   const ids = Object.keys(data.packs), shown = search.get("pack")
   return (
     <Panel title="Packs" note="What a source taught the model, switched on per alias" actions={<>
-      {ids.length && alias ? <Select aria-label="Alias" className="max-w-56" value={alias} onChange={(e) => go("alias", e.target.value)}>{aliases.map((a) => <option key={a}>{a}</option>)}</Select> : null}
+      {ids.length && alias ? <Select aria-label="Alias" className="max-w-56" value={alias} onChange={(a) => go("alias", a)} options={aliases.map((a) => ({ value: a, title: a, about: names.data?.aliases.find((x) => x.name === a)?.purpose || undefined }))} /> : null}
       <Button size="sm" onClick={() => setImporting(true)}>Import pack</Button>
     </>}>
       {data.operation?.state === "running" ? <Status tone="read" live className="mb-2">Importing a pack</Status> : null}

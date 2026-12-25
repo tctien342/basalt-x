@@ -67,15 +67,18 @@ BY_KEY = {s["key"]: s for s in SETTINGS}
 # of the server, for the knowledge packs' jobs and their data: kept beside the night window (`store.check_queue`) and changed there, also while a job runs
 SERVER_SETTINGS = [
     {"key": "on_request", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["on_request"], "choices": [
-        {"value": "pause", "label": "Pause the training"}, {"value": "keep", "label": "Keep training"}],
+        {"value": "pause", "label": "Pause the training", "help": "The chat gets the full speed; the training goes on later."},
+        {"value": "keep", "label": "Keep training", "help": "It goes on beside one request, whose answer comes about 40 % slower."}],
      "label": "When a chat arrives", "help": "Pause: the chat gets the full speed and the training goes on later. Keep training: one request at a time runs beside it on one card, so answers come about 40 % slower and long prompts are read slower. Either way the training gives its card back while more than one request runs, and for a picture. What the server does by itself (notes, preparing data) counts as a request like any other and never waits for a pack, but one alone does not pause it."},
     {"key": "resume_after_s", "group": "server", "type": "int", "min": RESUME_S[0], "max": RESUME_S[1], "default": DEFAULT_QUEUE["resume_after_s"],
      "label": "Go on after, in seconds", "help": "How long a paused job waits: with Pause since the last request, with Keep training since more than one ran. It then takes the card between two requests."},
     {"key": "night_cards", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["night_cards"], "choices": [
-        {"value": "both", "label": "Use both cards"}, {"value": "one", "label": "Stay on one card"}],
+        {"value": "both", "label": "Use both cards", "help": "About 1.5 times as fast. The engine sleeps, and the next request wakes it."},
+        {"value": "one", "label": "Stay on one card", "help": "The engine stays awake on the other."}],
      "label": "At night", "help": "Inside the training hours. Both cards: once nobody has asked for the idle time, the engine sleeps and the training runs about 1.5 times as fast. The next request wakes the engine, which took 23 to 93 seconds when measured, and the training goes back to one card."},
     {"key": "prepare", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["prepare"], "choices": [
-        {"value": "idle", "label": "When idle, day and night"}, {"value": "night", "label": "At night only"}, {"value": "ask", "label": "Only when I start it"}],
+        {"value": "idle", "label": "When idle, day and night", "help": "Whenever nobody has asked for a while."},
+        {"value": "night", "label": "At night only", "help": "Inside the training hours."}, {"value": "ask", "label": "Only when I start it", "help": "Nothing runs by itself."}],
      "label": "Prepare data by itself", "help": "Learning texts of new and changed sources, and what their scripts ask a model. Your requests go first, a sleeping engine is woken for it only at night, and training keeps its own hours."},
 ]
 PACK_BATCH_TOKENS = 3072        # of a pack's job, from its creation on: what one card holds. Same round, half the rows each (2026-12-24): 192 tok/s, 162 with 2,048; 4,096 does not fit

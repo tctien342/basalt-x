@@ -3,7 +3,8 @@ import { IconPlayerStopFilled } from "@tabler/icons-react"
 
 import { Outcome, Progress } from "@/components/motion"
 import { Button } from "@/components/ui/button"
-import { Field, Input, Select, Textarea } from "@/components/ui/fields"
+import { Field, Input, Textarea } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { ErrorNote, Panel } from "@/components/ui/panel"
 import { usePoll } from "@/lib/usePoll"
 import { duration } from "@/lib/format"
@@ -38,10 +39,9 @@ export function TryTool({ params, values, set, errors, shown, stale, since, fail
             {(c) => {
               const value = values[p.name] ?? "", put = (v: string) => set(p.name, v)
               if (p.type === "boolean" || p.choices) return (
-                <Select {...c} className="w-full" value={value} onChange={(e) => put(e.target.value)}>
-                  <option value="">{p.required ? "Choose…" : "Leave out"}</option>
-                  {p.type === "boolean" ? <><option value="true">Yes</option><option value="false">No</option></> : p.choices!.map((x) => <option key={String(x)} value={String(x)}>{String(x)}</option>)}
-                </Select>
+                <Select {...c} className="w-full" value={value} onChange={put} options={[
+                  { value: "", title: p.required ? "Choose…" : "Leave out", about: p.required ? undefined : "The tool runs without it." },
+                  ...(p.type === "boolean" ? [{ value: "true", title: "Yes" }, { value: "false", title: "No" }] : p.choices!.map((x) => ({ value: String(x), title: String(x) })))]} />
               )
               return p.type === "string" ? <Textarea {...c} rows={1} className="field-sizing-content max-h-48 min-h-9 resize-none py-1.5" value={value} onChange={(e) => put(e.target.value)} />
                 : <Input {...c} inputMode={p.type === "integer" ? "numeric" : "decimal"} className="num" value={value} onChange={(e) => put(e.target.value)} />

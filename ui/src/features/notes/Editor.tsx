@@ -2,11 +2,12 @@ import { useEffect, useState, type KeyboardEvent } from "react"
 
 import type { NoteSummary } from "@/api/types"
 import { Button } from "@/components/ui/button"
-import { Field, Input, Select, Textarea } from "@/components/ui/fields"
+import { Field, Input, Textarea } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { ErrorNote } from "@/components/ui/panel"
 import { int } from "@/lib/format"
 import { message } from "./data"
-import { changedElsewhere, fieldsOf, kindLabel, KINDS, TEXT_MAX, TITLE_MAX, type Fields } from "./model"
+import { changedElsewhere, fieldsOf, KIND_ABOUT, kindLabel, KINDS, TEXT_MAX, TITLE_MAX, type Fields } from "./model"
 
 interface Props {
   /** Undefined writes a new note. */
@@ -51,7 +52,7 @@ export function Editor({ note, current, defaults, categories, tags, onDirty, onS
       <Field label="Title">{(c) => <Input {...c} autoFocus maxLength={TITLE_MAX} value={f.title} placeholder={note ? undefined : "Optional: the first words of the text are used"} onChange={(e) => set({ title: e.target.value })} />}</Field>
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
         <Field label="Project">{(c) => <><Input {...c} list="note-projects" autoComplete="off" value={f.category} onChange={(e) => set({ category: e.target.value })} /><datalist id="note-projects">{categories.map((p) => <option key={p} value={p} />)}</datalist></>}</Field>
-        <Field label="Kind">{(c) => <Select {...c} className="w-full" value={f.kind} onChange={(e) => set({ kind: e.target.value })}>{KINDS.map((k) => <option key={k} value={k}>{kindLabel(k)}</option>)}</Select>}</Field>
+        <Field label="Kind">{(c) => <Select {...c} className="w-full" value={f.kind} onChange={(kind) => set({ kind })} options={KINDS.map((k) => ({ value: k, title: kindLabel(k), about: KIND_ABOUT[k] }))} />}</Field>
       </div>
       <fieldset>
         <legend className="mb-1.5 text-sm font-medium text-fg-2">Tags, up to 3</legend>

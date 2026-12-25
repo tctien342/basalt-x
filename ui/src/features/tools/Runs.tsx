@@ -4,7 +4,7 @@ import { IconChevronRight } from "@tabler/icons-react"
 
 import { Rows } from "@/components/motion"
 import { Button } from "@/components/ui/button"
-import { Select } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
 import { ago } from "@/lib/format"
@@ -17,11 +17,9 @@ export function RunsView({ tools }: { tools: Tool[] | undefined }) {
   const label = (name: string) => tools?.find((t) => t.name === name)?.label || name, keys = runKeys(feed.data ?? [])
   return (
     <Panel title="Last runs" note="Newest first, at most 50" actions={
-      <Select aria-label="Which tool" className="max-w-56" value={of} onChange={(e) => setParams(e.target.value ? { name: e.target.value } : {}, { replace: true })}>
-        <option value="">All tools</option>
-        {of && !tools?.some((t) => t.name === of) ? <option value={of}>{of}</option> : null}
-        {(tools ?? []).map((t) => <option key={t.name} value={t.name}>{t.label || t.name}</option>)}
-      </Select>}>
+      <Select aria-label="Which tool" className="max-w-56" value={of} onChange={(name) => setParams(name ? { name } : {}, { replace: true })} options={[
+        { value: "", title: "All tools" }, ...(of && !tools?.some((t) => t.name === of) ? [{ value: of, title: of, about: "Not among the tools now." }] : []),
+        ...(tools ?? []).map((t) => ({ value: t.name, title: t.label || t.name, about: t.about || t.description }))]} />}>
       {feed.error ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>{feed.data ? "Cannot reach the engine, so this is the last reading." : "The runs did not load:"} {errorText(feed.error)}</ErrorNote></div> : null}
       {!feed.data ? feed.error ? null : <div className="grid gap-2">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-12" />)}</div>
         : !feed.data.length ? <Empty title="No runs in the list">{of ? `${label(of)} was not called lately.` : "A call appears here when a model uses a tool while it writes."}</Empty>

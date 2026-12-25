@@ -9,6 +9,7 @@ import { toolLine } from "@/features/chat/words"
 import { Tokens } from "@/features/engine/token"
 import ModelsPage from "@/features/models"
 import { CONFIG, DEFAULTS, detail, overview, PLAN, REPORT, summary } from "./fixtures"
+import { pickOption } from "../../../test-select"
 
 let answers: Record<string, unknown> = {}, writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}, checks: any[] = [], refusal: unknown = null
 /** The server's answer to the settings as they are typed. */
@@ -299,12 +300,12 @@ describe("the next run of a job with versions", () => {
     expect(screen.getByText("Fixed at 8: version 1 was trained with it.")).toBeDefined()
     expect(screen.getByText("Fixed: version 1 was trained with these parts.")).toBeDefined()
     // back to the base model: the job's own again, and free
-    type(screen.getByLabelText("Start from"), "")
+    await pickOption(screen.getByLabelText("Start from"), "")
     expect([rank().value, rank().disabled, part(/Attention/).checked]).toEqual(["16", false, true])
-    type(screen.getByLabelText("Start from"), "v2")
+    await pickOption(screen.getByLabelText("Start from"), "v2")
     expect(screen.getByText(/Its report does not say/)).toBeDefined()
     expect(rank().disabled).toBe(false)
-    type(screen.getByLabelText("Start from"), "v1")
+    await pickOption(screen.getByLabelText("Start from"), "v1")
     await click(button(/Save and review/))
     await waitFor(() => expect(router.state.location.search).toBe("?step=review"))
     expect(writes).toEqual([{ path: "/v1/train/jobs/a/edit", body: { config: { rank: 8, targets: ["shared_expert"], init_from: "v1" } } }])

@@ -6,7 +6,8 @@ import { IconPlus } from "@tabler/icons-react"
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { Failure, failed, type Failed } from "@/components/ui/failure"
-import { Field, Input, Select } from "@/components/ui/fields"
+import { Field, Input } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { int } from "@/lib/format"
@@ -141,7 +142,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
             {look.dataset ? <DatasetChoice key={`${look.dataset.config} ${look.dataset.split} ${turn}`} of={look.dataset} limit={look.limit} rows={rows} setRows={setRows} busy={!!busy} refused={refused} again={again} script={!!script} write={() => setWriting(true)} /> : null}
             {nameField}
             <Field label="Read it again">
-              {(c) => <Select {...c} className="self-start" value={every} onChange={(e) => setEvery(Number(e.target.value))}>{INTERVALS.map((i) => <option key={i.h} value={i.h}>{i.label[0].toUpperCase() + i.label.slice(1)}</option>)}</Select>}
+              {(c) => <Select {...c} className="min-w-56 self-start" value={String(every)} onChange={(h) => setEvery(Number(h))} options={INTERVALS.map((i) => ({ value: String(i.h), title: i.label[0].toUpperCase() + i.label.slice(1), about: i.h ? undefined : "It stays as it is until you press the button." }))} />}
             </Field>
           </>
         ) : null}

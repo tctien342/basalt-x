@@ -5,7 +5,8 @@ import { Link } from "react-router"
 import { api, ApiError } from "@/api/client"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Field, Input, Select } from "@/components/ui/fields"
+import { Field, Input } from "@/components/ui/fields"
+import { Select } from "@/components/ui/select"
 import { Confirm, Modal } from "@/components/ui/overlay"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
@@ -81,13 +82,13 @@ export function HelperPanel() {
                 {trouble ? <p className="text-sm text-pretty text-warn [overflow-wrap:anywhere]">{trouble}</p> : null}
                 {gone ? <p className="text-sm text-pretty text-warn">{j.choice} is not served now, so {j.now} does it.</p> : null}
               </div>
-              <Select aria-label={`Who does ${j.label}`} className="w-60 max-w-full" value={j.choice ?? ""} disabled={!!busy} onChange={(e) => void choose(j, e.target.value)}>
-                <option value="">{j.default ? `Default: ${j.default}` : "Default: off"}</option>
-                {h || j.choice === HELPER ? <option value={HELPER}>Helper{h ? `: ${h.model}` : ""}</option> : null}
-                {j.key === ADVISES && data.advisor ? <option value={ADVISOR}>Advisor: {data.advisor.model}</option> : null}
-                {gone ? <option value={j.choice!}>{j.choice}</option> : null}
-                {data.aliases.map((a) => <option key={a} value={a}>{a}</option>)}
-              </Select>
+              <Select aria-label={`Who does ${j.label}`} className="w-60 max-w-full" value={j.choice ?? ""} disabled={!!busy} onChange={(who) => void choose(j, who)} options={[
+                { value: "", title: j.default ? `Default: ${j.default}` : "Default: off", about: j.default ? "As the server is set, also when that changes." : "Nobody does this until you pick one." },
+                ...(h || j.choice === HELPER ? [{ value: HELPER, title: `Helper${h ? `: ${h.model}` : ""}`, about: "A small model on another machine: it leaves this engine free." }] : []),
+                ...(j.key === ADVISES && data.advisor ? [{ value: ADVISOR, title: `Advisor: ${data.advisor.model}`, about: "The stronger model you gave for advice." }] : []),
+                ...(gone ? [{ value: j.choice!, title: j.choice!, about: "Not served now.", group: "Aliases of this engine" }] : []),
+                ...data.aliases.map((a) => ({ value: a, title: a, group: "Aliases of this engine" })),
+              ]} />
             </li>
           )
         })}
@@ -140,14 +141,13 @@ function ServerDialog({ who, now, onClose, refresh }: { who: Who; now: Endpoint 
         {look || f.model ? <>
           <Field label="Model" error={errors.model}>
             {(c) => (
-              <Select {...c} value={f.model} onChange={(e) => put({ model: e.target.value })}>
-                {(look?.models ?? [{ id: f.model, owner: "", refused: false }]).map((m) => <option key={m.id} value={m.id} disabled={m.refused}>{m.id}{m.refused ? " (refused: Claude)" : ""}</option>)}
-              </Select>
+              <Select {...c} value={f.model} onChange={(model) => put({ model })} options={(look?.models ?? [{ id: f.model, owner: "", refused: false }]).map((m) => ({ value: m.id, title: m.id, disabled: m.refused, about: m.refused ? "Refused: Claude must not write learning texts." : m.owner ? `From ${m.owner}` : undefined }))} />
             )}
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Thinking" error={errors.thinking} hint={look?.switch ? "Its model has a switch for it." : undefined}>
-              {(c) => <Select {...c} value={f.thinking} onChange={(e) => put({ thinking: e.target.value })}><option value="">As the server does it</option><option value="true">On</option><option value="false">Off</option></Select>}
+              {(c) => <Select {...c} value={f.thinking} onChange={(thinking) => put({ thinking })} options={[
+              { value: "", title: "As the server does it", about: "Nothing is said about it in the request." }, { value: "true", title: "On", about: "Slower, and better at judging." }, { value: "false", title: "Off", about: "Faster: it answers at once." }]} />}
             </Field>
             {text("temperature", "Temperature", "Empty: what each job asks for.")}
             {text("top_p", "Top P")}

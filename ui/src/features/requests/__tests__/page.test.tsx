@@ -5,6 +5,7 @@ import { createMemoryRouter, RouterProvider } from "react-router"
 import { EngineProvider } from "@/app/engine"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import RequestsPage from ".."
+import { optionsOf, pickOption } from "../../../test-select"
 
 const rec = (id: string, extra: object = {}) => ({
   id, path: "/v1/chat/completions", model: `model-${id}`, state: "completed", started_at: Date.now() / 1000 - 60, wallclock_s: 1.25, http_status: 200,
@@ -92,10 +93,10 @@ it("tells the kinds apart, filters by kind and alias, and shows a decision with 
   expect(screen.getByText("no orders in it")).toBeTruthy()
   // the feed is shared with the test before and asks every 2 s
   await screen.findByText("Notes: curator", undefined, { timeout: 4000 })
-  fireEvent.change(screen.getByLabelText("Kind of request"), { target: { value: "chat" } }); await settle()
+  await pickOption(screen.getByLabelText("Kind of request"), "chat"); await settle()
   expect(router.state.location.search).toBe("?kind=chat")
   await waitFor(() => expect(screen.queryByText("Notes: curator") === null && !!screen.getByText("hello there")).toBe(true))
-  fireEvent.change(screen.getByLabelText("Alias"), { target: { value: "base-fast" } }); await settle()
+  await pickOption(screen.getByLabelText("Alias"), "base-fast"); await settle()
   expect(screen.getByText("No request matches")).toBeTruthy()
   cleanup(); records = kept
 })
@@ -108,14 +109,14 @@ it("with a log on the server: its counts, its filters, older ones on demand, and
   const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/k1"] })
   render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
   await screen.findByText("Show older", undefined, { timeout: 4000 })
-  expect(screen.getByText("Chats (230)")).toBeTruthy()
+  expect((await optionsOf(screen.getByLabelText("Kind of request"))).map((o) => o.text)).toContain("Chats (230)")
   expect(screen.getByText("234 kept, for 7 days")).toBeTruthy()
   for (const text of ["high effort", "slot 3", "60% of the drafts accepted", "84% of the experts found on the cards", "performance mode"]) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
   expect(screen.getAllByText("Hit the limit").length).toBeGreaterThan(0)
   expect(screen.getByText(/^20 tokens, 0\.50 s$/)).toBeTruthy()
   fireEvent.click(screen.getByText("Show older")); await settle()
   expect(calls.at(-1)).toBe("GET /api/monitor?limit=200")
-  fireEvent.change(screen.getByLabelText("Kind of request"), { target: { value: "decision" } }); await settle()
+  await pickOption(screen.getByLabelText("Kind of request"), "decision"); await settle()
   expect(calls.at(-1)).toBe("GET /api/monitor?limit=100&kind=decision")
   cleanup(); records = kept; log = {}
 })

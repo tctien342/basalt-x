@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import NotesPage from "../index"
+import { pickOption } from "../../../test-select"
 
 const EVIL = "<img src=x onerror=alert(1)>"
 const note = (n: number, category: string, over: object = {}) =>
@@ -213,7 +214,7 @@ test("the notes of a namespace are read and written apart from the shared ones",
   const { router } = await open("/notes/quizlm/3")
   expect(reads.some((r) => r.includes("space="))).toBe(false)
   reads = []
-  await act(async () => { type("Whose notes", "trading") })
+  await pickOption(screen.getByLabelText("Whose notes"), "trading")
   await screen.findByText("Only trader, trader-fast")
   await screen.findByRole("heading", { level: 2, name: EVIL })
   expect(router.state.location.pathname).not.toBe("/notes/quizlm/3")

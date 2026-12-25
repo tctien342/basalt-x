@@ -11,6 +11,7 @@ import ModelsPage from "@/features/models"
 import { asked, chosenText, foundText, intervals, learntText, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
 import { stepOf } from "../due"
 import type { Pack } from "../packData"
+import { pickOption } from "../../../test-select"
 
 const NOW = Date.now() / 1000
 const source = (over: Partial<SourceDetail> = {}): SourceDetail => ({
@@ -157,7 +158,7 @@ describe("knowledge view", () => {
     await click(button("Look at the link"))
     expect(await screen.findByText(/375 pages from/)).toBeDefined()
     expect(screen.getByText(/No licence is stated/)).toBeDefined()
-    type(screen.getByLabelText("Read it again"), "168")
+    await pickOption(screen.getByLabelText("Read it again"), "168")
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add source" }))
     expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources", body: { link: "https://nextjs.org/docs", every_h: 168 } })
     await waitFor(() => expect(router.state.location.pathname).toBe("/models/knowledge/next"))
@@ -202,12 +203,12 @@ describe("knowledge view", () => {
     expect(await screen.findByText("10 rows from the dataset o/books on Hugging Face.")).toBeDefined()
     for (const text of ["Who wrote The Valley of Glass?", "Answer: Mira Holt. Name: Valley of Glass", "origin unknown: its card does not say how it was made", "Of the first 10 rows 7 can be used. Left out: 2 because its answer is a yes or no; 1 because the same row again."]) expect(box.getByText(text)).toBeDefined()
     answers[at] = [{ ...ROWS, dataset: { ...d, columns: { question: "question", answer: "answer", subject: "who" }, why: "most of its answers are long" } }]
-    await act(async () => { type(box.getByLabelText("Subject"), "who") })
+    await pickOption(box.getByLabelText("Subject"), "who")
     expect(writes.at(-1)).toEqual({ path: at, body: { link: "https://huggingface.co/datasets/o/books/viewer", dataset: { config: "default", split: "train", columns: { question: "question", answer: "answer", subject: "who" } } } })
     expect((await box.findByRole("alert")).textContent).toContain("Not for a pack as it is: most of its answers are long.")
     expect([add().disabled, box.getByRole("link", { name: "Training" }).getAttribute("href")]).toEqual([true, "/models/training"])
     answers[at] = [{ ...ROWS, dataset: { ...d, split: "test" } }]
-    await act(async () => { type(box.getByLabelText("Split"), "test") })
+    await pickOption(box.getByLabelText("Split"), "test")
     expect(writes.at(-1)!.body.dataset).toEqual({ config: "default", split: "test" })
     await waitFor(() => expect(add().disabled).toBe(false))
     type(box.getByLabelText("Rows at most"), "9000")
@@ -328,7 +329,7 @@ describe("knowledge view", () => {
     const router = open("/models/knowledge/next", [source()])
     await click(await screen.findByRole("button", { name: "Check now" }))
     expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/check", body: {} }])
-    type(screen.getByLabelText("Read it again"), "0")
+    await pickOption(screen.getByLabelText("Read it again"), "0")
     await waitFor(() => expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/edit", body: { every_h: 0 } }))
     expect(screen.getByText("the site answered 500; its last text is kept")).toBeDefined()
     expect(screen.getByText("1 page could not be read last time")).toBeDefined()

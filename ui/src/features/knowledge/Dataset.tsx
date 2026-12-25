@@ -2,7 +2,8 @@
 import { useState } from "react"
 
 import { Button } from "@/components/ui/button"
-import { Field, Input, Select } from "@/components/ui/fields"
+import { Field, Input } from "@/components/ui/fields"
+import { named, Select } from "@/components/ui/select"
 import { Segmented } from "@/components/ui/segmented"
 import { OriginNote } from "@/features/train/bits"
 import { unused } from "@/features/train/domain"
@@ -24,8 +25,8 @@ export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again, 
       <OriginNote origin={of.origin} />
       {of.configs.length > 1 || of.splits.length > 1 ? (
         <div className="flex flex-wrap gap-4">
-          {of.configs.length > 1 ? <Field label="Configuration">{(c) => <Select {...c} disabled={busy} value={of.config} onChange={(e) => again({ config: e.target.value })}>{of.configs.map((v) => <option key={v}>{v}</option>)}</Select>}</Field> : null}
-          {of.splits.length > 1 ? <Field label="Split">{(c) => <Select {...c} disabled={busy} value={of.split} onChange={(e) => again({ config: of.config, split: e.target.value })}>{of.splits.map((v) => <option key={v}>{v}</option>)}</Select>}</Field> : null}
+          {of.configs.length > 1 ? <Field label="Configuration">{(c) => <Select {...c} disabled={busy} value={of.config} onChange={(config) => again({ config })} options={named(of.configs)} />}</Field> : null}
+          {of.splits.length > 1 ? <Field label="Split">{(c) => <Select {...c} disabled={busy} value={of.split} onChange={(split) => again({ config: of.config, split })} options={named(of.splits)} />}</Field> : null}
         </div>
       ) : null}
       {script ? <p className="text-sm">Your code blocks make the rows. <button type="button" className="underline underline-offset-3" onClick={write}>Change them</button></p> : <>
@@ -35,9 +36,7 @@ export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again, 
         <div className="flex flex-wrap gap-4">
           {LAYOUTS[layout].columns.map((key) => (
             <Field key={key} label={COLUMN_NAMES[key]}>
-              {(c) => <Select {...c} disabled={busy} value={columns[key] ?? ""} onChange={(e) => pick({ ...columns, [key]: e.target.value || undefined })}>
-                <option value="">None</option>{of.names.map((n) => <option key={n}>{n}</option>)}
-              </Select>}
+              {(c) => <Select {...c} disabled={busy} value={columns[key] ?? ""} onChange={(name) => pick({ ...columns, [key]: name || undefined })} options={[{ value: "", title: "None", about: "The data have no such column." }, ...named(of.names)]} />}
             </Field>
           ))}
         </div>

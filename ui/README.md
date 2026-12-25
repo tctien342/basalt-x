@@ -33,6 +33,7 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
 
 ## Where things are
 
+- `src/components/ui/select.tsx`: the one select, a popover with a list (Radix and cmdk). Give every option a title and, where picking it means something, an `about`; from nine options on it has a search. No native `select`. In tests: `pickOption`, `optionsOf` of `src/test-select.ts`.
 - `src/App.tsx`: the routes; an error of a page is shown in its place, with the menu still there. `src/app`: shell, menu, routes and the engine stream (`engine.tsx`). `settle.ts` hides a request until the engine names its slot;
   `read-meter.ts` works out each slot's reading speed, and `speed()` that of the last seconds (`readSpeed` in `engine.tsx`: the engine's own figure is the mean since the read began). `palette.tsx` is Go to (Ctrl K): pages and their views, aliases, adapters, settings by name, and a search in the notes and the log.
 - `src/scene`: the 3D picture behind every page. `scene.ts` draws, `glsl.ts` has the shaders, `training.ts` the paths and places of the training
