@@ -37,6 +37,7 @@ BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min")
 START_KEYS = {"conversation-cache-mib": (512, None), "conversation-cache-slots": (1, 64), "conversation-cache-disk-mib": (512, 1 << 22),
               "conversation-cache-disk-queue-mib": (256, 65536), "conversation-idle-seconds": (0, 604800)}
 RAM_KEPT_MIB = 40 * 1024        # conversation-cache-mib: at most the RAM less this, or the config's value when that is more
+Q2_KEY = "q2-score"             # in the engine's table when it runs with 2-bit copies of the experts (`missed_q2`)
 KEY = re.compile(r"[a-z0-9-]+")
 
 
@@ -232,6 +233,20 @@ class EngineSettings:
                         self._refuse(key, e)
             except (EngineDied, TimeoutError) as e:
                 print(f"[server] warning: settings: the stored ones were not applied: {e}", flush=True)
+
+    @staticmethod
+    def note_missed_q2(engine) -> None:
+        """After a start of the engine: whether it takes `missed_q2`, kept among its INFO facts for requests and the alias form."""
+        info = getattr(engine, "info", None)
+        if info is None:
+            return
+        there = False
+        if info.get("settings"):
+            try:
+                there = any(r["key"] == Q2_KEY for r in _engine_rows(engine))
+            except (EngineDied, TimeoutError, ValueError) as e:
+                print(f"[server] warning: settings: the engine's list was not read, missed_q2 stays off: {e}", flush=True)
+        engine.info["missed_q2"] = int(there)
 
     def _rows(self, svcs) -> list[dict]:
         live = [s for s in svcs if _usable(s)]

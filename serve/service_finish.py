@@ -132,6 +132,7 @@ class ServiceFinish:
             "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
             "model": st.get("model"), "n_ctx": self.engine.max_context,
             "reasoning_effort": st.get("reasoning_effort"), "quality_mode": st.get("quality_mode"), "expert_mode": st.get("expert_mode"), "adaptive_k": st.get("adaptive_k"),
+            "missed_q2": st.get("missed_q2"),
             "vision_route": st.get("vision_route"), "vision_encode_ms": st.get("vision_encode_ms"),
             "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
             "prompt_ms": last.get("prompt_ms"),

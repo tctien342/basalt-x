@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, mock, test } from "bun:test"
 import { keepBounds, modeRow, type ExpertModeRow } from "../domain"
-import { AdaptiveK, ExpertMode } from "../ExpertMode"
+import { AdaptiveK, ExpertMode, MissedExperts } from "../ExpertMode"
 
 const row = (id: string, name: string): ExpertModeRow => ({ id, name, about: `${name}.`, source: "", kept: 1, of: 2, fewest: 1, most: 2 })
 const modes = [row("auto-128-512", "Moving"), row("auto-256", "Auto 256"), row("code", "Code")]
@@ -34,4 +34,17 @@ test("adaptive K starts at 16 and shows its limit only when on", () => {
   expect(screen.getByLabelText("At most").textContent).toContain("14 experts")
   fireEvent.click(screen.getByRole("switch"))
   expect(set).toHaveBeenLastCalledWith(0)
+})
+
+test("missed experts: three choices, and none on an engine without the copies", () => {
+  const set = mock()
+  const { rerender } = render(<MissedExperts value="off" there onChange={set} />)
+  const control = () => screen.getByLabelText("2-bit copies of missed experts") as HTMLButtonElement
+  fireEvent.click(control())
+  expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-option"))).toEqual(["off", "drafts", "all"])
+  fireEvent.click(screen.getByRole("option", { name: /Drafted tokens only/ }))
+  expect(set).toHaveBeenCalledWith("drafts")
+  rerender(<MissedExperts value="off" there={false} onChange={set} />)
+  expect(control().disabled).toBe(true)
+  expect(screen.getByText(/started without 2-bit copies/)).toBeTruthy()
 })

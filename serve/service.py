@@ -260,6 +260,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                     try:
                         with (self.fifo if par else contextlib.nullcontext()):
                             self.ensure_loaded()
+                        sampling = self.missed_q2(sampling, budget_req)
+                        q2 = (sampling or {}).get("missed_q2")
+                        st["missed_q2"] = None if q2 == "off" else q2
                         gprompt0 = None
                         if forced_now and has_grammar:
                             if isinstance(ids, PromptText) and ids.tail:

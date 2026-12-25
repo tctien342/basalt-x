@@ -1,6 +1,7 @@
 /** A small moving picture for each part of an alias: it draws what the settings beside it do, with their present values. Words say the same, so it is hidden from screen readers. */
 import type { CSSProperties, ReactNode } from "react"
 import { cn } from "cn"
+import type { MissedQ2 } from "./domain"
 
 const at = (i: number, more?: CSSProperties) => ({ "--i": i, ...more }) as CSSProperties
 /** A fixed shuffle: the same cells every time. */
@@ -47,6 +48,30 @@ export function SpreadArt({ most }: { most: number }) {
           )
         })
       })}
+    </Frame>
+  )
+}
+
+/** One expert that no card holds, for a certain token and three guessed ones: whole or as its thin 2-bit copy it goes from RAM to the CPU. */
+export function MissedArt({ use }: { use: MissedQ2 }) {
+  const full = 40, thin = 9, last = use === "off" ? full : thin
+  return (
+    <Frame>
+      {[0, 1, 2, 3].map((i) => {
+        const x = 6 + i * 23, h = use === "all" || (use === "drafts" && i > 0) ? thin : full
+        return (
+          <g key={i}>
+            <circle cx={x + 8} cy="14" r="4" className={i ? "stroke-ember" : "fill-ember"} strokeDasharray={i ? "2 2" : undefined} />
+            <rect x={x} y={72 - full} width="16" height={full} rx="2" className="stroke-line-strong" strokeDasharray="3 3" />
+            <rect x={x} y="32" width="16" height={full} rx="2" style={{ transform: `scaleY(${h / full})` }} className="origin-bottom fill-ram opacity-45 transition-transform duration-500 [transform-box:fill-box]" />
+          </g>
+        )
+      })}
+      <path d="M4 78h92" className="stroke-line-strong" />
+      <rect x="124" y="30" width="44" height="44" rx="5" className="fill-raised stroke-line-strong" />
+      {[0, 1, 2].map((i) => <path key={i} d={`M${135 + i * 11} 24v6M${135 + i * 11} 74v6`} className="stroke-line-strong" />)}
+      <rect x="131" y="37" width="30" height="30" rx="2.5" className="art-pulse fill-ram" style={{ animationDuration: "3.2s", animationDelay: "0.5s" }} />
+      <rect key={use} x="76" y={72 - last} width="16" height={last} rx="2" className="art-go fill-ram" />
     </Frame>
   )
 }

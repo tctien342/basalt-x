@@ -732,6 +732,7 @@ class LoraLibrary(Edits, Trained):
         _, arena = self.shown()
         info = getattr(self.engine, "info", None) or {}
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, **({"modes": True} if info.get("modes") else {}),
+                **({"missed_q2": True} if info.get("missed_q2") else {}),
                 "expert_modes": expert_modes.LIBRARY.rows() if expert_modes.LIBRARY is not None else []}
 
     def note_spaces(self) -> dict[str, list[str]]:

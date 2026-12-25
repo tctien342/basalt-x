@@ -84,6 +84,25 @@ export const SETTING_TEXT: Record<string, SettingText> = {
     less: "The CPU computes more of the cheap layers' experts and the cards hold more of the others. The hottest experts stay on a card either way.",
     cost: "CPU time against room on the cards. No extra memory. While the engine runs only its expert swaps follow it; the places of each layer are dealt out at the start.", when: "After a change of the model file or the CPU: try a few values and compare the writing speed.", zero: "Off",
   },
+  "q2-score": {
+    group: "speed", label: "When a 2-bit copy may serve a miss", line: "For aliases and requests that use 2-bit copies: how much of a token's weight its better experts must hold before the rest may come from a copy.",
+    more: "Fewer experts come from the copies. Closer to the full model, and slower.", less: "More experts come from the copies. Faster, and further from the full model.",
+    cost: "No memory. It trades speed against exactness.", when: "Raise it when answers with 2-bit copies get worse, lower it when speed matters more.",
+  },
+  "q2-draft-cost": {
+    group: "speed", label: "Drafting with 2-bit copies", line: "How the drafter decides whether one more guessed token is worth its time while a reply uses 2-bit copies.",
+    choices: {
+      "0": ["Usual rule", "The same rule as for replies without the copies."],
+      "1": ["Measured cost", "Goes by the time that such tokens took."],
+    },
+    cost: "No memory. Only how many tokens are guessed at a time.", when: "Leave it on Measured cost. The usual rule is there to compare the two.",
+  },
+  "q2-cache-gib": {
+    group: "speed", label: "Memory for 2-bit copies", line: "RAM that holds thin 2-bit copies of experts, for aliases and requests that may use them.",
+    more: "More experts have a copy ready.", less: "More RAM stays free, and fewer experts have a copy.",
+    cost: "This much RAM. One copy of an expert of Flash-Next is about 1.3 MiB.", when: "Lower it when the machine needs the RAM for something else.",
+    own: "8 GiB", unit: "GiB",
+  },
   "cpu-node-share": {
     group: "speed", label: "First processor's share of the experts", line: "On a machine with two processors, the part of every expert that lies in the first one's memory and is computed there.",
     more: "More work and memory for the first processor.", less: "More for the second one.",

@@ -24,7 +24,8 @@ class Config(unittest.TestCase):
             self.assertEqual(v[name].defaults, (), name)
 
     def test_malformed_defaults_are_refused(self):
-        for bad in ({"temperature": "hot"}, {"temperature": True}, {"seed": 1}, {"reasoning_effort": "lots"}, {"quality_mode": "fast"}, {"quality_mode": "balance"}, [1]):
+        for bad in ({"temperature": "hot"}, {"temperature": True}, {"seed": 1}, {"reasoning_effort": "lots"}, {"quality_mode": "fast"}, {"quality_mode": "balance"},
+                    {"missed_q2": "some"}, {"missed_q2": True}, {"missed_q2": ["all"]}, [1]):
             with self.assertRaises(lora.AdapterError, msg=bad):
                 lora.parse_plan({}, {"q": {"adapters": [], "defaults": bad}})
 
@@ -69,6 +70,23 @@ class Request(unittest.TestCase):
         svc.engine_settings.stored["quality-mode"] = 2
         self.assertEqual(mode({}), "performance")
         self.assertNotIn("qmode", svc.engine.sampling_keys(svc.with_defaults({})))      # the engine applies its own setting
+
+    def test_missed_q2_is_the_requests_then_the_aliass_and_needs_the_copies(self):
+        svc = self.service()
+        svc.lora_plan = lora.parse_plan({}, {"q": [], "q-fast": {"adapters": [], "defaults": {"missed_q2": "all"}}})
+        wire = lambda req: svc.engine.sampling_keys(svc.missed_q2(svc.with_defaults(req), req))
+        svc.request_ctx.model = "q-fast"
+        self.assertNotIn("q2miss", wire({}))                    # an engine without the copies: the alias's is off
+        for own in ("drafts", "all"):
+            with self.assertRaisesRegex(ValueError, "^missed_q2: "):
+                wire({"missed_q2": own})
+        self.assertNotIn("q2miss", wire({"missed_q2": "off"}))
+        svc.engine.info["missed_q2"] = 1
+        self.assertIn(" q2miss=2", wire({}))
+        self.assertIn(" q2miss=1", wire({"missed_q2": "drafts"}))
+        self.assertNotIn("q2miss", wire({"missed_q2": "off"}))
+        svc.request_ctx.model = "q"
+        self.assertNotIn("q2miss", wire({}))
 
 
 if __name__ == "__main__":

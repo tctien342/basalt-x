@@ -26,6 +26,9 @@ def flag_int(words: list[str], flag: str) -> int | None:
 # the quality modes offered (a request's or an alias's `quality_mode`) as the engine's `qmode=` numbers them, best first; the
 # engine's 1 lies between the two and is not offered
 QUALITY_MODES = {"quality": 0, "performance": 2}
+# a request's or an alias's `missed_q2` as the engine's `q2miss=` numbers it: which tokens may use the 2-bit copy of a light expert
+# that no card holds
+MISSED_Q2 = {"off": 0, "drafts": 1, "all": 2}
 
 
 def quality_key(sampling) -> str:
@@ -40,6 +43,8 @@ def experts_key(sampling) -> str:
     digest = (sampling or {}).get("_experts")
     k = (sampling or {}).get("adaptive_k")
     adapt = f" adaptk={int(k)}" if k else ""         # as many experts a token as it needs, at most this many in the last layers
+    if q2 := MISSED_Q2.get((sampling or {}).get("missed_q2") or "off"):
+        adapt += f" q2miss={q2}"
     if digest and digest.startswith("keep"):
         return f" expkeep={digest[4:]}{adapt}"
     return (f" experts={digest}" if digest else "") + adapt

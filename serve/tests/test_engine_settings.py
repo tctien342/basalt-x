@@ -168,9 +168,20 @@ class Route(unittest.TestCase):
             got = re.search(rf'\.key = "{key}".*?\.min = (\d+), \.max = ([^,]+),', table, re.S)
             self.assertEqual((int(got[1]), got[2] if most is None else eval(got[2])), (least, "ram_cache_most_mib(o.conversation_cache_mib" if most is None else most), key)
 
+    def test_an_engine_with_q2_score_takes_missed_q2(self):
+        def noted():
+            EngineSettings.note_missed_q2(self.engine)
+            return self.engine.info["missed_q2"]
+        self.assertEqual(noted(), 0)
+        self.engine.settings.append({**self.engine.settings[0], "key": "q2-score"})
+        self.assertEqual(noted(), 1)
+        self.engine.set_command = lambda command: (_ for _ in ()).throw(TimeoutError("late"))
+        self.assertEqual(noted(), 0)
+
     def test_an_older_engine_is_never_sent_a_set_line(self):
         self.engine.info = {}
         settings = EngineSettings()
+        settings.note_missed_q2(self.engine)
         settings.stored = {"adapt-every": 8}
         settings.apply_stored(self.engine)
         self.assertNotIn("adapt-every", [r for r in self.rows()])
