@@ -97,9 +97,13 @@ bool expert_set_put(int index, const uint8_t* keep, int64_t layers, int64_t expe
             uint8_t* p = nullptr;
             const size_t counted = one * kSlotSets * sizeof(float);
             cudaStream_t s = nullptr;
-            if (cudaMalloc((void**) &p, whole + counted) != cudaSuccess || cudaMemcpy(p, host.data(), whole, cudaMemcpyHostToDevice) != cudaSuccess ||
-                cudaMemset(p + whole, 0, counted) != cudaSuccess || cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess) {
+            // on the tables' own stream, waited for: a plain cudaMemcpy from pageable memory may still be on its way when it returns, and would
+            // then land on top of the first set
+            if (cudaMalloc((void**) &p, whole + counted) != cudaSuccess || cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess ||
+                cudaMemcpyAsync(p, host.data(), whole, cudaMemcpyHostToDevice, s) != cudaSuccess || cudaMemsetAsync(p + whole, 0, counted, s) != cudaSuccess ||
+                cudaStreamSynchronize(s) != cudaSuccess) {
                 (void) cudaGetLastError();
+                if (s != nullptr) cudaStreamDestroy(s);
                 if (p != nullptr) cudaFree(p);
                 for (int q = 0; q < d; ++q) { const basalt::core::OnDevice of(q); cudaFree(dev[(size_t) q]); cudaStreamDestroy(own[(size_t) q]); }
                 cudaFreeHost(staged);
