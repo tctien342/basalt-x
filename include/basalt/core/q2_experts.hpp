@@ -43,6 +43,7 @@ public:
     /// False (with the reason): the feature stays off.  `pack`: the loaded pack's experts, of which a few are compared with their copies.
     bool open(const Options& o, ExpertSource& pack, std::string& err);
     bool on() const { return on_; }
+    bool started() const { return started_; }   ///< on, or off since a read failed: a request may still ask and gets the pack's weights
 
     /// Before a decode window's first layer, on the thread that dispatches the misses: what the loader brought is taken in, its next round goes out.
     void window(const std::function<bool(int64_t, int64_t)>& on_card);
@@ -71,7 +72,7 @@ private:
     void take_in();
     void stop(const std::string& why);
 
-    bool on_ = false, freeze_ = false;
+    bool on_ = false, started_ = false, freeze_ = false;
     int64_t n_layers_ = 0, n_expert_ = 0;
     size_t slot_bytes_ = 0;
     int64_t n_slots_ = 0;

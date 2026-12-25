@@ -210,7 +210,7 @@ bool Q2Experts::open(const Options& o, ExpertSource& pack, std::string& err) {
     std::vector<Load> first;
     for (const auto& [h, k] : hot) { if (free_.empty()) break; first.push_back({free_.back(), k}); free_.pop_back(); }
     const size_t n = first.size();
-    on_ = true;
+    on_ = started_ = true;
     thread_ = std::thread([this, path = o.path, share = o.node_share] { run(path, share); });
     hand_out(std::move(first));
     if (freeze_) { while (state_.load(std::memory_order_acquire) == kBusy) std::this_thread::sleep_for(std::chrono::milliseconds(5)); take_in(); }
