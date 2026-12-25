@@ -102,7 +102,7 @@ std::vector<const ConversationStore::Entry*> ConversationStore::superseded_locke
         const bool same = old.mine && old.key == e.key;
         const bool superseded = old.mine && old.cvec == e.cvec && tag_serves(e.wtag, old.wtag) && old.content == e.content && deepest > 0 && held(old.ids, deepest) &&
                                 imgs_below(old.imgs, deepest) == imgs_below(e.imgs, deepest);
-        if (same || (superseded && old.pin == 0)) out.push_back(&old);
+        if (same || (superseded && !old.start)) out.push_back(&old);
     }
     return out;
 }
@@ -111,6 +111,7 @@ std::vector<const ConversationStore::Entry*> ConversationStore::superseded_locke
 ConversationStore::Entry& ConversationStore::place_locked(std::unique_ptr<Entry> e) {
     ++revision_;
     e->used = ++clock_;
+    e->seen = basalt::platform::file_time_now();
     e->id = ++next_id_;
     entries_.push_back(std::move(e));
     return *entries_.back();
@@ -126,7 +127,10 @@ void ConversationStore::supersede_locked(std::vector<const Entry*>& superseded, 
                 const bool same = old->key == e.key;
                 if (same)
                     for (const auto& p : entries_)
-                        if (p.get() == &e && p->pin == 0) p->pin = old->pin;   // its later copy keeps the name
+                        if (p.get() == &e) {   // its later copy keeps the name
+                            if (p->pin == 0) p->pin = old->pin;
+                            p->start = p->start || old->start;
+                        }
                 if (!same) ++stats_.dropped;
                 drop_locked(i, same && own_file);
                 break;
@@ -367,13 +371,25 @@ bool ConversationStore::write(const ConversationSource& src, std::string& error,
 }
 
 void ConversationStore::writer() {
+    auto look = std::chrono::steady_clock::now() + kExpireFirst;
     for (;;) {
         std::shared_ptr<Job> job;
         // one write at a time: a write() holds the files until it has finished, and one that waits goes first
         std::unique_lock<std::timed_mutex> wl(write_mu_, std::defer_lock);
         {
             std::unique_lock<std::mutex> lk(mu_);
-            cv_.wait(lk, [&] { return stop_ || (!queue_.empty() && direct_waiting_ == 0); });
+            if (!cv_.wait_until(lk, look, [&] { return stop_ || (!queue_.empty() && direct_waiting_ == 0); })) {
+                constexpr size_t kAtOnce = 4;   // the requests wait for the lock meanwhile
+                const uint64_t before = counted_bytes_locked();
+                const size_t gone = expire_locked(kAtOnce);
+                const uint64_t after = counted_bytes_locked();
+                look = std::chrono::steady_clock::now();
+                look += gone == kAtOnce ? std::chrono::steady_clock::duration(std::chrono::seconds(1)) : kExpireEvery;
+                lk.unlock();
+                if (gone > 0) basalt::log::info("basalt serve", "conversation cache: %zu unused files left the disk (%llu MiB)", gone,
+                                                (unsigned long long) ((before > after ? before - after : 0) >> 20));
+                continue;
+            }
             if (queue_.empty()) return;   // stop_ with nothing left
             lk.unlock();
             wl.lock();

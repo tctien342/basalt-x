@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
 import { Empty, Panel } from "@/components/ui/panel"
 import { ago, fixed } from "@/lib/format"
+import { slotColor } from "@/lib/slots"
 import { CopyButton } from "./bits"
 import { groupAliases, matches, ownDisplay, shownWeight, splitName, weightText, type AliasRow, type AliasesData } from "./domain"
 import { Mix } from "./Mix"
@@ -40,7 +41,6 @@ export function AliasList({ data }: { data: AliasesData }) {
   )
 }
 
-const SLOT = ["var(--s0)", "var(--s1)", "var(--s2)", "var(--s3)"]
 
 /** One alias: its slabs, the same from top to bottom in words, and whether it works now. */
 function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: string; use: Use }) {
@@ -49,7 +49,7 @@ function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: s
   const layers = layersOf(a, (id) => a.effective?.[id] ?? a.weights[id] ?? 1)
   return (
     <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }} className="mix-plate flex min-w-0 cursor-pointer">
-      <Panel signal={use.slots.map((s) => s.at).join()} light={use.slots.length ? SLOT[use.slots[0].at % 4] : undefined} className="w-full transition-colors hover:bg-hover" bodyClassName="flex flex-col gap-3 pt-3">
+      <Panel signal={use.slots.map((s) => s.at).join()} light={use.slots.length ? slotColor(use.slots[0].at) : undefined} className="w-full transition-colors hover:bg-hover" bodyClassName="flex flex-col gap-3 pt-3">
         <div>
           <div className="flex items-start gap-1">
             <Link to={to} className="min-w-0 rounded-sm text-lg/6 font-semibold [overflow-wrap:anywhere]"><span className="font-normal text-fg-3">{stem}</span>{short}</Link>
@@ -61,7 +61,7 @@ function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: s
           <p className="mt-0.5 line-clamp-2 min-h-10 text-sm text-pretty text-fg-2" title={purpose}>{purpose || <span className="text-fg-3">No purpose written</span>}</p>
         </div>
         <div className="my-auto flex items-center gap-4">
-          <Mix layers={layers} lights={use.slots.map((s) => SLOT[s.at % 4])} />
+          <Mix layers={layers} lights={use.slots.map((s) => slotColor(s.at))} />
           <ol aria-label="Made of, from the top down" className="min-w-0 flex-1 divide-y divide-line text-sm">
             {[...layers].reverse().map((l) => {
               const w = l.kind === "adapter" ? shownWeight(a, l.key) : undefined

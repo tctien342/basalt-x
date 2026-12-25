@@ -21,6 +21,7 @@
  */
 import { BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, SLOTS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
 import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, waves, type Training, type V3 } from "./training"
+import { SLOT_KEYS, slotKey } from "@/lib/slots"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number }
 export interface SceneData {
@@ -161,12 +162,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const theme = () => {
     const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!, css = getComputedStyle(canvas)
     c.canvas.width = c.canvas.height = 1
-    colours = Object.fromEntries(["s0", "s1", "s2", "s3", "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg", "fg-3", "bg"].map((n) => {
+    colours = Object.fromEntries([...SLOT_KEYS, "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg", "fg-3", "bg"].map((n) => {
       c.fillStyle = css.getPropertyValue(`--${n}`); c.fillRect(0, 0, 1, 1)
       const [r, g, b] = c.getImageData(0, 0, 1, 1).data
       return [n, [r / 255, g / 255, b / 255] as V3]
     }))
-    hues = Array.from({ length: SLOTS }, (_, i) => colours[`s${i % 4}`]).flat()
+    hues = Array.from({ length: SLOTS }, (_, i) => colours[slotKey(i)]).flat()
     state.fill(-1); learn = null   // take the new colours at once
     light = css.colorScheme.includes("light")
     if (still) draw(performance.now())

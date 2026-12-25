@@ -1,1 +1,0 @@
-export{r as SETTING_TEXT}from"./settings-text-B2dDgbAV.js";

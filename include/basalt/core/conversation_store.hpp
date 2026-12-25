@@ -24,6 +24,7 @@
 #include "basalt/platform/direct_file.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -73,6 +74,7 @@ public:
     };
     struct Stats {
         size_t files = 0, written = 0, restored = 0, evicted = 0, dropped = 0;
+        size_t expired = 0, starts = 0;   ///< left past their age; the prompt starts among `files`
         size_t streamed = 0;      ///< of `written`: those write() put on disk from a source, with no image of it in RAM
         size_t kv_in_files = 0;   ///< of `restored`: those whose K/V stayed in its files for a ConversationKvRead
         size_t refused_budget = 0, refused_volume = 0, refused_queue = 0;   ///< writes refused before any was begun
@@ -180,8 +182,26 @@ public:
     /// name, no conversation supersedes it and the budget evicts it only after every other one.  The entry that had the name
     /// leaves the store; past kPins the least recently used name is taken away and its entry stays as any other.  The names
     /// live as long as the process: who gave them gives them again after a start.
+    /// An entry that was named once is a prompt's start (it stays one over a restart, in `<identity>-starts.txt`): the budget
+    /// evicts it after every conversation and it has an age of its own (set_ages).
     static constexpr size_t kPins = 16;
     bool pin(uint64_t name, const std::vector<int32_t>& ids, int64_t deepest, uint32_t cvec, uint32_t wtag = 0);
+
+    /// A request's prompt was met, wherever its cells come from: the prompt starts it begins with (up to where the read-ahead's
+    /// own turn follows) were used.  Without this one that RAM serves would look unused here.
+    void use_starts(const int32_t* prompt, size_t n, uint32_t cvec, uint32_t wtag = 0);
+
+    /// Whether `ids` go on from no further than a prompt's start kept here: they are that start as the RAM tier parked it.
+    bool is_start(const std::vector<int32_t>& ids, uint32_t cvec, uint32_t wtag = 0) const;
+
+    /// How long a conversation, and a prompt's start, may go unused before it leaves (seconds; 0: no such end).  A file's
+    /// write time is its last use, so the ages outlive the process.  The writer thread looks every kExpireEvery, first
+    /// kExpireFirst after open(): by then the bridge has named its prompts again.  Another identity's files go together,
+    /// once its newest is as old as a conversation may be.
+    void set_ages(int64_t conversation_s, int64_t start_s);
+    static constexpr std::chrono::minutes kExpireEvery{10}, kExpireFirst{60};
+    /// What is past its age leaves now, at most `most` files; how many did.
+    size_t expire(size_t most = SIZE_MAX);
 
     /// Waits until every queued image is written and its RAM given back; `waiting` is called about once a second
     /// meanwhile.
@@ -217,6 +237,9 @@ private:
                    std::string* staged);
     Entry* find_entry_locked(const Match& m) const;
     void evict_locked();
+    size_t expire_locked(size_t most);
+    void used_locked(Entry& e);              ///< used now: its place in the order and its file's time
+    void save_starts_locked();
     void drop_locked(size_t index, bool keep_file = false);
     void drop_read(const std::string& name, uint64_t entry_id, const std::string& part, std::string& error);
     void unlink_unread_locked();             ///< removes the dropped files no read holds open any more
@@ -253,6 +276,8 @@ private:
     std::map<std::string, PartFile> parts_;   ///< block and state files of this identity, by name
     std::deque<std::shared_ptr<Job>> queue_;
     uint64_t queue_bytes_ = 0, writing_bytes_ = 0, clock_ = 0, next_id_ = 0;
+    int64_t age_ = 0, start_age_ = 0;         ///< set_ages
+    std::string starts_;                      ///< the starts file as last written
     uint64_t revision_ = 0;                   ///< counts the entries indexed and dropped
     bool stop_ = false, busy_ = false;
     Stats stats_;

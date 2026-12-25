@@ -225,6 +225,16 @@ export const SETTING_TEXT: Record<string, SettingText> = {
     more: "Older conversations can still come back without being read again.", less: "Deletes the files unused for the longest at once.",
     cost: "Disk space, and writes to the drive.", when: "Raise it when people come back to long conversations after days.",
   },
+  "conversation-cache-idle-hours": {
+    group: "conversations", label: "Delete unused conversations after", line: "A stored conversation nobody continued for this long is deleted, in RAM and on disk.",
+    more: "Older conversations still come back without being read again.", less: "The cache stays small.",
+    cost: "The next message of a deleted conversation reads all of it again. The chat itself is not lost.", when: "Raise it when you often return to long conversations after a day or more.", zero: "Never",
+  },
+  "conversation-cache-prompt-days": {
+    group: "conversations", label: "Keep unused system prompts for", line: "The system prompts and tools that new chats begin with are read ahead and stored. This counts from their last use.",
+    more: "An app you open now and then still answers its first message quickly.", less: "Their disk space is free sooner.",
+    cost: "Disk space. They are the last to go when the cache is full.", when: "Raise it for apps you use less than once a week.", zero: "Never delete",
+  },
   "conversation-cache-disk-queue-mib": {
     group: "conversations", label: "RAM for disk writes", line: "RAM that conversations may hold while they wait to be written to the disk.",
     more: "Several can leave at the same time and all are stored.", less: "When several leave together, some are not written.",

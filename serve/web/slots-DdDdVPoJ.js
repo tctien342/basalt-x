@@ -1,0 +1,1 @@
+var e=[`s0`,`s1`,`s2`,`s3`,`s4`,`s5`],t=[`bg-s0`,`bg-s1`,`bg-s2`,`bg-s3`,`bg-s4`,`bg-s5`],n=t=>e[t%e.length],r=e=>t[e%t.length],i=e=>`var(--${n(e)})`;export{n as i,r as n,i as r,e as t};

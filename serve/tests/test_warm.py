@@ -270,6 +270,36 @@ class Ahead(unittest.TestCase):
             names.add(self.engine.requests[-1][1]["_pin"])
         self.assertEqual(len(names), 1)                              # a changed alias replaces its entry
 
+    def test_the_clients_survive_a_restart_in_a_private_file_for_a_week(self):
+        import os
+        import stat
+        import time
+        path = str(Path(self.tmp_of()) / "serve.warm.json")
+        one = warm.Warm(self.svc, path, lambda: None)
+        lead = [{"role": "system", "content": "Rules of the client, về nhà."}]
+        for _ in range(2):
+            used = one.used("a", "high", True, [*lead, USER], [TOOL])
+        one.parted(used, "text")
+        one._save_clients()
+        self.assertEqual(stat.S_IMODE(os.stat(one.clients_path).st_mode), 0o600)
+        two = warm.Warm(self.svc, path, lambda: None)
+        self.assertEqual(two.clients, one.clients)
+        self.assertEqual(two.entries(), one.entries())
+        self.assertEqual([len(e[0]) for e in two.entries()], [1, 3])
+        with mock.patch.object(warm.time, "time", lambda at=time.time(): at + warm.KEPT_S + 1):
+            self.assertEqual(warm.Warm(self.svc, path, lambda: None).clients, {})
+        two.cleared()
+        self.assertEqual(warm.Warm(self.svc, path, lambda: None).clients, {})
+        with mock.patch.object(warm, "FILE_MAX", 10):
+            one.unsaved = True
+            one._save_clients()
+        self.assertEqual(warm.Warm(self.svc, path, lambda: None).clients, {})
+
+    def tmp_of(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return tmp.name
+
     def test_the_variants_survive_a_restart_and_a_deleted_alias_leaves(self):
         prompt(self.svc, [USER])
         prompt(self.svc, [USER], [{"name": "bash", "parameters": {}}], model="plain", kwargs={"reasoning_effort": "low"})

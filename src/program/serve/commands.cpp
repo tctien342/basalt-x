@@ -256,6 +256,7 @@ Flow Runtime::dispatch() {
         // and the exit hand it
         bool got = try_next_line(line), parking = true;
         int park_wait_ms = 0;   // >0: the wait is open only until a conversation ripens for parking, and for that long
+        if (!got && !asleep) drop_unused_conversations();
         if (!got && !asleep) expire_idle_conversations();   // after the read: a turn already waiting keeps its KV
         if (!got && !asleep) lora_tick();
         if (!got && !asleep) prefault_during_idle();

@@ -11,9 +11,9 @@ import { Confirm } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { aliasName, bytes, duration, gib, int, isNum, tokens } from "@/lib/format"
+import { slotBg } from "@/lib/slots"
 import { MIB, type EngineInfo } from "./info"
 
-const SLOT = ["bg-s0", "bg-s1", "bg-s2", "bg-s3"]
 const API: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic" }
 
 function Line({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
@@ -56,7 +56,7 @@ export function Scheduler({ frame }: { frame: Frame }) {
           return (
             <li key={s.id ?? i} className="text-sm">
               <p className="flex items-baseline justify-between gap-3"><span>Slot {(s.id ?? i) + 1} <span className={cn("ml-1.5 transition-colors", st.busy ? "text-fg-2" : "text-fg-3")}>{st.word}{s.background ? `, ${s.background}` : ""}</span></span><span className="num text-fg-2">{text}</span></p>
-              <Meter className="mt-1.5 h-1" live={st.busy} total={s.n_ctx ?? 0} label={`Slot ${(s.id ?? i) + 1}: ${text} tokens`} parts={[{ label: "Context", value: s.ctx_used ?? 0, className: s.is_processing ? SLOT[i % 4] : "bg-fg-3" }]} />
+              <Meter className="mt-1.5 h-1" live={st.busy} total={s.n_ctx ?? 0} label={`Slot ${(s.id ?? i) + 1}: ${text} tokens`} parts={[{ label: "Context", value: s.ctx_used ?? 0, className: s.is_processing ? slotBg(i) : "bg-fg-3" }]} />
             </li>
           )
         })}</ul>

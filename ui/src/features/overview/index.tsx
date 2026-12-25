@@ -16,6 +16,7 @@ import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { clientRequests, noneListed } from "@/lib/requests"
 import { useMediaQuery } from "@/lib/useMediaQuery"
+import { slotBg, slotColor } from "@/lib/slots"
 import { useJob, useOverview } from "@/features/train/bits"
 import { rests } from "@/scene/feed"
 import { useShow } from "@/scene/show"
@@ -108,20 +109,18 @@ function Readings({ now, open }: { now: Reading[]; open?: boolean }) {
   )
 }
 
-const SLOT_BG = ["bg-s0", "bg-s1", "bg-s2", "bg-s3"], SLOT_COLOR = ["var(--s0)", "var(--s1)", "var(--s2)", "var(--s3)"]
-
 function Speed({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
   const h = frame.history, { reads } = useEngine(), height = narrow ? 104 : 132
   const lines = (all: (number | null)[] | undefined, each: (number | null)[][]) => [
     { label: "All", color: "var(--fg-3)", values: last60(all), faint: true },
-    ...each.map((v, i) => ({ label: `Slot ${i + 1}`, color: SLOT_COLOR[i % 4], values: v.some(Boolean) ? last60(v) : [] })),   // a slot that did nothing has no line
+    ...each.map((v, i) => ({ label: `Slot ${i + 1}`, color: slotColor(i), values: v.some(Boolean) ? last60(v) : [] })),   // a slot that did nothing has no line
   ]
   const chart = (title: string, label: string, series: ReturnType<typeof lines>) => (
     <div className="min-w-0"><p className="mb-2 text-sm text-fg-2">{title}</p><TimeChart height={height} area={false} label={label} format={(v) => `${int(v)} tok/s`} series={series} /></div>
   )
   return (
     <Panel title="Speed" note={narrow ? undefined : "Tokens per second, last minute"} className="min-h-0" bodyClassName="overflow-hidden"
-      actions={<Legend items={[{ label: "All", className: "bg-fg-3" }, ...(frame.slots ?? []).map((_, i) => ({ label: narrow ? String(i + 1) : `Slot ${i + 1}`, className: SLOT_BG[i % 4] }))]} />}>
+      actions={<Legend items={[{ label: "All", className: "bg-fg-3" }, ...(frame.slots ?? []).map((_, i) => ({ label: narrow ? String(i + 1) : `Slot ${i + 1}`, className: slotBg(i) }))]} />}>
       <div className={cn("grid gap-5", narrow ? "grid-cols-2" : "sm:grid-cols-2")}>
         {chart(narrow ? "Generating, tok/s" : "Generating", "Generating speed of each slot over the last minute", lines(h?.tok_s, h?.slot_tok_s ?? []))}
         {chart("Reading prompts", "Prompt reading speed of each slot over the last minute", lines(readAll(h?.prefill_tok_s_mean, reads), reads))}
@@ -142,12 +141,12 @@ function Slots({ frame, narrow, rest }: { frame: Frame; narrow?: boolean; rest?:
           return (
             <li key={s.id ?? i} className="relative px-4 py-2.5">
               {/* the light of a slot at work: it stays as long as the slot does */}
-              <i aria-hidden="true" className={cn("pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-700", s.is_processing && !s.held && !s.background && "opacity-100")} style={{ background: `linear-gradient(90deg, color-mix(in oklab, ${SLOT_COLOR[i % 4]} 13%, transparent), transparent 70%)` }} />
-              <p className="flex items-center justify-between gap-3"><span className="flex items-center gap-2 font-medium"><i aria-hidden="true" className={cn("h-3.5 w-1 rounded-full transition-[opacity,transform] duration-500", SLOT_BG[i % 4], (!s.is_processing || s.background) && "scale-y-60 opacity-40")} /><span className="whitespace-nowrap">Slot {i + 1}</span><Status tone={st.tone} live={st.busy} className="text-sm font-normal whitespace-nowrap text-fg-2">{s.background && !s.held ? <span title="The server's own work. It pauses when you ask something, and gives its slot up when all are taken.">Background</span> : st.word}</Status></span><span className="num whitespace-nowrap">{rest ? <span className="text-sm text-fg-3">{used ? "Keeps its context" : "Free"}</span> : slotRate(s)}</span></p>
+              <i aria-hidden="true" className={cn("pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-700", s.is_processing && !s.held && !s.background && "opacity-100")} style={{ background: `linear-gradient(90deg, color-mix(in oklab, ${slotColor(i)} 13%, transparent), transparent 70%)` }} />
+              <p className="flex items-center justify-between gap-3"><span className="flex items-center gap-2 font-medium"><i aria-hidden="true" className={cn("h-3.5 w-1 rounded-full transition-[opacity,transform] duration-500", slotBg(i), (!s.is_processing || s.background) && "scale-y-60 opacity-40")} /><span className="whitespace-nowrap">Slot {i + 1}</span><Status tone={st.tone} live={st.busy} className="text-sm font-normal whitespace-nowrap text-fg-2">{s.background && !s.held ? <span title="The server's own work. It pauses when you ask something, and gives its slot up when all are taken.">Background</span> : st.word}</Status></span><span className="num whitespace-nowrap">{rest ? <span className="text-sm text-fg-3">{used ? "Keeps its context" : "Free"}</span> : slotRate(s)}</span></p>
               {rest ? null : (
                 <>
                   <p className="flex items-baseline justify-between gap-3 text-sm text-fg-2"><span className="min-w-0 truncate">{s.is_processing ? <>{s.background ? <span title={`${s.background}, ${slotAlias(s, frame)}`}>{s.background}</span> : slotAlias(s, frame)}{isNum(s.generated) && s.generated > 0 ? <span className="num text-fg-3">, {int(s.generated)} tokens</span> : null}</> : <span className="text-fg-3">{used ? "Keeps its last conversation" : "Free"}</span>}</span><span className="num shrink-0 text-xs text-fg-3">{used ? `${tokens(used)} of ${tokens(limit)}` : ""}</span></p>
-                  <Meter className="mt-2 mb-0.5 h-1" live={s.state === "prefill" && !s.held} total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: s.is_processing && !s.background ? SLOT_BG[i % 4] : "bg-fg-3" }]} />
+                  <Meter className="mt-2 mb-0.5 h-1" live={s.state === "prefill" && !s.held} total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: s.is_processing && !s.background ? slotBg(i) : "bg-fg-3" }]} />
                 </>
               )}
             </li>

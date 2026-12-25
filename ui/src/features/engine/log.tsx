@@ -12,6 +12,7 @@ import { SearchInput } from "@/components/ui/fields"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { clock, int } from "@/lib/format"
+import { slotBg } from "@/lib/slots"
 import { copyText } from "./copy"
 import { addFrame, asText, filterLines, foldLines, followLog, LEVEL, moments, troubles, wordsOf, type Entry, type Kind, type Line, type Show } from "./log-data"
 
@@ -133,7 +134,6 @@ function Kinds({ kinds, onPick }: { kinds: Kind[]; onPick(find: string): void })
 
 /** Longer lines (status lines are often a screenful of JSON) start folded. */
 const FOLD = 320
-const SLOTS = ["bg-s0", "bg-s1", "bg-s2", "bg-s3"]
 const KINDS = { plain: "text-fg-2", name: "text-fg-3", figure: "text-fg", found: "rounded-xs bg-warn/30 text-fg" }
 
 /** Many lines of the same few shapes: the last one stands for them all. */
@@ -158,7 +158,7 @@ const Row = memo(function Row({ line: l, query }: { line: Line; query: string })
       <span className="w-13 shrink-0 text-sm text-fg-3">{l.src}</span>
       <p className="min-w-0 basis-full font-mono text-sm whitespace-pre-wrap break-words sm:basis-0 sm:grow">
         {LEVEL[l.level] ? <Badge tone={l.level === "err" ? "err" : "warn"} className="mr-2 align-text-bottom font-sans">{LEVEL[l.level]}</Badge> : null}
-        {slot ? <i aria-hidden="true" title={`Slot ${slot[1]}`} className={cn("mr-2 inline-block size-2 rounded-xs", SLOTS[(Number(slot[1]) - 1) % 4])} /> : null}
+        {slot ? <i aria-hidden="true" title={`Slot ${slot[1]}`} className={cn("mr-2 inline-block size-2 rounded-xs", slotBg(Number(slot[1]) - 1))} /> : null}
         {wordsOf(long && !open ? `${l.text.slice(0, FOLD)}…` : l.text, query).map((w, i) => (w.kind === "found" ? <mark key={i} className={KINDS.found}>{w.text}</mark> : <span key={i} className={KINDS[w.kind]}>{w.text}</span>))}{" "}
         {long ? <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="rounded-sm font-sans text-fg-2 underline underline-offset-3 hover:text-fg">{open ? "Show less" : "Show all"}</button> : null}
       </p>

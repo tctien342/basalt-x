@@ -124,6 +124,23 @@ void SessionRuntime::live_settings(std::vector<basalt::model::LiveSetting>& out)
                        .set = [this](double v) { set_conversation_cache(o.conversation_cache_mib, (int) v); return std::string(); },
                        .note = [this] { return std::to_string(conversations->size()) + " held"; }});
     }
+    if (conversations && conversations->enabled()) {
+        const auto ages = [this] { if (disk.enabled()) disk.set_ages((int64_t) cache_idle_hours_ * 3600, (int64_t) cache_start_days_ * 86400); };
+        out.push_back({.key = "conversation-cache-idle-hours", .group = "cache", .label = "Unused conversations leave the cache after",
+                       .help = "A cached conversation nobody went on with for this long is deleted, in RAM and on disk; its next "
+                               "message reads it all again. 0: only when the space is needed.",
+                       .unit = "h", .min = 0, .max = 2160, .step = 1,
+                       .get = [this] { return (double) cache_idle_hours_; },
+                       .set = [this, ages](double v) { cache_idle_hours_ = (int) v; ages(); return std::string(); }});
+        if (disk.enabled())
+            out.push_back({.key = "conversation-cache-prompt-days", .group = "cache", .label = "Unused system prompts leave the cache after",
+                           .help = "The system prompts and tools that new chats begin with, read ahead. They stay this long after their "
+                                   "last use and are the last to go when the space is needed. 0: only then.",
+                           .unit = "days", .min = 0, .max = 365, .step = 1,
+                           .get = [this] { return (double) cache_start_days_; },
+                           .set = [this, ages](double v) { cache_start_days_ = (int) v; ages(); return std::string(); },
+                           .note = [this] { return std::to_string(disk.stats().starts) + " kept"; }});
+    }
     if (disk.enabled()) {
         out.push_back({.key = "conversation-cache-disk-mib", .group = "cache", .label = "Conversation cache on disk",
                        .help = "Disk space for stored conversations; they outlive a restart. "

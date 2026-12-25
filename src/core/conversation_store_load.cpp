@@ -177,7 +177,7 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
         Entry* ep = m.tokens > 0 ? find_entry_locked(m) : nullptr;
         if (ep == nullptr) { error = "conversation store: no such entry"; return false; }
         Entry& e = *ep;
-        e.used = ++clock_;
+        used_locked(e);
         job = e.job;
         name = e.name;
         entry_id = e.id;

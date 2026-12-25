@@ -4,6 +4,7 @@
  */
 import type { Stream } from "./scene"
 import { LAYERS, lookups } from "./training"
+import { SLOT_KEYS, slotKey } from "@/lib/slots"
 
 const ROWS = 6, PLATES = 26
 export interface SketchData { tier: readonly number[]; heat: readonly number[]; streams: readonly Stream[]; asleep: boolean; filled: number }
@@ -24,9 +25,9 @@ export function squares(tier: readonly number[], heat: readonly number[]): Cell[
 export function createSketch(canvas: HTMLCanvasElement) {
   const c = canvas.getContext("2d")
   let data: SketchData = { tier: [], heat: [], streams: [], asleep: false, filled: 1 }, cells: Cell[] = [], shown: number[] = [], last = 0, ink: Record<string, string> = {}
-  const on: number[] = [0, 0, 0, 0], way: number[] = [0, 0, 0, 0], due: number[] = [0, 0, 0, 0], hot = Array.from({ length: PLATES }, () => ({ at: 0, slot: 0 }))
+  const slots = SLOT_KEYS.length, on: number[] = Array(slots).fill(0), way: number[] = Array(slots).fill(0), due: number[] = Array(slots).fill(0), hot = Array.from({ length: PLATES }, () => ({ at: 0, slot: 0 }))
   let lights: { plate: number; layer: number; at: number; slot: number }[] = []
-  const theme = () => { const css = getComputedStyle(canvas); ink = Object.fromEntries(["s0", "s1", "s2", "s3", "gpu0", "gpu1", "ram", "err", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)])) }
+  const theme = () => { const css = getComputedStyle(canvas); ink = Object.fromEntries([...SLOT_KEYS, "gpu0", "gpu1", "ram", "err", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)])) }
   theme()
 
   function draw(now: number, still = false) {
@@ -37,9 +38,9 @@ export function createSketch(canvas: HTMLCanvasElement) {
     if (canvas.height !== Math.round(h * dpr)) canvas.height = Math.round(h * dpr)
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h)
     const left = w * 0.17, wide = w - 2 * left, step = wide / LAYERS, top = h * 0.1, tall = h * 0.52, row = tall / ROWS, box = Math.min(step, row) * 0.66, shelf = h * 0.9, plate = (w - 16) / PLATES
-    const x = (l: number) => left + (l + 0.5) * step, hue = (slot: number) => ink[`s${slot % 4}`]
+    const x = (l: number) => left + (l + 0.5) * step, hue = (slot: number) => ink[slotKey(slot)]
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < slots; i++) {
       const s = data.streams[i], works = s && (s.mode === "read" || s.mode === "write")
       on[i] += ((works ? 0.5 + 0.5 * s.rate : 0) - on[i]) * slow; way[i] += dt * (s?.mode === "read" ? 62 : 40)
       due[i] = works ? due[i] + dt * lookups(s.mode, s.rate) * 0.4 : 0
@@ -48,7 +49,7 @@ export function createSketch(canvas: HTMLCanvasElement) {
     }
     // the strands behind the blocks, straight through the lanes between the rows
     c.lineCap = "round"
-    for (let i = 0; i < 4; i++) for (let n = 0; n < 3 && on[i] > 0.02; n++) {
+    for (let i = 0; i < slots; i++) for (let n = 0; n < 3 && on[i] > 0.02; n++) {
       const lane = top + (((i + n * 2) % (ROWS - 1)) + 1) * row
       c.beginPath(); c.moveTo(-6, lane); c.lineTo(w + 6, lane)
       c.strokeStyle = hue(i); c.globalAlpha = 0.16 * on[i]; c.lineWidth = 1; c.setLineDash([]); c.stroke()
@@ -60,7 +61,7 @@ export function createSketch(canvas: HTMLCanvasElement) {
       const l = Math.floor(i / ROWS), here = data.asleep ? 0.12 : (l + 1) / LAYERS <= data.filled + 0.001 ? 0.28 + 0.72 * Math.min(1, cell.heat * 1.5) : 0.06
       // the wave of a slot at work goes through the layers
       let wave = 0, by = 0
-      for (let s = 0; s < 4; s++) { const d = l - ((way[s] / 9 + s * 5) % (LAYERS + 8)) + 3, g = Math.exp(-d * d * (d > 0 ? 1.6 : 0.35)) * on[s]; if (g > wave) { wave = g; by = s } }
+      for (let s = 0; s < slots; s++) { const d = l - ((way[s] / 9 + s * 5) % (LAYERS + 8)) + 3, g = Math.exp(-d * d * (d > 0 ? 1.6 : 0.35)) * on[s]; if (g > wave) { wave = g; by = s } }
       shown[i] = (shown[i] ?? here) + (here - (shown[i] ?? here)) * slow
       const size = box * (1 + 0.25 * wave), px = x(l) - size / 2, py = top + ((i % ROWS) + 0.5) * row - size / 2
       c.globalAlpha = shown[i]; c.fillStyle = ink[["gpu0", "gpu1", "ram", "err"][cell.tier] ?? "fg-3"]; c.fillRect(px, py, size, size)

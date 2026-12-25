@@ -174,6 +174,7 @@ public:
     basalt::model::Result pool_back(int b, int64_t positions, bool solo);
     bool pool_yield(int b, int64_t positions, bool solo, bool& failed);
     bool expire_idle_conversations() override;
+    void drop_unused_conversations() override;   ///< the RAM tier's part of conversation-cache-idle-hours
     bool pool_yield_read(int b, int64_t tokens);
     int pool_waiting() const;
     bool batch_running() const;
@@ -189,6 +190,8 @@ public:
     /// Prompt lookup (--suffix-draft) for a model whose sessions take copied drafts: the solo request's history.
     bool lookup_on() const { return o.suffix_draft > 0 && sessions_[0]->copy_drafts(); }
     std::optional<basalt::spec::SuffixDrafter> sfx;
+    int cache_idle_hours_ = 24, cache_start_days_ = 7;   ///< how long an unused conversation, and a prompt's start, stay cached (0: no end)
+    Clock::time_point unused_look_{};
     int sfx_min_ = 1;   ///< the drafters' shortest match: --suffix-draft, or what SET made it
     FILE* draft_log();
 private:

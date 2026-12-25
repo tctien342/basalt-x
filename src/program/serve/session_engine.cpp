@@ -47,6 +47,7 @@ int SessionRuntime::init_before_input() {
             basalt::log::warn("basalt serve", "conversation cache on disk off: %s", de.c_str());
         } else {
             conversations->set_spill(true);
+            disk.set_ages((int64_t) cache_idle_hours_ * 3600, (int64_t) cache_start_days_ * 86400);
             const auto st = disk.stats();
             basalt::log::info("basalt serve", "conversation cache on disk: %s, %zu conversations of this model "
                               "(%.2f GiB), budget %lld MiB, at most %lld MiB of RAM on their way to it, indexed in "

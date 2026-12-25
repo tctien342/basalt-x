@@ -335,6 +335,19 @@ bool SessionRuntime::pool_yield_read(int b, int64_t tokens) {
 /// Idle conversations without a turn for --conversation-idle-seconds leave VRAM: to a tier that takes them, else
 /// dropped (pool_park). pool_idle offers every model's, where idle_slots needs a session that reports kv_above_base.
 /// True when one left.
+void SessionRuntime::drop_unused_conversations() {
+    constexpr std::chrono::minutes kLookEvery{10};
+    if (cache_idle_hours_ <= 0 || !conversations || Clock::now() < unused_look_) return;
+    unused_look_ = Clock::now() + kLookEvery;
+    const size_t n = conversations->drop_idle((uint64_t) cache_idle_hours_ * 3600 * 1000000000ull, [&](const basalt::core::SavedConversation& c) {
+        return disk.enabled() && disk.is_start(c.live.ids, c.cvec, c.wtag);   // a prompt's start has the disk's age
+    });
+    if (n == 0) return;
+    basalt::log::info("basalt serve", "conversation cache: %zu conversations unused for %d h left the RAM", n, cache_idle_hours_);
+    basalt::platform::release_free_heap();
+    report_conversations();
+}
+
 bool SessionRuntime::expire_idle_conversations() {
     if (o.conversation_idle_seconds <= 0) return false;
     int left = 0;

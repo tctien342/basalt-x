@@ -30,6 +30,7 @@ constexpr int kTurnStates = 3;             // turn-end states a stored conversat
 constexpr int64_t kLiveSlack = 4096;       // a live end at most this far past the last checkpoint is stored as of it
 constexpr uint32_t kLive = 0xFFFFFFFFu;
 const char* const kExt = ".bcs";
+inline constexpr const char* kStartsFile = "-starts.txt";   // behind the identity: the names of its prompt starts
 
 enum FileKind : uint32_t { kConversationFile = 0, kBlockFile = 1, kStateFile = 2 };
 
@@ -289,6 +290,8 @@ struct ConversationStore::Entry {
     std::string name;                         ///< file name in the directory
     uint64_t key = 0, bytes = 0, used = 0;
     uint64_t pin = 0;                         ///< the name it is kept under (ConversationStore::pin; 0: none)
+    int64_t seen = 0;                         ///< last used, on list_files' clock: its file's write time
+    bool start = false;                       ///< a prompt's start: it was named once
     bool mine = true;                         ///< written under this identity (others count for the budget only)
     uint32_t cvec = 1, wtag = 0;
     uint64_t content = 0;                     ///< the profile's content digest it was computed with

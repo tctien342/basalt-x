@@ -10,15 +10,15 @@ approved preferences, private tool), B the client's tools and system messages, C
   twice: the whole system turn A + B + C; after a note change only C is read again, B comes from its checkpoint. Sessions
   whose B differs (a folder, a date): only as far as the last STARTS of them are the same, and there the client's requests
   put their kept checkpoint too (`parted`), so the next session starts behind it whatever follows. B is a client's own
-  text: it is held in memory only, never in a file or a log; what stays of it over a restart is the engine's conversation
-  cache, as of every chat.
+  text: it is never logged, and kept in a file of mode 0600 beside the VARIANTS' (`.warm-clients.json`), so that after a new
+  release the first chat of each client does not read it all again. One not used for KEPT_S is forgotten.
 
 An entry is read when the engine is a new one or when its text or adapters have changed (`digest`), so every saved alias,
 updated skill and changed note counts, whoever wrote it; several changes within SETTLE_S are one. Each request reads one
 short user turn more: with a deeper checkpoint beside it the engine copies the shared one for another conversation and the
 entry stays (conversation_cache.hpp `shares_start_only`). `_pin` names the entry for the engine (INFO `pins=1`): it writes it
-to its disk tier whatever its length, evicts it last and replaces the entry of the same name. The names are in the engine's
-memory only: after a start the same requests find their files, load them into RAM and name them again. Only with the
+to its disk tier whatever its length, evicts it last, keeps it for days after its last use (live setting
+`conversation-cache-prompt-days`) and replaces the entry of the same name. The names are in the engine's memory only: after a start the same requests find their files, load them into RAM and name them again. Only with the
 engine up, awake and free; a request that arrives holds the reading (serve/background.py), which then goes on.
 """
 from __future__ import annotations
@@ -30,7 +30,9 @@ import threading
 import time
 from pathlib import Path
 
-VARIANTS, CLIENTS = 8, 3
+VARIANTS, CLIENTS = 8, 8      # together what the engine names at most (ConversationStore::kPins)
+KEPT_S = 7 * 86400          # a client not seen for so long is forgotten, as the engine's cache does
+FILE_MAX = 8 << 20          # bytes of the clients' file: the clients used last that fit
 SEEN = 16                   # clients remembered, so that one seen twice is known
 STARTS = 4                  # different texts of one client that are compared
 PART_MIN = 4000             # characters its sessions must share, else each text is a client of its own
@@ -64,8 +66,10 @@ class Warm:
         self.lock, self.halt, self.cancel = threading.Lock(), threading.Event(), threading.Event()
         self.last = time.monotonic()                     # when the last generation request came
         self.variants = self._load()                     # (alias, effort, python), the last used first
-        # hash of variant and tools -> [variant, tools, {hash: [system messages, times seen, their text in the prompt]}], the last used last
-        self.clients: dict[str, list] = {}
+        # hash of variant and tools -> [variant, tools, {hash: [system messages, times seen, their text in the prompt]}, last used], the last used last
+        self.clients_path = path.removesuffix(".warm.json") + ".warm-clients.json" if path and path.endswith(".warm.json") else None
+        self.clients: dict[str, list] = self._load_clients()
+        self.unsaved = False                             # the clients have changed since their file was written
         self.done: dict[tuple, str] = {}                 # entry -> the digest it was read with
         self.due: tuple | None = None                    # (the digests that are not read yet, since when)
 
@@ -78,6 +82,35 @@ class Warm:
         except (OSError, ValueError, TypeError) as exc:
             print(f"[server] warning: warm start: {self.path} is not readable ({exc}); it begins empty", flush=True)
             return []
+
+    def _load_clients(self) -> dict[str, list]:
+        try:
+            rows = json.loads(Path(self.clients_path).read_text(encoding="utf-8")) if self.clients_path else []
+            return {str(k): [(str(v[0]), v[1], v[2] is True), list(tools), {str(h): [list(m), int(n), str(t)] for h, (m, n, t) in starts.items()}, float(at)]
+                    for k, (v, tools, starts, at) in rows if time.time() - at < KEPT_S}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, TypeError, AttributeError, IndexError) as exc:
+            print(f"[server] warning: warm start: the clients' file is not readable ({type(exc).__name__}); it begins empty", flush=True)
+            return {}
+
+    def _save_clients(self) -> None:
+        with self.lock:
+            if not self.unsaved or not self.clients_path:
+                return
+            self.unsaved, rows, size = False, [], 0
+            for key, client in reversed(self.clients.items()):
+                size += len(row := json.dumps([key, client], ensure_ascii=False))
+                if size > FILE_MAX:
+                    break
+                rows.append(row)
+        tmp = self.clients_path + ".tmp"
+        try:
+            with open(os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8", errors="surrogatepass") as f:
+                f.write("[" + ",".join(reversed(rows)) + "]")
+            os.replace(tmp, self.clients_path)
+        except OSError as exc:
+            print(f"[server] warning: warm start: the clients' file is not written ({exc})", flush=True)
 
     def _save(self, rows: list[tuple]) -> None:
         if not self.path:
@@ -97,6 +130,8 @@ class Warm:
         """The conversation cache was emptied: the clients' texts go with it, and what was read is gone."""
         with self.lock:
             self.clients.clear()
+            self.unsaved = True
+        self._save_clients()
         self.done = {}
 
     def used(self, alias: str, effort, python: bool, messages: list, tools) -> tuple[str, str]:
@@ -105,7 +140,8 @@ class Warm:
         lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
         client, start = _hash(variant, tools or []), _hash(messages[:lead])
         with self.lock:
-            seen = self.clients.pop(client, None) or [variant, list(tools or []), {}]
+            seen = self.clients.pop(client, None) or [variant, list(tools or []), {}, 0.0]
+            seen[3], self.unsaved = time.time(), True
             self.clients[client], starts = seen, seen[2]
             starts[start] = starts.pop(start, None) or [messages[:lead], 0, ""]
             starts[start][1] += 1
@@ -142,7 +178,7 @@ class Warm:
         first, for a client's entry goes on from its variant's."""
         with self.lock:
             rows, clients = [((v,), v, [], None, 0) for v in self.variants], []
-            for key, (variant, tools, starts) in reversed(self.clients.items()):
+            for key, (variant, tools, starts, _) in reversed(self.clients.items()):
                 last = list(reversed(starts.items()))
                 if part := _parting([s[2] for _, s in last if s[2]]):
                     clients.append(((variant, key), variant, last[0][1][0], tools, part))
@@ -169,13 +205,15 @@ class Warm:
 
     def round(self) -> int:
         """Read what is missing or changed, one entry after the other; how many were read."""
+        if time.monotonic() - self.last >= SETTLE_S:     # a burst of requests is one write
+            self._save_clients()
         if not self.ready():
             return 0
         served = self.svc.variants()
         with self.lock:                                  # an alias that is gone
             kept = [v for v in self.variants if v[0] in served]
             gone, self.variants = len(kept) != len(self.variants), kept
-            self.clients = {k: c for k, c in self.clients.items() if c[0][0] in served}
+            self.clients = {k: c for k, c in self.clients.items() if c[0][0] in served and time.time() - c[3] < KEPT_S}
         if gone:
             self._save(kept)
         todo = []

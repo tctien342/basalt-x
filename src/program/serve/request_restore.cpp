@@ -253,6 +253,7 @@ Flow Request::restore() {
     // RAM guard's wait below (the read takes RAM)
     on_disk = runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec, want_wtag)
                        : basalt::core::ConversationStore::Match{};
+    if (runtime_.disk.enabled()) runtime_.disk.use_starts(ids32.data(), ids32.size(), want_cvec, want_wtag);
     from_disk = on_disk.tokens > std::max({resume, slot_tokens, parked.tokens});
     incoming_lent = false;
     if (!from_disk && parked.tokens > std::max(resume, slot_tokens)) {

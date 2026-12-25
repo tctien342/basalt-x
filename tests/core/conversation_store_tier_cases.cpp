@@ -1,5 +1,7 @@
 // tests/core/conversation_store_tier_cases.cpp - conversation_store_test cases for the tiers: a write within a write, the RAM tier to
 // the store, K/V left in files, read buffers lost and the compressed and fp16 pooled rows.
+#include <chrono>
+#include <filesystem>
 #include "conversation_store_fixture.hpp"
 
 using namespace basalt::core;
@@ -388,6 +390,98 @@ void pinned_entries(const std::string& dir, uint64_t id) {
     next.insert(next.end(), 250, -7);
     CHECK(again.best(next.data(), next.size(), {}, true).tokens == 1350);
     CHECK(again.pin(9, start, 1538, 1));
+    remove_dir(dir);
+}
+
+// Ages: a conversation leaves after its own, a prompt's start after a longer one; a use puts both off, a restart does not.
+void aged_entries(const std::string& dir, uint64_t id) {
+    std::string err;
+    auto text = [](int seed, size_t n) {
+        std::vector<int32_t> ids(n);
+        for (size_t i = 0; i < n; ++i) ids[i] = (int32_t) (i * 7 + (size_t) seed * 100000);
+        return ids;
+    };
+    const auto begin = text(1, 543), chat = text(2, 600);
+    const auto met = [](ConversationStore& st, std::vector<int32_t> ids) {
+        ids.push_back(-5);
+        return st.best(ids.data(), ids.size(), {}, true).tokens;
+    };
+    // every file's time goes `hours` back, as if the process had not run meanwhile
+    const auto older = [&](int hours) {
+        for (const auto& f : std::filesystem::directory_iterator(dir))
+            std::filesystem::last_write_time(f.path(), std::filesystem::last_write_time(f.path()) - std::chrono::hours(hours));
+    };
+    const auto open = [&](ConversationStore& st) {
+        st.set_row_cells(4);
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        st.set_ages(24 * 3600, 7 * 86400);
+    };
+    {
+        ConversationStore st;
+        open(st);
+        for (const auto* ids : {&begin, &chat}) {
+            CHECK(st.put(image(*ids, {350, 538}), 1ull << 30));
+            st.flush();
+        }
+        CHECK(st.pin(9, begin, 538, 1) && st.stats().starts == 1);
+        CHECK(st.is_start(begin, 1) && !st.is_start(chat, 1));
+        CHECK(st.expire() == 0);
+    }
+    older(23);
+    {
+        ConversationStore st;
+        open(st);
+        CHECK(st.expire() == 0 && st.stats().files == 2 && st.stats().starts == 1);   // the name is gone, what it is stays
+    }
+    older(2);
+    {
+        ConversationStore st;
+        open(st);
+        CHECK(st.expire() == 1 && met(st, chat) == 0 && met(st, begin) > 0 && st.stats().expired == 1);
+    }
+    older(6 * 24);
+    {
+        ConversationStore st;
+        open(st);
+        CHECK(st.expire() == 1 && st.stats().files == 0);                             // 7 days and an hour
+        CHECK(st.put(image(begin, {350, 538}), 1ull << 30));
+        st.flush();
+        CHECK(st.pin(9, begin, 538, 1));
+    }
+    older(6 * 24);
+    {
+        ConversationStore st;
+        open(st);
+        auto client = begin;                                                          // its own turn follows the shared text
+        client.resize(350);
+        client.insert(client.end(), 100, -7);
+        st.use_starts(client.data(), 340, 1);                                         // not as far as the text goes
+        older(2 * 24);
+        ConversationStore unused;
+        open(unused);
+        CHECK(unused.stats().starts == 1);
+        older(-2 * 24);
+        st.use_starts(client.data(), client.size(), 1);
+    }
+    older(6 * 24);
+    {
+        ConversationStore st;
+        open(st);
+        CHECK(st.expire() == 0 && met(st, begin) > 0);
+        st.set_ages(0, 0);
+    }
+    older(400 * 24);
+    {
+        ConversationStore st;
+        open(st);
+        st.set_ages(0, 0);
+        CHECK(st.expire() == 0 && st.stats().files == 1);                             // no end
+        ConversationStore other;                                                      // another model's store
+        other.set_row_cells(4);
+        CHECK(other.open(dir, id + 1, 1ull << 30, err));
+        other.set_ages(24 * 3600, 7 * 86400);
+        CHECK(other.expire() > 0);
+    }
     remove_dir(dir);
 }
 

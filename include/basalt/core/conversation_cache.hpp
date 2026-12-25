@@ -901,6 +901,21 @@ public:
         return n + (before - spilled_.size());
     }
 
+    /// Drops the parked conversations no request took for `idle_ns` unless `keep` says so; they go to no other tier.
+    size_t drop_idle(uint64_t idle_ns, const std::function<bool(const SavedConversation&)>& keep) {
+        const uint64_t now = conversation_monotonic_ns();
+        size_t n = 0;
+        for (size_t i = entries_.size(); i-- > 0;) {
+            const SavedConversation& e = entries_[i];
+            if (e.from_slot || e.last_hit == 0 || now - e.last_hit < idle_ns || keep(e)) continue;
+            SavedConversation gone = std::move(entries_[i]);
+            entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
+            forget(gone);
+            ++n;
+        }
+        return n;
+    }
+
     bool put(SavedConversation&& image, size_t held = 0) {
         const size_t n = image.bytes();
         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first

@@ -87,6 +87,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
         e->name = f.name;
         e->bytes = f.bytes;
         e->used = ++clock_;
+        e->seen = f.mtime;
         e->mine = nk == NameKind::kConversation;
         if (e->mine) {
             std::string why;
@@ -173,6 +174,12 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
         for (const auto& r : e.refs) ++parts_[r].refs;
         ++i;
     }
+    if (std::FILE* f = basalt::platform::open_file_utf8(dir_ + "/" + hex16(identity_) + kStartsFile, "rb")) {
+        char buf[4096];
+        for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) starts_.append(buf, n);
+        std::fclose(f);
+        for (const auto& e : entries_) e->start = e->mine && ("\n" + starts_).find("\n" + e->name + "\n") != std::string::npos;
+    }
     open_ = true;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -255,7 +262,30 @@ ConversationStore::Entry* ConversationStore::find_entry_locked(const Match& m) c
 
 void ConversationStore::touch(const Match& m) {
     std::lock_guard<std::mutex> lk(mu_);
-    if (Entry* e = find_entry_locked(m)) e->used = ++clock_;
+    if (Entry* e = find_entry_locked(m)) used_locked(*e);
+}
+
+void ConversationStore::used_locked(Entry& e) {
+    constexpr int64_t kTouchEvery = 600;   // seconds: a conversation in use need not write its file's time at every turn
+    e.used = ++clock_;
+    const int64_t now = basalt::platform::file_time_now();
+    if (now - e.seen < kTouchEvery) return;
+    e.seen = now;
+    if (!e.job) basalt::platform::touch_file(dir_ + "/" + e.name);
+}
+
+void ConversationStore::use_starts(const int32_t* prompt, size_t n, uint32_t cvec, uint32_t wtag) {
+    if (!open_) return;
+    const uint64_t content = content_of(cvec);
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& p : entries_) {
+        Entry& e = *p;
+        if (!e.start || e.cvec != cvec || e.content != content || !tag_serves(e.wtag, wtag) || e.checks.empty()) continue;
+        std::vector<int64_t> at = e.checks;
+        std::sort(at.begin(), at.end());
+        const size_t text = (size_t) at[at.size() > 1 ? at.size() - 2 : 0];   // behind it stands the read-ahead's own turn
+        if (text <= n && text <= e.ids.size() && std::memcmp(e.ids.data(), prompt, text * 4) == 0) used_locked(e);
+    }
 }
 
 uint64_t ConversationStore::load_bytes(const Match& m, bool kv) const {
@@ -385,7 +415,8 @@ bool ConversationStore::pin(uint64_t name, const std::vector<int32_t>& ids, int6
     }
     if (found == nullptr) return false;
     found->pin = name;
-    found->used = ++clock_;
+    found->start = true;
+    used_locked(*found);
     for (size_t i = entries_.size(); i-- > 0;)
         if (entries_[i].get() != found && entries_[i]->pin == name) {
             ++stats_.dropped;
@@ -402,9 +433,71 @@ bool ConversationStore::pin(uint64_t name, const std::vector<int32_t>& ids, int6
         if (held <= kPins) break;
         oldest->pin = 0;
     }
+    save_starts_locked();
     gc_locked(0);
     unlink_unread_locked();
     return true;
+}
+
+bool ConversationStore::is_start(const std::vector<int32_t>& ids, uint32_t cvec, uint32_t wtag) const {
+    if (!open_) return false;
+    const uint64_t content = content_of(cvec);
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& e : entries_) {
+        if (!e->start || e->cvec != cvec || e->wtag != wtag || e->content != content || e->checks.empty()) continue;
+        const size_t deepest = (size_t) *std::max_element(e->checks.begin(), e->checks.end());
+        constexpr size_t kReply = 64;   // the read-ahead asks for one token; what a chat adds is longer
+        if (ids.size() >= deepest && ids.size() <= deepest + kReply && std::memcmp(ids.data(), e->ids.data(), deepest * 4) == 0) return true;
+    }
+    return false;
+}
+
+// The names of the prompt starts, one a line; a restart reads them.  A file that cannot be written costs a prompt its longer age.
+void ConversationStore::save_starts_locked() {
+    std::string text;
+    for (const auto& e : entries_)
+        if (e->start) text += e->name + "\n";
+    if (text == starts_) return;
+    const std::string path = dir_ + "/" + hex16(identity_) + kStartsFile;
+    std::FILE* f = basalt::platform::open_file_utf8(path + ".tmp", "wb");
+    if (f == nullptr) return;
+    const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    if (std::fclose(f) == 0 && ok && basalt::platform::rename_replace(path + ".tmp", path)) starts_ = std::move(text);
+}
+
+void ConversationStore::set_ages(int64_t conversation_s, int64_t start_s) {
+    std::lock_guard<std::mutex> lk(mu_);
+    age_ = conversation_s;
+    start_age_ = start_s;
+}
+
+size_t ConversationStore::expire(size_t most) {
+    std::lock_guard<std::mutex> lk(mu_);
+    return open_ ? expire_locked(most) : 0;
+}
+
+size_t ConversationStore::expire_locked(size_t most) {
+    const int64_t now = basalt::platform::file_time_now();
+    std::map<std::string, int64_t> newest;   // of the other identities: their files belong together
+    for (const auto& e : entries_)
+        if (!e->mine) {
+            int64_t& at = newest.try_emplace(e->name.substr(0, 16), e->seen).first->second;
+            at = std::max(at, e->seen);
+        }
+    size_t n = 0;
+    for (size_t i = entries_.size(); i-- > 0 && n < most;) {
+        const Entry& e = *entries_[i];
+        const int64_t age = e.start ? start_age_ : age_;
+        if (e.job || age <= 0 || now - (e.mine ? e.seen : newest[e.name.substr(0, 16)]) < age) continue;
+        drop_locked(i);
+        ++n;
+    }
+    if (n == 0) return 0;
+    stats_.expired += n;
+    gc_locked(0);
+    unlink_unread_locked();
+    save_starts_locked();
+    return n;
 }
 
 void ConversationStore::evict_locked() {
@@ -416,7 +509,8 @@ void ConversationStore::evict_locked() {
     }
     while (have > budget_) {
         size_t victim = SIZE_MAX;
-        const auto sooner = [&](const Entry& a, const Entry& b) {   // a pinned one after every other
+        const auto sooner = [&](const Entry& a, const Entry& b) {   // a prompt's start after every conversation, a named one last
+            if (a.start != b.start) return b.start;
             return (a.pin != 0) != (b.pin != 0) ? b.pin != 0 : a.used < b.used;
         };
         for (size_t i = 0; i < entries_.size(); ++i)
@@ -462,7 +556,7 @@ ConversationStore::Stats ConversationStore::stats() const {
     s.files = 0;
     s.bytes = 0;
     for (const auto& e : entries_)
-        if (e->mine) { ++s.files; s.bytes += e->bytes; }
+        if (e->mine) { ++s.files; s.starts += e->start; s.bytes += e->bytes; }
     for (const auto& [n, p] : parts_) s.bytes += p.bytes;
     s.counted = counted_bytes_locked();
     s.budget = budget_;

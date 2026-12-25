@@ -26,8 +26,8 @@
   --ram: oklch(0.8 0.12 95);
   /* the expert matrix: four places told apart by lightness as well as hue */
   --matrix-gpu1: oklch(0.56 0.15 300); --matrix-file: oklch(0.68 0.19 30);
-  /* the four slots, wherever they are told apart: their wind, their lines, their mark */
-  --s0: oklch(0.77 0.155 52); --s1: oklch(0.75 0.125 240); --s2: oklch(0.73 0.18 352); --s3: oklch(0.85 0.17 128);
+  /* the slots, wherever they are told apart: their wind, their lines, their mark */
+  --s0: oklch(0.77 0.155 52); --s1: oklch(0.75 0.125 240); --s2: oklch(0.73 0.18 352); --s3: oklch(0.85 0.17 128); --s4: oklch(0.7 0.19 300); --s5: oklch(0.87 0.12 190);
   --ok: oklch(0.77 0.14 152);
   --warn: oklch(0.82 0.135 88);
   --err: oklch(0.715 0.165 18);
@@ -52,7 +52,7 @@
   --gpu1: oklch(0.52 0.15 300);
   --ram: oklch(0.56 0.11 85);
   --matrix-gpu1: oklch(0.42 0.19 300); --matrix-file: oklch(0.3 0.1 25);
-  --s0: oklch(0.6 0.165 45); --s1: oklch(0.54 0.15 250); --s2: oklch(0.56 0.21 352); --s3: oklch(0.56 0.14 130);
+  --s0: oklch(0.6 0.165 45); --s1: oklch(0.54 0.15 250); --s2: oklch(0.56 0.21 352); --s3: oklch(0.56 0.14 130); --s4: oklch(0.5 0.22 298); --s5: oklch(0.52 0.1 190);
   --ok: oklch(0.5 0.12 152);
   --warn: oklch(0.53 0.11 75);
   --err: oklch(0.54 0.19 22);
@@ -79,7 +79,7 @@
   --color-gpu0: var(--gpu0);
   --color-gpu1: var(--gpu1);
   --color-ram: var(--ram);
-  --color-s0: var(--s0); --color-s1: var(--s1); --color-s2: var(--s2); --color-s3: var(--s3);
+  --color-s0: var(--s0); --color-s1: var(--s1); --color-s2: var(--s2); --color-s3: var(--s3); --color-s4: var(--s4); --color-s5: var(--s5);
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-err: var(--err);
