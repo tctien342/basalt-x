@@ -574,7 +574,7 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
 
 def expert_modes_of(lib, engine, scratch: Path, geometry) -> None:
     """The lists of experts of a LoRA library's model (serve/expert_modes.py)."""
-    expert_modes.LIBRARY = expert_modes.Library(lib.models_dir / "expert-modes", engine, scratch, geometry.layers, geometry.experts)
+    expert_modes.LIBRARY = expert_modes.Library(lib.models_dir / "expert-modes", engine, scratch, geometry.n_layers, geometry.n_expert)
 
 
 def packs_of(lib, model: str):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 
@@ -121,6 +122,14 @@ class ExpertModes(unittest.TestCase):
         ids = svc.tok.encode("raw", parse_special=True)
         list(svc.run_raw(ids, 8, {"expert_mode": "daily"}, threading.Event()))
         self.assertEqual(engine.requests[-1][1].get("_experts"), self.lib.digest("daily"))
+
+    def test_the_server_makes_it_from_the_model(self):
+        from serve import server
+        (self.dir.parent / "expert-modes").mkdir()
+        geo = lora.Geometry(n_embd=8, n_vocab=8, n_layers=2, attn_every=2, v_heads=1, k_heads=1, head=8, n_expert=8)
+        server.expert_modes_of(types.SimpleNamespace(models_dir=self.dir.parent), self.engine, self.dir.parent / "s", geo)
+        lib = expert_modes.LIBRARY
+        self.assertEqual((lib.layers, lib.experts, lib.dir.name), (2, 8, "expert-modes"))
 
     def test_a_training_job_names_one_there_is(self):
         from serve.train import settings
