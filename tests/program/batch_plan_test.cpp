@@ -590,6 +590,8 @@ int run_batch_plan_test() {
             int64_t held = 0;
             void set_think_wide(bool on) { wide = on; }
             void set_quality_mode(int m) { mode = m; }
+            void set_adapt_k(int) {}
+            void set_q2_misses(int) {}
             Result decode_window(const Request& r) {
                 if ((int) r.pos == refuse_at) return {2};
                 wide_rows += wide ? r.n_tokens : 0;
