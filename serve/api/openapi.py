@@ -313,7 +313,7 @@ def _schemas() -> dict:
             "cap_grace": {"type": "integer", "default": 1000, "description": "or after this many more tokens"}}},
         "KnowledgeSearch": {"type": "object", "properties": {
             "query": {"type": "string", "maxLength": 500}, "sources": {"type": "array", "items": {"type": "string"}, "description": "ids of `/v1/knowledge`; all of them when absent"},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5}}, "required": ["query"]},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 10, "description": "the setting `knowledge-passages` when absent"}}, "required": ["query"]},
         "ThinkingPick": {"type": "object", "properties": {
             "message": {"type": "string", "description": "or `messages`, as a chat request has them"}, "messages": {"type": "array", "items": {"type": "object"}},
             "templates": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 8}, "alias": {"type": "string", "description": "instead of `templates`: one with a list of its own"}}},
@@ -426,7 +426,7 @@ def _paths() -> dict:
             "delete": tool("deleteThinkingTemplate", "delete one that no alias uses", body="{deleted}", more=("404", "409"))},
         "/v1/thinking/pick": {"post": tool("pickThinkingTemplate", "which of several templates the decision model would pick for a message, without a reply", "ThinkingPick", params=(),
                                            body="{name, p, probabilities, ms, model, why, sure}", more=("400", "503"))},
-        "/v1/knowledge/search": {"post": tool("searchKnowledge", "the passages of the knowledge sources that fit a query", "KnowledgeSearch", (), "{passages: [{id, source, source_name, title, heading, text, link, at, score}], ms, how}", ("400", "404"))},
+        "/v1/knowledge/search": {"post": tool("searchKnowledge", "the passages of the knowledge sources that fit a query", "KnowledgeSearch", (), "{passages: [{id, source, source_name, title, heading, text, link, at, score}], ms, how, reranked, rerank_ms}", ("400", "404"))},
         "/v1/knowledge/passage": {"get": {**tool("knowledgePassage", "one passage, with the ids of those beside it on its page", params=(), body="{id, source, title, heading, text, link, at, before, after, around?}", more=("400", "404")), "parameters": [
             {"name": "id", "in": "query", "required": True, "schema": {"type": "string"}},
             {"name": "around", "in": "query", "schema": {"type": "integer", "minimum": 0, "maximum": 5, "default": 0}}]}},

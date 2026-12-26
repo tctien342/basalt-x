@@ -7,7 +7,7 @@ Service and return (status, JSON).
     GET  /v1/knowledge/sources/<id>/facts?state=S&start=N   {counts, facts}: 100 of the facts that are in, look (the models disagree), weak, left, known, same or dropped
     GET  /v1/knowledge/passage?id=P&around=N        one passage {id, source, title, heading, text, link, at, before, after}: `before`, `after` are the ids beside it on its page or null;
                                                     with around=1-5 also around: {before, after}, each [{id, heading, text}] in the page's order
-    POST /v1/knowledge/search                       {query, sources?: [ids], limit?: 1-10}: {passages: [{id, source, source_name, title, heading, text, link, at, score}], ms, how}
+    POST /v1/knowledge/search                       {query, sources?: [ids], limit?: 1-10, else the setting knowledge-passages}: {passages: [{id, source, source_name, title, heading, text, link, at, score}], ms, how, reranked, rerank_ms: null or its part of ms}
     POST /v1/knowledge/find                         {name}: libraries of that name in Context7's list | {library}: the links of its own documentation; nothing is kept
     POST /v1/knowledge/look                         {link, dataset?}: what is behind it; nothing is kept
     POST /v1/knowledge/sources                      {link, name?, every_h?, dataset?} (read at once) | {name} (for uploads)

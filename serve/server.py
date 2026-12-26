@@ -665,6 +665,9 @@ def warm_of(a, svc, settings: str | None):
     return out
 
 
+RANK_S = 25.0           # the second ranking of a search of the knowledge sources; then the first one stands
+
+
 def train_of(a, router):
     """The training pages (--train, serve/train) over the first model, None without; every loaded engine gives up the
     cards to a training job and takes them back for a request."""
@@ -690,6 +693,9 @@ def train_of(a, router):
     for replica in router.engines:
         replica.gpu_tenant = svc.train.runner
         replica.engine.before_read = svc.train.runner.before_read
+    if a.decisions and not a.mock_engine:
+        from serve.web_guard import http_answers
+        svc.knowledge.answers = http_answers(host, a.port, lambda: a.api_key, seconds=RANK_S)
     svc.train.start()
     svc.knowledge.start()
     print(tagged("engine", f"training jobs on ({a.train['path']}, trainer {a.train['module']})"), flush=True)

@@ -39,13 +39,13 @@ CARRIES = {"carries": {"type": "noul", "instructions": "The address itself carri
 CARRIES_MAX = 0.15       # ordinary addresses gave 0.10 at most, those with something private 0.20 at least (14 tried)
 
 
-def http_decide(host: str, port: int, key=lambda: None, seconds: float = 30.0):
-    """`decide(state, questions)` -> {id: probability} by this server's own /v1/systemone, always its built-in arm: the limits here
-    were measured with it. RuntimeError or OSError when it gives none."""
-    def decide(state: str, questions: dict) -> dict[str, float]:
+def http_answers(host: str, port: int, key=lambda: None, seconds: float = 30.0):
+    """`answers(state, questions, **more)` -> {id: answer} by this server's own /v1/systemone, always its built-in arm: what asks it was
+    measured with that one. RuntimeError or OSError when it gives none."""
+    def answers(state: str, questions: dict, **more) -> dict[str, dict]:
         conn = http.client.HTTPConnection(host, port, timeout=seconds)
         try:
-            conn.request("POST", "/v1/systemone", json.dumps({"state": state, "questions": questions, "decider": BUILT_IN}),
+            conn.request("POST", "/v1/systemone", json.dumps({"state": state, "questions": questions, "decider": BUILT_IN, **more}),
                          {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})})
             reply = conn.getresponse()
             data = reply.read()
@@ -54,9 +54,23 @@ def http_decide(host: str, port: int, key=lambda: None, seconds: float = 30.0):
         finally:
             conn.close()
         try:
-            return {q: float(json.loads(data)["answers"][q]["noul"]) for q in questions}
+            got = json.loads(data)["answers"]
+            return {q: got[q] for q in questions}
         except (ValueError, KeyError, TypeError):
             raise RuntimeError(f"no decision: HTTP {reply.status}") from None
+    return answers
+
+
+def http_decide(host: str, port: int, key=lambda: None, seconds: float = 30.0):
+    """`decide(state, questions)` -> {id: probability} for yes-or-no questions (http_answers)."""
+    answers = http_answers(host, port, key, seconds)
+
+    def decide(state: str, questions: dict) -> dict[str, float]:
+        got = answers(state, questions)
+        try:
+            return {q: float(got[q]["noul"]) for q in questions}
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError("no decision") from None
     return decide
 
 

@@ -21,6 +21,7 @@ from serve.knowledge import factblocks as fb
 from serve.knowledge import library
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
+from serve.knowledge import rerank
 from serve.knowledge.index import FOUND_MAX, Index
 from serve.knowledge.store import SOURCE_ID, Store
 from serve.knowledge.web import Web, WebError, clean_url
@@ -60,6 +61,7 @@ class KnowledgeCenter:
         self.thread = threading.Thread(target=self._run, name="knowledge", daemon=True)
         self.writer = Writer(self.store, train, clock, helper) if train is not None else None
         self.index = Index(self.store, clock, self._embed if train is not None and getattr(train.svc, "notes", None) is not None else None, self._engine_busy)
+        self.answers = None                         # asks this server's own decisions for the second ranking (web_guard.http_answers); None: there is none
         self.python = train.python if train is not None else sys.executable         # reads parquet files
         self.scripts = train.scripts if train is not None else prepare.Scripts(os.path.join(path, ".scripts"))
         self.scripts.takers["pack"] = self
@@ -396,21 +398,38 @@ class KnowledgeCenter:
             return "the cards are in use"
         return runner.why_busy(settle=SETTLE_S)
 
+    def find(self, queries: list[str], sources: list[str], keep: int | None = None) -> tuple[list[dict], dict]:
+        """(the passages for all of the queries together, {"how", "reranked", "rerank_ms"}): the best of each query in turn, `knowledge-candidates` of them, put in order by the engine when
+        there are more than are kept. `keep`: how many, instead of `knowledge-passages`."""
+        many, few = self.writer.train.svc.engine_settings.knowledge_sizes() if self.writer is not None else (rerank.CANDIDATES[0], rerank.PASSAGES[0])
+        keep, got, ms = keep or few, {}, None
+        lists, how = self.index.search(queries, sources, max(many, keep))
+        for row in (rows[n] for n in range(max(map(len, lists), default=0)) for rows in lists if n < len(rows)):
+            got.setdefault(row["id"], row)
+        rows = list(got.values())[:max(many, keep)]
+        if len(rows) > keep and self.answers is not None and self._awake():
+            began = time.monotonic()
+            try:
+                rows, ms = rerank.ranked(self.answers, " / ".join(queries), rows), round((time.monotonic() - began) * 1000, 1)
+            except (OSError, RuntimeError) as exc:              # the first ranking stands
+                print(f"[server] knowledge: a search was not ranked again: {str(exc)[:160] or type(exc).__name__}", flush=True)
+        return rows[:keep], {"how": how, "reranked": ms is not None, "rerank_ms": ms}
+
     def search(self, spec: dict) -> dict:
-        """{"query", "sources"?: [ids], all without, "limit"?: 1-10}: the owner's own search, as the page tries it."""
+        """{"query", "sources"?: [ids], all without, "limit"?: 1-10, else `knowledge-passages`}: the owner's own search, as the page tries it."""
         if set(spec) - {"query", "sources", "limit"}:
             raise Invalid({"body": "query, sources, limit"})
-        names, limit, began = {d["id"]: d["name"] for d in self.store.sources()}, spec.get("limit", 5), time.monotonic()
+        names, limit, began = {d["id"]: d["name"] for d in self.store.sources()}, spec.get("limit"), time.monotonic()
         ids = names if spec.get("sources") is None else spec["sources"]
         if not isinstance(ids, (list, dict)) or any(not isinstance(i, str) or i not in names for i in ids):
             raise Invalid({"sources": "ids of knowledge sources"})
-        if type(limit) is not int or not 1 <= limit <= FOUND_MAX:
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= FOUND_MAX):
             raise Invalid({"limit": f"1-{FOUND_MAX}"})
         try:
-            (found,), how = self.index.search([spec.get("query")], list(ids), limit)
+            found, how = self.find([spec.get("query")], list(ids), limit)
         except ValueError as exc:
             raise Invalid({"query": str(exc)}) from None
-        return {"passages": [{**p, "source_name": names[p["source"]]} for p in found], "ms": round((time.monotonic() - began) * 1000, 1), "how": how}
+        return {"passages": [{**p, "source_name": names[p["source"]]} for p in found], "ms": round((time.monotonic() - began) * 1000, 1), **how}
 
     def passage(self, ident: str, around: str) -> dict:
         if not around.isdigit() or int(around) > 5:

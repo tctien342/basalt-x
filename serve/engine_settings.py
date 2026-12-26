@@ -20,10 +20,11 @@ from pathlib import Path
 from serve.api.systemone import BUILT_IN      # the default of DECISION_KEY: the config's default arm
 from serve.config import secret_name
 from serve.engine.errors import EngineDied
+from serve.knowledge import rerank
 from serve.totals import totals_path_for_model
 from serve.util.ram import meminfo_mib
 
-GROUPS = ("cpu", "draft", "thinking", "prompt", "cache", "lora", "notes")
+GROUPS = ("cpu", "draft", "thinking", "prompt", "cache", "lora", "notes", "knowledge")
 # the group of a start word shown for information; one not named here is "cpu" (CPU and experts)
 START_GROUPS = {
     "spec": "draft", "drafter": "draft", "mtp-window": "draft", "target-k-last-layer-num": "thinking",
@@ -31,8 +32,13 @@ START_GROUPS = {
     "kv": "cache", "kv-pool-cells": "cache", "kv-resident": "cache", "prompt-cache": "cache", "lora-r-cap": "lora",
     "lora-arena-mib": "lora",
 }
-BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min", "decision-alias")
 DECISION_KEY = "decision-alias"         # the one setting whose value is a name; it is read where it is needed (Service.decision_choice)
+KNOWLEDGE = {                           # (label, help, (default, least, most)); read at each search (`knowledge_sizes`)
+    "knowledge-candidates": ("Passages compared", "How many passages a search of the knowledge sources hands to the engine to be put in order. More finds what the first ranking placed low, "
+                             "and takes longer to read. As many as are given, or fewer: the first ranking stands and nothing is read.", rerank.CANDIDATES),
+    "knowledge-passages": ("Passages given to the model", "How many of them the model gets for a call of its search. More holds the answer more often and fills more of the conversation.", rerank.PASSAGES)}
+BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min", DECISION_KEY, *KNOWLEDGE)
+READ_KEYS = (DECISION_KEY, *KNOWLEDGE)  # what is stored is what counts: nothing is to be set
 # Stored values that the engine starts with, and the table's limits for them (src/program/serve/settings.cpp): it opens its
 # caches before the first `SET` and evicts down to what the start line says, and it fills the 2-bit copies of `q2-cache-gib`. Not the other keys: a start value is the most
 # that mtp-max-t, target-k-thinking-num and adapt-swaps can be set to until the next start.
@@ -182,6 +188,9 @@ class EngineSettings:
     def _bridge_rows(self, svc) -> list[dict]:
         dream = getattr(svc, "dream", None)
         rows = [_decision_row(svc)] if getattr(svc, "decisions", None) is not None else []
+        if getattr(svc, "knowledge", None) is not None:
+            rows += [_row(key, "knowledge", label, help, value, default, min=least, max=most, step=1, source="bridge")
+                     for (key, (label, help, (default, least, most))), value in zip(KNOWLEDGE.items(), self.knowledge_sizes())]
         if dream is None:
             return rows
         for key, label, help, value, more in (
@@ -198,12 +207,16 @@ class EngineSettings:
                              source="bridge", **more))
         return rows
 
+    def knowledge_sizes(self) -> tuple[int, int]:
+        """(passages that a search hands to the second ranking, passages that it gives): KNOWLEDGE. A stored value out of the limits does not count."""
+        return tuple(int(v) if least <= (v := self.stored.get(key, default)) <= most else default for key, (_, _, (default, least, most)) in KNOWLEDGE.items())
+
     def attach(self, svc) -> None:
         """At the server's start: the stored settings of the bridge's own (the engine's follow each engine start)."""
         with self.lock:
             rows = {r["key"] for r in self._bridge_rows(svc)}     # remembers the config's values first
             for key in BRIDGE_KEYS:
-                if key not in self.stored or key == DECISION_KEY:
+                if key not in self.stored or key in READ_KEYS:
                     continue
                 if key in rows:
                     _set_dream(svc.dream, key, self.stored[key])
@@ -332,8 +345,8 @@ class EngineSettings:
         return value if row["type"] == "float" else int(value)
 
     def _set(self, svcs, row: dict, value) -> None:
-        if row["key"] == DECISION_KEY:
-            return                      # what is stored is what counts
+        if row["key"] in READ_KEYS:
+            return
         if row["source"] == "bridge":
             _set_dream(svcs[0].dream, row["key"], value)
             return

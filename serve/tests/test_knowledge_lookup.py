@@ -20,6 +20,7 @@ from serve.tests.test_system_tools import Lib
 from serve.tests.test_thinking_batch import calc, frame, run, service
 from serve.tests.test_warm import SYSTEM, USER, prompt, service as warm_service
 from serve.tests.test_train import until
+from serve.api import systemone
 from serve.train.manager import Conflict
 from serve.train.store import Invalid
 
@@ -244,6 +245,68 @@ class Vectors(Sources):
             self.assertEqual(self.know._engine_busy(), "the model is not awake")
 
 
+class Ranked(Sources):
+    """The second ranking, by a decision that is made up here: the passage with "slots" in it answers."""
+    def setUp(self):
+        super().setUp()
+        self.put(self.docs, "many.md", "# Counters\n\n" + "\n\n".join(f"## Counter {n}\n\n" + f"The counter number {n} counts what the program does. " * 8 for n in range(30)))
+        self.put(self.docs, "slots.md", "# Seats\n\n" + "A program may use " + "many things of the machine and of its counter, among them " * 6 + "twelve slots.")
+        self.put(self.docs, "ü.md", "# Ü\n\n" + "Bộ đếm counter của chương trình đếm rất nhiều thứ khác nhau. " * 30)
+        self.calls = []
+
+        def answers(state, questions, **more):
+            self.calls.append((state, questions["best"], more))
+            crit = questions["best"]["criteria"]
+            for text in crit.values():                          # the limit of one decision (serve/api/systemone.py)
+                self.assertLessEqual(len((questions["best"]["instructions"] + text).encode()), systemone.MAX_BYTES)
+            right = [k for k, v in crit.items() if "twelve slots" in v]
+            return {"best": {"probabilities": {k: 0.9 if k in right else 0.1 / len(crit) for k in crit}}}
+        self.know.answers = answers
+        self.enterContext(mock.patch.object(self.know, "_awake", return_value=True))
+        self.first = self.index.search(["the program counter"], [self.docs], 50)[0][0]
+
+    def set(self, **sizes):
+        status, body = self.request("POST", "/v1/engine/settings", {"set": {f"knowledge-{k}": v for k, v in sizes.items()}})
+        self.assertEqual(status, 200, body)
+        return {r["key"]: r for r in body["settings"] if r["group"] == "knowledge"}
+
+    def test_the_best_of_the_candidates_come_first(self):
+        place = next(n for n, p in enumerate(self.first) if "twelve slots" in p["text"])
+        self.assertGreater(place, 10)
+        got = self.know.search({"query": "the program counter"})
+        self.assertEqual((len(got["passages"]), len(self.calls[0][1]["criteria"]), got["reranked"], self.calls[0][2]), (5, 10, True, {"quality_mode": "performance"}))
+        self.assertFalse(any("twelve slots" in p["text"] for p in got["passages"]))             # not among the ten
+        self.set(candidates=50)
+        got = self.know.search({"query": "the program counter " + "ế" * 480})
+        self.assertIn("twelve slots", got["passages"][0]["text"])
+        self.assertEqual((got["passages"][0]["score"], got["rerank_ms"] >= 0, got["how"]), (0.9, True, "words"))
+
+    def test_the_two_settings(self):
+        rows = self.set(candidates=12, passages=3)
+        self.assertEqual({k: (r["value"], r["default"], r["min"], r["max"], r["hot"], r["changed"]) for k, r in rows.items()},
+                         {"knowledge-candidates": (12, 10, 1, 50, True, True), "knowledge-passages": (3, 5, 1, 10, True, True)})
+        self.assertEqual((len(self.search("the program counter")), len(self.calls[-1][1]["criteria"])), (3, 12))
+        self.assertEqual((len(self.search("the program counter", limit=7)), len(self.calls)), (7, 2))         # the search's own limit goes first
+        found, _ = self.know.find(["the program counter", "what does the program do"], [self.docs])          # as the tool: both queries, one ranking
+        self.assertEqual((len(found), len(self.calls), "the program counter / what does the program do" in self.calls[-1][0]), (3, 3, True))
+        for few in (3, 1):                                      # as many as are given, or fewer: the first ranking, nothing is read
+            self.set(candidates=few)
+            got = self.know.search({"query": "the program counter"})
+            self.assertEqual(([p["id"] for p in got["passages"]], got["reranked"], got["rerank_ms"], len(self.calls)), ([p["id"] for p in self.first[:3]], False, None, 3))
+        self.assertEqual([self.request("POST", "/v1/engine/settings", {"set": {"knowledge-candidates": v}})[0] for v in (0, 51, 2.5, "10")], [400] * 4)
+        self.assertEqual(self.set(candidates=None, passages=None)["knowledge-candidates"]["value"], 10)
+
+    def test_the_first_ranking_stands_when_there_is_no_decision(self):
+        want = [p["id"] for p in self.first[:5]]
+        for error in (RuntimeError("no decision: HTTP 503"), TimeoutError(), ConnectionRefusedError()):
+            self.know.answers = mock.Mock(side_effect=error)
+            got = self.know.search({"query": "the program counter"})
+            self.assertEqual(([p["id"] for p in got["passages"]], got["reranked"], self.know.answers.call_count), (want, False, 1))
+        self.know.answers = mock.Mock()
+        self.know._awake.return_value = False                   # a search never wakes the model
+        self.assertFalse(self.know.search({"query": "the program counter"})["reranked"] or self.know.answers.called)
+
+
 class Tool(Sources):
     """The tool inside a reply."""
     def setUp(self):
@@ -297,7 +360,7 @@ class Tool(Sources):
                 self.assertIn("**📚 Knowledge** · ✗", self.shown)
 
     def test_its_bounds(self):
-        with mock.patch.object(lookup, "GIVEN_CHARS", 400):
+        with mock.patch.object(lookup, "GIVEN_CHARS", 400), mock.patch.object(lookup, "CHARS_EACH", 100):
             got = self.ask({"id": "k", "tool": TOOL, "queries": ["watchpoint value execution", "processor debug registers"]})[0]
         self.assertTrue(len(got["passages"]) < 3 and got["more"] >= 1)
         rows = self.ask(*({"id": f"k{n}", "tool": TOOL, "queries": ["watchpoint"]} for n in range(6)))
