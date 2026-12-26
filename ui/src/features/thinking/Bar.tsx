@@ -6,6 +6,8 @@ import { int, percent } from "@/lib/format"
 import { budget, LEAST, moveBorder, phaseColor, type Phase, type PhaseDraft } from "./domain"
 import type { Count } from "./stream"
 
+/** What a phase's name is: the first one is never put in. */
+const told = (name: string, i: number): string => (i ? name : `${name} (only a name: the model begins in its own words)`)
 const tint = (i: number, part: number): string => `color-mix(in oklab, ${phaseColor(i)} ${part}%, var(--surface))`
 /** The mark of a phase: its colour and its number, so that the colour is never alone. */
 export const PhaseMark = ({ i, className }: { i: number; className?: string }) => <i aria-hidden="true" style={{ "--c": phaseColor(i) } as CSSProperties} className={cn("num inline-grid size-5 shrink-0 place-items-center rounded-sm border border-(--c) bg-[color-mix(in_oklab,var(--c)_22%,var(--surface))] text-xs font-medium text-fg not-italic", className)}>{i + 1}</i>
@@ -36,7 +38,7 @@ export function ShareBar({ phases, target, onChange }: { phases: PhaseDraft[]; t
   return (
     <div ref={box} className="relative flex h-19 select-none">
       {phases.map((p, i) => (
-        <div key={p.id} title={named(i)} style={{ flex: `${p.share} 0 0`, "--c": phaseColor(i), background: tint(i, 16) } as CSSProperties}
+        <div key={p.id} title={told(named(i), i)} style={{ flex: `${p.share} 0 0`, "--c": phaseColor(i), background: tint(i, 16) } as CSSProperties}
           className="@container relative min-w-0 overflow-hidden border-t-3 border-(--c) transition-[flex-grow] duration-150 not-first:ml-0.5 has-[~_[data-drag]:active]:transition-none">
           <div className="px-2.5 py-2 @max-[3.5rem]:px-1.5">
             <p className="truncate text-sm font-medium @max-[4.5rem]:hidden">{p.text.trim() || <span className="font-normal text-fg-3">No heading yet</span>}</p>
@@ -66,7 +68,7 @@ export function PhaseUse({ phases, now = -1, over = false, className }: { phases
         <li key={i} className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2">
           <PhaseMark i={i} />
           <div className="min-w-0">
-            <p className="flex items-baseline justify-between gap-3 text-sm"><span className={cn("min-w-0 truncate", now === i ? "font-medium" : "text-fg-2")} title={p.text}>{p.text}{now === i ? <span className="sr-only">, now</span> : null}</span>
+            <p className="flex items-baseline justify-between gap-3 text-sm"><span className={cn("min-w-0 truncate", now === i ? "font-medium" : "text-fg-2")} title={told(p.text, i)}>{p.text}{now === i ? <span className="sr-only">, now</span> : null}</span>
               <span className="num shrink-0 text-fg-3">{over && !p.used.tokens ? `not reached, ${int(p.budget)} planned` : <><span className="text-fg">{p.used.about && p.used.tokens ? "~" : ""}{int(p.used.tokens)}</span> of {int(p.budget)}</>}</span></p>
             <div aria-hidden="true" className="relative mt-1 h-2">
               <i className="absolute inset-y-0 left-0 rounded-xs bg-raised shadow-[inset_0_0_0_1px_var(--line-strong)]" style={{ width: part(p.budget) }} />

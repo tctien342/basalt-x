@@ -80,7 +80,7 @@ class Rules(unittest.TestCase):
     def test_the_hold_names_the_first_token_that_matters(self):
         s = tt.ThinkingSteer(template())
         s.start()
-        self.assertEqual(s.hold(), (40, 2))
+        self.assertEqual(s.hold(), (40, 0))
         for c in "```\nabc":
             s.feed(c)
         self.assertEqual(s.hold(), (33, 1))
@@ -136,8 +136,7 @@ class Writer(MockEngine):
         ids = list(ids.ids() if hasattr(ids, "ids") else ids)
         self.requests.append((ids, dict(sampling or {})))
         said = self.tok.decode(ids).rsplit("<think>", 1)[1]
-        for heading in (r"(Look first|Then decide)\.\n", r"(Red one|Red two|Blue one|Blue two)\.\n"):
-            said = re.sub(heading, "", said)
+        said = re.sub(r"(Then decide|Red two|Blue two)\.\n", "", said)
         rest = self.tok.encode(self.text[len(said):] if "</think>" not in said else "Closed.", parse_special=True) + self.tok.encode("<|im_end|>", parse_special=True)
         held, self.last = (sampling or {}).get("_think_hold"), {}
         after, close, _, state = held or (0, 0, 0, 0)
@@ -196,7 +195,7 @@ class Led(Base):
             with self.subTest(hold=hold):
                 svc, engine = self.service(hold=hold)
                 text, marks, done = self.run_one(svc, {"thinking_template": "two"})
-                self.assertEqual(text["reasoning"], "Look first.\n" + first + "fails.\n\nThen decide.\n" + second + "Done thinking.")
+                self.assertEqual(text["reasoning"], "" + first + "fails.\n\nThen decide.\n" + second + "Done thinking.")
                 self.assertEqual(text["content"], "The answer.")
                 self.assertEqual([m["kind"] for m in marks], ["start", "insert", "done"])
                 self.assertEqual(marks[1]["at"], len(first) + 8)
@@ -204,20 +203,57 @@ class Led(Base):
                 report = done["thinking_template"]
                 self.assertEqual((report["inserts"], report["thinking_tokens"]), (1, len(THOUGHT) + len("Done thinking.")))
                 # the second pass reads what the client got, to the token: the engine only has the heading left to read
-                self.assertTrue(engine.tok.decode(engine.requests[1][0]).endswith("<think>Look first.\n" + first + "fails.\n\nThen decide.\n"))
+                self.assertTrue(engine.tok.decode(engine.requests[1][0]).endswith("<think>" + first + "fails.\n\nThen decide.\n"))
         self.assertEqual(tt.LIBRARY.rows({})[0][-1]["stats"], {"replies": 2, "inserts": 2, "defers": 0, "capped": 0, "thinking_tokens_median": len(THOUGHT) + 14})
+
+    def test_the_prompt_is_that_of_a_plain_request(self):
+        for text in (False, True):                                                          # an id prompt, and one the engine tokenizes
+            got = []
+            for req in ({}, {"thinking_template": "two"}):
+                if text:
+                    engine = TextEngine(Tok(), ["Fine.\n</think>\n\nYes."], max_context=4096)
+                    svc = Service(engine, engine.tok, ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja"), model_name="m")
+                    svc.answer_room = 0
+                else:
+                    svc, engine = self.service()
+                prompt, thinking, cap = svc.prepare(USER, None, {}, 1000, mini=False, template=svc.thinking_template(req))
+                self.assertEqual("steer" in svc.request_ctx.prepared, bool(req))
+                self.assertIs(isinstance(prompt, PromptText), text)
+                got.append((prompt.body, prompt.plain, prompt.cuts, prompt.tail, thinking, cap) if text else (list(prompt), thinking, cap))
+                _, _, done = self.run_one(svc, req, cap=1000)
+                got[-1] += (list(engine.requests[0][0]), "thinking_template" in done)
+            with self.subTest(text=text):
+                self.assertEqual(got[0][:-1], got[1][:-1])
+                self.assertEqual([g[-1] for g in got], [False, True])
+
+    def test_a_reply_of_several_passes_counts_its_whole_prompt(self):
+        class Told(Writer):
+            def _run(self, ids, max_new, sampling, cancel, embeddings=None):
+                passes = len(self.requests)
+                size = len(list(ids.ids() if hasattr(ids, "ids") else ids))
+                try:
+                    yield from super()._run(ids, max_new, sampling, cancel, embeddings)
+                finally:                                                                    # also when the server ends the pass
+                    self.last = {**self.last, "reused": 4 if not passes else size - 3, "prompt_read": size - 4 if not passes else 3,
+                                 "prompt_ms": 5.0, "decode_ms": 5.0, "generated": 9, "finish": "cancel"}
+        svc, engine = self.service(engine=Told(REPLY))
+        self.run_one(svc, {"thinking_template": "two"})
+        size = len(engine.requests[0][0])
+        self.assertEqual(len(engine.requests), 2)
+        self.assertEqual((svc.history[-1]["prompt_tokens"], svc.history[-1]["reused"]), (size, 4))
+        self.assertEqual(svc.accounting.totals["prompt"], size)
 
     def test_a_put_off_heading_lets_the_reply_go_on(self):
         script = "I read all of it now, but is it so that it fails?\n\nIt does.\n\nFine.</think>\n\nYes."
         for hold in (True, False):
             text, marks, _ = self.run_one(self.service(script, hold)[0], {"thinking_template": "two"})
             self.assertEqual([m["kind"] for m in marks], ["start", "defer", "insert", "done"])
-            self.assertEqual(text, {"reasoning": "Look first.\nI read all of it now, but is it so that it fails?\n\nIt does.\n\nThen decide.\nFine.", "content": "Yes."})
+            self.assertEqual(text, {"reasoning": "I read all of it now, but is it so that it fails?\n\nIt does.\n\nThen decide.\nFine.", "content": "Yes."})
 
     def test_a_thinking_that_ends_early_gets_nothing(self):                                 # T5
         text, marks, done = self.run_one(self.service("Clear.</think>\n\n" + "Long answer.\n\n" * 30)[0], {"thinking_template": "two"})
         self.assertEqual([m["kind"] for m in marks], ["start", "done"])
-        self.assertEqual(text["reasoning"], "Look first.\nClear.")
+        self.assertEqual(text["reasoning"], "Clear.")
         self.assertEqual(done["thinking_template"]["inserts"], 0)
 
     def test_an_endless_thinking_is_closed_and_answered(self):                              # T9
@@ -287,13 +323,13 @@ class Led(Base):
         svc.answer_room = 0
         engine.info = {"think_hold": 1}
         text, marks, done = self.run_one(svc, {"thinking_template": "two"}, cap=1000)
-        self.assertEqual(text, {"reasoning": "Look first.\nI read all of it now, line by line, once.\n\nThen decide.\nFine.\n", "content": "Yes."})
+        self.assertEqual(text, {"reasoning": "I read all of it now, line by line, once.\n\nThen decide.\nFine.\n", "content": "Yes."})
         self.assertEqual([m["kind"] for m in marks], ["start", "insert", "done"])
-        self.assertTrue(engine.tok.decode(engine.requests[1][0]).endswith("<think>\nLook first.\nI read all of it now, line by line, once.\n\nThen decide.\n"))
+        self.assertTrue(engine.tok.decode(engine.requests[1][0]).endswith("<think>\nI read all of it now, line by line, once.\n\nThen decide.\n"))
         line = PromptText(engine.tok, "x" + svc.dialect.gen_prompt + "[context 50%]\n")
-        led = svc._lead(line, {"ctx_line": "[context 50%]"}, template())
-        self.assertTrue(led.body.endswith("[context 50%]\nLook first.\n"))
-        self.assertIs(svc._lead(line, {}, template()), line)                                # it does not end where the thinking opens
+        for prepared, led in (({"ctx_line": "[context 50%]"}, True), ({}, False)):          # without the line it does not end where the thinking opens
+            svc._lead(line, prepared, template())
+            self.assertEqual("steer" in prepared, led)
 
     def test_the_wire_key(self):
         self.assertIn(" think_hold=40,257,-1,2", ProcessEngine.sampling_keys({"_think_hold": (40, 257, -1, 2)}))

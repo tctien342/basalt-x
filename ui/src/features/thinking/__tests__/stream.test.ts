@@ -10,11 +10,13 @@ const shape = (thinking: string, marks: Mark[]) => pieces(thinking, marks).map((
 test("a whole reply: what was put in is apart from what the model wrote, and nothing is lost", () => {
   const t = row(), r = read(reply(t)), list = pieces(r.thinking, r.marks)
   const put = list.filter((p) => p.kind === "inserted").map((p) => p.text)
-  expect(put).toEqual(t.phases.slice(0, put.length).map((p) => p.text))
-  expect(put.length).toBeGreaterThan(2)
+  // the first phase is only named: it begins with the model's words
+  expect(put).toEqual(t.phases.slice(1, put.length + 1).map((p) => p.text))
+  expect([list[0].kind, list[0].phase]).toEqual(["model", 0])
+  expect(put.length).toBeGreaterThan(1)
   expect(list.map((p) => p.text).join("")).toBe(r.thinking)
   expect(list.some((p) => p.kind === "defer" && p.why)).toBe(true)
-  expect([insertsOf(r), r.led!.thinking_tokens]).toEqual([put.length - 1, r.thinkingTokens!])
+  expect([insertsOf(r), r.led!.thinking_tokens]).toEqual([put.length, r.thinkingTokens!])
   expect(phaseCounts(r, 4).every((c) => !c.about)).toBe(true)
 })
 

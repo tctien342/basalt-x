@@ -75,7 +75,7 @@ export const SKILLS: Record<string, Skill> = {
   },
   thinking: {
     title: "Thinking templates", when: "thinking templates, headings that lead the thinking of a reply: list, write, save, delete, try one against none",
-    how: "A template is 1 to 6 headings, each with its share of a token budget; the server puts the next one into the thinking when a phase has used its share and a paragraph ends. A heading names what to think about, never how to solve it. " +
+    how: "A template is 1 to 6 headings, each with its share of a token budget; the model begins the first phase in its own words, so the first heading is only a name; the server puts the next one into the thinking when a phase has used its share and a paragraph ends. A heading names what to think about, never how to solve it. " +
       "What was measured here on 2026-12-26 with 40 maths and code tasks: templates made the thinking 1.5 to 2 times longer and the tasks about 20 to 25 % slower, with the same number of right answers. The simple way to shorter thinking is a " +
       "lower effort (medium). Long agent work was not measured. So say this when the user hopes for speed or better answers, try a template with thinking_try before you give it to an alias, on a question like the user's own work and with several " +
       "runs a side, because one run says little, and say plainly when it does not help. The question of a try goes to the model as a real request: never let it ask for something to be saved or changed. " +

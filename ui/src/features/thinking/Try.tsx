@@ -16,7 +16,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { LengthBar, PhaseUse } from "./Bar"
 import { budget, change, draftOf, median, phaseColor, sameDraft, templateOf, times, type Draft, type Template } from "./domain"
-import { Inserted } from "./Preview"
+import { Inserted, OwnWords } from "./Preview"
 import { clearRuns, startRun, stopRun, useRunList, type Run } from "./runs"
 import { SAMPLES } from "./samples"
 import { answerSoFar, defersOf, insertsOf, isOver, phaseCounts, phaseNow, pieces, thinkingSoFar, type Piece, type Reply, type Why } from "./stream"
@@ -169,9 +169,10 @@ function ReplyView({ title, reply: r, template }: { title: string; reply: Reply;
     <Panel title={title} actions={<Status tone={state.tone} live={state.live} className="text-sm">{state.word}</Status>}>
       {template && (r.thinking || !isOver(r)) ? <PhaseUse over={isOver(r)} now={thinks ? phaseNow(r) : -1} phases={template.phases.map((p, i) => ({ text: p.text, budget: budget(template.target_tokens, p.share), used: counts[i] }))} /> : null}
       <Part title="Thinking" note={r.thinking ? `${t.about ? "~" : ""}${int(t.tokens)} tokens` : ""}>
-        {r.thinking ? <Thinking reply={r} led={!!template} /> : <p className="text-sm text-fg-3">{isOver(r) ? "None." : "Waiting for the first words…"}</p>}
+        {r.thinking ? <Thinking reply={r} first={template?.phases[0]?.text} /> : <p className="text-sm text-fg-3">{isOver(r) ? "None." : "Waiting for the first words…"}</p>}
       </Part>
       {r.answer ? <Part title="Answer" note={r.answerTokens !== null ? `${int(r.answerTokens)} tokens` : ""}><Markdown text={r.answer} /></Part> : null}
+      {thinks || r.state === "answering" ? <Quiet key={r.thinking.length + r.answer.length} /> : null}
       {r.state === "failed" ? <div className="mt-3"><ErrorNote>{r.error}</ErrorNote></div> : r.state === "stopped" ? <p className="mt-3 text-sm text-fg-3">Stopped after {duration(r.took)}, so it is not in the figures.</p> : null}
       {r.state === "done" && !r.answer ? <Empty className="py-4" title="No answer">It stopped after the thinking.</Empty> : null}
     </Panel>
@@ -180,14 +181,21 @@ function ReplyView({ title, reply: r, template }: { title: string; reply: Reply;
 
 const Part = ({ title, note, children }: { title: string; note: string; children: ReactNode }) => <div className="not-first:mt-3 not-first:border-t not-first:border-line not-first:pt-3"><h3 className="mb-2 flex items-baseline gap-2 font-medium">{title}<span className="num text-sm font-normal text-fg-3">{note}</span></h3>{children}</div>
 
-/** It follows the writing, unless one scrolled up to read. */
-function Thinking({ reply: r, led }: { reply: Reply; led: boolean }) {
+/** No text for a while (the key is its length, so each new piece starts it again): the server keeps a private tool call to itself while the model writes it, up to a minute for long code. */
+function Quiet() {
+  const [s, setS] = useState(0)
+  useEffect(() => { const began = performance.now(), t = setInterval(() => setS(Math.floor((performance.now() - began) / 1000)), 500); return () => clearInterval(t) }, [])
+  return s < 2 ? null : <p className="num mt-3 text-sm text-fg-3">Still writing, most likely a tool call: no text for {s} s</p>
+}
+
+/** It follows the writing, unless one scrolled up to read. `first`: the name of a template's first phase, which the model begins by itself. */
+function Thinking({ reply: r, first }: { reply: Reply; first?: string }) {
   const box = useRef<HTMLDivElement>(null), stick = useRef(true), live = !isOver(r)
   useLayoutEffect(() => { if (live && stick.current && box.current) box.current.scrollTop = box.current.scrollHeight })
   return (
     <div ref={box} tabIndex={0} role="region" aria-label="Thinking" onScroll={(e) => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40 }} className="max-h-112 overflow-y-auto pr-2 text-fg-2">
-      {led ? group(pieces(r.thinking, r.marks)).map((g, i) => (
-        <div key={i} style={{ "--c": phaseColor(g.phase) } as CSSProperties} className="border-l-2 border-(--c) pb-3 pl-3 last:pb-0">{g.list.map((p, n) => <PieceView key={n} kind={p.kind} text={p.text} why={p.why} />)}</div>
+      {first !== undefined ? group(pieces(r.thinking, r.marks)).map((g, i) => (
+        <div key={i} style={{ "--c": phaseColor(g.phase) } as CSSProperties} className="border-l-2 border-(--c) pb-3 pl-3 last:pb-0">{i ? null : <OwnWords name={first} />}{g.list.map((p, n) => <PieceView key={n} kind={p.kind} text={p.text} why={p.why} />)}</div>
       )) : <p className="border-l-2 border-line-strong pl-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.thinking}</p>}
       {r.state === "thinking" ? <i aria-hidden="true" className="pulse-dot mt-1 ml-3.5 block h-3.5 w-1.5 rounded-xs bg-ember" /> : null}
     </div>

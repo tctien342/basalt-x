@@ -50,7 +50,7 @@ class ServiceFinish:
                 timed_last = run_last
         return counted_last, timed_last
 
-    def _settle_request(self, st, par, path, *, ids, n, finish, cancel, engine_last0, before, reused0, prompt_ms0,
+    def _settle_request(self, st, par, path, *, ids, n, finish, cancel, engine_last0, before, reused0, prompt_ms0, seen0,
                         arrived, admitted, kv_refused, cut_thinking, raw_ids):
         """Settle status and history under the fifo, before the next request sets its own; the request's timings (None
         when no DONE line arrived). `cut_thinking`: the cap ended the reply inside the thinking; `raw_ids`: the
@@ -65,7 +65,7 @@ class ServiceFinish:
                     last["decode_ms"], last["generated"] = st["decode_ms"], st["decoded"]
                 timings = self._finish_request(
                     st, path, ids=ids, n=n, finish=finish, cancel=cancel, last=last, before=before,
-                    reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
+                    reused0=reused0, prompt_ms0=prompt_ms0, seen0=seen0, arrived=arrived,
                     admitted=admitted, kv_refused=kv_refused,
                 )
                 if cut_thinking:
@@ -88,10 +88,11 @@ class ServiceFinish:
         return timings
 
     def _finish_request(self, st, path, *, ids, n, finish, cancel, last, before, reused0, prompt_ms0,
-                        arrived: float, admitted: float | None = None, kv_refused: str | None = None):
+                        arrived: float, admitted: float | None = None, kv_refused: str | None = None, seen0: int | None = None):
         """Settle a finished request before the next one sets its status. Call with status_lock held. `admitted`: when
         the engine began reading its prompt (None: it never did); `kv_refused`: "admit" or "grow" when the KV pool had
-        no room for it. An "admit" refusal never read its prompt, so it has no queue time."""
+        no room for it. An "admit" refusal never read its prompt, so it has no queue time. `seen0`: the prompt tokens the first of
+        several passes got through (a later one's `prompt_read` counts what the reply added)."""
         if reused0 is not None and last.get("reused") is not None:
             last["reused"] = reused0
             if prompt_ms0 is not None:
@@ -102,7 +103,7 @@ class ServiceFinish:
         routed = (last.get("lookups") or 0) + (last.get("offloaded") or 0)
         pcie_share = round(last["offloaded"] / routed, 3) if last.get("offloaded") is not None and routed else None
         ssd_share = round(last["file_reads"] / routed, 3) if last.get("file_reads") and routed else None
-        seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
+        seen = prompt_tokens_seen(len(ids), last) if seen0 is None else seen0   # less than len(ids) when cancelled mid-read
         account = self.accounting
         account.requests_done += 1
         for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),

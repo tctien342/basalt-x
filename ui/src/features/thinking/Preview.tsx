@@ -1,4 +1,4 @@
-/** The thinking of a reply as this template will lead it, before anything was asked: which words the server puts in, and where. */
+/** The thinking of a reply as this template will lead it, before anything was asked: which words the server puts in, and where. The first phase only has a name. */
 import type { CSSProperties } from "react"
 import { IconCornerDownRight } from "@tabler/icons-react"
 
@@ -18,7 +18,7 @@ export function Preview({ draft }: { draft: Draft }) {
           const lines = Math.max(1, Math.round((p.share / most) * 6)), last = i === draft.phases.length - 1
           return (
             <li key={p.id} style={{ "--c": phaseColor(i) } as CSSProperties} className="border-l-2 border-(--c) pb-3 pl-3 last:pb-0">
-              <Inserted text={p.text.trim() || "No heading yet"} />
+              {i ? <Inserted text={p.text.trim() || "No heading yet"} /> : <OwnWords name={p.text.trim() || "No name yet"} />}
               <div aria-hidden="true" className="my-2 flex flex-col gap-1.5">{Array.from({ length: lines }, (_, n) => <i key={n} className="h-1.5 rounded-full bg-[color-mix(in_oklab,var(--c)_30%,var(--raised))]" style={{ width: `${n === lines - 1 ? 46 : WIDTHS[(n + i * 3) % WIDTHS.length]}%` }} />)}</div>
               <p className="num text-sm text-pretty text-fg-3">{last ? `About ${int(budget(draft.target, p.share))} tokens. The model ends its thinking when it is done.` : `After about ${int(budget(draft.target, p.share))} tokens, at the end of a paragraph:`}</p>
             </li>
@@ -28,6 +28,9 @@ export function Preview({ draft }: { draft: Draft }) {
     </Panel>
   )
 }
+
+/** The first phase: the server puts nothing in, the model begins as it does without a template. */
+export const OwnWords = ({ name }: { name: string }) => <p className="text-sm text-pretty text-fg-3"><span className="font-medium text-fg [overflow-wrap:anywhere]">{name}</span> Only a name: the model begins in its own words.</p>
 
 /** Words that the template put in, clearly not the model's. */
 export function Inserted({ text, note = "put in" }: { text: string; note?: string }) {

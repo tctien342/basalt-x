@@ -1,7 +1,8 @@
 """Thinking templates: a reply's thinking led through a few headings, by request (`thinking_template`) or by alias
-(`defaults.thinking_template`); off by default. The server writes a heading at a paragraph's end once the phase before has used its
-share of the target. It never cuts a paragraph, never closes the thinking of its own accord but for `total_cap` (a loop), and
-the model may close it at any time.
+(`defaults.thinking_template`); off by default. The model begins the first phase by itself, on the prompt of any other request: that
+phase's heading is only its name (one put in there was taken for the start of a sample and answered with an invented problem). The
+server writes each later heading at a paragraph's end once the phase before has used its share of the target. It never cuts a
+paragraph, never closes the thinking of its own accord but for `total_cap` (a loop), and the model may close it at any time.
 
 A template is a file `<name>.json` in the folder beside the config (`path_of`), read again when it changes: {"title", "about", "target_tokens",
 "phases": [{"text", "share"}], "max_defers", "total_cap", "cap_grace"}. A reply keeps the template it began with. A broken file keeps its
@@ -298,12 +299,9 @@ class ThinkingSteer:
         out, self.events = self.events, []
         return out
 
-    def start(self) -> str:
-        """The first heading, which the prompt ends with."""
-        self.text = self.texts[0] + "\n"
-        self.opened = len(self.text)
-        self._event("start", 0, self.text)
-        return self.text
+    def start(self) -> None:
+        """The thinking begins, in the model's own words: nothing is written."""
+        self._event("start", 0)
 
     def _why_wait(self) -> str:
         last = self.text.rstrip().rsplit("\n", 1)[-1]

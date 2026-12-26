@@ -151,7 +151,7 @@ function Headings({ draft, set, said }: Part) {
   return (
     <div className="mt-5 border-t border-line pt-4">
       <h3 className="font-medium">Headings</h3>
-      <p className="mt-0.5 mb-3 max-w-2xl text-sm text-pretty text-fg-3">A heading names what to think about, not how to solve it: steps to follow make the answers worse. Two to four are enough.</p>
+      <p className="mt-0.5 mb-3 max-w-2xl text-sm text-pretty text-fg-3">A heading names what to think about, not how to solve it: steps to follow make the answers worse. Two to four are enough. The first one is only a name and is never put in: the model begins in its own words.</p>
       <Rows as="ol" className="flex flex-col gap-3 sm:gap-2" label="Phases in their order">
         {draft.phases.map((p, i) => {
           const at = `phases.${i}.text`, wrong = said(at) ?? said(`phases.${i}.share`)

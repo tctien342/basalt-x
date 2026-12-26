@@ -1,6 +1,6 @@
 # Thinking studio
 
-`#/thinking`, `#/thinking/new`, `#/thinking/NAME`: templates that lead the thinking of a reply. A template is a list of headings, each with its share of a token budget. The server puts the next heading in when a phase has used its share and a paragraph ends (`serve/thinking_templates.py`). The model writes everything else.
+`#/thinking`, `#/thinking/new`, `#/thinking/NAME`: templates that lead the thinking of a reply. A template is a list of headings, each with its share of a token budget. The model begins the first phase in its own words, and that heading is only its name. The server puts the next heading in when a phase has used its share and a paragraph ends (`serve/thinking_templates.py`). The model writes everything else.
 
 | File | What it does |
 |---|---|
@@ -13,6 +13,7 @@
 
 - A try sends the draft on screen as an object in `thinking_template`, and `"free"` for the side without one, so an alias's own template never gets into the comparison. Replies that were stopped or failed are not in the figures.
 - Counts with `~` are estimates from the length of the text, until the server says the number (a phase that ended, the last chunk).
+- A reply that gets no text for 2 s says that it still writes: the server sends nothing while the model writes a private tool call.
 - Leaving the page stops the replies. "Use it for an alias" is saved at once, through `defaults.thinking_template` of the alias; the other defaults stay.
 - A phase has its colour by its place (`--p0` to `--p5`), always with its number or heading beside it.
 - Also used by: the alias form (`features/models/ThinkingTemplate.tsx`), the Requests page (`PhaseUse`), the chat's `thinking_*` tools. Its `thinking_try` starts a run here (`startRun` gives the run as it ended) with `bare`: the asked model gets none of the server's private tools. Leaving the studio stops that run too, and the agent does not start one while another runs.

@@ -137,6 +137,20 @@ test("several runs go one after another and take turns, and Stop ends them", asy
   expect(sent).toHaveLength(5)
 })
 
+test("the first phase is said to be only named, and a reply without text for 2 s says that it still writes", async () => {
+  hang = true
+  open("/thinking/fix-bug")
+  await waitFor(() => expect(button("Run both").disabled).toBe(false))
+  expect(screen.getAllByText(/Only a name: the model begins in its own words/)).toHaveLength(1)          // the preview
+  await click(within(screen.getByRole("group", { name: "Runs a side" })).getByRole("button", { name: "1" }))
+  await click(button("Run both"))
+  await waitFor(() => expect(screen.getAllByText(/Only a name: the model begins in its own words/)).toHaveLength(2))
+  expect(screen.queryByText(/^Still writing/)).toBeNull()
+  await waitFor(() => expect(screen.getAllByText(/^Still writing, most likely a tool call: no text for \d+ s$/).length).toBeGreaterThan(0), { timeout: 4000 })
+  await click(button("Stop"))
+  await waitFor(() => expect(screen.queryByText(/^Still writing/)).toBeNull())
+})
+
 test("the alias form has the template, None by default, and keeps the other defaults", async () => {
   open("/models/aliases/m-writer")
   await click(await screen.findByRole("tab", { name: /^Model/ }))

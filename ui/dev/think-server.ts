@@ -63,7 +63,7 @@ export function reply(template: Template | null, wide = 1): object[] {
   const out: object[] = [], delta = (d: object, more: object = {}) => out.push({ choices: [{ delta: d }], ...more }), text = (s: string) => { for (const bit of s.match(/[\s\S]{1,9}/g) ?? []) delta({ reasoning_content: bit }) }
   const thoughts = Array.from({ length: Math.round(THOUGHTS.length * (template ? 1 : 1.5) * wide) }, (_, i) => THOUGHTS[i % THOUGHTS.length]), phases = template?.phases ?? [], tokens = phases.map(() => 0)
   let i = 0, used = 0, total = 0, defers = 0, inserts = 0, off = 0
-  if (template) delta({ reasoning_content: `${phases[0].text}\n` }, { thinking_steer: { kind: "start", phase: 0, text: `${phases[0].text}\n`, at: 0, used: 0 } })
+  if (template) delta({}, { thinking_steer: { kind: "start", phase: 0, text: "", at: 0, used: 0 } })
   for (const t of thoughts) {
     text(`${t}\n\n`); used += size(t); total += size(t)
     if (!template) continue

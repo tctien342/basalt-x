@@ -436,9 +436,9 @@ class ServicePrompt:
             return None
         return found
 
-    def _lead(self, prompt, prepared, template):
-        """The prompt with the template's first heading where the thinking starts (behind a context line), and the reply's steer in
-        prepared["steer"]; a prompt that does not end there stays as it is and is not steered."""
+    def _lead(self, prompt, prepared, template) -> None:
+        """Puts the reply's steer in prepared["steer"] when the prompt ends where the thinking starts (behind a context line); the
+        prompt stays as it is."""
         line = prepared.get("ctx_line")
         before = line + "\n" if line else ""
         if isinstance(prompt, PromptText):
@@ -446,10 +446,9 @@ class ServicePrompt:
         else:
             end = self.tok.encode(self.dialect.gen_prompt, parse_special=True) + (self.tok.encode(before, parse_special=False) if before else [])
             opens = len(prompt) > len(end) and list(prompt[-len(end):]) == list(end)
-        if not opens:
-            return prompt
-        prepared["steer"] = steer = thinking_templates.ThinkingSteer(template)
-        return self._longer(prompt, steer.start())
+        if opens:
+            prepared["steer"] = steer = thinking_templates.ThinkingSteer(template)
+            steer.start()
 
     def _context_anchor(self, prompt, prepared) -> None:
         """After a request: store the token count of the text prompt's part before the generation prompt (the engine's count of the
@@ -693,8 +692,7 @@ class ServicePrompt:
                 if longer is not result[0]:
                     result = (longer, result[1], self._room_after(longer, result[2]))
             if template is not None and result[1]:
-                led = self._lead(result[0], prepared, template)
-                result = (led, result[1], self._room_after(led, result[2]))
+                self._lead(result[0], prepared, template)
             self.request_ctx.prepared = prepared
             return result
         except BaseException:

@@ -229,6 +229,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         tail = ""                                       # the last characters written (the newlines before a call)
         reused0 = None                                  # reused prefix of the request's first engine run
         prompt_ms0 = None                               # the first engine run's prompt read time
+        seen0 = None                                    # the prompt tokens that run got through
         timings, before = None, None                    # this request's timings; the engine's `last` before it
         raw_ids = []                                    # every generated id (--debug)
         emb = getattr(self.embeddings, "path", None)
@@ -317,10 +318,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                     pass_hit_cap = False
                     for ev in opening:
                         yield "event", ev
-                    if steer is not None:               # its first heading, which the prompt ends with
+                    if steer is not None:               # that it began; the first words are the model's
                         for mark in steer.take():
                             yield "steer", mark
-                            yield "event", Event("reasoning", mark["text"])
                     while True:
                         # answer now stops the engine at its own pace: the tokens it still writes are kept, so the
                         # next pass extends exactly what it holds and reads only the close
@@ -616,6 +616,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 and run_last.get("reused") is not None:
                             reused0 = min(int(run_last["reused"]), len(ids))    # later passes extend this reply
                             prompt_ms0 = run_last.get("prompt_ms")    # the prompt is read in that run only
+                            seen0 = prompt_tokens_seen(len(ids), run_last)
                             if prompt_ms0 is not None:
                                 with self.status_lock:
                                     st["prompt_ms"] = prompt_ms0
@@ -884,7 +885,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         st["thinking_template"] = steer.report()
                     timings = self._settle_request(
                         st, par, path, ids=ids, n=n, finish=finish, cancel=cancel, engine_last0=engine_last0,
-                        before=before, reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
+                        before=before, reused0=reused0, prompt_ms0=prompt_ms0, seen0=seen0, arrived=arrived,
                         admitted=stamps.get("admitted"), kv_refused=kv_refused,
                         cut_thinking=finish == "length" and parser.state == "reasoning",
                         raw_ids=raw_ids if DEBUG else None)
