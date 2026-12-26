@@ -5,12 +5,17 @@ Service and return (status, JSON).
     GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list, left (facts that did not fit, by section), sample (the first facts of a dataset)
     GET  /v1/knowledge/sources/<id>/page?sha=H      {text, facts, dropped}: what was read of a page, and what was written from it
     GET  /v1/knowledge/sources/<id>/facts?state=S&start=N   {counts, facts}: 100 of the facts that are in, look (the models disagree), weak, left, known, same or dropped
+    GET  /v1/knowledge/passage?id=P&around=N        one passage {id, source, title, heading, text, link, at, before, after}: `before`, `after` are the ids beside it on its page or null;
+                                                    with around=1-5 also around: {before, after}, each [{id, heading, text}] in the page's order
+    POST /v1/knowledge/search                       {query, sources?: [ids], limit?: 1-10}: {passages: [{id, source, source_name, title, heading, text, link, at, score}], ms, how}
     POST /v1/knowledge/find                         {name}: libraries of that name in Context7's list | {library}: the links of its own documentation; nothing is kept
     POST /v1/knowledge/look                         {link, dataset?}: what is behind it; nothing is kept
     POST /v1/knowledge/sources                      {link, name?, every_h?, dataset?} (read at once) | {name} (for uploads)
+                                                    about?: one line for the model that looks things up; origin_note?: "claude": looked up only, never trained on
+                                                    wants_pack?: false (default): read, cut and indexed, no model works on it; true: also learned for a pack. `write` and `train` set it
                                                     script?: {text, workers?}, for a dataset: tried before under /v1/scripts
                                                     dataset, for the link of one on Hugging Face: {config?, split?, columns?: {question, answer, subject, relation | messages | text, title}, rows?}
-    POST /v1/knowledge/sources/<id>/edit            {name?, every_h?, retrain?, script?: {blocks} or null, fact_script?: the same}: `script`: tried before under /v1/scripts, everything is prepared anew; `fact_script`: behind the facts that a model picks, from the next writing on; `retrain`: when the night wrote its text anew, its pack goes into the night queue
+    POST /v1/knowledge/sources/<id>/edit            {name?, every_h?, retrain?, wants_pack?, about?, origin_note?: "claude", or null with sure: true, script?: {blocks} or null, fact_script?: the same}: `script`: tried before under /v1/scripts, everything is prepared anew; `fact_script`: behind the facts that a model picks, from the next writing on; `retrain`: when the night wrote its text anew, its pack goes into the night queue
     POST /v1/knowledge/sources/<id>/check|stop|delete
     POST /v1/knowledge/sources/<id>/write           {languages?, facts?, wordings?, night?, subject?}: the learning text, by the writer that is set
     POST /v1/knowledge/sources/<id>/train           {night?}: a pack from the learning text as it is: a job of /v1/train, started at once or in the night queue -> the job
@@ -50,6 +55,8 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
     def read():
         if path == PREFIX:
             return 200, center.overview()
+        if path == PREFIX + "/passage":
+            return 200, center.passage((query.get("id") or [""])[0], (query.get("around") or ["0"])[0])
         if m := SOURCE.fullmatch(path):
             return 200, center.detail(m.group(1))
         if (m := ACTION.fullmatch(path)) and m.group(2) == "page":
@@ -69,6 +76,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
     def write():
         if path == PREFIX + "/find":
             return 200, center.find(req)
+        if path == PREFIX + "/search":
+            return 200, center.search(req)
         if path == PREFIX + "/look":
             return 200, center.look(req)
         if path == PREFIX + "/sources":

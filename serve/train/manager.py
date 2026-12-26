@@ -429,7 +429,7 @@ class TrainCenter:
                 self._checked({}, job, every=True)
                 if is_list(job):
                     fresh.pop("stage", None)            # `_list_begins` chose it
-            elif why := self.runner.stale(job):
+            if why := self.runner.stale(job):
                 raise Conflict(why)
         if job["state"] == "paused" and job["hold"] != "user":          # the job in turn: only when it may go on changes
             self.store.update(job["id"], mode=mode, asap=mode == "now", why="")
@@ -727,6 +727,10 @@ class TrainCenter:
         return told
 
     # -- the script of a job's data (serve/prepare.py) --
+    def may_ask(self, place: dict) -> None:
+        if why := self.runner.stale({"data": self._job(str(place["job"]))["data"] if "job" in place else place}):
+            raise Conflict(why)
+
     def script_place(self, place: dict) -> tuple[str, dict | None]:
         """(the key of its draft, the script it has) of {"job"} or a dataset {"repo", "config", "split"}."""
         data = self._job(str(place["job"]))["data"] if "job" in place else None

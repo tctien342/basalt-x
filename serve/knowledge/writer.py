@@ -131,12 +131,14 @@ class Writer:
 
     def ask(self, doc: dict, spec: dict) -> None:
         """The owner's click: begin as soon as no request runs, whatever the hour."""
+        if why := ds.refused(doc):
+            raise Conflict(why)
         got = self.checked({"subject": (doc.get("learn") or {}).get("subject") or doc.get("subject"), **spec})
         if not doc["version"]:
             raise Conflict("nothing has been read of this source yet")
         if (doing := self.doing) and doing["id"] == doc["id"] and doing["asap"]:
             raise Conflict("it is being written: stop it first")
-        self.store.update(doc["id"], learn=got, stopped=None)
+        self.store.update(doc["id"], learn=got, stopped=None, wants_pack=True)
         if doc["id"] not in self.asked:
             self.asked.append(doc["id"])
         self.wake.set()
@@ -181,7 +183,7 @@ class Writer:
     def _retrain(self) -> None:
         """The packs of what was written anew by itself, into the night queue; one whose training has begun takes the new text after it."""
         for doc in self.store.sources():
-            if ds.refused(doc) or self.stale(doc):          # after the next writing
+            if not ds.wanted(doc) or self.stale(doc):       # after the next writing
                 continue
             old = (job := self.train.pack_queued(doc["id"])) and self.stale_job(job)      # it waits with rows from before the blocks changed: it takes the new ones
             if not old and (not doc.get("pack_due") or doc.get("retrain") and not self.train.pack_waits(doc["id"])):
@@ -200,8 +202,16 @@ class Writer:
         had, now = doc.get("learnt") or {}, (doc.get("fact_script") or {}).get("sha", "")
         return bool(had.get("v")) and any((x or {}).get("sha", "") != now for x in (had.get("blocks"), doc.get("fact_blocks")))
 
+    @staticmethod
+    def rests_on(job: dict, doc: dict) -> bool:
+        """Whether a training job has rows of this source: its pack, or an adapter from the same dataset."""
+        data, repo = job.get("data") or {}, (doc.get("dataset") or {}).get("repo")
+        return data.get("source") == "knowledge" and data.get("of") == doc["id"] or bool(repo) and repo.lower() in [str(s.get("repo")).lower() for s in (data, *(data.get("sources") or []))]
+
     def stale_job(self, job: dict) -> str | None:
-        """Why a pack's job may not begin with the rows that it has."""
+        """Why a job may not begin with the rows that it has: one of any kind when they are of a source that Claude wrote, a pack's when its blocks changed."""
+        if why := next((ds.refused(d) for d in self.store.sources() if ds.refused(d) and self.rests_on(job, d)), None):
+            return why
         doc = self.store.get(job["data"]["of"]) if job["data"].get("source") == "knowledge" else None
         if doc is None or (job["data"].get("fact_script") or {}).get("sha", "") == (doc.get("fact_script") or {}).get("sha", ""):
             return None
@@ -215,7 +225,7 @@ class Writer:
     def _open(self, doc: dict) -> bool:
         """Whether the newest version is to be written without a click: of a new source, or of one that was learned before and changed, or whose blocks behind the facts did. Not after a stop, until the source changes or the owner starts it."""
         learn, had, v = doc.get("learn"), doc.get("learnt") or {}, doc["version"]
-        return bool(learn and learn["night"] and v and (v != had.get("v") or self.stale(doc)) and v != doc.get("stopped") and not ds.refused(doc) and self.clock() - (had.get("tried") or 0) >= RETRY_S)
+        return bool(learn and learn["night"] and v and (v != had.get("v") or self.stale(doc)) and v != doc.get("stopped") and ds.wanted(doc) and self.clock() - (had.get("tried") or 0) >= RETRY_S)
 
     def why_not(self, asap: bool, own: bool = False) -> str | None:
         """Why no call may be made now. `asap`: the owner clicked; else it is for what the server prepares by itself, which wakes a sleeping engine only at night."""
@@ -378,7 +388,7 @@ class Writer:
 
     def write(self, ident: str, asap: bool) -> None:
         doc = self.store.get(ident)
-        if doc is None or not doc.get("learn"):
+        if doc is None or not doc.get("learn") or not ds.wanted(doc):
             self._begun(ident)
             return
         learn, v = doc["learn"], doc["version"]
@@ -613,6 +623,8 @@ class Writer:
 
     def fact_rows(self, doc: dict, most: int) -> tuple[list[dict], object]:
         """(facts from all over a source as its blocks get them, the check of what those make)."""
+        if why := ds.refused(doc):
+            raise Conflict(why)
         if ds.is_rows(doc):
             raise Conflict("its rows are facts already: the blocks before them are the place")
         pages = {p["sha"]: p for p in self._pages(doc["id"], doc["version"])} if doc["version"] and doc.get("learn") else {}
@@ -782,6 +794,8 @@ class Writer:
     def pack_rows(self, ident: str) -> dict:
         """What a pack is trained on, of the learning text as it is: {"v", "train", "eval": rows, "names": of the facts in them, "languages", "licence", "dataset": {repo, revision, origin}: both stay with the pack, "script": what made the rows, "fact_script": the blocks behind the facts that this text was written with}."""
         doc = self.store.get(ident)
+        if why := ds.refused(doc):
+            raise Conflict(why)
         train, _, used = self.corpus(ident, doc["learnt"]["v"])
         taught, languages = {r["fact"] for r in train}, doc["learn"]["languages"]
         used = [f for f in used if f["ident"] in taught]

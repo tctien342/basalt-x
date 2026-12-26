@@ -45,6 +45,7 @@ BEAT_S = 10.0               # while items run, a client's stream hears from the 
 JOIN_MARGIN_S = 5.0         # how long past that deadline a python thread is waited for (the sandbox ends its own run)
 SYNTAX_ERROR_CHARS = 400    # a syntax error row also carries the offending line and a caret
 TOOL_NAME = "internal_mini_batch"
+KNOWLEDGE_TOOL = "internal_search_knowledge"        # serve/knowledge/index.py, through serve/system_tools.py
 OLD_TOOL_NAME = "engine_mini_batch"     # accepted from conversations cached with the old name
 CORE_TOOLS = ("internal_calculate", "internal_datetime", "internal_regex", "internal_context")
 # old bare item names, and names inside an old helper call, map to the canonical internal_ names
@@ -778,6 +779,8 @@ def running(body, source, batch_number, sandbox=None, notes=None, context=None, 
             ran.append((row, tool, args, began))
             if tools is not None and tool in tools.names:
                 row["expr"] = tool
+                if tool == KNOWLEDGE_TOOL:
+                    row["found"] = {"asked": args, "passages": [], "ms": None}
                 jobs.append((row, _Job(*tools.start(tool, args, deadline, stop))))
                 results.append(row)
                 continue
@@ -853,7 +856,7 @@ def ok_count(results) -> int:
     return sum("error" not in row for row in results)
 
 
-_HIDDEN = frozenset(("expr", "code", "head", "timed_out", "summary", "images"))     # what only the notice reads
+_HIDDEN = frozenset(("expr", "code", "head", "timed_out", "summary", "images", "found"))     # what only the notice reads
 
 
 def budget_line(left: int) -> str:
@@ -977,10 +980,37 @@ def _python_block(row, count="") -> str:
     return f"**🐍 Python** · {_clean(row['head'])}{count}{fixed}\n{_fence(code, 'python')}\n{_fence(out)}"
 
 
+def _told(value, most: int) -> str:
+    """A name inside a row of `_knowledge_block`: one line, without what separates its parts or makes a link."""
+    text = " ".join(_clean(value).split()).replace(" · ", ", ").replace("[", "(").replace("]", ")")
+    return text if len(text) <= most else text[:most - 1] + "…"
+
+
+def _knowledge_block(row, count="") -> str:
+    """A search of the knowledge sources: what was asked, and each passage with its place, source and date and how it begins."""
+    asked, passages, ms = (row["found"][k] for k in ("asked", "passages", "ms"))
+    many = lambda n: f"{n} passage{'s' * (n != 1)}"
+    listed = lambda key: [x for x in asked.get(key) or [] if isinstance(x, str)] if isinstance(asked.get(key), list) else []
+    said = [f"✗ {_told(row['error'], 160)}"] if "error" in row else [many(len(passages)), *([f"{ms:.0f} ms"] if ms is not None else [])]
+    did = []
+    if queries := listed("queries"):
+        place = f" in {_told(row['found'].get('name') or asked['source'], 80)}" if asked.get("source") else ""
+        did.append("Searched " + ", ".join("“" + _told(q, 160).replace("“", '"').replace("”", '"') + "”" for q in queries) + place)
+    if read := listed("read"):
+        did.append(f"Read {many(len(read))}")
+    lines = ["  \n".join([" · ".join(["**📚 Knowledge**", *said]) + count, *(["; ".join(did)] if did else [])])]
+    for n, p in enumerate(passages, 1):
+        name = _told(p["heading"].replace(" > ", " › ") or p["title"], 160)
+        link = re.sub(r"[\s()<>]", lambda m: f"%{ord(m[0]):02X}", _clean(p["link"])) if p["link"] else ""
+        lines.append(f"{n}. " + " · ".join([f"[{name}]({link})" if link else name, _told(p["source_name"], 80), *([p["date"]] if p.get("date") else [])]))
+        lines.append("   > " + _told(re.sub(r"(?m)^#{1,6}\s+.*$", " ", p["text"]).strip() or p["text"], 160))
+    return "\n".join(lines)
+
+
 def notice(results, left=None) -> str:
     """The reasoning text the client sees for a batch, Markdown that also reads as plain text: a header, then a
     fenced list of the calculator, datetime and regex results (label → value, aligned) and, for each python item, its
-    code and its output (or error). `left`: the batches the reply has left, shown in the header."""
+    code and its output (or error), for each search of the knowledge sources what it asked and found. `left`: the batches the reply has left, shown in the header."""
     parts, plain = [], []
     count = "" if left is None else f" · {max(left, 0)}/{MAX_BATCHES} left"
 
@@ -991,14 +1021,14 @@ def notice(results, left=None) -> str:
             plain.clear()
 
     for row in results:
-        if "head" in row:
+        if "head" in row or "found" in row:
             flush()
-            parts.append(_python_block(row, count if len(results) == 1 else ""))
+            parts.append((_python_block if "head" in row else _knowledge_block)(row, count if len(results) == 1 else ""))
         else:
             label = _clean(str(row.get("expr", row.get("id", "batch"))).replace("\n", " "))[:40]
             plain.append((label, _clean(_line(row).replace("\n", " "))[:160]))
     flush()
-    if len(results) == 1 and "head" in results[0]:
+    if len(results) == 1 and ("head" in results[0] or "found" in results[0]):
         return "\n\n" + parts[0] + "\n"
     python = sum("head" in row for row in results)
     parallel = f" · {python} python in parallel" if python > 1 else ""

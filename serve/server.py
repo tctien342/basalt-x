@@ -682,7 +682,7 @@ def train_of(a, router):
                                 sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
         svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
-        svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
+        svc.knowledge = svc.system_tools.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
         svc.train = None
         print(tagged("warning", f"training is off: {exc}"), flush=True)
