@@ -189,7 +189,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     }
   }
   const [part, setPart] = useState<PartId>("basics")
-  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), adaptiveK = Number(draft.defaults.adaptive_k ?? 0)
+  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = Number(draft.defaults.adaptive_k ?? 0)
   const missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2
   const count = (n: number) => (n ? int(n) : undefined)
   const parts = ([
@@ -249,12 +249,15 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
             <div className="divide-y divide-line *:py-5 *:first:pt-0 *:last:pb-0">
               {data.expert_modes?.length ? (
                 <div className="grid gap-3">
-                  <Explained art={<ExpertsArt share={list ? list.kept / list.of : 1} auto={expert.startsWith("auto-")} />}>
-                    {expert.startsWith("auto-") ? "Your message is read with every expert. The ones it calls for then write the answer." : list ? "Each word picks its few experts among the lit ones only." : "Each word picks its few experts among all of them."} At max thinking it picks more, still among the same ones.
+                  <Explained art={<ExpertsArt share={list ? list.kept / list.of : 1} auto={expert.startsWith("auto-") || readsAll} />}>
+                    {expert.startsWith("auto-") ? "Your message is read with every expert. The ones it calls for then write the answer." : list && readsAll ? "Your message is read with every expert. Each word of the answer then picks among the lit ones only." : list ? "Each word picks its few experts among the lit ones only." : "Each word picks its few experts among all of them."} At max thinking it picks more, still among the same ones.
                   </Explained>
                   <ExpertMode modes={data.expert_modes} value={expert} onChange={(id) => {
-                const { expert_mode: _, ...rest } = draft.defaults
-                set({ defaults: id === "full" ? rest : { ...rest, expert_mode: id } })
+                const { expert_mode: _, expert_reads: reads, ...rest } = draft.defaults
+                set({ defaults: id === "full" ? rest : { ...rest, expert_mode: id, ...(reads && !id.startsWith("auto-") ? { expert_reads: reads } : {}) } })
+              }} readsAll={readsAll} onReadsAll={(on) => {
+                const { expert_reads: _, ...rest } = draft.defaults
+                set({ defaults: on ? { ...rest, expert_reads: "full" } : rest })
               }} />
                 </div>
               ) : null}

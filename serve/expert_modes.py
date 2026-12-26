@@ -12,6 +12,7 @@ The engine names a list by the digest of its table; its conversations are kept a
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -23,6 +24,7 @@ MOVING = re.compile(r"auto-(\d{3})-(\d{3})")
 LEAST, MOST, STEP, START = 128, 512, 32, 256     # the bounds a moving number may have; where it starts, if they let it
 ADAPT_K = range(10, 17)                          # `adaptive_k`: the most experts a token may use in the last layers (the engine's wide count is 16)
 PREDICTOR = "predictor.keep"
+READS = ("list", "full")                  # `expert_reads`: what the prompt is read with under a list; `full` holds only the reply to it
 KEEP = "keep"                             # before the number in what `digest` gives for one of AUTO
 LIBRARY: "Library | None" = None          # the server's (serve/server.py); None: no model with expert modes
 
@@ -46,6 +48,13 @@ def adaptive_k(value) -> int | None:
         return None
     if type(value) is not int or value and value not in ADAPT_K:
         raise ValueError(f"adaptive_k: 0 (off) or {ADAPT_K[0]} to {ADAPT_K[-1]}")
+    return value
+
+
+def expert_reads(value) -> str | None:
+    """A request's or an alias's `expert_reads`; ValueError. It says nothing with `full` or `auto-...`, which read with all experts anyway."""
+    if value is not None and value not in READS:
+        raise ValueError(f"expert_reads: {' or '.join(READS)}, not {value!r}")
     return value
 
 
@@ -116,9 +125,11 @@ def _set_shown(mode: str | None, kept: float) -> dict | None:
     return {"name": row["name"], "auto": False, "kept": round(row["kept"] / LIBRARY.layers), "of": LIBRARY.experts}
 
 
-def for_decision(mode: str | None) -> dict:
-    """The sampling part of a decision under an alias with `mode`: its answer is the prompt's last row, which `auto` reads with all experts."""
-    return with_digest({"expert_mode": None if auto(mode) is not None else mode})
+def for_decision(defaults: dict) -> dict:
+    """The sampling part of a decision under an alias with these defaults: its answer is the prompt's last row, which `auto` and
+    `expert_reads: full` read with all experts."""
+    mode = defaults.get("expert_mode")
+    return with_digest({"expert_mode": None if auto(mode) is not None or defaults.get("expert_reads") == "full" else mode})
 
 
 def with_digest(sampling: dict | None) -> dict | None:
@@ -180,6 +191,47 @@ class Library:
             except (KeyError, ValueError, OSError, AttributeError) as e:
                 print(f"[server] expert mode {path.name}: {e}", flush=True)
         return out
+
+    def job_of(self, ident: str) -> str | None:
+        """The training job that made the list `ident`; None for one that no job made, KeyError when there is none."""
+        if not ID.fullmatch(ident) or not (path := self.dir / f"{ident}.json").is_file():
+            raise KeyError(ident)
+        try:
+            d = json.loads(path.read_text())
+        except ValueError:
+            return None
+        return d.get("job") if isinstance(d, dict) else None
+
+    def save(self, ident: str, d: dict) -> None:
+        """The list `d` of a training job (`d["job"]`) as `ident`, whole or not at all; in the place of an older one of the same job only. ValueError."""
+        if not ID.fullmatch(ident) or ident == FULL or ident.startswith("auto-"):
+            raise ValueError(f"{ident!r} cannot name a list")
+        if not d.get("job"):
+            raise ValueError("a list to save names the job that made it")
+        if d.get("n_expert") != self.experts:
+            raise ValueError(f"the list is for {d.get('n_expert')} experts a layer, this model has {self.experts}")
+        table_of(d, self.layers, self.experts)
+        with self.lock:
+            try:
+                if self.job_of(ident) != d["job"]:
+                    raise ValueError(f"there is another list {ident!r}")
+            except KeyError:
+                pass
+            self.dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.dir / f"{ident}.json.tmp"
+            tmp.write_text(json.dumps(d, ensure_ascii=False))
+            os.replace(tmp, self.dir / f"{ident}.json")
+            self._read.pop(ident, None)
+
+    def remove(self, ident: str, used_by: list[str]) -> None:
+        """Take a job's list away. `used_by`: the aliases and LoRA jobs that name it, by their names; with any it stays (ValueError), as one that no job made does."""
+        if self.job_of(ident) is None:
+            raise ValueError(f"no training job made the list {ident!r}: it stays")
+        if used_by:
+            raise ValueError(f"the list {ident!r} is in use: {', '.join(used_by)}")
+        with self.lock:
+            (self.dir / f"{ident}.json").unlink()
+            self._read.pop(ident, None)
 
     def path(self, ident: str) -> str:
         """The file of a list there is."""

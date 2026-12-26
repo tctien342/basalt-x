@@ -5,7 +5,7 @@ import { IconArrowDown, IconArrowUp, IconPlus, IconSchool, IconX } from "@tabler
 import { cn } from "cn"
 
 import { api } from "@/api/client"
-import { Status } from "@/components/ui/badge"
+import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, Switch } from "@/components/ui/fields"
 import { Meter } from "@/components/ui/meter"
@@ -18,7 +18,7 @@ import type { UsePollResult } from "@/lib/usePoll"
 import { SmallWay } from "@/features/script"
 import { Prepares } from "./Beside"
 import { JobState, useAct, useOverview } from "./bits"
-import { fieldErrors, fromOwn, isActive, leftText, loss, roundText, shortWay, speedText, stepsMade, toOwn, when, type NightWindow, type Overview, type Summary } from "./domain"
+import { fieldErrors, fromOwn, isActive, isList, leftText, listProgress, loss, roundText, shortWay, speedText, stepsMade, toOwn, when, type NightWindow, type Overview, type Summary } from "./domain"
 
 export function NewTraining() {
   const { data } = useOverview(), navigate = useNavigate()
@@ -53,7 +53,7 @@ function Jobs({ jobs }: { jobs: Summary[] }) {
     return (
       <Panel className="self-start">
         <Empty icon={<IconSchool />} title="No training yet" action={<Button onClick={() => void navigate("/models/training/new")}>New training</Button>}>
-          A training job teaches the model something from examples and makes an adapter an alias can use.
+          A training job teaches the model something from examples and makes an adapter, or measures which experts your texts need and makes a list. An alias can use either.
         </Empty>
       </Panel>
     )
@@ -67,20 +67,22 @@ function Jobs({ jobs }: { jobs: Summary[] }) {
 
 function Job({ job }: { job: Summary }) {
   const navigate = useNavigate(), to = `/models/training/${encodeURIComponent(job.id)}`
-  const p = job.progress, running = isActive(job.state) || job.state === "paused", updated = when(job.updated)
+  const p = job.progress, running = isActive(job.state) || job.state === "paused", updated = when(job.updated), list = isList(job), at = list ? listProgress(job) : null
   return (
     <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }}
       className="grid cursor-pointer gap-x-6 gap-y-2 px-4 py-3 hover:bg-hover md:grid-cols-[minmax(0,1fr)_minmax(14rem,20rem)]">
       <div className="min-w-0">
         <p className="flex flex-wrap items-baseline gap-x-3">
           <Link to={to} className="min-w-0 rounded-sm font-medium [overflow-wrap:anywhere]">{job.name}</Link>
-          <JobState state={job.state} mode={job.mode} className="text-sm" />
+          <JobState state={job.state} mode={job.mode} kind={job.kind} className="text-sm" />
+          {list ? <Badge>Expert list</Badge> : null}
         </p>
         {job.about ? <p className="line-clamp-2 text-sm text-fg-2" title={job.about}>{job.about}</p> : null}
         {job.data && !job.pack ? <div className="my-1"><SmallWay stages={shortWay(job)} /></div> : null}
         <p className="num text-sm text-fg-3">
           {[job.versions ? `${job.versions} ${job.versions === 1 ? "version" : "versions"}` : "no version yet", updated ? `changed ${ago(updated)}` : ""].filter(Boolean).join(", ")}
           {job.adapter ? <>, adapter <Link to="/models/adapters" className="rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{job.adapter}</Link></> : null}
+          {job.list ? <>, used as the expert mode <span className="font-mono">{job.list.id}</span></> : null}
         </p>
       </div>
       <div className="min-w-0 self-center text-sm">
@@ -93,6 +95,11 @@ function Job({ job }: { job: Summary }) {
               {job.state === "running" && p.tok_s ? <span>{speedText(p)}</span> : null}
               {p.eta_s != null && job.state === "running" ? <span className="text-fg-3">{leftText(job, p.eta_s)} left</span> : null}
             </p>
+          </>
+        ) : running && at ? (
+          <>
+            <Meter total={at.all} label={at.text} parts={[{ label: "Done", value: at.done, className: job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
+            <p className="num mt-1 text-fg-2">{at.text}</p>
           </>
         ) : p?.eval_loss != null ? <p className="num text-fg-2">Eval loss {loss(p.eval_loss)}</p> : null}
         {job.why ? <p className={cn("[overflow-wrap:anywhere]", job.state === "failed" ? "text-err" : "text-fg-3")}>{job.why}</p> : null}
@@ -116,7 +123,8 @@ function Queue({ data, refresh }: { data: Overview; refresh(): void }) {
     void send({ order })
   }
   let waits: ReactNode = runner.why
-  if (runner.state === "training") waits = `Training ${data.jobs.find((j) => j.id === runner.job)?.name ?? runner.job ?? ""} now.`
+  const now = data.jobs.find((j) => j.id === runner.job)
+  if (runner.state === "training") waits = `${now && isList(now) ? "Working on" : "Training"} ${now?.name ?? runner.job ?? ""} now.`
   return (
     <Panel title="Night queue" className="self-start" actions={
       <>

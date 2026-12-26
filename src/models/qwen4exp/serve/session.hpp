@@ -239,7 +239,7 @@ private:
     void set_ple_packs(std::shared_ptr<const void> set) override;
     basalt::model::Result ple_pack_command(const std::string& args, std::string& reply) override;
     // the expert sets (expert_sets.cpp)
-    basalt::model::Result set_expert_set(uint64_t digest) override;
+    basalt::model::Result set_expert_set(uint64_t digest, bool reads) override;
     bool has_expert_set(uint64_t digest) const override;
     void set_experts_kept(const ExpertsKept& kept) override;
     bool can_choose_experts(const ExpertsKept& kept) const override;

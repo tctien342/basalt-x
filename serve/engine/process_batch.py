@@ -7,7 +7,7 @@ import time
 
 from serve.api.logprobs import AFFINITY_KEY, DONE_KEY, LPIDS_KEY, parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
-from serve.engine.flags import quality_key
+from serve.engine.flags import quality_key, reads_all
 from serve.engine.lora import check_mask
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE, _WAKE
 from serve.prompt import PromptText, room_error
@@ -161,7 +161,7 @@ class EngineBatch:
         # base) and the loop. A client session does not own another profile's conversation.
         kv = lora & int(self.info.get("lora_kv") or 0)
         if session is not None and (self.ucen_artifact or kv or loop or lweights or packs or (sampling or {}).get("_experts")):
-            session = (ucen, kv, loop, *([tuple(lweights)] if lweights else []), *([packs] if packs else []), *([sampling["_experts"]] if (sampling or {}).get("_experts") else []), session)
+            session = (ucen, kv, loop, *([tuple(lweights)] if lweights else []), *([packs] if packs else []), *([sampling["_experts"]] if (sampling or {}).get("_experts") else []), *(["reads all"] if reads_all(sampling) else []), session)
         if session is not None and rope:
             session = ("rope", session)          # profile 1's conversations are its own (the engine keys them the same way)
         if isinstance(ids, PromptText) and ids.clip:

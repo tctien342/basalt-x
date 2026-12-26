@@ -54,7 +54,7 @@ export interface Show {
 /** The training that goes on now: the runner's job, also while it is paused for a chat if it runs beside the engine. */
 export function showOf(o: Overview | undefined): Show | null {
   const job = o?.runner.job ? o.jobs.find((j) => j.id === o.runner.job) : undefined
-  if (!o || !job) return null
+  if (!o || !job || job.kind === "experts") return null          // it trains nothing: the engine is shown as it is
   const card = job.pack ? o.runner.card ?? null : null
   // a job for the night waits for its hours like any other: only one that goes on by itself in a moment is shown as paused
   return o.runner.state === "training" || (card && job.state === "paused" && job.mode === "now") ? { job, card, over: false } : null

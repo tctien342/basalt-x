@@ -25,7 +25,8 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
 - The rows of `synthetic` and the test questions are written by who was chosen for `train-rows` and `train-prompts` (`../helper.py`; default: the judge); the job keeps the rows' model as `written_by`.
 - `origin.py`: how a dataset's rows were made, read from its name, tags and card by patterns: `human`, `model`, `mixed` or
   `unknown`, with the sentence it rests on.
-- `evaluate.py`: the test prompts, the blind judge, the regression set.
+- `evaluate.py`: the test prompts, the blind judge, the regression set; for an expert list also the faults that need no judge.
+- `answers.py`: the answers that the model writes itself for an expert list's job (below).
 - `../tokens.py`: the owner's tokens (`<path>/secrets.json`, mode 0600), written through POST, never answered. `../hf.py` sends the
   `hf-token` only to `https://huggingface.co`, never after a redirect elsewhere.
 - `../engine/lora_trained.py`: `LoraLibrary.add_trained` (source type `trained`).
@@ -145,7 +146,7 @@ Such work never waits for a pack (`training_first` says None for one), and while
 
 ## States
 
-`draft` → `preparing` → `ready` → (`queued` →) `running` → `evaluating` → `done`; `pausing`/`paused`, `stopped`,
+`draft` → `preparing` → `ready` → (`queued` →) (`answering` →) `running` → `evaluating` → `done`; `pausing`/`paused`, `stopped`,
 `failed`. Each finished or stopped run adds `versions/vN`. Publishing adds (or updates) one adapter per job, status
 `testing` behind a hidden alias; an older version publishes the same way (roll back). An update keeps the adapter's
 testing or live status and reads its targets, rank and layers again; its description is the job's, cut to the
@@ -156,6 +157,21 @@ library's 500 characters.
 A job whose `data.source` is `knowledge` (`TrainCenter.create_pack`, from `../knowledge`) has `{"targets": ["ple_rows"]}` as its whole config: the trainer takes its own defaults. Its rows and settings are not edited here, it has
 no test set and no evaluation. `versions/vN/pack.plepatch` goes into the pack library (`../engine/ple_packs.py`) with the `names` of `report.json` as its tests: "testing", on at no alias; an alias that has an older version of it on keeps
 that one. When that fails, `why` says so and `publish` tries again. A job of a pack that still waits takes newer rows and keeps its place. `PACK_S` (`settings.py`) is the time told before a start; None until it is measured.
+
+## Expert lists
+
+A job with `kind: experts` (`store.is_list`) trains nothing: `python -m train.prune` measures which experts the owner's texts use and proposes a list of them. No weight changes and no expert is deleted: a list is an expert mode
+(`../expert_modes.py`) that an alias can choose. Data step, queue, pause, memory retries and the job folder are those of every job; its settings are `LIST_SETTINGS`, checked by `check_list`. It has no test set, no advisor and no `init_from`.
+
+- **Answers first** (`answers.py`, state `answering`, stage `answers`). A list is measured on what the model writes itself. Rows that the served model answered (`by` of `ask()`, synthetic rows with it as `written_by`) are used as they are. Of the others up to 200
+  are asked again up to their first question, with all experts (`expert_mode: full`, `adaptive_k: 0`, `missed_q2: off`), effort `medium` and the alias's own sampling, until `tokens` are there; 30 of them are held back for the check.
+  Five at once, one place of the engine left free, as background calls that chats hold. **Only inside the window**, whatever the job's mode: `start` is refused while answers are missing, `queue` waits, the window's end pauses. No helper and no judge has a part in it: nothing leaves the machine.
+  `data/rows*.jsonl` are the prepared rows, `data/answers.jsonl` gets each answer as it comes (also why there is none), `data/train.jsonl` and `eval.jsonl` are made of both. When all are there the trainer starts in the same night; a later run asks nothing again.
+- **`job.json`** adds `least`, `counts`, `guard_share` and `guards`: `<path>/guards`, the general texts that every list is measured on too. Without that folder no list job starts (409).
+- **Result:** `versions/vN/report.json` (in the job detail as `versions[].found`) and `experts-<count>.json`. `proposed` null: no size is close enough; the job is `done` all the same.
+- **`publish {count?, confirm?}`** saves the list of that size (default: the proposed) as an expert mode; the job keeps `list: {id, v, count}` and a later one takes the same name. A size that did not pass needs `confirm`, else 409 names what suffers.
+  **`withdraw`** removes it, refused while an alias, or a LoRA job or version, uses it. The job and that version cannot be deleted before.
+- **`compare`** (optional, also by day): the published list beside all experts, by `evaluate.run` on the held-back prompts, the same alias on both sides; the default judge here reads the pairs. `faults` counts answers that repeat themselves, have no end, call a tool wrongly or are in another language than the question.
 
 ## HTTP
 
@@ -170,7 +186,7 @@ sources before anything is kept, and names every bad one in `errors` (`sources[1
 
 ## Tests
 
-`serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_settings.py`, `test_train_library.py`,
+`serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_settings.py`, `test_train_library.py`, `test_train_lists.py` (expert lists, from the draft to an alias),
 `test_train_sources.py` (sets, search and origins against a fake hub), `test_prepare.py` (the blocks in the real sandbox: order, failing and endless rows, memory, network, several blocks, kept results, drafts, a source and a job; `Ask`: against a stand-in model), `test_ready.py` (every ready-made block in the sandbox), `test_aside.py` (the process of its own: errors, stop, nothing left when the server is killed), `test_train_loan.py` (the lent card: a stand-in engine and trainer)..
 The real hand-over needs the GPU: it is not covered by them.
 

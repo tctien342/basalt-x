@@ -33,10 +33,11 @@ void Session::use_expert_place(int i) {
     e_.loop_flags(b_);
 }
 
-Result Session::set_expert_set(uint64_t digest) {
+Result Session::set_expert_set(uint64_t digest, bool reads) {
     const int i = e_.expert_sets_.find(digest);
     if (i < 0) return {Status::Refused, "experts: the set is not loaded"};
-    use_expert_place(i);
+    e_.stage_state(0, b_).experts_reply = (uint8_t) (reads ? 0 : i);
+    use_expert_place(reads ? i : 0);
     return {};
 }
 
@@ -108,6 +109,10 @@ void Session::set_q2_misses(int rows) {
 }
 
 bool Session::experts_step(int64_t pos, ExpertsNow& now) {
+    if (uint8_t& reply = e_.stage_state(0, b_).experts_reply; reply != 0) {   // the prompt is read, with all experts
+        use_expert_place(reply);
+        reply = 0;
+    }
     const bool trims = e_.stage_state(0, b_).adapt != 0;
     if (!list_.on() && !trims) return false;
     const int place = basalt::kernels::kExpertSets + 1 + b_;
@@ -254,7 +259,8 @@ Result Session::expert_set_command(const std::string& args, std::string& reply) 
     // a free place that no slot's state names (an idle slot's names its last request's)
     std::vector<bool> named(sets.at.size());
     for (size_t b = 0; b < std::max<size_t>(e_.bslot_ss.size(), 1); ++b)
-        if (const size_t i = e_.stage_state(0, (int) b).experts; i < named.size()) named[i] = true;   // (else its own, chosen one)
+        for (const size_t i : {(size_t) e_.stage_state(0, (int) b).experts, (size_t) e_.stage_state(0, (int) b).experts_reply})
+            if (i < named.size()) named[i] = true;   // (else its own, chosen one)
     for (size_t i = 1; i < sets.at.size(); ++i) {
         if (sets.at[i].digest != 0 || named[i]) continue;
         std::string why;

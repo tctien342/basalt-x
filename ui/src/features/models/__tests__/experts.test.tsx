@@ -17,11 +17,27 @@ test("every pair of bounds is the moving mode's", () => {
 })
 
 test("only the moving mode asks for bounds", () => {
-  const { rerender } = render(<ExpertMode modes={modes} value="auto-160-384" onChange={() => {}} />)
+  const { rerender } = render(<ExpertMode modes={modes} value="auto-160-384" onChange={() => {}} readsAll={false} onReadsAll={() => {}} />)
   expect(screen.getByLabelText("At least").textContent).toContain("160")
   expect(screen.getByLabelText("At most").textContent).toContain("384")
-  rerender(<ExpertMode modes={modes} value="code" onChange={() => {}} />)
+  rerender(<ExpertMode modes={modes} value="code" onChange={() => {}} readsAll={false} onReadsAll={() => {}} />)
   expect(screen.queryByLabelText("At least")).toBeNull()
+})
+
+test("only a fixed list asks what the prompt is read with", () => {
+  const set = mock()
+  const form = (value: string, on: boolean) => <ExpertMode modes={modes} value={value} onChange={() => {}} readsAll={on} onReadsAll={set} />
+  const { rerender } = render(form("code", false))
+  const control = () => screen.queryByRole("switch", { name: "Read the prompt with all experts" })
+  expect(control()!.getAttribute("aria-checked")).toBe("false")
+  fireEvent.click(control()!)
+  expect(set).toHaveBeenCalledWith(true)
+  rerender(form("code", true))
+  expect(control()!.getAttribute("aria-checked")).toBe("true")
+  for (const other of ["full", "auto-256", "auto-128-512"]) {
+    rerender(form(other, true))
+    expect(control()).toBeNull()
+  }
 })
 
 test("adaptive K starts at 16 and shows its limit only when on", () => {

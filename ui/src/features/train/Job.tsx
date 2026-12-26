@@ -12,8 +12,10 @@ import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
+import { usePoll } from "@/lib/usePoll"
 import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits"
-import { canSetUp, cardsText, curve, fromText, hasRun, isSetup, leftText, loss, partsText, roundText, speedText, stepsMade, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
+import { canSetUp, cardsText, curve, fromText, hasRun, isList, isSetup, leftText, loss, partsText, roundText, speedText, stepsMade, timeLeft, VERB_WORDS, verbsOf, wayOf, answersText, listText, type Defaults, type JobDetail, type Verb } from "./domain"
+import { ListRun, NOTHING_DELETED } from "./ExpertList"
 import { Unready } from "./List"
 import { Way } from "@/features/script"
 import { AdvisorButton } from "./Advisor"
@@ -52,10 +54,10 @@ function JobPage({ id }: { id: string }) {
   }
   if (isSetup(job) || (asked && !job.pack && canSetUp(job.state))) return <SetupPage job={job} refresh={feed.refresh} />
   const ended = ["done", "stopped", "failed"].includes(job.state) && job.versions.length > 0
-  const run = <div key="run" id="run" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Run job={job} /></div>
+  const run = <div key="run" id="run" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden">{isList(job) ? <ListRun job={job} /> : <Run job={job} />}</div>
   const versions = <div key="versions" id="versions" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Versions job={job} refresh={feed.refresh} /></div>
   return (
-    <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Actions job={job} refresh={feed.refresh} />}>
+    <Page title={job.name} note={<JobState state={job.state} mode={job.mode} kind={job.kind} />} actions={<Actions job={job} refresh={feed.refresh} />}>
       <Back />
       {feed.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote></div> : null}
       {job.pack ? null : <BlocksWaiting job={job} refresh={feed.refresh} open />}
@@ -79,7 +81,7 @@ function SetupPage({ job, refresh }: { job: JobDetail; refresh(): void }) {
   return (
     <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<>
       {first ? <Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button> : null}
-      <AdvisorButton of="job" id={job.id} name={job.name} apply={canSetUp(job.state) ? takeOver(job, refresh) : undefined} />
+      {isList(job) ? null : <AdvisorButton of="job" id={job.id} name={job.name} apply={canSetUp(job.state) ? takeOver(job, refresh) : undefined} />}
     </>}>
       <Back job={first ? undefined : job} />
       <div className="mx-auto w-full max-w-220"><BlocksWaiting job={job} refresh={refresh} /></div>
@@ -92,7 +94,7 @@ function SetupPage({ job, refresh }: { job: JobDetail; refresh(): void }) {
 function DeleteJob({ job, onClose, act }: { job: JobDetail; onClose(): void; act(job: JobDetail, verb: Verb): Promise<boolean> }) {
   return (
     <Confirm open onOpenChange={(o) => { if (!o) onClose() }} title={`Delete ${job.name}?`} action="Delete job"
-      description={`Its data, checkpoints and versions are removed.${job.adapter ? ` The adapter ${job.adapter} stays in the library.` : ""}`}
+      description={`Its data, checkpoints and versions are removed.${job.adapter ? ` The adapter ${job.adapter} stays in the library.` : ""}${job.list ? " Its list is in use: remove the list first." : ""}`}
       onConfirm={async () => { await act(job, "delete") }} />
   )
 }
@@ -102,13 +104,17 @@ const takeOver = (job: JobDetail, refresh: () => void) => async (config: Record<
 /** A pack is trained again from its source, so a copy of its job is of no use. */
 const packVerbs = (job: JobDetail): Verb[] => [...(job.state === "ready" ? ["start" as const, "queue" as const] : []), ...verbsOf(job.state, job.mode).filter((v) => v !== "duplicate")]
 
+/** The answers that an expert list needs are written at night only, so it cannot start at once before they are there. */
+const listVerbs = (job: JobDetail): Verb[] => verbsOf(job.state, job.mode).filter((v) => v !== "start" || !job.data?.answers?.left)
+
 function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
+  const list = isList(job)
   const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null), navigate = useNavigate()
   return (
     <>
-      <AdvisorButton of="job" id={job.id} name={job.name} apply={!job.pack && canSetUp(job.state) ? takeOver(job, refresh) : undefined} />
-      {!job.pack && canSetUp(job.state) && job.state !== "preparing" ? <Button variant="primary" onClick={() => void navigate("?step=settings&from=base")}><IconRefresh />Train again</Button> : null}
-      {(job.pack ? packVerbs(job) : verbsOf(job.state, job.mode)).map((verb, i) => {
+      {list ? null : <AdvisorButton of="job" id={job.id} name={job.name} apply={!job.pack && canSetUp(job.state) ? takeOver(job, refresh) : undefined} />}
+      {!job.pack && canSetUp(job.state) && job.state !== "preparing" ? <Button variant="primary" onClick={() => void navigate("?step=settings&from=base")}><IconRefresh />{list ? "Measure again" : "Train again"}</Button> : null}
+      {(job.pack ? packVerbs(job) : list ? listVerbs(job) : verbsOf(job.state, job.mode)).map((verb, i) => {
         const Icon = ICONS[verb]
         return (
           <Button key={verb} variant={i === 0 && verb !== "duplicate" ? "primary" : verb === "delete" ? "ghost" : "secondary"} disabled={busy}
@@ -117,8 +123,8 @@ function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
           </Button>
         )
       })}
-      {asking === "stop" ? <Confirm open onOpenChange={(o) => { if (!o) setAsking(null) }} title={`Stop ${job.name}?`} action="Stop training"
-        description={job.pack ? "It ends here. The pack as it is now is kept, and you can put it into the library from here." : "It ends here. The best version so far is kept, and another run can go on from it."}
+      {asking === "stop" ? <Confirm open onOpenChange={(o) => { if (!o) setAsking(null) }} title={`Stop ${job.name}?`} action={list ? "Stop the run" : "Stop training"}
+        description={list ? "It ends here without a list. The answers that the model has written are kept for the next run." : job.pack ? "It ends here. The pack as it is now is kept, and you can put it into the library from here." : "It ends here. The best version so far is kept, and another run can go on from it."}
         onConfirm={async () => { await act(job, "stop") }} /> : null}
       {asking === "delete" ? <DeleteJob job={job} onClose={() => setAsking(null)} act={act} /> : null}
     </>
@@ -182,13 +188,15 @@ function Run({ job }: { job: JobDetail }) {
 
 function About({ job }: { job: JobDetail }) {
   const cfg = job.config, data = job.data
-  const settings: [string, string | number | undefined][] = [
+  const defaults = usePoll("train-defaults", async () => (await api.train.defaults()) as Defaults, { intervalMs: 600_000, active: isList(job) })
+  const settings: [string, string | number | undefined][] = isList(job) ? [["Chosen", listText(job.config as unknown as Record<string, unknown>, defaults.data?.list_settings)], ["Answers", answersText(data?.answers)]] : [
     ["Rank", cfg?.rank], ["Alpha", cfg?.alpha], ["Learning rate", cfg?.lr], ["Passes over the data", cfg?.epochs], ["Step limit", cfg?.max_steps],
     ["Longest example", cfg?.max_len ? `${int(cfg.max_len)} tokens` : undefined], ["Batch", cfg?.batch_tokens ? `${int(cfg.batch_tokens)} tokens` : undefined], ["Trains", partsText(job.plan?.parts)], ["Started from", cfg?.init_from ?? "the base model"],
   ]
   return (
     <Panel title="Goal" actions={job.adapter ? <Link to="/models/adapters" className="rounded-sm text-sm text-fg-2 underline underline-offset-3 hover:text-fg">Adapter {job.adapter}</Link> : null}>
       <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{job.about}</p>
+      {isList(job) ? <p className="mt-2 text-sm text-pretty text-fg-3">{NOTHING_DELETED}</p> : null}
       {data?.rows ? (
         <details className="mt-3 border-t border-line pt-1">
           <summary className="min-h-9 content-center font-medium text-fg-2">Data, {int(data.rows)} rows{fromText(data)}</summary>

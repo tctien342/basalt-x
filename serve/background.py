@@ -62,15 +62,16 @@ class Background:
         self.owners, self.ended = 0, float("-inf")
 
     @contextlib.contextmanager
-    def call(self, cancel: threading.Event, what: str = ""):
-        """One call, once one of the places is free (or `cancel` is set). A block inside a block of the same `cancel` is the same call."""
+    def call(self, cancel: threading.Event, what: str = "", places: threading.Semaphore | None = None):
+        """One call, once one of the places is free (or `cancel` is set). A block inside a block of the same `cancel` is the same call.
+        `places`: a task's own instead of the shared ones, for work at night."""
         around = next((c for c in self._all() if c.cancel is cancel), None)
         if around is not None:
             yield around
             return
-        call, place = Call(self, cancel, what), False
+        call, place, places = Call(self, cancel, what), False, places or self.places
         try:
-            while not cancel.is_set() and not (place := self.places.acquire(timeout=0.2)):
+            while not cancel.is_set() and not (place := places.acquire(timeout=0.2)):
                 pass
             with self.lock:
                 self.calls[call.id] = call
@@ -79,7 +80,7 @@ class Background:
             with self.lock:
                 self.calls.pop(call.id, None)
             if place:
-                self.places.release()
+                places.release()
 
     @contextlib.contextmanager
     def turn(self, cancel: threading.Event, what: str = ""):

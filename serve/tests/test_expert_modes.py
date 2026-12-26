@@ -70,6 +70,23 @@ class ExpertModes(unittest.TestCase):
         self.assertEqual(flags.experts_key({"_experts": "keep256:128:512", "adaptive_k": 14}), " expkeep=256:128:512 adaptk=14")
         self.assertEqual(flags.experts_key({"adaptive_k": 0}), "")
 
+    def test_a_list_for_the_reply_only(self):
+        self.assertEqual([flags.experts_key({"_experts": "ab", "expert_reads": v}) for v in (None, "list", "full")], [" experts=ab", " experts=ab", " experts=ab expreads=0"])
+        self.assertEqual(flags.experts_key({"_experts": "keep256", "expert_reads": "full"}), " expkeep=256")
+        self.assertEqual(flags.experts_key({"expert_reads": "full"}), "")
+        for good in (None, "list", "full"):
+            config.checked_sampling({"expert_reads": good})
+        for bad in ("all", "", 1, True, ["full"]):
+            with self.assertRaisesRegex(ValueError, "^expert_reads: "):
+                config.checked_sampling({"expert_reads": bad})
+        self.assertEqual(lora.alias_defaults("a", {"expert_mode": "code", "expert_reads": "full"}), (("expert_mode", "code"), ("expert_reads", "full")))
+        with self.assertRaisesRegex(lora.AdapterError, "expert_reads"):
+            lora.alias_defaults("a", {"expert_reads": "all"})
+        code = {"expert_mode": "code"}                          # a decision's answer is a row of the prompt
+        self.assertEqual(expert_modes.for_decision(code)["_experts"], self.lib.digest("code"))
+        self.assertEqual(expert_modes.for_decision({**code, "expert_reads": "list"})["_experts"], self.lib.digest("code"))
+        self.assertNotIn("_experts", expert_modes.for_decision({**code, "expert_reads": "full"}))
+
     def test_missed_q2_on_the_wire_and_in_a_request(self):
         self.assertEqual([flags.experts_key({"missed_q2": v}) for v in (None, "off", "drafts", "all")], ["", "", " q2miss=1", " q2miss=2"])
         self.assertEqual(flags.experts_key({"_experts": "ab", "adaptive_k": 14, "missed_q2": "all"}), " experts=ab adaptk=14 q2miss=2")
@@ -120,6 +137,32 @@ class ExpertModes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.lib.digest(name)
         self.assertIsNone(self.lib.digest("full"))
+
+    def test_a_jobs_list_is_saved_replaced_and_removed(self):
+        made = {"name": "Mine", "about": "", "source": "own data", "job": "t-1", "n_expert": 8, "layers": {"0": [0, 1], "1": [2]}}
+        for bad in ({"layers": {"0": [0]}}, {"layers": {"0": [0], "1": [9]}}, {"n_expert": 512}, {"job": None}):
+            with self.assertRaises(ValueError):
+                self.lib.save("mine", {**made, **bad})
+        for name in ("full", "auto-256", "Mine", "../x", "code"):               # code: a list that no job made
+            with self.assertRaises(ValueError):
+                self.lib.save(name, made)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["code.json", "daily.json", "writing.json"])
+        self.lib.save("mine", made)
+        first = self.lib.digest("mine")
+        self.lib.save("mine", {**made, "layers": {"0": [0, 3], "1": [2]}})
+        self.assertNotEqual(self.lib.digest("mine"), first)
+        self.lib.ready(self.lib.digest("mine"))
+        with self.assertRaises(ValueError):
+            self.lib.save("mine", {**made, "job": "t-2"})
+        with self.assertRaisesRegex(ValueError, "the alias coder"):
+            self.lib.remove("mine", ["the alias coder"])
+        with self.assertRaises(ValueError):
+            self.lib.remove("code", [])
+        self.lib.remove("mine", [])
+        with self.assertRaises(ValueError):
+            self.lib.digest("mine")
+        with self.assertRaises(KeyError):
+            self.lib.remove("mine", [])
 
     def test_the_engine_gets_a_list_once_and_again_after_a_restart(self):
         d = self.lib.digest("code")
@@ -196,7 +239,7 @@ class ExpertModes(unittest.TestCase):
         self.engine.gen = 2
         self.lib.ready(d)
         self.assertEqual(sum("PREDICTOR" in x for x in self.engine.said), 2)
-        self.assertNotIn("_experts", expert_modes.for_decision("auto-256"))
+        self.assertNotIn("_experts", expert_modes.for_decision({"expert_mode": "auto-256"}))
         self.assertFalse(expert_modes.listed("auto-256"))
         self.assertNotIn("auto-256", [c["value"] for c in expert_modes.choices()])
 

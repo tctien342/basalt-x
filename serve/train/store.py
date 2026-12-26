@@ -16,9 +16,10 @@ from contextlib import closing
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-# draft (no usable data yet) / preparing (importing) / ready / queued / running / pausing / paused / evaluating / done / stopped / failed
-STATES = ("draft", "preparing", "ready", "queued", "running", "pausing", "paused", "evaluating", "done", "stopped", "failed")
-ACTIVE = ("running", "pausing", "evaluating")       # the engine-or-cards states; a system-paused job counts too (`current`)
+# draft (no usable data yet) / preparing (importing) / ready / queued / answering (an expert list's job: the model writes the rows' answers) / running / pausing / paused /
+# evaluating / done / stopped / failed
+STATES = ("draft", "preparing", "ready", "queued", "answering", "running", "pausing", "paused", "evaluating", "done", "stopped", "failed")
+ACTIVE = ("answering", "running", "pausing", "evaluating")       # the engine-or-cards states; a system-paused job counts too (`current`)
 JOB_ID = re.compile(r"t-[0-9]{8}-[0-9a-f]{4}")
 VERSION = re.compile(r"v([1-9][0-9]*)")
 
@@ -94,6 +95,15 @@ def is_pack(job: dict) -> bool:
     return job["data"].get("source") == "knowledge"
 
 
+def is_list(job: dict) -> bool:
+    """A job that measures which experts the data use and makes a list of them (an expert mode); no weight is trained."""
+    return job.get("kind") == "experts"
+
+
+def is_lora(job: dict) -> bool:
+    return not is_pack(job) and not is_list(job)
+
+
 def read_json(path, default=None):
     try:
         with open(path, encoding="utf-8") as f:
@@ -158,7 +168,7 @@ class Store:
         return self.root / "jobs" / ident
 
     # -- jobs --
-    def create(self, name: str, about: str, data: dict, config: dict) -> dict:
+    def create(self, name: str, about: str, data: dict, config: dict, kind: str | None = None) -> dict:
         now = self.clock()
         with self.lock:
             while True:
@@ -168,7 +178,7 @@ class Store:
             job = {"id": ident, "name": name, "about": about, "state": "draft", "stage": "train", "mode": "now",
                    "hold": None, "why": "", "asap": False, "created": now, "updated": now, "data": data, "testset": [],
                    "config": config, "run": {"started": False}, "versions": [], "adapter": None, "busy": None,
-                   "progress": {}}
+                   "progress": {}, **({"kind": kind} if kind else {})}
             (self.folder(ident) / "data").mkdir(parents=True, exist_ok=True)
             self._put(job)
         return job
@@ -242,12 +252,12 @@ class Store:
 
     # -- versions --
     def version_dirs(self, ident: str) -> dict[int, Path]:
-        """{N: folder} of the versions a run exported: a whole PEFT folder `versions/vN`, or a knowledge pack's file in it."""
+        """{N: folder} of the versions a run exported: a whole PEFT folder `versions/vN`, a knowledge pack's file in it, or the expert lists with their report."""
         out = {}
         try:
             for d in (self.folder(ident) / "versions").iterdir():
                 m = VERSION.fullmatch(d.name)
-                if m and ((d / "pack.plepatch").is_file() or (d / "adapter_config.json").is_file() and (d / "adapter_model.safetensors").is_file()):
+                if m and ((d / "pack.plepatch").is_file() or (d / "report.json").is_file() and any(d.glob("experts-*.json")) or (d / "adapter_config.json").is_file() and (d / "adapter_model.safetensors").is_file()):
                     out[int(m.group(1))] = d
         except OSError:
             pass

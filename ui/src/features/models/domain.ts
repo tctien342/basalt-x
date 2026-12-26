@@ -48,7 +48,7 @@ export const modeRow = (modes: ExpertModeRow[] | undefined, mode: string) => mod
 /** Which tokens may use the 2-bit copy of an expert that no card holds and that weighs little. */
 export type MissedQ2 = "off" | "drafts" | "all"
 /** An alias's defaults that the Model tab has a control for. */
-export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "adaptive_k", "missed_q2", "prompt_mode"]
+export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode"]
 export interface ExpertModeRow { id: string; name: string; about: string; source: string; kept: number; of: number; fewest: number; most: number }
 
 export interface Adapter {
@@ -231,7 +231,7 @@ export type Section = "basics" | "model" | "adapters" | "instructions" | "skills
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
   if (/^(name|display|purpose|about|status)\b/.test(message)) return "basics"
-  if (/^(looped|defaults|quality_mode|expert_mode|adaptive_k|missed_q2|prompt_mode)\b/.test(message)) return "model"
+  if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode)\b/.test(message)) return "model"
   if (/^(notes|note_space)\b/.test(message)) return "notes"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"

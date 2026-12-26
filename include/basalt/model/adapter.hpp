@@ -634,8 +634,10 @@ public:
     }
     /// This slot's next rows (prompt and window) read the table with `set` over it; null: the stock table.
     virtual void set_ple_packs(std::shared_ptr<const void> set) { (void) set; }
-    /// Expert sets: this slot's next rows (prompt and window) pick among the experts of the set with this digest; 0: among all.
-    virtual Result set_expert_set(uint64_t digest) {
+    /// Expert sets: this slot's next rows (prompt and window) pick among the experts of the set with this digest; 0: among all. Without
+    /// `reads` the prompt's rows pick among all, and the set holds from the reply's first window on (`experts_step`).
+    virtual Result set_expert_set(uint64_t digest, bool reads) {
+        (void) reads;
         return digest == 0 ? Result{} : Result{Status::NotImplemented, "experts: this model has no expert sets"};
     }
     virtual bool has_expert_set(uint64_t digest) const { return digest == 0; }
@@ -656,7 +658,7 @@ public:
     virtual bool can_choose_experts(const ExpertsKept& kept) const { return kept.keep == 0; }
     /// How many experts this slot's rows used lately.
     struct ExpertsNow { float kept = 0, k = 0; };   ///< a layer may pick among; a row uses (0: not counted)
-    /// Before a window of this slot whose first row is at `pos`: every few tokens its list of experts follows what its rows ask for. True when `now` has news.
+    /// Before a reply's window of this slot (none that reads its prompt) whose first row is at `pos`: every few tokens its list of experts follows what its rows ask for. True when `now` has news.
     virtual bool experts_step(int64_t pos, ExpertsNow& now) { (void) pos; (void) now; return false; }
     /// Adaptive K: its following decode rows use as many experts as they need, at most 10, and at most `ceiling` in the last layers; 0: the model's own number.
     virtual bool can_adapt_k(int ceiling) const { return ceiling == 0; }

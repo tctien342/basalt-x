@@ -201,7 +201,7 @@ class Warm:
         v = svc.variants()[alias]
         adapters = [getattr(plan, "adapters", {}).get(n) for n in getattr(v, "adapters", ())]
         engine = getattr(svc.engine, "proc", None) or svc.engine
-        return ids, _hash(ids.body, id(engine), getattr(v, "lweights", None), getattr(v, "packs", None), adapters, *([mode] if (mode := dict(getattr(v, "defaults", ())).get("expert_mode")) else []))
+        return ids, _hash(ids.body, id(engine), getattr(v, "lweights", None), getattr(v, "packs", None), adapters, *(d for k, d in getattr(v, "defaults", ()) if k in ("expert_mode", "expert_reads")))
 
     def round(self) -> int:
         """Read what is missing or changed, one entry after the other; how many were read."""

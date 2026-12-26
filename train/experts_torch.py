@@ -4,6 +4,7 @@ An experts object has two calls, both without autograd. The tokens come in parts
 
     forward(layer, ids [T, k], weights [T, k], x [T, n_embd], then) -> y [T, n_embd]
     backward(layer, ids, weights, x, g_y, then) -> (g_x [T, n_embd], g_weights [T, k])
+    norms(layer, ids, weights, x, then) -> (y as `forward`, the length of each pick's own output before its weight [T, k])
 
 `then`: the layer of the call after this one, for an object that reads ahead (-1: not known).
 
@@ -25,6 +26,18 @@ def together(call, *lists) -> list[tuple]:
     home, sizes = lists[0][0].device, [len(t) for t in lists[0]]
     out = call(*(torch.cat([t.to(home) for t in ts]) for ts in lists))
     return [[t.to(p.device) for t, p in zip(ts.split(sizes), lists[0])] for ts in out]
+
+
+def by_pick(forward, rows: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """`norms` by way of `forward(ids, weights, x)`: each pick goes in as a row of its own with weight 1, so what comes back is the expert's own
+    output. At most `rows` a call, in the experts' order: what one call streams to a card, the next ones do not need again."""
+    k, flat = ids.shape[1], ids.reshape(-1)
+    y, size, w = torch.zeros(x.shape, device=x.device), torch.empty(len(flat), device=x.device), weights.float().reshape(-1, 1)
+    for at in torch.argsort(flat, stable=True).split(rows):
+        out = forward(flat[at][:, None], torch.ones(len(at), 1, device=x.device), x[at // k].float())
+        size[at] = torch.linalg.vector_norm(out, dim=-1)
+        y.index_add_(0, at // k, out.mul_(w[at]))
+    return y.to(x.dtype), size.view(ids.shape)
 
 
 class TorchExperts:
@@ -102,6 +115,10 @@ class TorchExperts:
     @torch.no_grad()
     def backward(self, layer: int, ids: list, weights: list, x: list, g_y: list, then: int = -1) -> list:
         return together(lambda *a: self._backward(layer, *a), ids, weights, x, g_y)
+
+    @torch.no_grad()
+    def norms(self, layer: int, ids: list, weights: list, x: list, then: int = -1) -> list:
+        return together(lambda *a: by_pick(lambda *one: self._forward(layer, *one), self.max_rows, *a), ids, weights, x)
 
     def _forward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         y = torch.zeros_like(x, dtype=torch.float32)

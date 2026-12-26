@@ -5,7 +5,7 @@ import { keepBounds, modeRow, type ExpertModeRow, type MissedQ2 } from "./domain
 const STEPS = Array.from({ length: 13 }, (_, i) => 128 + 32 * i)
 
 /** Which experts an alias's router picks among: the whole model, a list the server has, or its own choice for each message. */
-export function ExpertMode({ modes, value, onChange }: { modes: ExpertModeRow[]; value: string; onChange(id: string): void }) {
+export function ExpertMode({ modes, value, onChange, readsAll, onReadsAll }: { modes: ExpertModeRow[]; value: string; onChange(id: string): void; readsAll: boolean; onReadsAll(on: boolean): void }) {
   const now = modeRow(modes, value), total = now?.of ?? 0, bounds = keepBounds(value)
   const amount = (n: number) => ({ value: String(n), title: String(n), about: n === 512 ? "All of them" : `${Math.round(n / 5.12)}% of a layer` })
   return (
@@ -21,6 +21,12 @@ export function ExpertMode({ modes, value, onChange }: { modes: ExpertModeRow[];
           ]} />
         )}
       </Field>
+      {value !== "full" && !value.startsWith("auto-") ? (
+        <label className="flex items-start gap-3 sm:col-span-2">
+          <Switch label="Read the prompt with all experts" checked={readsAll} onCheckedChange={onReadsAll} />
+          <span>Read the prompt with all experts<span className="block text-sm text-fg-3">Better answers on knowledge and in Vietnamese. Long prompts are read more slowly.</span></span>
+        </label>
+      ) : null}
       {bounds ? <>
         <Field label="At least" hint="Fewer is faster. Under 192, answers in a language other than the prompt's suffer first.">
           {(c) => <Select {...c} className="w-full" value={String(bounds[0])} onChange={(n) => onChange(`auto-${n}-${bounds[1]}`)} options={STEPS.filter((n) => n < bounds[1]).map(amount)} />}
