@@ -74,7 +74,7 @@ def _vector_text(title: str, heading: str, said: str) -> str:
 
 
 class Index:
-    """`embed(texts)` -> (unit vectors, the model's id), raising while the engine cannot; None: words only. `busy()`: why the engine is not free for the passages' vectors now, or None.
+    """`embed(texts, passages=False)` -> (unit vectors, the model's id), raising while the engine cannot; None: words only. `busy()`: why the engine is not free for the passages' vectors now, or None.
     `space()`: the id `embed` would name now, or None while that is not known."""
 
     def __init__(self, store, clock=time.time, embed=None, busy=lambda: None, space=lambda: None):
@@ -150,7 +150,7 @@ class Index:
                 return True
             try:
                 said = [r["lead"] + self.store.text(r["source"], r["sha"])[r["start"]:r["stop"]] for r in rows]
-                got, model = self.embed([_vector_text(r["title"], r["heading"], s) for r, s in zip(rows, said)])
+                got, model = self.embed([_vector_text(r["title"], r["heading"], s) for r, s in zip(rows, said)], passages=True)
                 got = [_packed(v) for v in got]
             except KeyError:                            # the page changed just now
                 self.wake.set()

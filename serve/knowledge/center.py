@@ -387,11 +387,11 @@ class KnowledgeCenter:
         svc = self.writer.train.svc
         return bool(getattr(svc.engine, "batch", 0)) and svc.loaded() and getattr(svc.engine, "asleep", False) is not True
 
-    def _embed(self, texts: list[str]):
-        """The vectors of passages or questions, in one call of the engine as far as it takes them together; it never wakes the model."""
+    def _embed(self, texts: list[str], passages: bool = False):
+        """The vectors of questions, or of `passages`: those in one call of the engine as far as it takes them together, in performance mode. It never wakes the model."""
         if not self._awake():
             raise RuntimeError("the model is not awake")
-        return self.writer.train.svc.notes_embed(texts, VECTOR_LAYER, "mean", rows=4096)
+        return self.writer.train.svc.notes_embed(texts, VECTOR_LAYER, "mean", **({"rows": 4096, "performance": True} if passages else {}))
 
     def _space(self) -> str | None:
         """The model id `_embed` would name now; None while the model is not awake."""

@@ -177,7 +177,7 @@ class Vectors(Sources):
         self.enterContext(mock.patch.object(index, "GROUP", 2))
         self.busy, self.asked = None, []
 
-        def embed(texts):
+        def embed(texts, passages=False):
             self.asked.append(list(texts))
             return meaning(texts)
         self.index.embed, self.index.busy = embed, lambda: self.busy
@@ -225,7 +225,7 @@ class Vectors(Sources):
     def test_one_text_that_cannot_does_not_keep_the_others(self):
         good = self.index.embed
 
-        def embed(texts):
+        def embed(texts, passages=False):
             if any("debug registers" in t for t in texts):
                 raise ValueError("degenerate vector")
             return good(texts)
@@ -244,6 +244,16 @@ class Vectors(Sources):
         self.index.embed = mock.Mock(side_effect=ValueError("no text"))
         self.assertFalse(self.fill())                 # left out, and not asked for again and again
         self.assertEqual(self.state()["passages"] - self.state()["vectors"], 1)
+
+    def test_passages_go_together_in_performance_mode_and_questions_do_not(self):
+        with mock.patch.object(self.know, "_awake", return_value=True), mock.patch.object(self.svc, "notes_embed", side_effect=lambda texts, *a, **k: meaning(texts)) as asked:
+            self.index.embed = self.know._embed
+            self.fill()
+            self.assertTrue(asked.call_args_list)
+            self.assertTrue(all(c == mock.call(mock.ANY, kc.VECTOR_LAYER, "mean", rows=4096, performance=True) for c in asked.call_args_list))
+            asked.reset_mock()
+            self.assertEqual(self.know.search({"query": "seats"})["how"], "words+meaning")
+            asked.assert_called_once_with(["seats"], kc.VECTOR_LAYER, "mean")
 
     def test_when_the_engine_is_free(self):
         runner = self.center.runner
