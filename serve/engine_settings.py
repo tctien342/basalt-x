@@ -2,7 +2,7 @@
 chat agent's) and the expert matrix (`GET /v1/engine/experts`).
 
 Engine settings are the engine's own table (its `SET` lines, src/program/serve/settings.hpp), the bridge's own are the
-nightly dream's schedule, and the engine's start words are listed beside them for information (`hot: false`). Accepted
+nightly dream's schedule and the alias that decides when a decision names none, and the engine's start words are listed beside them for information (`hot: false`). Accepted
 changes are kept in `<config>.settings.json` (beside the totals file) and applied again after every start of the engine
 or the server, those of the conversation cache already in the start line; the config file is never written."""
 from __future__ import annotations
@@ -30,7 +30,9 @@ START_GROUPS = {
     "kv": "cache", "kv-pool-cells": "cache", "kv-resident": "cache", "prompt-cache": "cache", "lora-r-cap": "lora",
     "lora-arena-mib": "lora",
 }
-BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min")
+BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min", "decision-alias")
+DECISION_KEY = "decision-alias"         # the one setting whose value is a name; it is read where it is needed (Service.decision_choice)
+BUILT_IN = "built-in"                   # its default: the config's default arm
 # Stored values that the engine starts with, and the table's limits for them (src/program/serve/settings.cpp): it opens its
 # caches before the first `SET` and evicts down to what the start line says, and it fills the 2-bit copies of `q2-cache-gib`. Not the other keys: a start value is the most
 # that mtp-max-t, target-k-thinking-num and adapt-swaps can be set to until the next start.
@@ -56,7 +58,7 @@ def _number(v) -> bool:
 
 
 def _text(v) -> str:
-    return str(int(v)) if v == int(v) else f"{v:.6g}"
+    return v if isinstance(v, str) else str(int(v)) if v == int(v) else f"{v:.6g}"
 
 
 def _row(key: str, group: str, label: str, help: str, value, default, **more) -> dict:
@@ -116,6 +118,20 @@ def _clock(hours: float) -> dt.time:
     return dt.time(minutes // 60 % 24, minutes % 60)
 
 
+def _decision_row(svc) -> dict:
+    """Which alias decides: the arms of the config, then every listed alias that is served."""
+    name, why = svc.decision_choice()
+    arms = [a for a in svc.decisions.arms if a != svc.decisions.default]
+    names = [n for n, v in svc.decision_aliases().items() if not v.hidden and v.refused is None]
+    return _row(DECISION_KEY, "cpu", "Who makes quick decisions",
+                "The alias that makes the decisions that name none, with its adapters and its list of experts; not with its instructions, "
+                f"notes or tools. {BUILT_IN} is the config's own. The checks of web pages and of the agent's changes are such decisions, "
+                "and their limits were set with the built-in one.",
+                name or BUILT_IN, BUILT_IN, type="choice", source="bridge",
+                choices=list(dict.fromkeys([BUILT_IN, *arms, *names, *([name] if name else [])])),
+                note=f"{name} cannot decide now ({why}): the built-in one does" if why else "")
+
+
 def _set_dream(dream, key: str, value) -> None:
     if key == "notes-dream-idle-min":
         dream.idle_min = value
@@ -135,12 +151,12 @@ class EngineSettings:
         self.matrix_lock, self.matrix = threading.Lock(), None     # the last expert matrix: (when, it)
 
     def _load(self) -> dict:
-        """The overrides file: numbers only (they go into engine lines). A missing or broken one is empty."""
+        """The overrides file: numbers only (they go into engine lines), but for DECISION_KEY. A missing or broken one is empty."""
         if not self.path:
             return {}
         try:
             data = json.loads(Path(self.path).read_text(encoding="utf-8"))
-            return {k: v for k, v in data.items() if KEY.fullmatch(k) and _number(v)}
+            return {k: v for k, v in data.items() if KEY.fullmatch(k) and (isinstance(v, str) if k == DECISION_KEY else _number(v))}
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, AttributeError) as e:
@@ -165,9 +181,9 @@ class EngineSettings:
 
     def _bridge_rows(self, svc) -> list[dict]:
         dream = getattr(svc, "dream", None)
+        rows = [_decision_row(svc)] if getattr(svc, "decisions", None) is not None else []
         if dream is None:
-            return []
-        rows = []
+            return rows
         for key, label, help, value, more in (
                 ("notes-dream-start", "Dream window start",
                  f"When the nightly note tidy-up may start ({dream.tz}). A wider window gives it more chances to run.",
@@ -187,7 +203,7 @@ class EngineSettings:
         with self.lock:
             rows = {r["key"] for r in self._bridge_rows(svc)}     # remembers the config's values first
             for key in BRIDGE_KEYS:
-                if key not in self.stored:
+                if key not in self.stored or key == DECISION_KEY:
                     continue
                 if key in rows:
                     _set_dream(svc.dream, key, self.stored[key])
@@ -300,6 +316,10 @@ class EngineSettings:
             raise ValueError("needs a restart")
         if value is None:
             return row["default"]
+        if row["key"] == DECISION_KEY:
+            if value not in row["choices"]:
+                raise ValueError("expects one of " + ", ".join(row["choices"]))
+            return value
         if not _number(value):
             raise ValueError("expects a number")
         if row["type"] == "int" and value != int(value):
@@ -312,6 +332,8 @@ class EngineSettings:
         return value if row["type"] == "float" else int(value)
 
     def _set(self, svcs, row: dict, value) -> None:
+        if row["key"] == DECISION_KEY:
+            return                      # what is stored is what counts
         if row["source"] == "bridge":
             _set_dream(svcs[0].dream, row["key"], value)
             return

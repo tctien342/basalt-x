@@ -85,7 +85,7 @@ class Calibration:
 @dataclass(frozen=True)
 class Arm:
     name: str
-    alias: str                          # the model alias that runs it (its adapters and KV namespace)
+    alias: str                          # the model alias that runs it (its adapters, knowledge packs, expert list and KV namespace)
     calibration: Calibration
     calibrated: bool                    # the config gave a calibration block
 
@@ -181,9 +181,11 @@ class Decisions:
         self.gate = Gate(max_slots, max_slots)         # as many may wait as are in flight
         self._tokens = None
         self._lock = threading.Lock()
+        self._warned = None
 
-    def arm(self, model) -> Arm:
-        """The arm a request's `model` names: an arm name or its alias; none means the default."""
+    def arm(self, model, aliases=()) -> Arm:
+        """What a request's `model` names: an arm, by its name or its alias, else one of the model entry's `aliases`, which
+        decides without a calibration; none means the default arm."""
         if model is None:
             return self.arms[self.default]
         if not isinstance(model, str):
@@ -193,7 +195,17 @@ class Decisions:
         for arm in self.arms.values():
             if arm.alias == model:
                 return arm
-        raise ValueError(f"model: unknown decision model {model!r}; use one of {', '.join(self.arms)}")
+        if model in aliases:
+            return Arm(model, model, Calibration(), False)
+        raise ValueError(f"model: unknown decision model {model!r}; use one of {', '.join(dict.fromkeys([*self.arms, *aliases]))}")
+
+    def fell_back(self, name: str, why: str | None) -> None:
+        """Log once that the chosen alias `name` cannot decide and the default arm does; `why` None: it can (again)."""
+        now = (name, why) if why else None
+        if now is not None and now != self._warned:
+            print(f"[server] warning: decisions: {name!r} is chosen for them but cannot decide ({why}); "
+                  f"{self.default!r} does", flush=True)
+        self._warned = now
 
     def tokens(self, tok) -> Tokens:
         with self._lock:
