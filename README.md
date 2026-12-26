@@ -5,21 +5,60 @@ on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the integra
 (Arm64, sm_121), with what does not fit in VRAM
 (the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs. Website: [basaltllm.com](https://basaltllm.com).
 
-<p align="center"><img src="docs/img/basalt-x-console.webp" alt="The Basalt-X web console: the experts as a glass matrix with a wave for each generating slot, slots, speed, cards and memory" width="960"></p>
+<p align="center"><img src="docs/img/basalt-x-console.webp" alt="The Basalt-X web console: the experts as a pipe of glass blocks over the n-gram table, with the slots at work, speed, cards and memory" width="960"></p>
 
 ## Basalt-X
 
-This is **Basalt-X**, a fork of [Basalt](https://github.com/jesdga95/basalt) tuned for one machine: two RTX 5060 Ti (16 GB each, no
-direct link between them) and system RAM, serving Qwen4-35B-A3B to several agents at once. What it adds:
+This is **Basalt-X**, a non-commercial, open-source fork of [Basalt](https://github.com/jesdga95/basalt) tuned for one machine: two RTX 5060 Ti (16 GB each, no
+direct link between them), two Xeon E5-2683 v4 and 256 GB of DDR4. It serves **Qwen3.8-Flash-Next** (IQ4_XS) to several agents at once: five conversations and one
+slot for the server's own work, up to 512K tokens each. On this machine one conversation writes 61 to 82 tokens/s, four together 116 to 133, and a prompt of 26,000 tokens
+is read at 1,830 tokens/s (25 December 2026).
 
-- **Four conversations at a time**, up to 512K tokens each, over one shared KV pool. A conversation can fork from another one's
-  slot, pictures included, and long prompts are read on both cards.
-- **A conversation cache in RAM and on disk**, so an agent that comes back does not read its prompt again.
-- **Aliases over one base model:** LoRA adapters loaded when first used, mixed with a weight each, with instructions and skills of
-  their own.
-- **Notes for agents:** kept by project, checked by a curator before they are stored and tidied once a night.
-- **[The web console](docs/console.md)** in the picture: live state, request reader, notes, aliases, chat and engine settings. Its
-  source is in [`ui/`](ui/README.md).
+What it adds to Basalt (compared with upstream's `main` of 26 December 2026):
+
+**Speed and memory**
+
+- **Two processors as one:** the experts in RAM are shared out over both NUMA nodes, with faster AVX2 kernels for the low-bit formats.
+- **2-bit copies of missed experts** in RAM, for an alias or for short prompts; their size can be changed while the engine runs.
+- **Quality and Performance modes** for the whole engine, an alias or one request.
+- **Conversations forked:** a new one goes on from what another slot has read, pictures included, and an alias's instructions are read ahead,
+  so a new session does not wait for them.
+- **The server's own work gives way:** notes, facts and tests pause in the middle of a sentence for a request and go on afterwards.
+
+**How the model thinks**
+
+- **Expert lists:** an alias uses only a part of each layer's experts, by a fixed list, a list made from your own texts, or one chosen for each prompt. *Adaptive K* changes how many
+  experts a single token uses; at maximum effort, thinking uses more of them.
+- **Looped Flash-Next:** the middle of the model runs a second time while it thinks.
+- **Thinking templates** and a studio to try them side by side. With several on an alias, the model picks the one that fits the message.
+- **Decisions:** a fast answer to a multiple-choice question with a probability for each choice, for clients and for the server's own checks.
+- **A loop guard** that ends a reply which only repeats itself.
+
+**Aliases:** one loaded model under many names, each with its own adapters and weights, instructions, skills, tools, notes, knowledge, expert list and thinking. They are made
+and changed on the page without a restart.
+
+**What the model knows**
+
+- **[Knowledge](serve/knowledge/README.md):** give it a link (a documentation site, a GitHub folder, a dataset) or files. Sources are read side by side, checked again by themselves, and searched by the model by word and by
+  meaning, with a second look at the best passages; a question in one language finds text in another.
+- **Knowledge packs:** facts trained into the model's n-gram table (PLE), one pack for each source, switched on and off for each alias.
+- **Notes for agents:** global, by project or an alias's own, checked by a curator before they are stored and tidied at night.
+
+**[Training](train/README.md) on the same two cards**
+
+- LoRA adapters and knowledge packs from Hugging Face datasets or your own files, now or in a night queue. A pack can train on one card while the engine serves with the other.
+- Data is prepared by ready-made blocks or your own Python, and each result is tested before it goes live.
+
+**Tools**
+
+- **Run by the server while the model writes:** web search, reading pages and YouTube transcripts, zooming into a picture, looking up notes and knowledge, and your own tools in Python that can keep state.
+- **Text from outside is checked** for instructions that try to steer the model before it reads it.
+- **A helper model** on another machine can take over the small jobs, and an advisor can review training data.
+
+**[The web console](docs/console.md)** in the picture, rewritten in React ([`ui/`](ui/README.md)): a live 3D view of the experts, cards, training and indexing; a reader for each request, kept for days; and a chat
+whose agent can work the whole console, with your approval.
+
+> The console has no password, and its *Tools* page can run commands as a low-privilege user. Keep the server on a network you trust.
 
 The rest of this page is upstream's.
 

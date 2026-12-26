@@ -29,6 +29,8 @@ One screen from 1024 px on; the panels scroll, the page does not.
   - *A pack beside the running engine* (servers that send `runner.card`): the experts of card 1 leave the pipe for a deck over the table while
     the card is lent, and come back with it. While a chat has both cards the training is paused and the line says when it goes on.
   - How a training ended stays for 12 seconds on a page that was open: done, stopped, or failed and why.
+- **Indexing.** While the engine makes the search vectors of a knowledge source, sheets of text fly into the first third of the layers, as deep as it computes for them, and the results
+  gather as a ring around the table, lit as far as the source is done. The status says how many passages are made and how fast; a request goes first and the picture fades.
 - **A slot with the badge *Background*** does the server's own work (facts, tests, notes) and names it. It pauses at once when you ask something, and gives its slot up when all are taken; it is not counted as waiting.
 - **Slots, Speed, Processing devices, Experts, Memory, Last requests.** Speed has a line for all slots and one for each. A slot's reading speed is worked
   out in the page from the progress marks, and corrected when the read ends and the engine says how much came from the cache.
@@ -46,7 +48,9 @@ One screen from 1024 px on; the panels scroll, the page does not.
 
 - **Requests:** running and recent requests with a reader (messages, tools, raw request, response, timings) and the server log.
 - **Notes:** the agents' notes by project, kind and tag, a question in plain words (**Ask**), the inbox of the curator, which preferences the model follows (it asks before one written by a model counts), history and undo, and the nightly dream.
+- **Thinking studio:** write a thinking template and run it beside the plain model on the same question; several can be given to an alias, and the model picks one for each message.
 - **Models:** aliases (adapters and their weights, instructions, skills, whether they use the notes, what the model reads before your message with its tokens, a test prompt) and the adapter and skill libraries. An adapter is marked testing or live and has a short description, written by the base model from its model card and editable. On the new-alias form, **Auto generate** takes a description of what you want and has the base model put a testing alias together and try it. *Training* makes an adapter from examples on this machine, now or in the night queue: follow its loss and read the test of each version before publishing it.
+  *Knowledge* holds the sources: a link or files, how far each is read and indexed, which aliases look it up, whether a pack is trained from it, and a search to try.
 - **Tools:** what the server runs itself while a model writes: the built-in tools and your own, written in Python. Each is switched on or off for all, and on or off by default for aliases; an alias can differ from that (Models, section *Tools*).
   A tool of your own runs in the sandbox (no network, no files) or as a *System command line* tool, which may run the machine's programs as a low-privilege user. The page has no password: anyone who can open it can run commands as that user.
   To make one, say what it should do and the assistant writes it, or begin with one that works. Try it before you save it; when a try fails, the assistant can repair it. Then switch it on for the aliases that should have it.
