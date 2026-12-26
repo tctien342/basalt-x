@@ -16,7 +16,7 @@ import { useOpenPage } from "@/features/script/open"
 import { int } from "@/lib/format"
 import { deleteAtOnce, DeleteUsed, duplicate, saveTemplate } from "./actions"
 import { PhaseMark, ShareBar } from "./Bar"
-import { addPhase, bodyOf, budget, draftOf, dropPhase, EMPTY, freeName, movePhase, nameFrom, PHASES_MAX, problems, SAFETY, SAFETY_KEYS, sameDraft, setShare, TEXT_MAX, times, type Draft, type Problems, type Row, type ThinkData } from "./domain"
+import { addPhase, bodyOf, budget, draftOf, dropPhase, EMPTY, freeName, movePhase, nameFrom, PHASES_MAX, problems, SAFETY, SAFETY_KEYS, sameDraft, setShare, TEXT_MAX, times, type Draft, type Problems, type Row, type ThinkData, TARGET, withTarget } from "./domain"
 import { keepDraft, useDrafts } from "./drafts"
 import { templateLink, type Put } from "./feed"
 import { Num } from "./Num"
@@ -87,7 +87,7 @@ function Form({ name, row, data, put }: { name: string; row?: Row; data: ThinkDa
           ) : null}
           <Panel title="Phases" note="What to think about, and how long">
             <ShareBar phases={draft.phases} target={draft.target} onChange={(phases) => set({ phases })} />
-            <Dial target={draft.target} usual={row?.stats?.thinking_tokens_median ?? null} error={said("target_tokens")} onChange={(target) => set({ target })} />
+            <Dial target={draft.target} usual={row?.stats?.thinking_tokens_median ?? null} error={said("target_tokens")} onChange={(target) => set(withTarget(draft, target))} />
             <Headings draft={draft} set={set} said={said} />
           </Panel>
           <Panel title="About it">
@@ -124,10 +124,10 @@ function Form({ name, row, data, put }: { name: string; row?: Row; data: ThinkDa
 type Part = { draft: Draft; set(to: Partial<Draft>): void; said(at: string): string | undefined }
 
 /** Even steps for the eye: the slider goes by the logarithm, and takes round numbers. */
-const LOW = 100, HIGH = 8000, STEPS = 200
+const LOW = 100, HIGH = TARGET.max, STEPS = 280
 const toPos = (v: number) => Math.round((Math.log(Math.min(HIGH, Math.max(LOW, v)) / LOW) / Math.log(HIGH / LOW)) * STEPS)
-const fromPos = (p: number) => { const v = LOW * (HIGH / LOW) ** (p / STEPS), to = v < 500 ? 10 : v < 2000 ? 50 : 100; return Math.round(v / to) * to }
-const TICKS = [100, 250, 500, 1000, 2000, 4000, 8000]
+const fromPos = (p: number) => { const v = LOW * (HIGH / LOW) ** (p / STEPS), to = v < 500 ? 10 : v < 2000 ? 50 : v < 8000 ? 100 : v < 32_000 ? 500 : 1000; return Math.round(v / to) * to }
+const TICKS = [100, 250, 500, 1000, 2000, 4000, 8000, 16_000, 32_000, 64_000]
 
 function Dial({ target, usual, error, onChange }: { target: number; usual: number | null; error?: string; onChange(v: number): void }) {
   return (

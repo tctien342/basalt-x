@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { addPhase, bodyOf, change, draftOf, dropPhase, EMPTY, freeName, median, moveBorder, movePhase, nameFrom, phase, problems, sameDraft, setShare, type PhaseDraft } from "../domain"
+import { addPhase, bodyOf, change, draftOf, dropPhase, EMPTY, freeName, median, moveBorder, movePhase, nameFrom, phase, problems, sameDraft, setShare, type PhaseDraft, withTarget } from "../domain"
 import { row } from "../../../../dev/think-server"
 
 const shares = (p: PhaseDraft[]) => p.map((x) => x.share), sum = (p: PhaseDraft[]) => Math.round(shares(p).reduce((a, b) => a + b, 0) * 1000) / 1000
@@ -49,4 +49,11 @@ test("names and figures", () => {
   expect(freeName("x".repeat(40), ["x".repeat(40)]).length).toBeLessThanOrEqual(40)
   expect([median([3, null, 1, 2]), median([4, 1]), median([null])]).toEqual([2, 2.5, null])
   expect([change(200, 150), change(100, 100), change(null, 1), change(100, 110)]).toEqual(["−25%", "the same", "", "+10%"])
+})
+
+test("a target up to 64K takes the end of the thinking with it, and back", () => {
+  const d = { ...EMPTY(), title: "A", name: "a", target: 1500, total_cap: 3000 }, far = withTarget(d, 64_000)
+  expect([withTarget(d, 2000).total_cap, far.total_cap, withTarget(far, 20_000).total_cap, withTarget(far, 900).total_cap]).toEqual([3000, 128_000, 40_000, 16_000])
+  expect(problems(far)).toEqual({})
+  expect(Object.keys(problems({ ...far, target: 64_001 }))).toEqual(["target_tokens"])
 })

@@ -10,7 +10,7 @@ import { ADVISES, ADVISOR, doer, HELPER, helperText, place, type HelperState } f
 import { count, doneBy, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
 import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { checkText, CODE, costText, countsText, fitted, freeId, isTried, RETURNS, sent, takesMany, type Block, type Draft, type Place, type Ready, type ReadyBlock } from "@/features/script/domain"
-import { bodyOf as templateBody, change as moved, draftOf as templateDraft, EMPTY as newTemplate, median, nameFrom, namesOf, phase, PHASES_MAX, problems as templateProblems, sameDraft as sameTemplate, templateOf, valueOf, type Draft as Template, type Row as TemplateRow, type ThinkData } from "@/features/thinking/domain"
+import { bodyOf as templateBody, change as moved, draftOf as templateDraft, EMPTY as newTemplate, median, nameFrom, namesOf, phase, PHASES_MAX, problems as templateProblems, sameDraft as sameTemplate, templateOf, valueOf, withTarget, type Draft as Template, type Row as TemplateRow, type ThinkData } from "@/features/thinking/domain"
 import { isRunning, startRun, type Side } from "@/features/thinking/runs"
 import { insertsOf, type Reply as ThoughtReply } from "@/features/thinking/stream"
 import { changed, changeFields, openPage, samePlace, type OpenTool } from "@/features/script/open"
@@ -123,7 +123,7 @@ const ALIAS: Obj = {
   thinking_template: S("name of the thinking template that leads its replies (thinking_list has them), or 2 to 8 names with commas between: then the engine picks one for each message, or none. Empty string: none. Its other defaults stay"),
 }
 const PHASES: Obj = { type: "array", description: "the whole list, 1 to 6 (2 to 4 are best), with shares that sum to 1", items: { type: "object", properties: { text: S("the heading"), share: { type: "number" } }, required: ["text", "share"] } }
-const TARGET_TOKENS: Obj = { type: "integer", description: "tokens of thinking to aim for, over all phases" }
+const TARGET_TOKENS: Obj = { type: "integer", description: "tokens of thinking to aim for, over all phases: 50 to 64000" }
 const ADAPTER_ID = S("adapter id, as list_adapters names it")
 const STRENGTH = { type: "number", minimum: 0, maximum: 4, description: "default strength: what an alias uses when it names no weight of its own" }
 const ABOUT = { type: "string", maxLength: 500, description: "what the adapter is for, in your own words" }
@@ -1035,10 +1035,10 @@ const thinkingRead: Run = async (a, { signal }) => {
 }
 /** The template with what a call changes in it, or what is wrong with the call. */
 function changedTemplate(from: Template, a: Obj): Template | string {
-  const to = { ...from }
+  let to = { ...from }
   if (typeof a.title === "string") to.title = a.title
   if (typeof a.about === "string") to.about = a.about
-  if (a.target_tokens !== undefined) to.target = Number(a.target_tokens)
+  if (a.target_tokens !== undefined) to = withTarget(to, Number(a.target_tokens))
   if (a.phases !== undefined) {
     const list = Array.isArray(a.phases) ? a.phases.filter(isObj).map((p) => phase(String(p.text ?? ""), Number(p.share))) : []
     if (!list.length || list.length > PHASES_MAX) return `phases: a list of 1 to ${PHASES_MAX}, each {text, share}`

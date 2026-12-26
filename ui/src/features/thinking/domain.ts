@@ -25,7 +25,7 @@ export interface PhaseDraft extends Phase { id: number }
 export interface Draft { name: string; title: string; about: string; target: number; phases: PhaseDraft[]; max_defers: number; total_cap: number; cap_grace: number }
 
 export const PHASES_MAX = 6, TEXT_MAX = 200, LEAST = 0.02
-export const TARGET = { min: 50, max: 100_000 }
+export const TARGET = { min: 50, max: 64_000 }
 /** What the server takes when a template leaves these out. */
 export const SAFETY = { max_defers: 3, total_cap: 16_000, cap_grace: 1000 }
 
@@ -81,6 +81,11 @@ export function movePhase(phases: PhaseDraft[], from: number, to: number): Phase
   const out = [...phases], [one] = out.splice(from, 1)
   out.splice(to, 0, one)
   return out
+}
+/** Another target. The end of the thinking lies above it: a target that reaches it moves it to twice the target, and back with it. */
+export function withTarget<D extends Draft>(d: D, target: number): D {
+  const follows = d.total_cap > SAFETY.total_cap && d.total_cap === 2 * d.target
+  return { ...d, target, total_cap: follows || target >= d.total_cap ? Math.max(SAFETY.total_cap, 2 * target) : d.total_cap }
 }
 export const budget = (target: number, share: number): number => Math.round(target * share)
 
