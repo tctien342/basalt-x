@@ -94,6 +94,7 @@ Flow Request::parse() {
     req_loop_mode = req_loop_phase = 0;
     req_loop_close = req_loop_tool = -1;
     req_think_wide = -1;
+    req_think_hold = ThinkHold{};
     quality = QualityRows{};
     quality.mode = -1;   // (absent: the engine's own setting)
     auto req_script_filter = runtime_.o.script_filter;
@@ -193,6 +194,12 @@ Flow Request::parse() {
             else if (key == "qmode") { const int m = std::atoi(tok.c_str() + eq + 1); quality.mode = m < 0 ? 3 : m; }   // (3: refused below)
             else if (key == "qcall") std::sscanf(tok.c_str() + eq + 1, "%d,%d", &quality.call_open, &quality.call_close);
             else if (key == "think_wide") req_think_wide = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "think_hold") {
+                if (!ThinkHold::parse(tok.c_str() + eq + 1, req_think_hold)) {
+                    std::printf("ERR think_hold: <tokens>,<close id>,<call id>,<0-3>\n");
+                    return Flow::next;
+                }
+            }
             else if (key == "loop_tool") req_loop_tool = std::atoi(tok.c_str() + eq + 1);
             // unknown keys are skipped: the ids start at the first token without '='
         }

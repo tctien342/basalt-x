@@ -134,7 +134,7 @@ void SessionRuntime::print_info() {
     const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
     const std::string slots = o.batch > 0 ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
                                                 std::to_string(o.prompt_cache > 0 ? 1 : 0) + " slot0_solo=1 solo_any_slot=1" +
-                                                (continuous ? " continuous=1 hold=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "")
+                                                (continuous ? " continuous=1 hold=1 think_hold=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "")
                                           : std::string();
     const std::string resident = o.resident_budget_given
         ? " resident_budget_requested_bytes=" + std::to_string(o.resident_budget) : std::string();

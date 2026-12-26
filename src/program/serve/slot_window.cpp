@@ -325,6 +325,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         line += " " + std::to_string(y);
         const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
         fin = eos ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new || sl.p + 2 > ctx ? "length" : nullptr;
+        if (sl.think_hold.ends_with(y, token_bytes(y)) && fin == nullptr) fin = "think_hold";
         if (sl.loop_guard && !fin) {
             using Guard = basalt::serve::loop_guard::Policy;
             const auto action = sl.loop_guard->committed(y, token_bytes(y), sl.max_new - sl.produced >= 3);
@@ -520,7 +521,7 @@ void Runtime::end_slot(int b, const char* fin) {
     const LookupCounts lc = tl != nullptr ? tl->look : LookupCounts{};
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
     // Keep the wire finish conventional; only the request consumer interprets the optional cause (after the SSD lookups).
-    const char* cause = std::strncmp(fin, "loop_", 5) == 0 ? fin : "";
+    const char* cause = std::strncmp(fin, "loop_", 5) == 0 || std::strcmp(fin, "think_hold") == 0 ? fin : "";
     std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld %lld%s%s\n", b, (long long) sl.produced,
                 *cause ? "stop" : fin, ms, (long long) sl.drafts_accepted, (long long) sl.drafts_offered,
                 (long long) sl.windows, (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded,

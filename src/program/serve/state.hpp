@@ -9,6 +9,7 @@
 #include "idle_expiry.hpp"
 #include "loop_guard_policy.hpp"
 #include "quality_rows.hpp"
+#include "think_hold.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/conversation_prefault.hpp"
@@ -551,6 +552,7 @@ public:
         // scanned, the first refused one is resampled under the mask, and the segment ends there
         std::unique_ptr<basalt::program::grammar::Guard> guard;
         std::unique_ptr<basalt::serve::loop_guard::Policy> loop_guard;
+        ThinkHold think_hold;   ///< where the pass ends inside the thinking
         basalt::program::ScriptGuard script_guard{};
         std::vector<float> bias;
         int lp_top = -1;   ///< the request's logprobs=K: a BP line ahead of the BT line for every kept pick (-1: off)

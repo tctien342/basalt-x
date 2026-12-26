@@ -174,6 +174,10 @@ Flow Request::complete() {
                 // Some adapters use one request-loop draw before joining batch. It has already been emitted.
                 if (!batch_first) sl.loop_guard->committed(x, runtime_.token_bytes(x), false);
             }
+            if (runtime_.text_tokenizer_note.empty()) {
+                sl.think_hold = req_think_hold;
+                if (!batch_first) sl.think_hold.ends_with(x, runtime_.token_bytes(x));   // (sent already: it only counts)
+            }
             sl.sfx = std::move(sfx);
             if (req_think_wide >= 0 && req_think_wide < runtime_.n_vocab && (!gguard || gguard->waiting()) &&
                 runtime_.slot_session(runtime_.admit_slot).has_think_wide() && (batch_first || x != req_think_wide))
