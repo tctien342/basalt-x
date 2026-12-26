@@ -4,6 +4,7 @@
  */
 import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
+import type { Led } from "@/features/thinking/domain"
 import { aliasName, duration, int, isNum, percent } from "@/lib/format"
 
 /** One record of /api/monitor; the text fields come with the detail only. */
@@ -24,6 +25,8 @@ export type Rec = MonitorRequestRecord & {
   /** Seconds until the answer itself began, after the thinking; and the engine's own account, once it is over. */
   wrote_s?: number | null
   engine?: MetricsRequest | null
+  /** Set when a template led its thinking. */
+  thinking_template?: Led | null
   stream?: boolean
   response_format?: string | null
   error?: { message?: string } | null

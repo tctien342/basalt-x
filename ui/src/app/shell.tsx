@@ -98,7 +98,7 @@ function Frame() {
       <nav aria-label="Pages" className="relative flex shrink-0 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] md:hidden">
         <Glider className="before:absolute before:inset-x-4 before:top-0 before:h-0.5 before:bg-ember" />
         {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} data-on={n === here ? "" : undefined} className={cn("flex h-14 flex-auto flex-col items-center justify-center gap-0.5 text-xs [&_svg]:size-5.5", n === here ? "font-medium text-fg [&_svg]:text-ember" : "text-fg-3")}>{n.icon}{n.label}</NavLink>
+          <NavLink key={n.to} to={n.to} data-on={n === here ? "" : undefined} className={cn("flex h-14 flex-auto flex-col items-center justify-center gap-0.5 text-xs [&_svg]:size-5.5", n === here ? "font-medium text-fg [&_svg]:text-ember" : "text-fg-3")}>{n.icon}{n.short ?? n.label}</NavLink>
         ))}
       </nav>
 

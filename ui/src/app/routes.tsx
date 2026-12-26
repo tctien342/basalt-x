@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
-import { IconActivity, IconAdjustmentsHorizontal, IconLayoutDashboard, IconMessageCircle, IconNotebook, IconStack2, IconTool } from "@tabler/icons-react"
+import { IconActivity, IconAdjustmentsHorizontal, IconBulb, IconLayoutDashboard, IconMessageCircle, IconNotebook, IconStack2, IconTool } from "@tabler/icons-react"
 
-export interface NavEntry { to: string; label: string; icon: ReactNode }
+export interface NavEntry { to: string; label: string; icon: ReactNode; /** Under its icon on a phone. */ short?: string }
 
 /** The one list behind the sidebar, the phone bar and the command palette. */
 export const NAV: readonly NavEntry[] = [
@@ -10,6 +10,7 @@ export const NAV: readonly NavEntry[] = [
   { to: "/notes", label: "Notes", icon: <IconNotebook /> },
   { to: "/models", label: "Models", icon: <IconStack2 /> },
   { to: "/tools", label: "Tools", icon: <IconTool /> },
+  { to: "/thinking", label: "Thinking studio", short: "Thinking", icon: <IconBulb /> },
   { to: "/chat", label: "Chat", icon: <IconMessageCircle /> },
   { to: "/engine", label: "Engine", icon: <IconAdjustmentsHorizontal /> },
 ]

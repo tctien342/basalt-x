@@ -11,7 +11,7 @@ import type { Said } from "../web"
 
 /** These change nothing that stays. A new tool goes here only when that is true of it; else into WRITES. */
 const READERS = `get_stats notes_list note_search note_read note_history get_engine_settings list_adapters list_aliases validate_alias test_alias suggest_test_prompts list_skills search_skills
-  list_training_jobs read_training_job get_training_options search_datasets inspect_dataset search_loras inspect_lora list_knowledge find_library ask_user ask_advisor list_knowledge_packs script_read script_try tool_read tool_write web_search web_fetch`.split(/\s+/)
+  list_training_jobs read_training_job get_training_options search_datasets inspect_dataset search_loras inspect_lora list_knowledge find_library ask_user ask_advisor list_knowledge_packs script_read script_try tool_read tool_write thinking_read thinking_write web_search web_fetch`.split(/\s+/)
 const SHA = "b".repeat(40)
 /** A call of each tool with a card of its own that gets as far as the card. */
 const OWN: Record<string, Obj> = {

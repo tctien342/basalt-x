@@ -94,6 +94,22 @@ export function QualityArt({ performance }: { performance: boolean }) {
   )
 }
 
+/** Thinking as lines of text; a template puts a heading before each part of them. */
+export function ThinkingArt({ shares }: { shares: number[] }) {
+  const parts = shares.length ? shares : [1], lines = 10 - (shares.length ? parts.length : 0), all = parts.reduce((a, b) => a + b, 0)
+  let y = 4, n = 0
+  return (
+    <Frame>
+      {parts.flatMap((share, i) => {
+        const color = shares.length ? { fill: `var(--p${i})` } : undefined, own = Math.max(1, Math.round((share / all) * lines)), out: ReactNode[] = []
+        if (shares.length) { out.push(<rect key={`h${i}`} x="8" y={y} width="62" height="6" rx="1.5" style={color} />); y += 8.4 }
+        for (let k = 0; k < own && y < 84; k++, n++, y += 8.4) out.push(<rect key={`${i} ${k}`} x="8" y={y + 1} width={158 - ((n * 37) % 60)} height="3.5" rx="1.5" className={cn("art-write", !shares.length && "fill-fg-3")} style={at(n, { ...color, fillOpacity: 0.45 })} />)
+        return out
+      })}
+    </Frame>
+  )
+}
+
 /** A word goes up through the layers; looped, it goes round once more. */
 export function LoopArt({ on }: { on: boolean }) {
   return (

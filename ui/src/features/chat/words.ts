@@ -122,6 +122,8 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
       return ["Changing the page", "change the blocks", [r.version !== undefined ? "Changed the blocks" : "", moved.length ? `Changed ${moved.join(", ")}` : ""].filter(Boolean).join(". ") || "Changed nothing"]
     }
     case "script_try": return ["Trying the blocks on some rows", "try the blocks", `Tried the blocks: ${String(r.counts ?? r.error ?? "")}`]
+    case "thinking_read": return ["Reading the open template", "read the open thinking template", "Read the thinking template"]
+    case "thinking_write": return ["Changing the template in the editor", "change the thinking template in the editor", "Changed the thinking template in the editor, not saved yet"]
     case "tool_read": return ["Reading the open tool", "read the open tool", `Read the tool ${String(r.name ?? "")}`]
     case "tool_write": return ["Changing the tool in the editor", "change the tool in the editor", "Changed the tool in the editor, not saved yet"]
     case "tool_try": return ["Trying the tool", "try the tool", `Tried the tool: it worked${typeof r.ms === "number" ? ` after ${r.ms} ms` : ""}`]

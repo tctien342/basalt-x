@@ -144,6 +144,9 @@ export const url = {
     runs: (query: { name?: string; limit?: number } = {}) => withQuery("/v1/tools/runs", { name: query.name, limit: query.limit }),
   },
 
+  /** Outlines that lead the thinking of a reply (serve/thinking_templates.py). */
+  thinking: (name?: string) => `/v1/thinking/templates${name === undefined ? "" : `/${encodeURIComponent(name)}`}`,
+
   /** Documentation and files the server keeps up to date (serve/knowledge). */
   knowledge: {
     overview: () => "/v1/knowledge",

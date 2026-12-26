@@ -22,4 +22,5 @@ What the engine was asked and what it answered: the list of recent requests and 
   "Show older". A request opened later shows what it showed when it ended: the engine's own account of it (`engine`: finish reason, mode, slot, drafts, experts) and the
   time of each stage (`wrote_s`: when the answer began) are kept with it. Files in a request are not kept, only a note such as "[image/png, 120 KB]". "Clear list" deletes them all.
 - While it runs the server shows 131,072 characters of a request; the conversation is shown up to the cut and says so.
+- `thinking_template` of a record: the row says "led by NAME", the conversation shows the tokens of each phase against its budget, and how many headings were put in or put off.
 - Tests: `__tests__/`, run with `bash scripts/test-ram.sh 512 45 <file>`.

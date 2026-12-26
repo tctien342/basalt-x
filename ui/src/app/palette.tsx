@@ -95,6 +95,7 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange(op
                 <Item value="new note" icon={<IconPlus />} onSelect={go("/notes?new=1")}>New note</Item>
                 <Item value="new alias" icon={<IconPlus />} onSelect={go("/models/aliases/new")}>New alias</Item>
                 <Item value="new tool" icon={<IconPlus />} onSelect={go("/tools/new")}>New tool</Item>
+                <Item value="new thinking template" icon={<IconPlus />} onSelect={go("/thinking/new")}>New thinking template</Item>
                 <Item value="show errors in the log" icon={<IconAlertTriangle />} onSelect={go("/engine/log?show=err")}>Show errors in the log</Item>
                 <Item value="change theme light dark" icon={<IconSunMoon />} onSelect={run(cycle)}>Change theme</Item>
               </Command.Group>

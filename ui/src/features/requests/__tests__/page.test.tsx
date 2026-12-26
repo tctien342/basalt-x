@@ -120,3 +120,16 @@ it("with a log on the server: its counts, its filters, older ones on demand, and
   expect(calls.at(-1)).toBe("GET /api/monitor?limit=100&kind=decision")
   cleanup(); records = kept; log = {}
 })
+
+it("says which template led the thinking, with the tokens of each phase", async () => {
+  const kept = records, led = { name: "fix-bug", phases: [{ text: "Symptom:", budget: 70, tokens: 83 }, { text: "The fix:", budget: 300, tokens: 210 }], inserts: 1, defers: 2, self: 0, capped: false, thinking_tokens: 293, answer_tokens: 40 }
+  records = [rec("t1", { reasoning: "so it is", thinking_template: led })]
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/t1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  await settle(); await settle()
+  expect(await screen.findByText("led by fix-bug", undefined, { timeout: 4000 })).toBeTruthy()
+  expect((await screen.findByRole("link", { name: "fix-bug" })).getAttribute("href")).toBe("/thinking/fix-bug")
+  expect(screen.getByText("1 heading put in, put off twice")).toBeTruthy()
+  expect(screen.getByText("83").parentElement!.textContent).toBe("83 of 70")
+  records = kept
+})
