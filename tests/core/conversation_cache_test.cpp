@@ -734,6 +734,11 @@ int run_conversation_cache_test() {
                 for (const uint32_t w : {0u, 77u})
                     check(tag_serves(mode_tag(w, held), mode_tag(w, want)) == (held <= want) &&
                               !tag_serves(mode_tag(w, held), mode_tag(w + 1, want)), "a mode serves itself and those below it");
+        for (int held = 0; held < 6; ++held)
+            for (int want = 0; want < 6; ++want)
+                for (const uint32_t w : {0u, 77u, 0x20000000u, 0xE0000005u})
+                    check(tag_serves(mode_tag(w, held / 2, held % 2 != 0), mode_tag(w, want / 2, want % 2 != 0)) == (held / 2 <= want / 2 && held % 2 <= want % 2),
+                          "a prompt read from copies serves only requests that read so, whatever their mode");
         ConversationCache modes(1 << 20, 8);
         const std::vector<int32_t> next{1, 2, 3, 4};
         const auto park = [&](int mode) { auto s = image({1, 2, 3}); s.wtag = mode_tag(0, mode); return modes.put(std::move(s)); };

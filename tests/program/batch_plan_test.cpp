@@ -585,12 +585,15 @@ int run_batch_plan_test() {
         struct Request { const int32_t* tokens = nullptr; int n_tokens = 0; int64_t pos = 0; int32_t* next_token = nullptr; };
         struct Session {
             bool wide = true;   // the last reply in this slot was cut off while it thought at max
-            int refuse_at = -1, wide_rows = 0, mode = 2;
+            int refuse_at = -1, wide_rows = 0, mode = 2, adapt_k = 14, q2 = 2, q2_ran = -1;
             std::vector<int32_t> ran;
             int64_t held = 0;
             void set_think_wide(bool on) { wide = on; }
             void set_quality_mode(int m) { mode = m; }
+            void set_adapt_k(int k) { adapt_k = k; }
+            void set_q2_misses(int rows) { q2 = rows; }
             Result decode_window(const Request& r) {
+                q2_ran = q2;
                 if ((int) r.pos == refuse_at) return {2};
                 wide_rows += wide ? r.n_tokens : 0;
                 ran.insert(ran.end(), r.tokens, r.tokens + r.n_tokens);
@@ -604,7 +607,10 @@ int run_batch_plan_test() {
         int64_t at = 2;
         const Result ra = read_prompt_rows<Request>(a, ids.data(), at, 10, 3, [] { return true; });
         check(ra.ok() && at == 10 && a.held == 8 && a.ran == std::vector<int32_t>(ids.begin() + 2, ids.begin() + 10), "a tail read runs every prompt row once, in order");
-        check(a.wide_rows == 0 && a.mode == 0, "... with the model's own expert count and in quality, whatever the last reply left");
+        check(a.wide_rows == 0 && a.mode == 0 && a.adapt_k == 0 && a.q2_ran == 0, "... with the model's own expert count and in quality, whatever the last reply left");
+        Session p;
+        at = 2;
+        check(read_prompt_rows<Request>(p, ids.data(), at, 10, 3, [] { return true; }, true).ok() && p.q2_ran == 3 && p.q2 == 0, "a read in performance mode takes the copies, and only for its own windows");
         b.refuse_at = 5;
         at = 2;
         const Result rb = read_prompt_rows<Request>(b, ids.data(), at, 10, 3, [] { return true; });

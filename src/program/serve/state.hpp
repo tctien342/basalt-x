@@ -506,6 +506,7 @@ public:
         QualityRows quality;            ///< the reply's quality mode, and what the session's rows were last told of it
         int quality_set = 0;
         int q2miss = 0, q2miss_set = 0;   ///< missed experts from their Q2_0 copies (request key q2miss=), and what the session was last told
+        bool pend_copies = false;         ///< the deferred prompt rows (`pend`) are a short prompt's in performance mode
         int adaptk = 0, adaptk_set = 0;   ///< the reply's adaptive K (request key adaptk=), and what the session was last told
         int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
         int64_t p = 0;                 ///< its position

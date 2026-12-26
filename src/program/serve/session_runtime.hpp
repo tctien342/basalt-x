@@ -353,7 +353,7 @@ private:
     Flow prepare_image() override;
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
-    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expkeep.name())), quality.mode); }
+    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expkeep.name())), quality.mode, req_pmode); }
     uint32_t cvec_wanted() const override {
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
                (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |
@@ -490,6 +490,10 @@ private:
         }
         if (req_q2miss != 0 && !rt_.session().has_q2_misses()) {
             runtime_.err = "q2miss: the engine has no Q2_0 copies (--q2-experts)";
+            return false;
+        }
+        if (req_pmode && rt_.session().prompt_copies_rows() <= 0) {
+            runtime_.err = "pmode: the engine has no Q2_0 copies (--q2-experts)";
             return false;
         }
         if (!rt_.session().can_adapt_k(req_adaptk)) {

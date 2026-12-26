@@ -62,6 +62,7 @@ Flow Request::parse() {
     req_expkeep = {};
     req_adaptk = 0;
     req_q2miss = 0;
+    req_pmode = false;
     req_loop = false;
     req_rope = 0;
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
@@ -125,6 +126,7 @@ Flow Request::parse() {
             else if (key == "packs") req_packs_text = tok.substr(eq + 1);
             else if (key == "expkeep") req_expkeep = basalt::model::ModelSession::ExpertsKept::parse(tok.c_str() + eq + 1);
             else if (key == "q2miss") req_q2miss = std::clamp(std::atoi(tok.c_str() + eq + 1), 0, 2);
+            else if (key == "pmode") req_pmode = tok.substr(eq + 1) == "1";
             else if (key == "adaptk") req_adaptk = std::max(0, std::atoi(tok.c_str() + eq + 1));
             else if (key == "experts") req_experts = std::strtoull(tok.c_str() + eq + 1, nullptr, 16);
             else if (key == "loop") req_loop = tok.substr(eq + 1) == "1";

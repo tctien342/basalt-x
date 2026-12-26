@@ -325,6 +325,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.images = spans.data();
             pr.n_images = (int) spans.size();
             pr.others = rt_.batch_running();
+            pr.copies = prompt_copies();
             const int64_t base = at;
             pr.progress = [this, base](int k) {
                 runtime_.pp_reached = std::max(runtime_.pp_reached, base + k);
@@ -402,6 +403,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.between = gs.between;
             pr.others = rt_.batch_running();
             pr.whole = req_wread == 0;
+            pr.copies = !pr.whole && prompt_copies();
             pr.cards = pr.whole && !req_lpids.empty() && quality.mode == 2;
             for (ConvCheckpoint& c : inside_)
                 if ((int64_t) c.ids.size() <= end) pr.taps.push_back({(int64_t) c.ids.size(), c.state_a.data()});
@@ -657,7 +659,7 @@ Flow SessionRequest::read_windows(int64_t to, int fw) {
         runtime_.pp_reached = std::max(runtime_.pp_reached, at);
         progress_line("PP", at);
         return !runtime_.halted();
-    });
+    }, prompt_copies());
     if (!r.ok()) return read_failed(r);
     if (runtime_.halted()) { cancelled = true; return Flow::quit; }
     return Flow::proceed;

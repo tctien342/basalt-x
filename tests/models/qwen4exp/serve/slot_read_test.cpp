@@ -164,6 +164,7 @@ struct SlotSession {
     uint32_t lora = 0;
     Weights lora_w;
     uint8_t rope_prof = 0;
+    uint32_t experts = 0;
 };
 struct StagePath {
     bool ucen = false, decision = false;
@@ -235,11 +236,14 @@ struct WindowRequest { int n_tokens = 0; };
 struct WindowSession {
     bool wide = true;   // the last reply was cut off while it thought at max
     int mode = 2;       // ... or a window of its quality mode was refused
+    int adapt_k = 14, q2 = 2, q2_ran = -1;
     bool refuse = false;
     int held = 0;
     void set_think_wide(bool on) { wide = on; }
     void set_quality_mode(int m) { mode = m; }
-    WindowResult decode_window(const WindowRequest&) { return {refuse || wide || mode != 0 ? 2 : 0}; }
+    void set_adapt_k(int k) { adapt_k = k; }
+    void set_q2_misses(int rows) { q2 = rows; }
+    WindowResult decode_window(const WindowRequest&) { q2_ran = q2; return {refuse || wide || mode != 0 || adapt_k != 0 ? 2 : 0}; }
     WindowResult decode_kept(WindowSession* const* s, const int* kept, int) { s[0]->held += kept[0]; return {}; }
 };
 
@@ -247,8 +251,12 @@ bool check_prompt_window() {
     using basalt::models::qwen4exp::serve::prompt_window;
     using basalt::models::qwen4exp::serve::slot_read_answer;
     WindowSession s;
-    if (!prompt_window(s, WindowRequest{5}).ok() || s.held != 5) {
+    if (!prompt_window(s, WindowRequest{5}).ok() || s.held != 5 || s.q2_ran != 0) {
         std::fprintf(stderr, "a prompt's window ran with what the slot's last reply left\n");
+        return false;
+    }
+    if (!prompt_window(s, WindowRequest{5}, true).ok() || s.q2_ran != 3 || s.q2 != 0) {
+        std::fprintf(stderr, "a prompt's window in performance mode: copies %d, left %d\n", s.q2_ran, s.q2);
         return false;
     }
     WindowSession none;

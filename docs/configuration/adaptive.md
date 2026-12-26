@@ -22,7 +22,7 @@ slots still depend on when each arrives.
 | `adapt-decay` | 0.85 (0.7 with `gpu-mode split`) | Lower follows topic changes sooner. Higher keeps a long-run placement. |
 | `expert-profile-save` | off | Saves the placement; a continuing workload starts on it, a different one starts wrong. |
 | `light-expert-cpu` | 0 (off) | Below 1, the CPU computes more of the experts that are cheap for it and the GPUs hold more of the costly ones. |
-| `q2-experts` | off | Requests that allow it (`missed_q2`) have the CPU compute missed experts that weigh little from copies half the size: faster, and not the full model's exact answer. |
+| `q2-experts` | off | Requests that allow it (`missed_q2`, `prompt_mode`) have missed experts computed from copies half the size: faster, and not the full model's exact answer. |
 | `cpu-node-share` | 0 (off) | On two NUMA nodes, each node holds a share of every RAM expert's rows and its threads compute them. |
 
 ## Light experts on the CPU (`light-expert-cpu F`)
@@ -72,8 +72,15 @@ An expert on no card is computed by the CPU from the pack's weights. `q2-experts
 `q2-cache-gib` (8) of them stand in RAM. A request says which of its decode rows may use them (`missed_q2`, also an alias's default): `off`, `drafts`
 (the rows of drafted tokens, never the first row) or `all`. In such a row the ten experts are taken from the heaviest down; one may come from its copy
 when the ones before it weigh more than `q2-score` (0.6) together, so the heaviest never does. It then does when no card holds it, its copy is there,
-and every row of the window that needs it allows it; otherwise the pack's weights serve it. Prompts, tool grammars and experts with a LoRA slice always use the
-pack's weights. `drafts` is not lossless either: an accepted draft's row is part of the conversation.
+and every row of the window that needs it allows it; otherwise the pack's weights serve it. Tool grammars and experts with a LoRA slice always use the
+pack's weights, and prompts unless their mode below says otherwise. `drafts` is not lossless either: an accepted draft's row is part of the conversation.
+
+`prompt_mode` (a request's, or an alias's default) says the same for the prompt: `quality` (the default) or `performance`. In performance a new part
+under 6,144 tokens (2,048 to 16,384 with one card, by its link) takes every expert that no card holds and that has a copy from it, however heavy: on
+the CPU, and over the cards' links, which carry 40 % less for it. Longer parts are read as in quality. What is read so stays in the conversation: its
+rows serve requests in performance only, while rows read in quality serve both. The first such prompt has the engine page-lock the copies in the
+background (1/512 of their size in video memory on each card); until then the links bring the pack's weights and only the CPU uses copies. Decisions,
+looped conversations and a model split over the cards by layers are read as in quality.
 
 Copies come in the background and are never waited for: each window counts the missed experts that were light in every row (a count halves in 4,096
 windows), every 64 windows up to 32 wanted ones replace the least wanted, and one a card took over leaves first. The counts are saved beside

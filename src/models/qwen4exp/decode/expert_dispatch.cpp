@@ -87,7 +87,11 @@ constexpr int64_t kMaxWindowEntries = kMaxWindowRows * 10;
 constexpr int kGroupMaxEntries = 8;
 }  // namespace
 
-// Marks the entries the pool computes from their Q2_0 copies: missed ones whose expert is light in every row that asks for it and has its copy here.
+// Whether a row of this window belongs to a short prompt in performance mode.
+static bool reads_copies(const ExpertDispatch& d, int64_t n_tok) { return std::find(d.plan->q2_rows, d.plan->q2_rows + n_tok, (uint8_t) 2) != d.plan->q2_rows + n_tok; }
+
+// Marks the entries the pool computes from their Q2_0 copies: missed ones that have their copy here and whose expert every row that asks for it
+// may take from there: a row of a short prompt in performance mode always, another where the expert is light.
 static void pick_q2(ExpertDispatch& d, const int32_t* ids, const int32_t* kind, int64_t n_tok, int64_t k, uint8_t* light) {
     Q2Experts& q = *d.q2;
     const auto& xl = basalt::kernels::cpu::expert_xl();
@@ -106,24 +110,24 @@ static void pick_q2(ExpertDispatch& d, const int32_t* ids, const int32_t* kind, 
             const int64_t i = t * k + j;
             if (kind[i] < 0 && ids[i] >= 0 && ids[i] < d.n_expert) {
                 seen[ns++] = (int32_t) i;
-                light[i] = d.plan->q2_rows[t] != 0 && before > q.score * sum && !(xl.xtab != nullptr && xl.xtab[(size_t) d.layers * xl.n_expert + (size_t) ids[i]] != 0ull);
+                light[i] = (d.plan->q2_rows[t] == 2 || (d.plan->q2_rows[t] != 0 && before > q.score * sum)) && !(xl.xtab != nullptr && xl.xtab[(size_t) d.layers * xl.n_expert + (size_t) ids[i]] != 0ull);
             }
             before += w[j];
         }
     }
     for (int a = 0; a < ns; ++a) {
         const int32_t e = ids[seen[a]];
-        bool first = true, all = true;
+        bool first = true, all = true, read = false;
         for (int b = 0; b < ns; ++b)
-            if (ids[seen[b]] == e) { if (b < a) first = false; all = all && light[seen[b]] != 0; }
+            if (ids[seen[b]] == e) { if (b < a) first = false; all = all && light[seen[b]] != 0; read = read || d.plan->q2_rows[seen[b] / k] == 2; }
         if (!first) continue;
-        ++q.stats.missed;
+        ++(read ? q.stats.read_missed : q.stats.missed);
         bool use = false;
         if (all) {
-            ++q.stats.allowed;
+            if (!read) ++q.stats.allowed;
             q.want(d.layers, e);
             use = q.find(d.layers, e) != nullptr;
-            q.stats.used += use;
+            (read ? q.stats.read_used : q.stats.used) += use;
         }
         for (int b = a; b < ns; ++b)
             if (ids[seen[b]] == e) { light[seen[b]] = use ? 2 : 0; q.stats.entries += use; }
@@ -330,7 +334,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (kind[i] < 0) { any_cpu = true; break; }
     const auto c1 = std::chrono::steady_clock::now();
     uint8_t light[kMaxWindowEntries];   // 2: from its Q2_0 copy
-    const bool q2 = ext && native && d.q2 != nullptr && d.q2->on() && d.plan->ext_w != nullptr && !d.prompt;
+    const bool q2 = ext && native && d.q2 != nullptr && d.q2->on() && d.plan->ext_w != nullptr && (!d.prompt || reads_copies(d, n_tok));
     if (q2) {
         std::memset(light, 0, (size_t) n);
         pick_q2(d, ids, kind, n_tok, k, light);

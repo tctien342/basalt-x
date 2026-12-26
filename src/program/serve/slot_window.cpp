@@ -50,7 +50,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.win[0] = sl.x;
         std::copy(sl.pend.begin(), sl.pend.begin() + (w.T - 1), w.win.begin() + 1);
         w.history.clear();
-        slot_rows(b, false, 0, 0, 0);   // prompt rows: the model's own expert count, in quality
+        slot_rows(b, false, 0, 0, sl.pend_copies ? 3 : 0);   // prompt rows: the model's own expert count, in quality or from the copies
         w.d = {};
         w.d.tokens = w.win.data();
         w.d.n_tokens = w.T;

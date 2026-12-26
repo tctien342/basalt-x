@@ -66,7 +66,7 @@ void Session::set_adapt_k(int ceiling) {
 
 // A window of a reply that uses Q2_0 copies: how much came from them and how its drafts paid, a line every so often.
 void Engine::q2_note(int b, int drafts, int kept, float threshold) {
-    if (!q2_.on() || stage_state(0, b >= 0 ? b : 0).q2miss == 0) return;
+    if (const int own = stage_state(0, b >= 0 ? b : 0).q2miss; !q2_.on() || own == 0 || own == 3) return;
     ++q2w_.windows; q2w_.drafts += drafts; q2w_.kept += kept;
     if (q2w_.windows < 256) return;
     const auto &s = q2_.stats, &a = q2w_.at;
@@ -79,6 +79,28 @@ void Engine::q2_note(int b, int drafts, int kept, float threshold) {
     q2w_ = {};
     q2w_.at = s;
 }
+
+Engine::CopiesRead::CopiesRead(Engine& e, bool asked, int slot) : e_(e) {
+    if (!asked || !e.q2_.started()) return;
+    const char* const why = !e.stages.empty() ? "a layer split over the cards" : e.slot_looped(slot) ? "a looped conversation" : nullptr;
+    if (why == nullptr) read_.emplace(e.q2_);
+    static std::atomic<bool> said{false};
+    if (read_ && read_->on()) e.sp.set_copies(&*read_);
+    else if (!said.exchange(true)) basalt::log::info("basalt q2", "a short prompt in performance mode is read as in quality: %s", why != nullptr ? why : "the copies are off");
+}
+
+Engine::CopiesRead::~CopiesRead() {
+    if (!read_) return;
+    e_.sp.set_copies(nullptr);
+    const uint64_t missed = read_->missed(), used = read_->used();
+    read_.reset();   // (its counts join the totals)
+    if (missed == 0) return;
+    const auto t = e_.q2_.read_totals();
+    basalt::log::info("basalt q2", "a short prompt in performance mode: %llu experts on no card, %.0f%% of them from a copy (%.0f%% since the start)", (unsigned long long) missed,
+                      100.0 * (double) used / (double) missed, 100.0 * (double) t.second / (double) std::max<uint64_t>(1, t.first));
+}
+
+int64_t Session::prompt_copies_rows() const { return e_.q2_.started() ? basalt::prefill::Prefill::stream_all_from() : 0; }
 
 void Session::set_q2_misses(int rows) {
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).q2miss = (uint8_t) rows;

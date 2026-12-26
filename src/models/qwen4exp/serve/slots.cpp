@@ -1434,6 +1434,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         return res.ok();
     };
     const auto read_prompt = [&] {
+        const CopiesRead copies(*this, r.copies && !r.whole, b);
         PromptRead rd(*this, &view, ids, last, b, slot_looped(b) ? b : -1);
         loan_part_complete_ = false;
         if (!multi_tok.empty()) {   // several sequences: one run, each slot's history is its own after it
@@ -1595,7 +1596,7 @@ basalt::model::Result Engine::read_windows(Session& self, const int64_t* ids, in
         d.pos = q;
         d.next_token = &pick;
         drive.d.prompt = true;   // the pool's tuning counts decode windows only
-        const basalt::model::Result res = prompt_window<basalt::model::ModelSession>(self, d);
+        const basalt::model::Result res = prompt_window<basalt::model::ModelSession>(self, d, r.copies);
         drive.d.prompt = false;
         if (!res.ok()) return res;
         if (!commit_settle(e)) return {Status::Error, e};

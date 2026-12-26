@@ -173,7 +173,9 @@ bool Engine::sleep_cache(bool down, int64_t& slots_now, std::string& verr) {
         basalt::log::info("basalt serve", "WAKE: the RAM copy registered again beside the caches' refill "
                           "in %.0f ms", std::chrono::duration<double, std::milli>(Clock::now() - tp).count());
     }
-    if (down && verr.empty() && cards_idle("SLEEP", verr) && src.complement_ready()) {
+    const bool idle = down && verr.empty() && cards_idle("SLEEP", verr);
+    if (idle) q2_.unlink();   // (the next short prompt in performance mode asks for it again)
+    if (idle && src.complement_ready()) {
         const auto tu = Clock::now();
         if (src.unpin_complement(uerr))
             basalt::log::info("basalt serve", "SLEEP: the RAM copy's registration dropped in %.0f ms",

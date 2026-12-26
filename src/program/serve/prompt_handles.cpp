@@ -112,7 +112,7 @@ void Runtime::prompt_command(const std::string& cmd) {
     }
     std::string reply = "PMATCH " + std::to_string((unsigned long long) handle);
     // the profile the request would read with (session_engine's cvec_wanted): ` ucen=1` and ` lora=<hex>` keys
-    bool ucen = false, loop = false, rope = false;
+    bool ucen = false, loop = false, rope = false, pmode = false;
     int qmode = default_qmode;
     uint32_t lora = 0;
     basalt::model::LoraWeights lweights;
@@ -146,10 +146,11 @@ void Runtime::prompt_command(const std::string& cmd) {
         else if (std::strncmp(k, "experts=", 8) == 0) experts = std::strtoull(k + 8, nullptr, 16);
         else if (std::strncmp(k, "loop=1", 6) == 0) loop = true;
         else if (std::strncmp(k, "qmode=", 6) == 0) qmode = std::clamp(std::atoi(k + 6), 0, 2);
+        else if (std::strncmp(k, "pmode=1", 7) == 0) pmode = true;
         else if (std::strncmp(k, "rope_profile=1", 14) == 0) rope = true;
     }
     if (!slot_session(0).has_quality_modes()) qmode = 0;
-    const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expkeep.name())), qmode);
+    const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expkeep.name())), qmode, pmode);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
     const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) |
                         (rope && slot_session(0).has_rope_profiles() ? kRopeProfileBit : 0u);   // (a looped / profiled request on a plain engine errors at its GEN)

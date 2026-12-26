@@ -100,7 +100,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || ss_->adapt > basalt::kernels::kTrimOwn;
         trim_rows_h_[t] = basalt::kernels::trim_word(solo_slot_, ss_->adapt);
         mode_rows_h_[t] = ss_->quality;
-        q2_rows_[(size_t) t] = ss_->q2miss > (t == 0 ? 1 : 0);
+        q2_rows_[(size_t) t] = ss_->q2miss == 3 ? 2 : ss_->q2miss > (t == 0 ? 1 : 0);
         set_rows_h_[t] = ss_->experts;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
         const int32_t rope_pos = basalt::kernels::rope_word((int32_t) (pos0 + t) + solo_rope_off_, ss_->rope_prof);

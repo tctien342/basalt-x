@@ -185,6 +185,7 @@ Flow Request::complete() {
             sl.quality = quality;
             sl.adaptk = req_adaptk;
             sl.q2miss = req_q2miss;
+            sl.pend_copies = prompt_copies();
             sl.active = true;
             sl.pen_n = req_sp.penalty_last_n;
             slot_init(sl);

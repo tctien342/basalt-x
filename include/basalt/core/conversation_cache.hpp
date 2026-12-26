@@ -27,11 +27,13 @@
 namespace basalt::core {
 
 /// The top two bits of a conversation's weight tag: the lowest quality mode any of its cells was written in (0 quality,
-/// 1 balance, 2 performance), so tags of plain quality conversations stay what they were.
+/// 1 balance, 2 performance), so tags of plain quality conversations stay what they were. The bit below them: short parts of its prompt
+/// may have been read from Q2_0 copies (`copies`, the prompt's performance mode).
 inline constexpr int kTagModeShift = 30;
-inline uint32_t mode_tag(uint32_t wtag, int mode) {
-    const uint32_t kept = wtag & ((1u << kTagModeShift) - 1);
-    return (wtag != 0 && kept == 0 ? 1u : kept) | (uint32_t) mode << kTagModeShift;
+inline constexpr uint32_t kTagCopies = 1u << (kTagModeShift - 1);
+inline uint32_t mode_tag(uint32_t wtag, int mode, bool copies = false) {
+    const uint32_t kept = wtag & (kTagCopies - 1);
+    return (wtag != 0 && kept == 0 ? 1u : kept) | (copies ? kTagCopies : 0u) | (uint32_t) mode << kTagModeShift;
 }
 /// What `experts_tag` takes for a request: its set's digest, or a name for "chosen from the prompt, `keep` a layer".
 inline uint64_t experts_name(uint64_t digest, int keep) { return digest != 0 || keep <= 0 ? digest : 0x4B45455000000000ull | (uint32_t) keep; }
@@ -44,9 +46,10 @@ inline uint32_t experts_tag(uint32_t wtag, uint64_t digest) {
     const uint32_t t = (uint32_t) (h ^ h >> 32);
     return t != 0 ? t : 1u;
 }
-/// Whether cells of tag `held` may go on in a request of tag `want`: the same weights, and written in its mode or a better one.
+/// Whether cells of tag `held` may go on in a request of tag `want`: the same weights, written in its mode or a better one, and read from copies
+/// only if it reads so itself.
 inline bool tag_serves(uint32_t held, uint32_t want) {
-    return ((held ^ want) << 2) == 0 && held >> kTagModeShift <= want >> kTagModeShift;
+    return ((held ^ want) & (kTagCopies - 1)) == 0 && held >> kTagModeShift <= want >> kTagModeShift && (held & ~want & kTagCopies) == 0;
 }
 
 /// Page-locks a block of host memory (and releases it); supplied by the code that owns the GPU runtime, so this header

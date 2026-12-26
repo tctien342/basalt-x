@@ -993,7 +993,7 @@ private:
     bool mode_win_ = false;
     uint8_t* mode_rows_h_ = nullptr;   // per row: its slot's mode, mapped
     bool pick_weights_ = false;        // (set_pick_weights)
-    std::vector<uint8_t> q2_rows_;     // per row: its light misses may come from Q2_0 copies
+    std::vector<uint8_t> q2_rows_;     // per row: its light misses may come from Q2_0 copies (2: all its misses)
     uint8_t* mode_rows_d_ = nullptr;
     /// Expert sets (kernels/expert_set.hpp): the window has a row whose slot picks among a part of the experts (SessionState::experts). Its
     /// graphs are their own: every layer routes with the GEMV and the router kernels, as an adapter window does, the mask between them.

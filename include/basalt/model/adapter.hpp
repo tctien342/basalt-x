@@ -201,6 +201,7 @@ struct PrefillRequest {
     bool whole = false;                  ///< the request's own wread=0 (a decision): this part goes through the batched prompt path, never a model's
                                          ///< short-read decode windows (they cost ~2 ms a token against ~0.5, a short part of a decision was 2x slower)
     bool cards = false;                  ///< with `whole`, performance mode: only experts the cards hold are used, the answer follows what they hold
+    bool copies = false;                 ///< performance mode for short prompts: missed experts come from their Q2_0 copies (ModelSession::prompt_copies_rows)
     const int32_t* next_tokens = nullptr;///< optional: tokens of the next grid chunk right after tokens[0..n_tokens) for prefetch
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)
     const PrefillImageSpan* images = nullptr; ///< optional: sorted image blocks inside [pos, pos + n_tokens)
@@ -660,9 +661,12 @@ public:
     /// Adaptive K: its following decode rows use as many experts as they need, at most 10, and at most `ceiling` in the last layers; 0: the model's own number.
     virtual bool can_adapt_k(int ceiling) const { return ceiling == 0; }
     virtual void set_adapt_k(int ceiling) { (void) ceiling; }
-    /// Its following decode rows may have missed experts that weigh little computed from Q2_0 copies: 0 none, 1 those of drafted tokens, 2 all.
+    /// Its following decode rows may have missed experts that weigh little computed from Q2_0 copies: 0 none, 1 those of drafted tokens, 2 all; 3: every
+    /// missed expert, light or not (the rows of a short prompt in performance mode).
     virtual bool has_q2_misses() const { return false; }
     virtual void set_q2_misses(int rows) { (void) rows; }
+    /// A read of fewer rows than this may take every missed expert from its Q2_0 copy (PrefillRequest::copies, set_q2_misses(3)); 0: no copies.
+    virtual int64_t prompt_copies_rows() const { return 0; }
     virtual void choose_experts(const int32_t* ids, int64_t n, int64_t turn) { (void) ids; (void) n; (void) turn; }
     /// The running prompt read has reached its last user turn: what it picks from here on is counted apart.
     virtual void prompt_turn_begins() {}

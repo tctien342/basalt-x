@@ -37,6 +37,7 @@
 #include "basalt/platform/system.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/core/q2_experts.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
@@ -792,10 +793,25 @@ private:
     bool solo_longer_ = false; // this round's window takes one draft more than the rule, so that longer windows stay measured
     int64_t solo_rounds_ = 0;
     static constexpr int kLongerEvery = 64;
-    int q2_priced(int b) { return o.q2_draft_cost != 0 && q2_.on() ? stage_state(0, b >= 0 ? b : 0).q2miss : 0; }
+    int q2_priced(int b) {   // (3: a prompt's rows, which draft nothing)
+        const int own = o.q2_draft_cost != 0 && q2_.on() ? stage_state(0, b >= 0 ? b : 0).q2miss : 0;
+        return own < 3 ? own : 0;
+    }
     basalt::core::DraftRuleAdapt& rule_now() { return solo_q2_ > 0 ? q2_rules_[solo_q2_ - 1] : solo_rule_; }
     struct Q2Windows { int64_t windows = 0, drafts = 0, kept = 0; basalt::core::Q2Experts::Stats at; } q2w_{};   // since the last log line
     void q2_note(int b, int drafts, int kept, float threshold);
+    /// Performance mode for short prompts, around the prompt path's read of one part: its missed experts come from their Q2_0 copies, which stay as
+    /// they are meanwhile. At its end a log line says how many did.
+    class CopiesRead {
+    public:
+        CopiesRead(Engine& e, bool asked, int slot);
+        ~CopiesRead();
+        CopiesRead(const CopiesRead&) = delete;
+        CopiesRead& operator=(const CopiesRead&) = delete;
+    private:
+        Engine& e_;
+        std::optional<basalt::core::Q2Read> read_;
+    };
     FILE* draft_trace_ = nullptr;   // --exp draft_trace=1: every chain runs to its end, a line a solo window to $BASALT_DRAFT_TRACE
     basalt::core::DraftRule solo_rule_now_{};   // the rule the last chain ran by
     std::chrono::steady_clock::time_point solo_w0_{};

@@ -248,6 +248,7 @@ private:
     void set_adapt_k(int ceiling) override;
     bool has_q2_misses() const override { return e_.q2_.started(); }
     void set_q2_misses(int rows) override;
+    int64_t prompt_copies_rows() const override;
     void choose_experts(const int32_t* ids, int64_t n, int64_t turn) override;
     void prompt_turn_begins() override;
     /// Around a prompt part that decode windows read: its `rows` rows' picks join the prompt's counts, for choose_experts.

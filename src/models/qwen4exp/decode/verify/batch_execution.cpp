@@ -155,7 +155,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (wide_rows_h_) wide_rows_h_[t] = sf.wide || sf.adapt > kTrimOwn;
             trim_rows_h_[t] = trim_word(fs[sg], sf.adapt);
             mode_rows_h_[t] = sf.quality;
-            q2_rows_[(size_t) t] = pc == nullptr && sf.q2miss > (j == 0 ? 1 : 0);
+            q2_rows_[(size_t) t] = pc != nullptr ? 0 : sf.q2miss == 3 ? 2 : sf.q2miss > (j == 0 ? 1 : 0);
             set_rows_h_[t] = sf.experts;
             qsa_step_fill(h_step_ + t * kStepCount, pos, s);
             const int32_t rope_pos = basalt::kernels::rope_word((int32_t) pos + ((size_t) fs[sg] < slot_rope_off_.size() ? slot_rope_off_[(size_t) fs[sg]] : 0), sf.rope_prof);
