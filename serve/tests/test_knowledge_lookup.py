@@ -287,7 +287,7 @@ class Ranked(Sources):
                          {"knowledge-candidates": (12, 10, 1, 50, True, True), "knowledge-passages": (3, 5, 1, 10, True, True)})
         self.assertEqual((len(self.search("the program counter")), len(self.calls[-1][1]["criteria"])), (3, 12))
         self.assertEqual((len(self.search("the program counter", limit=7)), len(self.calls)), (7, 2))         # the search's own limit goes first
-        found, _ = self.know.find(["the program counter", "what does the program do"], [self.docs])          # as the tool: both queries, one ranking
+        found, _ = self.know.look_up(["the program counter", "what does the program do"], [self.docs])          # as the tool: both queries, one ranking
         self.assertEqual((len(found), len(self.calls), "the program counter / what does the program do" in self.calls[-1][0]), (3, 3, True))
         for few in (3, 1):                                      # as many as are given, or fewer: the first ranking, nothing is read
             self.set(candidates=few)

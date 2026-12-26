@@ -17,7 +17,7 @@ one knowledge pack. On with `--train`; its files are in `<train path>/knowledge/
   `python -I` process with limits on time and memory.
 - `dataset.py`: a Hugging Face dataset as a source (below).
 - `store.py`: `knowledge.sqlite` (a document per source, a row per page), `<id>/text/<sha256>` and beside it `<sha256>.facts.json`, `<id>/vN.json` (what version N held; the last 10).
-- `passages.py`, `index.py`, `lookup.py`: finding passages, and the tool for the model (below).
+- `passages.py`, `index.py`, `rerank.py`, `lookup.py`: finding passages, and the tool for the model (below).
 - `writer.py`: the learning text. Two pairs of its steps run at the same time (`_side_by_side`): facts are sorted while pages are still read (from `POOL` conversations full of them on, by name), and a checked fact is put into words while others are compared. The choice between them needs all facts, so it waits; blocks behind the facts want all of them too and keep reading and sorting apart. It pays when two models share the work: calls of the engine stay at three at a time.
 - `center.py` (`KnowledgeCenter`): the verbs of the page and the one thread that checks what is due.
 
@@ -35,9 +35,32 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
 - Vectors come from the engine's embed command as the notes have theirs (`Service.notes_embed`), one passage a call and about half a second each, over title, headings and the first 1,000 characters (the engine reads 256 tokens). They are made only while the engine is awake and has had no
   request for 5 s, with no training, dream, GPU window or quiet file (`KnowledgeCenter._engine_busy`), asked before each call; a sleeping model is never woken for it. They are kept by their text, so a restart or a moved passage makes none anew. Until a passage has one, and with an engine
   without slots, it is found by its words.
-- A search takes the 50 best by words and the 50 nearest by vector and adds the scores as the notes do (`notes.fuse`, `MEANING` of it the vectors'). The same text on two pages is given once.
-- The share of the vectors (`MEANING`) is provisional: it is being measured.
-- `lookup.py` is `internal_search_knowledge` (`serve/system_tools.py` offers it to an alias with `knowledge`; `serve/tool_prompt.py` names the sets with id, name and `about`): at most 5 calls a reply, 3 queries a call, 6 passages and 9,000 characters; `read` gives a passage with the ones
+- A search takes the 50 best by words and the 50 nearest by vector and adds the scores as the notes do (`notes.fuse`, `MEANING` = 0.3 of it the vectors'). The same text on two pages is given once. The vectors are for a question in another language than the documents,
+  or in other words; with 0.3 nothing is lost that the words find, and a new source without vectors is found beside those that have them.
+- `rerank.py`, the second ranking: `knowledge-candidates` passages (10) go to one decision of the engine (`/v1/systemone`, the built-in arm, performance mode), a letter for each, and the letters' probabilities are the order; `knowledge-passages` of them (5) are given. Both are live
+  settings (`serve/engine_settings.py`). As many candidates as passages, or fewer: no second ranking. Without a decision within 25 s, or with a sleeping model, the first ranking stands. Several queries of one call are ranked together.
+- Measured on 2026-12-26 with Qwen3.8-FN-UD-IQ4_XS-Q8PLE, 5,477 passages of four manuals and this engine's own documents, 60 questions whose passages were fixed before (40 English, 21 of them in other words than the text; 20 Vietnamese about English text). In the first 10:
+
+  | | English, 40 | Vietnamese as asked, 20 | Vietnamese, the engine's own queries, 20 |
+  |---|---|---|---|
+  | words | 28 | 6 | 14 |
+  | vectors | 21 | 6 | 12 |
+  | words and vectors in turn, 2:1 | 29 | 8 | 15 |
+  | added, 0.3 the vectors' | 28 | 10 | 15 |
+
+  Taking the passages' mean off the vectors gained nothing. After the first ranking with 0.3, all 60 (the Vietnamese with the engine's queries):
+
+  | candidates | right one first | among 3 | among 5 | added time |
+  |---|---|---|---|---|
+  | none | 26 | 31 | 41 | - |
+  | 10, performance | 37 | 41 | 43 | 2.0 s, 2,500 tokens |
+  | 10, quality | 37 | | 43 | 7.1 s |
+  | 10, performance, passages in reversed order | 34 | | 43 | 2.0 s |
+  | 20, performance | 37 | 42 | 46 | 2.9 s, 4,800 tokens |
+
+  The right passage was among the first 10, 20 and 50 for 43, 46 and 49 questions: the second ranking kept every one that it was given among its first 5. What it is for is a question that is searched as it was asked: of the 20 Vietnamese ones it
+  puts 10 right passages among the first 5 instead of 3. With good queries of the model's own it changes little: 20 questions answered from the 20 best passages, from 5 without and from 5 with the second ranking were answered right 15 times each, with 5,000, 1,200 and 1,300 tokens to read.
+- `lookup.py` is `internal_search_knowledge` (`serve/system_tools.py` offers it to an alias with `knowledge`; `serve/tool_prompt.py` names the sets with id, name and `about`): at most 5 calls a reply and 3 queries a call; the passages of a call have at most 9,000 characters, or 1,800 each when there are more than 5; `read` gives a passage with the ones
   before and after it. The passages are marked as data, with their dates, and the newer counts where two disagree. What came from a link or a dataset is a stranger's: each passage goes through the web guard the first time the tool gives it out, and the verdict is kept with its text; when nobody
   does the guard's job or a check failed, the result says so, and it is asked again. Uploads are the owner's and are not checked, nor is `POST /v1/knowledge/search`, the page's own search.
 - A deleted source first leaves the aliases' lists; while the adapter library is at work that is refused, and nothing is deleted.

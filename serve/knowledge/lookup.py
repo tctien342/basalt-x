@@ -40,7 +40,7 @@ def checked(args: dict, sets: list[dict]) -> dict:
 
 
 def run(center, guard, ask: dict, stop: threading.Event) -> dict:
-    """The row of the call: the passages read, with their neighbours in the page's order, then what the search kept (KnowledgeCenter.find)."""
+    """The row of the call: the passages read, with their neighbours in the page's order, then what the search kept (KnowledgeCenter.look_up)."""
     index, began, got, more = center.index, time.monotonic(), {}, 0
     for ident in ask["read"]:
         try:
@@ -50,7 +50,7 @@ def run(center, guard, ask: dict, stop: threading.Event) -> dict:
         for x in (*p["around"]["before"], p, *p["around"]["after"]):
             got.setdefault(x["id"], {**{k: p[k] for k in ("source", "title", "link", "at")}, **{k: x[k] for k in ("id", "heading", "text")}})
     if ask["queries"]:
-        for row in center.find(ask["queries"], ask["sources"])[0]:
+        for row in center.look_up(ask["queries"], ask["sources"])[0]:
             got.setdefault(row["id"], row)
     most = max(GIVEN_CHARS, CHARS_EACH * len(got))
     took, kept, size = (time.monotonic() - began) * 1000, [], 0

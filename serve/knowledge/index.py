@@ -21,7 +21,7 @@ from serve.notes import fuse
 
 FOUND_MAX = 10              # passages of one search
 CANDIDATES = 50             # of each ranking, before they are put together
-MEANING = 0.7               # the vectors' share of a passage's score, the words have the rest: as measured (README)
+MEANING = 0.3               # the vectors' share of a passage's score, the words have the rest: it loses nothing that the words find (README)
 QUERY_MAX, WORDS_MAX = 500, 32
 WEIGHTS = "2.0, 3.0, 1.0"   # of a word in the page's title, the headings, the text
 DATED = 400                 # characters at a page's beginning in which a date is the page's own

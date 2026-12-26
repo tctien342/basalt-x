@@ -411,7 +411,7 @@ class KnowledgeCenter:
         titles = [t for t in (plain(ps.bare(t), 40) for t in self.store.titles(doc["id"], 3)) if t]
         return f"with the pages {', '.join(titles)}" if titles else ""
 
-    def find(self, queries: list[str], sources: list[str], keep: int | None = None) -> tuple[list[dict], dict]:
+    def look_up(self, queries: list[str], sources: list[str], keep: int | None = None) -> tuple[list[dict], dict]:
         """(the passages for all of the queries together, {"how", "reranked", "rerank_ms"}): the best of each query in turn, `knowledge-candidates` of them, put in order by the engine when
         there are more than are kept. `keep`: how many, instead of `knowledge-passages`."""
         many, few = self.writer.train.svc.engine_settings.knowledge_sizes() if self.writer is not None else (rerank.CANDIDATES[0], rerank.PASSAGES[0])
@@ -439,7 +439,7 @@ class KnowledgeCenter:
         if limit is not None and (type(limit) is not int or not 1 <= limit <= FOUND_MAX):
             raise Invalid({"limit": f"1-{FOUND_MAX}"})
         try:
-            found, how = self.find([spec.get("query")], list(ids), limit)
+            found, how = self.look_up([spec.get("query")], list(ids), limit)
         except ValueError as exc:
             raise Invalid({"query": str(exc)}) from None
         return {"passages": [{**p, "source_name": names[p["source"]]} for p in found], "ms": round((time.monotonic() - began) * 1000, 1), **how}
