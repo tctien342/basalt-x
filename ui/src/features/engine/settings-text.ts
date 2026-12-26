@@ -78,6 +78,15 @@ export const SETTING_TEXT: Record<string, SettingText> = {
     cost: "No memory. On this machine 0.6 s instead of 4.5 s for a question, with 67.1% instead of 68.2% right on 368 test questions.",
     when: "Performance suits sorting, filtering and routing. Choose Quality where the same question must get the same answer. A request can ask for either one.",
   },
+  "decision-alias": {
+    group: "speed", label: "Who makes quick decisions", line: "The alias that makes one-word decisions when a request names none, such as the checks of web pages and of the agent's changes.",
+    choices: {
+      "built-in": ["Built in", "The one in the server's config, with its calibration if it has one."],
+      "an alias": ["An alias", "Decides with its adapters and its expert list. Its instructions, notes and tools are left out, and its chances are not calibrated."],
+    },
+    cost: "No memory. An alias with an expert list or knowledge packs answers its questions one after another, so many questions at once take longer.",
+    when: "After training an alias for decisions. The limits of the checks were set with the built-in one: try the alias on known cases first.",
+  },
   "light-expert-cpu": {
     group: "speed", label: "Cheap experts on the CPU", line: "Leaves experts that are cheap for the CPU to it, so that the cards hold more of the costly ones.",
     more: "Towards 1 this preference gets weaker; at 1 every expert is judged by use alone.",
