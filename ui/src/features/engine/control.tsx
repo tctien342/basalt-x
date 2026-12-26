@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react"
 import { IconPlugConnectedX } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -10,7 +11,9 @@ import { Memory, Scheduler } from "./now"
 import { Totals } from "./totals"
 
 export default function ControlView() {
-  const { frame, status, live } = useEngine()
+  const { frame, status, live } = useEngine(), [rest, setRest] = useState(false)
+  // the last row, mostly out of view, one frame later: all at once would hold the page for a tenth of a second. It fades in after the others anyway
+  useEffect(() => { const id = requestAnimationFrame(() => setRest(true)); return () => cancelAnimationFrame(id) }, [])
   if (!frame) {
     return status === "offline"
       ? <Empty icon={<IconPlugConnectedX />} title="The engine is not answering">The controls appear by themselves as soon as it is back.</Empty>
@@ -21,14 +24,16 @@ export default function ControlView() {
       <div className="min-w-0 xl:col-span-2"><ModelPanel frame={frame} live={live} /></div>
       <div className="min-w-0 xl:col-span-2"><Totals totals={frame.totals} live={live} /></div>
       <div className="min-w-0 xl:col-span-2"><ExpertMatrix /></div>
-      <div className="flex min-w-0 flex-col gap-4">
-        <Drafting frame={frame} />
-        <Pauses frame={frame} />
-      </div>
-      <div className="grid min-w-0 content-start items-start gap-4 md:max-xl:grid-cols-2">
-        <Scheduler frame={frame} />
-        <Memory frame={frame} live={live} />
-      </div>
+      {rest ? <>
+        <div className="flex min-w-0 flex-col gap-4">
+          <Drafting frame={frame} />
+          <Pauses frame={frame} />
+        </div>
+        <div className="grid min-w-0 content-start items-start gap-4 md:max-xl:grid-cols-2">
+          <Scheduler frame={frame} />
+          <Memory frame={frame} live={live} />
+        </div>
+      </> : null}
     </div>
   )
 }
