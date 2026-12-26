@@ -46,28 +46,33 @@ export interface SceneData {
   /** The 2-bit copies. Null: there are none. */
   copies: Copies | null
 }
-/** The free area of the canvas to centre the picture in, in pixels. `calm`: behind a page that is read, at half the frames. `snap`: follow at once. */
-export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; snap: boolean }
-export interface Scene { update(d: SceneData): void; theme(): void; destroy(): void }
+/** The free area of the canvas to centre the picture in, in pixels. `calm`: at half the frames. `dim`: only shines through behind a page that is read, at a third of the frames.
+ * `off`: nobody sees it, and nothing is drawn. `snap`: follow at once. */
+export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; dim: boolean; off: boolean; snap: boolean }
+export interface Scene { update(d: SceneData): void; theme(): void; /** Another page opens: the picture stands for a moment, so that the page is drawn first. */ yield(): void; destroy(): void }
 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
 const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
+/** Milliseconds between two frames (a little less than they are, so that none is missed), and how long the picture stands while a page opens. */
+const EVERY = { full: 15, calm: 30, dim: 48, off: 200 } as const, YIELD = 160
 const RAYS = 96, OWN_K = 10, WIDE_FROM = 2 / 3   // rays of the fans; how many experts the model itself uses; the share of the layers in front of those that may use more
 const BOLTS = 64, BOLT = 10, PLATES = plates().length
 const COIL = 240, FLOOR = -SIDE / 2 - 1.9   // pieces of a coil; the height of the floor
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
 const VIEWS = { engine: [-0.62, 0.36, 0.86, -1.25], lora: [-0.5, 0.3, 1.08, 0] } as const
 
-/** Two triangles a face: corner, normal. */
+/** Four corners a face: corner, normal. `FACES` makes two triangles of them. */
 function cube(): Float32Array {
   const v: number[] = []
-  for (let axis = 0; axis < 3; axis++) for (const s of [-1, 1]) for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) {
+  for (let axis = 0; axis < 3; axis++) for (const s of [-1, 1]) for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
     const p = [0, 0, 0], n = [0, 0, 0]
     p[axis] = n[axis] = s; p[(axis + 1) % 3] = a; p[(axis + 2) % 3] = b
     v.push(...p, ...n)
   }
   return new Float32Array(v)
 }
+
+const FACES = new Uint16Array(Array.from({ length: 6 }, (_, i) => [0, 1, 2, 0, 2, 3].map((n) => i * 4 + n)).flat())
 
 /** The floor grid, and from `rings` on a slowly turning ring at each end. */
 function lines(): { data: Float32Array; rings: number } {
@@ -125,7 +130,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
   // glass has to be drawn from far to near; seen from the left and above that is the last expert first
   const box = buffer(cube()), blockAt = buffer(), blockState = buffer(), blockOwn = buffer()
-  const blockVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(blockAt, 2, 3, 1); attr(blockState, 3, 4, 1); attr(blockOwn, 5, 1, 1) })
+  const faces = () => { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, FACES, gl.STATIC_DRAW) }
+  const blockVao = vao(() => { faces(); attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(blockAt, 2, 3, 1); attr(blockState, 3, 4, 1); attr(blockOwn, 5, 1, 1) })
 
   let rnd = 7
   const random = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647
@@ -135,8 +141,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const gap = (Math.floor(random() * 7) / 6 - 0.5 + (random() - 0.5) * 0.03) * SIDE, free = (random() - 0.5) * SIDE
     seeds.set([Math.floor(i / STRANDS), ...(i % 2 ? [gap, free] : [free, gap]), random()], i * 4)
   }
-  const flyAt = buffer(), ribbon = strip(BENDS), nameAt = buffer()
-  const windVao = vao(() => { attr(ribbon, 0, 2, 0); attr(buffer(seeds), 1, 4, 1); attr(flyAt, 2, 3, 1) })
+  // of the strands only those under way are sent, seven numbers each: working out the bends of all of them was a third of a frame
+  const flyAt = buffer(), ribbon = strip(BENDS), nameAt = buffer(), going = new Float32Array(SLOTS * STRANDS * 7)
+  const windVao = vao(() => { attr(ribbon, 0, 2, 0); attr(flyAt, 1, 4, 1, 28); attr(flyAt, 2, 3, 1, 28, 16) })
   const lineData = lines(), lineVao = vao(() => attr(buffer(lineData.data), 0, 4, 0))
   const coilVao = vao(() => attr(strip(COIL), 0, 2, 0)), emptyVao = vao(() => {})
   const rayVao = vao(() => { attr(ribbon, 0, 2, 0); attr(nameAt, 1, 4, 1, 20); attr(nameAt, 2, 1, 1, 20, 16) })
@@ -144,12 +151,13 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   // the n-gram table: plates of the same glass as the blocks, and the beams of its lookups: from (3), age, to (3), colour (3)
   // hue and glow by the plate's id, the rest in the order they are drawn: at (3), up (4); colour and strength (4)
   const plateState = new Float32Array(PLATES * 4), platePlace = new Float32Array(PLATES * 7), plateHue = new Float32Array(PLATES * 3), hot = new Float32Array(PLATES), plateLook = buffer(), plateAt = buffer()
-  const plateVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(plateAt, 2, 3, 1, 28); attr(plateLook, 3, 4, 1); attr(plateAt, 4, 4, 1, 28, 12) })
+  const plateVao = vao(() => { faces(); attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(plateAt, 2, 3, 1, 28); attr(plateLook, 3, 4, 1); attr(plateAt, 4, 4, 1, 28, 12) })
   const bolts = new Float32Array(BOLTS * BOLT), boltFrom = new Int16Array(BOLTS), boltAt = buffer(), asks = new Float32Array(SLOTS), rings: { r: number; speed: number; strong: number; hue: number[] }[] = [], QUIET = new Float32Array(SLOTS * 2)
   const boltVao = vao(() => { attr(ribbon, 0, 2, 0); attr(boltAt, 1, 4, 1, 40); attr(boltAt, 2, 3, 1, 40, 16); attr(boltAt, 3, 3, 1, 40, 28) })
   let nextBolt = 0, sinceWave = 0, waveSlot = 0
   const fans = new Float32Array(RAYS * BOLT), fanAt = buffer(), burst = new Float32Array(SLOTS), keep = new Float32Array(SLOTS * 3).fill(1), air = new Float32Array(SLOTS * 3).map((_, i) => (i % 3 ? 0 : 1.1))
   const fanVao = vao(() => { attr(ribbon, 0, 2, 0); attr(fanAt, 1, 4, 1, 40); attr(fanAt, 2, 3, 1, 40, 16); attr(fanAt, 3, 3, 1, 40, 28) })
+  const sent = new Float32Array(Math.max(BOLTS, RAYS) * BOLT)   // the bolts or rays that are there, as they go to the card
   let nextRay = 0, own: number[] = []   // each block's turn among those a slot keeps
 
   // the 2-bit copies: the tiles that stand, two triangles each, and the fronts of the waves
@@ -174,8 +182,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
   let full = -1, sweep: V3 = [0, 0, 26], ready = -1   // how much is in place, the light that goes along, since when it is up
-  let place: Layout | null = null, calmSince = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
-  let live = still ? 1 : 0, turn = 0, raf = 0, last = 0, time = 40
+  let place: Layout | null = null, calmSince = 0, every: number = EVERY.full, off = false, held = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
+  let live = still ? 1 : 0, turn = 0, raf = 0, timer: ReturnType<typeof setTimeout> | undefined, last = 0, time = 40
   // training: how visible it is, the coil, the names in the bowl; how far wound up; how far done; the time in its pass; its last flash
   let shown = 0, dim = 0, coiled = 0, tabled = 0, wound = 0, done = 0, clock = 0, strength = 0, flash = 0, hold = 0, learn: V3 | null = null, kept: Training | null = null
   let names = new Float32Array(0), nameKey = "", seat: number[] = [], before = 0   // five numbers a name: its plate (3), how learnt, its own; which plate; the height of the light a frame ago
@@ -330,15 +338,18 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
   function draw(now: number) {
     if (!built()) { if (still && stage === "building") { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw) } return }
-    const dt = Math.min(0.05, (now - last) / 1000 || 0), to = layout(), w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(PIXELS / (w * h || 1)))
-    last = now
+    const dt = Math.min(0.25, (now - last) / 1000 || 0), to = layout()   // a slow card draws fewer frames, not a slower picture
+    last = now; off = to.off
+    if (off) return
+    if (!to.calm && !to.dim) calmSince = 0
+    else calmSince ||= now
+    every = still || !calmSince ? EVERY.full : to.dim && now - calmSince > 800 ? EVERY.dim : EVERY.calm   // it is dim once it has faded
+    const w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(PIXELS / (w * h || 1)))
     if (!w || !h || !gl) return
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); resize(canvas.width, canvas.height) }
     const toward = (speed: number) => (still ? 1 : 1 - Math.exp(-dt * speed)), slow = toward(1.3), quick = toward(6)
     const from: Layout = !place || to.snap || still ? to : place
     place = { ...to, x: from.x + (to.x - from.x) * quick, y: from.y + (to.y - from.y) * quick, w: from.w + (to.w - from.w) * quick, h: from.h + (to.h - from.h) * quick }
-    if (!to.calm) calmSince = 0
-    else calmSince ||= now
     time += dt
     live += ((data.live ? 1 : 0) - live) * slow
     yaw += (toYaw - yaw) * toward(3.5); pitch += (toPitch - pitch) * toward(3.5)
@@ -442,11 +453,11 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
         gl.uniform3f(block.u("uHalf"), 0.16 * size, 0.04 * size, 0.142 * size)
         gl.bindBuffer(gl.ARRAY_BUFFER, plateLook); gl.bufferData(gl.ARRAY_BUFFER, plateState, gl.DYNAMIC_DRAW)
         gl.bindBuffer(gl.ARRAY_BUFFER, plateAt); gl.bufferData(gl.ARRAY_BUFFER, platePlace, gl.DYNAMIC_DRAW)
-        gl.bindVertexArray(plateVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, PLATES)
+        gl.bindVertexArray(plateVao); gl.drawElementsInstanced(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0, PLATES)
         return
       }
       gl.bindVertexArray(blockVao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count)
+      gl.drawElementsInstanced(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0, count)
     }
     // for a LoRA, whose coil is there, the shell of 2-bit copies goes
     const shows = 1 - Math.min(1, coiled * 1.4), tiles = shell.paint({ eye, ram: colours.ram, rest: colours["fg-3"], front: ready > 0 ? colours.ok : colours.read, day: light, dim: dim * (still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)), full, sweep, live, show: shows })
@@ -505,11 +516,13 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     glow(); drawRays(); drawShell(false)
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
     glow(); drawShell(true)
-    for (const [rays, to, from, many] of [[bolts, boltAt, boltVao, BOLTS], [fans, fanAt, fanVao, RAYS]] as const) {
-      if (coiled >= 0.5 || !rays.some((v, i) => i % BOLT === 3 && v > 0)) continue
+    for (const [rays, to, from] of [[bolts, boltAt, boltVao], [fans, fanAt, fanVao]] as const) {
+      let many = 0
+      for (let k = 0; k < rays.length && coiled < 0.5; k += BOLT) if (rays[k + 3] > 0) sent.set(rays.subarray(k, k + BOLT), many++ * BOLT)
+      if (!many) continue
       bind(bolt)
       gl.uniform1f(bolt.u("uWidth"), light ? 1.8 : 2.2)
-      gl.bindBuffer(gl.ARRAY_BUFFER, to); gl.bufferData(gl.ARRAY_BUFFER, rays, gl.DYNAMIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, to); gl.bufferData(gl.ARRAY_BUFFER, sent.subarray(0, many * BOLT), gl.DYNAMIC_DRAW)
       gl.bindVertexArray(from); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
     }
     if (shown > 0.01) {
@@ -526,12 +539,17 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) + mouth[i] * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
       gl.drawArrays(gl.LINES, lineData.rings + i * ring, ring)
     }
-    if (!fly.some((v, i) => i % 3 === 1 && v > 0)) return   // no strand is under way
+    let many = 0
+    for (let k = 0; k < SLOTS * STRANDS; k++) {
+      if (!(fly[k * 3 + 1] > 0)) continue
+      going.set(seeds.subarray(k * 4, k * 4 + 4), many * 7); going.set(fly.subarray(k * 3, k * 3 + 3), many++ * 7 + 4)
+    }
+    if (!many) return
     bind(wind)
     gl.uniform1f(wind.u("uWidth"), light ? 1.8 : 2.2); gl.uniform1f(wind.u("uTime"), time); gl.uniform3fv(wind.u("uAir"), air); gl.uniform3fv(wind.u("uThread"), threads)
     gl.uniform3fv(wind.u("uGust"), ["s0", "s1", "s2", "s3", "gpu0", "gpu1"].flatMap((n) => colours[n]))
-    gl.bindBuffer(gl.ARRAY_BUFFER, flyAt); gl.bufferData(gl.ARRAY_BUFFER, fly, gl.DYNAMIC_DRAW)
-    gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, SLOTS * STRANDS)
+    gl.bindBuffer(gl.ARRAY_BUFFER, flyAt); gl.bufferData(gl.ARRAY_BUFFER, going.subarray(0, many * 7), gl.DYNAMIC_DRAW)
+    gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
   }
 
   // turn it by dragging the free area; it swings back when let go
@@ -539,12 +557,25 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const down = (e: PointerEvent) => { if (e.pointerType === "touch" || !(e.target as Element).closest?.("[data-stage]")) return; e.preventDefault(); from = { x: e.clientX, y: e.clientY } }
   const move = (e: PointerEvent) => { if (from) { toYaw = (from.x - e.clientX) / 220; toPitch = Math.max(-0.3, Math.min(0.9, (e.clientY - from.y) / 260)) } }
   const release = () => { from = null; toYaw = toPitch = 0 }
-  const off = new AbortController()
-  if (!still) for (const [name, fn] of [["pointerdown", down], ["pointermove", move], ["pointerup", release], ["pointercancel", release]] as const) window.addEventListener(name, fn, { signal: off.signal })
+  const gone = new AbortController()
+  if (!still) for (const [name, fn] of [["pointerdown", down], ["pointermove", move], ["pointerup", release], ["pointercancel", release]] as const) window.addEventListener(name, fn, { signal: gone.signal })
 
   theme()
+  const sending: { fence: WebGLSync; at: number }[] = []
   // at most 60 frames a second, also on a faster screen
-  const loop = (now: number) => { raf = requestAnimationFrame(loop); if (now - last > (calmSince && now - calmSince > 800 ? 30 : 15)) draw(now) }
+  const loop = (now: number) => {
+    // a slow card must not get a queue of frames which the page would have to wait for. A card tells late that it is done, so some may be under way
+    while (sending.length && (gl.getSyncParameter(sending[0].fence, gl.SYNC_STATUS) !== gl.UNSIGNALED || now - sending[0].at > 1000)) gl.deleteSync(sending.shift()!.fence)
+    if (sending.length < (every === EVERY.dim ? 1 : 3) && now >= held && now - last > (off ? EVERY.off : every)) {
+      draw(now)
+      const fence = off ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      if (fence) sending.push({ fence, at: now })
+    }
+    // between two frames of a slower picture the browser has nothing to do at all
+    const wait = Math.max(held, last + (off ? EVERY.off : every)) - now
+    if (wait > 20) timer = setTimeout(() => { raf = requestAnimationFrame(loop) }, wait - 8)
+    else raf = requestAnimationFrame(loop)
+  }
   if (!still) raf = requestAnimationFrame(loop)
 
   const setNames = (list: Training["names"]) => {
@@ -577,6 +608,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       }
       if (still) draw(performance.now())
     },
-    destroy() { cancelAnimationFrame(raf); off.abort(); gl.getExtension("WEBGL_lose_context")?.loseContext() },
+    yield() {
+      if (still) return
+      held = performance.now() + YIELD
+      if (off) last = 0
+      cancelAnimationFrame(raf); clearTimeout(timer); timer = setTimeout(() => { raf = requestAnimationFrame(loop) }, YIELD)
+    },
+    destroy() { cancelAnimationFrame(raf); clearTimeout(timer); gone.abort(); gl.getExtension("WEBGL_lose_context")?.loseContext() },
   }
 }
