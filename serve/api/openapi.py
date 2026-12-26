@@ -21,6 +21,7 @@ _LIMITS = {"timeout_s": {"type": ["integer", "null"], "minimum": 1, "maximum": 8
 _DECIDER = {"type": "string", "description": "a decision arm of the config, or any alias the server serves: it decides with its adapters, knowledge packs and "
                                              "list of experts, not with its instructions, notes, tools or thinking, and without a calibration. Absent: the one chosen "
                                              "on the Engine page, else the config's default arm"}
+_BUILT_IN = {"type": "string", "enum": ["built-in"], "description": "instead of `model`: the config's default arm, whatever is chosen on the Engine page"}
 _DECISION_MODE = {"type": "string", "enum": ["quality", "performance"], "description": "absent: the live setting `decision-mode`, not the alias's own mode"}
 
 
@@ -230,14 +231,14 @@ def _schemas() -> dict:
                                         "noul: optional, {\"true\": text, \"false\": text}"}},
             "required": ["type", "instructions"]},
         "DecisionRequest": {"type": "object", "properties": {
-            "model": _DECIDER, "quality_mode": _DECISION_MODE,
+            "model": _DECIDER, "decider": _BUILT_IN, "quality_mode": _DECISION_MODE,
             "state": {"description": "what is judged: text, an object, or an array of texts, objects and chat parts (text, pictures and videos as data URLs)"},
             "files": {"type": "array", "items": {"type": "string"}, "description": "pictures and videos as data URLs"},
             "images": {"type": "array", "items": {"type": "string"}},
             "questions": {"type": "object", "additionalProperties": _ref("DecisionQuestion"), "description": "1 to 32, by name"}},
             "required": ["state", "questions"]},
         "BetaDecisionRequest": {"type": "object", "properties": {
-            "model": _DECIDER, "quality_mode": _DECISION_MODE,
+            "model": _DECIDER, "decider": _BUILT_IN, "quality_mode": _DECISION_MODE,
             "input": {"type": "array", "items": {"type": "object", "properties": {
                 "type": {"type": "string", "enum": ["text", "image"]}, "text": {"type": "string"},
                 "data": {"type": "string", "description": "base64"}, "mime_type": {"type": "string"}}, "required": ["type"]}},

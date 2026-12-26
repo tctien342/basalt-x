@@ -56,6 +56,7 @@ test("auto: a clear order runs, and its line says so", async () => {
   chat.setPermit("auto")
   await chat.send("put the engine to sleep")
   expect([posts("/sleep").length, result(chat).meta?.by, chat.get().cards.length]).toEqual([1, "auto", 0])
+  expect(posts("/v1/systemone")[0].body).toMatchObject({ decider: "built-in" })      // its limits are that arm's
   expect(posts("/v1/systemone")[0].body.state).toBe("Messages of the user, the oldest first:\n- hello\n- put the engine to sleep\n\nChange that the assistant wants to make:\nPut the engine to sleep. It wakes on the next request.")
   expect(posts("/v1/chat/completions")[0].body.messages[0].content).toContain("Approvals are on Auto")
 })

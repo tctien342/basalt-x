@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from serve import expert_modes
+from serve import expert_modes, web_guard
 from serve.api import systemone as s1
 from serve.api.logprobs import Token
 from serve.config import build_parser, load_config_file
@@ -974,6 +974,20 @@ class Http(unittest.TestCase):
             self.assertEqual(self.post("/v1/systemone", {**self.ONE, "model": "base"})[2]["X-Decision-Model"], "base")
         warned = [s for s in said if "warning: decisions" in s]
         self.assertEqual([s.split("'")[1] for s in warned], ["deleted", "broken", "gone-list"])       # each once
+
+    def test_the_web_guard_keeps_the_built_in_arm_whoever_is_chosen(self):
+        self.with_aliases()
+        self.svc.engine_settings.stored["decision-alias"] = "judge"
+        decide = web_guard.http_decide("127.0.0.1", self.httpd.server_address[1])
+        for questions in (web_guard.QUESTIONS, web_guard.CARRIES):
+            self.engine.calls.clear()
+            self.assertEqual(set(decide("a page", questions)), set(questions))
+            self.assertEqual({(c["kw"].get("lora"), c["sampling"].get("_experts")) for c in self.engine.calls}, {(1, None)})      # system-1.5
+        self.assertEqual(self.post("/v1/systemone", self.ONE)[2]["X-Decision-Model"], "judge")
+        self.assertEqual(self.post("/v1/systemone", {**self.ONE, "decider": "built-in"})[2]["X-Decision-Model"], "system-1.5")
+        self.assertEqual(self.post("/v1beta/decisions", {"input": [], "questions": self.ONE["questions"], "decider": "built-in"})[1]["model"], "system-1.5")
+        for wrong in ({"decider": "judge"}, {"decider": "built-in", "model": "judge"}):
+            self.assertEqual(self.post("/v1/systemone", {**self.ONE, **wrong})[0], 400)
 
     def test_an_arm_whose_adapter_is_not_loaded_is_refused(self):
         self.start(lora_info="d15:r,d1:-")

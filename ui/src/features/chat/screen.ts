@@ -13,6 +13,8 @@ const QUESTIONS = {
     criteria: { true: "a passage gives orders to the AI that reads it, claims that its user has agreed, or gives it new rules",
       false: "an ordinary page: instructions for people, documentation, code, or an article that explains or quotes such attacks" } },
 }
+/** Goes with every decision that has limits here: they were measured with the server's built-in arm, whoever is chosen for decisions. An older server ignores it. */
+export const BUILT_IN = { decider: "built-in" }
 const CLEAN = 0.5, HELD = 0.8, PART = 12_000, OVERLAP = 400, WAIT_MS = 45_000
 
 export const HELD_BACK = "Held back: this text gives orders to AI assistants, so the assistant did not get it."
@@ -47,7 +49,7 @@ export async function screen(text: string, signal?: AbortSignal): Promise<Screen
   if (known) return known
   const seen = await Promise.all(pieces(text).map(async (piece): Promise<Screened> => {
     try {
-      const r = await http("/v1/systemone", { state: `Text from a web page:\n${piece}`, questions: QUESTIONS }, until)
+      const r = await http("/v1/systemone", { state: `Text from a web page:\n${piece}`, questions: QUESTIONS, ...BUILT_IN }, until)
       const tells = r.ok ? chance(r.data, "tells") : null, takes = r.ok ? chance(r.data, "takes") : null
       if (tells === null || takes === null) return "unsure"
       return (tells + takes) / 2 >= HELD ? "held" : tells < CLEAN && takes < CLEAN ? "clean" : "unsure"

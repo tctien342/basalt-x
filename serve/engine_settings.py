@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+from serve.api.systemone import BUILT_IN      # the default of DECISION_KEY: the config's default arm
 from serve.config import secret_name
 from serve.engine.errors import EngineDied
 from serve.totals import totals_path_for_model
@@ -32,7 +33,6 @@ START_GROUPS = {
 }
 BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min", "decision-alias")
 DECISION_KEY = "decision-alias"         # the one setting whose value is a name; it is read where it is needed (Service.decision_choice)
-BUILT_IN = "built-in"                   # its default: the config's default arm
 # Stored values that the engine starts with, and the table's limits for them (src/program/serve/settings.cpp): it opens its
 # caches before the first `SET` and evicts down to what the start line says, and it fills the 2-bit copies of `q2-cache-gib`. Not the other keys: a start value is the most
 # that mtp-max-t, target-k-thinking-num and adapt-swaps can be set to until the next start.
@@ -125,8 +125,8 @@ def _decision_row(svc) -> dict:
     names = [n for n, v in svc.decision_aliases().items() if not v.hidden and v.refused is None]
     return _row(DECISION_KEY, "cpu", "Who makes quick decisions",
                 "The alias that makes the decisions that name none, with its adapters and its list of experts; not with its instructions, "
-                f"notes or tools. {BUILT_IN} is the config's own. The checks of web pages and of the agent's changes are such decisions, "
-                "and their limits were set with the built-in one.",
+                f"notes or tools. {BUILT_IN} is the config's own; it always makes the checks of web pages and of the agent's changes, "
+                "whose limits were measured with it.",
                 name or BUILT_IN, BUILT_IN, type="choice", source="bridge",
                 choices=list(dict.fromkeys([BUILT_IN, *arms, *names, *([name] if name else [])])),
                 note=f"{name} cannot decide now ({why}): the built-in one does" if why else "")
