@@ -25,6 +25,7 @@ from serve.engine.lora_writer import plain
 from serve.helper import Helper
 from serve.prepare_ask import Asker
 from serve.train import advisor
+from serve.train import answers as answers_mod
 from serve.train import data as data_mod
 from serve.train import evaluate as ev
 from serve.train import origin as origin_mod
@@ -32,9 +33,11 @@ from serve.train import settings
 from serve.train import sources as src
 from serve.train import store as st
 from serve.train.runner import ASAP_S, AT_ONCE, SESSION, STOP_S, Cancelled, Runner
-from serve.train.store import is_pack
+from serve.train.store import is_list, is_lora, is_pack
 
 NAME_MAX, ABOUT_MAX = 80, 4000
+LIST_ROWS = 10              # an expert list from fewer rows says nothing
+STEADY_ROWS = 100           # ... and under this many different ones its two halves disagree
 EVAL_PROMPTS = 30           # held-out rows used when the job has no test set of its own
 CALL_TRIES = 30             # a test set or synthetic rows dropped this often by requests gives up
 OP_WAIT_S = 900.0           # one adapter library operation
@@ -62,7 +65,7 @@ class TrainCenter:
         hf.set_token_source(lambda: self.secrets.token("hf-token"))
         github.set_token_source(lambda: self.secrets.token("github-token"))
         self.runner = Runner(self.store, service, engines, command=self._command, describe=self._describe,
-                             evaluate=self._evaluate, trainer=self._trainer, clock=clock, **runner)
+                             evaluate=self._evaluate, answer=self._answer, trainer=self._trainer, clock=clock, **runner)
         self.call = ev.Caller(self.runner, host, port, key)
         helper = helper or Helper()
         self.jobs = {key: helper.job(key, self.writer_alias) for key in ("train-rows", "train-prompts")}
@@ -82,7 +85,8 @@ class TrainCenter:
     def _command(self, folder: Path):
         code = self.cfg.get("code") or str(ROOT)
         env = {**os.environ, "PYTHONPATH": code, "PYTHONUNBUFFERED": "1"}
-        return [self.python, "-m", self.cfg.get("module") or "train.run", "--job", str(folder)], code, env
+        module = "train.prune" if is_list(self._job(folder.name)) else "train.run"
+        return [self.python, "-m", self.cfg.get("module") or module, "--job", str(folder)], code, env
 
     def _describe(self, job: dict) -> dict:
         """What job.json says over the job's settings (train/README.md): `base` is the served pack's folder for the
@@ -93,8 +97,14 @@ class TrainCenter:
         fd, pid = (getattr(engine, "info", None) or {}).get("experts_fd"), getattr(getattr(engine, "proc", None), "pid", None)
         mode = job["config"].get("expert_mode") or expert_modes.FULL
         profile = args[args.index("--expert-profile") + 1] if "--expert-profile" in args[:-1] else None
-        return {"base": getattr(self.svc.engine, "model_path", None), "base_alias": job["config"].get("base") or self.svc.model,
+        least = settings.LEAST[job["config"]["size"]] if is_list(job) else None
+        return {**({"least": least, "counts": [n for n in settings.LEAST.values() if n >= least], "guards": str(self._guards())} if least else {}),
+                "base": getattr(self.svc.engine, "model_path", None), "base_alias": job["config"].get("base") or self.svc.model,
                 "expert_profile": profile, **({"expert_list": expert_modes.LIBRARY.path(mode)} if mode != expert_modes.FULL and not is_pack(job) else {}), **({"batch_tokens_two": settings.PACK_BATCH_TWO} if is_pack(job) else {}), "experts_ram": f"/proc/{pid}/fd/{fd}" if fd and pid and engine.alive() else None}
+
+    def _guards(self) -> Path:
+        """The general texts that every expert list is measured on beside the owner's data (tools/guards)."""
+        return self.store.root / "guards"
 
     # -- reading --
     def _job(self, ident: str) -> dict:
@@ -119,7 +129,8 @@ class TrainCenter:
         return None, None
 
     def summary(self, job: dict, reg: dict | None = None) -> dict:
-        return {**{k: job[k] for k in ("id", "name", "about", "state", "mode", "progress", "created", "updated", "why")}, "pack": is_pack(job),
+        return {**{k: job[k] for k in ("id", "name", "about", "state", "mode", "progress", "created", "updated", "why")}, "pack": is_pack(job), "kind": "pack" if is_pack(job) else "experts" if is_list(job) else "lora",
+                **({"list": self._list_of(job), "why": self._why_list(job)} if is_list(job) else {}),
                 "data": {"source": job["data"].get("source"), "rows": job["data"].get("rows"), "blocks": len(blocks.on(job["data"].get("script"))), "tests": len(job["testset"] or [])},
                 "versions": len(job["versions"]), "adapter": self.adapter_of(job["id"], reg)[0],
                 **({"why": PAUSED} if job["state"] == "evaluating" and self.runner.background.held([self.runner.evaluation_cancel]) else {})}
@@ -156,8 +167,9 @@ class TrainCenter:
             entry = (reg.get("ple_packs") or {}).get(job["data"]["of"]) or {"versions": []}
             state_of = {v["origin"]["run"]: entry["status"] for v in entry["versions"] if (v.get("origin") or {}).get("job") == ident}
         versions = [{**v, "adapter_state": state_of.get(v["v"]), "trained": self._trained(folder / "versions" / f"v{v['v']}"),
-                     "report": st.read_json(folder / "versions" / f"v{v['v']}" / "eval.json")} for v in job["versions"]]
-        return {**self.summary(job, reg), "config": job["config"], "plan": None if is_pack(job) else self._plan(job["config"], job["data"]),
+                     "report": st.read_json(folder / "versions" / f"v{v['v']}" / "eval.json"),
+                     **({"found": st.read_json(folder / "versions" / f"v{v['v']}" / "report.json")} if is_list(job) else {})} for v in job["versions"]]
+        return {**self.summary(job, reg), "config": job["config"], "plan": self._plan(job["config"], job["data"]) if is_lora(job) else None,
                 "data": job["data"], "prompts": job["testset"],
                 "metrics": metrics, "trainer": st.read_json(folder / "state.json"), "versions": versions,
                 "log_tail": self.runner.log_tail(ident)}
@@ -173,6 +185,7 @@ class TrainCenter:
         cap = self._engine_limits(None)["rank_cap"]
         described = [{**s, "max": min(s["max"], cap)} if s["key"] == "rank" and cap else {**s, "choices": expert_modes.choices()} if s["type"] == "experts" else s for s in settings.SETTINGS]
         return {"config": {**settings.DEFAULT_CONFIG, "base": self.svc.model}, "settings": described, "server_settings": settings.SERVER_SETTINGS,
+                "list_settings": settings.LIST_SETTINGS if expert_modes.LIBRARY is not None else [],
                 "limits": {"rows": data_mod.ROWS_MAX, "upload_mib": data_mod.UPLOAD_MAX >> 20,
                            "test_prompts": ev.PROMPTS_MAX, "synthetic_rows": ev.ROWS_MAX},
                 "estimates": {"tok_s": self._speed() or settings.USUAL_TOK_S}}
@@ -181,7 +194,7 @@ class TrainCenter:
     def _speed(self) -> float | None:
         """The training speed that the present trainer measured last, in tokens a second; None when it has not run yet."""
         now = self._trainer()
-        return next((j["progress"]["tok_s"] for j in reversed(self.store.jobs()) if not is_pack(j) and j["progress"].get("tok_s") and j["progress"].get("trainer") == now), None)
+        return next((j["progress"]["tok_s"] for j in reversed(self.store.jobs()) if is_lora(j) and j["progress"].get("tok_s") and j["progress"].get("trainer") == now), None)
 
     def _trainer(self) -> str:
         """Which trainer this is: a checksum of its code."""
@@ -189,7 +202,7 @@ class TrainCenter:
         return hashlib.sha256(b"\0".join(f.name.encode() + b"\0" + f.read_bytes() for f in files)).hexdigest()[:12]
 
     def _plan(self, config: dict, data: dict) -> dict:
-        folders = (self.store.folder(j["id"]) / "versions" / f"v{v['v']}" for j in self.store.jobs() if not is_pack(j) for v in j["versions"])
+        folders = (self.store.folder(j["id"]) / "versions" / f"v{v['v']}" for j in self.store.jobs() if is_lora(j) for v in j["versions"])
         ran = max((t["config"].get("batch_tokens", 0) for t in map(self._trained, folders) if t), default=0)
         return settings.plan(config, data, self._speed(), ran)
 
@@ -209,6 +222,8 @@ class TrainCenter:
                 "head": next((n for n, entry in stack.items() if "lm_head" in alias_modules(entry)), None)}
 
     def _checked(self, spec, job: dict | None = None, every: bool = False) -> dict:
+        if job and is_list(job):
+            return settings.check_list(spec, job["config"], every=every)
         current = job["config"] if job else {}
         base = (spec.get("base") if isinstance(spec, dict) else None) or current.get("base")
         versions = {f"v{n}": (self._trained(d) or {}).get("config") for n, d in self.store.version_dirs(job["id"]).items()} if job else {}
@@ -220,11 +235,13 @@ class TrainCenter:
             raise st.Invalid({"body": "config"})
         job = self._adapter(self._job(ident))
         config = self._checked(spec.get("config"), job, every=True)
-        return {"config": config, "plan": self._plan(config, job["data"])}
+        return {"config": config, "plan": self._plan(config, job["data"]) if is_lora(job) else None}
 
     def advise(self, ident: str, spec: dict) -> dict:
         """{"question"?}: what the advisor says of the job as it is; nothing is changed."""
         job = self._job(ident)
+        if is_list(job):
+            raise Conflict("the advisor reviews adapters and knowledge packs; an expert list is measured")
         check = None if is_pack(job) else lambda change: self._checked(change, job)
         return self.advisor.advise(advisor.job_facts(job, self.detail(ident), [] if is_pack(job) else self.defaults()["settings"]), spec, check)
 
@@ -266,7 +283,13 @@ class TrainCenter:
 
     def create(self, spec: dict) -> dict:
         name, about = self._named(spec)
-        job = self.store.create(name, about, self._source(spec.get("data")), self._checked(spec.get("config")))
+        kind = spec.get("kind") or "lora"
+        if kind not in ("lora", "experts") or kind == "experts" and expert_modes.LIBRARY is None:
+            raise st.Invalid({"kind": "lora or experts" if expert_modes.LIBRARY is not None else "this model has no expert modes"})
+        if kind == "experts":
+            job = self.store.create(name, about, self._source(spec.get("data")), settings.check_list(spec.get("config")), kind)
+        else:
+            job = self.store.create(name, about, self._source(spec.get("data")), self._checked(spec.get("config")))
         return self.summary(job)
 
     @staticmethod
@@ -362,6 +385,8 @@ class TrainCenter:
                 if job["state"] == "queued" and job["run"]["started"]:
                     raise Conflict("the run has begun with its settings: stop the job first")
                 fields["config"] = self._checked(spec["config"], job)
+                if is_list(job) and job["data"].get("answers"):         # how much is measured decides how much is asked
+                    fields["data"] = {**job["data"], "answers": self._answers({**job, "config": fields["config"]}).told()}
             if "data" in spec:
                 source = self._source(spec["data"])
                 same = all(job["data"].get(k) == v for k, v in source.items() if v is not None)
@@ -395,10 +420,15 @@ class TrainCenter:
             raise Conflict("the job has no prepared data yet")
 
     def _enqueue(self, job: dict, mode: str, first: bool) -> None:
+        if is_list(job) and job["stage"] != "evaluate" and (job["state"] in ENDED or not job["run"]["started"]):
+            mode, first = self._list_begins(job, mode, first)
+            job = self.store.get(job["id"])
         fresh = {"run": {"started": False}, "stage": "train", "progress": {}} if job["state"] in ENDED else {}
         if fresh or not job["run"]["started"]:      # a new run; one that goes on from its checkpoint keeps what it has
             if not is_pack(job):
                 self._checked({}, job, every=True)
+                if is_list(job):
+                    fresh.pop("stage", None)            # `_list_begins` chose it
             elif why := self.runner.stale(job):
                 raise Conflict(why)
         if job["state"] == "paused" and job["hold"] != "user":          # the job in turn: only when it may go on changes
@@ -437,7 +467,7 @@ class TrainCenter:
     def _pause(self, job: dict) -> None:
         if job["state"] in ("running", "pausing") and not job.get("stopping"):
             self.runner.interrupt(job, "user", "paused by you")
-        elif job["state"] in ("evaluating", "paused"):
+        elif job["state"] in ("evaluating", "answering", "paused"):
             self.store.update(job["id"], state="paused", hold="user", why="paused by you")
             self.runner.cancel_evaluation(job["id"])
         elif job["state"] == "queued":
@@ -446,7 +476,7 @@ class TrainCenter:
             self._refuse(job, "pause")
 
     def _stop(self, job: dict) -> None:
-        if job["state"] not in ("running", "pausing", "paused", "evaluating", "queued"):
+        if job["state"] not in ("running", "pausing", "paused", "answering", "evaluating", "queued"):
             self._refuse(job, "stop")
         runner = self.runner
         if runner.proc is not None and runner.proc_job == job["id"] and runner.proc.poll() is None:
@@ -468,7 +498,7 @@ class TrainCenter:
                 name = stem[:NAME_MAX - len(tail)] + tail
                 if name not in taken:
                     break
-            new = self.store.create(name, job["about"], job["data"], {**job["config"], "init_from": None})
+            new = self.store.create(name, job["about"], job["data"], {**job["config"], **({"init_from": None} if is_lora(job) else {})}, job.get("kind"))
         shutil.copytree(self.store.folder(job["id"]) / "data", self.store.folder(new["id"]) / "data", dirs_exist_ok=True)
         return self.store.update(new["id"], testset=job["testset"], state="ready" if job["data"].get("train") else "draft")
 
@@ -477,6 +507,8 @@ class TrainCenter:
             job = self._job(ident)
             if job["state"] in st.ACTIVE or job["busy"]:
                 raise Conflict("stop the job first" if not job["busy"] else "the job is being prepared")
+            if is_list(job) and (have := self._list_of(job)):
+                raise Conflict(f"its list {have['id']} can still be used by aliases: remove the list first")
             if self.runner.proc_job == ident:
                 self.runner._kill()
             self.store.delete(ident)
@@ -529,7 +561,7 @@ class TrainCenter:
     def plan_set(self, spec: dict) -> dict:
         """What `make_set` would do with the same body; nothing is kept. The approval in the chat is written from it."""
         job, (name, about), config, sources, written, share = self._set(spec)
-        return {"job": job and job["id"], "name": name, "about": about, "config": config, "plan": self._plan(config, {}),
+        return {"job": job and job["id"], "name": name, "about": about, "config": config, "plan": None if job and is_list(job) else self._plan(config, {}),
                 "sources": sources, "eval_share": share,
                 "written": len(written) if written is not None else (job["data"].get("synthetic") or 0) if job and job["data"]["source"] == "mix" else 0}
 
@@ -676,7 +708,7 @@ class TrainCenter:
                 data.update(got, mapping=None if script else mapping, limit=limit, eval_share=share, max_len=job["config"]["max_len"], preview=got.pop("examples"))
                 data.pop("examples", None)
                 return self._prepared(data)
-        self._background("preparing the data", ident, work, "draft")
+        self._background("preparing the data", ident, (lambda: self._for_list(job, work())) if is_list(job) else work, "draft")
         return self.summary(self.store.get(ident))
 
     def _through(self, folder: Path, script: dict, limit: int, raw: Path | list[Path], named: list[str] | None = None) -> dict:
@@ -919,8 +951,141 @@ class TrainCenter:
                 name = f"{name}-{ident[-4:]}"
         return dict(self._publish(job, v, name))
 
-    def version(self, ident: str, v: int, verb: str) -> dict:
+    # -- expert lists --
+    def _answers(self, job: dict) -> answers_mod.Rows:
+        return answers_mod.Rows(self.store.folder(job["id"]) / "data", job["config"], self._count, job["config"].get("base") or self.svc.model, self.svc.variants(), job["data"].get("written_by"))
+
+    def _for_list(self, job: dict, fields: dict) -> dict:
+        """The prepared rows of an expert list's job wait for the model's answers under names of their own; how many it has to write."""
+        folder, data = self.store.folder(job["id"]) / "data", fields["data"]
+        for side, name in answers_mod.ROWS.items():
+            os.replace(folder / f"{side}.jsonl", folder / name)
+        usable = data["train"] + data["eval"]
+        if usable < LIST_ROWS:
+            return {**fields, "state": "draft", "why": f"{usable} usable rows: a list needs at least {LIST_ROWS}, better {STEADY_ROWS} and more"}
+        if usable < STEADY_ROWS:
+            data["issues"] = [*data["issues"], {"level": "warn", "message": f"Fewer than {STEADY_ROWS} different texts: another sample could give quite another list", "count": 1}]
+        data["answers"] = self._answers({**job, "data": data}).told()
+        return fields
+
+    def _list_begins(self, job: dict, mode: str, first: bool) -> tuple[str, bool]:
+        """Before a run of an expert list's job: which stage it begins with, and (mode, first) for the queue. The model writes answers by night only."""
+        if not self._guards().is_dir():
+            raise Conflict(f"the general texts that every list is checked on are not on this server ({self._guards()})")
+        rows = self._answers(job)
+        left = rows.left()
+        if left and mode == "now" and job["state"] != "paused":
+            raise Conflict(f"the model still has to answer up to {left} of your prompts, which it does at night only: queue the job for tonight")
+        if not left:
+            rows.save()
+        self.store.update(job["id"], stage="answers" if left else "train", compare=False, data={**job["data"], "answers": rows.told()})
+        return ("night", False) if left else (mode, first)
+
+    def _answer(self, ident: str, cancel: threading.Event) -> None:
+        """The stage before the trainer: this model's answers to the owner's prompts. Nothing of it leaves the machine: no helper and no judge has a part in it."""
         job = self._job(ident)
+        rows = self._answers(job)
+        whole = rows.answered + rows.left()
+
+        def told() -> None:
+            self.store.update(ident, lambda j: j.update(data={**j["data"], "answers": rows.told()}, progress={"answers": {"done": rows.answered, "all": whole}}))
+        told()
+        places = max(1, min(answers_mod.AT_ONCE, int(getattr(self.svc.engine, "batch", 0) or 0) - 1))
+        answers_mod.write(rows, self.call, cancel, places, told)
+        got = rows.save()
+        told()
+        if not got["train"] or not got["eval"]:
+            raise RuntimeError("the model gave no usable answers to these prompts")
+
+    def _why_list(self, job: dict) -> str:
+        if job["state"] == "answering" and self.runner.background.busy():
+            return PAUSED
+        waits = job["state"] == "queued" or job["state"] == "paused" and job["hold"] != "user"
+        return "waiting for the night window" if waits and job["mode"] == "night" and not self.runner.window_open() else job["why"]
+
+    @staticmethod
+    def _list_of(job: dict) -> dict | None:
+        """The expert mode that this job has published: {"id", "v", "count"}; None when it has none, or it is gone."""
+        have = job.get("list")
+        try:
+            return have if have and expert_modes.LIBRARY is not None and expert_modes.LIBRARY.job_of(have["id"]) == job["id"] else None
+        except KeyError:
+            return None
+
+    def _list_users(self, name: str) -> list[str]:
+        """The aliases that use the expert mode `name`, and the LoRA jobs that train or trained on it."""
+        aliases = [f"the alias {n}" for n, a in self._registry()["aliases"].items() if (a.get("defaults") or {}).get("expert_mode") == name]
+        return aliases + [f"the training job {j['name']}" for j in self.store.jobs()
+                          if is_lora(j) and name in {j["config"].get("expert_mode"), *(self._mode_of(j, v["v"]) for v in j["versions"])}]
+
+    def _list_version(self, job: dict, v: int, verb: str, spec: dict) -> dict:
+        """publish {"count"?, "confirm"?}: version `v`'s list of that size as an expert mode. withdraw: take it away again. compare: test it beside the full model."""
+        lists, folder, have = expert_modes.LIBRARY, self.store.version_dirs(job["id"]).get(v), self._list_of(job)
+        if lists is None:
+            raise Conflict("this model has no expert modes")
+        if folder is None:
+            raise KeyError(f"no version v{v}")
+        if job.get("compare") and job["state"] not in ENDED:
+            raise Conflict("its list is being compared with the full model: stop that first")
+        if verb == "publish":
+            if set(spec) - {"count", "confirm"}:
+                raise st.Invalid({"body": "count, confirm"})
+            report = st.read_json(folder / "report.json", {})
+            count = spec.get("count", report.get("proposed"))
+            if type(count) is not int or str(count) not in report["counts"]:
+                raise st.Invalid({"count": "one of " + ", ".join(report["counts"])})
+            if not report["fits"].get(str(count)) and spec.get("confirm") is not True:
+                limits = report["limits"]
+                bad = [f"{name} ({r['top1']:.0%} of the words are the same)" for name, r in report["counts"][str(count)].items() if r["kl"] > limits["kl"] or r["top1"] < limits["top1"]]
+                raise Conflict(f"the list of {count} did not pass the check, these would suffer: {', '.join(bad)}. Confirm it to use it all the same")
+            found = st.read_json(folder / f"experts-{count}.json")
+            if found is None:
+                raise KeyError(f"no list of {count} in version v{v}")
+            name = have["id"] if have else self._list_name(job)
+            lists.save(name, {"name": job["name"], "about": job["about"], "source": f"own data: {job['name']}, {job['data'].get('rows')} rows", "job": job["id"],
+                              "n_expert": found["n_expert"], "layers": found["layers"], "measured": report["counts"][str(count)]})
+            (folder / "eval.json").unlink(missing_ok=True)              # a comparison is of the list as it was
+            return self.summary(self.store.update(job["id"], list={"id": name, "v": v, "count": count}))
+        if have is None or have["v"] != v:
+            raise Conflict("this version is not in use")
+        if verb == "withdraw":
+            if users := self._list_users(have["id"]):
+                raise Conflict(f"the list is in use: {', '.join(users)}")
+            lists.remove(have["id"], users)
+            return self.summary(self.store.update(job["id"], list=None))
+        if job["state"] not in ENDED:
+            self._refuse(job, "compare its list")
+        self.store.update(job["id"], state="queued", stage="evaluate", mode="now", asap=True, hold=None, why="", compare=True)
+        self.store.set_order([job["id"], *(j["id"] for j in self.store.line() if j["id"] != job["id"])])
+        return self.summary(self.store.get(job["id"]))
+
+    @staticmethod
+    def _list_name(job: dict) -> str:
+        name = slug(job["name"])
+        name = f"{name[:27]}-list" if name == expert_modes.FULL or name.startswith("auto-") else name
+        try:
+            expert_modes.LIBRARY.job_of(name)
+        except KeyError:
+            return name
+        return f"{name[:32]}-{job['id'][-4:]}"
+
+    def _compare_list(self, job: dict, prompts: list, folder: Path, cancel: threading.Event) -> dict:
+        """The published list beside the whole model, by the test that an adapter gets."""
+        alias, name = job["config"].get("base") or self.svc.model, job["list"]["id"]
+
+        def call(model: str, *args, **kw) -> dict:
+            if model in ("all experts", "the list"):
+                return self.call(alias, *args, **kw, extra={**answers_mod.WHOLE, **({"expert_mode": name} if model == "the list" else {})})
+            return self.call(model, *args, **kw)
+        return ev.run(call, cancel, folder / "eval.partial.json", about=job["about"], prompts=prompts, base="all experts", adapter="the list", judge=self.writer_alias(), what=ev.LIST)
+
+    def version(self, ident: str, v: int, verb: str, spec: dict | None = None) -> dict:
+        job = self._job(ident)
+        if is_list(job) and verb != "delete":
+            with self.runner.lock:
+                return self._list_version(self._job(ident), v, verb, spec or {})
+        if verb in ("withdraw", "compare"):
+            raise Conflict("only for expert lists")
         if is_pack(job) and verb in ("publish", "rollback"):
             folder = self.store.version_dirs(ident).get(v)
             if folder is None:
@@ -941,6 +1106,8 @@ class TrainCenter:
                 raise Conflict("this version is the one in the library")
             if job["state"] == "queued" and job["config"].get("init_from") == f"v{v}":
                 raise Conflict("the queued run starts from this version: take the job out of the queue first")
+            if is_list(job) and (self._list_of(job) or {}).get("v") == v:
+                raise Conflict("this version's list is in use: remove the list first")
             folder = self.store.version_dirs(ident).get(v)
             if folder is None:
                 raise KeyError(f"no version v{v}")
@@ -984,6 +1151,12 @@ class TrainCenter:
         if is_pack(job):                            # it is not tested by itself: the owner tries it on an alias
             self._keep_pack(job, v, folder)
             return
+        if is_list(job):                            # the trainer has checked it; what is asked for here is the comparison (`_list_version`)
+            have = self._list_of(job)
+            if have is None or not job.get("compare"):
+                return
+            v = have["v"]
+            folder = found[v]
         trained = st.read_json(folder / "report.json", {}) or {}
         start = [r["eval_loss"] for r in st.read_lines(self.store.folder(ident) / "metrics.jsonl")
                  if "eval_loss" in r and r.get("step") == 0]
@@ -996,11 +1169,15 @@ class TrainCenter:
             rows = st.read_lines(self.store.folder(ident) / "data" / "eval.jsonl")[:EVAL_PROMPTS]
             prompts = [{"prompt": next(m["content"] for m in r["messages"] if m["role"] == "user"), "rubric": ""} for r in rows]
             report["notes"].append("no test set: the held-out rows' first questions were asked")
-        if getattr(self.svc, "lora_library", None) is None:
+        if is_list(job):
+            report.update(self._compare_list(job, prompts, folder, cancel))
+        elif getattr(self.svc, "lora_library", None) is None:
             report["notes"].append("this model has no LoRA library: the adapter was not loaded")
         else:
             report.update(self._compare(job, v, prompts, folder, cancel))
         st.write_text(folder / "eval.json", _dumps(report))
+        if is_list(job):
+            self.store.update(ident, compare=False)
         (folder / "eval.partial.json").unlink(missing_ok=True)
 
     def _compare(self, job: dict, v: int, prompts: list, folder: Path, cancel: threading.Event) -> dict:

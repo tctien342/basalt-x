@@ -5,7 +5,7 @@ shown Service and return (status, JSON).
     GET  /v1/train/defaults                           {config, settings: [{key, label, help, type, min, max, default, group}], server_settings, limits, estimates}
     GET  /v1/train/jobs/<id>                          the job: summary, config, data, prompts, metrics, trainer, versions, log
     GET  /v1/train/jobs/<id>/report?v=N               {v, eval_loss, judge, regression, samples, recommendation, notes}
-    POST /v1/train/jobs                               {name, about, data: {source, repo?, config?, split?, revision?}, config}
+    POST /v1/train/jobs                               {name, about, data: {source, repo?, config?, split?, revision?}, config, kind?: lora|experts}
     POST /v1/train/jobs/<id>/edit                     {name?, about?, config?, data?}
     POST /v1/train/jobs/<id>/check                    {config}: {config, plan} the job would have with it; nothing is kept
     POST /v1/train/jobs/<id>/advise                   {question?}: {verdict: go|change|stop, summary, points: [{severity, about, finding, advice, change, refused?}], questions, by, seconds}
@@ -13,7 +13,7 @@ shown Service and return (status, JSON).
     POST /v1/train/jobs/<id>/upload?name=F            the file as the raw body (application/octet-stream)
     POST /v1/train/jobs/<id>/data                     {mapping?, limit?, eval_share?, synthetic?}
     POST /v1/train/jobs/<id>/testset                  {count} | {prompts: [...]}
-    POST /v1/train/jobs/<id>/versions/N/publish|rollback|delete
+    POST /v1/train/jobs/<id>/versions/N/publish|rollback|delete; of an expert list's job publish {count?, confirm?}, withdraw, compare
     POST /v1/train/queue                              {order?: [ids], window?: {start, end, tz, enabled, idle_min, on_request, resume_after_s, prepare, night_cards}}
     POST /v1/train/data/inspect                       {repo, config?, split?, revision?}
     POST /v1/train/data/search                        {query?, language?, limit?}: datasets of the hub
@@ -40,7 +40,7 @@ OWN_WHAT = "training jobs and the Hugging Face token can be changed"
 BODY_MAX = 4 << 20                  # a test set of 100 long prompts
 JOB = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)")
 ACTION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/(edit|check|advise|start|pause|resume|stop|queue|unqueue|duplicate|delete|data|testset|report|upload)")
-VERSION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/versions/([1-9][0-9]{0,5})/(publish|rollback|delete)")
+VERSION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/versions/([1-9][0-9]{0,5})/(publish|rollback|delete|withdraw|compare)")
 OFF = "training is not configured on this server (--train)"
 
 
@@ -128,7 +128,7 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             return 202, center.make_set(req)
         m = VERSION.fullmatch(path)
         if m:
-            return (200 if m.group(3) == "delete" else 202), center.version(m.group(1), int(m.group(2)), m.group(3))
+            return (200 if m.group(3) == "delete" else 202), center.version(m.group(1), int(m.group(2)), m.group(3), req)
         m = ACTION.fullmatch(path)
         if not m or m.group(2) in ("report", "upload"):
             return _error(404, "not found")

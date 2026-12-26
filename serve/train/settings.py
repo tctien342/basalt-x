@@ -64,6 +64,27 @@ SETTINGS = [
      "another alpha rescales what it learned. Null starts from the base model."},
 ]
 BY_KEY = {s["key"]: s for s in SETTINGS}
+LEAST = {"careful": 384, "balanced": 320, "specialist": 256}      # the fewest experts a layer that an expert list's job may propose; all counts from the first down to it are measured
+# ... of an expert list's job (store.is_list), which trains nothing
+LIST_SETTINGS = [
+    {"key": "size", "group": "common", "type": "choice", "default": "balanced", "choices": [
+        {"value": "careful", "label": "Careful", "help": "At least 384 of the 512 experts in each layer. For an alias that talks about anything, in Vietnamese too."},
+        {"value": "balanced", "label": "Balanced", "help": "At least 320. For one kind of work."},
+        {"value": "specialist", "label": "Specialist", "help": "Down to 256. For one narrow task: general knowledge will suffer."}],
+     "label": "How small", "help": "Fewer experts answer faster, as more of them are on the cards. The smallest list that passes the check is proposed."},
+    {"key": "guard_share", "group": "advanced", "type": "number", "min": 0.2, "max": 0.8, "default": 0.4,
+     "label": "Share of the general texts", "help": "How much general texts count beside your data: Vietnamese chat, tool calls, code and general knowledge. Less fits your data better and loses more of everything else."},
+    {"key": "tokens", "group": "advanced", "type": "int", "min": 16000, "max": 1000000, "default": 128000,
+     "label": "Tokens of your data", "help": "How much of your data is measured. More is steadier and takes longer; many different texts tell more than a few long ones."},
+    {"key": "max_len", "group": "other", "type": "int", "min": 128, "max": 16384, "default": 4096,
+     "label": "Longest example, in tokens", "help": "Longer rows are left out, and an answer that the model writes ends there."},
+    {"key": "batch_tokens", "group": "other", "type": "int", "min": 256, "max": 32768, "default": 4096,
+     "label": "Batch, in tokens", "help": "How much text is computed at once."},
+    {"key": "seed", "group": "other", "type": "int", "min": 0, "max": 2**31 - 1, "default": 42,
+     "label": "Seed", "help": "The same seed holds the same rows back."},
+    {"key": "base", "group": "other", "type": "model", "default": None,
+     "label": "Base model", "help": "The model name that writes the answers. Null is the served model."},
+]
 # of the server, for the knowledge packs' jobs and their data: kept beside the night window (`store.check_queue`) and changed there, also while a job runs
 SERVER_SETTINGS = [
     {"key": "on_request", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["on_request"], "choices": [
@@ -106,6 +127,7 @@ def nested(config: dict) -> dict:
 
 
 DEFAULT_CONFIG = nested({s["key"]: s["default"] for s in SETTINGS})
+DEFAULT_LIST = {s["key"]: s["default"] for s in LIST_SETTINGS}
 
 
 def _error(s: dict, value) -> str | None:
@@ -126,6 +148,29 @@ def _error(s: dict, value) -> str | None:
     return None if isinstance(value, str) and 0 < len(value) <= 120 else "a model alias"
 
 
+def _changed(spec: dict, old: dict, known: dict, every: bool) -> tuple[dict, dict]:
+    """(what `spec` changes of `old`, with `every` all of it; {key: what is wrong with it}). `known`: the settings by their keys."""
+    new = {k: v for k, v in spec.items() if k not in old or v != old[k] or isinstance(v, bool)}
+    if every:
+        new = {**old, **new}
+    errors = {}
+    for key, value in new.items():
+        if why := _error(known[key], value) if key in known else "unknown setting":
+            errors[key] = why
+    return new, errors
+
+
+def check_list(spec, current: dict | None = None, *, every: bool = False) -> dict:
+    """`check` for the job of an expert list."""
+    if spec is not None and not isinstance(spec, dict):
+        raise Invalid({"config": "an object"})
+    old = {**DEFAULT_LIST, **(current or {})}
+    new, errors = _changed(spec or {}, old, {s["key"]: s for s in LIST_SETTINGS}, every)
+    if errors:
+        raise Invalid(errors)
+    return {**old, **new}
+
+
 def check(spec, current: dict | None = None, *, rank_cap: int | None = None, head: str | None = None,
           versions: dict | None = None, every: bool = False) -> dict:
     """`spec` (dotted keys, or `early_stop` as an object) over `current`, else over the defaults; Invalid names every bad key.
@@ -141,16 +186,9 @@ def check(spec, current: dict | None = None, *, rank_cap: int | None = None, hea
     if not isinstance(stop, dict) or stop.get("metric", "eval_loss") != "eval_loss":
         raise Invalid({"early_stop": "{patience, min_delta}: it watches the eval loss"})
     old = flat({**DEFAULT_CONFIG, **(current or {})})
-    new = {k: v for k, v in flat(spec).items() if k not in old or v != old[k] or isinstance(v, bool)}
-    if every:
-        new = {**old, **new}
-    errors = {}
-    for key, value in new.items():
-        why = _error(BY_KEY[key], value) if key in BY_KEY else "unknown setting"
-        if why:
-            errors[key] = why
-        elif key == "targets":
-            new[key] = [c["value"] for c in TARGETS if c["value"] in value]
+    new, errors = _changed(flat(spec), old, BY_KEY, every)
+    if "targets" in new and "targets" not in errors:
+        new["targets"] = [c["value"] for c in TARGETS if c["value"] in new["targets"]]
     out = {**old, **new}
     if not errors:
         if out["max_len"] > out["batch_tokens"] and new.keys() & {"max_len", "batch_tokens"}:

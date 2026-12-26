@@ -16,6 +16,7 @@ import threading
 
 from serve.background import HEADER, HELD_S
 from serve.train.runner import SESSION, Cancelled
+from serve.train.sources import language_of
 from serve.train.store import read_json, write_text
 
 PROMPTS_MAX = 100
@@ -66,9 +67,12 @@ class Caller:
         self.runner, self.host, self.port, self.key = runner, host, port, key
 
     def __call__(self, model: str, messages: list[dict], cancel: threading.Event, *, max_tokens: int = ANSWER_TOKENS,
-                 effort: str = "none", temperature: float = 0.0, schema: dict | None = None, tools: list | None = None) -> dict:
-        body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
-                "reasoning_effort": effort}
+                 effort: str = "none", temperature: float | None = 0.0, schema: dict | None = None, tools: list | None = None,
+                 extra: dict | None = None, places=None) -> dict:
+        """`temperature` None: the alias's own sampling. `extra`: more fields of the request. `places`: see `Background.call`."""
+        body = {"model": model, "messages": messages, "max_tokens": max_tokens, "reasoning_effort": effort, **(extra or {})}
+        if temperature is not None:
+            body["temperature"] = temperature
         if schema is not None:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}
         if tools:
@@ -77,7 +81,7 @@ class Caller:
             body["tool_choice"] = "none"        # a thinking request otherwise gets the owner's notes and the server's own tools (mini_tools_on)
         headers = {"Content-Type": "application/json", "x-session-id": SESSION,
                    **({"Authorization": f"Bearer {self.key()}"} if self.key() else {})}
-        with self.runner.call(cancel, "Training: rows and tests") as call:
+        with self.runner.call(cancel, "Training: rows and tests", places) as call:
             headers[HEADER] = call.id
             if cancel.is_set():
                 raise Cancelled
@@ -226,22 +230,49 @@ def interval(win: int, tie: int, n: int) -> list[float] | None:
     return [round(max(0.0, mid - half), 3), round(min(1.0, mid + half), 3)]
 
 
-def recommend(judge: dict | None, regression: list[dict]) -> str:
+def repeats(text: str) -> bool:
+    """It ends with the same piece four times in a row."""
+    return any(text.endswith(text[-n:] * 4) and text[-n:].strip() for n in range(8, min(400, len(text) // 4) + 1))
+
+
+FAULTS = {      # what is wrong with an answer without a judge: name -> (prompt, answer) -> bool
+    "Repeats itself": lambda prompt, m: repeats(m["content"].rstrip()),
+    "Has no end": lambda prompt, m: bool(m.get("cut")),
+    "Another language than the question": lambda prompt, m: None not in (a := language_of(prompt), b := language_of(m["content"])) and a != b,
+}
+
+
+def count_faults(asked: list[tuple[str, dict, dict]], regression: list[dict]) -> list[dict]:
+    """`asked`: (prompt, the base's answer, the other's)."""
+    out = [{"name": name, "base": sum(wrong(p, a) for p, a, _ in asked), "adapter": sum(wrong(p, b) for p, _, b in asked), "total": len(asked)} for name, wrong in FAULTS.items()]
+    return out + [{"name": "Wrong tool call", "base": r["total"] - r["base"], "adapter": r["total"] - r["adapter"], "total": r["total"]} for r in regression if r["name"] == "tool call"]
+
+
+# what is tested: (its name, the verdicts, the act)
+ADAPTER = ("the adapter", "Publish", "Do not publish", "publishing")
+LIST = ("the list", "Use it", "Do not use it", "you use it")
+
+
+def recommend(judge: dict | None, regression: list[dict], what: tuple = ADAPTER, faults: list[dict] = ()) -> str:
+    name, yes, no, act = what
     lost = sum(max(0, r["base"] - r["adapter"]) for r in regression)
     if lost >= 2:
-        return f"Do not publish: the adapter fails {lost} regression checks that the base passes."
+        return f"{no}: {name} fails {lost} regression checks that the base passes."
+    for f in faults:
+        if f["adapter"] - f["base"] > (0 if "language" in f["name"] else 1):
+            return f"{no}: “{f['name'].lower()}” in {f['adapter']} of {f['total']} answers with {name}, in {f['base']} without."
     if not judge or not judge["n"]:
-        return "No judgement: compare the samples before publishing."
+        return f"No judgement: compare the samples before {act}."
     if judge["ci"][0] > 0.5:
-        return f"Publish: preferred over the base on {judge['win']} of {judge['n']} held-out prompts."
+        return f"{yes}: preferred over the base on {judge['win']} of {judge['n']} held-out prompts."
     if judge["ci"][1] < 0.5:
-        return f"Do not publish: judged worse on {judge['loss']} and better on {judge['win']} of {judge['n']} prompts."
+        return f"{no}: judged worse on {judge['loss']} and better on {judge['win']} of {judge['n']} prompts."
     # 50 % lies in the interval: the count may be chance, whichever way it leans
-    return f"Not proven: better on {judge['win']}, worse on {judge['loss']} of {judge['n']} prompts, which can be chance. " + ("Do not publish it as it is." if judge["loss"] > judge["win"] else "More data, or more test prompts, may tell.")
+    return f"Not proven: better on {judge['win']}, worse on {judge['loss']} of {judge['n']} prompts, which can be chance. " + (f"{no.removesuffix(' it')} it as it is." if judge["loss"] > judge["win"] else "More data, or more test prompts, may tell.")
 
 
-def run(call, cancel, partial, *, about: str, prompts: list[dict], base: str, adapter: str, judge: str) -> dict:
-    """{"judge", "regression", "samples", "recommendation"}. Every answer and verdict is kept in the file `partial` as
+def run(call, cancel, partial, *, about: str, prompts: list[dict], base: str, adapter: str, judge: str, what: tuple = ADAPTER) -> dict:
+    """{"judge", "regression", "samples", "recommendation"}, for an expert list (`what`) also "faults". Every answer and verdict is kept in the file `partial` as
     it comes, so a run dropped by a request of the owner goes on where it was."""
     done = read_json(partial, {}) or {}
 
@@ -253,26 +284,30 @@ def run(call, cancel, partial, *, about: str, prompts: list[dict], base: str, ad
 
     def answer(model: str, prompt: str, tools=None) -> dict:
         got = call(model, [{"role": "user", "content": prompt}], cancel, tools=tools)
-        return {"content": got.get("content") or "", "tool_calls": got.get("tool_calls") or []}
+        return {"content": got.get("content") or "", "tool_calls": got.get("tool_calls") or [], "cut": got.get("cut", False)}
 
+    asked: list[tuple[str, dict, dict]] = []
     checks: dict[str, list] = {}
     for group, ident, prompt, tools, check in REGRESSION:
         row = checks.setdefault(group, [0, 0, 0])
-        for i, model in enumerate((base, adapter)):
-            row[i] += bool(check(keep(f"r.{ident}.{i}", lambda: answer(model, prompt, tools))))
+        got = [keep(f"r.{ident}.{i}", lambda: answer(model, prompt, tools)) for i, model in enumerate((base, adapter))]
+        for i, said in enumerate(got):
+            row[i] += bool(check(said))
         row[2] += 1
+        asked.append((prompt, *got))
     regression = [{"name": name, "base": b, "adapter": a, "total": n} for name, (b, a, n) in checks.items()]
 
     pairs = []
     for i, item in enumerate(prompts[:PROMPTS_MAX]):
         prompt = item["prompt"]
         key = f"p.{i}.{len(prompt)}"
-        a = keep(f"{key}.base", lambda: answer(base, prompt))["content"]
-        b = keep(f"{key}.adapter", lambda: answer(adapter, prompt))["content"]
+        asked.append((prompt, keep(f"{key}.base", lambda: answer(base, prompt)), keep(f"{key}.adapter", lambda: answer(adapter, prompt))))
+        a, b = (said["content"] for said in asked[-1][1:])
         verdict = keep(f"{key}.verdict", lambda: judge_pair(call, judge, cancel, about, prompt, item.get("rubric", ""), a, b))
         pairs.append({"prompt": prompt, "base": a, "adapter": b, "verdict": {1: "win", -1: "loss", 0: "tie"}[verdict]})
     count = {k: sum(1 for p in pairs if p["verdict"] == k) for k in ("win", "tie", "loss")}
     judged = {**count, "n": len(pairs), "ci": interval(count["win"], count["tie"], len(pairs))} if pairs else None
     # the samples shown: the adapter's wins and losses both, spread over the set
     shown = sorted(pairs, key=lambda p: p["verdict"] == "tie")[:SAMPLES]
-    return {"judge": judged, "regression": regression, "samples": shown, "recommendation": recommend(judged, regression)}
+    faults = count_faults(asked, regression) if what is LIST else []
+    return {"judge": judged, "regression": regression, "samples": shown, "recommendation": recommend(judged, regression, what, faults), **({"faults": faults} if faults else {})}

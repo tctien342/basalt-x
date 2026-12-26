@@ -114,6 +114,32 @@ class ExpertModes(unittest.TestCase):
                 self.lib.digest(name)
         self.assertIsNone(self.lib.digest("full"))
 
+    def test_a_jobs_list_is_saved_replaced_and_removed(self):
+        made = {"name": "Mine", "about": "", "source": "own data", "job": "t-1", "n_expert": 8, "layers": {"0": [0, 1], "1": [2]}}
+        for bad in ({"layers": {"0": [0]}}, {"layers": {"0": [0], "1": [9]}}, {"n_expert": 512}, {"job": None}):
+            with self.assertRaises(ValueError):
+                self.lib.save("mine", {**made, **bad})
+        for name in ("full", "auto-256", "Mine", "../x", "code"):               # code: a list that no job made
+            with self.assertRaises(ValueError):
+                self.lib.save(name, made)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["code.json", "daily.json", "writing.json"])
+        self.lib.save("mine", made)
+        first = self.lib.digest("mine")
+        self.lib.save("mine", {**made, "layers": {"0": [0, 3], "1": [2]}})
+        self.assertNotEqual(self.lib.digest("mine"), first)
+        self.lib.ready(self.lib.digest("mine"))
+        with self.assertRaises(ValueError):
+            self.lib.save("mine", {**made, "job": "t-2"})
+        with self.assertRaisesRegex(ValueError, "the alias coder"):
+            self.lib.remove("mine", ["the alias coder"])
+        with self.assertRaises(ValueError):
+            self.lib.remove("code", [])
+        self.lib.remove("mine", [])
+        with self.assertRaises(ValueError):
+            self.lib.digest("mine")
+        with self.assertRaises(KeyError):
+            self.lib.remove("mine", [])
+
     def test_the_engine_gets_a_list_once_and_again_after_a_restart(self):
         d = self.lib.digest("code")
         self.lib.ready(d)
