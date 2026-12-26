@@ -11,11 +11,12 @@ import { Panel } from "@/components/ui/panel"
 import { Aliases, sentence, type useDo } from "./bits"
 import { ABOUT_MAX, learntText, type Source, type SourceDetail } from "./domain"
 import { underWay } from "./due"
-import { indexText, onlyLookUp } from "./lookUp"
+import { indexText, noPack, onlyLookUp } from "./lookUp"
 import { onFor, type Pack, type PacksData } from "./packData"
 import { PackLines, ShowPack } from "./Packs"
 
 type Run = ReturnType<typeof useDo>["run"]
+export const PACK_COSTS = "Costs much more: a model writes facts and questions from the text, by itself when the setting “Prepare data by itself” allows. The training after it takes one graphics card for a while and waits until you start it."
 export const ONLY_LOOKED_UP = "It can then be looked up, but nothing is ever trained on it."
 
 /** A part of the page that a stage of the strip leads to. */
@@ -24,7 +25,7 @@ export const Part = ({ id, children }: { id: string; children: ReactNode }) => <
 const heading = (icon: ReactNode, name: string) => <span className="flex items-center gap-2 text-lg [&_svg]:size-4.5 [&_svg]:text-fg-3">{icon}{name}</span>
 
 export function Uses({ source: s, packs, found, run, way }: { source: SourceDetail; packs?: PacksData; found?: [string, Pack]; run: Run; way: ReactNode }) {
-  const state = indexText(s), by = s.looked_up_by ?? [], [writing, setWriting] = useState(false), [asking, setAsking] = useState(false), claude = s.origin_note === "claude", closed = onlyLookUp(s), made = packState(s)
+  const state = indexText(s), by = s.looked_up_by ?? [], [writing, setWriting] = useState(false), [asking, setAsking] = useState(false), claude = s.origin_note === "claude", closed = onlyLookUp(s), unasked = !closed && noPack(s), made = packState(s)
   const note = (origin_note: "claude" | null) => run("change it", () => api.knowledge.act(s.id, "edit", { origin_note, ...(origin_note ? {} : { sure: true }) }), origin_note ? "Only for looking up from now on" : "Noted: no text by Claude is in it")
   return (
     <div className="mb-4 grid gap-4 lg:grid-cols-2">
@@ -40,7 +41,12 @@ export function Uses({ source: s, packs, found, run, way }: { source: SourceDeta
         <p className="text-sm text-pretty text-fg-2">Short facts are trained into a table beside the model. They come to it at once, without a search, but only when their name is in the question.</p>
         {closed ? <p className="text-pretty">{s.why_not ? sentence(s.why_not) : "This source is only for looking up."}</p> : null}
         {packs && found ? <div><PackLines found={found} data={packs} /></div> : null}
-        {closed ? null : <div className="-mb-4">{way}</div>}
+        {closed ? null : unasked ? (
+          <div className="flex flex-col items-start gap-3">
+            <p className="text-sm text-pretty text-fg-3">{PACK_COSTS}</p>
+            <Button onClick={() => void run("make a pack", () => api.knowledge.act(s.id, "edit", { wants_pack: true }), "The first step stands below")}>Make a pack</Button>
+          </div>
+        ) : <div className="-mb-4">{way}</div>}
         <label className="mt-auto flex items-start gap-3 border-t border-line pt-3">
           <Switch label="Text by Claude is in it" className="mt-0.5" checked={claude} onCheckedChange={(on) => { if (on) void note("claude"); else setAsking(true) }} />
           <span className="text-sm">Text by Claude is in it<span className="block text-pretty text-fg-3">{claude ? "It is looked up, and nothing is ever trained on it." : ONLY_LOOKED_UP}</span></span>
@@ -72,7 +78,7 @@ export function packState(s: Source & Partial<Pick<SourceDetail, "pack">>, pack?
   if (s.writing && !s.writing.why) return { text: "Its text is being written", tone: "read", live: true }
   if (underWay(s as SourceDetail)) return { text: "On its way", tone: "read", live: true }
   if (pack) return onFor(pack).length ? { text: `On for ${onFor(pack).join(", ")}`, tone: "ok" } : { text: "On for no alias", tone: "neutral" }
-  return { text: onlyLookUp(s) ? "Not for a pack" : learntText(s) ? "Text written, no pack yet" : "None yet", tone: "neutral" }
+  return { text: onlyLookUp(s) ? "Not for a pack" : learntText(s) ? "Text written, no pack yet" : noPack(s) ? "None" : "None yet", tone: "neutral" }
 }
 
 /** Both uses in a row of the list. */

@@ -8,7 +8,7 @@ import { Switch } from "@/components/ui/fields"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { useOverview } from "@/features/knowledge/bits"
 import type { Source } from "@/features/knowledge/domain"
-import { indexText, onlyLookUp } from "@/features/knowledge/lookUp"
+import { indexText, noPack, onlyLookUp } from "@/features/knowledge/lookUp"
 import { edited, MAX_STRENGTH, packFrom, rowsOf, usual, type AliasPack, type Pack, type PackEdits } from "@/features/knowledge/packData"
 import { usePacks } from "@/features/knowledge/Packs"
 import { KnowledgeArt, Explained } from "./Art"
@@ -60,7 +60,7 @@ function SetRow({ r, on, setOn, place, setPack }: { r: Row; on: boolean; setOn(o
         <div className="grid shrink-0 grid-cols-[7rem_8rem] items-center gap-x-3 text-sm">
           {s || r.gone ? <label className="flex min-h-7 items-center gap-2"><Switch label={`Look up in ${r.name}`} checked={on} onCheckedChange={setOn} />Look up</label> : <span className="text-fg-3">No text</span>}
           {pack && place ? <label className="flex min-h-7 items-center gap-2"><Switch label={`Pack of ${r.name}`} checked={place.on} disabled={pack[1].state === "failed"} onCheckedChange={(v) => setPack({ on: v })} />Pack</label>
-            : <span className="text-fg-3">{s && onlyLookUp(s) ? "Not for a pack" : r.gone ? "" : "No pack yet"}</span>}
+            : <span className="text-fg-3">{s && onlyLookUp(s) ? "Not for a pack" : r.gone ? "" : s && noPack(s) ? "No pack" : "No pack yet"}</span>}
         </div>
       </div>
       {pack && place?.on ? <Strength id={`the pack of ${r.name}`} value={place.strength} usual={usual(pack[1])} max={MAX_STRENGTH} onChange={(strength) => setPack({ strength })} className="mt-2" /> : null}

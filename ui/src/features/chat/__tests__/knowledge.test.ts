@@ -1,7 +1,7 @@
 // The agent's knowledge tools: what a search gives it, and which sets an alias looks things up in.
 import { afterEach, beforeEach, expect, test } from "bun:test"
 
-import { runTool, type Change, type Obj } from "../tools"
+import { FOLLOW, runTool, type Change, type Obj } from "../tools"
 import { strangers, type Said } from "../web"
 import { toolLine } from "../words"
 
@@ -13,9 +13,11 @@ beforeEach(() => {
     const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status })
     if (init.method === "POST") {
       const body = JSON.parse(String(init.body)); sent.push({ path, body })
+      if (path === "/v1/knowledge/sources") return json({ id: "new" })
       return path === "/v1/knowledge/search" ? json({ ms: 3, how: "words", passages: [{ id: "gdb:1", source: "gdb", source_name: "GDB", title: "W", heading: "W › S", text: "Stops.", link: "https://g.example/w", at: 1798100702, score: 2 }] }) : json({ alias: { name: "m", ...body } })
     }
     if (path === "/v1/knowledge") return json({ available: true, languages: { en: "English" }, sources: [{ id: "gdb", name: "GDB", subject: "GDB", pages: 1 }, { id: "own", name: "Ours", subject: "Ours", pages: 1, trainable: false, why_not: "text by Claude is in it" }] })
+    if (path === "/v1/knowledge/sources/new") return json({ id: "new", name: "D", subject: "D", pages: 1, state: "idle", last: { ok: true, at: 1 } })
     return path === "/v1/lora/aliases" ? json({ aliases: [{ name: "m", adapters: [], ...(knowledge ? { knowledge } : {}) }] }) : json({}, 404)
   }) as typeof fetch
 })
@@ -49,4 +51,16 @@ test("nothing is asked for what cannot be or is so already", async () => {
   expect((await run("set_alias_knowledge", { alias: "m", sources: [] })).result.error).toContain("cannot look things up")
   const { result, cards } = await run("write_learning_text", { id: "own" })
   expect([result.error, cards.length, sent.length]).toEqual(["text by Claude is in it", 0, 0])
+})
+
+test("a new source gets a pack only when that was asked for", async () => {
+  const every = FOLLOW.everyMs; FOLLOW.everyMs = 1
+  for (const [args, more] of [[{}, {}], [{ pack: true }, { wants_pack: true }], [{ pack: true, by_claude: true }, { origin_note: "claude" }]] as const) {
+    sent = []
+    const { cards } = await run("add_knowledge_source", { link: "https://d.example/", ...args })
+    expect(cards).toHaveLength(1)
+    const { link: _l, every_h: _e, name: _n, ...rest } = sent.find((x) => x.path === "/v1/knowledge/sources")!.body
+    expect(rest).toEqual(more)
+  }
+  FOLLOW.everyMs = every
 })

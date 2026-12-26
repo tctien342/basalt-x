@@ -8,7 +8,7 @@ import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
 import { ADVISES, ADVISOR, doer, HELPER, helperText, place, type HelperState } from "@/features/engine/helper"
 import { count, doneBy, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
-import { indexText, onlyLookUp, type Found } from "@/features/knowledge/lookUp"
+import { indexText, noPack, onlyLookUp, type Found } from "@/features/knowledge/lookUp"
 import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { checkText, CODE, costText, countsText, fitted, freeId, isTried, RETURNS, sent, takesMany, type Block, type Draft, type Place, type Ready, type ReadyBlock } from "@/features/script/domain"
 import { bodyOf as templateBody, change as moved, draftOf as templateDraft, EMPTY as newTemplate, median, nameFrom, namesOf, phase, PHASES_MAX, problems as templateProblems, sameDraft as sameTemplate, templateOf, valueOf, withTarget, type Draft as Template, type Row as TemplateRow, type ThinkData } from "@/features/thinking/domain"
@@ -319,6 +319,7 @@ export const TOOLS = [
     "and read again at its interval. Only a link the user gave or agreed to. Waits for the first reading. A dataset for a pack has questions with short answers (its rows are the facts), or long texts about one thing; one with long answers is for create_training_set.", {
     link: S("https link, such as https://nextjs.org/docs"), name: S("name to show; default the site's own"), about: S("one line, at most 200 characters: what it is good for; the model that looks things up in it reads this"),
     by_claude: { type: "boolean", description: "true when text by Claude is in it: it is then only looked up, never trained on" },
+    pack: { type: "boolean", description: "true only when the user wants the model taught with it too (a knowledge pack: a model writes facts, then a training); default false, it is looked up" },
     every_h: { type: "integer", minimum: 0, maximum: 720, description: "hours between two readings, default 24; 0 = only when asked" },
     dataset: { type: "object", description: "only for a dataset's link, and only what should differ from what is found by itself", properties: {
       config: S("its configuration"), split: S("default train"), script: { type: "boolean", description: "true: the draft that you wrote with script_write for this dataset makes the facts or texts, instead of columns; its last try must have worked. Name config and split" }, rows: { type: "integer", minimum: 1, maximum: 5000, description: "at most so many, default 1000; 2000 for texts" },
@@ -1342,7 +1343,7 @@ const setEngineSettings: Run = async (a, { signal, approve }) => {
 
 const NO_KNOWLEDGE = { error: "this server cannot keep knowledge sources" }
 const sourceSlim = (s: Source): Obj => ({
-  id: s.id, name: s.name, ...(s.index ? { about: s.about || undefined, look_up: indexText(s).text, passages: s.index.passages, looked_up_by: s.looked_up_by ?? [], ...(onlyLookUp(s) ? { no_pack: s.why_not ?? "only for looking up" } : {}) } : {}), link: s.link, pages: s.pages, version: s.version, licence: s.licence, state: stateText(s).text, next: nextText(s) || undefined,
+  id: s.id, name: s.name, ...(s.index ? { about: s.about || undefined, look_up: indexText(s).text, passages: s.index.passages, looked_up_by: s.looked_up_by ?? [], ...(onlyLookUp(s) ? { no_pack: s.why_not ?? "only for looking up" } : noPack(s) ? { no_pack: "nobody asked for one: nothing is written or trained" } : {}) } : {}), link: s.link, pages: s.pages, version: s.version, licence: s.licence, state: stateText(s).text, next: nextText(s) || undefined,
   last_check: s.last ? { ok: s.last.ok, new: s.last.new, changed: s.last.changed, removed: s.last.removed, error: s.last.error } : null,
   dataset: s.dataset ? { config: s.dataset.config, split: s.dataset.split, columns: s.dataset.columns, rows_read: s.dataset.read, rows_taken: s.dataset.kept, left_out: s.dataset.dropped, origin: originText(s.dataset.origin) } : undefined,
   note: s.note || undefined, subject: s.subject, learning_text: learntText(s) || null, learning_text_waits: s.waits ?? undefined, learning_text_error: s.learnt?.error ?? undefined,
@@ -1390,14 +1391,14 @@ const findLibrary: Run = async (a, { signal }) => {
 /** The card comes before anything is asked of the link: a request alone can carry something out. */
 const addKnowledgeSource: Run = async (a, { signal, approve, said, trust }) => {
   if (typeof a.link !== "string" || !/^https:\/\/\S+$/.test(a.link)) return { error: "link: an https:// link" }
-  const body: Obj = { link: a.link, ...(a.name !== undefined ? { name: a.name } : {}), ...(a.every_h !== undefined ? { every_h: a.every_h } : {}), ...(a.about ? { about: a.about } : {}), ...(a.by_claude === true ? { origin_note: "claude" } : {}), ...(a.dataset !== undefined ? { dataset: { ...keep(obj(a.dataset), ["config", "split", "rows", "columns"]) } } : {}) }
+  const body: Obj = { link: a.link, ...(a.name !== undefined ? { name: a.name } : {}), ...(a.every_h !== undefined ? { every_h: a.every_h } : {}), ...(a.about ? { about: a.about } : {}), ...(a.by_claude === true ? { origin_note: "claude" } : a.pack === true ? { wants_pack: true } : {}), ...(a.dataset !== undefined ? { dataset: { ...keep(obj(a.dataset), ["config", "split", "rows", "columns"]) } } : {}) }
   const set = /^https:\/\/(www\.)?(huggingface\.co|hf\.co)\/datasets\//.test(a.link), of = obj(a.dataset)
   const hours = a.every_h ?? 24
   const tried = set && of.script === true ? await triedScript({ for: "pack", repo: a.link.split("/datasets/")[1].split(/[?#]/)[0].split("/").slice(0, 2).join("/"), config: of.config as string, split: of.split as string }, signal) : null
   if (tried && "error" in tried) return tried.error
   if (tried) { body.script = tried.script; delete (body.dataset as Obj).columns }
   if (!(await approve({ what: `Read ${a.link} and keep it as a knowledge source.`, path: url.knowledge.sources(), body, ...(reading(a.link, said ?? [])?.ask === false || (trust && !strangers(said ?? [], true) && !roomy(a.link)) ? {} : { always: true }),
-    ...(tried ? { code: tried.code } : {}), details: [...(tried?.details ?? []), ...(set ? [`At most ${String(of.rows ?? 1000)} rows of the dataset are read${of.split ? `, from ${String(of.split)}` : ""}`, ...(of.columns && !tried ? [`Columns: ${Object.entries(obj(of.columns)).map(([k, v]) => `${k} = ${String(v)}`).join(", ")}`] : [])] : ["Everything below the link is read"]), hours === 0 ? "Read again only when asked" : `Read again every ${String(hours)} hours, only what changed`, ...(a.about ? [`Good for: ${String(a.about)}`] : []), ...(a.by_claude === true ? ["Text by Claude is in it: only looked up, never trained on"] : [])] }))) return DECLINED
+    ...(tried ? { code: tried.code } : {}), details: [...(tried?.details ?? []), ...(set ? [`At most ${String(of.rows ?? 1000)} rows of the dataset are read${of.split ? `, from ${String(of.split)}` : ""}`, ...(of.columns && !tried ? [`Columns: ${Object.entries(obj(of.columns)).map(([k, v]) => `${k} = ${String(v)}`).join(", ")}`] : [])] : ["Everything below the link is read"]), hours === 0 ? "Read again only when asked" : `Read again every ${String(hours)} hours, only what changed`, ...(a.about ? [`Good for: ${String(a.about)}`] : []), ...(a.by_claude === true ? ["Text by Claude is in it: only looked up, never trained on"] : a.pack === true ? ["Also for a pack: its learning text is written when the setting Prepare data by itself allows; the training waits for you"] : [])] }))) return DECLINED
   const r = await http(url.knowledge.sources(), body, signal)
   if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : badFields(r)
   const id = String(obj(r.data).id), until = Date.now() + FOLLOW.forMs
@@ -1439,7 +1440,7 @@ const writeLearningText: Run = async (a, { signal, approve }) => {
   if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
   const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject, ...(a.wordings !== undefined ? { wordings: a.wordings } : {}) }
   if (!(await approve({ what: `Write the learning text of ${s.name} with ${doneBy((d as Overview).who)}.`, path: url.knowledge.act(s.id, "write"), body,
-    details: [`At most ${String(facts)} facts from ${count(s.pages, things(s))}, in ${languages.map((x) => names[x]).join(" and ")}`, ...(isRows(s) ? [] : [`The sentences call it ${subject}`]), "Your requests go first; nothing is trained", ...(body.night ? ["Written again when the source changes"] : [])] }))) return DECLINED
+    details: [`At most ${String(facts)} facts from ${count(s.pages, things(s))}, in ${languages.map((x) => names[x]).join(" and ")}`, ...(isRows(s) ? [] : [`The sentences call it ${subject}`]), "Your requests go first; nothing is trained", ...(noPack(s) ? ["Until now it was only looked up: this begins the way to a pack"] : []), ...(body.night ? ["Written again when the source changes"] : [])] }))) return DECLINED
   const r = await http(url.knowledge.act(s.id, "write"), body, signal)
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)
 }

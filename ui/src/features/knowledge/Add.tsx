@@ -17,7 +17,7 @@ import { fieldErrors } from "@/features/train/domain"
 import { useLookUp, useOverview } from "./bits"
 import { DatasetChoice, type Choice } from "./Dataset"
 import { FilePicker, sendFiles } from "./Files"
-import { ONLY_LOOKED_UP } from "./Uses"
+import { ONLY_LOOKED_UP, PACK_COSTS } from "./Uses"
 import { ABOUT_MAX, asked, COLUMN_NAMES, count, INTERVALS, lookText, type Columns, type Library, type LibraryDocs, type Look } from "./domain"
 
 export function AddSource() {
@@ -49,7 +49,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
   const [link, setLink] = useState(""), [look, setLook] = useState<Look | null>(null), [name, setName] = useState(""), [every, setEvery] = useState(24)
   const [libraries, setLibraries] = useState<Library[] | null>(null), [docs, setDocs] = useState<LibraryDocs | null>(null)
   const [rows, setRows] = useState(""), [script, setScript] = useState<Script | null>(null), [writing, setWriting] = useState(false)
-  const [files, setFiles] = useState<File[]>([]), looks = useLookUp(), [about, setAbout] = useState(""), [byClaude, setByClaude] = useState(false), [busy, setBusy] = useState(""), [error, setError] = useState<Failed | null>(null), [refused, setRefused] = useState<Record<string, string>>({})
+  const [files, setFiles] = useState<File[]>([]), looks = useLookUp(), [about, setAbout] = useState(""), [byClaude, setByClaude] = useState(false), [teach, setTeach] = useState(false), [busy, setBusy] = useState(""), [error, setError] = useState<Failed | null>(null), [refused, setRefused] = useState<Record<string, string>>({})
   const run = async (what: string, go: () => Promise<void>) => {
     setBusy(what); setError(null); setRefused({})
     try { await go() } catch (e) { setRefused(fieldErrors(e)); setError(failed(e)) } finally { setBusy("") }
@@ -66,7 +66,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
     setDocs(got)
   }
   const shown = (id: string) => { onClose(); void navigate(`/models/knowledge/${encodeURIComponent(id)}`) }
-  const more = { ...(about.trim() ? { about: about.trim() } : {}), ...(byClaude ? { origin_note: "claude" } : {}) }
+  const more = { ...(about.trim() ? { about: about.trim() } : {}), ...(byClaude ? { origin_note: "claude" } : teach ? { wants_pack: true } : {}) }
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (busy) return
@@ -115,7 +115,12 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
   const uses = looks ? (
     <>
       <Field label="What it is good for (optional)" error={refused.about} hint="One line. The model reads it to know when to search here.">{(c) => <Input {...c} maxLength={ABOUT_MAX} placeholder="How to use the debugger GDB" value={about} onChange={(e) => setAbout(e.target.value)} />}</Field>
-      <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 size-4 accent-fg" checked={byClaude} onChange={(e) => setByClaude(e.target.checked)} /><span>Text by Claude is in it<span className="block text-sm text-pretty text-fg-3">{ONLY_LOOKED_UP}</span></span></label>
+      <fieldset className="grid gap-2">
+        <legend className="mb-1.5 text-sm font-medium">Use it for</legend>
+        <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 size-4 shrink-0 accent-fg" checked disabled /><span>Look up<span className="block text-sm text-pretty text-fg-3">Always on. Ready soon after it is read.</span></span></label>
+        <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 size-4 shrink-0 accent-fg" checked={teach && !byClaude} disabled={byClaude} onChange={(e) => setTeach(e.target.checked)} /><span>Also teach it to the model (pack)<span className="block text-sm text-pretty text-fg-3">{byClaude ? "Not with text by Claude in it." : PACK_COSTS}</span></span></label>
+      </fieldset>
+      <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 size-4 shrink-0 accent-fg" checked={byClaude} onChange={(e) => setByClaude(e.target.checked)} /><span>Text by Claude is in it<span className="block text-sm text-pretty text-fg-3">{ONLY_LOOKED_UP}</span></span></label>
     </>
   ) : null
   return (

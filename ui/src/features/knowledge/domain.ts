@@ -48,6 +48,7 @@ export const ABOUT_MAX = 200
 export interface Source {
   /** Not sent by an older server, which cannot look anything up; nor are the next five. */
   index?: Index; /** One line: what the set is good for. The model reads it. */ about?: string | null; /** A pack may be trained on it; else `why_not`. */ trainable?: boolean; why_not?: string | null
+  /** The owner wants a pack of it. `false`: nothing is picked, written or trained (`noPack`). */ wants_pack?: boolean
   /** Text by Claude is in it. */ origin_note?: "claude" | null; /** The aliases that look things up in it. */ looked_up_by?: string[]
   id: string; name: string; kind: "link" | "upload" | "dataset"; dataset?: Dataset | null; script?: Script | null; /** The blocks behind the facts, before the sieve; they work when the learning text is written. */ fact_script?: Script | null; /** The learning text was written with other blocks behind the facts than there are now: the server trains no pack on it. */ stale?: boolean; /** What the script did with the pages or rows that are there now. */ prepared?: (Counts & { sha: string; origin?: Origin | null; shape?: "facts" | "text"; kept?: number; dropped?: Record<string, number> }) | null; link: string | null; how: string; licence: string | null; commit: string | null
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number

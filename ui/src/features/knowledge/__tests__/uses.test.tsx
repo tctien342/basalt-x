@@ -126,7 +126,44 @@ it("asks when adding what it is good for and whether text by Claude is in it", a
   type(box.getByLabelText("Link or library name"), "https://d.example/")
   await click(box.getByRole("button", { name: "Look at the link" }))
   type(await box.findByLabelText("What it is good for (optional)"), "All about D")
+  const teach = box.getByRole("checkbox", { name: /Also teach it to the model/ }) as HTMLInputElement
+  expect([teach.checked, (box.getByRole("checkbox", { name: /^Look up/ }) as HTMLInputElement).checked]).toEqual([false, true])
+  await click(teach); expect(teach.checked).toBe(true)
   await click(box.getByRole("checkbox", { name: /Text by Claude is in it/ }))
+  expect([teach.checked, teach.disabled]).toEqual([false, true])                                  // the one rules the other out
   await click(box.getByRole("button", { name: "Add source" }))
   expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources", body: { link: "https://d.example/", every_h: 24, about: "All about D", origin_note: "claude" } })
+})
+
+it("sends the wish for a pack only when it was ticked", async () => {
+  answers["/v1/knowledge/look"] = [{ link: "https://d.example/", kind: "site", how: "its links", name: "D", licence: null, pages: 3, limit: 2000, links: null, sample: [], same: null }]
+  answers["/v1/knowledge/sources"] = [{ id: "d" }]
+  for (const [tick, body] of [[false, {}], [true, { wants_pack: true }]] as const) {
+    open("/models/knowledge", [source()])
+    await waitFor(() => expect((screen.getByRole("button", { name: "Add source" }) as HTMLButtonElement).disabled).toBe(false))
+    await click(screen.getByRole("button", { name: "Add source" }))
+    const box = within(screen.getByRole("dialog"))
+    type(box.getByLabelText("Link or library name"), "https://d.example/")
+    await click(box.getByRole("button", { name: "Look at the link" }))
+    if (tick) await click(await box.findByRole("checkbox", { name: /Also teach it/ }))
+    await click(box.getByRole("button", { name: "Add source" }))
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources", body: { link: "https://d.example/", every_h: 24, ...body } })
+    cleanup()
+  }
+})
+
+it("has one button towards a pack while nobody asked for one, and the steps after it", async () => {
+  open("/models/knowledge/gdb", [source({ wants_pack: false, pack: null })])
+  const pack = await panel("Pack")
+  expect(pack.getByText("None")).toBeTruthy()
+  expect(pack.getByText(/when the setting “Prepare data by itself” allows.*waits until you start it/)).toBeTruthy()
+  expect(pack.getAllByRole("button").map((b) => b.textContent)).toEqual(["Make a pack"])
+  expect(await screen.findByRole("heading", { name: "Try a search" })).toBeTruthy()
+  for (const name of [/learning text/i, /train/i, /write/i, /advisor/i]) expect(screen.queryByRole("button", { name })).toBeNull()
+  expect(screen.queryByRole("navigation", { name: /way/ })).toBeNull()
+  reads["/v1/knowledge/sources/gdb"] = source({ wants_pack: true })
+  await click(pack.getByRole("button", { name: "Make a pack" }))
+  expect(writes).toEqual([{ path: "/v1/knowledge/sources/gdb/edit", body: { wants_pack: true } }])
+  expect(await screen.findByRole("button", { name: "Write learning text" })).toBeTruthy()
+  expect(screen.queryByRole("button", { name: "Make a pack" })).toBeNull()
 })

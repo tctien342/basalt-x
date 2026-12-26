@@ -14,6 +14,8 @@ export const canLookUp = (s: Pick<Source, "index">): boolean => !!s.index
 export const hasPassages = (s: Pick<Source, "index">): boolean => !!s.index?.passages
 /** No pack is trained on it, whatever its text holds. */
 export const onlyLookUp = (s: Pick<Source, "trainable">): boolean => s.trainable === false
+/** Nobody asked for a pack of it (yet): the source is read and can be looked up, and no more is done. */
+export const noPack = (s: Pick<Source, "wants_pack">): boolean => s.wants_pack === false
 
 /** The state of what can be looked up, with one line on it. */
 export function indexText(s: Pick<Source, "index" | "state">): { text: string; tone: "ok" | "read" | "warn" | "err" | "neutral"; live?: boolean; note: string } {

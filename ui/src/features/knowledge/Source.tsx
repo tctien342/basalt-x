@@ -28,7 +28,7 @@ import { stepOf } from "./due"
 import { Facts, Learning } from "./Learning"
 import { Next, Samples } from "./Next"
 import { onFor, packFrom } from "./packData"
-import { canLookUp, hasPassages, onlyLookUp } from "./lookUp"
+import { canLookUp, hasPassages, noPack, onlyLookUp } from "./lookUp"
 import { PackOf, usePacks } from "./Packs"
 import { TrySearch } from "./Search"
 import { Part, Uses } from "./Uses"
@@ -51,7 +51,7 @@ export function SourcePage({ id }: { id: string }) {
       </Page>
     )
   }
-  const taught = Object.keys(overview.data?.languages ?? {}).length > 0, step = stepOf(s, pack), looks = canLookUp(s), trains = !onlyLookUp(s)
+  const taught = Object.keys(overview.data?.languages ?? {}).length > 0, step = stepOf(s, pack), looks = canLookUp(s), trains = !onlyLookUp(s) && !noPack(s)
   return (
     <Page title={s.name} note={<SourceState source={s} />} actions={
       <>
