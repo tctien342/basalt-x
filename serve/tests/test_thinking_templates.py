@@ -14,6 +14,7 @@ from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
 from serve.frontend import ChatTemplate
 from serve.handler import serve
+from serve.live import LiveRequest
 from serve.models.qwen4 import Qwen4
 from serve.prompt import PromptText
 from serve.service import Service
@@ -169,10 +170,10 @@ class Base(unittest.TestCase):
         svc.answer_room = 0
         return svc, engine
 
-    def run_one(self, svc, req, kwargs=None, cap=4096, sampling=None, tools=None, cancel=None):
+    def run_one(self, svc, req, kwargs=None, cap=4096, sampling=None, tools=None, live=None):
         mini = svc.mini_tools_on(None, tools, kwargs or {})
         ids, thinking, cap = svc.prepare(USER, tools, kwargs or {}, cap, mini=mini, template=svc.thinking_template(req))
-        out = list(svc.run(ids, thinking, tools, cap, dict(sampling or {}), cancel or threading.Event()))
+        out = list(svc.run(ids, thinking, tools, cap, dict(sampling or {}), threading.Event(), live=live))
         text = {k: "".join(e.text or "" for kind, e in out if kind == "event" and e.kind == k) for k in ("reasoning", "content")}
         text["content"] = text["content"].lstrip()          # this dialect keeps the blank line behind </think>
         return text, [e for kind, e in out if kind == "steer"], out[-1][1]
@@ -236,6 +237,11 @@ class Led(Base):
         self.assertEqual(marks[-1]["kind"], "done")
         self.assertLessEqual(done["thinking_template"]["thinking_tokens"], 31)
         self.assertEqual(done["finish"], "stop")
+        live = LiveRequest("r1", None, None)
+        live.answer_now.set()
+        text, marks, done = self.run_one(self.service("again\n\n" * 200)[0], {"thinking_template": "two"}, live=live)
+        self.assertEqual([m["kind"] for m in marks], ["start", "done"])
+        self.assertEqual((text["content"], done["finish"]), ("Closed.", "stop"))
 
     def test_a_private_call_in_the_thinking_keeps_the_phase(self):
         tok = Tok()
