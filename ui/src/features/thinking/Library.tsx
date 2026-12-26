@@ -14,6 +14,7 @@ import { PhaseBar, PhaseMark } from "./Bar"
 import { sameDraft, draftOf, type Row, type ThinkData } from "./domain"
 import { useDrafts } from "./drafts"
 import { templateLink, type Put } from "./feed"
+import { WhichOne } from "./WhichOne"
 
 export const IDEA = "A template leads the thinking of a reply through a few headings, each with its share of a token budget. The model still thinks in its own words, and a heading only comes between two paragraphs."
 
@@ -65,6 +66,7 @@ export function Library({ data, put }: { data: ThinkData; put: Put }) {
             )
           })}
         </ul>
+        {data.templates.length > 1 ? <WhichOne rows={data.templates} /> : null}
       </> : <Panel><Empty icon={<IconBulb />} title="No templates yet" action={<Button onClick={() => void navigate("/thinking/new")}>New template</Button>}>{IDEA}</Empty></Panel>}
       {remove ? <DeleteUsed template={remove} put={put} onClose={() => setRemove(null)} /> : null}
     </>

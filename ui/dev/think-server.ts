@@ -1,5 +1,5 @@
 /** Thinking templates and replies led by them, made up from the contract, for the development page and the tests. Nothing here is a measurement. */
-import type { Row, Template } from "../src/features/thinking/domain"
+import { namesOf, type Picked, type Row, type Template } from "../src/features/thinking/domain"
 
 const now = () => Date.now() / 1000
 export const row = (over: Partial<Row> = {}): Row => ({
@@ -17,8 +17,15 @@ export function thinkServer(rows = ROWS()) {
   let list = rows
   return {
     get rows() { return list },
-    use(alias: string, name?: string) { list = list.map((t) => ({ ...t, used_by: [...t.used_by.filter((a) => a !== alias), ...(t.name === name ? [alias] : [])] })) },
-    answer(method: string, path: string, body: Partial<Template> = {}): Answer {
+    use(alias: string, lead?: unknown) { const names = namesOf(lead); list = list.map((t) => ({ ...t, used_by: [...t.used_by.filter((a) => a !== alias), ...(names.includes(t.name) ? [alias] : [])] })) },
+    /** The word "bug" picks fix-bug, "next" agent-step, "?" chat; anything else is not sure enough. */
+    pick(message: string, from: string[]): Picked {
+      const best = [[/bug|error/i, "fix-bug"], [/next/i, "agent-step"], [/\?/, "chat"]].find(([r, n]) => (r as RegExp).test(message) && from.includes(n as string))?.[1] as string | undefined
+      const rest = [...from.filter((n) => n !== best), ...(best ? ["free"] : [])], p = best ? 0.94 : 0.41
+      return { from, name: best ?? null, p, probabilities: { ...(best ? { [best]: p } : { free: p }), ...Object.fromEntries(rest.map((n) => [n, Math.round(((1 - p) / rest.length) * 100) / 100])) }, ms: 480, model: "base", why: best ? null : "unsure", sure: 0.6 }
+    },
+    answer(method: string, path: string, body: Partial<Template> & { message?: string; templates?: string[]; alias?: string } = {}): Answer {
+      if (path.endsWith("/v1/thinking/pick")) return { status: 200, body: this.pick(body.message ?? "", body.templates ?? list.filter((t) => t.used_by.includes(body.alias ?? "")).map((t) => t.name)) }
       const name = decodeURIComponent(path.replace(/^\/v1\/thinking\/templates\/?/, "")), t = list.find((x) => x.name === name)
       if (!name) return { status: 200, body: { templates: list, broken: [], supported: true, handover: "Considering the limited time by the user, I have to give the solution based on the thinking directly now." } }
       if (method === "DELETE") {

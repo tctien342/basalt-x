@@ -48,3 +48,9 @@ test("without a template the counts come from the usage", () => {
   expect(r.thinkingTokens).toBeGreaterThan(100); expect(r.answerTokens).toBeGreaterThan(10)
   expect([r.marks.length, r.led]).toEqual([0, null])
 })
+
+test("a template that was picked while the first words came: the choice is a mark, not a piece of its own", () => {
+  const marks = [mark({ kind: "pick", phase: 0, name: "fix-bug", p: 0.9, at: 9, used: 9, pos: 6 }), mark({ kind: "start", phase: 0, pos: 6 }), mark({ text: "Now the fix:\n", pos: 12, at: 30, used: 30 })]
+  expect(shape("One.\n\nTwo.\n\nNow the fix:\nX", marks).filter(([, , t]) => t).map(([k, p]) => [k, p])).toEqual([["model", 0], ["model", 0], ["inserted", 1], ["model", 1]])
+  expect(phaseCounts({ ...NEW_REPLY, thinking: "One.\n\nTwo.\n\nNow the fix:\nX", marks }, 2)[0]).toEqual({ tokens: 30, about: false })
+})

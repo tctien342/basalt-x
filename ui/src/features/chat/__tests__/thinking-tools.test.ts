@@ -127,7 +127,10 @@ test("an alias gets a template and loses it, and keeps its other defaults", asyn
   await run("update_alias", { name: "m-a", thinking_template: "" })
   await run("update_alias", { name: "m-a", about: "b" })
   await run("create_alias", { name: "m-new", adapters: [], thinking_template: "chat" })
-  expect(writes().map((r) => r.body)).toEqual([{ defaults: { temperature: 0.6, thinking_template: "chat" } }, { defaults: { temperature: 0.6 } }, { about: "b" }, { name: "m-new", adapters: [], defaults: { thinking_template: "chat" } }])
+  await run("update_alias", { name: "m-a", thinking_template: "chat, fix-bug" })
+  await run("update_alias", { name: "m-a", thinking_template: ["chat", "fix-bug"] })
+  expect(writes().map((r) => r.body)).toEqual([{ defaults: { temperature: 0.6, thinking_template: "chat" } }, { defaults: { temperature: 0.6 } }, { about: "b" }, { name: "m-new", adapters: [], defaults: { thinking_template: "chat" } },
+    ...[1, 2].map(() => ({ defaults: { temperature: 0.6, thinking_template: ["chat", "fix-bug"] } }))])
   expect((await run("list_aliases", {})).result.aliases.map((a: Obj) => a.thinking_template)).toEqual(["fix-bug", undefined])
   // without the alias's present defaults nothing is sent, or they would be lost
   const fetched = globalThis.fetch

@@ -24,7 +24,7 @@ export const SKILLS: Record<string, Skill> = {
       "default strength, and a factor that differs from that default, 1.0 included, is stored; keys must be the alias's adapters, a ucen adapter has no weight, a weight above 1.5 warns that it may degrade output, " +
       "and 0 turns the adapter off. An adapter is testing or live: both work, live means the owner has accepted it; a testing one may be used when asked, saying it is still being tried. When an alias is or goes live with testing adapters, " +
       "offer to mark them live (set_lora, in the skill adapters). instructions is free text, max 8000 chars, injected into every request; skills are ids of the server's skill library (list_skills, in the skill skill_library), " +
-      "or {id, force:true} to inject that SKILL.md on every request. thinking_template names a template that leads its thinking: load the skill thinking and try it before you give one to an alias. Which knowledge packs an alias has is in the skill knowledge.",
+      "or {id, force:true} to inject that SKILL.md on every request. thinking_template names a template that leads its thinking, or several of which the engine picks one for each message: load the skill thinking and try it before you give one to an alias. Which knowledge packs an alias has is in the skill knowledge.",
     tools: ["list_aliases", "list_adapters", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts"],
   },
   adapters: {
@@ -75,12 +75,12 @@ export const SKILLS: Record<string, Skill> = {
   },
   thinking: {
     title: "Thinking templates", when: "thinking templates, headings that lead the thinking of a reply: list, write, save, delete, try one against none",
-    how: "A template is 1 to 6 headings, each with its share of a token budget; the model begins the first phase in its own words, so the first heading is only a name; the server puts the next one into the thinking when a phase has used its share and a paragraph ends. A heading names what to think about, never how to solve it. " +
+    how: "A template is 1 to 6 headings, each with its share of a token budget; the model begins the first phase in its own words, so the first heading is only a name; the server puts the next one into the thinking when a phase has used its share and a paragraph ends. A heading names what to think about, never how to solve it. The last one leads to the answer: one about verifying or checking opened a phase without an end here. " +
       "What was measured here on 2026-12-26 with 40 maths and code tasks: templates made the thinking 1.5 to 2 times longer and the tasks about 20 to 25 % slower, with the same number of right answers. The simple way to shorter thinking is a " +
       "lower effort (medium). Long agent work was not measured. So say this when the user hopes for speed or better answers, try a template with thinking_try before you give it to an alias, on a question like the user's own work and with several " +
       "runs a side, because one run says little, and say plainly when it does not help. The question of a try goes to the model as a real request: never let it ask for something to be saved or changed. " +
       "When a template is open in the Thinking studio the end of the user's message says so: change that one with thinking_write, the user accepts and saves it there. thinking_save makes or changes any other one after the user approves; " +
-      "thinking_delete always asks. For ideas read the web first and say what you took from where. An alias gets one, or loses it, through update_alias with thinking_template: load the skill aliases for that.",
+      "thinking_delete always asks. For ideas read the web first and say what you took from where. An alias gets none, one, or 2 to 8 through update_alias with thinking_template: load the skill aliases for that. Of several the engine picks one for each message, or none when none fits or it is not sure; it goes by each template's about, so that line says when to use it and tells it apart from the others.",
     tools: ["thinking_list", "thinking_read", "thinking_write", "thinking_save", "thinking_delete", "thinking_try"],
   },
   engine: {

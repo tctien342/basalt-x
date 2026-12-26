@@ -147,6 +147,8 @@ export const url = {
   /** Outlines that lead the thinking of a reply (serve/thinking_templates.py). */
   thinking: (name?: string) => `/v1/thinking/templates${name === undefined ? "" : `/${encodeURIComponent(name)}`}`,
 
+  thinkingPick: () => "/v1/thinking/pick",
+
   /** Documentation and files the server keeps up to date (serve/knowledge). */
   knowledge: {
     overview: () => "/v1/knowledge",

@@ -1,5 +1,5 @@
 /**
- * The Thinking studio, the alias form and a request led by a template, on a made-up server: http://localhost:5180/dev/think.html#/thinking, #/models/aliases/m-coder and #/requests
+ * The Thinking studio, the alias form and a request led by a template, on a made-up server: http://localhost:5180/dev/think.html#/thinking, #/models/aliases/m-coder (one template), m-all (several) and #/requests
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `speed=20`: so many times faster; `empty`: no templates; `old`: a server without them; `broken`: a file that cannot be read; `fail`: replies end with an error.
  */
 import { StrictMode } from "react"
@@ -14,13 +14,15 @@ document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 const server = thinkServer(query.has("empty") ? [] : undefined)
 const alias = (name: string, defaults: Record<string, unknown> = {}, over: object = {}) => ({ name, adapters: [], weights: {}, display: "", purpose: "", about: "", instructions: "", skills: [], status: "live", looped: false, routing_mode: "explicit", served: true, protected: null, defaults, ...over })
-const ALIASES = [alias("m-base", {}, { protected: "the model's base alias" }), alias("m-coder", { thinking_template: "fix-bug", temperature: 0.6 }), alias("m-agent", { thinking_template: "agent-step" }), alias("m-reviewer", { thinking_template: "agent-step" }), alias("m-writer")]
+const ALIASES = [alias("m-base", {}, { protected: "the model's base alias" }), alias("m-coder", { thinking_template: "fix-bug", temperature: 0.6 }), alias("m-agent", { thinking_template: "agent-step" }), alias("m-reviewer", { thinking_template: "agent-step" }), alias("m-writer"), alias("m-all", { thinking_template: ["fix-bug", "agent-step", "chat"] })]
+for (const a of ALIASES) server.use(a.name, a.defaults.thinking_template)
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
-/** What the log keeps of a reply. */
-const logged = () => {
+/** What the log keeps of a reply: r1 led by its alias's template, r2 by one that was picked, r3 by none. */
+const logged = (id = "r1") => {
   const t = server.rows[0] ?? thinkServer().rows[0], all = reply(t) as any[], part = (k: string) => all.map((c) => c.choices[0]?.delta[k] ?? "").join("")
-  return { id: "r1", path: "/v1/chat/completions", model: "m-coder", state: "completed", asked: "This Python function should give the last n lines", started_at: Date.now() / 1000 - 300, wallclock_s: 14.2, first_token_s: 0.4, wrote_s: 11.8, http_status: 200, stream: true, tools: [],
-    input: JSON.stringify({ messages: [{ role: "user", content: "This Python function should give the last n lines of a file. Find the bug." }] }), output: part("content"), reasoning: part("reasoning_content"), usage: all.at(-1).usage, thinking_template: all.at(-2).thinking_template }
+  const picked = id === "r1" ? undefined : server.pick(id === "r2" ? "a bug" : "", ["fix-bug", "agent-step", "chat"]), led = all.at(-2).thinking_template
+  return { id, path: "/v1/chat/completions", model: "m-coder", state: "completed", asked: "This Python function should give the last n lines", started_at: Date.now() / 1000 - 300, wallclock_s: 14.2, first_token_s: 0.4, wrote_s: 11.8, http_status: 200, stream: true, tools: [],
+    input: JSON.stringify({ messages: [{ role: "user", content: "This Python function should give the last n lines of a file. Find the bug." }] }), output: part("content"), reasoning: part("reasoning_content"), usage: all.at(-1).usage, thinking_template: picked ? { ...led, picked, ...(picked.name ? {} : { name: null, phases: [], inserts: 0, defers: 0 }) } : led }
 }
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname: path } = new URL(input instanceof Request ? input.url : String(input), location.href), method = init?.method ?? "GET", body = typeof init?.body === "string" ? JSON.parse(init.body) : {}
@@ -43,9 +45,9 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true })
   if (path === "/v1/lora") return json({ adapters: [], operation: null, engine_up: true, checked_at: null })
   if (path === "/v1/skills") return json({ skills: [] })
-  if (path.startsWith("/v1/lora/aliases/") && method === "POST") { const a = ALIASES.find((x) => x.name === decodeURIComponent(path.split("/").pop()!))!; Object.assign(a, body); server.use(a.name, a.defaults.thinking_template as string | undefined); return json({ alias: a }) }
+  if (path.startsWith("/v1/lora/aliases/") && method === "POST") { const a = ALIASES.find((x) => x.name === decodeURIComponent(path.split("/").pop()!))!; Object.assign(a, body); server.use(a.name, a.defaults.thinking_template); return json({ alias: a }) }
   if (path === "/v1/models") return json({ data: ["m-base", "m-coder", "m-agent", "m-writer"].map((id) => ({ id, reasoning: { supported_efforts: ["max", "medium", "low", "none"], default_effort: "max" } })) })
-  if (path === "/api/monitor") return json(new URLSearchParams(new URL(String(input), location.href).search).has("id") ? logged() : { requests: [logged()], in_flight: 0, capacity: 100 })
+  if (path === "/api/monitor") return json(new URLSearchParams(new URL(String(input), location.href).search).has("id") ? logged(new URLSearchParams(new URL(String(input), location.href).search).get("id")!) : { requests: ["r1", "r2", "r3"].map(logged), in_flight: 0, capacity: 100 })
   if (path === "/v1/chat/completions") {
     const wide = 0.75 + Math.random() * 0.5
     await new Promise((r) => setTimeout(r, 400 / speed))

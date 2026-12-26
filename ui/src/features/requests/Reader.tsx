@@ -11,7 +11,8 @@ import { Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { PhaseUse } from "@/features/thinking/Bar"
-import { ledName, times, type Led } from "@/features/thinking/domain"
+import { ledName, times, whyNone, type Led } from "@/features/thinking/domain"
+import { Odds } from "@/features/thinking/Odds"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { Journey } from "./Journey"
@@ -192,11 +193,13 @@ function Thinking({ text, note }: { text: string; note: string }) {
 /** The template that led the thinking, and what each phase took of its budget. */
 function LedBy({ led }: { led: Led }) {
   const facts = [`${int(led.inserts)} ${led.inserts === 1 ? "heading" : "headings"} put in`, led.self ? `${int(led.self)} the model wrote itself` : "", led.defers ? `put off ${times(led.defers)}` : "", led.capped ? "ended at the limit" : ""].filter(Boolean)
+  if (led.picked && !led.name) return <div className="mb-3 max-w-120"><p className="mb-2.5">Picked none: {whyNone(led.picked)}</p><Odds picked={led.picked} /></div>
   return (
     <div className="mb-3 max-w-120">
-      <p>Led by {led.name && led.name !== "draft" ? <>the template <Link to={`/thinking/${encodeURIComponent(led.name)}`} className="rounded-sm underline underline-offset-3">{led.name}</Link></> : ledName(led)}</p>
+      <p>{led.picked ? "Picked by itself:" : "Led by"} {led.name && led.name !== "draft" ? <>the template <Link to={`/thinking/${encodeURIComponent(led.name)}`} className="rounded-sm underline underline-offset-3">{led.name}</Link></> : ledName(led)}</p>
       <p className="num mt-0.5 mb-2.5 text-sm text-fg-3">{facts.join(", ")}</p>
       <PhaseUse over phases={led.phases.map((p) => ({ text: p.text, budget: p.budget, used: { tokens: p.tokens, about: false } }))} />
+      {led.picked ? <div className="mt-4"><Odds picked={led.picked} /></div> : null}
     </div>
   )
 }

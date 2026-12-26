@@ -29,4 +29,4 @@ Marking an adapter live asks one question when it has a testing alias of its own
 
 The Model tab: `expert_mode` (`ExpertMode.tsx`; the bounds of `auto-<least>-<most>` are two selects; below a fixed list a switch for `expert_reads: full`, which goes when another kind is picked), `adaptive_k` (`AdaptiveK`) and `missed_q2` (`MissedExperts`, disabled unless the server's list says `missed_q2`: the engine has the 2-bit copies) and `prompt_mode` (`PromptMode`, how short prompts are read; disabled likewise), each with its picture in `Art.tsx`. They live in the draft's `defaults` and are left out when off.
 
-`thinking_template` (`ThinkingTemplate.tsx`): which template of the Thinking studio leads the thinking, None by default. Hidden on a server without templates; a name that is gone is said to be gone.
+`thinking_template` (`ThinkingTemplate.tsx`): which templates of the Thinking studio lead the thinking: None (the default), one, or up to 8 of which the engine picks one for each message (`defaults.thinking_template` is then a list). Hidden on a server without templates; a name that is gone is said to be gone.

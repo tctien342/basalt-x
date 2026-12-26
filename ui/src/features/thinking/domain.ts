@@ -7,7 +7,16 @@ export interface Stats { replies: number; inserts: number; defers: number; cappe
 export interface Row extends Template { updated: number; used_by: string[]; stats?: Stats }
 export interface ThinkData { templates: Row[]; broken?: { file: string; why: string }[]; /** The sentence before thinking is closed at the limit. */ handover?: string; supported?: boolean }
 /** What the server says of a reply that a template led: at its end, and in the Requests log. */
-export interface Led { name?: string | null; phases: { text: string; budget: number; tokens: number }[]; inserts: number; defers: number; self: number; capped: boolean; thinking_tokens: number; answer_tokens: number }
+export interface Led { name?: string | null; /** Only when the engine was to pick one of several. */ picked?: Picked; phases: { text: string; budget: number; tokens: number }[]; inserts: number; defers: number; self: number; capped: boolean; thinking_tokens: number; answer_tokens: number }
+
+/** What the decision model chose; `name` null: none, and `why`. In `probabilities` the option "no template" is "free". */
+export interface Picked { from?: string[]; name: string | null; p?: number | null; probabilities?: Record<string, number>; ms?: number | null; model?: string | null; why?: string | null; /** What the likeliest one must reach. */ sure?: number }
+
+/** An alias or a request has none, one, or several of which the engine picks one for each message: `AMONG` at the most. */
+export const AMONG = 8
+export const namesOf = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((n): n is string => typeof n === "string" && !!n && n !== "free")
+/** As the server stores it. */
+export const valueOf = (names: readonly string[]): string | string[] | undefined => (names.length > 1 ? [...names] : names[0])
 
 /* ---- the draft ---- */
 
@@ -123,3 +132,16 @@ export function change(from: number | null, to: number | null): string {
 export const times = (n: number): string => (n === 1 ? "once" : n === 2 ? "twice" : `${Math.round(n)} times`)
 /** What a reply in the Requests log was led by. */
 export const ledName = (l: Led): string => (l.name && l.name !== "draft" ? l.name : "an unsaved draft")
+const p2 = (p?: number | null) => (isNum(p) ? p.toFixed(2) : "")
+export const ledSays = (l: Led): string => (!l.picked ? `led by ${ledName(l)}` : l.name ? `picked ${l.name} by itself${isNum(l.picked.p) ? ` (${p2(l.picked.p)})` : ""}` : "picked none")
+/** Why none was picked, as the end of a sentence. */
+export function whyNone(p: Picked): string {
+  switch (p.why) {
+    case "none": return "none of them fits the message"
+    case "unsure": return `not sure enough${isNum(p.p) ? `, the likeliest had ${p2(p.p)}` : ""}`
+    case "late": return "the thinking had ended before the choice was there"
+    case "timeout": return "the decision took too long"
+    case "busy": return "the decision model had too much to do"
+    default: return "the decision failed"
+  }
+}

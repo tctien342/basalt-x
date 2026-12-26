@@ -9,6 +9,12 @@ export async function pickOption(select: Element, value: string) {
   if (!option) throw new Error(`no option "${value}" among ${shown().map((o) => o.dataset.option).join(", ")}`)
   await act(async () => { fireEvent.click(option) })
 }
+/** Opens a `SelectMany`, picks each of these, or takes it out, and closes it. */
+export async function togglePicks(select: Element, values: readonly string[]) {
+  await act(async () => { fireEvent.click(select) })
+  for (const v of values) await act(async () => { fireEvent.click(shown().find((o) => o.dataset.option === v)!) })
+  await act(async () => { fireEvent.click(select) })
+}
 /** The options as they are read, title and description; the list is closed again. */
 export async function optionsOf(select: Element): Promise<{ value: string; text: string; disabled: boolean }[]> {
   await act(async () => { fireEvent.click(select) })

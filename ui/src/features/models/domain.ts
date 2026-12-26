@@ -31,7 +31,7 @@ export interface AliasRow {
   routing_mode: string
   served: boolean
   /** Sampling a request of this alias uses when it names none. */
-  defaults?: Record<string, number | string>
+  defaults?: Defaults
   /** Set on an alias "Auto generate" made. */
   generated?: { at: string; why: string; request: string } | null
   /** Why it cannot be changed, or null. */
@@ -47,6 +47,8 @@ export function keepBounds(mode: string): [number, number] | null {
 export const modeRow = (modes: ExpertModeRow[] | undefined, mode: string) => modes?.find((m) => m.id === mode || (keepBounds(mode) && keepBounds(m.id)))
 /** Which tokens may use the 2-bit copy of an expert that no card holds and that weighs little. */
 export type MissedQ2 = "off" | "drafts" | "all"
+/** What an alias sets for the requests that say nothing; only `thinking_template` may be a list. */
+export type Defaults = Record<string, number | string | string[]>
 /** An alias's defaults that the Model tab has a control for. */
 export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template"]
 export interface ExpertModeRow { id: string; name: string; about: string; source: string; kept: number; of: number; fewest: number; most: number }
@@ -179,7 +181,7 @@ export interface Draft {
   status: "live" | "testing"; looped: boolean; notes: boolean
   adapters: string[]; weights: Record<string, number>; skills: AttachedSkill[]
   /** What a request that names none gets: sampling, effort and the quality mode. */
-  defaults: Record<string, number | string>
+  defaults: Defaults
   /** Undefined until there is something to say: an older server does not know the field. */
   tools?: AliasTools
   /** Likewise. */

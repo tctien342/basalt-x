@@ -6,7 +6,7 @@ import { EngineProvider } from "@/app/engine"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import ModelsPage from "@/features/models"
 import { reply, thinkServer } from "../../../../dev/think-server"
-import { optionsOf, pickOption } from "../../../test-select"
+import { optionsOf, pickOption, togglePicks } from "../../../test-select"
 import { keepDraft, unsavedOf } from "../drafts"
 import { clearRuns } from "../runs"
 import ThinkingPage from ".."
@@ -157,8 +157,67 @@ test("the alias form has the template, None by default, and keeps the other defa
   const select = await screen.findByRole("combobox", { name: "Thinking template" })
   expect(select.textContent).toBe("None")
   expect((await optionsOf(select)).map((o) => o.value)).toEqual(["", "fix-bug", "agent-step", "chat"])
-  await pickOption(select, "agent-step")
+  await togglePicks(select, ["agent-step"])
   await waitFor(() => expect(button("Save alias").disabled).toBe(false))
   await click(button("Save alias"))
   await waitFor(() => expect(writes()[0]?.body.defaults).toEqual({ thinking_template: "agent-step" }))
+})
+
+test("the alias form takes several templates, and says that the engine picks one", async () => {
+  aliases.push(alias("m-all", { thinking_template: ["fix-bug", "gone"], temperature: 0.6 }))
+  open("/models/aliases/m-all")
+  await click(await screen.findByRole("tab", { name: /^Model/ }))
+  const select = await screen.findByRole("combobox", { name: "Thinking template" })
+  expect(select.textContent).toBe("2: Fix a bug, gone")
+  expect(screen.getByText(/^“gone” is not there any more/)).toBeTruthy()
+  expect(screen.getByText(/^The engine picks one for each message, or none\./)).toBeTruthy()
+  await togglePicks(select, ["gone", "chat"])
+  expect(select.textContent).toBe("2: Fix a bug, Chat")
+  await click(button("Save alias"))
+  await waitFor(() => expect(writes()[0]?.body.defaults).toEqual({ thinking_template: ["fix-bug", "chat"], temperature: 0.6 }))
+})
+
+test("an alias with a list gets a template added or taken away, one with a single one gets it replaced", async () => {
+  aliases.push(alias("m-all", { thinking_template: ["fix-bug", "agent-step"] }))
+  server.use("m-all", ["fix-bug", "agent-step"])
+  open("/thinking/chat")
+  expect(await screen.findByText("picks one for each message from Fix a bug, One step of an agent")).toBeTruthy()
+  await click(screen.getByRole("switch", { name: "Chat for m-all" }))
+  await waitFor(() => expect(writes()).toHaveLength(1))
+  await waitFor(() => expect(screen.getByText("picks one for each message, also from Fix a bug, One step of an agent")).toBeTruthy())
+  await click(screen.getByRole("switch", { name: "Chat for m-coder" }))
+  await waitFor(() => expect(writes()).toHaveLength(2))
+  await waitFor(() => expect((screen.getByRole("switch", { name: "Chat for m-all" }) as HTMLButtonElement).disabled).toBe(false))
+  await click(screen.getByRole("switch", { name: "Chat for m-all" }))
+  await waitFor(() => expect(writes()).toHaveLength(3))
+  expect(writes().map((w) => w.body.defaults.thinking_template)).toEqual([["fix-bug", "agent-step", "chat"], "chat", ["fix-bug", "agent-step"]])
+})
+
+test("deleting one that a list has leaves the others in the list", async () => {
+  aliases.push(alias("m-all", { thinking_template: ["chat", "agent-step"] }))
+  server.use("m-all", ["chat", "agent-step"])
+  open("/thinking/chat")
+  await click(await screen.findByRole("button", { name: "Delete template" }))
+  await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Take it from it and delete" }))
+  await waitFor(() => expect(writes().map((s) => s.method)).toEqual(["POST", "DELETE"]))
+  expect(writes()[0].body).toEqual({ defaults: { thinking_template: "agent-step" } })
+})
+
+test("which one would be picked: from chosen templates or an alias's list, with the odds, or none and why", async () => {
+  aliases.push(alias("m-all", { thinking_template: ["fix-bug", "chat"] }))
+  server.use("m-all", ["fix-bug", "chat"])
+  open("/thinking")
+  await type(await screen.findByRole("textbox", { name: "A message" }), " There is a bug ")
+  const from = await screen.findByRole("combobox", { name: "Templates" })
+  await togglePicks(from, ["agent-step", "chat"])
+  expect(button("Ask").disabled).toBe(true)
+  await togglePicks(from, ["agent-step"])
+  await click(button("Ask"))
+  expect((await screen.findByText(/would lead the thinking/)).textContent).toBe("Fix a bug would lead the thinking.")
+  expect(screen.getByText(/One is taken from 0\.60 on, the decision took 480 ms/)).toBeTruthy()
+  await pickOption(screen.getByRole("combobox", { name: "Pick from" }), "m-all")
+  await type(screen.getByRole("textbox", { name: "A message" }), "Hm")
+  await click(button("Ask"))
+  expect((await screen.findByText(/^: not sure enough/)).textContent).toBe("No template: not sure enough, the likeliest had 0.41.")
+  expect(writes().map((s) => s.body)).toEqual([{ message: "There is a bug", templates: ["fix-bug", "agent-step"] }, { message: "Hm", alias: "m-all" }])
 })

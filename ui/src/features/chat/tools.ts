@@ -10,7 +10,7 @@ import { ADVISES, ADVISOR, doer, HELPER, helperText, place, type HelperState } f
 import { count, doneBy, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
 import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { checkText, CODE, costText, countsText, fitted, freeId, isTried, RETURNS, sent, takesMany, type Block, type Draft, type Place, type Ready, type ReadyBlock } from "@/features/script/domain"
-import { bodyOf as templateBody, change as moved, draftOf as templateDraft, EMPTY as newTemplate, median, nameFrom, phase, PHASES_MAX, problems as templateProblems, sameDraft as sameTemplate, templateOf, type Draft as Template, type Row as TemplateRow, type ThinkData } from "@/features/thinking/domain"
+import { bodyOf as templateBody, change as moved, draftOf as templateDraft, EMPTY as newTemplate, median, nameFrom, namesOf, phase, PHASES_MAX, problems as templateProblems, sameDraft as sameTemplate, templateOf, valueOf, type Draft as Template, type Row as TemplateRow, type ThinkData } from "@/features/thinking/domain"
 import { isRunning, startRun, type Side } from "@/features/thinking/runs"
 import { insertsOf, type Reply as ThoughtReply } from "@/features/thinking/stream"
 import { changed, changeFields, openPage, samePlace, type OpenTool } from "@/features/script/open"
@@ -120,7 +120,7 @@ const ALIAS: Obj = {
   },
   note_space: S("a name (a-z, 0-9, - and _) for notes of its own: it then reads and writes only those, not the shared ones, and not the user's preferences kept there (put what it needs of them in instructions). Aliases with the same name share them. For a special-purpose alias whose notes would disturb the others; empty string: the shared notes, as by default"),
   status: { type: "string", enum: ["live", "testing"], description: "testing is hidden from /v1/models" },
-  thinking_template: S("name of the thinking template that leads its replies (thinking_list has them); empty string: none. Its other defaults stay"),
+  thinking_template: S("name of the thinking template that leads its replies (thinking_list has them), or 2 to 8 names with commas between: then the engine picks one for each message, or none. Empty string: none. Its other defaults stay"),
 }
 const PHASES: Obj = { type: "array", description: "the whole list, 1 to 6 (2 to 4 are best), with shares that sum to 1", items: { type: "object", properties: { text: S("the heading"), share: { type: "number" } }, required: ["text", "share"] } }
 const TARGET_TOKENS: Obj = { type: "integer", description: "tokens of thinking to aim for, over all phases" }
@@ -280,10 +280,10 @@ export const TOOLS = [
   fn("thinking_read", "Read one thinking template: by name a saved one with its figures; without a name the one that the user has open in the Thinking studio, as it stands in the editor.", { name: S("as thinking_list names it") }),
   fn("thinking_write", "Change the template that is open in the editor. The user sees that it was changed and accepts or undoes it; nothing is saved by this. Give only what changes; phases is the whole list, 1 to 6 (2 to 4 are best), with shares that sum to 1. " +
     "A heading is one short line in the language the model thinks in, and names what to think about, never how to solve it: \"Now the likely cause and the evidence for it:\".", {
-    title: S("how the lists show it"), about: S("one line: what it is for"), target_tokens: TARGET_TOKENS, phases: PHASES,
+    title: S("how the lists show it"), about: S("one line: when to use it; the engine reads it to pick one of several"), target_tokens: TARGET_TOKENS, phases: PHASES,
   }),
   fn("thinking_save", "Ask the user to approve saving a thinking template on the server. A new name makes one, and then title, target_tokens and phases are needed; for one that is there give only what changes. Not for the one that is open in the editor.", {
-    name: S("small letters, digits and -, at most 40"), title: S("how the lists show it"), about: S("one line: what it is for"), target_tokens: TARGET_TOKENS, phases: PHASES,
+    name: S("small letters, digits and -, at most 40"), title: S("how the lists show it"), about: S("one line: when to use it; the engine reads it to pick one of several"), target_tokens: TARGET_TOKENS, phases: PHASES,
   }, ["name"]),
   fn("thinking_delete", "Ask the user to approve deleting a thinking template. One that aliases use cannot go: take it from them first with update_alias.", { name: S("as thinking_list names it") }, ["name"]),
   fn("thinking_try", "Ask a model the same question without a template and with one, and compare: medians of thinking tokens, answer tokens and seconds, the headings put in, and the answers, shortened. Saves nothing. It takes as long as the replies do: " +
@@ -486,7 +486,8 @@ async function aliasSpec(a: Obj, signal?: AbortSignal): Promise<{ spec: Obj } | 
   const r = await http("/v1/lora/aliases", undefined, signal)
   if (!r.ok) return { refused: bad(r) }
   const { thinking_template: _, ...rest } = obj(list(obj(r.data).aliases).map(obj).find((x) => x.name === a.name)?.defaults)
-  return { spec: { ...spec, defaults: lead ? { ...rest, thinking_template: lead } : rest } }
+  const value = valueOf(namesOf(typeof lead === "string" ? lead.split(",").map((n) => n.trim()) : lead))
+  return { spec: { ...spec, defaults: value ? { ...rest, thinking_template: value } : rest } }
 }
 const aliasPath = (name: string) => `/v1/lora/aliases/${encodeURIComponent(name)}`
 const named = (a: Obj): a is Obj & { name: string } => typeof a.name === "string" && !!a.name
@@ -1082,7 +1083,7 @@ const thinkingDelete: Run = async (a, { approve, signal }) => {
   if ("refused" in all) return all.refused
   const was = all.rows.find((t) => t.name === a.name)
   if (!was) return noTemplate(a.name, all.rows)
-  if (was.used_by.length) return { error: `${was.name} is in use by ${was.used_by.join(", ")}: take it from them first with update_alias and an empty thinking_template` }
+  if (was.used_by.length) return { error: `${was.name} is in use by ${was.used_by.join(", ")}: take it from them first with update_alias and a thinking_template without it` }
   if (!(await approve({ what: `Delete the thinking template ${was.name}.`, path: url.thinking(was.name), method: "DELETE", body: {}, always: true, details: [`Title: ${was.title}`, ...was.phases.map((p, i) => `${i + 1}. ${p.text}`)] }))) return DECLINED
   const r = await http(url.thinking(was.name), {}, signal, "DELETE")
   return r.ok ? { ok: true, name: was.name, old: keep(was as unknown as Obj, ["title", "about", "target_tokens", "phases"]) } : bad(r)

@@ -1,10 +1,11 @@
 /** The select: one of a list with titles and descriptions; long lists can be searched. */
+import { useState } from "react"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, test } from "bun:test"
 
 import { optionsOf, pickOption } from "../../../test-select"
 import { Field } from "../fields"
-import { matching, Select, type Option } from "../select"
+import { matching, Select, SelectMany, type Option } from "../select"
 
 afterEach(cleanup)
 const FEW: Option[] = [{ value: "", title: "As the engine is set", about: "Follows it" }, { value: "q", title: "Quality" }, { value: "p", title: "Performance", about: "Faster" }, { value: "x", title: "Refused", disabled: true }]
@@ -47,4 +48,20 @@ test("a long list is searched by title and description, without accents", async 
 test("a value that no option has shows the placeholder", () => {
   render(<Select aria-label="Add" options={FEW.slice(1)} value="" onChange={() => {}} placeholder="Add one…" />)
   expect(screen.getByRole("combobox", { name: "Add" }).textContent).toBe("Add one…")
+})
+
+test("several of a list: it stays open, none takes the others away, and no more than the most", async () => {
+  const got: string[][] = [], options = [{ value: "", title: "None" }, ...["a", "b", "c"].map((v) => ({ value: v, title: v.toUpperCase() }))]
+  function Host() { const [v, set] = useState<string[]>([]); return <SelectMany aria-label="Which" options={options} value={v} most={2} onChange={(to) => { got.push(to); set(to) }} /> }
+  render(<Host />)
+  const box = screen.getByRole("combobox", { name: "Which" }), one = (v: string) => screen.getAllByRole("option").find((o) => o.dataset.option === v)!
+  expect(box.textContent).toBe("None")
+  await act(async () => { fireEvent.click(box) })
+  for (const v of ["b", "a", "c", "b"]) await act(async () => { fireEvent.click(one(v)) })
+  expect(got).toEqual([["b"], ["b", "a"], ["a"]])
+  await act(async () => { fireEvent.click(one("c")) })
+  expect(box.textContent).toBe("2: A, C")
+  expect(one("b").getAttribute("aria-disabled")).toBe("true")
+  await act(async () => { fireEvent.click(one("")) })
+  expect([got.at(-1), box.textContent]).toEqual([[], "None"])
 })

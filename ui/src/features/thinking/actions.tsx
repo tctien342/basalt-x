@@ -2,8 +2,8 @@
 import { api } from "@/api/client"
 import { Confirm } from "@/components/ui/overlay"
 import { toast } from "@/components/ui/toast"
-import { errorText } from "@/features/models/domain"
-import { bodyOf, draftOf, freeName, type Row, type Template } from "./domain"
+import { errorText, type Defaults } from "@/features/models/domain"
+import { bodyOf, draftOf, freeName, namesOf, valueOf, type Row, type Template } from "./domain"
 import { keepDraft, unsavedOf } from "./drafts"
 import type { Put } from "./feed"
 
@@ -34,10 +34,10 @@ export async function deleteAtOnce(t: Row, put: Put): Promise<boolean> {
   return true
 }
 
-/** Gives an alias the template, or none. Its other defaults stay. */
-export async function setTemplateOf(alias: { name: string; defaults?: Record<string, number | string> | null }, name: string | null) {
-  const { thinking_template: _, ...rest } = alias.defaults ?? {}
-  await api.lora.updateAlias(alias.name, { defaults: name ? { ...rest, thinking_template: name } : rest })
+/** Gives an alias these templates: none, one, or several to pick from. Its other defaults stay. */
+export async function setTemplatesOf(alias: { name: string; defaults?: Defaults | null }, names: readonly string[]) {
+  const { thinking_template: _, ...rest } = alias.defaults ?? {}, value = valueOf(names)
+  await api.lora.updateAlias(alias.name, { defaults: value ? { ...rest, thinking_template: value } : rest })
 }
 
 /** One that aliases use: they are named, and it is taken from them first. */
@@ -45,12 +45,12 @@ export function DeleteUsed({ template: t, put, onClose, gone }: { template: Row;
   const n = t.used_by.length
   return (
     <Confirm open onOpenChange={(o) => { if (!o) onClose() }} title={`Delete ${t.title || t.name}?`} action={`Take it from ${n === 1 ? "it" : "them"} and delete`}
-      description={`${t.used_by.join(", ")} ${n === 1 ? "thinks" : "think"} by this template. ${n === 1 ? "It then thinks" : "They then think"} without one again, from the next request on.`}
+      description={`${t.used_by.join(", ")} ${n === 1 ? "thinks" : "think"} by this template or may pick it. From the next request on ${n === 1 ? "it does" : "they do"} without it.`}
       onConfirm={async () => {
         const { aliases = [] } = await api.lora.aliases()
         for (const name of t.used_by) {
-          const alias = aliases.find((a) => a.name === name)
-          if (alias) await setTemplateOf(alias as Parameters<typeof setTemplateOf>[0], null)
+          const alias = aliases.find((a) => a.name === name) as Parameters<typeof setTemplatesOf>[0] | undefined
+          if (alias) await setTemplatesOf(alias, namesOf(alias.defaults?.thinking_template).filter((x) => x !== t.name))
         }
         if (!(await deleteAtOnce({ ...t, used_by: [] }, put))) throw new Error("It was taken from the aliases, but could not be deleted.")
         gone?.()

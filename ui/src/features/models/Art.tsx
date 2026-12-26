@@ -110,6 +110,24 @@ export function ThinkingArt({ shares }: { shares: number[] }) {
   )
 }
 
+/** Several templates side by side, each a column of its phases; the first stands for the one that is picked. */
+export function PickArt({ among }: { among: number[][] }) {
+  const wide = 158 / Math.max(1, among.length)
+  return (
+    <Frame>
+      {among.map((shares, c) => {
+        const all = shares.reduce((a, b) => a + b, 0) || 1
+        let y = 6
+        return shares.map((share, i) => {
+          const h = (share / all) * 74, at = y
+          y += h
+          return <rect key={`${c} ${i}`} x={9 + c * wide} y={at} width={wide - 6} height={Math.max(2, h - 2)} rx="1.5" style={{ fill: `var(--p${i})`, fillOpacity: c ? 0.25 : 0.9 }} />
+        })
+      })}
+    </Frame>
+  )
+}
+
 /** A word goes up through the layers; looped, it goes round once more. */
 export function LoopArt({ on }: { on: boolean }) {
   return (

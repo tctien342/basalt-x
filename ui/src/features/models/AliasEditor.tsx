@@ -16,6 +16,7 @@ import { Empty, Panel } from "@/components/ui/panel"
 import { PartTabs, type Part } from "@/components/ui/part-tabs"
 import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
+import { namesOf, valueOf } from "@/features/thinking/domain"
 import { isOn, type Tool } from "@/features/tools/domain"
 import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
 import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
@@ -81,13 +82,13 @@ function Columns({ children, side }: { children: ReactNode; side: ReactNode }) {
 const toTry = <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Try it</Button>
 
 function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tools?: Tool[] | null }) {
-  const facts: [string, ReactNode][] = [
+  const lead = row.defaults?.thinking_template, facts: [string, ReactNode][] = [
     ["Display name", row.display], ["Purpose", row.purpose], ["About", row.about],
     ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => { const w = shownWeight(row, id); return <Badge key={id}>{id}{w !== undefined ? ` ×${weightText(w)}` : ""}</Badge> })}</span> : "None: the base model"],
     ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
     ["Skills", row.skills.map((s) => (typeof s === "string" ? s : `${s.id}${s.force ? " (always loaded)" : ""}`)).join(", ")],
     ["Notes", row.notes === false ? "Not used" : row.note_space ? `Its own: ${row.note_space}` : ""],
-    ["Thinking template", row.defaults?.thinking_template],
+    [Array.isArray(lead) ? "Thinking templates" : "Thinking template", Array.isArray(lead) ? `One picked for each message, or none: ${lead.join(", ")}` : lead],
     ["Tools", changedTools(tools, row.tools)],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
   ]
@@ -296,9 +297,9 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   }} />
                 </div>
               ) : null}
-              <ThinkingTemplate value={String(draft.defaults.thinking_template ?? "")} onChange={(name) => {
-                const { thinking_template: _, ...rest } = draft.defaults
-                set({ defaults: name ? { ...rest, thinking_template: name } : rest })
+              <ThinkingTemplate value={namesOf(draft.defaults.thinking_template)} onChange={(names) => {
+                const { thinking_template: _, ...rest } = draft.defaults, value = valueOf(names)
+                set({ defaults: value ? { ...rest, thinking_template: value } : rest })
               }} />
               {data.modes ? (
                 <div className="grid gap-3">

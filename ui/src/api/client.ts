@@ -245,6 +245,8 @@ export interface Api {
     save(name: string, body: object): Promise<unknown>
     /** 409 with `used_by` while an alias uses it. */
     remove(name: string): Promise<unknown>
+    /** Which of `templates`, or of those of `alias`, the engine would pick for `message`; no reply is made. */
+    pick(body: { message: string; templates?: string[]; alias?: string }, signal?: AbortSignal): Promise<unknown>
   }
 
   knowledge: {
@@ -576,6 +578,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       list: () => get(url.thinking()),
       save: (name, body) => request(url.thinking(name), { method: "PUT", body }),
       remove: (name) => request(url.thinking(name), { method: "DELETE", body: {} }),
+      pick: (body, signal) => request(url.thinkingPick(), { method: "POST", body, signal }),
     },
 
     knowledge: {

@@ -18,7 +18,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { FirstRequest, neverAsked } from "@/features/overview/first"
-import { ledName } from "@/features/thinking/domain"
+import { ledSays } from "@/features/thinking/domain"
 import { aliasName, duration, fixed, int, isNum, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
@@ -221,7 +221,7 @@ function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: Sl
     out ? `${int(out)} tokens` : "",
     isNum(rate) ? `${fixed(rate, 0)} tok/s` : "",
     lossyMode(slot, ended),
-    r.thinking_template?.phases ? `led by ${ledName(r.thinking_template)}` : "",
+    r.thinking_template?.phases ? ledSays(r.thinking_template) : "",
     r.state === "error" && r.http_status ? `HTTP ${r.http_status}` : "",
   ].filter(Boolean)
   return (

@@ -94,7 +94,7 @@ function Form({ name, row, data, put }: { name: string; row?: Row; data: ThinkDa
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Title" error={said("title")}>{(c) => <Input {...c} maxLength={80} placeholder="Fix a bug" value={draft.title} onChange={(e) => retitle(e.target.value)} />}</Field>
               <Field label="Name" hint={isNew ? "What a request calls it. It stays once saved." : "What a request calls it."} error={said("name")}>{(c) => <Input {...c} disabled={!isNew} autoComplete="off" autoCapitalize="off" spellCheck={false} className="font-mono" placeholder="fix-bug" value={draft.name} onChange={(e) => { setNamed(true); set({ name: e.target.value }) }} />}</Field>
-              <Field label="What it is for" className="sm:col-span-2">{(c) => <Textarea {...c} rows={1} maxLength={400} className="field-sizing-content min-h-9 resize-none py-1.5" placeholder="One line for the list and for the alias form" value={draft.about} onChange={(e) => set({ about: e.target.value })} />}</Field>
+              <Field label="When should it be used?" hint="With several templates on an alias, the engine reads this line to pick one for each message." className="sm:col-span-2">{(c) => <Textarea {...c} rows={1} maxLength={400} className="field-sizing-content min-h-9 resize-none py-1.5" placeholder="Something in a program fails, and the cause has to be found." value={draft.about} onChange={(e) => set({ about: e.target.value })} />}</Field>
             </div>
             <Safety draft={draft} set={set} said={said} handover={data.handover} />
           </Panel>

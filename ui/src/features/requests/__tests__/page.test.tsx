@@ -133,3 +133,25 @@ it("says which template led the thinking, with the tokens of each phase", async 
   expect(screen.getByText("83").parentElement!.textContent).toBe("83 of 70")
   records = kept
 })
+
+it("says which template was picked by itself and how sure that was, or why none was", async () => {
+  const kept = records, led = { phases: [{ text: "Symptom:", budget: 70, tokens: 83 }], inserts: 0, defers: 0, self: 0, capped: false, thinking_tokens: 83, answer_tokens: 40 }
+  const picked = { from: ["fix-bug", "chat"], name: "fix-bug", p: 0.873, probabilities: { "fix-bug": 0.873, chat: 0.1, free: 0.027 }, ms: 481.4, model: "base", why: null }
+  records = [rec("p1", { reasoning: "so it is", thinking_template: { ...led, name: "fix-bug", picked } }),
+    rec("p2", { reasoning: "so it is", thinking_template: { ...led, name: null, phases: [], picked: { ...picked, name: null, p: 0.5, why: "unsure" } } })]
+  const at = async (id: string) => {
+    const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: [`/requests/${id}`] })
+    render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+    await settle(); await settle()
+  }
+  await at("p1")
+  expect(await screen.findByText("picked fix-bug by itself (0.87)", undefined, { timeout: 4000 })).toBeTruthy()
+  expect(screen.getByText("picked none")).toBeTruthy()
+  expect((await screen.findByRole("link", { name: "fix-bug" })).parentElement!.textContent).toBe("Picked by itself: the template fix-bug")
+  expect(screen.getByText("the decision took 481 ms, by base")).toBeTruthy()
+  cleanup()
+  await at("p2")
+  expect(await screen.findByText("Picked none: not sure enough, the likeliest had 0.50", undefined, { timeout: 4000 })).toBeTruthy()
+  expect(screen.getByText("No template").parentElement!.textContent).toBe("No template0.03")
+  cleanup(); records = kept
+})

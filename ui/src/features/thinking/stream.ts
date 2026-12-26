@@ -4,7 +4,8 @@ import { isNum } from "@/lib/format"
 import type { Led, Template } from "./domain"
 
 export type Why = "question" | "hedge" | "list"
-export interface Steer { kind: "start" | "insert" | "self" | "defer" | "cap" | "done"; phase: number; text?: string; at?: number; used?: number; why?: Why }
+/** `pick`: which of several templates the engine chose, before "start"; without a name none, and `why`. */
+export interface Steer { kind: "pick" | "start" | "insert" | "self" | "defer" | "cap" | "done"; phase: number; text?: string; at?: number; used?: number; why?: Why; name?: string | null; p?: number | null }
 /** `pos`: how much of the thinking was there before the piece that brought it. */
 export type Mark = Steer & { pos: number }
 export interface Reply {
@@ -49,7 +50,7 @@ export function pieces(thinking: string, marks: readonly Mark[]): Piece[] {
   let from = 0, phase = 0
   const upTo = (to: number) => { if (to > from) { out.push({ kind: "model", phase, text: thinking.slice(from, to) }); from = to } }
   for (const m of marks) {
-    if (m.kind === "done") continue
+    if (m.kind === "done" || m.kind === "pick") continue
     if (m.kind === "defer") { upTo(Math.max(from, m.pos)); out.push({ kind: "defer", phase, text: "", at: m.at, why: m.why }); continue }
     if (m.kind === "self") {
       // it opened the phase in its own words: that begins with the paragraph
@@ -77,7 +78,7 @@ export function phaseCounts(r: Reply, phases: number): Count[] {
   for (const p of text) if (p.kind === "model" && out[p.phase]) out[p.phase].tokens += p.text.length / CHARS
   let now = 0
   for (const m of r.marks) {
-    if (m.kind === "defer") continue
+    if (m.kind === "defer" || m.kind === "pick") continue
     if (m.kind !== "start" && isNum(m.used) && out[now]) out[now] = { tokens: m.used, about: false }
     if (m.kind === "insert" || m.kind === "self") now = m.phase
   }
