@@ -319,11 +319,11 @@ bool embed_row(const WeightTable& tables, const ModelGeometry& g, int64_t token,
                                        w->code_bits, w->code_bias, w->group_elems, out_dev, stream);
     return true;
 }
-bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockBuffers& bb,
-                 void* stream, std::string& err) {
-    const WeightRef* wn = tables.find("output_hc_norm.weight");
-    const WeightRef* wd = tables.find("output_hc_down.weight");
-    const WeightRef* wu = tables.find("output_hc_up.weight");
+// the output mix's matrices, in the forms the reads take
+static bool head_mix_weights(const WeightTable& tables, const WeightRef*& wn, const WeightRef*& wd, const WeightRef*& wu, std::string& err) {
+    wn = tables.find("output_hc_norm.weight");
+    wd = tables.find("output_hc_down.weight");
+    wu = tables.find("output_hc_up.weight");
     if (!wn || !wd || !wu) {
         err = "lm_head: an output_hc_* weight is missing";
         return false;
@@ -334,10 +334,48 @@ bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockB
         err = "lm_head: the output_hc_* weights have the wrong engine forms";
         return false;
     }
+    return true;
+}
+
+bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockBuffers& bb,
+                 void* stream, std::string& err) {
+    const WeightRef *wn, *wd, *wu;
+    if (!head_mix_weights(tables, wn, wd, wu, err)) return false;
     const basalt::kernels::GrShapes gs{g.n_embd, g.hc, g.hc_lr};
     basalt::kernels::gr_read(bb.R, (const float*) wn->data, (const uint16_t*) wd->data,
                             (const uint16_t*) wu->data, nullptr, RMS_EPS, gs, bb.gr,
                             bb.mixed, bb.inject, stream);
+    return true;
+}
+
+uint64_t lm_head_mix_work_floats(const ModelGeometry& g) {
+    return (uint64_t) (basalt::kernels::kHc8MaxT * (g.hc_lr + g.hc) + basalt::kernels::kFusedGrMaxT * g.hc * g.n_embd);
+}
+
+bool lm_head_mix_rows(const WeightTable& tables, const ModelGeometry& g, const float* const* R, int64_t n, float* work, float* mixed,
+                      void* stream, std::string& err) {
+    using namespace basalt::kernels;
+    const WeightRef *wn, *wd, *wu;
+    if (!head_mix_weights(tables, wn, wd, wu, err)) return false;
+    if (!fused_gr_supported(g.n_embd, g.hc, g.hc_lr)) { err = "lm_head: no mix of many rows in this geometry"; return false; }
+    float* const lo = work + kFusedGrMaxT * g.hc * g.n_embd;
+    float* const rs = lo + kHc8MaxT * g.hc_lr;
+    std::vector<FusedGrArgs> a((size_t) std::min<int64_t>(n, kHc8MaxT));
+    for (int64_t at = 0; at < n; at += kHc8MaxT) {
+        const int T = (int) std::min<int64_t>(kHc8MaxT, n - at);
+        for (int t = 0; t < T; ++t) {
+            FusedGrArgs& x = a[(size_t) t];
+            x.R = R[at + t];
+            x.w_norm = (const float*) wn->data;
+            x.w_down = (const uint16_t*) wd->data;
+            x.w_up = (const uint16_t*) wu->data;
+            x.eps = RMS_EPS;
+            x.lo = lo + t * g.hc_lr;
+            x.rs = rs + t * g.hc;
+            x.mixed = mixed + (at + t) * g.n_embd;
+        }
+        fused_gr_read_multi(a.data(), T, work, stream);
+    }
     return true;
 }
 

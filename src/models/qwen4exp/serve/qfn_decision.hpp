@@ -58,8 +58,9 @@ struct DecisionKit {
         int32_t* picks = nullptr;
         float* h_logits = nullptr;   ///< pinned, n x n_vocab
         float* h_lp = nullptr;       ///< pinned, n x kLogprobStride
-        float* emb = nullptr;        ///< --embed-batch: the EMB pass's rows (device, kEmbedMaxRows x n_embd) and
-        float* h_emb = nullptr;      ///< their pinned host copy
+        float* emb = nullptr;        ///< --embed-batch: a block of the EMB pass's rows (device, kEmbedBlockRows x n_embd),
+        float* emb_work = nullptr;   ///< the output mix's scratch (lm_head_mix_rows) and
+        float* h_emb = nullptr;      ///< the pass's rows, pinned host memory
     } head;
     uint64_t bytes = 0;                                  ///< device memory taken, all stages
 };
@@ -71,6 +72,7 @@ struct DecisionRead {
     const int32_t* ids = nullptr;
     int64_t n = 0;
     bool cards = false;   ///< performance mode (Prefill::set_decision_moe); one for the pass
+    bool copies = false;  ///< an EMB text's performance mode (Engine::CopiesRead); one for the pass
 };
 
 /// What a pass found for a decision: its greedy pick (the likeliest id of the prompt's last row, ties to the lower id), the pick's log

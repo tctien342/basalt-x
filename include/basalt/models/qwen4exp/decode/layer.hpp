@@ -570,6 +570,12 @@ bool lm_head(const WeightTable& tables, const ModelGeometry& g, const BlockBuffe
 bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockBuffers& bb,
                  void* stream, std::string& err);
 
+/// The same mix of `n` rows (`R[i]`: row i's hc streams) into `mixed` (n x n_embd), many rows a launch (fused_gr_read_multi: without 8-bit copies of
+/// the matrices the sums' order, so the last bits, differ from lm_head_mix's). `work`: lm_head_mix_work_floats device floats.
+uint64_t lm_head_mix_work_floats(const ModelGeometry& g);
+bool lm_head_mix_rows(const WeightTable& tables, const ModelGeometry& g, const float* const* R, int64_t n, float* work, float* mixed,
+                      void* stream, std::string& err);
+
 /// THE PER-LAYER OP ORDER, for ONE layer:
 ///
 ///     gr_read (attn)  ->  mixer  ->  gr_write (attn)

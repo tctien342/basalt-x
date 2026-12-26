@@ -49,6 +49,9 @@ class EmbedCase(unittest.TestCase):
         eng, lines = self._engine(["EMB OK 1 1 20 mean 2 1.0 abcd\n", ev(0, [1.0]) + "\n"])
         eng.embed([[7, 8]], layer=20, pool="mean")
         self.assertEqual(lines.commands, ["EMB layer=20 pool=mean 7 8\n"])
+        eng, lines = self._engine(["EMB OK 1 1 16 mean 2 1.0 abcd\n", ev(0, [1.0]) + "\n"])
+        eng.embed([[7, 8]], layer=16, pool="mean", performance=True)
+        self.assertEqual(lines.commands, ["EMB layer=16 pool=mean pmode=1 7 8\n"])
 
     def test_the_engines_refusal_is_a_value_error(self):
         eng, _ = self._engine(["ERR EMB: a text of more than 256 tokens\n"])

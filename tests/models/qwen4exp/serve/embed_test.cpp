@@ -55,6 +55,10 @@ int main() {
     CHECK(!parse_embed_line("EMB layer=3 layer=4 1", el, why));
     CHECK(!parse_embed_line("EMB pool=max 1", el, why));
     CHECK(!parse_embed_line("EMB lora=1 1", el, why));
+    CHECK(parse_embed_line("EMB 7", el, why) && !el.copies);
+    CHECK(parse_embed_line("EMB layer=16 pmode=1 7", el, why) && el.copies && el.layer == 16);
+    CHECK(parse_embed_line("EMB pmode=0 7", el, why) && !el.copies);
+    CHECK(!parse_embed_line("EMB pmode=2 7", el, why) && !parse_embed_line("EMB pmode=1 pmode=1 7", el, why));
     CHECK(!parse_embed_line("EMB 1 x", el, why));
     CHECK(!parse_embed_line("EMB -1", el, why));
     CHECK(!parse_embed_line("EMB 99999999999", el, why));

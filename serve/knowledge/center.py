@@ -47,6 +47,7 @@ SOURCE_CHARS = 64 << 20             # text of one source
 CHECKS_KEPT = 20
 CHECK_S, LOOK_S = 3600.0, 45.0
 TICK_S = 30.0
+VECTOR_LAYER = 16                   # of the passages' and the questions' vectors: finds as much as the notes' 32 for less than two thirds of the time (README)
 SETTLE_S = 5.0                      # without a request, before passages are given vectors
 _MARKS = re.compile(r"[<>|\[\]{}()`*#;:\"\\]+")
 SAMPLED = 8                         # facts of a dataset that its page shows
@@ -63,7 +64,7 @@ class KnowledgeCenter:
         self.auto = False                           # whether nobody asked for it
         self.thread = threading.Thread(target=self._run, name="knowledge", daemon=True)
         self.writer = Writer(self.store, train, clock, helper) if train is not None else None
-        self.index = Index(self.store, clock, self._embed if train is not None and getattr(train.svc, "notes", None) is not None else None, self._engine_busy)
+        self.index = Index(self.store, clock, self._embed if train is not None and getattr(train.svc, "notes", None) is not None else None, self._engine_busy, self._space)
         self.answers = None                         # asks this server's own decisions for the second ranking (web_guard.http_answers); None: there is none
         self.python = train.python if train is not None else sys.executable         # reads parquet files
         self.scripts = train.scripts if train is not None else prepare.Scripts(os.path.join(path, ".scripts"))
@@ -387,10 +388,14 @@ class KnowledgeCenter:
         return bool(getattr(svc.engine, "batch", 0)) and svc.loaded() and getattr(svc.engine, "asleep", False) is not True
 
     def _embed(self, texts: list[str]):
-        """The vectors as the notes have theirs; it never wakes the model."""
+        """The vectors of passages or questions, in one call of the engine as far as it takes them together; it never wakes the model."""
         if not self._awake():
             raise RuntimeError("the model is not awake")
-        return self.writer.train.svc.notes_embed(texts)
+        return self.writer.train.svc.notes_embed(texts, VECTOR_LAYER, "mean", rows=4096)
+
+    def _space(self) -> str | None:
+        """The model id `_embed` would name now; None while the model is not awake."""
+        return self.writer.train.svc.embed_space(VECTOR_LAYER, "mean") if self._awake() else None
 
     def _engine_busy(self) -> str | None:
         """Why the passages' vectors wait: a request, any other work of the server, a trainer beside the engine, a GPU window or the owner's quiet flag."""

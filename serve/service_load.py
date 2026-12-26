@@ -331,15 +331,23 @@ class ServiceLoad:
             spec = grammar_spec(self.grammar, [*tools, *([batch[1]] if batch else [])], tool_choice, raw_tools, response_format)
         return spec
 
-    EMBED_ROWS = 256     # the most token rows one EMB call computes (the engine refuses a call over it; kEmbedMaxRows)
+    EMBED_ROWS = 256     # the most token rows of one EMB call for notes and questions: a chat waits for no more
 
     def notes_searched(self) -> bool:
         """Whether somebody was chosen to search the notes in plain words: internal_search_notes is offered only then."""
         return self.notes is not None and self.notes.searcher is not None and self.notes.searcher.on()
 
-    def notes_embed(self, texts: list[str], layer: int | None = None, pool: str | None = None):
+    def embed_space(self, layer: int, pool: str) -> str | None:
+        """The model id of the vectors `notes_embed` gives for this layer and pool; None without the embed command."""
+        from serve import notes
+        if not getattr(self.engine, "embed_info", lambda: None)():
+            return None
+        return f"{self.engine.embed_model_id(layer, pool)}:{notes.TEMPLATE_TAG[pool]}"
+
+    def notes_embed(self, texts: list[str], layer: int | None = None, pool: str | None = None, rows: int = EMBED_ROWS, performance: bool = False):
         """(vectors, model id) of note texts from the engine's base weights (serve/notes.py): a prefill-only read, `layer`
-        and `pool` from --mini-tools-notes, in calls of at most the engine's texts (--embed-batch) and EMBED_ROWS rows."""
+        and `pool` from --mini-tools-notes, in calls of at most the engine's texts (--embed-batch) and `rows` token rows.
+        `performance`: experts on no card from their 2-bit copies."""
         from serve import notes
         if getattr(self.engine, "asleep", False) is True:  # a suspended engine would never answer the command
             self.load()
@@ -348,17 +356,17 @@ class ServiceLoad:
             raise RuntimeError("the engine has no embed command (start it with --embed-batch)")
         layer = self.notes_embed_layer if layer is None else layer
         pool = self.notes_embed_pool if pool is None else pool
-        cap = min(info["cap"], self.EMBED_ROWS)       # one text is at most one call
+        cap = min(info["cap"], rows)                  # one text is at most one call
         ids = [notes.embed_ids(self.tok, t, cap, pool) for t in texts]
         vectors, i = [], 0
         while i < len(ids):
-            j, rows = i, 0
-            while j < len(ids) and j - i < info["batch"] and (j == i or rows + len(ids[j]) <= self.EMBED_ROWS):
-                rows += len(ids[j])
+            j, n = i, 0
+            while j < len(ids) and j - i < info["batch"] and (j == i or n + len(ids[j]) <= rows):
+                n += len(ids[j])
                 j += 1
-            vectors += self.engine.embed(ids[i:j], layer, pool)
+            vectors += self.engine.embed(ids[i:j], layer, pool, performance=performance)
             i = j
-        return vectors, f"{self.engine.embed_model_id(layer, pool)}:{notes.TEMPLATE_TAG[pool]}"
+        return vectors, self.embed_space(layer, pool)
 
     def takes_notes(self, tool_choice, response_format=None, own_grammar: bool = False) -> bool:
         """Whether a request may get what the owner saved: an ordinary one, with tool choice auto, no structured output and

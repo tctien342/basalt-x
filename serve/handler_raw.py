@@ -279,22 +279,25 @@ class RawRoutes:
         self._json(200, {"tokens": self.svc.tok.encode(content, parse_special=parse)})
 
     def _notes_embed(self, req):
-        """POST /notes/embed {"texts": [...], "layer"?: int, "pool"?: "last"|"mean"}: the vectors the note store would
+        """POST /notes/embed {"texts": [...], "layer"?: int, "pool"?: "last"|"mean", "rows"?: int, "performance"?: bool}: the vectors the note store would
         keep for these texts (the engine's base weights whatever alias `model` names), with the model id, for the
-        note eval and gates. A 404 on a model without --mini-tools-notes."""
+        note eval and gates; `rows`: the most tokens the engine reads together. A 404 on a model without --mini-tools-notes."""
         from serve import notes
         if self.svc.notes is None:
             return self._json(404, {"error": {"message": "this model has no notes (--mini-tools-notes)"}})
         texts, layer, pool = req.get("texts"), req.get("layer", self.svc.notes_embed_layer), req.get("pool", self.svc.notes_embed_pool)
+        rows, performance = req.get("rows", self.svc.EMBED_ROWS), req.get("performance", False)
         longest = notes.MAX_TITLE + 2 + notes.MAX_NOTE      # what a note's vector embeds: "title. text" (reembed sends that)
         if not isinstance(texts, list) or not 1 <= len(texts) <= 16 or not all(isinstance(t, str) and 1 <= len(t) <= longest for t in texts):
             raise ValueError(f"texts: 1-16 strings of 1-{longest} characters")
         if type(layer) is not int or layer < 0 or pool not in notes.TEMPLATE_TAG:
             raise ValueError("layer: a whole number >= 0 (0 = the last); pool: last or mean")
+        if type(rows) is not int or not 1 <= rows <= 4096 or not isinstance(performance, bool):
+            raise ValueError("rows: 1-4096; performance: true or false")
         self.svc.load()
         t0 = time.time()
         with (self.svc.fifo if not getattr(self.svc.engine, "batch", 0) else nullcontext()):   # a serial engine's one turn
-            vectors, model = self.svc.notes_embed(texts, layer, pool)
+            vectors, model = self.svc.notes_embed(texts, layer, pool, rows, performance)
         self._json(200, {"model": model, "dim": len(vectors[0]), "ms": round((time.time() - t0) * 1000, 1), "vectors": vectors})
 
     def _detokenize(self, req):

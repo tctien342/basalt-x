@@ -1,4 +1,4 @@
-// src/program/serve/embed_line.hpp - the EMB line (pure): `EMB [layer=<L|final>] [pool=last|mean] <ids> ; <ids> ; ...` and its vectors' base64.
+// src/program/serve/embed_line.hpp - the EMB line (pure): `EMB [layer=<L|final>] [pool=last|mean] [pmode=0|1] <ids> ; <ids> ; ...` and its vectors' base64.
 // The command is Runtime::embed_command (embed_command.cpp); the model's pass is ModelSession::embed.
 #pragma once
 
@@ -14,6 +14,7 @@ namespace basalt::program::serve {
 struct EmbedLine {
     int layer = 0;      ///< 0 = after the last layer (also `layer=final`), else after that many layers
     bool mean = false;  ///< pool=mean (default pool=last)
+    bool copies = false;   ///< pmode=1: performance mode, experts on no card from their Q2_0 copies (default off)
     std::vector<std::vector<int32_t>> texts;
 };
 
@@ -23,7 +24,7 @@ inline bool parse_embed_line(const std::string& line, EmbedLine& out, std::strin
     std::istringstream in(line);
     std::string tok;
     if (!(in >> tok) || tok != "EMB") { why = "not an EMB line"; return false; }
-    bool seen_layer = false, seen_pool = false, in_ids = false;
+    bool seen_layer = false, seen_pool = false, seen_pmode = false, in_ids = false;
     std::vector<int32_t> cur;
     while (in >> tok) {
         if (tok == ";") {
@@ -48,6 +49,10 @@ inline bool parse_embed_line(const std::string& line, EmbedLine& out, std::strin
                 seen_pool = true;
                 if (v == "mean") out.mean = true;
                 else if (v != "last") { why = "bad pool: " + v; return false; }
+            } else if (k == "pmode" && !seen_pmode) {
+                seen_pmode = true;
+                if (v != "0" && v != "1") { why = "bad pmode: " + v; return false; }
+                out.copies = v == "1";
             } else {
                 why = "unknown or repeated key: " + k;
                 return false;
