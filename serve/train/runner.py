@@ -65,14 +65,15 @@ class Cancelled(Exception):
 class Runner:
     """`service`: the model the jobs train against (its dream, curator and LoRA library count as work). `engines()`: every
     loaded Service, all of which give up the cards. `command(job_dir)` -> (argv, cwd, env). `describe(job)` -> what
-    job.json adds to the job's config. `evaluate(job id, cancel)` runs the evaluation of the newest version.
+    job.json adds to the job's config. `evaluate(job id, cancel)` runs the evaluation of the newest version, `answer(job id, cancel)` writes
+    the answers that an expert list's job still lacks (stage `answers`, before the trainer and only in the night window).
     `trainer()`: which trainer code runs, kept beside the speed it measured. `clock` is time.time (tests replace it)."""
 
-    def __init__(self, store, service, engines, *, command, describe=lambda job: {}, evaluate=None, trainer=lambda: None, clock=time.time,
+    def __init__(self, store, service, engines, *, command, describe=lambda job: {}, evaluate=None, answer=None, trainer=lambda: None, clock=time.time,
                  gpu_lock: str = GPU_LOCK, quiet: str = QUIET, free_mib=vram.free_mib, kill_s: float = KILL_S):
         self.stale = lambda job: None               # why the rows of a pack's job are no longer the ones to train: the knowledge's writer says it
         self.store, self.svc, self.engines = store, service, engines
-        self.command, self.describe, self.evaluate, self.clock = command, describe, evaluate, clock
+        self.command, self.describe, self.evaluate, self.answer, self.clock = command, describe, evaluate, answer, clock
         self.trainer, self.trainer_now = trainer, None      # of the process that runs
         self.gpu_lock, self.quiet_flag, self.free_mib, self.kill_s = gpu_lock, quiet, free_mib, kill_s
         self.lock = threading.RLock()           # the trainer process and the card's hand-over
@@ -82,7 +83,7 @@ class Runner:
         self.last_user = clock()                # when the owner's last request arrived or was last seen running
         hub = getattr(service, "background", None)
         self.background = hub if isinstance(hub, Background) else Background()     # the server's own model calls
-        self.evaluating: threading.Thread | None = None
+        self.evaluating: threading.Thread | None = None         # ... or writing answers: a job's own calls to the engine
         self.evaluating_job: str | None = None
         self.evaluation_cancel = threading.Event()
         self.guests: dict[str, str] = {}        # other work of the server with the engine, {who: what}: no job starts meanwhile
@@ -120,9 +121,9 @@ class Runner:
         if self.loan.out:
             self.kick.set()
 
-    def call(self, cancel: threading.Event, what: str = ""):
+    def call(self, cancel: threading.Event, what: str = "", places=None):
         """A request of the owner holds the call that runs in this block, or sets `cancel` (serve/background.py)."""
-        return self.background.call(cancel, what)
+        return self.background.call(cancel, what, places)
 
     @property
     def guest(self) -> str | None:
@@ -327,6 +328,8 @@ class Runner:
             return why
         if job["stage"] == "evaluate":
             return None
+        if job["stage"] == "answers" and not self.window_open():       # whatever its mode: the owner wants these by night only
+            return "waiting for the night window"
         if self._gpu_locked():
             return "the GPU lock is held"
         if job["mode"] == "night" and os.path.exists(self.quiet_flag):
@@ -524,6 +527,8 @@ class Runner:
     def _progress(self, job: dict, state: dict) -> None:
         got = {"step": state.get("step"), "total": state.get("total_steps"),
                **{k: state.get(k) for k in ("epoch", "loss", "eval_loss", "tok_s", "eta_s")}, "trainer": self.trainer_now}
+        if isinstance(read := state.get("progress"), dict):        # of an expert list: tokens of the whole job
+            got.update(phase=state.get("phase"), tokens={k: read.get(k) for k in ("done", "all")})
         if isinstance(names := state.get("names"), dict):          # of a knowledge pack
             got["names"] = {k: names.get(k) for k in ("all", "learnt")}
         got.update({k: state[k] for k in ("round", "cards") if state.get(k)})      # ... how far its round is, and on how many cards it computes
@@ -637,7 +642,7 @@ class Runner:
             moving = self.loan.out and (not self._alive() or self.deadline is not None)
         if give_back:
             following = self.next_job()
-            if following is None or following["stage"] == "evaluate" or self.why_waits(following) or self._wakes_first(following):
+            if following is None or following["stage"] in ("evaluate", "answers") or self.why_waits(following) or self._wakes_first(following):
                 self.wake()
         if self.loan.trouble and not self.in_flight() and self.clock() - self.last_user >= ASAP_S:
             self._restart_engine()
@@ -689,7 +694,11 @@ class Runner:
             return False
         if job["state"] == "pausing":
             return False
-        if job["state"] == "evaluating":
+        if job["state"] == "answering" and not self.window_open():
+            self.store.update(ident, state="paused", hold="window", why="the night window ended")
+            self.cancel_evaluation(ident)
+            return False
+        if job["state"] in ("evaluating", "answering"):
             if self.evaluating is None or not self.evaluating.is_alive():
                 self._start_evaluation(job)
             return False
@@ -700,29 +709,33 @@ class Runner:
             return False
         if self._wakes_first(job):
             return True
-        if job["stage"] == "evaluate":
+        if job["stage"] in ("evaluate", "answers"):
             if self.evaluating is None or not self.evaluating.is_alive():
-                self.store.update(ident, state="evaluating", hold=None, why="", asap=False)
+                self.store.update(ident, state="evaluating" if job["stage"] == "evaluate" else "answering", hold=None, why="", asap=False)
                 self._start_evaluation(self.store.get(ident))
             return False
         self._launch(job)
         return False
 
     def _start_evaluation(self, job: dict) -> None:
-        cancel, ident = threading.Event(), job["id"]
+        cancel, ident, state = threading.Event(), job["id"], job["state"]
 
         def run():
             try:
-                self.evaluate(ident, cancel)
-                end = {"state": "done", "stage": "train", "hold": None, "why": ""}
+                if state == "answering":        # then the trainer, in the same night
+                    self.answer(ident, cancel)
+                    end = {"state": "queued", "stage": "train", "hold": None, "why": ""}
+                else:
+                    self.evaluate(ident, cancel)
+                    end = {"state": "done", "stage": "train", "hold": None, "why": ""}
             except Cancelled:
                 end = {"state": "paused", "hold": "chat", "why": "a request arrived"}
             except Exception as exc:
-                print(f"[server] train: {ident}: the evaluation failed: {type(exc).__name__}: {exc}", flush=True)
-                end = {"state": "done", "stage": "train", "hold": None, "why": f"{'the pack is not in the library' if self.store.get(ident)['data'].get('source') == 'knowledge' else 'the evaluation failed'}: {exc}"[:300]}
+                print(f"[server] train: {ident}: {'writing the answers' if state == 'answering' else 'the evaluation'} failed: {type(exc).__name__}: {exc}", flush=True)
+                end = {"state": "failed", "hold": None, "why": f"writing the answers failed: {exc}"[:300]} if state == "answering" else {"state": "done", "stage": "train", "hold": None, "why": f"{'the pack is not in the library' if self.store.get(ident)['data'].get('source') == 'knowledge' else 'the evaluation failed'}: {exc}"[:300]}
             with self.lock:
                 now = self.store.get(ident)
-                if now and now["state"] == "evaluating":        # not paused or stopped meanwhile
+                if now and now["state"] == state:               # not paused or stopped meanwhile
                     self.store.update(ident, **end)
         self.evaluating, self.evaluating_job, self.evaluation_cancel = threading.Thread(target=run, name="train-eval", daemon=True), ident, cancel
         self.evaluating.start()

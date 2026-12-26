@@ -279,7 +279,7 @@ export interface Api {
     /** edit, start, pause, resume, stop, queue, unqueue, duplicate, delete, data, testset. */
     act(id: string, verb: string, body?: Record<string, unknown>): Promise<unknown>
     report(id: string, v: number): Promise<unknown>
-    version(id: string, v: number, verb: "publish" | "rollback" | "delete"): Promise<unknown>
+    version(id: string, v: number, verb: "publish" | "rollback" | "delete" | "withdraw" | "compare", body?: object): Promise<unknown>
     queue(body: Record<string, unknown>): Promise<unknown>
     inspect(body: Record<string, unknown>): Promise<unknown>
     /** The file as the raw body. */
@@ -592,7 +592,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       create: (body) => post(url.train.jobs(), body),
       act: (id, verb, body) => post(url.train.act(id, verb), body),
       report: (id, v) => get(url.train.report(id, v)),
-      version: (id, v, verb) => post(url.train.version(id, v, verb)),
+      version: (id, v, verb, body) => post(url.train.version(id, v, verb), body),
       queue: (body) => post(url.train.queue(), body),
       inspect: (body) => post(url.train.inspect(), body),
       upload: (id, file) => request(url.train.upload(id, file.name), { method: "POST", file }),

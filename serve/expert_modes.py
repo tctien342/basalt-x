@@ -12,6 +12,7 @@ The engine names a list by the digest of its table; its conversations are kept a
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -180,6 +181,47 @@ class Library:
             except (KeyError, ValueError, OSError, AttributeError) as e:
                 print(f"[server] expert mode {path.name}: {e}", flush=True)
         return out
+
+    def job_of(self, ident: str) -> str | None:
+        """The training job that made the list `ident`; None for one that no job made, KeyError when there is none."""
+        if not ID.fullmatch(ident) or not (path := self.dir / f"{ident}.json").is_file():
+            raise KeyError(ident)
+        try:
+            d = json.loads(path.read_text())
+        except ValueError:
+            return None
+        return d.get("job") if isinstance(d, dict) else None
+
+    def save(self, ident: str, d: dict) -> None:
+        """The list `d` of a training job (`d["job"]`) as `ident`, whole or not at all; in the place of an older one of the same job only. ValueError."""
+        if not ID.fullmatch(ident) or ident == FULL or ident.startswith("auto-"):
+            raise ValueError(f"{ident!r} cannot name a list")
+        if not d.get("job"):
+            raise ValueError("a list to save names the job that made it")
+        if d.get("n_expert") != self.experts:
+            raise ValueError(f"the list is for {d.get('n_expert')} experts a layer, this model has {self.experts}")
+        table_of(d, self.layers, self.experts)
+        with self.lock:
+            try:
+                if self.job_of(ident) != d["job"]:
+                    raise ValueError(f"there is another list {ident!r}")
+            except KeyError:
+                pass
+            self.dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.dir / f"{ident}.json.tmp"
+            tmp.write_text(json.dumps(d, ensure_ascii=False))
+            os.replace(tmp, self.dir / f"{ident}.json")
+            self._read.pop(ident, None)
+
+    def remove(self, ident: str, used_by: list[str]) -> None:
+        """Take a job's list away. `used_by`: the aliases and LoRA jobs that name it, by their names; with any it stays (ValueError), as one that no job made does."""
+        if self.job_of(ident) is None:
+            raise ValueError(f"no training job made the list {ident!r}: it stays")
+        if used_by:
+            raise ValueError(f"the list {ident!r} is in use: {', '.join(used_by)}")
+        with self.lock:
+            (self.dir / f"{ident}.json").unlink()
+            self._read.pop(ident, None)
 
     def path(self, ident: str) -> str:
         """The file of a list there is."""
