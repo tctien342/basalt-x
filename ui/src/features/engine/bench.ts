@@ -1,7 +1,8 @@
 /**
- * The benchmark: four fixed prompts against the loaded model, one pass, the same payloads as the earlier console
+ * The benchmark: four fixed prompts, one pass for each chosen alias, the same payloads as the earlier console
  * (and tools/bench.sh), so figures stay comparable. The order is fixed: the drafter carries state across requests.
- * The run lives outside React so that it goes on while the operator looks at another page.
+ * A few tokens nobody measures go before each alias, so that loading its adapters is not in its figures.
+ * The run lives outside React so that it goes on while the operator looks at another page; the server keeps the results.
  */
 import { api, type Api } from "@/api/client"
 import { isNum } from "@/lib/format"
@@ -85,70 +86,115 @@ export function figures(id: Fixture, answer: Answer | null | undefined, wallMs: 
   return row
 }
 
+/** Loads what the alias needs before the clock matters. */
+export const warmUp = (model: string) => ({ model, messages: [{ role: "user" as const, content: "Say: ready." }], max_tokens: 4, temperature: 0, chat_template_kwargs: { enable_thinking: false } })
+
 export interface Rig { model: string; gpu: string; cpu: string; build: string }
 export interface Result extends Rig {
+  /** The server's number for it; absent when it could not be kept. */
+  id?: number
+  /** What was set for the alias when it was measured (`setupOf`). */
+  setup: string[]
   rows: Record<Fixture, Row>
+  /** Seconds, as the server tells time. */
   at: number
   /** Other requests ran at the same time: not to be compared with a quiet run. */
   shared?: boolean
 }
+export interface Plan { model: string; setup: string[] }
 export type Step = { state: "waiting" } | { state: "running"; since: number } | { state: "done"; row: Row }
 export interface BenchState {
   running: boolean
+  /** The aliases of this run and which one is at work. */
+  plans: Plan[]
+  at: number
   steps: Record<Fixture, Step> | null
-  /** Why the last run ended without a result. */
+  /** Why the last run ended early, or what went wrong with a result. */
   note: string
-  last: Result | null
-  previous: Result | null
+  /** Every kept run, the newest first; null until the server answered. */
+  runs: Result[] | null
+  /** Why the past runs cannot be shown. */
+  runsError: string
 }
 
-/** The same key as the earlier console, kept for this browser tab. */
-const LAST = "basalt.bench", PREVIOUS = "basalt.bench.previous"
-const load = (key: string): Result | null => {
-  try {
-    const r = JSON.parse(sessionStorage.getItem(key) ?? "null") as Result | null
-    return r && ORDER.every((id) => r.rows?.[id]) ? r : null
-  } catch { return null }
-}
-const store = (key: string, r: Result | null) => { try { if (r) sessionStorage.setItem(key, JSON.stringify(r)) } catch { /* private mode */ } }
 const waiting = () => Object.fromEntries(ORDER.map((id) => [id, { state: "waiting" }])) as Record<Fixture, Step>
+const complete = (r: Result) => ORDER.every((id) => isNum(r.rows?.[id]?.tps))
+
+/** The run of the same alias before this one. */
+export const before = (runs: readonly Result[], r: Result): Result | undefined => runs.slice(runs.indexOf(r) + 1).find((x) => x.model === r.model)
+/** The newest run of each alias, the fastest conversation first. */
+export function newest(runs: readonly Result[]): Result[] {
+  const seen = new Set<string>()
+  return runs.filter((r) => !seen.has(r.model) && seen.add(r.model)).sort((a, b) => b.rows.conv.tps - a.rows.conv.tps)
+}
+/** The highest figure of each prompt: the full length of its bars. */
+export const highest = (runs: readonly Result[]) => Object.fromEntries(ORDER.map((id) => [id, Math.max(1, ...runs.map((r) => r.rows[id].tps))])) as Record<Fixture, number>
 
 export function createBench(client: Api) {
-  let state: BenchState = { running: false, steps: null, note: "", last: load(LAST), previous: load(PREVIOUS) }
+  let state: BenchState = { running: false, plans: [], at: 0, steps: null, note: "", runs: null, runsError: "" }
   let abort: AbortController | null = null, shared = false
   const listeners = new Set<() => void>()
   const set = (v: Partial<BenchState>) => { state = { ...state, ...v }; for (const f of listeners) f() }
 
-  async function start(rig: Rig, busy: boolean): Promise<void> {
-    if (state.running) return
-    const own = (abort = new AbortController()), rows = {} as Record<Fixture, Row>
-    let steps = waiting()
-    shared = busy
-    set({ running: true, steps, note: "" })
+  /** Results that the server could not keep stay in the list until the page is reloaded. */
+  async function load(): Promise<void> {
     try {
-      for (const id of ORDER) {
-        const since = performance.now()
-        set({ steps: (steps = { ...steps, [id]: { state: "running", since } }) })
-        const answer = (await client.chat.completions(body(id, rig.model, Date.now()), own.signal)) as Answer
-        if (own.signal.aborted) return
-        const row = figures(id, answer, performance.now() - since)
-        if (!row) throw new Error("the answer was empty")
-        rows[id] = row
-        set({ steps: (steps = { ...steps, [id]: { state: "done", row } }) })
+      const got = (await client.benchmarks.list()) as { available?: boolean; runs?: Result[] }
+      const own = (state.runs ?? []).filter((r) => r.id === undefined)
+      set({ runs: [...own, ...(got.runs ?? []).filter(complete)].sort((a, b) => b.at - a.at), runsError: got.available ? "" : "This server keeps no results: they are gone when the page is reloaded." })
+    } catch (e) { set({ runsError: `The past runs could not be read: ${message(e)}` }) }
+  }
+
+  async function keep(result: Result): Promise<void> {
+    const { at: _, ...run } = result
+    let kept = result
+    try { kept = (await client.benchmarks.save(run)) as Result } catch (e) { set({ note: `The result of ${result.model} was not saved, it is gone when the page is reloaded: ${message(e)}` }) }
+    set({ runs: [kept, ...(state.runs ?? [])] })
+  }
+
+  async function start(rig: Omit<Rig, "model">, plans: Plan[], busy: boolean): Promise<void> {
+    if (state.running || !plans.length) return
+    const own = (abort = new AbortController()), ask = (b: object) => client.chat.completions(b as Parameters<Api["chat"]["completions"]>[0], own.signal) as Promise<Answer>
+    set({ running: true, plans, at: 0, steps: waiting(), note: "" })
+    for (const [at, plan] of plans.entries()) {
+      const rows = {} as Record<Fixture, Row>
+      let steps = waiting()
+      shared = busy
+      set({ at, steps })
+      try {
+        await ask(warmUp(plan.model))
+        for (const id of ORDER) {
+          if (own.signal.aborted) return
+          const since = performance.now()
+          set({ steps: (steps = { ...steps, [id]: { state: "running", since } }) })
+          const row = figures(id, await ask(body(id, plan.model, Date.now())), performance.now() - since)
+          if (own.signal.aborted) return
+          if (!row) throw new Error("the answer was empty")
+          rows[id] = row
+          set({ steps: (steps = { ...steps, [id]: { state: "done", row } }) })
+        }
+      } catch (e) {
+        if (!own.signal.aborted) set({ running: false, steps: null, note: `The benchmark stopped at ${plan.model}: ${message(e)}` })
+        return
       }
-    } catch (e) {
-      if (!own.signal.aborted) set({ running: false, steps: null, note: `The benchmark stopped: ${message(e)}` })
-      return
+      await keep({ ...rig, ...plan, rows, at: Date.now() / 1000, shared })
+      if (own.signal.aborted) return
     }
-    const result: Result = { ...rig, rows, at: Date.now(), ...(shared ? { shared } : {}) }
-    const previous = state.last
-    store(PREVIOUS, previous); store(LAST, result)
-    set({ running: false, steps: null, last: result, previous })
+    set({ running: false, steps: null })
   }
 
   return {
     start,
-    cancel() { if (!state.running) return; abort?.abort(); set({ running: false, steps: null, note: "Cancelled. Nothing was saved." }) },
+    load,
+    cancel() {
+      if (!state.running) return
+      abort?.abort()
+      set({ running: false, steps: null, note: state.at ? "Cancelled. The aliases that were finished are in the list." : "Cancelled. Nothing was saved." })
+    },
+    async remove(r: Result): Promise<void> {
+      if (r.id !== undefined) await client.benchmarks.remove(r.id)
+      set({ runs: (state.runs ?? []).filter((x) => x !== r && (r.id === undefined || x.id !== r.id)) })
+    },
     /** Another request was seen while running. */
     noteTraffic() { shared = true },
     snapshot: () => state,

@@ -198,6 +198,9 @@ export const url = {
     remove: (id: string) => `/v1/chats/${encodeURIComponent(id)}/delete`,
   },
 
+  /** Past runs of the benchmark (serve/benchmarks.py). */
+  benchmarks: (id?: number) => (id === undefined ? "/v1/benchmarks" : `/v1/benchmarks/${id}/delete`),
+
   chat: {
     completions: () => "/v1/chat/completions",
   },

@@ -1,33 +1,41 @@
 import { useEffect, useState, useSyncExternalStore } from "react"
-import { IconPlayerPlay, IconShare } from "@tabler/icons-react"
+import { IconPlayerPlay, IconShare, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
+import { api } from "@/api/client"
 import { readSpeed, useEngine, type Frame } from "@/app/engine"
 import { Outcome, Progress, Roll } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, IconButton } from "@/components/ui/button"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { TimeChart } from "@/components/ui/chart"
+import { Segmented } from "@/components/ui/segmented"
+import { Select, SelectMany } from "@/components/ui/select"
+import type { AliasesData } from "@/features/models/domain"
 import { last60, readAll } from "@/features/overview/readings"
-import { ago, fixed, int, isNum, tokens } from "@/lib/format"
-import { bench, FIXTURES, ORDER, type Fixture, type Result, type Step } from "./bench"
+import { ago, aliasName, fixed, int, isNum, tokens } from "@/lib/format"
+import { usePoll } from "@/lib/usePoll"
+import { bench, before, FIXTURES, highest, newest, ORDER, type Fixture, type Result, type Step } from "./bench"
 import { benchCard, type CardData } from "./card"
 import { bests, rig } from "./rig"
+import { setupOf } from "./setup-of"
 import { ShareImage } from "./share"
 
 type State = ReturnType<typeof bench.snapshot>
 
 export default function BenchmarkView() {
   const { frame, live } = useEngine(), state = useSyncExternalStore(bench.subscribe, bench.snapshot)
-  const [card, setCard] = useState<CardData | null>(null)
+  const [card, setCard] = useState<CardData | null>(null), [picked, setPicked] = useState<Result | null>(null)
+  useEffect(() => { void bench.load() }, [])
   // our own run is one request; anything more is someone else's
   const traffic = !!frame && (rig(frame).others > 1 || (frame.live.queued ?? 0) > 0)
-  useEffect(() => { if (state.running && traffic) bench.noteTraffic() }, [state.running, traffic])
+  useEffect(() => { if (state.running && traffic) bench.noteTraffic() }, [state.running, state.at, traffic])
 
   return (
     <div className="grid gap-4">
-      {frame ? <Runner frame={frame} live={live} state={state} onShare={setCard} /> : <Skeleton className="h-72" />}
+      <div id="benchmark" className="min-w-0 scroll-mt-4">{frame ? <Runner frame={frame} live={live} state={state} shown={(picked && state.runs?.includes(picked) ? picked : state.runs?.[0]) ?? null} onRun={() => setPicked(null)} onShare={setCard} /> : <Skeleton className="h-72" />}</div>
+      <Past state={state} base={frame?.engine.model} shown={picked && state.runs?.includes(picked) ? picked : state.runs?.[0]} onShow={(r) => { setPicked(r); document.getElementById("benchmark")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }) }} />
       {frame ? <Since frame={frame} onShare={setCard} /> : null}
       <ShareImage card={card} onClose={() => setCard(null)} />
     </div>
@@ -35,27 +43,40 @@ export default function BenchmarkView() {
 }
 
 /** The four prompts side by side: what each is, how it goes, what came out. One place for one figure, before, during and after. */
-function Runner({ frame, live, state, onShare }: { frame: Frame; live: boolean; state: State; onShare(c: CardData): void }) {
-  const { reads: slotReads } = useEngine(), r = rig(frame), [ask, setAsk] = useState(false), { last, running } = state, done = ORDER.filter((id) => state.steps?.[id].state === "done").length
-  const run = () => void bench.start({ model: r.model, gpu: r.gpu, cpu: r.cpu, build: r.build }, r.others > 0)
-  // while it runs the last result is what the new figures are held against
+function Runner({ frame, live, state, shown: last, onRun, onShare }: { frame: Frame; live: boolean; state: State; shown: Result | null; onRun(): void; onShare(c: CardData): void }) {
+  const { reads: slotReads } = useEngine(), r = rig(frame), [ask, setAsk] = useState(false), { running } = state, done = ORDER.filter((id) => state.steps?.[id].state === "done").length
+  const feed = usePoll("models-aliases", async () => (await api.lora.aliases()) as unknown as AliasesData, { intervalMs: 10_000 })
+  const served = (feed.data?.aliases ?? []).filter((a) => a.served && (a.status === "live" || a.status === "testing")), [wanted, setWanted] = useState<string[]>([])
+  const names = wanted.filter((n) => served.some((a) => a.name === n)), base = feed.data?.base ?? r.model, chosen = names.length ? names : r.model ? [served.some((a) => a.name === base) ? base : r.model] : []
+  const options = served.map((a) => ({ value: a.name, title: a.name === base ? `${aliasName(a.name, r.model)} (the model itself)` : aliasName(a.name, r.model), about: setupOf(a, feed.data).join(", ") || "As the engine is set" }))
+  const plan = state.plans[state.at], many = state.plans.length > 1
+  const run = () => { onRun(); void bench.start({ gpu: r.gpu, cpu: r.cpu, build: r.build }, chosen.map((model) => ({ model, setup: setupOf(served.find((a) => a.name === model), feed.data) })), r.others > 0) }
+  // while it runs the alias's newest result is what the new figures are held against
+  const runs = state.runs ?? [], old = running ? runs.find((x) => x.model === plan?.model) : last ? before(runs, last) : undefined
   const lanes = ORDER.map((id) => {
     const step = running ? state.steps?.[id] : undefined
-    return { id, step, row: step ? (step.state === "done" ? step.row : undefined) : last?.rows[id], before: (running ? last : state.previous)?.rows[id] }
+    return { id, step, row: step ? (step.state === "done" ? step.row : undefined) : last?.rows[id], before: old?.rows[id] }
   })
-  const old = running ? last : state.previous
   // the three writing prompts share a scale; reading is another measure and has its own
   const top = (id: Fixture) => Math.max(1, ...lanes.filter((l) => (l.id === "prefill") === (id === "prefill")).flatMap((l) => [l.row?.tps ?? 0, l.before?.tps ?? 0]))
   const now = running ? ORDER.find((id) => state.steps?.[id].state === "running") : undefined, h = frame.history, reads = now === "prefill"
   return (
-    <Panel title="Benchmark" signal={running ? now ?? "between" : last?.at ?? 0} light={now ? (reads ? "var(--read)" : "var(--ember)") : "var(--ok)"}
-      note={running ? <span role="status">Step {Math.min(ORDER.length, done + 1)} of {ORDER.length}. You can leave this page; the run goes on.</span> : last ? `${last.model}, ${ago(last.at / 1000)}` : r.ready ? `${r.model}${r.gpu ? ` on ${r.gpu}` : ""}` : undefined}
+    <Panel title="Benchmark" signal={running ? `${state.at} ${now ?? "between"}` : last?.at ?? 0} light={now ? (reads ? "var(--read)" : "var(--ember)") : "var(--ok)"}
+      note={running ? <span role="status">{aliasName(plan?.model, r.model)}{many ? `, alias ${state.at + 1} of ${state.plans.length}` : ""}, {now || done ? `step ${Math.min(ORDER.length, done + 1)} of ${ORDER.length}` : "getting ready"}. You can leave this page; the run goes on.</span> : last ? `${aliasName(last.model, r.model)}, ${ago(last.at)}` : undefined}
       actions={<>
         {last && !running ? <Button onClick={() => onShare(benchCard(last))}><IconShare />Share image</Button> : null}
-        {running ? <Button onClick={() => bench.cancel()}>Cancel</Button> : <Button variant="primary" disabled={!r.ready || !live} onClick={() => (r.others > 0 ? setAsk(true) : run())}><IconPlayerPlay />{last ? "Run again" : "Run benchmark"}</Button>}
+        {running ? <Button onClick={() => bench.cancel()}>Cancel</Button> : <Button variant="primary" disabled={!r.ready || !live || !chosen.length} onClick={() => (r.others > 0 ? setAsk(true) : run())}><IconPlayerPlay />{chosen.length > 1 ? `Measure ${chosen.length} aliases` : "Run benchmark"}</Button>}
       </>}>
-      {last || running ? null : <p className="max-w-200 text-pretty text-fg-2">Runs four fixed prompts against the loaded model, one after the other, with thinking off. It writes up to about 10,500 tokens and usually takes about a minute. Run it on a quiet engine to compare results.</p>}
-      <div className="grid gap-1 text-sm empty:hidden">
+      <div className="grid gap-x-6 gap-y-2 md:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] md:items-end">
+        <div className="min-w-0">
+          <label htmlFor="bench-aliases" className="mb-1 block text-sm font-medium">Aliases to measure</label>
+          <SelectMany id="bench-aliases" className="w-full" disabled={running || !options.length} value={running ? state.plans.map((p) => p.model) : chosen} onChange={setWanted}
+            options={options.length ? options : chosen.map((c) => ({ value: c, title: aliasName(c, r.model) }))} placeholder="No alias" />
+        </div>
+        <p className="text-sm text-pretty text-fg-3">Four fixed prompts each, one alias after the other, with thinking off: up to about 10,500 tokens an alias. Each alias answers with its own instructions and adapters. Use a quiet engine to compare them.</p>
+      </div>
+      <div className="mt-3 grid gap-1 text-sm empty:hidden">
+        {feed.error && !feed.data ? <ErrorNote>The aliases could not be read, so only the loaded model can be measured.</ErrorNote> : null}
         {r.ready ? null : <p className="text-fg-2">No model is loaded and awake. Load or wake one under Control.</p>}
         {!running && r.others > 0 ? <p><Status tone="warn" className="items-baseline whitespace-normal">{r.others} {r.others === 1 ? "request is" : "requests are"} running or waiting. Results will be lower than on a quiet engine, and those requests will slow down.</Status></p> : null}
         {last?.shared && !running ? <p><Status tone="warn" className="items-baseline whitespace-normal">Measured while other requests were running.</Status></p> : null}
@@ -71,10 +92,63 @@ function Runner({ frame, live, state, onShare }: { frame: Frame; live: boolean; 
             series={[{ label: reads ? "Reading" : "Writing", color: reads ? "var(--read)" : "var(--ember)", values: reads ? readAll(h?.prefill_tok_s_mean, slotReads) : last60(h?.tok_s) }]} />
         </div></div>
       ) : null}
-      {old && lanes.some((l) => l.row) ? <p className="mt-3 text-sm text-fg-3">“Before”, the upright mark, is the run of {ago(old.at / 1000)}{old.model === (running ? r.model : last?.model) ? "" : ` on ${old.model}`}{old.shared ? ", measured on a busy engine" : ""}. The result stays in this browser tab until you close it.</p> : null}
+      {!running && last?.setup.length ? <p className="mt-3 text-sm text-pretty text-fg-2">Set for {aliasName(last.model, r.model)} then: {last.setup.join(", ")}.</p> : null}
+      {old && lanes.some((l) => l.row) ? <p className="mt-1 text-sm text-fg-3">“Before”, the upright mark, is this alias's run of {ago(old.at)}{old.shared ? ", measured on a busy engine" : ""}.</p> : null}
       {lanes.some((l) => l.row?.est) ? <p className="mt-1 text-sm text-fg-3">The server sent no timings for some steps: those rates come from the wall clock.</p> : null}
       <Confirm open={ask} onOpenChange={setAsk} title="Run while the engine is busy?" action="Run benchmark" danger={false} onConfirm={run}
         description={`${r.others} ${r.others === 1 ? "request is" : "requests are"} running or waiting. They will slow down, and the result will be marked as measured on a busy engine.`} />
+    </Panel>
+  )
+}
+
+const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }), PAGE = 20
+
+/** Every kept run, or the newest of each alias side by side. A press shows a run in the lanes above. */
+function Past({ state, base, shown, onShow }: { state: State; base?: string | null; shown?: Result; onShow(r: Result): void }) {
+  const [view, setView] = useState<"all" | "aliases">("all"), [alias, setAlias] = useState(""), [most, setMost] = useState(PAGE), [gone, setGone] = useState<Result | null>(null)
+  const runs = state.runs ?? [], names = [...new Set(runs.map((r) => r.model))], only = names.includes(alias) ? alias : ""
+  const found = view === "aliases" ? newest(runs) : only ? runs.filter((r) => r.model === only) : runs, rows = found.slice(0, most), top = highest(found)
+  return (
+    <Panel title="Past runs" note={runs.some((r) => r.id !== undefined) ? `${int(runs.filter((r) => r.id !== undefined).length)} kept on the server` : undefined} signal={runs[0]?.at ?? 0}
+      actions={names.length > 1 ? <>
+        {view === "all" ? <Select aria-label="Runs of" className="w-52 max-w-full" value={only} onChange={(v) => { setAlias(v); setMost(PAGE) }} options={[{ value: "", title: "Every alias" }, ...names.map((n) => ({ value: n, title: aliasName(n, base) }))]} /> : null}
+        <Segmented label="Which runs" value={view} onChange={(v) => { setView(v); setMost(PAGE) }} options={[{ value: "all", label: "All runs" }, { value: "aliases", label: "Newest of each alias" }]} />
+      </> : undefined}>
+      {state.runsError ? <ErrorNote>{state.runsError}</ErrorNote> : null}
+      {!state.runs && !state.runsError ? <Skeleton className="h-32" /> : !runs.length ? (state.runsError ? null : <Empty title="No runs yet">Every benchmark is kept here, so that aliases and versions of the engine can be compared.</Empty>) : (
+        <div className="min-w-0 overflow-x-auto">
+          <table className="w-full min-w-180 text-left text-sm">
+            <caption className="pb-2 text-left text-pretty text-fg-3">Tokens a second. A bar is as long as the figure is of the highest in its column.{view === "aliases" ? " The fastest conversation comes first." : ""}</caption>
+            <thead className="text-fg-3"><tr className="border-b border-line">
+              <th scope="col" className="py-1.5 pr-4 pl-2 font-normal">Alias</th>
+              {ORDER.map((id) => <th key={id} scope="col" className="w-1/7 py-1.5 pr-4 font-normal">{FIXTURES[id].label}</th>)}
+              <th scope="col" className="w-9"><span className="sr-only">Delete</span></th>
+            </tr></thead>
+            <tbody className="divide-y divide-line">
+              {rows.map((r) => (
+                <tr key={r.id ?? r.at} className={cn("transition-colors", r === shown ? "bg-raised" : "hover:bg-raised/60")}>
+                  <th scope="row" className="py-2 pr-4 pl-2 font-normal">
+                    <button type="button" aria-pressed={r === shown} disabled={state.running} title="Show this run above" onClick={() => onShow(r)} className="text-left font-medium [overflow-wrap:anywhere] enabled:hover:underline">{aliasName(r.model, base)}</button>
+                    <span className="num block text-fg-3">{DAY.format(r.at * 1000)}{r.build ? `, ${r.build}` : ""}</span>
+                    {r.setup?.length ? <span className="block max-w-120 text-pretty text-fg-3">{r.setup.join(", ")}</span> : null}
+                    {r.shared ? <Status tone="warn">Busy engine</Status> : null}
+                  </th>
+                  {ORDER.map((id) => (
+                    <td key={id} className="num py-2 pr-4 align-top">
+                      <span className="font-medium">{fixed(r.rows[id].tps, id === "prefill" ? 0 : 1)}</span>
+                      <span aria-hidden="true" className="mt-1 block h-1 bg-line"><i className={cn("block h-full", id === "prefill" ? "bg-read" : "bg-ember")} style={{ width: `${(r.rows[id].tps / top[id]) * 100}%` }} /></span>
+                    </td>
+                  ))}
+                  <td className="py-1.5 align-top"><IconButton size="sm" label={`Delete the run of ${aliasName(r.model, base)}, ${DAY.format(r.at * 1000)}`} onClick={() => setGone(r)}><IconTrash /></IconButton></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {found.length > most ? <Button className="mt-3" onClick={() => setMost(most + PAGE)}>Show {int(Math.min(PAGE, found.length - most))} more</Button> : null}
+      <Confirm open={!!gone} onOpenChange={(o) => { if (!o) setGone(null) }} title="Delete this run?" action="Delete run" onConfirm={() => (gone ? bench.remove(gone) : undefined)}
+        description={gone ? `The figures of ${aliasName(gone.model, base)} from ${DAY.format(gone.at * 1000)} are removed for every browser.` : ""} />
     </Panel>
   )
 }

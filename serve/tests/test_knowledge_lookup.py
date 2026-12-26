@@ -748,7 +748,8 @@ class Origin(PackJob):
         self.assertEqual((status, got["wants_pack"]), (200, False), got)
         until(lambda: self.know.detail(self.ident)["writing"] is None and not self.running, "the end of the writing", 5)
         self.hold = None
-        self.assertEqual((self.get(night["id"])["state"], self.know.store.get(self.ident)["learnt"]["v"]), ("stopped", v))
+        self.wait_state(night["id"], "stopped")
+        self.assertEqual(self.know.store.get(self.ident)["learnt"]["v"], v)
         calls = len(self.calls)
         threading.Event().wait(0.4)                              # several turns of the writer and the runner
         self.assertEqual((len(self.calls), [j["state"] for j in self.center.store.jobs()].count("queued")), (calls, 0))

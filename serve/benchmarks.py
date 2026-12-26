@@ -1,0 +1,71 @@
+"""The results of the console's benchmark (ui/src/features/engine/bench.ts), one row each in an SQLite file, so that aliases and releases can be compared later and from any browser.
+The page measures; the server only checks the form and keeps them, the newest KEPT. Stdlib only."""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+from serve.train.store import Invalid
+
+KEPT = 1000
+ROWS = ("conv", "struct", "prose", "prefill")
+FIGURES = {"tps", "n", "est", "acc", "len"}
+TEXTS = {"model": 200, "gpu": 200, "cpu": 200, "build": 200}
+SETUP_MAX, WORDS_MAX = 12, 120      # what was set for the alias then: so many short texts
+
+
+def _number(v) -> bool:
+    return type(v) in (int, float) and math.isfinite(v) and v >= 0
+
+
+def _row(r) -> bool:
+    return isinstance(r, dict) and not set(r) - FIGURES and _number(r.get("tps")) and _number(r.get("n")) and type(r.get("est")) is bool and all(r.get(k) is None or _number(r[k]) for k in ("acc", "len"))
+
+
+class Benchmarks:
+    def __init__(self, path: str, clock=time.time):
+        self.path, self.clock, self.lock = Path(path), clock, threading.Lock()
+
+    def _db(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(self.path, timeout=30)
+        db.execute("CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, doc TEXT NOT NULL)")
+        return closing(db)
+
+    def list(self) -> dict:
+        with self.lock, self._db() as db:
+            rows = db.execute("SELECT id, at, doc FROM runs ORDER BY id DESC").fetchall()
+        return {"available": True, "runs": [{**json.loads(doc), "id": i, "at": at} for i, at, doc in rows]}
+
+    def save(self, spec: dict) -> dict:
+        """{"model", "gpu", "cpu", "build", "setup": [text], "rows": {conv, struct, prose, prefill}, "shared": other requests ran too} -> the kept run."""
+        errors = {k: f"a text of at most {n} characters" for k, n in TEXTS.items() if not isinstance(spec.get(k), str) or len(spec[k]) > n}
+        if not errors and not spec["model"].strip():
+            errors["model"] = "which alias was measured"
+        setup, rows = spec.get("setup"), spec.get("rows")
+        if not isinstance(setup, list) or len(setup) > SETUP_MAX or not all(isinstance(t, str) and len(t) <= WORDS_MAX for t in setup):
+            errors["setup"] = f"at most {SETUP_MAX} short texts"
+        if not isinstance(rows, dict) or set(rows) != set(ROWS) or not all(map(_row, rows.values())):
+            errors["rows"] = "the figures of " + ", ".join(ROWS)
+        if type(spec.get("shared", False)) is not bool:
+            errors["shared"] = "true or false"
+        if set(spec) - {*TEXTS, "setup", "rows", "shared"}:
+            errors["body"] = "model, gpu, cpu, build, setup, rows, shared"
+        if errors:
+            raise Invalid(errors)
+        at, doc = self.clock(), {**{k: spec[k] for k in TEXTS}, "setup": setup, "rows": rows, "shared": spec.get("shared", False)}
+        with self.lock, self._db() as db, db:
+            i = db.execute("INSERT INTO runs (at, doc) VALUES (?, ?)", (at, json.dumps(doc, ensure_ascii=False))).lastrowid
+            db.execute("DELETE FROM runs WHERE id <= ?", (i - KEPT,))
+        return {**doc, "id": i, "at": at}
+
+    def delete(self, ident: int) -> dict:
+        with self.lock, self._db() as db, db:
+            if not db.execute("DELETE FROM runs WHERE id = ?", (ident,)).rowcount:
+                raise KeyError("there is no such run")
+        return {"id": ident, "deleted": True}

@@ -13,7 +13,7 @@ export interface CardData {
 }
 
 export const benchCard = (r: Result): CardData => ({
-  title: "Benchmark", model: r.model, gpu: r.gpu, cpu: r.cpu, build: r.build, at: r.at,
+  title: "Benchmark", model: r.model, gpu: r.gpu, cpu: r.cpu, build: r.build, at: r.at * 1000,
   figures: ORDER.map((id) => ({ label: FIXTURES[id].label, value: fixed(r.rows[id].tps, id === "prefill" ? 0 : 1), reading: id === "prefill" })),
 })
 

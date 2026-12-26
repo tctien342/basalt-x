@@ -6,7 +6,7 @@ Controls the engine and shows how it is set up. Four views with their own addres
 | --- | --- | --- |
 | `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting and pauses (`activity.tsx`: a picture each, their figures in a fold; a pause is one moment with all slots that waited in it, and `app/pause-log.ts` keeps the last 60 while the page is open, because the engine tells only eight; the totals are the engine's and count each slot), scheduler, memory and cache |
 | `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the tokens for Hugging Face and GitHub, the machine (`?open=speed,notes&q=&changed=1`) |
-| `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, a lane each: one place for its figure before, during and after the run, a bar with a mark where the run before was; while they run the last minute under them; best speeds since the start, share picture |
+| `/engine/benchmark` | `benchmark.tsx` | four fixed prompts for each chosen alias, one alias after the other, a lane a prompt: one place for its figure before, during and after the run, a bar with a mark where the run before was; while they run the last minute under them; past runs as a table (all, one alias's, or the newest of each alias), with what was set for the alias then (`setup-of.ts`); best speeds since the start, share picture |
 | `/engine/log` | `log.tsx` | streamed server log: lines over time (a press goes there), progress lines of the same few shapes folded into one entry, from 1280 px every kind of warning and error beside it by its newest line; filter and level are in the address (`?show=warn\|err&q=`) |
 
 Logic without React: `info.ts` (frame to model rows, machine facts, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
@@ -40,7 +40,7 @@ The chat's `set_job_model` changes a job after approval; the helper itself is se
 
 Depends on the shared kit, `useEngine()`, `api` and `usePoll`. Side effects: `POST /v1/load`, `/v1/unload`, `/sleep`,
 `/wake`, `/v1/cache/clear`, `/v1/engine/settings`, `/v1/helper`, `/v1/web` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, and the benchmark's `/v1/chat/completions`. Results
-of the last two benchmarks stay in `sessionStorage` (`basalt.bench`, `basalt.bench.previous`).
+of the benchmark are kept by the server (`/v1/benchmarks`, `serve/benchmarks.py`).
 
 Tests: `__tests__/` (logic, the write controls and the Settings view against a fake `fetch`, `RecentErrors`).
 

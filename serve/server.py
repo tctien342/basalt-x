@@ -673,6 +673,7 @@ def train_of(a, router):
     cards to a training job and takes them back for a request."""
     if not a.train:
         return None
+    from serve.benchmarks import Benchmarks
     from serve.chats import Chats
     from serve.request_log import RequestLog
     from serve.knowledge.center import KnowledgeCenter
@@ -684,6 +685,7 @@ def train_of(a, router):
         svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper,
                                 sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
+        svc.benchmarks = Benchmarks(os.path.join(a.train["path"], "benchmarks.sqlite"))
         svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
         svc.knowledge = svc.system_tools.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:

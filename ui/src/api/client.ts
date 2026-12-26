@@ -202,6 +202,12 @@ export interface Api {
     setAlias(alias: string, packs: { id: string; on: boolean; strength?: number }[]): Promise<unknown>
   }
 
+  /** Past runs of the benchmark; 404 from an older server. */
+  benchmarks: {
+    list(): Promise<unknown>
+    save(run: Record<string, unknown>): Promise<unknown>
+    remove(id: number): Promise<unknown>
+  }
   helper: {
     /** GET /v1/helper; 404 from an older server. */
     state(): Promise<unknown>
@@ -557,6 +563,12 @@ export function createApi(options: ApiClientOptions = {}): Api {
       save: (body) => post(url.helper(), body),
       look: (body) => post(url.helper("look"), body),
       try: (body) => post(url.helper("try"), body),
+    },
+
+    benchmarks: {
+      list: () => get(url.benchmarks()),
+      save: (run) => post(url.benchmarks(), run),
+      remove: (id) => post(url.benchmarks(id), {}),
     },
 
     webSearch: {
