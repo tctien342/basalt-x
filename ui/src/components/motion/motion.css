@@ -54,6 +54,9 @@
 /* marks in a row that nobody knows the end of: a wave runs along them */
 @utility tick-wave { animation: tick-wave 1.5s ease-in-out calc(var(--i, 0) * 28ms) infinite; }
 @keyframes tick-wave { 0%, 60%, to { transform: scaleY(0.4); opacity: 0.35; } 25% { transform: none; opacity: 1; } }
+/* something small in a box as wide as its way runs along it; `--at`, 0..1, is where on the way it is, also when nothing moves */
+@utility copy-run { transform: translateX(calc(var(--at) * 100%)); animation: copy-run 5s linear calc(var(--at) * -5s) infinite; }
+@keyframes copy-run { from { transform: none; } to { transform: translateX(100%); } }
 /* a bar without a known end */
 @utility seek { animation: seek 1.5s ease-in-out infinite; }
 @keyframes seek { from { transform: translateX(-100%); } to { transform: translateX(300%); } }

@@ -10,5 +10,8 @@ The engine's experts, cards and requests as one moving picture behind every page
 
 The slot of the engine's own decisions (`Stream.system`) has the colour `--sys`; while it decides, quick bright beats run through the bowl.
 
+The 2-bit copies (`SceneData.copies`): `copySheets` and `flights` in `training.ts` say where the sheets stand and how many fly, `feed` in `scene.ts` moves them, and they are drawn with the program of the blocks (`bindBlock("sheet")`), so they sleep, wake and load with them.
+The sizes and the use are the engine's (`expert_copies`); which copy goes to which block is made up, one that lies in RAM if there is any. Preview: `dev/show.html?play=chat&copies=grow`.
+
 What a slot at work shows of its experts and adapters (`Stream.keep`, `fan`, `loras`): blocks it may not pick stay dark and strands that would go there end at the mouth; a light goes through the layers when the number changes;
 a fan from above for a word that uses as many experts as it needs; a braid with LoRA adapters, one thread for the slot and one for each. The numbers are the server's (`SlotRow.experts`, `loras`); which block is meant is made up. Preview: `dev/show.html?play=experts`.

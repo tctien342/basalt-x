@@ -1,16 +1,21 @@
 /**
  * The Overview on a made-up engine, to work on the training show: http://localhost:5180/dev/show.html?play=lora&at=run
  * Only `index.html` is built, so this page is never shipped. `play`, `at`: see engine.ts. `theme=light`, `speed=4`, `bare` (no bar).
+ * `copies=busy|still|unused|grow|shrink|empty|off`: what the 2-bit copies do (busy in a chat, else still); `cold`: their size is fixed at the start, as on an older engine.
+ * The settings are at #/engine/settings?open=speed; a new size for the copies is carried out.
  * The bar tells what a frame costs: open it full screen on an ordinary laptop after a change to the picture.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
-import { world, type At, type Play } from "./engine"
+import { copyStore, world, type At, type Copies, type Play } from "./engine"
 import "../src/index.css"
 
 const query = new URLSearchParams(location.search), play = (query.get("play") ?? "lora") as Play, at = (query.get("at") ?? "run") as At
-const speed = Number(query.get("speed") ?? 1), opened = performance.now(), now = () => world(play, at, ((performance.now() - opened) / 1000) * speed)
+const speed = Number(query.get("speed") ?? 1), opened = performance.now(), seconds = () => ((performance.now() - opened) / 1000) * speed, now = () => world(play, at, seconds())
+const kind = (query.get("copies") ?? (play === "chat" || play === "experts" ? "busy" : "still")) as Copies, store = copyStore(kind)
+const setting = (key: string, group: string, label: string, value: number, max: number, unit: string, more: object = {}) => ({ key, group, label, help: label, type: "int", value, default: value, min: 0, max, step: 1, unit, hot: true, source: "engine", changed: false, ...more })
+const settings = [setting("adapt-every", "cpu", "Windows between expert swaps", 8, 64, "windows"), setting("q2-cache-gib", "cpu", "Memory for 2-bit copies", kind === "shrink" ? 6 : kind === "empty" ? 0 : 24, 32, "GiB", { default: 8, changed: true, hot: !query.has("cold") }), setting("vram-reserve-mib", "gpu", "Free memory", 700, 4096, "MiB", { hot: false })]
 document.documentElement.dataset.theme = query.get("theme") ?? "dark"
 localStorage.setItem("basalt.theme", query.get("theme") ?? "dark")
 
@@ -21,7 +26,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     let timer = 0
     const text = new TextEncoder(), body = new ReadableStream({
       start(c) {
-        const send = () => c.enqueue(text.encode(`data: ${JSON.stringify(now().frame)}\n\n`))
+        const send = () => c.enqueue(text.encode(`data: ${JSON.stringify({ ...now().frame, expert_copies: store.at(seconds()) })}\n\n`))
         send(); timer = window.setInterval(send, 1000)
         init?.signal?.addEventListener("abort", () => { clearInterval(timer); try { c.close() } catch { /* closed */ } })
       },
@@ -35,6 +40,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const n = Math.floor((performance.now() - opened) / 1400) + 12, after = Number(new URL(String(input instanceof Request ? input.url : input), location.href).searchParams.get("after") ?? 0)
     return json({ last: n, lines: Array.from({ length: Math.max(0, n - after) }, (_, i) => after + i + 1).slice(-40).map((id) => ({ id, t: Date.now() / 1000 - (n - id) * 1.4, src: "eng", lvl: id % 6 === 5 ? "warn" : "info", msg: LINES[id % 6] })) })
   }
+  if (path === "/v1/engine/settings" && kind !== "off") {
+    const sent = init?.method === "POST" ? (JSON.parse(String(init.body)) as { set: Record<string, number | null> }).set : {}
+    for (const s of settings) if (s.key in sent) { s.value = sent[s.key] ?? s.default; s.changed = s.value !== s.default; if (s.key === "q2-cache-gib") store.resize(s.value) }
+    return json({ applied: Object.keys(sent), settings })
+  }
+  if (path === "/v1/lora/aliases") return json({ base: "flash-next", missed_q2: true, aliases: [{ name: "flash-next", defaults: {} }, { name: "coordinator", defaults: kind === "unused" ? {} : { missed_q2: "all" } }] })
   if (path === "/v1/train") return json(now().overview)
   if (path === "/v1/train/jobs/job") return json(now().detail)
   return json({})

@@ -4,12 +4,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Metrics, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
 import { aliasName, fixed, int, isNum } from "@/lib/format"
+import { createCopiesMeter, type CopiesLately } from "./copies-meter"
 import { createLoadMeter } from "./load-meter"
 import { createReadMeter } from "./read-meter"
 import { createSettler } from "./settle"
 import { createStateStream, type StateStream, type StreamStatus } from "@/lib/stateStream"
 
-export type Frame = Metrics & { slots?: SlotRow[]; /** Prompt tokens a second over the last few seconds, worked out here from the progress marks: see `read-meter.ts`. */ reading?: number | null }
+export type Frame = Metrics & { slots?: SlotRow[]; /** Prompt tokens a second over the last few seconds, worked out here from the progress marks: see `read-meter.ts`. */ reading?: number | null; /** What was asked of the 2-bit copies over the last few seconds: see `copies-meter.ts`. */ copies_lately?: CopiesLately | null }
 /** How fast prompts are read now. The engine's own figure is the mean since the read began, all there is until its second mark. */
 export const readSpeed = (f: Frame): number | null | undefined => f.reading ?? f.live.prefill_tok_s_mean
 
@@ -31,17 +32,17 @@ const Context = createContext<EngineValue | null>(null)
 export function EngineProvider({ children }: { children: ReactNode }) {
   const [frame, setFrame] = useState<Frame | null>(null), [status, setStatus] = useState<StreamStatus>("connecting")
   const stream = useRef<StateStream | null>(null), [meter] = useState(createReadMeter), [settle] = useState(createSettler), [reads, setReads] = useState<(number | null)[][]>([])
-  const [load] = useState(createLoadMeter), [cpu, setCpu] = useState<(number | null)[]>([])
+  const [load] = useState(createLoadMeter), [copies] = useState(createCopiesMeter), [cpu, setCpu] = useState<(number | null)[]>([])
   useEffect(() => {
     const s = createStateStream({ onStatus: setStatus, onState: (f) => {
       const now = Date.now(), slots = settle((f as Frame).slots ?? [], now)
       meter.push(slots, now); setReads(meter.last60(now))
-      load.push(f.hardware?.cpu, now); setCpu(load.last60(now)); setFrame({ ...f, slots, reading: meter.speed() } as Frame)
+      load.push(f.hardware?.cpu, now); setCpu(load.last60(now)); copies.push(f.expert_copies, now); setFrame({ ...f, slots, reading: meter.speed(), copies_lately: copies.lately() } as Frame)
     } })
     stream.current = s
     void s.open()
     return () => { s.close(); stream.current = null }
-  }, [meter, settle, load])
+  }, [meter, settle, load, copies])
   const reopen = useCallback(() => void stream.current?.open(), [])
   const value = useMemo(() => ({ frame, status, live: status === "live" && frame !== null, reads, cpu, reopen }), [frame, status, reads, cpu, reopen])
   return <Context.Provider value={value}>{children}</Context.Provider>

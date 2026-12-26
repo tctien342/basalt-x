@@ -20,7 +20,7 @@ long as the unit sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=0
 numbering. 2 is the CPU, 4 not in RAM (any other byte is shown as CPU).
 
 `settings.tsx` is the Settings view: from 1120 px the groups with their state stand at the left and the fields of one at the right, below that each group folds to its line of state; edits are collected, then sent together. A row is
-in `settings-fields.tsx`: `LiveRow` for what can change now, `FixedRow` for the start words (`hot: false`), which are facts without a control.
+in `settings-fields.tsx`: `LiveRow` for what can change now, `FixedRow` for the start words (`hot: false`), which are facts without a control. Under "Memory for 2-bit copies" either has `copies-strip.tsx`: how full the memory is, the way to a new size, and the hit rate of the last seconds and since the start (figures and words in `src/lib/copies.ts`, shared with the Overview). A hit rate is of the misses a copy was allowed to serve; with none asked for there is no rate.
 **All words are in `settings-text.ts`**, in the page's order: group, label, the line that is always visible, what more and less does, cost,
 when to change it, and for a start word the engine's own default, which the server does not send. `settings-text.test.ts` reads the
 server's field names from `src/**/settings.cpp` and `serve/engine_settings.py`, with the production config's start words, and fails for one without words. A field unknown here is

@@ -12,6 +12,7 @@ Read [DESIGN.md](DESIGN.md) before changing anything visible.
   A list with the same key twice fails its test (`src/test-setup.ts`): in the browser, rows that are gone would stay on the page.
 - The training on the Overview, without a trainer: `/dev/show.html?play=lora|pack|beside|chat|idle&at=start|run|late|paused|back|cycle|end|failed|stopped`
   on the same preview (`dev/engine.ts` makes the answers up). It also tells what a frame of the picture costs the graphics card. Never built or shipped.
+- The 2-bit copies on the same page: `&copies=busy|still|unused|grow|shrink|empty|off`, with their setting at `#/engine/settings?open=speed` (`&cold`: fixed at the start, as an older engine has it).
 - The Tools page and the tools of an alias, on a made-up server: `/dev/tools.html#/tools`, `#/models/aliases/m-trader` (`?theme=light`, `?slow=2000`, `?try=8000`, `?broken`, `?away`, `?nosystem`: see `dev/tools.tsx`; `dev/tools-server.ts`), with an assistant that follows a script. Nothing reaches the engine.
 - When the engine is idle there is little to see: send it a few requests to look at the matrix, the waves and the charts.
 
@@ -35,7 +36,7 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
 
 - `src/components/ui/select.tsx`: the one select, a popover with a list (Radix and cmdk). Give every option a title and, where picking it means something, an `about`; from nine options on it has a search. No native `select`. In tests: `pickOption`, `optionsOf` of `src/test-select.ts`.
 - `src/App.tsx`: the routes; an error of a page is shown in its place, with the menu still there. `src/app`: shell, menu, routes and the engine stream (`engine.tsx`). `settle.ts` hides a request until the engine names its slot;
-  `read-meter.ts` works out each slot's reading speed, and `speed()` that of the last seconds (`readSpeed` in `engine.tsx`: the engine's own figure is the mean since the read began). `palette.tsx` is Go to (Ctrl K): pages and their views, aliases, adapters, settings by name, and a search in the notes and the log.
+  `read-meter.ts` works out each slot's reading speed, and `speed()` that of the last seconds (`readSpeed` in `engine.tsx`: the engine's own figure is the mean since the read began). `copies-meter.ts` does the same for the 2-bit copies, of which the engine only sends totals since its start (`copies_lately` of the frame). `palette.tsx` is Go to (Ctrl K): pages and their views, aliases, adapters, settings by name, and a search in the notes and the log.
 - `src/scene`: the 3D picture behind every page. `scene.ts` draws, `glsl.ts` has the shaders, `training.ts` the paths and places of the training
   (light, plates of names). `feed.ts` turns an engine frame and the training feed into what it shows, and decides which
   training is shown (`show.ts` gives it to the page too, so that picture and words agree); `backdrop.tsx` places it. The canvas must stay

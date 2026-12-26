@@ -1,5 +1,6 @@
 /** What the 3D picture shows, worked out from one engine frame. */
 import { readSpeed, type Frame } from "@/app/engine"
+import { copiesASecond } from "@/lib/copies"
 import { computes, type JobDetail, type Overview, type Runner, type Summary } from "@/features/train/domain"
 import type { Stream } from "./scene"
 import type { Training, TrainingMode } from "./training"
@@ -97,4 +98,10 @@ export function training(show: Show | null, trainer?: JobDetail["trainer"]): Tra
 export function tableRows(f: Frame): { filled: number; ssd: number } | null {
   const t = f.table_rows
   return t && t.room > 0 ? { filled: Math.min(1, t.held / t.room), ssd: t.ssd_share ?? 0 } : null
+}
+
+/** The 2-bit copies for the picture: the places and the copies as parts of all experts, and how many are used a second. Null: the engine has none. */
+export function copies(f: Frame): { room: number; held: number; used: number } | null {
+  const c = f.expert_copies
+  return c && c.experts > 0 ? { room: Math.min(1, c.room / c.experts), held: Math.min(1, c.held / c.experts), used: copiesASecond(f.copies_lately) } : null
 }

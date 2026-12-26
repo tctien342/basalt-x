@@ -74,3 +74,24 @@ export function world(play: Play, at: At, t: number) {
   }
   return { overview, detail, frame }
 }
+
+/** What the 2-bit copies do on the development page: used while a slot writes, there but never used, on their way to another size, or not there at all. */
+export type Copies = "busy" | "still" | "unused" | "grow" | "shrink" | "empty" | "off"
+export const COPY = { bytes: 1_363_149, experts: 24_576, places: (gib: number) => Math.floor((gib * GIB) / 1_363_149) }
+/** The store as the engine reports it, moved on by every reading. `resize` is what a new value of the setting does. */
+export function copyStore(kind: Copies) {
+  let target = COPY.places(kind === "grow" ? 24 : kind === "shrink" ? 6 : kind === "empty" ? 0 : 24), room = kind === "grow" ? COPY.places(8) : kind === "shrink" ? COPY.places(24) : target, last = 0
+  let held = kind === "still" || kind === "busy" ? Math.floor(room * 0.82) : room, loaded = held
+  const sums = kind === "unused" || kind === "empty" ? { missed: 412_000, allowed: 0, used: 0, read_missed: 0, read_used: 0 } : { missed: 41_300_000, allowed: 23_900_000, used: 16_100_000, read_missed: 612_000, read_used: 398_000 }
+  return {
+    resize(gib: number) { target = COPY.places(gib) },
+    at(t: number) {
+      const dt = Math.max(0, t - last), way = Math.round(dt * 260), n = Math.round(dt * 5200), busy = kind === "busy" || kind === "grow" || kind === "shrink"
+      last = t
+      room = room < target ? Math.min(target, room + way) : Math.max(target, room - way); held = Math.min(room, held)
+      const comes = Math.min(room - held, busy ? Math.round(dt * 40) : 0); held += comes; loaded += comes
+      if (busy) { sums.missed += n; sums.allowed += Math.round(n * 0.58); sums.used += Math.round(n * 0.58 * (0.71 + 0.03 * Math.sin(t))); if (t % 20 < 8) { sums.read_missed += Math.round(n * 0.4); sums.read_used += Math.round(n * 0.4 * 0.64) } }
+      return kind === "off" ? null : { held, room, target, experts: COPY.experts, bytes: COPY.bytes, linked: 0, loading: comes ? 32 : 0, loaded, ...sums }
+    },
+  }
+}

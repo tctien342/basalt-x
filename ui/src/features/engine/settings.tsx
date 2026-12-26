@@ -19,6 +19,7 @@ import { toast } from "@/components/ui/toast"
 import { before, change, edits, inLargerUnit } from "@/lib/engineSettings"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
+import { CopiesStrip } from "./copies-strip"
 import { message } from "./copy"
 import { helperText, type HelperState } from "./helper"
 import { HelperPanel } from "./helper-panel"
@@ -125,8 +126,10 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   }).filter((g) => g.there)
   const toggle = (id: string) => set("open", (open.includes(id) ? open.filter((x) => x !== id) : [...open, id]).join(","))
   const changed = settings.filter((s) => s.hot && s.changed).length
+  /** What a setting does now, for the one that shows it. */
+  const atWork = (s: EngineSetting) => (s.key === "q2-cache-gib" && frame?.expert_copies ? <CopiesStrip c={frame.expert_copies} lately={frame.copies_lately} /> : null)
   const body = (g: (typeof groups)[number]) => {
-    const hot = g.hits.filter((s) => s.hot), cold = g.hits.filter((s) => !s.hot), cards = g.id === "cards", facts = cold.map((s) => <FixedRow key={s.key} s={s} />)
+    const hot = g.hits.filter((s) => s.hot), cold = g.hits.filter((s) => !s.hot), cards = g.id === "cards", facts = cold.map((s) => <FixedRow key={s.key} s={s}>{atWork(s)}</FixedRow>)
     return (
       <>
         <p className="text-sm text-pretty text-fg-3">{g.line}</p>
@@ -134,7 +137,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
           <ul className="divide-y divide-line">
             {hot.map((s) => (
               <LiveRow key={s.key} s={s} raw={draft[s.key]} edited={pending.some((e) => e.setting.key === s.key)}
-                error={refused[s.key]} disabled={!live || busy} put={(v) => put(s.key, v)} />
+                error={refused[s.key]} disabled={!live || busy} put={(v) => put(s.key, v)}>{atWork(s)}</LiveRow>
             ))}
           </ul>
         ) : null}
