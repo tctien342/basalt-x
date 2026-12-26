@@ -84,7 +84,7 @@ Flow Request::parse() {
     req_lpids.clear();   // lpids=id,id,...: the log probabilities of these tokens instead (logprobs=0's P lines)
     req_wread = 1;       // wread=0|1: 0 reads the whole prompt through the prompt path (see SessionRequest::read_to)
     req_turn = 1;        // turn=0|1: 0 takes no turn checkpoint and no tail stops (the stops are root, mark, n-1)
-    req_keep = 1;        // keep=0|1: 0 leaves the session at its deepest checkpoint (or empty), nothing to park
+    req_keep = 1;        // keep=0|1: 0 leaves the conversation in its slot only, no tier takes it
     req_ride = false;
     req_mark = -1;       // mark=N: a checkpoint at prompt token N that the slot keeps
     req_pin = 0;         // pin=<hex>: keep the conversation on disk under this name (ConversationStore::pin)

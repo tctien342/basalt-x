@@ -60,6 +60,12 @@ const Checkpoint* stopped_prompt_checkpoint(const std::vector<Checkpoint>& check
     return best;
 }
 
+/// Whether what a session holds goes to the cache before a request takes the session: a kept conversation does when the
+/// request does not go on from its end, and also when it does but is not kept itself (keep=0), which would lose it.
+inline bool outgoing_parks(bool held_keep, bool goes_on, bool request_keep) {
+    return held_keep && (!goes_on || !request_keep);
+}
+
 /// Where a prompt read from `resume` stops for its turn checkpoint (-1: none), the checkpoint the chat's next turn resumes
 /// from: before the last `turn_token` in (resume, end) that opens the reply's own header (`reply_role`), which the next
 /// turn's rendering may write differently. A template whose turn token opens no reply (`reply_role` -1: the user's turn

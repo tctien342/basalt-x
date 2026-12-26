@@ -19,7 +19,9 @@ std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& p
     for (size_t b = 0; b < bs.size(); ++b) {
         const std::vector<int32_t>* h = idle_ids((int) b);
         if (h == nullptr) continue;
-        out[b].held = (int64_t) h->size();
+        // (one no tier takes counts as nothing held: a new conversation takes its slot before one that must be parked)
+        const bool solo = b == 0 && slot0_solo() && live_ok && !live.empty();
+        out[b].held = (solo ? live_keep : bs[b].keep) ? (int64_t) h->size() : 0;
         const uint32_t slot_profile = b == 0 && slot0_solo() && live_ok && !live.empty() ? cvec_cached : bs[b].cvec;
         const uint32_t slot_wtag = b == 0 && slot0_solo() && live_ok && !live.empty() ? wtag_cached : bs[b].wtag;
         if (!basalt::core::tag_serves(slot_wtag, wtag)) continue;

@@ -82,7 +82,7 @@ protected:
     std::vector<int32_t> req_lpids{};   // lpids=: the P line's alternatives are these tokens, in this order (req_logprobs is then 0)
     int req_wread{};   // wread=0: the prompt's tail is never read as decode windows, it all goes through the prompt path (1: as before)
     int req_turn{};   // turn=0: no turn checkpoint and no near-tail stops for this request (1: as before)
-    int req_keep{};   // keep=0: the conversation is not kept after the request; only a checkpoint (the mark) is (see complete())
+    int req_keep{};   // keep=0: no tier takes the conversation; it stays in its slot while that is free (BSlot::keep)
     uint64_t req_pin{};   // pin=<16 hex digits>: the conversation goes to the disk tier under this name whatever its length (0: none)
     bool req_ride{};      // ride=1: another request waits too - this one restores its start and leaves its rows to that one's read (BSlot::ride_to)
     int64_t req_mark{};   // mark=<token index>: the prompt read stops here with a checkpoint the slot keeps (-1: none)

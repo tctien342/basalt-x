@@ -239,6 +239,7 @@ Flow SessionRequest::read_to(int64_t to) {
         rt_.ckd_finish();   // a turn checkpoint's state may still be on its way to the host; the copy below reads it
         BSlot& sl = rt_.bs[(size_t) yield_slot];
         sl.ids.assign(ids32.begin(), ids32.begin() + at);
+        sl.keep = req_keep != 0;
         sl.cached = true;
         sl.partial = true;
         sl.partial_from0 = read_from == 0 || resumed_from0;
@@ -580,6 +581,7 @@ void SessionRequest::park_admission() {
     sb = BSlot{};
     sb.sfx = std::move(sfx);
     sb.ids.assign(ids32.begin(), ids32.begin() + at);
+    sb.keep = req_keep != 0;
     sb.imgs = runtime_.imgs_below(runtime_.req_imgs, at);
     sb.cvec = runtime_.cvec_cached;
     sb.wtag = runtime_.wtag_cached;

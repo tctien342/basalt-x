@@ -112,13 +112,13 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     };
     const int active = active_;
     const bool slot0_cached = o.batch > 0 && !bs.empty() && bs[0].cached;
-    if (live_ok && !live.empty() && !slot0_cached && !disk_has(live, live_imgs, checks, cvec_cached, wtag_cached)) {
+    if (live_ok && live_keep && !live.empty() && !slot0_cached && !disk_has(live, live_imgs, checks, cvec_cached, wtag_cached)) {
         set_active(0);
         spill(live, live_imgs, checks, cvec_cached, wtag_cached);
     }
     for (int b = 0; b < (int) bs.size() && written < limit; ++b) {
         BSlot& sl = bs[(size_t) b];
-        if (!sl.cached || sl.active || sl.partial || disk_has(sl.ids, sl.imgs, sl.checks, sl.cvec, sl.wtag)) continue;
+        if (!sl.cached || !sl.keep || sl.active || sl.partial || disk_has(sl.ids, sl.imgs, sl.checks, sl.cvec, sl.wtag)) continue;
         set_active(b);
         spill(sl.ids, sl.imgs, sl.checks, sl.cvec, sl.wtag);
     }
@@ -186,7 +186,7 @@ bool SessionRuntime::park_idle_slot(int b) {
                             ids.size() * sizeof(int32_t) + imgs.size() * sizeof(ImgKey)) : 0;
     const uint64_t floor = std::max({(uint64_t) o.conversation_cache_min_free_mib << 20,
                                      disk.enabled() ? disk_floor : 0, basalt::platform::ram_reserve()});
-    const bool keep = has_conv && (o.conversation_cache_min_tokens <= 0 || positions >= o.conversation_cache_min_tokens);
+    const bool keep = has_conv && kept(b) && (o.conversation_cache_min_tokens <= 0 || positions >= o.conversation_cache_min_tokens);
     bool to_ram = keep && conversations->enabled() && capture_admit(
         cell_est - std::min(cell_est, warm_credit) + park_prefault_inflight_bytes(), floor);
     if (keep && conversations->enabled() && !to_ram) {
@@ -280,6 +280,7 @@ bool SessionRuntime::park_idle_slot(int b) {
                                    (double) bytes / 1048576.0, (unsigned long long) (conversations->locked_bytes() >> 20));
     else if (written) std::snprintf(where, sizeof where, "to disk from the session (%.0f MiB)", (double) written_bytes / 1048576.0);
     else if (on_disk) std::snprintf(where, sizeof where, "kept on disk only");
+    else if (!kept(b)) std::snprintf(where, sizeof where, "dropped, not to be kept");
     else std::snprintf(where, sizeof where, "dropped, below the %d token minimum", o.conversation_cache_min_tokens);
     basalt::log::info("basalt serve", "%s's idle conversation, %lld tokens, %s in %.0f ms: %lld KV cells back",
                       who.c_str(), (long long) positions, where,

@@ -347,6 +347,7 @@ public:
     std::vector<ImgKey> live_imgs{};
     std::vector<ImgKey> req_imgs{};
     bool live_ok{};
+    bool live_keep = true;   ///< as BSlot::keep, of `live`
     std::vector<ConvCheckpoint> checks{};
     /// The checkpoint save in flight (see ckd_finish).  Declared after `checks`: its wait runs before their bytes are freed.
     basalt::core::CheckpointDeferral ckd{};
@@ -538,6 +539,7 @@ public:
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's
         // tokens only up to there - the slot's K/V up to it plus this state continue from it
         std::vector<ConvCheckpoint> checks;
+        bool keep = true;   ///< false after a keep=0 request: no tier takes `ids`; they stay only while the slot is free
         // a prompt read that gave way to a waiting request (BYIELD): `ids` is the part read so far, and the same
         // request continues from it (the read goes on with the same chunks; `from0`: it had started at token 0;
         // `chunk`: the chunk of a read beside decoding slots, whose rest is read beside them in it, else 0)
@@ -669,6 +671,7 @@ public:
         bool live_ok = false;
         uint32_t cvec = 1, wtag = 0;
         std::vector<ConvCheckpoint> checks;
+        bool keep = true;
     };
     SoloBook* solo_out{};
     /// Clears the solo session's bookkeeping (or its stashed SoloBook while an in-slot request works on slot > 0).

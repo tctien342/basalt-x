@@ -141,7 +141,7 @@ Flow Request::restore() {
     };
     if (in_slot) {
         slot_draft_out();
-        solo_book = {std::move(runtime_.live), std::move(runtime_.live_imgs), runtime_.live_ok, runtime_.cvec_cached, runtime_.wtag_cached, std::move(runtime_.checks)};
+        solo_book = {std::move(runtime_.live), std::move(runtime_.live_imgs), runtime_.live_ok, runtime_.cvec_cached, runtime_.wtag_cached, std::move(runtime_.checks), runtime_.live_keep};
         runtime_.solo_out = &solo_book;   // idle while this request works in its slot
         slot_swapped = true;
         BSlot& sb = runtime_.bs[(size_t) slot_b];
@@ -149,6 +149,7 @@ Flow Request::restore() {
         runtime_.live_imgs.clear();
         runtime_.checks.clear();
         runtime_.live_ok = false;
+        runtime_.live_keep = sb.keep;
         runtime_.cvec_cached = sb.cvec;
         runtime_.wtag_cached = sb.wtag;
         if (sb.cached) {
@@ -180,6 +181,7 @@ Flow Request::restore() {
         runtime_.live = std::move(s0.ids);
         runtime_.live_imgs = std::move(s0.imgs);
         runtime_.live_ok = runtime_.o.prompt_cache > 0;
+        runtime_.live_keep = s0.keep;
         runtime_.cvec_cached = s0.cvec;
         runtime_.wtag_cached = s0.wtag;
         merge_slot_checkpoints(s0.checks, runtime_.checks,
@@ -257,7 +259,7 @@ Flow Request::restore() {
     from_disk = on_disk.tokens > std::max({resume, slot_tokens, parked.tokens});
     incoming_lent = false;
     if (!from_disk && parked.tokens > std::max(resume, slot_tokens)) {
-        incoming_lent = runtime_.conversations->shares_start_only(parked);
+        incoming_lent = req_keep == 0 || runtime_.conversations->shares_start_only(parked);   // (a request that is not kept takes none along)
         runtime_.conversations->note_hit(parked.index);
         incoming.emplace(runtime_.conversations->take(parked.index));
     }
@@ -387,7 +389,7 @@ Flow Request::restore() {
         if (!incoming) {   // not read: the RAM tier's match, when the shed left one
             const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, want_wtag);
             if (again.tokens > std::max(resume, slot_tokens)) {
-                incoming_lent = runtime_.conversations->shares_start_only(again);
+                incoming_lent = req_keep == 0 || runtime_.conversations->shares_start_only(again);
                 runtime_.conversations->note_hit(again.index);
                 incoming.emplace(runtime_.conversations->take(again.index));
                 in_tokens = again.tokens;
@@ -415,8 +417,8 @@ Flow Request::restore() {
         incoming->wtag == runtime_.wtag_cached &&
         basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
     // slot_ck stays valid: the ckd_finish at the read's start drained every save, none starts before here, a failed one leaves every chain
-    if (!skip_untiered && (!from_live || incoming || slot_source >= 0) &&
-        !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
+    if (!skip_untiered && outgoing_parks(runtime_.live_keep, from_live && !incoming && slot_source < 0, req_keep != 0) &&
+        !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 || req_keep == 0 ? 0 : resume)) {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }
@@ -453,7 +455,7 @@ Flow Request::restore() {
             if (shared_fork) {
                 const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, want_wtag);
                 if (again.tokens > 0) {
-                    incoming_lent = runtime_.conversations->shares_start_only(again);
+                    incoming_lent = req_keep == 0 || runtime_.conversations->shares_start_only(again);
                     runtime_.conversations->note_hit(again.index);
                     incoming.emplace(runtime_.conversations->take(again.index));
                     in_tokens = again.tokens;
@@ -570,6 +572,7 @@ Flow Request::restore() {
                      return (int64_t) c.ids.size() > resume || !starts_with(c.ids, c.imgs);
                  }), runtime_.checks.end());
     runtime_.live_ok = false;   // until this request has finished, the session is in between
+    runtime_.live_keep = req_keep != 0;
     if (resume > 0 && !from_live) {
         ConvCheckpoint* c = nullptr;
         for (ConvCheckpoint& k : runtime_.checks) if ((int64_t) k.ids.size() == resume) c = &k;
