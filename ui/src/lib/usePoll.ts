@@ -11,6 +11,11 @@
  * remounts do not double the loop: the state lives in a module registry, not in
  * the component, and an in-flight fetch serves the remount.
  *
+ * An answer that says the same as the last one draws nothing: it only tells its readers
+ * every BEAT_MS, for the words that say how long ago something was. What did not change in
+ * an answer keeps its identity (`same.ts`), so `memo` works for rows. After `refresh()` the
+ * answer always counts as new: whoever changed something waits for it.
+ *
  * Cadences come from the vanilla tabs (serve/web/*.js):
  *   monitor        shown 0.7–2 s (live requests / idle), hidden 10 s   → pollWhenHidden + gate function
  *   notes stamp    3 s, 2 s while a dream runs                          → gate function
@@ -20,6 +25,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 
+import { share } from "./same"
 import { readVisibility } from "./useVisibility"
 
 export interface PollGate {
@@ -56,6 +62,8 @@ export interface UsePollResult<T> {
 
 /** The plan's generic feed cadence (notes overview, aliases). */
 export const DEFAULT_INTERVAL_MS = 15_000
+/** How long the readers of a feed are left alone while it says nothing new. */
+export const BEAT_MS = 10_000
 
 interface Entry {
   fetcher: () => Promise<unknown>
@@ -71,6 +79,9 @@ interface Entry {
   generation: number
   inFlight: boolean
   kickPending: boolean
+  /** Somebody asked for this answer: it counts as new whatever it says. */
+  asked: boolean
+  toldAt: number
   timer: ReturnType<typeof setTimeout> | null
 }
 
@@ -89,6 +100,7 @@ function intervalOf(entry: Entry): number {
 
 function notify(entry: Entry): void {
   entry.version += 1
+  entry.toldAt = Date.now()
   for (const listener of entry.listeners) listener()
 }
 
@@ -104,8 +116,13 @@ type Settled = { ok: true; value: unknown } | { ok: false; error: unknown }
 function settle(entry: Entry, generation: number, result: Settled): void {
   entry.inFlight = false
   if (generation === entry.generation) {
+    // the very object of the last answer may have been written to: that cannot be told, so it counts as new
+    const known = result.ok && entry.hasData && !entry.asked && !Object.is(result.value, entry.data)
+    const value = result.ok ? (known ? share(entry.data, result.value) : result.value) : undefined
+    const quiet = known && Object.is(value, entry.data) && entry.error === undefined && !entry.stale && Date.now() - entry.toldAt < BEAT_MS
+    if (!entry.kickPending) entry.asked = false   // else the next answer is the one that was asked for
     if (result.ok) {
-      entry.data = result.value
+      entry.data = value
       entry.hasData = true
       entry.error = undefined
       entry.stale = false
@@ -113,7 +130,7 @@ function settle(entry: Entry, generation: number, result: Settled): void {
       entry.error = result.error
       entry.stale = entry.hasData // keep the last good data, flag it (vanilla "Offline · stale")
     }
-    notify(entry)
+    if (!quiet) notify(entry)
   }
   // A refresh or selection change that arrived mid-flight fetches next, at once.
   if (entry.kickPending) {
@@ -190,6 +207,8 @@ function acquire(resource: string, fetcher: () => Promise<unknown>, options: Use
       generation: 0,
       inFlight: false,
       kickPending: false,
+      asked: false,
+      toldAt: 0,
       timer: null,
     }
     entries.set(resource, entry)
@@ -263,7 +282,9 @@ export function usePoll<T>(resource: string, fetcher: () => Promise<T>, options:
 
   const refresh = useCallback(() => {
     const entry = entries.get(resource)
-    if (entry && entry.listeners.size > 0) kick(entry)
+    if (!entry || entry.listeners.size === 0) return
+    entry.asked = true
+    kick(entry)
   }, [resource])
 
   const entry = entries.get(resource)

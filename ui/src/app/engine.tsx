@@ -9,6 +9,7 @@ import { createLoadMeter } from "./load-meter"
 import { createReadMeter } from "./read-meter"
 import { createRecall } from "./recall"
 import { createSettler } from "./settle"
+import { share } from "@/lib/same"
 import { createStateStream, type StateStream, type StreamStatus } from "@/lib/stateStream"
 
 export type Frame = Metrics & { slots?: SlotRow[]; /** Prompt tokens a second over the last few seconds, worked out here from the progress marks: see `read-meter.ts`. */ reading?: number | null; /** What was asked of the 2-bit copies over the last few seconds: see `copies-meter.ts`. */ copies_lately?: CopiesLately | null }
@@ -38,7 +39,10 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     const s = createStateStream({ onStatus: setStatus, onState: (f) => {
       const now = Date.now(), slots = recall(settle((f as Frame).slots ?? [], now), now)
       meter.push(slots, now); setReads(meter.last60(now))
-      load.push(f.hardware?.cpu, now); setCpu(load.last60(now)); copies.push(f.expert_copies, now); setFrame({ ...f, slots, reading: meter.speed(), copies_lately: copies.lately() } as Frame)
+      load.push(f.hardware?.cpu, now); setCpu(load.last60(now)); copies.push(f.expert_copies, now)
+      // every frame is a new one, for the words that tell the time by it, but its parts stay the same as long as they say the same
+      const next = { ...f, slots, reading: meter.speed(), copies_lately: copies.lately() } as Frame
+      setFrame((was) => (was ? Object.fromEntries(Object.entries(next).map(([k, v]) => [k, share(was[k as keyof Frame], v)])) as unknown as Frame : next))
     } })
     stream.current = s
     void s.open()
