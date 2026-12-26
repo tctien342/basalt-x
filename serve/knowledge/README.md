@@ -5,8 +5,9 @@ changed. A source has two uses, each by itself or both: it is looked up (below),
 one knowledge pack. On with `--train`; its files are in `<train path>/knowledge/`.
 
 - `web.py`: the only way out. `https` on port 443, public addresses only (the name is resolved once and that address is connected to; every
-  redirect is checked again), robots.txt (RFC 9309, unreadable means "do not read"), 0.1 s between two requests to a host or its Crawl-delay
-  (at most 10 s), 4 MiB a page. The requests carry `docs-reader/1.0` and nothing else: no cookie or referrer, and a token only from
+  redirect is checked again), robots.txt (RFC 9309, unreadable means "do not read"), 4 MiB a page. What a site is asked (`Host`) is shared by all checks that go on (`Hosts`): 4 requests at the same time, begun 0.1 s apart;
+  with a Crawl-delay (at most 10 s) one at a time, that far apart. A 429 or 503 is followed by a rest: its Retry-After, and at least 1, 2, 4... s for each in a row; the site is then asked one at a time until no check
+  reads it any more. A rest of over 2 minutes is not waited for: the pages that are left fail. Connections stay open between the requests of one check, each for the host and the address that were checked, also when it has to be opened again. The requests carry `docs-reader/1.0` and nothing else: no cookie or referrer, and a token only from
   `../github.py` to `api.github.com` (dropped when a redirect leaves the host).
 - `../github.py`: GitHub for this folder and the skills library. A check of an unchanged folder is one request, a changed one three (commit, file list, licence); files come from
   raw.githubusercontent.com, which counts for no limit. At the limit nothing is asked until it is over (`limit` of the check), and the source is due then.
@@ -19,7 +20,9 @@ one knowledge pack. On with `--train`; its files are in `<train path>/knowledge/
 - `store.py`: `knowledge.sqlite` (a document per source, a row per page), `<id>/text/<sha256>` and beside it `<sha256>.facts.json`, `<id>/vN.json` (what version N held; the last 10).
 - `passages.py`, `index.py`, `rerank.py`, `lookup.py`: finding passages, and the tool for the model (below).
 - `writer.py`: the learning text. Two pairs of its steps run at the same time (`_side_by_side`): facts are sorted while pages are still read (from `POOL` conversations full of them on, by name), and a checked fact is put into words while others are compared. The choice between them needs all facts, so it waits; blocks behind the facts want all of them too and keep reading and sorting apart. It pays when two models share the work: calls of the engine stay at three at a time.
-- `center.py` (`KnowledgeCenter`): the verbs of the page and the one thread that checks what is due.
+- `center.py` (`KnowledgeCenter`): the verbs of the page and the thread that begins the checks that are due, each in a thread of its own: 4 sources at the same time (`doing`, by source), of those with a script one, because its blocks take the cores
+  or the engine. A check reads up to 8 pages ahead (`_fetch`) and keeps them in the order of the list, so pages, numbers, limits and followed links are the same as with one after the other. Only the check's own thread writes, under the lock
+  that deleting takes too: a stopped or deleted source gets nothing more, and a stop does not wait for the site. A busy site's page is asked for 3 times. Files of datasets come by `../train/data.py` and count for no site.
 
 A check asks for a page only when it may have changed: a new commit and another git blob id, another sitemap date, else `ETag` or
 `Last-Modified`. Then the text's checksum decides. New, changed or removed pages make the source's next version; without any there is none.

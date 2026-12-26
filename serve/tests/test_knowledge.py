@@ -24,6 +24,7 @@ from serve.train.store import Invalid
 
 COMMIT = "a" * 40
 LONG = " It is written here at some length so that there is a text to keep."
+web.PACE_S = 0.0                      # the sites of these tests are asked as fast as they answer
 
 
 class Site:
@@ -51,7 +52,7 @@ class Site:
         return [(2, 1, 6, "", (a, port)) for a in ([found] if isinstance(found, str) else found)]
 
     def web(self, **kw):
-        return web.Web(**kw, transport=self.transport, resolve=self.resolve, pause=lambda s: None)
+        return web.Web(**kw, transport=self.transport, resolve=self.resolve)
 
     def urls(self):
         return [u for u, _, _ in self.asked if not u.endswith("/robots.txt")]

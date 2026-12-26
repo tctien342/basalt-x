@@ -4,6 +4,7 @@ serve/github.py sends to api.github.com, which no redirect takes elsewhere). A h
 resolved once and the connection goes to the address that was checked. What comes back is a stranger's: data. Stdlib only."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import ipaddress
 import re
@@ -11,8 +12,10 @@ import socket
 import ssl
 import threading
 import time
+import weakref
 import zlib
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 AGENT = "docs-reader/1.0"
@@ -21,7 +24,11 @@ PAGE_MAX = 4 << 20
 ROBOTS_MAX = 512 << 10
 REDIRECTS = 5
 SOCKET_S, PAGE_S = 20.0, 60.0
+HOST_AT_ONCE = 4                        # requests to one host at the same time
 PACE_S, DELAY_MAX_S = 0.1, 10.0         # between two requests to a host; a longer Crawl-delay is cut to the second
+BUSY = (429, 503)                       # the site asks for a rest: its Retry-After, and at least REST_S, twice as long for each in a row
+REST_S, REST_MAX_S = 1.0, 120.0         # a longer rest is not waited for
+IDLE_S = 15.0                           # a connection without a request for longer is not used again
 # is_global calls these public, but they carry an IPv4 address that may not be
 _EMBEDDED = [ipaddress.ip_network(n) for n in ("2002::/16", "64:ff9b::/96", "2001::/32")]
 
@@ -100,13 +107,30 @@ class _Pinned(http.client.HTTPSConnection):
             raise
 
 
-def https_get(host: str, address: str, target: str, headers: dict, limit: int) -> tuple[int, dict, bytes]:
-    conn, end = _Pinned(host, address), time.monotonic() + PAGE_S
-    try:
+def https_get(host: str, address: str, target: str, headers: dict, limit: int, idle: list | None = None) -> tuple[int, dict, bytes]:
+    """`idle`: [(connection, since when)] to this host at this address; one of them is used, and the connection goes back there when it can be."""
+    conn, over, end = None, False, time.monotonic() + PAGE_S
+    with contextlib.suppress(IndexError):           # another thread took the last one
+        while idle and conn is None:
+            conn, since = idle.pop()
+            if time.monotonic() - since > IDLE_S:
+                conn = conn.close()
+    used, conn = conn is not None, conn or _Pinned(host, address)
+
+    def ask():
         conn.request("GET", target, headers=headers)
-        reply = conn.getresponse()
+        return conn.getresponse()
+    try:
+        try:
+            reply = ask()
+        except (ConnectionError, ssl.SSLError):
+            if not used:
+                raise
+            conn.close()                        # the site had ended it: once more, over a new one to the same address
+            reply = ask()
         got = {k.lower(): v for k, v in reply.getheaders()}
         if reply.status != 200:
+            over = reply.status == 304 and not reply.chunked        # any other body stays unread, and its connection ends
             return reply.status, got, b""
         coding = got.get("content-encoding", "identity").strip().lower()
         if coding not in ("identity", "", "gzip"):
@@ -118,9 +142,77 @@ def https_get(host: str, address: str, target: str, headers: dict, limit: int) -
                 raise WebError(f"larger than {limit >> 20 or 1} MiB")
             if time.monotonic() > end:
                 raise WebError("the site is too slow")
+        over = True
         return reply.status, got, bytes(body)
     finally:
-        conn.close()
+        if over and idle is not None and not reply.will_close:
+            reply.read()                        # nothing is left: it lets go of the connection
+            idle.append((conn, time.monotonic()))
+        else:
+            conn.close()
+
+
+# -- how fast a site is asked --
+def _rest(headers: dict) -> float:
+    """The seconds of a Retry-After, 0 without one."""
+    value = headers.get("retry-after", "").strip()
+    if re.fullmatch(r"\d{1,9}", value):
+        return float(value)
+    with contextlib.suppress(ValueError, OverflowError):
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    return 0.0
+
+
+class Host:
+    """The limits of one site, for all that read it: `HOST_AT_ONCE` requests at the same time, begun `PACE_S` apart. One at a time where its robots.txt has
+    a Crawl-delay, that far apart, and once it was BUSY."""
+
+    def __init__(self):
+        self.free = threading.Condition()
+        self.running, self.delay, self.last = 0, 0.0, -1e9
+        self.refusals, self.refused, self.rest = 0, None, -1e9      # in a row; when the last was; until when nothing is asked
+
+    @contextlib.contextmanager
+    def turn(self, name: str, going, end: float):
+        """Waits for a place and its time. `going()` raises when nobody waits for it any more."""
+        with self.free:
+            while True:
+                going()
+                now = time.monotonic()
+                if self.rest > min(end, now + REST_MAX_S):
+                    raise WebError(f"{name} asks not to be read for another {self.rest - now:.0f} s")
+                wait = max(self.last + max(PACE_S, self.delay), self.rest) - now
+                if wait <= 0 and self.running < (1 if self.delay or self.refused else HOST_AT_ONCE):
+                    break
+                self.free.wait(min(wait, 0.5) if wait > 0 else 0.5)
+            self.running, self.last = self.running + 1, now
+        try:
+            yield
+        finally:
+            with self.free:
+                self.running -= 1
+                self.free.notify_all()
+
+    def answered(self, began: float, status: int, headers: dict) -> None:
+        with self.free:
+            news, now = self.refused is None or began > self.refused, time.monotonic()      # not one of several that were under way together
+            if status in BUSY:
+                self.refusals, self.refused = self.refusals + news, now
+                self.rest = max(self.rest, now + max(_rest(headers), REST_S * 2 ** (self.refusals - 1)))
+            elif news:
+                self.refusals = 0
+
+
+class Hosts:
+    """{name: Host} for the checks that go on at the same time. A site that no check reads any more is forgotten."""
+
+    def __init__(self):
+        self.lock, self.of = threading.Lock(), weakref.WeakValueDictionary()
+
+    def __getitem__(self, name: str) -> Host:
+        with self.lock:
+            host = self.of[name] = self.of.get(name) or Host()
+            return host
 
 
 # -- robots.txt (RFC 9309) --
@@ -172,48 +264,65 @@ class Robots:
 
 
 class Web:
-    """The reads of one check of a source. `cancel` ends it before the next request; `seconds` bounds the whole.
-    `transport` and `resolve` are replaced by the tests."""
+    """The reads of one check of a source, from as many threads as it likes. `cancel` ends it before the next request; `seconds` bounds the whole;
+    `hosts`: the limits of the sites, shared with the checks beside it. `transport` and `resolve` are replaced by the tests."""
 
-    def __init__(self, *, seconds: float = 1800.0, cancel: threading.Event | None = None, transport=https_get, resolve=socket.getaddrinfo,
-                 pause=time.sleep):
+    def __init__(self, *, seconds: float = 1800.0, cancel: threading.Event | None = None, hosts: Hosts | None = None, transport=None, resolve=socket.getaddrinfo):
         self.end, self.cancel = time.monotonic() + seconds, cancel or threading.Event()
-        self.transport, self.resolve, self.pause = transport, resolve, pause
+        self.transport, self.resolve = transport or self._over_idle, resolve
+        self.lock = threading.RLock()               # a name is resolved and a robots.txt read once
         self.addresses: dict[str, str] = {}
         self.rules: dict[str, Robots] = {}
-        self.last: dict[str, float] = {}
-        self.requests = 0
+        self.hosts, self.asked = hosts or Hosts(), {}           # `asked` {name: Host} keeps them there
+        self.idle: dict[tuple[str, str], list] = {}
+
+    def close(self) -> None:
+        self.asked.clear()
+        for idle in list(self.idle.values()):
+            while idle:
+                idle.pop()[0].close()
+
+    def _over_idle(self, host: str, address: str, *rest) -> tuple[int, dict, bytes]:
+        return https_get(host, address, *rest, self.idle.setdefault((host, address), []))
 
     def _address(self, host: str) -> str:
-        if host not in self.addresses:
-            try:
-                found = list(dict.fromkeys(row[4][0] for row in self.resolve(host, 443, type=socket.SOCK_STREAM)))
-            except (OSError, UnicodeError):
-                raise WebError(f"{host} was not found") from None
-            if not found or not all(map(public, found)):
-                raise Refused(f"{host} is not a public internet address")
-            self.addresses[host] = found[0]
-        return self.addresses[host]
+        with self.lock:
+            if host not in self.addresses:
+                try:
+                    found = list(dict.fromkeys(row[4][0] for row in self.resolve(host, 443, type=socket.SOCK_STREAM)))
+                except (OSError, UnicodeError):
+                    raise WebError(f"{host} was not found") from None
+                if not found or not all(map(public, found)):
+                    raise Refused(f"{host} is not a public internet address")
+                self.addresses[host] = found[0]
+            return self.addresses[host]
 
-    def _ask(self, url: str, headers: dict, limit: int) -> Reply:
+    def _host(self, name: str) -> Host:
+        with self.lock:
+            if name not in self.asked:
+                self.asked[name] = self.hosts[name]
+            return self.asked[name]
+
+    def _going(self) -> None:
         if self.cancel.is_set():
             raise WebError("stopped")
         if time.monotonic() > self.end:
             raise WebError("the check took too long")
+
+    def _ask(self, url: str, headers: dict, limit: int) -> Reply:
+        self._going()
         parts, host = urlsplit(url), host_of(url)
-        address, rules = self._address(host), self.rules.get(host)
-        wait = self.last.get(host, -1e9) + max(PACE_S, rules.delay if rules else 0) - time.monotonic()
-        if wait > 0:
-            self.pause(wait)
-        self.last[host] = time.monotonic()
-        self.requests += 1
-        try:
-            status, got, body = self.transport(host, address, parts.path + (f"?{parts.query}" if parts.query else ""),
-                                               {"User-Agent": AGENT, "Accept-Encoding": "gzip", **headers}, limit)
-        except WebError:
-            raise
-        except (OSError, http.client.HTTPException, zlib.error, ValueError) as exc:
-            raise WebError(f"{host} could not be read: {type(exc).__name__}") from None
+        address, site = self._address(host), self._host(host)
+        with site.turn(host, self._going, self.end):
+            began = time.monotonic()
+            try:
+                status, got, body = self.transport(host, address, parts.path + (f"?{parts.query}" if parts.query else ""),
+                                                   {"User-Agent": AGENT, "Accept-Encoding": "gzip", **headers}, limit)
+            except WebError:
+                raise
+            except (OSError, http.client.HTTPException, zlib.error, ValueError) as exc:
+                raise WebError(f"{host} could not be read: {type(exc).__name__}") from None
+            site.answered(began, status, got)
         return Reply(status, url, got, body)
 
     def _follow(self, url: str, headers: dict, limit: int, robots: bool) -> Reply:
@@ -233,12 +342,14 @@ class Web:
 
     def robots(self, url: str) -> Robots:
         host = host_of(url)
-        if host not in self.rules:
-            reply = self._follow(f"https://{'[' + host + ']' if ':' in host else host}/robots.txt", {}, ROBOTS_MAX, False)
-            if reply.status >= 500 or reply.status == 429:              # RFC 9309: unreachable is "everything disallowed"
-                raise WebError(f"{host}: its robots.txt could not be read (HTTP {reply.status})", reply.status)
-            self.rules[host] = Robots(reply.text() if reply.status == 200 else "")
-        return self.rules[host]
+        with self.lock:
+            if host not in self.rules:
+                reply = self._follow(f"https://{'[' + host + ']' if ':' in host else host}/robots.txt", {}, ROBOTS_MAX, False)
+                if reply.status >= 500 or reply.status == 429:              # RFC 9309: unreachable is "everything disallowed"
+                    raise WebError(f"{host}: its robots.txt could not be read (HTTP {reply.status})", reply.status)
+                self.rules[host] = Robots(reply.text() if reply.status == 200 else "")
+                self._host(host).delay = self.rules[host].delay
+            return self.rules[host]
 
     def get(self, url: str, headers: dict | None = None, *, limit: int = PAGE_MAX, robots: bool = True) -> Reply:
         """The page after its redirects, whatever its status. WebError when there is no answer, Refused when it may not be read. `robots`: False for an API, which is there for programs."""
