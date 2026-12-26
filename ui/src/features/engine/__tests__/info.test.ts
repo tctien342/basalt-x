@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
-import { byPlace, drafting, machineFacts, modelView, pauses, shortCpu, took, type Model } from "../info"
+import { byPlace, drafting, machineFacts, modelView, pauses, shortCpu, slotsText, took, type Model } from "../info"
 import { priceBody, priceDraft } from "../prices"
 import { bests, rig } from "../rig"
 
@@ -46,18 +46,12 @@ test("machine facts leave out what the engine does not say and what a setting al
   expect(facts({ batch_slots: 3, batch_slots_asked: 4 })).toEqual({ Quantisation: "Q5_K", "Conversations at the same time": "3" })
   expect(shortCpu("Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz")).toBe("Intel Xeon E5-2683 v4")
 })
-test("drafting counts only requests that drafted; pauses are newest first", () => {
+test("drafting counts only requests that drafted; pauses keep the engine's totals, and say who waited", () => {
   const d = drafting(frame({ requests: [{ id: "a", drafts_offered: 10, drafts_accepted: 5 }, { id: "b" }, { id: "c", drafts_offered: 30, drafts_accepted: 30 }] }))
   expect([d.rows.map((r) => r.id), d.accepted, d.offered]).toEqual([["a", "c"], 35, 40])
-  const p = pauses(frame({ gaps: { counts: { kv: 0, command: 2, window_gpu: 5 }, last: [{ t: 1, gap_ms: 60 }, { t: 2, gap_ms: 70 }] } }))!
-  expect([p.total, p.causes[0].n, p.rows.map((r) => r.t)]).toEqual([7, 5, [2, 1]])
-})
-test("a pause keeps its key when its time shifts, also beside a twin; the newest is first", () => {
-  const at = (dt: number, more: object[] = []) => pauses(frame({ gaps: { counts: { command: 2 }, last: [{ slot: 0, t: 1 + dt, gap_ms: 60, cause: "command" }, { slot: 0, t: 2 + dt, gap_ms: 60, cause: "command" }, ...more] } }))!.rows.map((r) => r.key)
-  const first = at(0)
-  expect(new Set(first).size).toBe(2)
-  expect(at(0.004)).toEqual(first)
-  expect(at(0, [{ slot: 1, t: 3, gap_ms: 80, cause: "kv" }]).slice(1)).toEqual(first)
+  const p = pauses(frame({ gaps: { bar_ms: 50, counts: { kv: 0, command: 2, window_gpu: 5 } } }))!
+  expect([p.total, p.causes[0].n, p.rows, p.tight, pauses(frame({ gaps: { bar_ms: 250, counts: {} } }))!.tight]).toEqual([7, 5, [], true, false])
+  expect([[1], [0, 1, 4], [0, 5], [5]].map((v) => slotsText(v, 5))).toEqual(["Slot 2", "Slots 1, 2 and 5", "Slot 1 and System", "System"])
 })
 test("guesses by place: the mean over the slots that wrote that far", () => {
   expect(byPlace(frame({ slots: [{ accept_pos: [0.8, 0.4] }, { accept_pos: [0.6] }, { accept_pos: [] }, {}] })).map((v) => +v.toFixed(3))).toEqual([0.7, 0.4])

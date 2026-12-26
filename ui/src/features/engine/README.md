@@ -4,7 +4,7 @@ Controls the engine and shows how it is set up. Four views with their own addres
 
 | Route | File | What |
 | --- | --- | --- |
-| `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting and pauses (`activity.tsx`: a picture each, their figures in a fold), scheduler, memory and cache |
+| `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting and pauses (`activity.tsx`: a picture each, their figures in a fold; a pause is one moment with all slots that waited in it, and `app/pause-log.ts` keeps the last 60 while the page is open, because the engine tells only eight; the totals are the engine's and count each slot), scheduler, memory and cache |
 | `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the tokens for Hugging Face and GitHub, the machine (`?open=speed,notes&q=&changed=1`) |
 | `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, a lane each: one place for its figure before, during and after the run, a bar with a mark where the run before was; while they run the last minute under them; best speeds since the start, share picture |
 | `/engine/log` | `log.tsx` | streamed server log: lines over time (a press goes there), progress lines of the same few shapes folded into one entry, from 1280 px every kind of warning and error beside it by its newest line; filter and level are in the address (`?show=warn\|err&q=`) |

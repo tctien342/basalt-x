@@ -1,6 +1,7 @@
 /** What the engine's frame says, turned into what this page shows: model controls, setup, drafting and pauses. No React. */
 import type { MetricsEngineInfo, ModelEntry } from "@/api/types"
 import { waiting, type Frame } from "@/app/engine"
+import type { Gaps } from "@/app/pause-log"
 import type { Tone } from "@/components/ui/badge"
 import { bytes, int, isNum } from "@/lib/format"
 
@@ -144,27 +145,29 @@ const CAUSES: Record<string, string> = {
 }
 export const causeWord = (c?: string) => CAUSES[c ?? ""] ?? c ?? "Not attributed"
 
-/** Each with a key of its own: its time shifts by some ms with every line of the engine, so that is none. */
-function known<T extends { slot?: number; gap_ms: number; cause?: string }>(rows: T[]): (T & { key: string })[] {
-  const seen = new Map<string, number>()
-  return rows.toReversed().map((r) => { const k = `${r.slot} ${r.gap_ms} ${r.cause}`, n = seen.get(k) ?? 0; seen.set(k, n + 1); return { ...r, key: `${k} ${n}` } }).reverse()
-}
-
-interface Gaps { bar_ms?: number; gap_max_ms?: number; counts?: Record<string, number>; last?: { slot?: number; t: number; gap_ms: number; cause?: string }[] }
-
 /** How often a guess is kept, by its place in the step (0..1 each): the mean over what the slots wrote last. */
 export function byPlace(f: Frame): number[] {
   const all = (f.slots ?? []).map((s) => s.accept_pos).filter((v): v is number[] => Array.isArray(v) && v.length > 0 && v.every(isNum))
   return Array.from({ length: Math.max(0, ...all.map((v) => v.length)) }, (_, i) => { const at = all.filter((v) => i < v.length); return at.reduce((n, v) => n + v[i], 0) / at.length })
 }
 
-export function pauses(f: Frame, count = 8) {
+/** At this limit and below, a step for several slots is a pause to the engine although nothing is wrong. */
+const TIGHT_MS = 50
+
+/** `total` and `causes` are the engine's own counts, once for each slot; `rows` are the moments, oldest first. `tight`: its limit is so low that normal steps count. */
+export function pauses(f: Frame) {
   const g = f.gaps as Gaps | null
   if (!g?.counts) return null
   const causes = Object.entries(g.counts).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1])
   return {
-    now: Math.max(Date.now() / 1000, ...(g.last ?? []).map((r) => r.t)), bar: g.bar_ms, longest: g.gap_max_ms, total: causes.reduce((n, [, v]) => n + v, 0),
-    causes: causes.map(([c, n]) => ({ word: causeWord(c), n })),
-    rows: known([...(g.last ?? [])].sort((a, b) => b.t - a.t)).slice(0, count),
+    bar: g.bar_ms, tight: isNum(g.bar_ms) && g.bar_ms <= TIGHT_MS, longest: g.gap_max_ms, total: causes.reduce((n, [, v]) => n + v, 0),
+    causes: causes.map(([c, n]) => ({ word: causeWord(c), n })), rows: f.pauses ?? [],
   }
+}
+
+/** "Slot 2", "Slots 1, 2 and 5". */
+export function slotsText(slots: readonly number[], system?: number): string {
+  const own = slots.filter((s) => s !== system).map((s) => s + 1), names = [...own.map(String), ...(own.length < slots.length ? ["System"] : [])]
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]
+  return own.length ? `${own.length > 1 ? "Slots" : "Slot"} ${list}` : list
 }
