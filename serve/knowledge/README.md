@@ -36,7 +36,7 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
   request for 5 s, with no training, dream, GPU window or quiet file (`KnowledgeCenter._engine_busy`), asked before each call; a sleeping model is never woken for it. They are kept by their text, so a restart or a moved passage makes none anew. Until a passage has one, and with an engine
   without slots, it is found by its words.
 - A search takes the 50 best by words and the 50 nearest by vector and adds the scores as the notes do (`notes.fuse`, `MEANING` of it the vectors'). The same text on two pages is given once.
-@@MEASURED@@
+- The share of the vectors (`MEANING`) is provisional: it is being measured.
 - `lookup.py` is `internal_search_knowledge` (`serve/system_tools.py` offers it to an alias with `knowledge`; `serve/tool_prompt.py` names the sets with id, name and `about`): at most 5 calls a reply, 3 queries a call, 6 passages and 9,000 characters; `read` gives a passage with the ones
   before and after it. The passages are marked as data, with their dates, and the newer counts where two disagree. What came from a link or a dataset is a stranger's: each passage goes through the web guard the first time the tool gives it out, and the verdict is kept with its text; when nobody
   does the guard's job or a check failed, the result says so, and it is asked again. Uploads are the owner's and are not checked, nor is `POST /v1/knowledge/search`, the page's own search.

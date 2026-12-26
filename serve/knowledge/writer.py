@@ -179,6 +179,8 @@ class Writer:
             except Exception as exc:                # one bad source must not end the others' turns
                 print(f"[server] knowledge: {ident}: writing: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
                 self.store.update(ident, learnt={**((self.store.get(ident) or {}).get("learnt") or {}), "error": str(exc)[:300], "tried": self.clock()})
+            finally:
+                self.doing = None                   # after the error is kept: whoever sees that nothing is written sees why
 
     def _retrain(self) -> None:
         """The packs of what was written anew by itself, into the night queue; one whose training has begun takes the new text after it."""
@@ -570,7 +572,6 @@ class Writer:
             pass                                    # what is written stays; the next run goes on from there
         finally:
             self.train.runner.guests.pop("knowledge", None)
-            self.doing = None
 
     # -- the owner's blocks behind the facts --
     def _blocks(self, doc: dict, pages: dict, parts: dict, kept: dict, doing: dict) -> dict | None:
