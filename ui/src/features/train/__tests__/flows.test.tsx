@@ -408,9 +408,9 @@ describe("chat tool", () => {
 
 const LIST_SETTINGS = [
   { key: "size", group: "common", type: "choice", label: "How small", help: "Fewer is faster.", default: "balanced", choices: [{ value: "careful", label: "Careful", help: "384" }, { value: "balanced", label: "Balanced", help: "320" }] },
-  { key: "tokens", group: "advanced", type: "int", min: 16000, max: 1000000, label: "Tokens of your data", help: "How much.", default: 128000 },
+  { key: "tokens", group: "advanced", type: "int", min: 16000, max: 1000000, label: "Tokens measured", help: "How much.", default: 64000 },
 ]
-const LIST_CONFIG = { size: "balanced", guard_share: 0.4, tokens: 128000, max_len: 4096, batch_tokens: 4096, seed: 42, base: null }
+const LIST_CONFIG = { size: "balanced", guard_share: 0.4, tokens: 64000, max_len: 4096, batch_tokens: 4096, seed: 42, base: null }
 const row = (top1: number, kl: number) => ({ top1, kl, tokens: 9000 })
 const FOUND = {
   counts: { 256: { own: row(0.95, 0.03), knowledge: row(0.79, 0.21) }, 320: { own: row(0.96, 0.02), knowledge: row(0.91, 0.07) }, 384: { own: row(0.98, 0.01), knowledge: row(0.95, 0.03) } },
@@ -446,9 +446,9 @@ describe("expert lists", () => {
     open("/models/training/a?step=settings")
     expect(await screen.findByLabelText("How small")).toBeDefined()
     expect(screen.queryByLabelText("Rank")).toBeNull()
-    type(screen.getByLabelText("Tokens of your data"), "64000")
+    type(screen.getByLabelText("Tokens measured"), "90000")
     await click(button(/Save and review/))
-    expect(writes).toEqual([{ path: "/v1/train/jobs/a/edit", body: { config: { tokens: 64000 } } }])
+    expect(writes).toEqual([{ path: "/v1/train/jobs/a/edit", body: { config: { tokens: 90000 } } }])
   })
   it("can only be queued for the night while the model has answers to write", async () => {
     reads["/v1/train/jobs/a"] = listJob()

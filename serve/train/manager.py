@@ -1044,7 +1044,8 @@ class TrainCenter:
             name = have["id"] if have else self._list_name(job)
             lists.save(name, {"name": job["name"], "about": job["about"], "source": f"own data: {job['name']}, {job['data'].get('rows')} rows", "job": job["id"],
                               "n_expert": found["n_expert"], "layers": found["layers"], "measured": report["counts"][str(count)]})
-            (folder / "eval.json").unlink(missing_ok=True)              # a comparison is of the list as it was
+            for old in ("eval.json", "eval.partial.json"):            # a comparison, a half one too, is of the list as it was
+                (folder / old).unlink(missing_ok=True)
             return self.summary(self.store.update(job["id"], list={"id": name, "v": v, "count": count}))
         if have is None or have["v"] != v:
             raise Conflict("this version is not in use")

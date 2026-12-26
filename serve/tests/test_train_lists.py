@@ -136,6 +136,11 @@ class Lists(J.Base):
         used = [s.get("_experts") for _, s in self.engine.reply.requests]
         self.assertEqual(used.count(expert_modes.LIBRARY.digest("tro-ly-code")), n)
 
+        version = self.center.store.folder(ident) / "versions" / "v1"
+        (version / "eval.partial.json").write_text("{}")
+        self.center.version(ident, 1, "publish", {"count": 384})
+        self.assertEqual([p.name for p in version.glob("eval*")], [])           # nothing of the other list's comparison is left
+
         # out again: not while something uses it
         reg = {"adapters": {}, "aliases": {"coder": {"adapters": [], "defaults": {"expert_mode": "tro-ly-code"}}}}
         self.svc.lora_library = types.SimpleNamespace(registry=lambda: reg)

@@ -361,7 +361,7 @@ export function listProgress(job: Pick<Summary, "state" | "progress">): { done: 
 /** The settings of an expert list's job in a line; the names of its sizes are the server's. */
 export function listText(cfg: Record<string, unknown>, settings: Setting[] | undefined): string {
   const size = settings?.find((s) => s.key === "size")?.choices?.find((c) => c.value === cfg.size)?.label ?? String(cfg.size ?? "")
-  return [size, isNum(cfg.tokens) && `up to ${int(cfg.tokens)} tokens of your data`, isNum(cfg.guard_share) && `general texts count ${Math.round(cfg.guard_share * 100)} %`].filter(Boolean).join(", ")
+  return [size, isNum(cfg.tokens) && `up to ${int(cfg.tokens)} tokens of each kind of text`, isNum(cfg.guard_share) && `general texts count ${Math.round(cfg.guard_share * 100)} %`].filter(Boolean).join(", ")
 }
 /** What the model has to write before it can measure. */
 export function answersText(a: DataInfo["answers"]): string {
