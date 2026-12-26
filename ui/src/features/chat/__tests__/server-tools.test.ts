@@ -4,6 +4,8 @@ import { cleanup, renderHook } from "@testing-library/react"
 
 import { bodyOf, draftOf, type Tool, type ToolDraft, type Tried } from "@/features/tools/domain"
 import { useOpenPage } from "@/features/script/open"
+import { draftOf as templateDraft } from "@/features/thinking/domain"
+import { row } from "../../../../dev/think-server"
 import { own, toolsServer } from "../../../../dev/tools-server"
 import { doubt } from "../permit"
 import { openNote, runTool, type Change, type Obj } from "../tools"
@@ -99,4 +101,16 @@ test("every save asks with the whole code, and sends the rev it was made from", 
   saved = own()                                                       // the page still holds the older one
   await run("tool_write", { description: "Again." })
   expect((await run("tool_save")).result.error).toContain("somewhere else")
+})
+
+test("the open thinking template is read and changed in the editor only", async () => {
+  let at = templateDraft(row())
+  expect((await run("thinking_read")).result.error).toBeTruthy()
+  renderHook(() => useOpenPage({ name: "the thinking template fix-bug", thinking: { get draft() { return at }, saved: true, problems: [], change: (to) => { at = to } } }))
+  expect(openNote()).toContain("thinking_read")
+  expect((await run("thinking_read")).result).toMatchObject({ name: "fix-bug", target_tokens: 700, saved: true })
+  expect((await run("thinking_write", { phases: [{ text: "A:", share: 0.5 }] })).result.error).toContain("together 1")
+  expect((await run("thinking_write", { target_tokens: 700 })).result.error).toContain("nothing is different")
+  expect((await run("thinking_write", { target_tokens: 500, phases: [{ text: "A:", share: 0.4 }, { text: "B:", share: 0.6 }] })).result.ok).toBe(true)
+  expect([at.target, at.phases.map((p) => p.text), sent.length]).toEqual([500, ["A:", "B:"], 0])
 })

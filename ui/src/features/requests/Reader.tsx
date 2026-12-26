@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Link } from "react-router"
 import { IconArrowDown, IconChevronRight, IconCopy } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -9,6 +10,8 @@ import { Button } from "@/components/ui/button"
 import { Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
+import { PhaseUse } from "@/features/thinking/Bar"
+import { ledName, times, type Led } from "@/features/thinking/domain"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { Journey } from "./Journey"
@@ -186,6 +189,18 @@ function Thinking({ text, note }: { text: string; note: string }) {
   )
 }
 
+/** The template that led the thinking, and what each phase took of its budget. */
+function LedBy({ led }: { led: Led }) {
+  const facts = [`${int(led.inserts)} ${led.inserts === 1 ? "heading" : "headings"} put in`, led.self ? `${int(led.self)} the model wrote itself` : "", led.defers ? `put off ${times(led.defers)}` : "", led.capped ? "ended at the limit" : ""].filter(Boolean)
+  return (
+    <div className="mb-3 max-w-120">
+      <p>Led by {led.name && led.name !== "draft" ? <>the template <Link to={`/thinking/${encodeURIComponent(led.name)}`} className="rounded-sm underline underline-offset-3">{led.name}</Link></> : ledName(led)}</p>
+      <p className="num mt-0.5 mb-2.5 text-sm text-fg-3">{facts.join(", ")}</p>
+      <PhaseUse over phases={led.phases.map((p) => ({ text: p.text, budget: p.budget, used: { tokens: p.tokens, about: false } }))} />
+    </div>
+  )
+}
+
 function Row({ who, sub, tone, id, children }: { who: string; sub?: string; tone?: string; id?: string; children: ReactNode }) {
   return (
     <li id={id} className="grid scroll-mt-14 gap-x-4 gap-y-1 py-3 first:pt-0 @xl:grid-cols-[6.5rem_minmax(0,1fr)]">
@@ -244,7 +259,7 @@ function Transcript({ d, writing }: { d: Rec; writing: boolean }) {
           <Row id={at("thinking")} who="Thinking" tone={generating && !d.output ? "text-ember" : undefined}>
             {generating && !d.output
               ? <div className="border-l-2 border-ember/50 pl-3 text-fg-2"><p className="break-words whitespace-pre-wrap">{d.reasoning.length > 1500 ? "…" : ""}{d.reasoning.slice(-1500)}</p><Caret /></div>
-              : <Thinking text={d.reasoning} note={c.thinking ? `${int(c.thinking)} tokens` : size(d.reasoning.length)} />}
+              : <>{d.thinking_template?.phases ? <LedBy led={d.thinking_template} /> : null}<Thinking text={d.reasoning} note={c.thinking ? `${int(c.thinking)} tokens` : size(d.reasoning.length)} /></>}
           </Row>
         ) : null}
         {answer ? (

@@ -238,6 +238,15 @@ export interface Api {
     runs(query?: { name?: string; limit?: number }): Promise<unknown>
   }
 
+  thinking: {
+    /** GET /v1/thinking/templates; 404 from an older server. */
+    list(): Promise<unknown>
+    /** PUT the whole template without its name. 400 answers {error: {message, field}}. */
+    save(name: string, body: object): Promise<unknown>
+    /** 409 with `used_by` while an alias uses it. */
+    remove(name: string): Promise<unknown>
+  }
+
   knowledge: {
     /** GET /v1/knowledge; 404 from a server without it. */
     overview(): Promise<unknown>
@@ -561,6 +570,12 @@ export function createApi(options: ApiClientOptions = {}): Api {
       setState: (name, body) => request(url.tools.state(name), { method: "PUT", body }),
       try: (body, signal) => request(url.tools.try(), { method: "POST", body, signal }),
       runs: (query) => get(url.tools.runs(query)),
+    },
+
+    thinking: {
+      list: () => get(url.thinking()),
+      save: (name, body) => request(url.thinking(name), { method: "PUT", body }),
+      remove: (name) => request(url.thinking(name), { method: "DELETE", body: {} }),
     },
 
     knowledge: {

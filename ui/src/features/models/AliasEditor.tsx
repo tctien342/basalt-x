@@ -29,6 +29,7 @@ import { AdaptiveK, ExpertMode, MissedExperts, PromptMode } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
+import { ThinkingTemplate } from "./ThinkingTemplate"
 import { TryIt } from "./TryIt"
 
 export interface EditorProps {
@@ -86,6 +87,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
     ["Skills", row.skills.map((s) => (typeof s === "string" ? s : `${s.id}${s.force ? " (always loaded)" : ""}`)).join(", ")],
     ["Notes", row.notes === false ? "Not used" : row.note_space ? `Its own: ${row.note_space}` : ""],
+    ["Thinking template", row.defaults?.thinking_template],
     ["Tools", changedTools(tools, row.tools)],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
   ]
@@ -294,6 +296,10 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   }} />
                 </div>
               ) : null}
+              <ThinkingTemplate value={String(draft.defaults.thinking_template ?? "")} onChange={(name) => {
+                const { thinking_template: _, ...rest } = draft.defaults
+                set({ defaults: name ? { ...rest, thinking_template: name } : rest })
+              }} />
               {data.modes ? (
                 <div className="grid gap-3">
                   <Explained art={<QualityArt performance={draft.defaults.quality_mode === "performance"} />}>

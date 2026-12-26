@@ -9,6 +9,7 @@ the kit. Look at both before writing a page.
   (supporting), `fg-3` (captions). Selection is `bg-raised`, the main action is `bg-solid`. There is no accent colour on buttons,
   links, headings or borders.
 - `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `s0`-`s3` = which slot. `ok`, `warn`, `err` = state.
+  `p0`-`p5` = the phases of a thinking template by their place, always with the phase's number or heading beside the colour.
   Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).
 - The expert matrix (Engine page) has its own `--matrix-*` tokens and takes `gpu0` and `ram`: four places that must stay apart
   in squares of 3 px, also to colour-blind eyes. Its legend says each place in words.

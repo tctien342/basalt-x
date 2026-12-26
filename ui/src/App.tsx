@@ -13,6 +13,7 @@ const NotesPage = lazy(() => import("@/features/notes"))
 const ModelsPage = lazy(() => import("@/features/models"))
 const ChatPage = lazy(() => import("@/features/chat"))
 const ToolsPage = lazy(() => import("@/features/tools"))
+const ThinkingPage = lazy(() => import("@/features/thinking"))
 const EnginePage = lazy(() => import("@/features/engine"))
 
 const later = (page: ReactNode) => <Suspense fallback={<div className="p-6"><Skeleton className="h-8 w-48" /></div>}>{page}</Suspense>
@@ -43,6 +44,7 @@ const router = createHashRouter([{
     { path: "notes/:category?/:note?", element: later(<NotesPage />) },
     { path: "models/:section?/:name?", element: later(<ModelsPage />) },
     { path: "tools/:name?", element: later(<ToolsPage />) },
+    { path: "thinking/:name?", element: later(<ThinkingPage />) },
     { path: "chat", element: later(<ChatPage />) },
     { path: "engine/:section?", element: later(<EnginePage />) },
     { path: "*", element: <Unknown /> },
