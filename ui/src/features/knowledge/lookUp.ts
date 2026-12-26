@@ -1,10 +1,10 @@
 /** Looking things up in a source: what the server finds, and how a call of the model stands in its thinking. No React. */
-import { int } from "@/lib/format"
+import { duration, int } from "@/lib/format"
 import { count, type Source } from "./domain"
 
 /** A piece of a page. `heading`: its headings from the top, joined by " › ". */
 export interface Passage { id: string; source: string; source_name: string; title: string; heading: string; text: string; link: string | null; at: number | null; score?: number }
-export interface Found { passages: Passage[]; ms: number; how: "words" | "words+meaning" }
+export interface Found { passages: Passage[]; ms: number; how: "words" | "words+meaning"; /** Whether a model put them in order after the search, and how long that took. Not sent by an older server. */ reranked?: boolean; rerank_ms?: number | null }
 type Near = Pick<Passage, "id" | "heading" | "text">
 /** A passage with its neighbours in the page. `before`, `after`: the ids of those next to it, null at the ends. */
 export interface PassageAt extends Omit<Passage, "source_name" | "score"> { before: string | null; after: string | null; around?: { before: Near[]; after: Near[] } }
@@ -26,7 +26,9 @@ export function indexText(s: Pick<Source, "index" | "state">): { text: string; t
   return { text: "Ready", tone: "ok", note: `${all}, found by ${x.passages === 1 ? "its" : "their"} words${x.vectors >= x.passages ? ` and ${x.passages === 1 ? "its" : "their"} meaning` : x.vectors ? `, ${int(x.vectors)} of them by their meaning too` : ""}.` }
 }
 
-export const foundLine = (f: Found): string => `${f.passages.length ? count(f.passages.length, "passage") : "Nothing found"} in ${int(f.ms)} ms, by ${f.how === "words" ? "words" : "words and meaning"}`
+const lasted = (ms: number): string => (ms < 1000 ? `${int(ms)} ms` : duration(ms / 1000))
+export const foundLine = (f: Found): string => `${f.passages.length ? count(f.passages.length, "passage") : "Nothing found"} in ${lasted(f.ms)}, by ${f.how === "words" ? "words" : "words and meaning"}` +
+  (f.reranked ? `, then put in order by the model${f.rerank_ms ? ` (${lasted(f.rerank_ms)} of it)` : ""}` : f.reranked === false && f.passages.length ? ", not put in order by the model" : "")
 
 /* ---- the found words ---- */
 

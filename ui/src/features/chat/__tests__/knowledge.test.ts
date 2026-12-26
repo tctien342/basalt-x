@@ -29,7 +29,7 @@ const run = async (name: string, args: Obj, yes = true) => {
 
 test("a search gives the passages with their place, without a card, and counts as a stranger's text", async () => {
   const { result, cards } = await run("search_knowledge", { query: " stop ", sources: ["gdb"] })
-  expect(sent).toEqual([{ path: "/v1/knowledge/search", body: { query: "stop", limit: 5, sources: ["gdb"] } }])
+  expect(sent).toEqual([{ path: "/v1/knowledge/search", body: { query: "stop", sources: ["gdb"] } }])
   expect(result.passages).toEqual([{ source: "gdb", source_name: "GDB", title: "W", heading: "W › S", link: "https://g.example/w", date: "2026-12-24", text: "Stops." }])
   expect(cards).toEqual([])
   expect(toolLine("search_knowledge", '{"query":"stop"}', result).text).toBe("Searched the knowledge sources for “stop”, found 1 passage")

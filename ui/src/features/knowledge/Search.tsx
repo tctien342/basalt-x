@@ -1,6 +1,6 @@
 /** Try a search, on one source or over all: what the model would find for a question. */
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { useSearchParams } from "react-router"
+import { Link, useSearchParams } from "react-router"
 import { IconExternalLink } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
@@ -14,7 +14,6 @@ import { errorText } from "@/features/models/domain"
 import { apart, dayOf, excerpt, foundLine, marked, unheaded, wordsOf, type Found, type Passage, type PassageAt } from "./lookUp"
 import type { Source } from "./domain"
 
-const LIMIT = 8
 
 export const Marked = ({ text, words }: { text: string; words: string[] }) => marked(text, words).map((p, i) => (p.found ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))
 const isWeb = (link: string | null | undefined): link is string => /^https?:\/\//i.test(link ?? "")
@@ -28,7 +27,7 @@ export function TrySearch({ source }: { source?: Source }) {
     const mine = (running.current = new AbortController())
     setBusy(true)
     try {
-      const found = (await api.knowledge.search({ query: asked, limit: LIMIT, ...(source ? { sources: [source.id] } : {}) }, mine.signal)) as Found
+      const found = (await api.knowledge.search({ query: asked, ...(source ? { sources: [source.id] } : {}) }, mine.signal)) as Found
       if (!mine.signal.aborted) setGot({ asked, found })
     } catch (e) {
       if (!mine.signal.aborted) setGot({ asked, error: errorText(e) })
@@ -59,7 +58,7 @@ export function TrySearch({ source }: { source?: Source }) {
       {got?.error ? <div className="mt-3"><ErrorNote>The search failed: {got.error}</ErrorNote></div> : null}
       {found ? (
         <>
-          <p role="status" className="num mt-3 text-sm text-fg-3">{foundLine(found)}</p>
+          <p role="status" className="num mt-3 text-sm text-fg-3">{foundLine(found)}{found.reranked === undefined ? null : <>. <Link to="/engine/settings?open=knowledge" className="rounded-sm underline underline-offset-3 hover:text-fg">Change how many</Link></>}</p>
           {found.passages.length ? (
             <Rows as="ol" label="Passages found" className="mt-1 divide-y divide-line">
               {found.passages.map((p) => (

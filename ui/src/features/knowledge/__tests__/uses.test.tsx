@@ -85,7 +85,7 @@ it("searches one source, marks the words, and opens a passage with what is aroun
   const router = open("/models/knowledge/gdb", [source()])
   type(await screen.findByLabelText("Ask as the model would"), " watchpoints ")
   await click(screen.getByRole("button", { name: "Search" }))
-  expect(writes).toEqual([{ path: "/v1/knowledge/search", body: { query: "watchpoints", limit: 8, sources: ["gdb"] } }])
+  expect(writes).toEqual([{ path: "/v1/knowledge/search", body: { query: "watchpoints", sources: ["gdb"] } }])
   expect(await screen.findByText("1 passage in 24 ms, by words and meaning")).toBeTruthy()
   expect(router.state.location.search).toBe("?ask=watchpoints")
   const list = within(screen.getByRole("list", { name: "Passages found" }))
@@ -102,11 +102,21 @@ it("searches one source, marks the words, and opens a passage with what is aroun
   expect(sheet.queryByRole("button", { name: "Show more before it" })).toBeNull()
 })
 
+it("says whether and how long the model put the passages in order, with the way to the settings", async () => {
+  answers["/v1/knowledge/search"] = [{ passages: [passage(1), passage(2)], ms: 3040, how: "words", reranked: true, rerank_ms: 2510 }]
+  open("/models/knowledge/gdb?ask=stop", [source()])
+  expect((await screen.findByRole("status")).textContent).toBe("2 passages in 3.0 s, by words, then put in order by the model (2.5 s of it). Change how many")
+  expect(screen.getByRole("link", { name: "Change how many" }).getAttribute("href")).toContain("/engine/settings?open=knowledge")
+  answers["/v1/knowledge/search"] = [{ passages: [passage(1)], ms: 12, how: "words+meaning", reranked: false, rerank_ms: null }]
+  await click(screen.getByRole("button", { name: "Search" }))
+  expect(await screen.findByText(/^1 passage in 12 ms, by words and meaning, not put in order by the model/)).toBeTruthy()
+})
+
 it("searches all sources from the list, and says why a search failed or found nothing", async () => {
   answers["/v1/knowledge/search"] = [{ passages: [], ms: 2, how: "words" }]
   open("/models/knowledge?ask=frob", [source(), source({ id: "own", name: "Ours", trainable: false, index: { state: "building", passages: 0, vectors: 0, at: null, error: null } })])
   expect(await screen.findByText("No passage fits")).toBeTruthy()                                 // a link brings its question
-  expect(writes).toEqual([{ path: "/v1/knowledge/search", body: { query: "frob", limit: 8 } }])
+  expect(writes).toEqual([{ path: "/v1/knowledge/search", body: { query: "frob" } }])
   const rows = screen.getByRole("list", { name: "Knowledge sources" })
   expect(within(rows).getByText("Used by m-coder")).toBeTruthy()
   expect([within(rows).getByText("Being prepared"), within(rows).getByText("Not for a pack")]).toHaveLength(2)

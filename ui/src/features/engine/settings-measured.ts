@@ -260,6 +260,10 @@ export const MEASURED: Record<string, Measured> = {
   "embed-batch": NOT_MEASURED,
   "embed-cap": NOT_MEASURED,
 
+  /* ---- knowledge ---- */
+  "knowledge-candidates": NOT_MEASURED,
+  "knowledge-passages": NOT_MEASURED,
+
   /* ---- model and cards ---- */
   gpu: {
     result: "which of the two cards comes first made no difference", date: "26 Dec", setup: `${IQ4}. Alone and four at once, all cases added up, two pairs of runs.`,

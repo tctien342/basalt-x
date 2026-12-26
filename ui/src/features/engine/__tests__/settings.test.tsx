@@ -67,6 +67,22 @@ test("who makes quick decisions is chosen by name", async () => {
   expect(posted).toEqual([{ set: { "decision-alias": "judge" } }])
 })
 
+test("what a knowledge search compares and what the model gets of it", async () => {
+  const k = (key: string, value: number, max: number): EngineSetting => ({ ...base, key, group: "knowledge", label: "x", type: "int", value, default: value, min: 1, max, step: 1, source: "bridge" })
+  read = () => Response.json({ settings: [k("knowledge-candidates", 10, 50), k("knowledge-passages", 5, 10)] })
+  await show()
+  await click(/^Knowledge Best 5 of 10 compared/)
+  type("Passages compared", "51")
+  expect(screen.getByRole("alert").textContent).toBe("Enter a whole number from 1 to 50.")
+  type("Passages compared", "5")
+  const after = [k("knowledge-candidates", 5, 50), k("knowledge-passages", 5, 10)]
+  reply = () => Response.json({ applied: ["knowledge-candidates"], settings: after }); read = () => Response.json({ settings: after })
+  await click("Apply")
+  expect(posted).toEqual([{ set: { "knowledge-candidates": 5 } }])
+  await tick()
+  expect(screen.getByRole("button", { name: /^Knowledge The first 5 found, not compared/ })).toBeTruthy()
+})
+
 test("groups are folded to their state, and the address remembers what is open", async () => {
   await show()
   expect(screen.getByRole("button", { name: /Conversations and memory 32 GiB RAM/ }).getAttribute("aria-expanded")).toBe("false")
