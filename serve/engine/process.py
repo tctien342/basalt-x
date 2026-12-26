@@ -24,7 +24,7 @@ Protocol (one line each):
     distinct ids; `sampling["_lpids"]`) gives every sent pick a `P` line (a slot's `BP`) without `logprobs=K`, whose alternatives are exactly those
     ids in that order: `P <pick> <lp> <id>:<lp> ...` with `lp = logit - logsumexp(row)`. `wread=0` (`sampling["_wread"] = 0`) reads the whole prompt
     through the prompt path, never its tail as decode windows (default 1). `turn=0` (`_turn`): no turn checkpoint and no tail stops;
-    `keep=0` (`_keep`): the request's conversation is not kept (the slot goes back to its mark checkpoint, or is left empty). `mark=<pos>` (`sampling["_mark"]`) stops the prompt read
+    `keep=0` (`_keep`): the request's conversation goes to no cache (it stays in its slot while that is free). `mark=<pos>` (`sampling["_mark"]`) stops the prompt read
     at `pos` with a checkpoint the slot keeps, so a later prompt with the same first `pos` tokens reads only the rest: a token index on a
     GEN, a BYTE offset (one of the `cut` offsets) on a GENT or PROMPT, which the engine turns into a token index. `ERR ...` is a failure; a prompt that does not fit the
     context is `ERR <context_overflow|context_no_room> prompt=N [max_new=N] context=N [slot=N]: <message>`, one the KV

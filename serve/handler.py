@@ -1102,8 +1102,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
 
         def _whose(self, generates: bool) -> None:
             """A call of the server's own, or a request of the owner: that one holds the others until it ends."""
-            call = self.svc.background.of(self.headers.get(background.HEADER), self.svc)
+            ident = self.headers.get(background.HEADER)
+            call = self.svc.background.of(ident, self.svc)
             self.svc.request_ctx.background = call
+            self.svc.request_ctx.keep = call is None and ident != background.ONCE
             if generates and call is None:
                 self.asked = self.svc.background
                 self.asked.begin(self.svc)
@@ -1118,6 +1120,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.__dict__.pop("prepared", None)
                 self.svc.request_ctx.__dict__.pop("session", None)
                 self.svc.request_ctx.__dict__.pop("background", None)
+                self.svc.request_ctx.__dict__.pop("keep", None)
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None

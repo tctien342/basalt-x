@@ -16,7 +16,7 @@ MARK_KEY = "_mark"
 # `sampling[WREAD_KEY] = 0`: the engine's `wread=0` (the whole prompt is read through the prompt path, never as decode windows)
 WREAD_KEY = "_wread"
 # `sampling[TURN_KEY] = 0` / `sampling[KEEP_KEY] = 0`: the engine's `turn=0` (no turn checkpoint, no tail stops) and `keep=0` (the
-# request's conversation is not kept: the slot goes back to its mark checkpoint, or is left empty)
+# request's conversation goes to no cache: it stays in its slot, with its mark checkpoint, while the slot is free)
 TURN_KEY = "_turn"
 KEEP_KEY = "_keep"
 # `sampling[AFFINITY_KEY] = (adapter mask, system text)`: a decision's slot affinity (bridge only, never on the wire): ProcessEngine.pick_slot

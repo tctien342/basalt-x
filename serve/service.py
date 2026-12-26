@@ -22,7 +22,7 @@ from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, 
 from serve.util.text import IM_END, Detokenizer, StopMatcher, stop_strings
 from serve.engine.image_source import ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, AutoVision
-from serve.api.logprobs import DONE_KEY, REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
+from serve.api.logprobs import DONE_KEY, KEEP_KEY, REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
 from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, LOOP_MEM_ERR, QUEUE_BEAT_S, QUOTE_CONTINUE_MAX, RATE_SAMPLES, RamShort,
                                 ServiceCore, WRAP_SOFT_MAX, done_line, pass_effective, prompt_tokens_seen, request_timings)
 from serve.service_core import _MaxThinkingIds, _MaxThinkingText  # noqa: F401
@@ -358,6 +358,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             pass_sampling = {**(pass_sampling or {}), CLIP_KEY: True}
                         if block_mark and isinstance(prompt, PromptText) == block_text:    # a byte offset for text, an index for ids
                             pass_sampling = {**(pass_sampling or {}), "_mark": block_mark}
+                        if not getattr(self.request_ctx, "keep", True):     # a call of the server's own (serve/background.py)
+                            pass_sampling = {**(pass_sampling or {}), KEEP_KEY: 0}
                         if guard_markers is not None and guard_free(sampling) and not force:
                             pass_sampling = {**(pass_sampling or {}), "_loop_guard_wire": (
                                 guard_mode, int(parser.state == "reasoning"), *guard_markers)}
@@ -973,10 +975,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             gated = time.monotonic() - gate_began
             ids, _, _ = self.prepare(messages, None, kwargs, 1, image_access=image_access)
             emb = getattr(self.embeddings, "path", None)
-            # whole prompt through the prompt path, no turn checkpoint, nothing of the conversation kept (a decision's
-            # last turn is a question nobody continues); what stays is the mark: the end of the shared state when the call
-            # has more prompts, else the end of the system turn (the slot keeps that state for the next decision of the
-            # same arm and system text, which `_affinity` sends to the same slot)
+            # whole prompt through the prompt path, no turn checkpoint, nothing of it for the conversation cache (a decision's
+            # last turn is a question nobody continues); while the slot is free it holds the mark: the end of the shared state
+            # when the call has more prompts, else the end of the system turn, for the next decision of the same arm and system
+            # text, which `_affinity` sends to the same slot
             mark = self._decision_mark(ids, prompt.rest, messages, kwargs) if prompt.mark \
                 else self._decision_system_mark(ids, prompt.system, messages, kwargs)
             affinity = (adapter.get("lora", 0), prompt.system)

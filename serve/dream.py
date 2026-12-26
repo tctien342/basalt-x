@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from serve import notes as store_mod
-from serve.background import HEADER, HELD_S, PAUSED
+from serve.background import HEADER, HELD_S, ONCE, PAUSED
 
 DUMP_TOKENS = 12000         # JSON tokens of notes per model call; a bigger category takes several calls
 MAX_OPS = 40                # ops accepted from one step
@@ -594,14 +594,14 @@ def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int
         with hub.turn(cancel, what) as call:
             if cancel.is_set():
                 raise RuntimeError("cancelled before it was sent")
-            return ask(messages, schema, cancel, {HEADER: call.id})
+            return ask(messages, schema, cancel, call.id)
 
-    def ask(messages, schema, cancel, mark={}):
+    def ask(messages, schema, cancel, ident=None):
         body = json.dumps({"model": model() if callable(model) else model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
                            "reasoning_effort": effort,
                            "response_format": {"type": "json_schema", "json_schema": {"name": "dream_ops", "strict": True, "schema": schema}}})
-        headers = {"Content-Type": "application/json", **mark, **({"Authorization": f"Bearer {key()}"} if key() else {})}
-        conn, done = http.client.HTTPConnection(host, port, timeout=1800 + (HELD_S if mark else 0)), threading.Event()
+        headers = {"Content-Type": "application/json", HEADER: ident or ONCE, **({"Authorization": f"Bearer {key()}"} if key() else {})}
+        conn, done = http.client.HTTPConnection(host, port, timeout=1800 + (HELD_S if ident else 0)), threading.Event()
 
         def hang_up():
             while not done.is_set():

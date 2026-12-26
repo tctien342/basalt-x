@@ -4,7 +4,11 @@ A task makes its call inside `Background.call(cancel)` and sends the call's `id`
 process, so no client can pass for one. While a request of the owner runs (`begin` .. `end`), and GO_ON_S after the last one, every call
 is held: its batch slot sits out the engine's rounds with all its state (BHOLD), a prompt read gives way (BYIELD), one that has not begun
 waits. Then it goes on from the same token. `cancel` is set, and the task asks again later, when the owner needs the slot (the newest
-first), after HELD_S, before a sleep, an unload or a change of the adapters, for another model, and on an engine that cannot hold."""
+first), after HELD_S, before a sleep, an unload or a change of the adapters, for another model, and on an engine that cannot hold.
+
+Nobody goes on with such a call, so the engine keeps none of them (`_keep` 0 in Service.run): what one has read stays in its slot, for the next one
+with the same start, until a request wants the slot, and goes to no cache. The same for a call with ONCE as its id. Only the read-ahead
+(serve/warm.py), which sets no `keep`, is kept."""
 from __future__ import annotations
 
 import contextlib
@@ -15,6 +19,7 @@ import time
 from serve.engine.errors import EngineDied
 
 HEADER = "x-basalt-background"
+ONCE = "once"           # the header of a call of the server's own that a request of the owner waits for: it is held by nobody
 AT_ONCE = 3             # calls side by side: the engine has four places, one stays the owner's
 GO_ON_S = 1.0           # after the owner's last request: a tool call later an agent's next one is there
 HELD_S = 1800.0

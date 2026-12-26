@@ -511,11 +511,13 @@ def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
     """`ask(model, prompt, max_tokens=CANARY_TOKENS)`: one greedy, thinking-off chat completion to this server's own port; its text."""
     import http.client
 
+    from serve.background import HEADER, ONCE
+
     def ask(model: str, prompt: str, max_tokens: int = CANARY_TOKENS) -> str:
         body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0,
                            "max_tokens": int(max_tokens), "reasoning_effort": "none",
                            "tool_choice": "none"})        # without the owner's preferences (Service.takes_notes)
-        headers = {"Content-Type": "application/json", "x-session-id": "basalt-canary",      # not the owner's traffic
+        headers = {"Content-Type": "application/json", "x-session-id": "basalt-canary", HEADER: ONCE,      # not the owner's traffic
                    **({"Authorization": f"Bearer {key()}"} if key() else {})}
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
         try:

@@ -1,4 +1,5 @@
 """The server's own calls stand still while a request of the owner runs, and go on from the same token (serve/background.py)."""
+import inspect
 import json
 import threading
 import time
@@ -266,6 +267,33 @@ class Held(ParallelCase):
                                      headers={"Content-Type": "application/json", background.HEADER: "1"})
         urllib.request.urlopen(req, timeout=30).read()
         self.assertIn("BHOLD 0", self.lines())
+
+    def test_the_cache_keeps_no_call_of_the_servers_own(self):
+        """Nobody goes on with one, so the engine is told `keep=0`, on every pass; the owner's requests and the read-ahead are kept."""
+        self.begin()
+        seen, generate = [], self.engine.generate
+
+        def spy(ids, max_new, sampling, *args, **kw):
+            seen.append((sampling or {}).get("_keep"))
+            return generate(ids, max_new, sampling, *args, **kw)
+        spy.__signature__ = inspect.signature(generate)
+        self.engine.generate = spy
+        self.ask("hello").join(10)
+        self.assertEqual((len(self.got), set(seen)), (1, {0}))
+        seen.clear()
+        ask = dream.http_ask("127.0.0.1", self.httpd.server_address[1], "basalt", max_tokens=64, effort="none")     # as the note search does
+        ask([{"role": "user", "content": "hi"}], {"type": "object"}, threading.Event())
+        self.assertEqual(set(seen), {0})
+        seen.clear()
+        self.chat("hi")
+        with self.hub.turn(threading.Event()) as call:          # as serve/warm.py does
+            call.svc = self.svc
+            self.svc.request_ctx.background = call
+            try:
+                list(self.svc.run([1, 2, 3], False, [], 1, {"temperature": 0.0}, threading.Event()))
+            finally:
+                del self.svc.request_ctx.background
+        self.assertEqual(set(seen), {None})
 
 
 if __name__ == "__main__":
