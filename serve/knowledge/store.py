@@ -89,6 +89,11 @@ class Store:
             rows = db.execute("SELECT * FROM pages WHERE source = ? ORDER BY at, key", (ident,)).fetchall()
         return {r["key"]: {**{k: r[k] for k in _FIELDS}, "links": json.loads(r["links"] or "[]")} for r in rows}
 
+    def titles(self, ident: str, most: int) -> list[str]:
+        """Of its first pages, in the order of `pages`."""
+        with self.lock, closing(self._db()) as db:
+            return [r[0] for r in db.execute("SELECT title FROM pages WHERE source = ? AND title != '' GROUP BY title ORDER BY min(at), min(key) LIMIT ?", (ident, most)).fetchall()]
+
     def put_page(self, ident: str, page: dict) -> None:
         row = [json.dumps(page.get("links") or []) if k == "links" else page.get(k) for k in _FIELDS]
         with self.lock, closing(self._db()) as db, db:

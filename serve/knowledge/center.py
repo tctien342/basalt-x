@@ -9,6 +9,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -19,6 +20,7 @@ from serve import blocks, github, prepare
 from serve.knowledge import dataset as ds
 from serve.knowledge import factblocks as fb
 from serve.knowledge import library
+from serve.knowledge import passages as ps
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
 from serve.knowledge import rerank
@@ -46,6 +48,7 @@ CHECKS_KEPT = 20
 CHECK_S, LOOK_S = 3600.0, 45.0
 TICK_S = 30.0
 SETTLE_S = 5.0                      # without a request, before passages are given vectors
+_MARKS = re.compile(r"[<>|\[\]{}()`*#;:\"\\]+")
 SAMPLED = 8                         # facts of a dataset that its page shows
 
 
@@ -397,6 +400,16 @@ class KnowledgeCenter:
         if runner._alive() or runner._gpu_locked() or os.path.exists(runner.quiet_flag):
             return "the cards are in use"
         return runner.why_busy(settle=SETTLE_S)
+
+    def told(self, doc: dict) -> str:
+        """What is in a source, for the model's prompt: its owner's words, else its subject, else the titles of its first pages. Those two may be a stranger's: short, and without signs of markup."""
+        plain = lambda text, most: " ".join(_MARKS.sub(" ", text).split())[:most].strip()
+        if doc.get("about"):
+            return doc["about"]
+        if (subject := plain(doc.get("subject") or "", 60)) and subject.lower() not in doc["name"].lower():
+            return subject
+        titles = [t for t in (plain(ps.bare(t), 40) for t in self.store.titles(doc["id"], 3)) if t]
+        return f"with the pages {', '.join(titles)}" if titles else ""
 
     def find(self, queries: list[str], sources: list[str], keep: int | None = None) -> tuple[list[dict], dict]:
         """(the passages for all of the queries together, {"how", "reranked", "rerank_ms"}): the best of each query in turn, `knowledge-candidates` of them, put in order by the engine when

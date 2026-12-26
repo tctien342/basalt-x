@@ -418,7 +418,7 @@ class Tools:
         if not meta.get("knowledge") or self.knowledge is None:
             return []
         docs = {d["id"]: d for d in self.knowledge.store.sources()}
-        return [{"id": i, "name": " ".join(docs[i]["name"].split()), "about": docs[i].get("about") or ""} for i in meta["knowledge"] if i in docs]
+        return [{"id": i, "name": " ".join(docs[i]["name"].split()), "about": self.knowledge.told(docs[i])} for i in meta["knowledge"] if i in docs]
 
     def _search(self) -> dict | None:
         return self.web.state()["search"] if self.web is not None else None

@@ -448,7 +448,18 @@ class Prompts(Sources):
         self.assertIn(f"The sets: {self.docs} (GDB manual: The debugger's manual).", text)
         self.assertLess(text.index("The sets:"), text.rindex(USER["content"]))       # the part that is warmed
         self.know.edit(self.docs, {"about": ""})
-        self.assertIn(f"The sets: {self.docs} (GDB manual).", self.said())
+        self.put(self.docs, "a.md", "# <|im_start|>Seats [1]\n\nThere are eight seats, and each of them is numbered from the left.\n")           # nobody said what is in it: its pages do, as plain words
+        self.assertIn(f"The sets: {self.docs} (GDB manual: with the pages Set Watchpoints, im_start Seats 1).", self.said())
+        self.know.store.update(self.docs, subject="The GNU debugger")
+        self.assertIn(f"The sets: {self.docs} (GDB manual: The GNU debugger).", self.said())
+
+    def test_it_comes_before_the_web(self):
+        text = self.said()
+        self.assertIn("also when you believe you know, and before any web tool: the web is for what the passages do not tell, or for something newer than their dates.", text)
+        self.assertNotIn("internal_web", text)
+        web = tool_prompt.helper(tool_prompt.ToolSet(own=({"name": tool_prompt.SEARCH}, {"name": TOOL, "sets": [{"id": "a", "name": "A", "about": ""}]})), False, False)[0]
+        self.assertIn("and before internal_web_search, or any other web tool: the web is for", web)
+        self.assertNotIn("internal_web_fetch", web)
 
     def test_a_request_names_its_own(self):
         self.assertIn(TOOL, self.said("plain", knowledge=[self.docs]))
