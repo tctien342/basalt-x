@@ -167,3 +167,25 @@ it("has one button towards a pack while nobody asked for one, and the steps afte
   expect(await screen.findByRole("button", { name: "Write learning text" })).toBeTruthy()
   expect(screen.queryByRole("button", { name: "Make a pack" })).toBeNull()
 })
+
+it("takes the wish for a pack back at once, and asks first when that ends work", async () => {
+  const back = [{ path: "/v1/knowledge/sources/gdb/edit", body: { wants_pack: false } }], stop = () => screen.findByRole("button", { name: "Stop making a pack" })
+  open("/models/knowledge/gdb", [source({ wants_pack: true })])
+  await click(await stop())
+  expect(writes).toEqual(back)
+  const plan = { seconds: null, why: null, job: { id: "j", state: "paused" } }
+  for (const [over, says] of [[{ pack: plan }, /The training of its pack is stopped and does not go on later/], [{ writing: { step: "facts", done: 1, total: 9, facts: 0 } }, /The writing of its learning text is stopped/]] as const) {
+    cleanup(); writes = []
+    open("/models/knowledge/gdb", [source({ wants_pack: true, ...over } as never)])
+    await waitFor(() => expect(screen.getAllByText(/On its way|Its text is being written/).length).toBeGreaterThan(0))
+    await click(await stop())
+    expect(writes).toEqual([])
+    expect(screen.getByText(says)).toBeTruthy()
+    await click(screen.getByRole("button", { name: "Stop it" }))
+    expect(writes).toEqual(back)
+  }
+  cleanup()
+  open("/models/knowledge/gdb", [source({ trainable: false, why_not: "x", wants_pack: false })])
+  await panel("Pack")
+  expect(screen.queryByRole("button", { name: /a pack/ })).toBeNull()
+})

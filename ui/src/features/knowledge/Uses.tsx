@@ -26,6 +26,9 @@ const heading = (icon: ReactNode, name: string) => <span className="flex items-c
 
 export function Uses({ source: s, packs, found, run, way }: { source: SourceDetail; packs?: PacksData; found?: [string, Pack]; run: Run; way: ReactNode }) {
   const state = indexText(s), by = s.looked_up_by ?? [], [writing, setWriting] = useState(false), [asking, setAsking] = useState(false), claude = s.origin_note === "claude", closed = onlyLookUp(s), unasked = !closed && noPack(s), made = packState(s)
+  // it also ends what is going on, and a training that is stopped does not go on later
+  const [stopping, setStopping] = useState(false), going = underWay(s) ? "The training of its pack is stopped and does not go on later." : s.writing ? "The writing of its learning text is stopped." : ""
+  const unwant = () => run("stop making a pack", () => api.knowledge.act(s.id, "edit", { wants_pack: false }), "Only looked up from now on")
   const note = (origin_note: "claude" | null) => run("change it", () => api.knowledge.act(s.id, "edit", { origin_note, ...(origin_note ? {} : { sure: true }) }), origin_note ? "Only for looking up from now on" : "Noted: no text by Claude is in it")
   return (
     <div className="mb-4 grid gap-4 lg:grid-cols-2">
@@ -44,15 +47,21 @@ export function Uses({ source: s, packs, found, run, way }: { source: SourceDeta
         {closed ? null : unasked ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-pretty text-fg-3">{PACK_COSTS}</p>
-            <Button onClick={() => void run("make a pack", () => api.knowledge.act(s.id, "edit", { wants_pack: true }), "The first step stands below")}>Make a pack</Button>
+            <Button onClick={() => void run("make a pack", () => api.knowledge.act(s.id, "edit", { wants_pack: true }), "The first step stands below")}>{found ? "Make a newer pack" : "Make a pack"}</Button>
           </div>
-        ) : <div className="-mb-4">{way}</div>}
+        ) : (
+          <div>
+            {way}
+            {s.wants_pack ? <Button size="sm" variant="ghost" className="-mt-2 -ml-2.5 text-fg-3" onClick={() => { if (going) setStopping(true); else void unwant() }}>Stop making a pack</Button> : <div className="-mb-4" />}
+          </div>
+        )}
         <label className="mt-auto flex items-start gap-3 border-t border-line pt-3">
           <Switch label="Text by Claude is in it" className="mt-0.5" checked={claude} onCheckedChange={(on) => { if (on) void note("claude"); else setAsking(true) }} />
           <span className="text-sm">Text by Claude is in it<span className="block text-pretty text-fg-3">{claude ? "It is looked up, and nothing is ever trained on it." : ONLY_LOOKED_UP}</span></span>
         </label>
       </Panel></Part>
       {writing ? <AboutDialog source={s} onClose={() => setWriting(false)} save={(about) => run("save it", () => api.knowledge.act(s.id, "edit", { about }), "Saved")} /> : null}
+      <Confirm open={stopping} onOpenChange={setStopping} title="Stop making a pack?" action="Stop it" description={`${going} The source can still be looked up${found ? ", and the pack that is there stays" : ""}.`} onConfirm={async () => { await unwant() }} />
       <Confirm open={asking} onOpenChange={setAsking} title="Is there no text by Claude in it?" action="There is none" description="Text by Claude must not become training text. Without this mark a pack can be trained on the source, so take it away only when you have looked."
         onConfirm={async () => { await note(null) }} />
     </div>
