@@ -1,10 +1,12 @@
 """Thinking templates: a reply's thinking led through a few headings, by request (`thinking_template`) or by alias
-(`defaults.thinking_template`); off by default. The model begins the first phase by itself, on the prompt of any other request: that
+(`defaults.thinking_template`); off by default. A list of 2 to 8 names in place of one lets the decision model pick one of them, or none,
+for each user message (serve/thinking_pick.py). The model begins the first phase by itself, on the prompt of any other request: that
 phase's heading is only its name (one put in there was taken for the start of a sample and answered with an invented problem). The
 server writes each later heading at a paragraph's end once the phase before has used its share of the target. It never cuts a
 paragraph, never closes the thinking of its own accord but for `total_cap` (a loop), and the model may close it at any time.
 
-A template is a file `<name>.json` in the folder beside the config (`path_of`), read again when it changes: {"title", "about", "target_tokens",
+A template is a file `<name>.json` in the folder beside the config (`path_of`), read again when it changes: {"title", "about" (when to use it: the
+decision model reads that), "target_tokens",
 "phases": [{"text", "share"}], "max_defers", "total_cap", "cap_grace"}. A reply keeps the template it began with. A broken file keeps its
 last good version and is named in `broken`. `free` is no template: nothing is done.
 
@@ -23,19 +25,28 @@ from pathlib import Path
 
 NAME = re.compile(r"[a-z0-9-]{1,40}")
 FREE = "free"
-PHASES, TEXT, TITLE, ABOUT = 6, 200, 80, 400        # the most phases; characters of a heading, a title and the line about it
+PHASES, TEXT, TITLE, ABOUT = 6, 200, 80, 400        # the most phases; characters of a heading, a title and the line that says when to use it
+AMONG = (2, 8)                                      # names in a list to pick from
 LIMITS = {"target_tokens": (1, 200_000), "max_defers": (0, 100), "total_cap": (100, 1_000_000), "cap_grace": (0, 100_000)}
 SAFETY = {"max_defers": 3, "total_cap": 16000, "cap_grace": 1000}
 CONTROL = re.compile(r"</?think>|</?tool_call>|</?tool_response>|<\|[^|<>\s]+\|>")
 KEPT = 200                                          # replies a template's median is made of
 HANDOVER = "Considering the limited time by the user, I have to give the solution based on the thinking directly now."
+# The last heading leads to the answer: one about verifying opened a phase without an end (10,454 tokens of a target of 1,500, 2026-12-26).
 SHIPPED = {
-    "fix-bug": {"title": "Fix a bug", "about": "From the symptom to the cause, the smallest fix and how to check it.", "target_tokens": 1500, "phases": [
+    "code": {"title": "Write code", "about": "Writing new code or changing existing code: a function, a script, a feature, a refactoring.", "target_tokens": 1200, "phases": [
+        {"text": "What the code must do, and what it must fit into:", "share": 0.25}, {"text": "Now the cases it has to handle:", "share": 0.25},
+        {"text": "Now the shape of the code to write in the answer:", "share": 0.50}]},
+    "fix-bug": {"title": "Fix a bug", "about": "Something in a program fails: an error, a crash or a wrong result, and the cause has to be found.", "target_tokens": 1500, "phases": [
         {"text": "Symptom:", "share": 0.10}, {"text": "Now the likely cause and the evidence for it:", "share": 0.45},
         {"text": "Now the smallest fix:", "share": 0.30}, {"text": "How to verify it:", "share": 0.15}]},
-    "agent-step": {"title": "One agent step", "about": "Where the work stands, then the next action.", "target_tokens": 400, "phases": [
+    "deep-analyze": {"title": "Deep analysis", "about": "A hard question without a ready answer: comparing options, finding out why something happens, judging a design or a plan.",
+                     "target_tokens": 2500, "phases": [
+        {"text": "What is really asked, and what the answer depends on:", "share": 0.20}, {"text": "Now the possible answers and what speaks for each:", "share": 0.40},
+        {"text": "Now what speaks against the strongest one:", "share": 0.25}, {"text": "The answer this leads to:", "share": 0.15}]},
+    "agent-step": {"title": "One agent step", "about": "An agent with tools in the middle of a longer task has to choose its next action.", "target_tokens": 400, "phases": [
         {"text": "Current state:", "share": 0.35}, {"text": "Next action and why:", "share": 0.65}]},
-    "chat": {"title": "Chat", "about": "What is asked, then the points of the answer.", "target_tokens": 500, "phases": [
+    "chat": {"title": "Chat", "about": "Small talk, a simple question, a translation or a short text: little thinking is needed.", "target_tokens": 500, "phases": [
         {"text": "What the user wants:", "share": 0.20}, {"text": "Now the key points:", "share": 0.80}]},
 }
 INSIDE = ("reasoning", "mini", "skill")              # the parser's states inside the thinking: a private call written there is no end of it
@@ -125,38 +136,52 @@ def parse(name, doc, updated: float = 0.0) -> Template:
 
 
 def alias_value(value) -> None:
-    """An alias's `defaults.thinking_template`: a name, or None or `free` for none; ValueError. Whether there is such a template is asked when it
-    is set (`known`): one that goes missing later must not keep the server from starting."""
-    if value is not None and (not isinstance(value, str) or not NAME.fullmatch(value)):
-        raise ValueError("thinking_template: the name of a template (serve/thinking_templates.py), or null")
+    """An alias's `defaults.thinking_template`: a name, a list of names to pick from, or None or `free` for none; ValueError. Whether there
+    are such templates is asked when it is set (`unknown`): one that goes missing later must not keep the server from starting."""
+    if isinstance(value, list):
+        names_of(value)
+    elif value is not None and (not isinstance(value, str) or not NAME.fullmatch(value)):
+        raise ValueError("thinking_template: the name of a template (serve/thinking_templates.py), a list of names to pick from, or null")
 
 
-def known(name) -> bool:
-    return name in (None, FREE) or (LIBRARY is not None and LIBRARY.get(name) is not None)
+def names_of(value: list) -> list[str]:
+    """A list of templates to pick from, checked; ValueError."""
+    if not AMONG[0] <= len(value) <= AMONG[1] or not all(isinstance(n, str) and NAME.fullmatch(n) for n in value) or len(set(value)) < len(value):
+        raise ValueError(f"thinking_template: a list to pick from has {AMONG[0]} to {AMONG[1]} different names of templates")
+    if FREE in value:
+        raise ValueError("thinking_template: free is not a template; no template can always be picked")
+    return value
 
 
-def resolve(asked, default=None) -> Template | None:
-    """The template of a request that asks for `asked` (a name, `free`, a whole template, None: the alias's `default`); ValueError."""
+def unknown(value) -> list[str]:
+    """The names in an alias's value that this server has no template for."""
+    return [n for n in (value if isinstance(value, list) else [value]) if n not in (None, FREE) and (LIBRARY is None or LIBRARY.get(n) is None)]
+
+
+def resolve(asked, default=None) -> "Template | tuple[Template, ...] | None":
+    """The template of a request that asks for `asked` (a name, `free`, a whole template, None: the alias's `default`), several for a list
+    of names, of which one or none will be picked; ValueError."""
     if asked is None:
         if default in (None, FREE):
             return None
-        found = LIBRARY.get(default) if LIBRARY is not None else None
-        if found is None:
-            print(f"[server] warning: the alias's thinking template {default!r} is not there: the reply thinks without one", flush=True)
-        return found
+        if gone := unknown(default):
+            print(f"[server] warning: the alias's thinking template {', '.join(gone)} is not there: "
+                  + ("the others are" if isinstance(default, list) else "the reply thinks without one"), flush=True)
+        if isinstance(default, list):
+            return tuple(t for n in default if (t := LIBRARY.get(n) if LIBRARY is not None else None) is not None) or None
+        return LIBRARY.get(default) if LIBRARY is not None else None
     if isinstance(asked, dict):
         try:
             return parse(asked.get("name") or "draft", asked)
         except TemplateError as e:
             raise TemplateError(e.field, f"thinking_template: {e}") from None
-    if not isinstance(asked, str):
-        raise ValueError("thinking_template: a name, \"free\" or a template")
+    if not isinstance(asked, (str, list)):
+        raise ValueError("thinking_template: a name, a list of names, \"free\" or a template")
     if asked == FREE:
         return None
-    found = LIBRARY.get(asked) if LIBRARY is not None else None
-    if found is None:
-        raise ValueError(f"thinking_template: no template {asked!r} on this server")
-    return found
+    if gone := unknown(names_of(asked) if isinstance(asked, list) else asked):
+        raise ValueError(f"thinking_template: no template {gone[0]!r} on this server")
+    return tuple(LIBRARY.get(n) for n in asked) if isinstance(asked, list) else LIBRARY.get(asked)
 
 
 def path_of(config: str | None) -> str | None:
@@ -278,14 +303,19 @@ SENTENCE = re.compile(r"(?<=[.!?])\s+")
 class ThinkingSteer:
     """One reply's way through a template. `feed` takes each thinking token the model wrote, in order, and returns (text to
     write now, whether to close the thinking), ("", False) for nothing. The caller answers with `wrote()` once the text stands in the
-    reply. `events` collects what happened, as the stream reports it."""
+    reply. `events` collects what happened, as the stream reports it.
+    With a `choice` (thinking_pick.Choice) `template` holds the candidates and which one leads is not known yet: the thinking is only
+    counted, and the engine holds where the shortest first phase could end. When the choice is there its template takes over in its first
+    phase, or none does; a thinking that ends before that has none."""
 
-    def __init__(self, template: Template):
-        self.template = template
-        self.texts = [t for t, _ in template.phases]
-        self.budgets = [template.target_tokens * s for _, s in template.phases]
+    def __init__(self, template: "Template | tuple[Template, ...]", choice=None):
+        self.choice, self.among, self.template = choice, template if choice is not None else (), None
+        self.texts, self.budgets, self.spent = [], [], []
         self.i = self.used = self.total = self.waited = 0       # the phase, its tokens, all tokens, the phase's defers
-        self.spent = [0] * len(self.texts)
+        self.pending = choice is not None
+        self.picked: dict | None = None                         # what the report says of the choice
+        if choice is None:
+            self._led_by(template)
         self.inserts = self.defers = self.selfs = self.answer = 0
         self.capped = self.done = False
         self.text, self.opened = "", 0                          # the thinking so far; where the last heading ends in it
@@ -299,9 +329,29 @@ class ThinkingSteer:
         out, self.events = self.events, []
         return out
 
+    def _led_by(self, template: Template) -> None:
+        self.template = template
+        self.texts = [t for t, _ in template.phases]
+        self.budgets = [template.target_tokens * s for _, s in template.phases]
+        self.spent = [self.total] + [0] * (len(self.texts) - 1)
+
     def start(self) -> None:
         """The thinking begins, in the model's own words: nothing is written."""
-        self._event("start", 0)
+        if self.template is not None:
+            self._event("start", 0)
+
+    def look(self) -> None:
+        """Take the choice over once it is there."""
+        if self.pending and self.choice.settled.is_set():
+            self._settle(self.choice.row())
+
+    def _settle(self, picked: dict) -> None:
+        self.pending, self.picked = False, {"from": [t.name for t in self.among], **picked}
+        name = picked["name"]
+        self._event("pick", 0, name=name, p=picked["p"], why=picked["why"])
+        if (template := next((t for t in self.among if t.name == name), None)) is not None:
+            self._led_by(template)
+            self.start()
 
     def _why_wait(self) -> str:
         last = self.text.rstrip().rsplit("\n", 1)[-1]
@@ -310,6 +360,7 @@ class ThinkingSteer:
 
     def token(self, piece: str, before: str, after: str) -> None:
         """One token the model wrote, with the parser's state before and after it."""
+        self.look()
         if after not in INSIDE and not self.done:
             self.close()
         elif before == after == "reasoning":
@@ -323,8 +374,10 @@ class ThinkingSteer:
         self.text += piece
         self.used += 1
         self.total += 1
-        self.spent[self.i] += 1
         t = self.template
+        if t is None:
+            return "", False
+        self.spent[self.i] += 1
         at_break = self.text.endswith("\n\n") and self.text.count("```") % 2 == 0
         if self.total >= t.total_cap and (at_break or self.total >= t.total_cap + t.cap_grace):
             self.asked = (("" if self.text.endswith("\n\n") else "\n\n") + HANDOVER, True)
@@ -378,25 +431,36 @@ class ThinkingSteer:
     def close(self) -> None:
         """The thinking ended, whoever ended it."""
         if not self.done:
+            self.look()
+            if self.pending:
+                self._settle({**self.choice.row(), "name": None, "why": "late"})
             self.done, self.asked = True, None
-            self._event("done", self.i, used=self.used)
+            if self.template is not None:
+                self._event("done", self.i, used=self.used)
 
     def room(self) -> int | None:
         """The most tokens the thinking may still get before it is closed; None when it is over."""
-        return None if self.done else max(1, self.template.total_cap + self.template.cap_grace - self.total)
+        return None if self.done or self.template is None else max(1, self.template.total_cap + self.template.cap_grace - self.total)
 
     def hold(self) -> tuple[int, int] | None:
         """For the engine's `think_hold`: (from which of the next tokens on a paragraph's end matters, what the text so far leaves open:
         1 a code block, 2 a line break at its end); None when none matters any more."""
-        if self.done:
+        self.look()
+        if self.done or (self.template is None and not self.pending):
             return None
+        if self.pending:
+            after = math.ceil(min(t.target_tokens * t.phases[0][1] if len(t.phases) > 1 else t.total_cap for t in self.among)) - self.total
+            return max(1, after), self._open()
         after = self.template.total_cap - self.total
         if self.i + 1 < len(self.texts):
             after = min(after, math.ceil(self.budgets[self.i] - self.used))
-        return max(1, after), self.text.count("```") % 2 | (2 if self.text.endswith("\n") else 0)
+        return max(1, after), self._open()
+
+    def _open(self) -> int:
+        return self.text.count("```") % 2 | (2 if self.text.endswith("\n") else 0)
 
     def report(self) -> dict:
-        """The reply's account, for its last chunk and the request log."""
-        return {"name": self.template.name, "phases": [{"text": t, "budget": round(b), "tokens": n} for t, b, n in zip(self.texts, self.budgets, self.spent)],
+        """The reply's account, for its last chunk and the request log. `picked`: only when it was picked from a list."""
+        return {"name": self.template.name if self.template is not None else None, **({"picked": self.picked} if self.picked else {}), "phases": [{"text": t, "budget": round(b), "tokens": n} for t, b, n in zip(self.texts, self.budgets, self.spent)],
                 "inserts": self.inserts, "defers": self.defers, "self": self.selfs, "capped": self.capped,
                 "thinking_tokens": self.total, "answer_tokens": self.answer}

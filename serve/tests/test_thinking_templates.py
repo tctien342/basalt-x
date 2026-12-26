@@ -93,7 +93,7 @@ class Files(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "t"
 
     def test_a_new_folder_has_the_shipped_ones_and_an_emptied_one_stays_empty(self):
-        self.assertEqual([r["name"] for r in tt.Library(str(self.folder)).rows({})[0]], ["agent-step", "chat", "fix-bug"])
+        self.assertEqual([r["name"] for r in tt.Library(str(self.folder)).rows({})[0]], ["agent-step", "chat", "code", "deep-analyze", "fix-bug"])
         for f in self.folder.iterdir():
             f.unlink()
         self.assertEqual(tt.Library(str(self.folder)).rows({})[0], [])
@@ -328,7 +328,7 @@ class Led(Base):
         self.assertTrue(engine.tok.decode(engine.requests[1][0]).endswith("<think>\nI read all of it now, line by line, once.\n\nThen decide.\n"))
         line = PromptText(engine.tok, "x" + svc.dialect.gen_prompt + "[context 50%]\n")
         for prepared, led in (({"ctx_line": "[context 50%]"}, True), ({}, False)):          # without the line it does not end where the thinking opens
-            svc._lead(line, prepared, template())
+            svc._lead(line, prepared, template(), USER)
             self.assertEqual("steer" in prepared, led)
 
     def test_the_wire_key(self):
@@ -353,7 +353,7 @@ class Http(Base):
         status, body = self.ask(httpd, "GET", "/v1/thinking/templates")
         listed = json.loads(body)
         self.assertEqual((status, listed["supported"], listed["handover"]), (200, True, tt.HANDOVER))
-        self.assertEqual([t["name"] for t in listed["templates"]], ["agent-step", "chat", "fix-bug", "two"])
+        self.assertEqual([t["name"] for t in listed["templates"]], ["agent-step", "chat", "code", "deep-analyze", "fix-bug", "two"])
         status, body = self.ask(httpd, "PUT", "/v1/thinking/templates/new", TWO)
         self.assertEqual((status, json.loads(body)["max_defers"]), (200, 3))
         status, body = self.ask(httpd, "PUT", "/v1/thinking/templates/new", {**TWO, "phases": [{"text": "x", "share": 2}]})

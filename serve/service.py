@@ -89,7 +89,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             sampling = {**(sampling or {}), GRAMMAR_KEY: dict(
                 spec if isinstance(spec, dict) else {"kind": "text", "calls": bool(tools)}, think=False)}
         prepared = self.request_ctx.__dict__.pop("prepared", {})
-        steer = prepared.get("steer")                   # a thinking template leads this reply (serve/thinking_templates.py)
+        steer = prepared.get("steer")                   # a thinking template leads this reply (serve/thinking_templates.py), or one that is picked meanwhile
         prompt0 = ids                                   # the prompt as prepared: its token count anchors the context milestone
         max_thinking = thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText))
         budget = self.reasoning_budget(sampling) if thinking else None
@@ -404,6 +404,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             # a held-back tool argument can leave the stream silent for long: ping after a quiet spell
                             last_out = time.monotonic()
                             for t in gen:
+                                if steer is not None and steer.pending and "admitted" in stamps:
+                                    steer.choice.begin(self)    # not before: a prompt that comes to the engine behind a decision waits for it
                                 if isinstance(ids, PromptText) and ids.n is not None and not pt_settled:
                                     pt_settled = True
                                     max_new, cap, budget, budget_ready = self._settle_text_cap(
@@ -924,9 +926,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             for mark in steer.take():
                 yield "steer", mark
             done["thinking_template"] = report = steer.report()
-            if finish not in ("cancel", "error") and thinking_templates.LIBRARY is not None:
+            if steer.template is not None and finish not in ("cancel", "error") and thinking_templates.LIBRARY is not None:
                 thinking_templates.LIBRARY.replied(steer.template, report)
-            print(f"[server] thinking template {report['name']}: {report['thinking_tokens']} tokens, phases " + "/".join(str(p["tokens"]) for p in report["phases"])
+            print(f"[server] thinking template {report['name'] or 'none'}: {report['thinking_tokens']} tokens, phases " + "/".join(str(p["tokens"]) for p in report["phases"])
                   + f", {report['inserts']} inserted, {report['defers']} put off" + (", stopped at its limit" if report["capped"] else ""), flush=True)
         if guard_terminated:
             done["loop_guard"] = "terminated"

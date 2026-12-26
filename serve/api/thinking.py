@@ -3,14 +3,16 @@
 
     GET    /v1/thinking/templates         {templates: [template + updated, used_by, stats], broken: [{file, why}], handover, supported}
     PUT    /v1/thinking/templates/<name>  the template without its name -> the template; 400 {"error": {message, field}}
-    DELETE /v1/thinking/templates/<name>  {deleted: true}; 404; 409 with `used_by` while an alias has it as its default
+    DELETE /v1/thinking/templates/<name>  {deleted: true}; 404; 409 with `used_by` while an alias has it as its default or in its list
+    POST   /v1/thinking/pick              {message | messages, templates: [names] | alias}: which one would be picked, without a reply ->
+                                          {name, p, probabilities, ms, model, why, sure} (serve/thinking_pick.py); 503 while the engine is not loaded
 
 `stats` counts the replies since the server started. `supported`: this model's thinking can be led."""
 from __future__ import annotations
 
 import re
 
-from serve import thinking_templates
+from serve import thinking_pick, thinking_templates
 from serve.api.train import _error
 
 PREFIX = "/v1/thinking"
@@ -23,13 +25,14 @@ def owns(path: str) -> bool:
 
 
 def used_by(svc) -> dict[str, list[str]]:
-    """{template: the aliases that have it as their default}."""
+    """{template: the aliases that have it as their default or in their list}."""
     library = getattr(svc, "lora_library", None)
     said = {n: a.get("defaults") or {} for n, a in library.registry()["aliases"].items()} if library is not None \
         else {n: dict(v.defaults) for n, v in svc.variants().items() if not n.endswith(":looped")}
     out: dict[str, list[str]] = {}
     for alias, defaults in said.items():
-        if name := defaults.get("thinking_template"):
+        value = defaults.get("thinking_template")
+        for name in value if isinstance(value, list) else [value] if value else ():
             out.setdefault(name, []).append(alias)
     return out
 
@@ -43,7 +46,39 @@ def get(svc, path: str) -> tuple[int, dict]:
                  "supported": library is not None and bool(svc.dialect.gen_prompt)}
 
 
+def pick(svc, req: dict) -> tuple[int, dict]:
+    messages, names = req.get("messages"), req.get("templates")
+    if messages is None and isinstance(req.get("message"), str):
+        messages = [{"role": "user", "content": req["message"]}]
+    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+        return _error(400, "message: text, or messages: a list as a chat request has them")
+    if names is None and req.get("alias") is not None:
+        variant = svc.variants().get(req["alias"]) if isinstance(req["alias"], str) else None
+        if variant is None:
+            return _error(400, f"alias: no alias {req['alias']!r} on this server")
+        names = dict(variant.defaults).get("thinking_template")
+        if not isinstance(names, list):
+            return _error(400, f"alias: {req['alias']} has no list of thinking templates to pick from")
+    if not isinstance(names, list):
+        return _error(400, "templates: a list of names, or alias: one that has such a list")
+    try:
+        templates = thinking_templates.resolve(names)
+    except ValueError as e:
+        return _error(400, str(e))
+    if not svc.loaded():
+        return _error(503, "the engine is not loaded; send a message first")
+    talk = thinking_pick.talk_of(messages)
+    if not talk:
+        return _error(400, "message: the user says nothing in it")
+    choice = thinking_pick.Choice(talk, templates)
+    choice.begin(svc)
+    choice.settled.wait()                               # it always comes: thinking_pick.WAIT_S
+    return 200, {**choice.row(), "sure": thinking_pick.SURE}
+
+
 def change(svc, method: str, path: str, req: dict) -> tuple[int, dict]:
+    if method == "POST" and path == PREFIX + "/pick":
+        return pick(svc, req)
     library, m = thinking_templates.LIBRARY, ONE.fullmatch(path)
     if m is None or library is None or method not in ("PUT", "DELETE"):
         return _error(404, "not found")

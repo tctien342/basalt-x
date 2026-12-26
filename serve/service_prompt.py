@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import mini_batch, thinking_templates, tool_prompt
+from serve import mini_batch, thinking_pick, thinking_templates, tool_prompt
 from serve import skills as skills_mod
 from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
@@ -422,7 +422,7 @@ class ServicePrompt:
         return max_new if isinstance(prompt, PromptText) else min(max_new, max(1, self.request_context() - CTX_SLACK - len(prompt)))
 
     def thinking_template(self, req: dict):
-        """The template (serve/thinking_templates.py) that leads this request's thinking, or None: its `thinking_template`, also inside
+        """The template (serve/thinking_templates.py) that leads this request's thinking, several to pick from, or None: its `thinking_template`, also inside
         `chat_template_kwargs`, else its alias's. ValueError for one that is not there or not right. Resolved once, so an
         edit of the file does not reach a reply that runs."""
         inner = req.get("chat_template_kwargs")
@@ -436,9 +436,9 @@ class ServicePrompt:
             return None
         return found
 
-    def _lead(self, prompt, prepared, template) -> None:
+    def _lead(self, prompt, prepared, template, messages) -> None:
         """Puts the reply's steer in prepared["steer"] when the prompt ends where the thinking starts (behind a context line); the
-        prompt stays as it is."""
+        prompt stays as it is. Of several templates one is picked by `messages`, the client's own, once the reply is on its way."""
         line = prepared.get("ctx_line")
         before = line + "\n" if line else ""
         if isinstance(prompt, PromptText):
@@ -446,8 +446,9 @@ class ServicePrompt:
         else:
             end = self.tok.encode(self.dialect.gen_prompt, parse_special=True) + (self.tok.encode(before, parse_special=False) if before else [])
             opens = len(prompt) > len(end) and list(prompt[-len(end):]) == list(end)
-        if opens:
-            prepared["steer"] = steer = thinking_templates.ThinkingSteer(template)
+        choice = thinking_pick.choice_of(messages, template) if opens and isinstance(template, tuple) else None
+        if opens and (choice is not None or not isinstance(template, tuple)):
+            prepared["steer"] = steer = thinking_templates.ThinkingSteer(template, choice)
             steer.start()
 
     def _context_anchor(self, prompt, prepared) -> None:
@@ -631,9 +632,10 @@ class ServicePrompt:
         request of serve/warm.py: "own" reads the server's own part ahead (no data notes, the mark at that part's end), "client"
         the system turn of a client (the notes of a new conversation, no row for it). `prefs` (takes_notes): without the
         mini tools, for a reply that does not think, the owner's preferences still stand at the end of the system turn. `template`
-        (thinking_template): what leads the thinking, if the reply thinks."""
+        (thinking_template): what leads the thinking, or what it is picked from, if the reply thinks."""
         self.embeddings.path = self.embeddings.pictures = None
         self.request_ctx.__dict__.pop("prepared", None)
+        sent = messages
         kwargs = self.thinking_kwargs(kwargs)
         effective = self.minimal_off(kwargs)
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
@@ -692,7 +694,7 @@ class ServicePrompt:
                 if longer is not result[0]:
                     result = (longer, result[1], self._room_after(longer, result[2]))
             if template is not None and result[1]:
-                self._lead(result[0], prepared, template)
+                self._lead(result[0], prepared, template, sent)
             self.request_ctx.prepared = prepared
             return result
         except BaseException:

@@ -563,8 +563,8 @@ def unmark_think_literals(prompt: str, tags: dict[str, str] = LITERAL_TAGS) -> t
 
 def _late_system_to_user(messages: list[dict]) -> list[dict]:
     """Turn system messages after the first into user messages in place; the template allows system only first,
-    and merging would change the prompt start and lose the cache."""
-    return [dict(m, role="user") if m.get("role") == "system" and i > 0 else m for i, m in enumerate(messages)]
+    and merging would change the prompt start and lose the cache. `late_system` says that these are not the user's words."""
+    return [dict(m, role="user", late_system=True) if m.get("role") == "system" and i > 0 else m for i, m in enumerate(messages)]
 
 
 def _object_list(value, name: str) -> list[dict]:
