@@ -3,7 +3,8 @@ each passage begins and ends (passages.py), its words (FTS5 without the text), a
 The texts stay the store's: there is no second copy of a document.
 
 A source is indexed at its newest version by a thread of its own: a page that is the same is left alone, a new or changed one is cut anew, one that is gone
-leaves. Words are found from then on; the vectors come after, GROUP texts a call, and only while `busy()` says that nothing else wants the engine."""
+leaves. Words are found from then on; the vectors come after, GROUP texts a call, and only while `busy()` says that nothing else wants the engine. `now` says which
+source has its turn and how far it is, for whoever shows it: it is only written here, and reading it asks nothing."""
 from __future__ import annotations
 
 import datetime as dt
@@ -29,6 +30,7 @@ SENSIBLE = 946684800.0      # the year 2000
 TICK_S, RETRY_S = 30.0, 60.0
 GROUP = 8                   # passages of one call: a request that comes just then waits for the call (README)
 BUSY_S = 2.0                # until the engine is asked for again when something else had it
+PACED = 12                  # calls behind the pace that is shown
 READ = 1000                 # characters of a passage behind its vector, title and headings among them: the engine reads 256 tokens of a text
 _WORD = re.compile(r"\w+")
 _SCHEMA = """
@@ -83,6 +85,8 @@ class Index:
         self.lock = threading.RLock()                   # one writer at a time
         self.wake, self.closed, self.asked = threading.Event(), threading.Event(), deque()
         self.building: str | None = None
+        self.now: dict | None = None                    # the vectors under way: {"source", "name", "done", "total", "per_s", "waits": why they rest, or None}; replaced, never changed
+        self.pace: deque = deque(maxlen=PACED)          # (when a call ended, passages it gave), without a rest between them
         self.failed: dict[str, float] = {}              # {source: when it may be tried again}
         self.thread = threading.Thread(target=self._run, name="knowledge-index", daemon=True)
         with self.lock, closing(self._db()) as db:
@@ -125,6 +129,7 @@ class Index:
                 return
             if doc["version"] and had.get(ident) != doc["version"] and self.failed.get(ident, 0) <= self.clock():
                 self.building = ident
+                self._rests("another source is being divided into passages")
                 try:
                     self.build(ident)
                     self.failed.pop(ident, None)
@@ -145,8 +150,11 @@ class Index:
                 rows = db.execute("SELECT * FROM passages WHERE vec NOT IN (SELECT key FROM vectors WHERE model = ?) LIMIT ?", (self.model or "", many)).fetchall()
             rows = list({r["vec"]: r for r in rows}.values())          # (the same text on two pages has one vector)
             if not rows:
+                self.now = None
                 return False
-            if self.busy():
+            why = self.busy()
+            self._turn(rows[0]["source"], why)
+            if why:
                 return True
             try:
                 said = [r["lead"] + self.store.text(r["source"], r["sha"])[r["start"]:r["stop"]] for r in rows]
@@ -163,12 +171,29 @@ class Index:
                 print(f"[server] knowledge: {rows[0]['source']}: no vector for a passage: {str(exc)[:120]}", flush=True)
             except Exception as exc:                    # noqa: BLE001 - the engine went away
                 print(f"[server] knowledge: vectors wait: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
+                self._rests("the engine gave none just now")
                 self.wake.wait(RETRY_S)
                 return True
             self.model, many = model, min(GROUP, 2 * many)
             with self.lock, closing(self._db()) as db, db:
                 db.executemany("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)", [(r["vec"], model, v) for r, v in zip(rows, got)])
+            self.pace.append((time.monotonic(), len(rows)))
         return self.embed is not None
+
+    def _turn(self, ident: str, waits: str | None) -> None:
+        """Notes for `now` that this source has its turn. The pace is that of the last calls, and stays as it was while they rest."""
+        with closing(self._db()) as db:
+            total, left = db.execute("SELECT count(*), coalesce(sum(vec NOT IN (SELECT key FROM vectors WHERE model = ?)), 0) FROM passages WHERE source = ?", (self.model or "", ident)).fetchone()
+        was, paced = self.now, list(self.pace)
+        per_s = round(sum(n for _, n in paced[1:]) / (paced[-1][0] - paced[0][0]), 1) if len(paced) > 2 and paced[-1][0] > paced[0][0] else was and was["per_s"]
+        if waits:
+            self.pace.clear()
+        self.now = {"source": ident, "name": (self.store.get(ident) or {}).get("name") or ident, "done": total - left, "total": total, "per_s": per_s, "waits": waits}
+
+    def _rests(self, why: str) -> None:
+        self.pace.clear()
+        if self.now:
+            self.now = {**self.now, "waits": why}
 
     def build(self, ident: str) -> None:
         doc = self.store.get(ident)
@@ -227,17 +252,20 @@ class Index:
         self.matrix.pop(ident, None)
 
     def states(self) -> dict[str, dict]:
-        """{source: {"state", "passages", "at", "error"}} of every source."""
+        """{source: {"state", "passages", "vectors", "at", "error", "making"}} of every source. `making`: None once no passage waits for a vector, else {"left", "per_s", "waits", "next": another source goes first}."""
         with closing(self._db()) as db:
             rows = {r["id"]: r for r in db.execute("SELECT * FROM sources")}
             count = dict(db.execute("SELECT source, count(*) FROM passages GROUP BY source").fetchall())
             vectors = dict(db.execute(f"SELECT source, count(*) FROM {_HAS} GROUP BY source", (self.model or "",)).fetchall())
+            left = dict(db.execute("SELECT source, count(*) FROM passages WHERE vec NOT IN (SELECT key FROM vectors WHERE model = ?) GROUP BY source", (self.model or "",)).fetchall()) if self.embed else {}
+        now = self.now or {"source": None, "per_s": None, "waits": None}
         out = {}
         for doc in self.store.sources():
             ident, r = doc["id"], rows.get(doc["id"])
             ready = r is not None and r["error"] is None and r["v"] == doc["version"]
             out[ident] = {"state": "none" if not doc["version"] else "ready" if ready else "failed" if r is not None and r["error"] and self.building != ident else "building",
-                          "passages": count.get(ident, 0), "vectors": vectors.get(ident, 0), "at": r["at"] if r is not None else None, "error": r["error"] if r is not None else None}
+                          "passages": count.get(ident, 0), "vectors": vectors.get(ident, 0), "at": r["at"] if r is not None else None, "error": r["error"] if r is not None else None,
+                          "making": {"left": left[ident], "per_s": now["per_s"], "waits": now["waits"], "next": now["source"] not in (None, ident)} if left.get(ident) else None}
         return out
 
     # -- reading --

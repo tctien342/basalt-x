@@ -1,8 +1,10 @@
 /** What the 3D picture shows, worked out from one engine frame. */
 import { readSpeed, type Frame } from "@/app/engine"
 import { copiesASecond } from "@/lib/copies"
+import { indexing } from "@/lib/indexing"
 import { computes, type JobDetail, type Overview, type Runner, type Summary } from "@/features/train/domain"
 import type { Stream } from "./scene"
+import { SHEETS, type Indexed } from "./sheets"
 import { copyLayers, type Copies } from "./shell"
 import type { Training, TrainingMode } from "./training"
 
@@ -99,6 +101,12 @@ export function training(show: Show | null, trainer?: JobDetail["trainer"]): Tra
 export function tableRows(f: Frame): { filled: number; ssd: number } | null {
   const t = f.table_rows
   return t && t.room > 0 ? { filled: Math.min(1, t.held / t.room), ssd: t.ssd_share ?? 0 } : null
+}
+
+/** The search vectors that are made this moment, for the picture. Until the pace is known a group comes every two seconds; an engine that does not say how deep it computes is taken to use all layers. */
+export function indexed(f: Frame): Indexed | null {
+  const x = indexing(f)
+  return x && { done: Math.min(1, x.done / x.total), pace: (x.per_s ?? SHEETS.each / 2) / SHEETS.each, depth: x.layers && x.layers[1] > 0 ? x.layers[0] / x.layers[1] : 1 }
 }
 
 /**

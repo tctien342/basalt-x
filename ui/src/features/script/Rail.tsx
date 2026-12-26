@@ -12,7 +12,7 @@ export interface Stop { id: string; name: string; note: string; tone: Tone; live
 /** `add(n)`: a block after stop n. */
 interface Props { stops: Stop[]; at: string; pick(id: string): void; add?(n: number): void; adding?: number | null; label: string }
 
-export const DOT: Record<Tone, string> = { neutral: "border-line-strong bg-surface", ember: "border-ember bg-ember", read: "border-read bg-read", ok: "border-ok bg-ok", warn: "border-warn bg-warn", err: "border-err bg-err" }
+export const DOT: Record<Tone, string> = { neutral: "border-line-strong bg-surface", ember: "border-ember bg-ember", read: "border-read bg-read", index: "border-fg bg-fg", ok: "border-ok bg-ok", warn: "border-warn bg-warn", err: "border-err bg-err" }
 
 /** How wide the band is behind a stop from which `out` go on, when at most `most` do. */
 export const wide = (out: number | undefined, most: number) => (out === undefined ? 2 : out ? 3 + 17 * Math.sqrt(out / most) : 1)

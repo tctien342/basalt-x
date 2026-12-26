@@ -1,14 +1,16 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
+import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Status } from "@/components/ui/badge"
+import { useIndexing } from "@/app/engine"
 import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import type { AliasRow } from "@/features/models/domain"
-import { canLookUp } from "./lookUp"
+import { canLookUp, makingOf, type Making } from "./lookUp"
 import { stateText, type Overview, type Source, type SourceDetail } from "./domain"
 
 const busy = (s: Source) => s.state !== "idle" || !!s.writing || s.index?.state === "building"
@@ -41,6 +43,24 @@ export function useSource(id: string) {
 export function SourceState({ source, className }: { source: Source; className?: string }) {
   const { text, tone, live } = stateText(source)
   return <Status tone={tone} live={live} className={className}>{text}</Status>
+}
+
+/** The vectors of a source under way. Its figures move with the engine's frames; when a source is done or another has its turn, the sources are asked for once more. */
+export function useMaking(source: Source, refresh?: () => void): Making | null {
+  const now = useIndexing(), turn = now?.source ?? "", was = useRef(turn), again = useRef(refresh)
+  useEffect(() => { again.current = refresh })
+  useEffect(() => { if (was.current !== turn && (was.current === source.id || turn === source.id)) again.current?.(); was.current = turn }, [turn, source.id])
+  return makingOf(source.index, source.id, now)
+}
+
+/** How far the reading or the indexing of a source is, as a line on the edge of what is about it: it takes no room, so nothing moves when it comes or goes. */
+export function EdgeBar({ source: s, making, className }: { source: Source; making: Making | null; className?: string }) {
+  const read = s.state === "checking" && s.progress?.total ? s.progress : null, share = read ? read.done / read.total : making?.share ?? 0
+  return (
+    <span aria-hidden="true" className={cn("pointer-events-none absolute inset-x-0 h-0.5 overflow-hidden transition-opacity duration-500", read || making ? "opacity-100" : "opacity-0", className)}>
+      <i className={cn("block h-full origin-left transition-transform duration-1000 ease-linear", read ? "bg-read" : making?.live ? "bg-fg-2" : "bg-fg-3")} style={{ transform: `scaleX(${Math.round(share * 1000) / 1000})` }} />
+    </span>
+  )
 }
 
 /** Runs one change, says when it failed and reads again. Returns whether it worked. */

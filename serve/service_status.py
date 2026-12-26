@@ -252,6 +252,16 @@ class ServiceStatus:
                 "phase": s.get("phase") if busy else None,
                 "prefill_tok_s_mean": getattr(self.engine, "prefill_tok_s_mean", None) if busy else None}
 
+    def indexing(self) -> dict | None:
+        """The search vectors under way (serve/knowledge/index.py, `now`) with `layers`: up to which layer the engine computes for one, and how many it has. None: there are none to make.
+        No request and no slot: the engine is as idle as before to all that asks."""
+        now = self.knowledge.index.now if self.knowledge is not None else None
+        if now is None:
+            return None
+        from serve.knowledge.center import VECTOR_LAYER
+        info = getattr(self.engine, "embed_info", lambda: None)()
+        return {**now, "layers": [VECTOR_LAYER, info["layers"]] if info else None}
+
     def metrics(self, include_slots: bool = False) -> dict:
         """GET /metrics: engine facts, live state, recent requests, hardware and speed history."""
         account = self.accounting
@@ -266,7 +276,7 @@ class ServiceStatus:
         rows, queue = self.slot_table()
         info = dict(getattr(self.engine, "info", {}) or {})
         live = {**run, "load": self.load_progress(), "queued": slots["queue_depth"] - slots["aside"], "slots": slots, "queue": queue,
-                "kv": self.kv_cells(rows, info),
+                "kv": self.kv_cells(rows, info), "indexing": self.indexing(),
                 # the batch scheduler's slots preempted now (its INFO running= line); None when it never said
                 "preempted": int(info["preempted"]) if isinstance(info.get("preempted"), int) else None}
         experts_total = info.get("spill_total")          # every routed (layer, expert) pair, on the SSD or not

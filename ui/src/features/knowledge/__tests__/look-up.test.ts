@@ -1,7 +1,7 @@
 /** Looking up without React: found words, the piece that is shown, pieces of a page, and a call of the model in its thinking. */
 import { describe, expect, it } from "bun:test"
 
-import { apart, excerpt, indexText, lookedUp, lookedUpText, marked, plain, unheaded, wordsOf } from "../lookUp"
+import { apart, excerpt, indexText, lookedUp, lookedUpText, makingOf, marked, plain, unheaded, wordsOf } from "../lookUp"
 
 const marks = (text: string, query: string) => marked(text, wordsOf(query)).filter((p) => p.found).map((p) => p.text)
 
@@ -77,4 +77,23 @@ it("a heading that stands over a passage is not said again in its text", () => {
   expect(unheaded("## `set` (2025)\n\nThe text.", "Watch > set (2025)")).toBe("The text.")
   expect(unheaded("## Other\n\nThe text.", "Watch")).toBe("## Other\n\nThe text.")
   expect([unheaded("## Watch", "Watch"), unheaded("No heading", "Watch")]).toEqual(["## Watch", "No heading"])
+})
+
+describe("search vectors that are made", () => {
+  const x = { state: "ready" as const, passages: 4823, vectors: 2136, at: 1, error: null, making: { left: 2687, per_s: 12, waits: null, next: false } }
+  const live = { source: "nextjs", name: "nextjs.org", done: 2200, total: 4823, per_s: 12, waits: null, layers: null }
+  it("say how far, how fast and how long still, and the frames of the engine go before the list", () => {
+    expect(makingOf(x, "nextjs")).toMatchObject({ far: "2,136 of 4,823", pace: "12 a second, about 4 min left", word: "Indexing", live: true })
+    expect(makingOf(x, "nextjs", live)).toMatchObject({ done: 2200, word: "Indexing" })
+    expect(makingOf({ ...x, making: null }, "nextjs", live)).toBeNull()
+  })
+  it("wait for a request, for the cards, or for another source", () => {
+    expect(makingOf(x, "nextjs", { ...live, waits: "a request is running" })).toMatchObject({ word: "Waits for the engine", why: "", pace: "", live: false })
+    expect(makingOf(x, "nextjs", { ...live, waits: "the cards are in use" })).toMatchObject({ why: "the cards are in use" })
+    expect(makingOf(x, "gpui", live)).toMatchObject({ word: "Next to be indexed", done: 2136 })
+  })
+  it("keep saying that the words find everything from the first moment", () => {
+    expect(indexText({ state: "idle", index: x })).toMatchObject({ text: "Indexing", ready: true, note: "4,823 passages, found by their words from the first moment." })
+    expect(indexText({ state: "idle", index: { ...x, vectors: 4823, making: null } })).toMatchObject({ text: "Ready", ready: true })
+  })
 })

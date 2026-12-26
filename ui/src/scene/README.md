@@ -17,5 +17,10 @@ the light these bring to the blocks (`light`); `scene.ts` draws its far half bef
 - Made up: the place on its ring a wave leaves from.
 - With reduced motion the shell stands still and has no waves, only the brighter layers. Preview: `dev/show.html?play=chat&copies=grow`, and `play=idle&copies=busy` for the waves without the slots.
 
+Search vectors that are made while nobody asks (`SceneData.index`, from `indexed` in `feed.ts`): `sheets.ts` works out without WebGL which groups are under way, how far the ring is filled and which blocks light up; the shaders place a sheet and a point from its age alone.
+- Measured (`live.indexing`): how many passages of the source have theirs (the lit part of the ring), how many get one a second (how often a group of eight comes, at most 1.5 a second), and how many layers are computed (where the sheets end; the blocks behind rest).
+- Made up: the way a sheet flies, its lines, and its place in the ring.
+- A request takes it away in under half a second, and without it nothing is drawn or worked out. With reduced motion it is one picture that stands. Preview: `dev/show.html?play=idle&index=45`.
+
 What a slot at work shows of its experts and adapters (`Stream.keep`, `fan`, `loras`): blocks it may not pick stay dark and strands that would go there end at the mouth; a light goes through the layers when the number changes;
 a fan from above for a word that uses as many experts as it needs; a braid with LoRA adapters, one thread for the slot and one for each. The numbers are the server's (`SlotRow.experts`, `loras`); which block is meant is made up. Preview: `dev/show.html?play=experts`.

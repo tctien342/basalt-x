@@ -15,8 +15,8 @@ import type { NightWindow } from "@/features/train/domain"
 import type { Show } from "@/scene/feed"
 import { acts, trainingNow } from "./readings"
 
-const TEXT: Record<Tone, string> = { neutral: "text-fg-2", ok: "text-ok", warn: "text-warn", err: "text-err", ember: "text-ember", read: "text-read" }
-const EDGE: Record<Tone, string> = { neutral: "var(--fg-3)", ok: "var(--ok)", warn: "var(--warn)", err: "var(--err)", ember: "var(--ember)", read: "var(--read)" }
+const TEXT: Record<Tone, string> = { neutral: "text-fg-2", ok: "text-ok", warn: "text-warn", err: "text-err", ember: "text-ember", read: "text-read", index: "text-fg" }
+const EDGE: Record<Tone, string> = { neutral: "var(--fg-3)", ok: "var(--ok)", warn: "var(--warn)", err: "var(--err)", ember: "var(--ember)", read: "var(--read)", index: "var(--fg)" }
 
 export function StatusPanel({ frame, show, night, className }: { frame: Frame; show?: Show | null; night?: NightWindow; className?: string }) {
   const train = show ? trainingNow(show, frame, night) : null, now = train?.alone ? [train] : acts(frame), box = useRef<HTMLCanvasElement>(null), instrument = useRef<ReturnType<typeof createInstrument> | null>(null)
@@ -48,7 +48,7 @@ export function StatusPanel({ frame, show, night, className }: { frame: Frame; s
           <li key={a.word} className="arrive min-w-0 flex-1">
             <p className={cn("font-medium", a.figure ? "text-sm" : "text-xl font-semibold tracking-tight", TEXT[a.tone])}>{a.word}</p>
             {a.figure ? <p className={cn("num text-xl font-semibold tracking-tight whitespace-nowrap", TEXT[a.tone])}><Roll>{a.figure}</Roll>{a.unit ? <span className="ml-1 text-sm font-normal tracking-normal text-fg-3">{a.unit}</span> : null}</p> : null}
-            {a.detail ? <p className={cn("num text-sm text-fg-2", now.length > 1 ? "truncate" : "text-pretty")} title={now.length > 1 ? a.detail : undefined}>{a.detail}</p> : null}
+            {a.detail ? <p className={cn("num text-sm text-fg-2", now.length > 1 || a.tone === "index" ? "truncate" : "text-pretty")} title={now.length > 1 || a.tone === "index" ? a.detail : undefined}>{a.detail}</p> : null}
           </li>
         ))}
       </ul>}

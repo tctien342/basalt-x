@@ -1,6 +1,7 @@
 /** The shaders of the 3D picture (scene.ts). Colours leave them premultiplied: on the dark page light adds up, on the light one it covers. */
+import { SHEETS } from "./sheets"
 import { SHELL } from "./shell"
-import { LATE, LAYERS, LENGTH, SIDE } from "./training"
+import { BOWL, LATE, LAYERS, LENGTH, SIDE } from "./training"
 
 export const SLOTS = 8
 const f = (v: number, digits = 3) => v.toFixed(digits)
@@ -205,6 +206,65 @@ export const FRONT_FS = `${HEAD} in vec2 vq; in float va; out vec4 o; uniform fl
 void main() {
   float ends = 1. - vq.y * vq.y, x = vq.x * vq.x, tail = vq.x * .5 + .5, crest = uCurtain * exp(-x * 9.) * (1. - x), a = min(1., (uCurtain > .5 ? crest * .95 + .3 * (1. - x) : tail * tail * .6) * ends * va);
   o = vec4(mix(uRam, vec3(1.), crest * .35 * (1. - uLight)) * a, a * uLight);
+}`
+
+/* ---- search vectors: sheets of text that pass the first layers, and the ring of points they become (sheets.ts) ---- */
+
+export const SHEET_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 sheet;   // corner; age in seconds, place in the group, a chance of its own, angle in the ring
+uniform float uEnd, uShow, uTurn; out vec2 vq; out vec4 ve; flat out float vo;   // ve: how much it is a point, how far it is read, light of a layer, how visible
+vec3 way(vec3 a, vec3 va, vec3 b, vec3 vb, float t) { float s = t * t, c = s * t; return a * (2. * c - 3. * s + 1.) + va * (c - 2. * s + t) + b * (3. * s - 2. * c) + vb * (c - s); }
+void main() {
+  float t = sheet.x, k = sheet.y, own = sheet.z, inside = (uEnd - ${f(SHEETS.mouth)}) / ${f(SHEETS.speed)}, sway = own * 6.283 + t * 1.1;
+  // two rows of four, one a little behind the other, so that they enter like pages that are turned
+  vec3 lane = vec3(-.16 * mod(k, 4.), (k < 3.5 ? 1. : -1.) * .98, (mod(k, 4.) - 1.5) * 1.12), mouth = vec3(${f(SHEETS.mouth)}, 0., 0.) + lane, last = vec3(uEnd, 0., 0.) + lane * vec3(.3, 1., 1.);
+  float come = clamp(t / ${f(SHEETS.come)}, 0., 1.), pass = clamp((t - ${f(SHEETS.come)}) / inside, 0., 1.), leave = clamp((t - ${f(SHEETS.come)} - inside) / ${f(SHEETS.leave)}, 0., 1.);
+  vec3 from = vec3(-9.2, 4.2, -4.6) + vec3(-1.4 * fract(own * 7.1), 1.1 * (fract(own * 3.7) - .5), 3.4 * (fract(own * 5.3) - .5));
+  float a = sheet.w + uTurn, r = (fract(own * 9.7) - .5) * ${f(SHEETS.band)};
+  vec3 seat = vec3(cos(a) * (${f(BOWL.x + SHEETS.out)} + r), ${f(SHEETS.y)}, sin(a) * (${f(BOWL.z + SHEETS.out)} + r)), w = come < 1. ? way(from, vec3(12., 6., 2.), mouth, vec3(${f(SHEETS.speed * SHEETS.come)}, 0., 0.), come) : leave <= 0. ? mix(mouth, last, pass)
+    : way(last, vec3(${f(SHEETS.speed * SHEETS.leave * 0.8)}, 0., 0.), seat, vec3(-sin(a) * 4., -1.5, cos(a) * 3.), leave);
+  w.y += sin(sway) * .1 * (1. - come);
+  // it looks at the reader first and turns into the way of the pipe
+  float turn = smoothstep(.35, .95, come), point = smoothstep(0., .22, leave);
+  vec3 x = normalize(mix(uRight + uFwd * .5 * sin(sway), vec3(0., 0., 1.), turn)), y = normalize(mix(uUp + uRight * .16 * cos(sway), vec3(0., 1., 0.), turn));
+  x = normalize(mix(x, uRight, point)); y = normalize(mix(y, uUp, point));
+  w += (x * q.x * mix(.36, .11, point) + y * q.y * mix(.46, .11, point)) * (1. - .1 * pass);
+  float near = fract((w.x + ${f(LENGTH / 2)}) / ${f(LENGTH / (LAYERS - 1))} + .5) - .5;
+  vq = q; vo = own; ve = vec4(point, pass, pass > 0. && leave <= 0. ? exp(-near * near * 22.) : 0., uShow * smoothstep(0., .22, come) * (1. - smoothstep(.93, 1., leave)));
+  vec3 v = view(w); gl_Position = v.z > 2. ? clip(screen(v), v.z) : OUT;
+}`
+export const SHEET_FS = `${HEAD} in vec2 vq; in vec4 ve; flat in float vo; out vec4 o; uniform float uLight; uniform vec3 uPaper;
+void main() {
+  float d = dot(vq, vq), dot_ = exp(-d * 26.) + .35 * exp(-d * 5.) * (1. - d);
+  if (ve.x >= 1.) { float a = max(0., dot_) * ve.w; o = vec4(uPaper * a, a * uLight); return; }
+  // lines of text as long as chance has it; while the sheet is read they fall apart into points
+  vec2 p = vec2(vq.x * .5 + .5, .5 - vq.y * .5); float row = floor(p.y * 9.), at = fract(p.y * 9.), size = row < .5 || row > 7.5 ? 0. : row < 1.5 ? .5 : .55 + .3 * fract(sin(row * 12.7 + vo * 91.) * 437.5);
+  float aa = fwidth(p.y) * 9., line = smoothstep(.3 - aa, .3 + aa, at) * (1. - smoothstep(.62 - aa, .62 + aa, at)) * step(.12, p.x) * step(p.x, .12 + size);
+  float bead = smoothstep(.5, .1, abs(fract(p.x * 11.) - .5)); line *= mix(1., bead, smoothstep(.1, .8, ve.y));
+  vec2 e = abs(vq); float edge = max(smoothstep(1. - fwidth(e.x) * 2., 1., e.x), smoothstep(1. - fwidth(e.y) * 2., 1., e.y));
+  float a, ink = line * (.62 + .5 * ve.z) * (1. - .35 * ve.y); vec3 c;
+  if (uLight > .5) { a = min(1., .62 + .38 * edge); c = mix(vec3(1.), uPaper, min(1., ink * .85 + edge * .55)); }
+  else { a = .5 - .2 * smoothstep(0., .1, ve.y); c = uPaper * (.11 + .1 * ve.z + ink * .95 + edge * (.38 + .5 * ve.z)); }
+  float whole = (1. - ve.x) * ve.w, spot = max(0., dot_) * ve.x * ve.w;
+  o = vec4(c * (uLight > .5 ? a : 1.) * whole + uPaper * spot, a * whole + spot * uLight);
+}`
+
+/** The ring. A place without its vector yet is dust. */
+export const RING_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 spot;   // corner; angle, how far out, a chance of its own, its turn
+uniform float uShow, uTurn, uFill, uFace, uTime; out vec2 vq; out float va; flat out float vo;
+void main() {
+  float a = spot.x + uTurn, own = spot.z, there = smoothstep(-.0015, .0015, uFill - spot.w), fresh = there * exp(-(uFill - spot.w) * 60.);
+  vec3 ring = vec3(cos(a) * (${f(BOWL.x + SHEETS.out)} + spot.y), 0., sin(a) * (${f(BOWL.z + SHEETS.out)} + spot.y)), v = view(ring + vec3(0., ${f(SHEETS.y)} + (fract(own * 17.3) - .5) * .2, 0.));
+  float glint = .72 + .28 * sin(uTime * (.5 + own) + own * 40.), size = max(1.1, clamp(uFocal / max(v.z, .5) * .05, 1., 3.4) * (.55 + .75 * fract(own * 5.7)) * (there > .5 ? 1. + .5 * fresh : .6)) * 2.2;
+  vq = q; vo = own; va = uShow * mix(.13, .5 * glint + .5 * fresh + .16, there);
+  gl_Position = dot(ring, uFwd) * uFace > 0. && v.z > 2. ? clip(screen(v) + q * size, v.z) : OUT;
+}`
+export const RING_FS = `${HEAD} in vec2 vq; in float va; flat in float vo; out vec4 o; uniform float uLight; uniform vec3 uPaper, uCard0, uCard1;
+void main() {
+  // mostly paper, a few with a breath of the card that computed them
+  float d = dot(vq, vq), a = (exp(-d * 9.) + .22 * exp(-d * 2.5)) * max(0., 1. - d) * va * (1. + .35 * uLight); vec3 c = mix(uPaper, vo < .5 ? uCard0 : uCard1, .45 * step(.55, fract(vo * 7.9)));
+  a = min(a, 1.); o = vec4(c * a, a * uLight);
 }`
 
 /* ---- a LoRA: two strands of glass, lit as far as the steps are made, and a ring at every layer ---- */

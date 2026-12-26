@@ -1,6 +1,8 @@
 /** Looking things up in a source: what the server finds, and how a call of the model stands in its thinking. No React. */
+import type { Indexing } from "@/api/types"
 import { duration, int } from "@/lib/format"
-import { count, type Source } from "./domain"
+import { doneText, paceText, stillText, waitsFor } from "@/lib/indexing"
+import { count, type Index, type Source } from "./domain"
 
 /** A piece of a page. `heading`: its headings from the top, joined by " › ". */
 export interface Passage { id: string; source: string; source_name: string; title: string; heading: string; text: string; link: string | null; at: number | null; score?: number }
@@ -17,13 +19,25 @@ export const onlyLookUp = (s: Pick<Source, "trainable">): boolean => s.trainable
 /** Nobody asked for a pack of it (yet): the source is read and can be looked up, and no more is done. */
 export const noPack = (s: Pick<Source, "wants_pack">): boolean => s.wants_pack === false
 
+/** The passages' vectors under way: how far, how fast and how long still, or what they wait for. `share`: 0..1. */
+export interface Making { done: number; total: number; share: number; far: string; pace: string; word: "Indexing" | "Waits for the engine" | "Next to be indexed"; why: string; live: boolean }
+/** `now`: what the engine's own frames say, which come each second; the sources are asked for less often. */
+export function makingOf(x: Index | undefined, id: string, now?: Indexing | null): Making | null {
+  if (!x?.making || !x.passages) return null
+  const own = now?.source === id ? now : null, total = own?.total ?? x.passages, done = own?.done ?? Math.max(0, x.passages - x.making.left), waits = now ? now.waits : x.making.waits, next = now ? !own : x.making.next
+  const live = !next && !waits, perS = own ? own.per_s : x.making.per_s
+  return { done, total, share: done / total, far: doneText({ done, total }), word: next ? "Next to be indexed" : waits ? "Waits for the engine" : "Indexing", why: !next && waits ? waitsFor(waits) : "", live,
+    pace: live ? [paceText(perS), stillText(total - done, perS)].filter(Boolean).join(", ") : "" }
+}
+
 /** The state of what can be looked up, with one line on it. */
-export function indexText(s: Pick<Source, "index" | "state">): { text: string; tone: "ok" | "read" | "warn" | "err" | "neutral"; live?: boolean; note: string } {
+export function indexText(s: Pick<Source, "index" | "state">, making: Making | null = makingOf(s.index, "")): { text: string; tone: "ok" | "read" | "index" | "warn" | "err" | "neutral"; live?: boolean; /** Things can be looked up in it as it should be; the rest comes by itself. */ ready?: boolean; note: string } {
   const x = s.index!, all = count(x.passages, "passage")
   if (x.state === "failed") return { text: x.passages ? "Not up to date" : "Failed", tone: x.passages ? "warn" : "err", note: `${x.error ?? "The server does not say why"}.${x.passages ? ` ${all} from before can be found.` : ""}` }
   if (x.state === "building") return { text: "Being prepared", tone: "read", live: true, note: x.passages ? `${all} can be found by their words already${x.vectors ? `, ${int(x.vectors)} by their meaning too` : ""}.` : "The first passages can be found in a moment." }
   if (x.state === "none" || !x.passages) return { text: "Nothing to look up", tone: "neutral", note: s.state === "idle" ? "It holds no text yet." : "It is ready soon after the source was read." }
-  return { text: "Ready", tone: "ok", note: `${all}, found by ${x.passages === 1 ? "its" : "their"} words${x.vectors >= x.passages ? ` and ${x.passages === 1 ? "its" : "their"} meaning` : x.vectors ? `, ${int(x.vectors)} of them by their meaning too` : ""}.` }
+  if (making) return { text: making.word, tone: making.live ? "index" : "neutral", live: making.live, ready: true, note: `${all}, found by ${x.passages === 1 ? "its" : "their"} words from the first moment.` }
+  return { text: "Ready", tone: "ok", ready: true, note: `${all}, found by ${x.passages === 1 ? "its" : "their"} words${x.vectors >= x.passages ? ` and ${x.passages === 1 ? "its" : "their"} meaning` : x.vectors ? `, ${int(x.vectors)} of them by their meaning too` : ""}.` }
 }
 
 const lasted = (ms: number): string => (ms < 1000 ? `${int(ms)} ms` : duration(ms / 1000))

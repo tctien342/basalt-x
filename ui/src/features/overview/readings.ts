@@ -4,6 +4,7 @@ import { readSpeed, waiting, type Frame } from "@/app/engine"
 import type { Tone } from "@/components/ui/badge"
 import { CARD_TEXT, cardsText, computes, loss, speedText, stateWord, timeLeft, type JobDetail, type NightWindow } from "@/features/train/domain"
 import { ago, aliasName, clock, duration, fixed, int, isNum, NONE, percent, tokens } from "@/lib/format"
+import { doneText, indexing, paceText, waitsFor } from "@/lib/indexing"
 import { clientRequests, noneListed } from "@/lib/requests"
 import type { Show } from "@/scene/feed"
 
@@ -66,8 +67,10 @@ export function doing(f: Frame, now = Date.now() / 1000): Doing {
   if (write) return say("Writing", "ember", true, several(write, "answer"), standing, waits)
   if (judging) return say("Deciding", "read", true, "A quick yes or no in the system slot", standing, waits)
   if (held) return say("Standing still", "warn", false, standing, "It goes on after your request")
+  const x = indexing(f), rests = f.live.indexing
+  if (x) return { ...say("Indexing", "index", true, `${x.name}, ${doneText(x)}`, paceText(x.per_s)), part: x.done / x.total }
   const last = clientRequests(f.requests)[0]?.time
-  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : noneListed(f.requests))
+  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : noneListed(f.requests), rests?.waits ? `Indexing ${rests.name} ${waitsFor(rests.waits) ? `waits: ${waitsFor(rests.waits)}` : "goes on in a moment"}` : "")
 }
 
 /** One thing the engine does. `rate`: 0..1, how fast. */
@@ -76,7 +79,11 @@ export interface Act extends Doing { figure?: string; unit?: string; rate?: numb
 /** What the engine does, one by one: reading and writing are two things when both go on. All else is what `doing` says. */
 export function acts(f: Frame, now = Date.now() / 1000): Act[] {
   const d = doing(f, now), all = (f.slots ?? []).filter((s) => !s.held), at = all.filter((s) => !s.system), read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length
-  if (f.live.state === "asleep" || f.live.state === "loading" || f.live.state === "unloaded" || !(read.length + write)) return [{ ...d, ...(d.part !== undefined ? { figure: percent(d.part, 1) } : {}) }]
+  if (f.live.state === "asleep" || f.live.state === "loading" || f.live.state === "unloaded" || !(read.length + write)) {
+    const x = d.tone === "index" ? f.live.indexing : null
+    if (x) return [{ ...d, figure: int(x.done), unit: [`of ${int(x.total)}`, paceText(x.per_s)].filter(Boolean).join(", "), detail: x.name }]
+    return [{ ...d, ...(d.part !== undefined ? { figure: percent(d.part, 1) } : {}) }]
+  }
   const held = (f.slots ?? []).length - all.length, queued = waiting(f.live)
   const rest = [all.length > at.length && all.some((s) => s.system && s.is_processing) ? "a decision beside it" : "", onlyOwn(at) ? "background work" : "", held ? `${several(held, "background task stands", "background tasks stand")} still` : "", queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
   if (read.length) {
@@ -98,7 +105,7 @@ export function trainingNow(show: Show, f: Frame, night?: NightWindow): Training
   const pace = !over && job.state === "running" && (p?.tok_s ?? 0) > 0 ? [speedText(p), cardsText(p)].filter(Boolean).join(" ") : undefined
   const detail = over ? (job.state === "failed" ? job.why ?? "" : "") : card === "engine" ? (job.state === "paused" ? goesOn(night) : "") : card ? CARD_TEXT[card] : ""
   const part = job.pack ? (n?.all ? n.learnt / n.all : 0) : isNum(p?.step) && p?.total ? p.step / p.total : 0
-  return { id: job.id, name: job.name, word: said, tone, busy: !over && !!live, detail, part, pace, alone: ["Ready", "Asleep"].includes(doing(f).word) }
+  return { id: job.id, name: job.name, word: said, tone, busy: !over && !!live, detail, part, pace, alone: ["Ready", "Indexing", "Asleep"].includes(doing(f).word) }
 }
 
 /** The four readings of a training. Beside a running engine the first two stay the engine's. Nothing is said that the server does not send. */

@@ -55,7 +55,7 @@ function SetRow({ r, on, setOn, place, setPack }: { r: Row; on: boolean; setOn(o
         <div className="min-w-0 flex-1 basis-56">
           <p className="font-medium [overflow-wrap:anywhere]">{s ? <Link to={`/models/knowledge/${encodeURIComponent(s.id)}`} className="rounded-sm underline-offset-3 hover:underline">{r.name}</Link> : r.name}</p>
           <p className="text-sm text-pretty text-fg-3 [overflow-wrap:anywhere]">{r.gone ? "This set is not there any more." : !s ? pack?.[1].about || "A pack without a source here." : s.about || (state ? state.note : "")}</p>
-          {state && state.text !== "Ready" ? <Status tone={state.tone} live={state.live} className="text-sm">{state.text}</Status> : null}
+          {state && !state.ready ? <Status tone={state.tone} live={state.live} className="text-sm">{state.text}</Status> : null}
         </div>
         <div className="grid shrink-0 grid-cols-[7rem_8rem] items-center gap-x-3 text-sm">
           {s || r.gone ? <label className="flex min-h-7 items-center gap-2"><Switch label={`Look up in ${r.name}`} checked={on} onCheckedChange={setOn} />Look up</label> : <span className="text-fg-3">No text</span>}

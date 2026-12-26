@@ -199,3 +199,21 @@ it("takes the wish for a pack back at once, and asks first when that ends work",
   await panel("Pack")
   expect(screen.queryByRole("button", { name: /a pack/ })).toBeNull()
 })
+
+it("says how far the search vectors are, in the list and on the source, and what is read beside them", async () => {
+  const index = { state: "ready" as const, passages: 4823, vectors: 2136, at: NOW, error: null, making: { left: 2687, per_s: 12, waits: null, next: false } }
+  const all = [source({ id: "next", name: "nextjs.org", index }), source({ id: "gpui", name: "gpui.rs", state: "checking", progress: { done: 16, total: 64 }, index: { ...index, passages: 280, vectors: 0, making: { left: 280, per_s: 12, waits: null, next: true } } })]
+  open("/models/knowledge", all)
+  expect(await screen.findByText("By meaning too: 2,136 of 4,823")).toBeTruthy()
+  expect(screen.getByText("12 a second, about 4 min left")).toBeTruthy()
+  expect([screen.getByText("Reading, 16 of 64"), screen.getByText("Next to be indexed"), ...screen.getAllByText(/^Used by/)].length).toBeGreaterThan(3)   // used as before, though not all have theirs
+  cleanup()
+  open("/models/knowledge/next", all)
+  const look = await panel("Look up")
+  expect([look.getByText("Indexing"), look.getByText("4,823 passages, found by their words from the first moment."), look.getByText("12 a second, about 4 min left")]).toHaveLength(3)
+  expect(look.getByRole("img", { name: /2,136 of 4,823 passages found by their meaning too/ })).toBeTruthy()
+})
+it("keeps the line when all have their vectors, so that nothing moves then", async () => {
+  open("/models/knowledge/gdb", [source()])
+  expect((await panel("Look up")).getByText("40 of 40")).toBeTruthy()
+})

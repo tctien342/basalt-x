@@ -201,6 +201,46 @@ class Vectors(Sources):
         self.assertEqual((sum(map(len, self.asked)), sum(s["vectors"] for s in again.states().values())), (total, total))
         self.assertLessEqual(max(map(len, self.asked)), 2)
 
+    def test_what_goes_on_is_told_and_costs_nothing(self):
+        making = lambda: {i: x["making"] for i, x in self.index.states().items()}
+        count = {i: x["passages"] for i, x in self.index.states().items()}
+        self.assertEqual((self.index.now, self.svc.indexing(), making()), (None, None, {i: {"left": n, "per_s": None, "waits": None, "next": False} for i, n in count.items()}))
+        self.busy = "a request is running"
+        self.fill()
+        first = self.index.now["source"]                         # one after the other, the others are next
+        self.assertEqual(self.index.now, {"source": first, "name": self.know.store.get(first)["name"], "done": 0, "total": count[first], "per_s": None, "waits": self.busy})
+        self.assertEqual(making(), {i: {"left": n, "per_s": None, "waits": self.busy, "next": i != first} for i, n in count.items()})
+        self.busy, seen, embed = None, [], self.index.embed
+
+        def looked(texts, passages=False):                       # while the engine computes, the console asks
+            live = self.svc.metrics()["live"]
+            seen.append((live["indexing"]["source"], live["indexing"]["done"], live["indexing"]["waits"], live["state"], live["slots"]["active"], live["slots"]["queue_depth"]))
+            return embed(texts)
+        self.index.embed = looked
+        with mock.patch.object(self.svc, "loaded", return_value=True):
+            self.assertFalse(self.fill())
+        self.assertEqual({x[0] for x in seen}, set(count))
+        self.assertEqual({x[2:] for x in seen}, {(None, "idle", 0, 0)})          # no request, no slot: it does not look busy to itself or to others
+        self.assertTrue(all(x[1] < count[x[0]] for x in seen))
+        self.assertEqual((self.index.now, self.svc.metrics()["live"]["indexing"], set(making().values())), (None, None, {None}))
+
+    def test_a_text_without_a_vector_is_done(self):
+        self.index.embed = mock.Mock(side_effect=ValueError("no text"))
+        self.assertFalse(self.fill())
+        self.assertEqual((self.index.now, self.state()["vectors"], self.state()["making"]), (None, 0, None))
+
+    def test_the_pace_is_that_of_the_calls_without_the_rests(self):
+        at = [100.0]
+        with mock.patch.object(index.time, "monotonic", side_effect=lambda: at[0]):
+            self.index.pace.extend((100 + 2 * k, 8) for k in range(5))
+            self.index._turn(self.docs, None)
+            self.assertEqual(self.index.now["per_s"], 4.0)
+            self.index._turn(self.docs, "a request is running")
+            at[0] = 900.0
+            self.index.pace.append((900, 8))
+            self.index._turn(self.docs, None)
+        self.assertEqual((self.index.now["per_s"], self.index.now["waits"]), (4.0, None))
+
     def test_found_by_meaning(self):
         self.fill()
         got = self.know.search({"query": "silicon", "sources": [self.docs]})
@@ -241,6 +281,7 @@ class Vectors(Sources):
         with mock.patch.object(self.index.wake, "wait") as wait:
             self.assertTrue(self.fill())                         # it waits a minute, and does not end the thread
         wait.assert_called_once()
+        self.assertEqual(self.index.now["waits"], "the engine gave none just now")
         self.index.embed = mock.Mock(side_effect=ValueError("no text"))
         self.assertFalse(self.fill())                 # left out, and not asked for again and again
         self.assertEqual(self.state()["passages"] - self.state()["vectors"], 1)

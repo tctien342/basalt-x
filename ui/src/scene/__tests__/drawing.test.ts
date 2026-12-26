@@ -23,7 +23,7 @@ function show(training: Training | null, more = {}) {
   const ink = { canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }
   document.createElement = (() => ({ getContext: () => ink })) as never
   try {
-    const data: SceneData = { tier: [0, 1, 1, 2], heat: [1, 0, 0, 1], streams: [{ mode: "write", rate: 1 }], live: true, training, asleep: false, filled: 1, waking: false, table: null, copies: null }
+    const data: SceneData = { tier: [0, 1, 1, 2], heat: [1, 0, 0, 1], streams: [{ mode: "write", rate: 1 }], live: true, training, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null }
     const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }), true)!   // still: every update draws at once
     const frame = (d: SceneData) => { drawn.length = 0; scene.update(d); return [...drawn] }
     const first = frame(data)
@@ -61,7 +61,7 @@ test("the fans of a slot whose words use what they need are drawn on top, and on
   document.createElement = (() => ({ getContext: () => ({ canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }) })) as never
   try {
     const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }), true)!
-    const count = (stream: SceneData["streams"][number]) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [stream], live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null }); return drawn.length }
+    const count = (stream: SceneData["streams"][number]) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [stream], live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null }); return drawn.length }
     const plain = count({ mode: "write", rate: 1 }), fan = { least: 7, most: 16 }
     expect(count({ mode: "write", rate: 1, keep: 0.25, fan })).toBe(plain + 1)
     expect(count({ mode: "read", rate: 1, fan })).toBeLessThanOrEqual(plain)
@@ -73,7 +73,7 @@ test("the shell of 2-bit copies is drawn once behind the blocks and once before 
   document.createElement = (() => ({ getContext: () => ({ canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }) })) as never
   try {
     const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }), true)!
-    const count = (copies: SceneData["copies"], live = true) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [{ mode: "write", rate: 1 }], live, training: null, asleep: false, filled: 1, waking: false, table: null, copies }); return drawn.length }
+    const count = (copies: SceneData["copies"], live = true) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [{ mode: "write", rate: 1 }], live, training: null, asleep: false, filled: 1, waking: false, table: null, copies, index: null }); return drawn.length }
     const none = count(null), layers = Array(16).fill(1 / 16)
     expect([count({ room: 0.9, held: 0.4, used: 0, layers }), count({ room: 0.9, held: 0.4, used: 3000, layers }), count({ room: 0, held: 0, used: 0, layers }), count(null)]).toEqual([none + 2, none + 2, none, none])
     expect(count({ room: 0.9, held: 0.4, used: 3000, layers }, false)).toBeLessThanOrEqual(none + 2)
@@ -92,7 +92,7 @@ test("behind a page it is drawn a third as often, unseen not at all, a page that
   const pass = (ms: number) => { const end = now + ms; let frames = 0; for (;;) { const next = due.filter((d) => d.at <= end).sort((a, b) => a.at - b.at)[0]; if (!next) break; drop(next.id); now = next.at; drawn.length = 0; next.run(); if (drawn.length) frames++ } now = end; return frames }
   try {
     const at = { x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }, scene = createScene(canvas, () => ({ ...at }), false)!
-    scene.update({ tier: Array(576).fill(0), heat: [], streams: [], live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null })
+    scene.update({ tier: Array(576).fill(0), heat: [], streams: [], live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null })
     expect(pass(1000)).toBeGreaterThan(55)
     at.dim = true
     pass(1000)                                                       // the change itself is drawn in full

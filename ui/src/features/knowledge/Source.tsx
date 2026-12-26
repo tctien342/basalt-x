@@ -10,7 +10,6 @@ import { Button, IconButton } from "@/components/ui/button"
 import { Failure } from "@/components/ui/failure"
 import { Field, Input, SearchInput } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
-import { Meter } from "@/components/ui/meter"
 import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -21,7 +20,7 @@ import { usePoll } from "@/lib/usePoll"
 import { askedText, countsText, FlowSheet, sent, useOpenPage, Way } from "@/features/script"
 import { AdvisorButton } from "@/features/train/Advisor"
 import { OriginNote } from "@/features/train/bits"
-import { SourceState, useDo, useOverview, useSource } from "./bits"
+import { EdgeBar, SourceState, useDo, useOverview, useSource } from "./bits"
 import { FactList } from "./FactList"
 import { FilePicker, sendFiles } from "./Files"
 import { stepOf } from "./due"
@@ -63,7 +62,7 @@ export function SourcePage({ id }: { id: string }) {
       </>
     }>
       <Back />
-      {looks ? <Uses source={s} packs={packs.data} found={found} run={run} way={<Way label="The way to a pack" stages={wayOf(s, pack && onFor(pack), setWriting)} />} />
+      {looks ? <Uses source={s} refresh={feed.refresh} packs={packs.data} found={found} run={run} way={<Way label="The way to a pack" stages={wayOf(s, pack && onFor(pack), setWriting)} />} />
         : <Way label="From the source to its use" stages={wayOf(s, pack && onFor(pack), setWriting)} />}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(18rem,22rem)]">
         <div className="flex min-w-0 flex-col gap-4">
@@ -108,8 +107,8 @@ function Current({ source: s, run, change }: { source: SourceDetail; run: Run; c
     ...(s.script || made ? [["Blocks", <span className="num">{waits ? s.script ? "New, not run yet" : "Taken away, not read again yet" : [countsText(made!), askedText(made!.asked)].filter(Boolean).join(", ")}</span>] as [string, React.ReactNode]] : []),
   ]
   return (
-    <Panel title={s.kind === "upload" ? "About this source" : "Kept current"}>
-      {s.progress ? <div className="mb-3"><Meter total={s.progress.total || 1} label={`Read ${int(s.progress.done)} of ${int(s.progress.total)} ${s.dataset ? "rows" : "pages"}`} parts={[{ label: "Read", value: s.progress.done, className: "bg-read" }]} /></div> : null}
+    <Panel title={s.kind === "upload" ? "About this source" : "Kept current"} actions={s.progress ? <span className="num text-sm text-read">{s.progress.total ? `${int(s.progress.done)} of ${count(s.progress.total, s.dataset ? "row" : things(s))}` : "Looking for its pages"}</span> : null}>
+      <EdgeBar source={s} making={null} className="top-0" />
       {s.last && !s.last.ok ? <p role="alert" className={cn("mb-3 text-sm [overflow-wrap:anywhere]", s.pages ? "text-warn" : "text-err")}><Failure {...s.last} />.{s.pages ? " What was read before is kept." : ""}</p> : null}
       {s.note ? <p className="mb-3 text-sm text-pretty text-warn">{s.note}.</p> : null}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
