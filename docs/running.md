@@ -186,6 +186,10 @@ The engine's own figures, which the server asks for with `STATS` once the engine
   `routed` (decode lookups a second, 0 once nothing runs) and `recent` (its lookups, fading by 0.85 a second).
 - `/metrics` `table_rows`: the n-gram table's rows kept in RAM (`held` of `room`, `bytes`) and `ssd_share`, the share of the rows asked
   for in the last 10 seconds or so that the SSD had to read; null for an engine that does not count them.
+- `/metrics` `expert_copies`: the 2-bit copies of experts in RAM (`q2-experts`): `held` copies in `room` places, `target` places wanted (differs
+  while `q2-cache-gib` changes), `experts` of the model, `bytes` a copy, `linked` places page-locked, `loading` copies being read from disk now, `loaded`
+  read since the start. Since the start too: `missed` experts a decode window found on no card, `allowed` those a copy was allowed to serve, `used` those
+  one served; `read_missed` and `read_used` the same for prompts in performance mode. Null for an engine without copies.
 - `/slots` per slot: `started` (epoch seconds), `path` (the endpoint) and `prompt_ms` (the read time) of the running request;
   for its current or last request `accept_pos` (drafts accepted over offered by draft position) and `accept_hist` (tokens per
   decode window, a sample a second over 60 s); for a model with routed experts `hit`: its windows' lookups split `vram`, `peer`

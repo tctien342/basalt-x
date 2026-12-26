@@ -5,11 +5,17 @@
 // for it may (expert_dispatch.cpp decides).  A copy that is not here yet is never waited for: the pack's weights serve that miss.
 // A prompt read in performance mode takes every missed expert that has a copy from it (prefill/copies.cpp), on the CPU and, once the copies are
 // page-locked, over the cards' links.
+//
+// The RAM for them changes while the engine runs (`resize`).  The address range has room for every expert from the start; its memory comes and goes
+// from the end in parts of kPart places, on the loader's thread.  Which place holds what changes under `use_`, only while nothing computes from the
+// copies: at a window's start, or by the loader itself between requests (`rest`), and never while a `Q2Read` is open.
 #pragma once
 
 #include "basalt/core/ram_load.hpp"
+#include "basalt/platform/memory.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -31,6 +37,9 @@ public:
     static constexpr int kFillLoads = 256;        ///< ... and the most a round brings into free places
     static constexpr double kMargin = 1.2;        ///< a copy leaves for one that is wanted this much more
     static constexpr double kHalfWindows = 4096;  ///< the windows after which a want counts half
+    static constexpr int64_t kPart = 64;          ///< the places whose memory comes, goes and is page-locked at once: whole pages for any place of a multiple of 64 bytes, so no copy lies in two parts
+    static constexpr uint64_t kKeptFree = 8ull << 30;   ///< the available RAM the copies leave to the machine (more where --ram-reserve-mib is)
+    static constexpr bool kResizes = !basalt::platform::kBoundHostRegistration;   ///< whether the OS takes a part of an allocation back (not on Windows)
 
     struct Options {
         std::string path;        ///< the GGUF with the Q2_0 experts
@@ -38,17 +47,34 @@ public:
         std::string heat_path;   ///< what was wanted, kept across starts (empty: not)
         double node_share = 0;   ///< the pool's groups are NUMA nodes: node 0's share of the rows (ExpertPool::split_by_groups)
         bool freeze = false;     ///< the start's copies stay as they are (a repeatable run)
+        // what a test puts its own in for
+        std::function<uint64_t()> available = basalt::platform::available_memory;
+        std::function<bool(void*, uint64_t, std::string&)> hold = hold_ram;
+        std::function<void(void*, uint64_t)> release = release_ram;
     };
-    struct Stats { uint64_t missed = 0, allowed = 0, used = 0, entries = 0, loaded = 0, held = 0, places = 0, read_missed = 0, read_used = 0; };   ///< missed, allowed, used: experts a window and layer; read_: those of prompts in performance mode
+    /// missed, allowed, used: experts a window and layer since the start; read_: those of prompts in performance mode.  loaded: copies read since the
+    /// start, loading: those the loader's round still has to read.  room: places now, target: places wanted, linked: places page-locked.
+    struct Stats { uint64_t missed = 0, allowed = 0, used = 0, loaded = 0, loading = 0, held = 0, room = 0, target = 0, linked = 0, read_missed = 0, read_used = 0; };
 
     ~Q2Experts();
     /// False (with the reason): the feature stays off.  `pack`: the loaded pack's experts, of which a few are compared with their copies.
     bool open(const Options& o, ExpertSource& pack, std::string& err);
-    bool on() const { return on_; }
+    bool on() const { return on_.load(std::memory_order_acquire); }
     bool started() const { return started_; }   ///< on, or off since a read failed: a request may still ask and gets the pack's weights
 
     /// Before a decode window's first layer, on the thread that dispatches the misses: what the loader brought is taken in, its next round goes out.
     void window(const std::function<bool(int64_t, int64_t)>& on_card);
+    /// No window runs and none computes from the copies before the next `window`: until then the loader's thread takes in what it brought and goes on
+    /// with a `resize` by itself.
+    void rest();
+
+    /// Any thread: RAM for the copies from now on.  Empty, or why it is refused (nothing changes then).  It returns at once; the loader's thread brings
+    /// or frees the memory.  More RAM keeps every copy, less keeps the most wanted ones.
+    std::string resize(double gib);
+    double gib() const { return gib_.load(std::memory_order_relaxed); }   ///< what was asked for (less where the machine ran short of RAM on the way)
+    double most_gib() const { return (double) ((uint64_t) all_ * slot_bytes_) / 1073741824.0; }   ///< what every expert takes
+    int64_t experts() const { return all_; }
+    size_t copy_bytes() const { return slot_bytes_; }
     /// The copy, or null.  Valid until the next `window`.
     const uint8_t* find(int64_t layer, int64_t expert) const {
         const int32_t s = map_[(size_t) (layer * n_expert_ + expert)];
@@ -57,9 +83,9 @@ public:
     void want(int64_t layer, int64_t expert) { heat_[(size_t) (layer * n_expert_ + expert)] += unit_; }
     const basalt::kernels::cpu::NativeFmt& fmt(int64_t layer) const { return fmt_[(size_t) layer]; }
 
-    /// Prompts in performance mode since the start: the experts they found on no card, and those a copy served.
-    std::pair<uint64_t, uint64_t> read_totals() { std::lock_guard<std::mutex> l(use_); return {stats.read_missed, stats.read_used}; }
-    void count_read(bool used) { std::lock_guard<std::mutex> l(use_); ++stats.read_missed; stats.read_used += used; }   ///< one a decode window found for such a prompt
+    Stats stats() const;   ///< any thread, no lock
+    void count(bool allowed, bool used) { add(missed_, 1); add(allowed_, allowed); add(used_, used); }   ///< an expert a decode window found on no card
+    void count_read(bool used) { add(read_missed_, 1); add(read_used_, used); }                          ///< ... for a short prompt in performance mode
     /// The copies are page-locked for the cards' links by the loader's thread, a part at a time; the first `Q2Read` asks for it, so an engine nobody
     /// asks keeps the video memory the mapping takes (1/512 of the copies, on each card). This takes it back, before the engine sleeps; no `Q2Read`
     /// may be open.
@@ -68,34 +94,58 @@ public:
 
     /// A row may take a copy of the pick whose better-ranked picks weigh more than this together (the row's picks weigh 1).
     double score = 0.6;
-    Stats stats;
 
 private:
     friend class Q2Read;
-    struct Load { int32_t slot, key; };
+    struct Load { int32_t slot, key, from = -1; };   // from: the place the copy moves from, -1: it is read from the file
     enum State : int { kIdle, kBusy, kDone, kFailed };
 
     bool read_layout(const std::string& path, std::string& err);
     bool same_model(ExpertSource& pack, std::string& err) const;
     bool read_expert(class ExpertReader& in, int32_t key, uint8_t* slot, std::string& err) const;
-    void run(const std::string& path, double node_share);
-    void hand_out(std::vector<Load> loads);
-    void take_in();
-    void stop(const std::string& why);
-    void link_part();
+    static void add(std::atomic<uint64_t>& to, uint64_t n) { to.fetch_add(n, std::memory_order_relaxed); }
+    int64_t slots_for(double gib) const;
+    static uint64_t kept() { return std::max(kKeptFree, basalt::platform::ram_reserve()); }
+    int64_t fitting(int64_t want, int64_t here, uint64_t avail) const;
 
-    bool on_ = false, started_ = false, freeze_ = false;
-    int64_t n_layers_ = 0, n_expert_ = 0;
+    // under use_, while nothing computes from the copies; true: something changed
+    bool settle();
+    bool take_in();
+    void move_down();
+    void stop(const std::string& why);
+    void hand_out(std::vector<Load> loads);
+
+    // the loader's thread
+    void run(const std::string& path);
+    bool settle_at_rest();
+    bool memory_part();
+    bool link_part();
+    void place(int64_t from, int64_t to, int threads);
+    void nudge();   // (any thread: there may be work for it)
+
+    std::atomic<bool> on_{false};
+    bool started_ = false, freeze_ = false;
+    int64_t n_layers_ = 0, n_expert_ = 0, all_ = 0;   // all_: every expert of the model, and the places the address range has
     size_t slot_bytes_ = 0;
-    int64_t n_slots_ = 0;
+    double node_share_ = 0;
+    std::vector<basalt::platform::MemoryNode> nodes_;   // the two the rows are divided over, or empty
+    std::function<uint64_t()> available_;
+    std::function<bool(void*, uint64_t, std::string&)> hold_;
+    std::function<void(void*, uint64_t)> release_;
     uint64_t source_size_ = 0, source_hash_ = 0;
     std::string path_, heat_path_;
     std::vector<uint64_t> at_;                                 // layers x 3: the file offset of the gate, up and down experts
     std::vector<basalt::kernels::cpu::NativeFmt> fmt_;
     RamAllocation ram_;
     uint8_t* base_ = nullptr;
-    std::vector<int32_t> map_, owner_, free_;                  // (layer, expert) -> place or -1; place -> (layer, expert) or -1; the places without one
+    // under use_ (`find` and `want` without it: between a `window` and the next, or while a read is open, nothing else touches them)
+    std::vector<int32_t> map_, owner_, free_;                  // (layer, expert) -> place or -1; place -> (layer, expert) or -1; the places neither held nor in the round
+    std::vector<int32_t> first_;                               // what the start still has to read, the most wanted last
     std::vector<double> heat_;
+    int64_t n_slots_ = 0, target_ = 0;                         // the places in use, and those wanted
+    int64_t backed_ = 0;                                       // the places whose memory is there: never below n_slots_
+    bool computing_ = false;                                   // a window has begun and `rest` has not been said since
+    std::atomic<double> gib_{0};
     double unit_ = 1;
     int64_t windows_ = 0;
 
@@ -105,16 +155,19 @@ private:
     std::vector<Load> round_;
     std::string fail_;
     std::atomic<int> state_{kIdle};
-    bool quit_ = false;
+    bool quit_ = false, nudged_ = false;
 
-    std::mutex use_;                             // `window` against the reads: reads_, handed_, link_asked_ and the stats' read_ counts
+    std::mutex use_;                             // taken before m_, never held over a read, a copy or a system call for memory
     int reads_ = 0;
     std::vector<int32_t> handed_;                // what finished reads missed, for the next `window`
     std::mutex link_;                            // one part's page-locking, or taking all back
     bool link_asked_ = false;                    // under use_: a read has asked for it
     std::atomic<bool> link_open_{false};         // the loader has parts left to page-lock
-    int64_t linked_slots_ = 0;                   // under link_
+    std::atomic<int64_t> linked_slots_{0};       // written under link_
     std::atomic<const uint8_t*> linked_{nullptr};   // the copies before it are page-locked
+
+    // the counts of `stats`
+    std::atomic<uint64_t> missed_{0}, allowed_{0}, used_{0}, read_missed_{0}, read_used_{0}, loaded_{0}, loading_{0}, held_{0}, room_{0}, wanted_{0};
 };
 
 /// A prompt read that computes from the copies, on any thread: until it goes, `Q2Experts::window` changes nothing, so what `find` answers stays

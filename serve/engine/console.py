@@ -11,6 +11,9 @@
     XTABLE <held> <room> <row bytes> <asked> <ssd>
         the n-gram table's rows: held in RAM, how many fit, a row's bytes, and since the start those asked for and those
         read from the SSD
+    XCOPIES <held> <room> <target> <experts> <bytes> <linked> <loading> <loaded> <missed> <allowed> <used> <read missed>
+        <read used>
+        the 2-bit copies of experts that serve misses (COPIES; docs/running.md says what each figure is)
     XGAP v=1 enabled=... bar_ms=... now_ms=... start_ms=... counts=... gap_max_ms=... decode_busy_s=...
         decode_tokens=... last=... slots=...
         the decode-gap warnings (src/program/serve/decode_gaps.hpp): the over-bar gap counts by cause, the latest
@@ -25,7 +28,7 @@ import re
 import threading
 import time
 
-LINES = ("XSLOT ", "XMAP ", "XTABLE ", "XGAP ")
+LINES = ("XSLOT ", "XMAP ", "XTABLE ", "XCOPIES ", "XGAP ")
 TABLE_SPAN_S = 10.0     # the n-gram table's share from the SSD is over the lines of the last seconds
 HISTORY = 60            # seconds of tokens per window kept per slot
 RATE_SPAN_S = 2.0       # the lookup rates are over the lines of the last seconds
@@ -34,6 +37,9 @@ RATE_MAP_S = 1.0        # the expert map's lookups a second are over about this 
 DECAY = 0.85            # a sampled expert's recent lookups fade by this much a second
 
 COUNTS = ("windows", "tokens", "hits", "lookups", "offloaded", "files")
+
+COPIES = ("held", "room", "target", "experts", "bytes", "linked", "loading", "loaded", "missed", "allowed", "used",
+          "read_missed", "read_used")
 
 GAP_COUNTS = ("window_gpu", "cpu_offload", "kv", "emit", "idle", "command", "other")
 
@@ -75,6 +81,14 @@ def parse_xtable(line: str) -> dict | None:
     if len(f) < 6 or f[0] != "XTABLE" or not all(x.isdecimal() for x in f[1:6]):
         return None
     return dict(zip(("held", "room", "row_bytes", "asked", "ssd"), map(int, f[1:6])))
+
+
+def parse_xcopies(line: str) -> dict | None:
+    """An XCOPIES line as its figures; None when it is not one."""
+    f = line.split()
+    if len(f) <= len(COPIES) or f[0] != "XCOPIES" or not all(x.isdecimal() for x in f[1:len(COPIES) + 1]):
+        return None
+    return dict(zip(COPIES, map(int, f[1:])))
 
 
 def parse_xgap(line: str) -> dict | None:
@@ -132,12 +146,13 @@ class ConsoleLines:
         self.map: dict | None = None
         self.gap: tuple[dict, float] | None = None       # the latest XGAP and the time it was received
         self.table: collections.deque = collections.deque(maxlen=64)     # (time, an XTABLE line's figures)
+        self.copies: dict | None = None                  # the latest XCOPIES line's figures
         self._expert_totals = {"vram": 0, "peer": 0, "ram": 0, "ssd": 0}
         self._has_expert_lookups = False
         self._accept_pos: list[list[int]] = []           # [accepted, offered] per 0-based draft position
 
     def feed(self, line: str) -> bool:
-        """Take an XSLOT, XMAP, XTABLE or XGAP line; False for any other line."""
+        """Take an XSLOT, XMAP, XTABLE, XCOPIES or XGAP line; False for any other line."""
         if not line.startswith(LINES):
             return False
         now = self.clock()
@@ -154,6 +169,11 @@ class ConsoleLines:
             if got is not None:
                 with self.lock:
                     self.table.append((now, got))
+        elif line.startswith("XCOPIES "):
+            got = parse_xcopies(line)
+            if got is not None:
+                with self.lock:
+                    self.copies = got
         else:
             got = parse_xgap(line)
             if got is not None:
@@ -272,6 +292,11 @@ class ConsoleLines:
         asked = t["asked"] - first["asked"] if now - lines[-1][0] <= TABLE_SPAN_S else 0
         return {"held": t["held"], "room": t["room"], "bytes": t["held"] * t["row_bytes"],
                 "ssd_share": round(min(1.0, max(0, t["ssd"] - first["ssd"]) / asked), 3) if asked > 0 else None}
+
+    def expert_copies(self) -> dict | None:
+        """The 2-bit copies of experts in RAM and what they served; None for an engine without them."""
+        with self.lock:
+            return dict(self.copies) if self.copies is not None else None
 
     def expert_map(self) -> dict | None:
         """The map's sample: each expert's home, its lookups a second lately and a count of its recent lookups that

@@ -339,17 +339,16 @@ bool ram_nodes_fit(const std::vector<platform::MemoryNode>& nodes, uint64_t byte
 }
 
 bool place_ram(const std::vector<platform::MemoryNode>& nodes, const std::vector<RamSpan> (&spans)[2],
-               uint64_t (&on_node)[2]) {
+               uint64_t (&on_node)[2], int threads) {
     // by first touch: a policy on the ranges themselves would cut the mapping into one area a range, past the kernel's limit
-    constexpr int kThreads = 8;   // per node
     const uint64_t page = platform::system_page_size();
     std::vector<std::thread> touch;
     for (int k = 0; k < 2; ++k)
-        for (int t = 0; t < kThreads; ++t)
+        for (int t = 0; t < threads; ++t)
             touch.emplace_back([&, k, t] {
                 if (!platform::prefer_memory_node(nodes[(size_t) k].id)) return;
                 const size_t n = spans[k].size();
-                for (size_t i = n * (size_t) t / kThreads; i < n * (size_t) (t + 1) / kThreads; ++i) {
+                for (size_t i = n * (size_t) t / (size_t) threads; i < n * (size_t) (t + 1) / (size_t) threads; ++i) {
                     const uintptr_t lo = (uintptr_t) spans[k][i].p, hi = lo + spans[k][i].bytes;
                     // a page belongs to the span its first byte lies in
                     for (uintptr_t q = (lo + page - 1) / page * page; q < hi; q += page) *(volatile uint8_t*) q = 0;

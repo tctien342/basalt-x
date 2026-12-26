@@ -127,9 +127,9 @@ static void pick_q2(ExpertDispatch& d, const int32_t* ids, const int32_t* kind, 
             use = q.find(d.layers, e) != nullptr;
         }
         if (read) q.count_read(use);
-        else { ++q.stats.missed; q.stats.allowed += all; q.stats.used += use; }
+        else q.count(all, use);
         for (int b = a; b < ns; ++b)
-            if (ids[seen[b]] == e) { light[seen[b]] = use ? 2 : 0; q.stats.entries += use; }
+            if (ids[seen[b]] == e) light[seen[b]] = use ? 2 : 0;
     }
 }
 

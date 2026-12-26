@@ -23,8 +23,6 @@ using namespace basalt::kernels::cpu;
 namespace {
 constexpr int kQ2 = 42;   // ggml's Q2_0
 constexpr uint64_t kPage = basalt::platform::DirectFile::alignment();
-// the places page-locked at once: a whole number of pages for any place of a multiple of 64 bytes, so no copy lies in two parts
-constexpr int64_t kLinkSlots = 768;
 
 struct HeatHead { char magic[8] = {'Q', '2', 'H', 'E', 'A', 'T', '0', '1'}; uint64_t size = 0, hash = 0; int64_t n = 0; };
 
@@ -183,128 +181,334 @@ bool Q2Experts::same_model(ExpertSource& pack, std::string& err) const {
     return true;
 }
 
+// The places `gib` has room for: whole parts, or every expert.
+int64_t Q2Experts::slots_for(double gib) const {
+    const double places = gib * 1073741824.0 / (double) slot_bytes_;
+    return places >= (double) all_ ? all_ : (int64_t) places / kPart * kPart;
+}
+
+// The most of `want` places that leave the machine its RAM (`avail` bytes are available now), with the memory of `here` of them taken already.
+int64_t Q2Experts::fitting(int64_t want, int64_t here, uint64_t avail) const {
+    const uint64_t keep = kept();
+    if (want <= here || avail == 0) return want;   // (0: the OS does not say)
+    const int64_t more = avail > keep ? (int64_t) ((avail - keep) / slot_bytes_) : 0;
+    return here + more >= want ? want : (here + more) / kPart * kPart;
+}
+
 bool Q2Experts::open(const Options& o, ExpertSource& pack, std::string& err) {
     path_ = o.path; heat_path_ = o.heat_path; freeze_ = o.freeze;
+    available_ = o.available; hold_ = o.hold; release_ = o.release;
     if (!q2_native_kernels(kQ2)) { err = "this CPU has no kernel for Q2_0"; return false; }
     if (!read_layout(o.path, err)) return false;
     slot_bytes_ = (fmt_[0].bytes + 63) / 64 * 64;
-    const int64_t all = n_layers_ * n_expert_;
-    n_slots_ = std::min<int64_t>(all, (int64_t) (o.gib * 1073741824.0 / (double) slot_bytes_));
-    if (n_slots_ < 1 && o.gib > 0) { err = "no room for one expert"; return false; }
+    all_ = n_layers_ * n_expert_;
+    const int64_t asked = slots_for(o.gib);
+    if (asked < 1 && o.gib > 0) { err = "no room for " + std::to_string(kPart) + " experts"; return false; }
     if (!same_model(pack, err)) return false;
-    if (n_slots_ > 0 && (!ram_.allocate((uint64_t) n_slots_ * slot_bytes_, false, false) || ram_.data() == nullptr)) { err = "no memory for the copies"; return false; }
+    n_slots_ = fitting(asked, 0, available_());
+    gib_ = o.gib;
+    if (n_slots_ < asked) {
+        gib_ = std::floor((double) n_slots_ * (double) slot_bytes_ / 1073741824.0);
+        basalt::log::warn("basalt", "Q2_0 copies of missed experts: %.1f GiB do not fit beside what runs on this machine, they start with %.0f GiB", o.gib, gib());
+    }
+    // the addresses for every expert; memory comes behind them when it is first written
+    if (!ram_.allocate((uint64_t) (kResizes ? all_ : std::max<int64_t>(1, n_slots_)) * slot_bytes_, false, false) || ram_.data() == nullptr) { err = "no memory for the copies"; return false; }
     base_ = (uint8_t*) ram_.data();
-    map_.assign((size_t) all, -1);
-    owner_.assign((size_t) n_slots_, -1);
-    heat_.assign((size_t) all, 0.0);
+    target_ = backed_ = n_slots_;
+    room_ = wanted_ = (uint64_t) n_slots_;
+    if (o.node_share > 0) {
+        nodes_ = basalt::platform::memory_nodes();
+        if (nodes_.size() != 2) nodes_.clear();
+        node_share_ = o.node_share;
+    }
+    map_.assign((size_t) all_, -1);
+    owner_.assign((size_t) all_, -1);
+    heat_.assign((size_t) all_, 0.0);
     for (int64_t s = n_slots_; s-- > 0;) free_.push_back((int32_t) s);
-    stats.places = (uint64_t) n_slots_;
     if (FILE* const f = heat_path_.empty() ? nullptr : std::fopen(heat_path_.c_str(), "rb")) {
         HeatHead h;
-        std::vector<double> v((size_t) all);
+        std::vector<double> v((size_t) all_);
         if (std::fread(&h, sizeof h, 1, f) == 1 && std::memcmp(h.magic, HeatHead().magic, sizeof h.magic) == 0 && h.size == source_size_ && h.hash == source_hash_ &&
-            h.n == all && std::fread(v.data(), sizeof(double), v.size(), f) == v.size())
+            h.n == all_ && std::fread(v.data(), sizeof(double), v.size(), f) == v.size())
             heat_ = std::move(v);
         std::fclose(f);
     }
     std::vector<std::pair<double, int32_t>> hot;
-    for (int64_t k = 0; k < all; ++k) if (heat_[(size_t) k] > 0) hot.push_back({heat_[(size_t) k], (int32_t) k});
+    for (int64_t k = 0; k < all_; ++k) if (heat_[(size_t) k] > 0) hot.push_back({heat_[(size_t) k], (int32_t) k});
     std::sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
-    std::vector<Load> first;
-    for (const auto& [h, k] : hot) { if (free_.empty()) break; first.push_back({free_.back(), k}); free_.pop_back(); }
-    const size_t n = first.size();
+    if (hot.size() > free_.size()) hot.resize(free_.size());
+    for (size_t i = hot.size(); i-- > 0;) first_.push_back(hot[i].second);
+    const size_t n = first_.size();
     on_ = started_ = true;
-    thread_ = std::thread([this, path = o.path, share = o.node_share] { run(path, share); });
-    hand_out(std::move(first));
-    if (freeze_) { while (state_.load(std::memory_order_acquire) == kBusy) std::this_thread::sleep_for(std::chrono::milliseconds(5)); take_in(); }
+    nudged_ = true;
+    thread_ = std::thread([this, path = o.path] { run(path); });
+    while (freeze_ && on()) {
+        { std::lock_guard<std::mutex> l(use_); if (first_.empty() && state_.load() == kIdle) break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     basalt::log::info("basalt", "Q2_0 copies of missed experts: %lld places in %.1f GiB, %zu wanted before, from %s", (long long) n_slots_,
                       (double) n_slots_ * (double) slot_bytes_ / 1073741824.0, n, o.path.c_str());
-    return on_;
+    return on();
+}
+
+Q2Experts::Stats Q2Experts::stats() const {
+    const auto at = [](const std::atomic<uint64_t>& v) { return v.load(std::memory_order_relaxed); };
+    return {.missed = at(missed_), .allowed = at(allowed_), .used = at(used_), .loaded = at(loaded_), .loading = at(loading_), .held = at(held_), .room = at(room_),
+            .target = at(wanted_), .linked = (uint64_t) linked_slots_.load(std::memory_order_relaxed), .read_missed = at(read_missed_), .read_used = at(read_used_)};
+}
+
+void Q2Experts::nudge() {
+    { std::lock_guard<std::mutex> l(m_); nudged_ = true; }
+    cv_.notify_all();
 }
 
 void Q2Experts::hand_out(std::vector<Load> loads) {
     if (loads.empty()) return;
+    uint64_t reads = 0;
+    for (const Load& l : loads) reads += l.from < 0;
+    loading_.store(reads, std::memory_order_relaxed);
     { std::lock_guard<std::mutex> l(m_); round_ = std::move(loads); state_.store(kBusy, std::memory_order_release); }
-    cv_.notify_all();
+    nudge();
 }
 
-void Q2Experts::take_in() {
+bool Q2Experts::take_in() {
     const int st = state_.load(std::memory_order_acquire);
-    if (st == kFailed) { stop(fail_); return; }
-    if (st != kDone) return;
-    for (const Load& l : round_) { map_[(size_t) l.key] = l.slot; owner_[(size_t) l.slot] = l.key; }
-    stats.loaded += round_.size();
-    stats.held += round_.size();
+    if (st == kFailed && on()) { stop(fail_); return true; }
+    if (st != kDone) return false;
+    uint64_t reads = 0;
+    for (const Load& l : round_) {
+        map_[(size_t) l.key] = l.slot;
+        owner_[(size_t) l.slot] = l.key;
+        if (l.from < 0) { ++reads; continue; }
+        owner_[(size_t) l.from] = -1;
+        free_.push_back(l.from);
+    }
+    add(loaded_, reads);
+    add(held_, reads);
     round_.clear();
     state_.store(kIdle, std::memory_order_relaxed);
+    return true;
 }
 
 void Q2Experts::stop(const std::string& why) {
-    if (!on_) return;
+    if (!on()) return;
     on_ = false;
     std::fill(map_.begin(), map_.end(), -1);
-    stats.held = 0;
+    held_ = 0;
+    loading_ = 0;
     basalt::log::warn("basalt", "Q2_0 copies of missed experts are off, the pack's own weights serve every miss: %s", why.c_str());
+}
+
+// Fewer places are wanted: the copies in the places that go which are wanted more than what the others hold move there, some a round.
+void Q2Experts::move_down() {
+    std::vector<std::pair<double, int32_t>> in, out;   // (want, place)
+    for (int64_t s = 0; s < n_slots_; ++s) {
+        const int32_t k = owner_[(size_t) s];
+        if (s < target_) out.push_back({k < 0 ? -1.0 : heat_[(size_t) k], (int32_t) s});
+        else if (k >= 0) in.push_back({heat_[(size_t) k], (int32_t) s});
+    }
+    const size_t n = std::min({(size_t) kFillLoads, in.size(), out.size()});
+    std::partial_sort(in.begin(), in.begin() + (std::ptrdiff_t) n, in.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::partial_sort(out.begin(), out.begin() + (std::ptrdiff_t) n, out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<Load> moves;
+    for (size_t i = 0; i < n && in[i].first > out[i].first; ++i) {
+        const int32_t to = out[i].second, from = in[i].second;
+        if (int32_t& k = owner_[(size_t) to]; k >= 0) { map_[(size_t) k] = -1; k = -1; held_.fetch_sub(1, std::memory_order_relaxed); }
+        moves.push_back({to, owner_[(size_t) from], from});   // (found where it was until the round is taken in)
+    }
+    std::vector<uint8_t> taken((size_t) target_, 0);
+    for (const Load& m : moves) taken[(size_t) m.slot] = 1;
+    free_.erase(std::remove_if(free_.begin(), free_.end(), [&](int32_t s) { return s < target_ && taken[(size_t) s] != 0; }), free_.end());
+    hand_out(std::move(moves));
+}
+
+// What the loader finished is taken in; then the next step of a `resize`, or of the start's reads.
+bool Q2Experts::settle() {
+    bool did = take_in();
+    if (!on() || state_.load(std::memory_order_relaxed) != kIdle) return did;
+    if (target_ < n_slots_) {
+        move_down();
+        if (state_.load(std::memory_order_relaxed) != kIdle) return true;
+        for (int64_t s = target_; s < n_slots_; ++s)
+            if (int32_t& k = owner_[(size_t) s]; k >= 0) { map_[(size_t) k] = -1; k = -1; held_.fetch_sub(1, std::memory_order_relaxed); }
+        free_.erase(std::remove_if(free_.begin(), free_.end(), [this](int32_t s) { return s >= target_; }), free_.end());
+        n_slots_ = target_;
+        did = true;
+    } else if (const int64_t n = std::min(target_, backed_); n > n_slots_) {
+        for (int64_t s = n; s-- > n_slots_;) free_.push_back((int32_t) s);
+        n_slots_ = n;
+        did = true;
+    }
+    room_.store((uint64_t) n_slots_, std::memory_order_relaxed);
+    if (free_.empty()) first_.clear();
+    std::vector<Load> loads;
+    while (!first_.empty() && !free_.empty() && loads.size() < (size_t) kFillLoads) {
+        const int32_t k = first_.back();
+        first_.pop_back();
+        if (map_[(size_t) k] >= 0) continue;
+        loads.push_back({free_.back(), k});
+        free_.pop_back();
+    }
+    if (!loads.empty()) { hand_out(std::move(loads)); did = true; }
+    return did;
+}
+
+std::string Q2Experts::resize(double gib) {
+    const uint64_t avail = available_();
+    std::lock_guard<std::mutex> l(use_);
+    if (!on()) return "the copies are off since a read failed; a restart brings them back";
+    const int64_t want = slots_for(gib);
+    if (want != target_) {
+        if (freeze_) return "the copies stay as they started (--exp q2_freeze)";
+        // (without two nodes a place takes its memory with its first copy: what is not held is still to come)
+        const int64_t here = nodes_.empty() ? std::min<int64_t>((int64_t) held_.load(), backed_) : backed_;
+        if (const int64_t fits = want > target_ ? fitting(want, here, avail) : want; fits < want) {
+            char t[200];
+            std::snprintf(t, sizeof t, "not enough free RAM: at most %.0f GiB of copies would fit now, with %.0f GiB left to the machine",
+                          std::floor((double) std::max(fits, target_) * (double) slot_bytes_ / 1073741824.0),
+                          (double) kept() / 1073741824.0);
+            return t;
+        }
+        target_ = want;
+        wanted_.store((uint64_t) want, std::memory_order_relaxed);
+    }
+    gib_ = gib;
+    nudge();
+    return {};
+}
+
+void Q2Experts::rest() {
+    { std::lock_guard<std::mutex> l(use_); computing_ = false; }
+    nudge();
 }
 
 Q2Read::Q2Read(Q2Experts& q) : q_(q) {
     std::lock_guard<std::mutex> l(q.use_);
     ++q.reads_;
-    on_ = q.on_;
+    on_ = q.on();
     if (on_ && !q.link_asked_) {
         q.link_asked_ = true;
-        { std::lock_guard<std::mutex> m(q.m_); q.link_open_.store(true); }
-        q.cv_.notify_all();
+        q.link_open_.store(true);
+        q.nudge();
     }
 }
 
 Q2Read::~Q2Read() {
     std::lock_guard<std::mutex> l(q_.use_);
     --q_.reads_;
-    q_.stats.read_missed += wants_.size();
-    q_.stats.read_used += used_;
+    q_.add(q_.read_missed_, wants_.size());
+    q_.add(q_.read_used_, used_);
     q_.handed_.insert(q_.handed_.end(), wants_.begin(), wants_.end());
+    q_.nudge();   // (a resize may have waited for the read)
 }
 
-// Page-locks the next part of the copies.
-void Q2Experts::link_part() {
+// Page-locks the next part of the copies.  False: there is none.
+bool Q2Experts::link_part() {
+    int64_t end, wanted;
+    { std::lock_guard<std::mutex> l(use_); end = backed_; wanted = target_; }
     std::lock_guard<std::mutex> l(link_);
-    if (!link_open_.load()) return;   // (taken back meanwhile)
-    if (linked_slots_ >= n_slots_) { link_open_.store(false); return; }
-    const int64_t n = std::min(kLinkSlots, n_slots_ - linked_slots_);
+    const int64_t from = linked_slots_.load();
+    if (!link_open_.load() || from >= end) return false;   // (taken back meanwhile, or all done)
+    const int64_t n = std::min(kPart, end - from);
     std::string note;
-    if (!hold_ram(base_ + (size_t) linked_slots_ * slot_bytes_, (uint64_t) n * slot_bytes_, note)) {
+    if (!hold_(base_ + (size_t) from * slot_bytes_, (uint64_t) n * slot_bytes_, note)) {
         link_open_.store(false);
         basalt::log::warn("basalt", "the Q2_0 copies are not page-locked (%lld of %lld places are): the cards read the pack's own weights for the others (%s)",
-                          (long long) linked_slots_, (long long) n_slots_, note.c_str());
-        return;
+                          (long long) from, (long long) end, note.c_str());
+        return false;
     }
-    linked_slots_ += n;
-    linked_.store(base_ + (size_t) linked_slots_ * slot_bytes_, std::memory_order_release);
-    if (linked_slots_ == n_slots_) basalt::log::info("basalt", "the Q2_0 copies are page-locked: the cards read them over their links");
+    linked_slots_ = from + n;
+    linked_.store(base_ + (size_t) (from + n) * slot_bytes_, std::memory_order_release);
+    if (from + n == wanted) basalt::log::info("basalt", "the Q2_0 copies are page-locked: the cards read them over their links");
+    return true;
 }
 
 void Q2Experts::unlink() {
     std::lock_guard<std::mutex> l(link_);
     link_open_.store(false);
     linked_.store(nullptr, std::memory_order_release);
-    for (int64_t s = 0; s < linked_slots_; s += kLinkSlots) release_ram(base_ + (size_t) s * slot_bytes_, (uint64_t) std::min(kLinkSlots, linked_slots_ - s) * slot_bytes_);
+    const int64_t n = linked_slots_.load();
+    for (int64_t s = 0; s < n; s += kPart) release_(base_ + (size_t) s * slot_bytes_, (uint64_t) std::min(kPart, n - s) * slot_bytes_);
     linked_slots_ = 0;
     std::lock_guard<std::mutex> u(use_);
     link_asked_ = false;
 }
 
+// Brings or frees the memory of one part after a `resize`.  False: all is as wanted.
+bool Q2Experts::memory_part() {
+    int64_t from, to;
+    bool more;
+    const uint64_t avail = available_();
+    {
+        std::lock_guard<std::mutex> l(use_);
+        const int64_t used = std::max(n_slots_, target_);
+        more = backed_ < target_;
+        if (!on() || (!more && backed_ <= used)) return false;
+        if (more) {
+            from = backed_;
+            to = std::min(from + kPart, target_);
+            if (!nodes_.empty() && fitting(to, from, avail) < to) {   // (others took the RAM since `resize`)
+                target_ = std::max(n_slots_, backed_);
+                wanted_.store((uint64_t) target_, std::memory_order_relaxed);
+                gib_ = std::floor((double) target_ * (double) slot_bytes_ / 1073741824.0);
+                basalt::log::warn("basalt", "the Q2_0 copies stop growing at %lld places: the machine is short of free RAM", (long long) target_);
+                return true;
+            }
+        } else {
+            to = backed_;
+            from = std::max(used, (to - 1) / kPart * kPart);
+            backed_ = from;   // (before it goes: nothing is placed there from now on)
+        }
+    }
+    if (more) {
+        place(from, to, 1);
+        std::lock_guard<std::mutex> l(use_);
+        backed_ = to;
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> l(link_);
+        if (linked_slots_.load() > from) {   // (parts are page-locked from the start on: this is the last one)
+            linked_.store(base_ + (size_t) from * slot_bytes_, std::memory_order_release);
+            release_(base_ + (size_t) from * slot_bytes_, (uint64_t) (to - from) * slot_bytes_);
+            linked_slots_ = from;
+        }
+    }
+    basalt::platform::drop_pages(base_ + (size_t) from * slot_bytes_, (uint64_t) (to - from) * slot_bytes_);
+    return true;
+}
+
+// Gives the places [from, to) their memory, each row on the node whose threads compute it.  On one node it comes with the first copy.
+void Q2Experts::place(int64_t from, int64_t to, int threads) {
+    if (nodes_.empty() || from >= to) return;
+    std::vector<RamSpan> spans[2];
+    const NativeFmt& f = fmt_[0];
+    for (int64_t s = from; s < to; ++s) {
+        uint8_t* const b = base_ + (size_t) s * slot_bytes_;
+        const auto add = [&](uint8_t* p, size_t row, int64_t rows) {
+            const size_t cut = (size_t) ExpertPool::node_rows((int) rows, node_share_) * row;
+            spans[0].push_back({p, cut});
+            spans[1].push_back({p + cut, (size_t) rows * row - cut});
+        };
+        add(b, f.gu_row, f.n_ff); add(b + f.up_off, f.up_row, f.n_ff); add(b + f.down_off, f.d_row, f.n_embd);
+    }
+    uint64_t on_node[2] = {0, 0};
+    if (!place_ram(nodes_, spans, on_node, threads))
+        basalt::log::warn("basalt", "the Q2_0 copies' rows in the places %lld to %lld are not all on their NUMA node", (long long) from, (long long) to);
+}
+
 void Q2Experts::window(const std::function<bool(int64_t, int64_t)>& on_card) {
     std::lock_guard<std::mutex> use(use_);
+    computing_ = true;
     if (reads_ > 0) return;
-    take_in();
+    if (settle()) nudge();
     const std::vector<int32_t> handed = std::exchange(handed_, {});
-    if (!on_ || freeze_) return;
+    if (!on() || freeze_) return;
     for (const int32_t k : handed) heat_[(size_t) k] += unit_;
     unit_ *= std::exp2(1.0 / kHalfWindows);
     if (unit_ > 1e9) { for (double& h : heat_) h /= unit_; unit_ = 1; }
     ++windows_;
-    if (state_.load(std::memory_order_relaxed) != kIdle || windows_ % (free_.empty() ? kRoundWindows : kRoundWindows / 8) != 0) return;
+    if (n_slots_ == 0 || state_.load(std::memory_order_relaxed) != kIdle || windows_ % (free_.empty() ? kRoundWindows : kRoundWindows / 8) != 0) return;
     const size_t most = free_.empty() ? kRoundLoads : std::min<size_t>(kFillLoads, free_.size());
     std::vector<std::pair<double, int32_t>> in;
     for (size_t k = 0; k < heat_.size(); ++k)
@@ -316,8 +520,8 @@ void Q2Experts::window(const std::function<bool(int64_t, int64_t)>& on_card) {
         for (size_t i = 0; i < n; ++i) { loads.push_back({free_.back(), in[i].second}); free_.pop_back(); }
     } else {
         std::vector<std::pair<double, int32_t>> out;   // what a card took over leaves first
-        for (size_t s = 0; s < owner_.size(); ++s) {
-            const int32_t k = owner_[s];
+        for (int64_t s = 0; s < n_slots_; ++s) {
+            const int32_t k = owner_[(size_t) s];
             out.push_back({on_card(k / n_expert_, k % n_expert_) ? 0.0 : heat_[(size_t) k], (int32_t) s});
         }
         std::partial_sort(out.begin(), out.begin() + (std::ptrdiff_t) std::min(n, out.size()), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -325,55 +529,50 @@ void Q2Experts::window(const std::function<bool(int64_t, int64_t)>& on_card) {
             const int32_t s = out[i].second;
             map_[(size_t) owner_[(size_t) s]] = -1;   // (nothing computes from it: the windows before this one are done)
             owner_[(size_t) s] = -1;
-            --stats.held;
+            held_.fetch_sub(1, std::memory_order_relaxed);
             loads.push_back({s, in[i].second});
         }
     }
     hand_out(std::move(loads));
 }
 
-void Q2Experts::run(const std::string& path, double node_share) {
+bool Q2Experts::settle_at_rest() {
+    std::lock_guard<std::mutex> l(use_);
+    return !computing_ && reads_ == 0 && settle();
+}
+
+void Q2Experts::run(const std::string& path) {
     ExpertReader in;
     std::string err;
     bool ok = in.open(path, fmt_[0].gu_row * (size_t) fmt_[0].n_ff, err);
-    const std::vector<basalt::platform::MemoryNode> nodes = basalt::platform::memory_nodes();
-    if (ok && node_share > 0 && nodes.size() == 2) {   // the rows where the pool's threads that compute them are
-        std::vector<RamSpan> spans[2];
-        const NativeFmt& f = fmt_[0];
-        for (int64_t s = 0; s < n_slots_; ++s) {
-            uint8_t* const b = base_ + (size_t) s * slot_bytes_;
-            const auto add = [&](uint8_t* p, size_t row, int64_t rows) {
-                const size_t cut = (size_t) ExpertPool::node_rows((int) rows, node_share) * row;
-                spans[0].push_back({p, cut});
-                spans[1].push_back({p + cut, (size_t) rows * row - cut});
-            };
-            add(b, f.gu_row, f.n_ff); add(b + f.up_off, f.up_row, f.n_ff); add(b + f.down_off, f.d_row, f.n_embd);
-        }
-        uint64_t on_node[2] = {0, 0};
-        if (!place_ram(nodes, spans, on_node)) basalt::log::warn("basalt", "the Q2_0 copies' rows are not all on their NUMA node");
-    }
+    place(0, backed_, 8);
     for (;;) {
-        std::unique_lock<std::mutex> l(m_);
-        cv_.wait(l, [&] { return quit_ || link_open_.load() || state_.load(std::memory_order_relaxed) == kBusy; });
-        if (quit_) return;
-        if (state_.load(std::memory_order_relaxed) != kBusy) {   // (a round of copies goes first)
-            l.unlock();
-            link_part();
+        std::vector<Load> loads;
+        {
+            std::unique_lock<std::mutex> l(m_);
+            if (quit_) return;
+            if (state_.load(std::memory_order_relaxed) == kBusy) loads = round_;   // (a round of copies goes first)
+        }
+        if (loads.empty()) {
+            if (settle_at_rest() || memory_part() || link_part()) continue;
+            std::unique_lock<std::mutex> l(m_);
+            cv_.wait(l, [&] { return quit_ || nudged_; });
+            nudged_ = false;
             continue;
         }
-        const std::vector<Load> loads = round_;
-        l.unlock();
         for (size_t i = 0; ok && i < loads.size(); ++i) {
-            ok = read_expert(in, loads[i].key, base_ + (size_t) loads[i].slot * slot_bytes_, err);
+            uint8_t* const to = base_ + (size_t) loads[i].slot * slot_bytes_;
+            if (loads[i].from >= 0) std::memcpy(to, base_ + (size_t) loads[i].from * slot_bytes_, slot_bytes_);
+            else if ((ok = read_expert(in, loads[i].key, to, err))) loading_.fetch_sub(1, std::memory_order_relaxed);
             if (std::lock_guard<std::mutex> q(m_); quit_) return;
         }
-        if (!ok) { fail_ = "reading " + path + ": " + err; state_.store(kFailed, std::memory_order_release); return; }
+        if (!ok) { fail_ = "reading " + path + ": " + err; state_.store(kFailed, std::memory_order_release); settle_at_rest(); return; }
         state_.store(kDone, std::memory_order_release);
     }
 }
 
 void Q2Experts::save() const {
-    if (!on_ || heat_path_.empty() || freeze_) return;
+    if (!on() || heat_path_.empty() || freeze_) return;
     HeatHead h;
     h.size = source_size_; h.hash = source_hash_; h.n = (int64_t) heat_.size();
     std::vector<double> v = heat_;

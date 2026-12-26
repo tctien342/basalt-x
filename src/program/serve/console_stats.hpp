@@ -15,6 +15,8 @@
 //       the rows of the n-gram table: how many are held in RAM, how many fit, a row's bytes, and since the start the rows
 //       asked for and the rows read from the SSD (those read ahead count only here).  Sent when it changed; none for a
 //       model without such a table or with all of it in RAM
+//   XCOPIES <held> <room> <target> <experts> <bytes> <linked> <loading> <loaded> <missed> <allowed> <used> <read missed> <read used>
+//       the small copies of experts that serve misses, the fields of ModelSession::ExpertCopies.  Sent when it changed; none for an engine without them
 //
 // The expert counts are those of DONE: `lookups` the main card or the CPU served, `hits` the main card's share of
 // them, `offloaded` what a bus copy or another card served, `files` the lookups read from the pack file.  A window
@@ -23,6 +25,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -129,6 +132,11 @@ public:
     static std::string table_line(uint64_t held, uint64_t room, uint64_t row_bytes, uint64_t asked, uint64_t ssd) {
         std::string s = "XTABLE";
         for (const uint64_t v : {held, room, row_bytes, asked, ssd}) s += " " + std::to_string(v);
+        return s + "\n";
+    }
+    static std::string copies_line(std::initializer_list<uint64_t> fields) {
+        std::string s = "XCOPIES";
+        for (const uint64_t v : fields) s += " " + std::to_string(v);
         return s + "\n";
     }
 

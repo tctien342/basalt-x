@@ -3,11 +3,16 @@
 #include "session.hpp"
 #include "tier_profile.hpp"
 
+#include <cstdint>
 #include <cstdio>
 
 namespace basalt::models::qwen4exp::serve {
 
 void Session::between_requests() {
+    if (e_.q2_.started() && e_.stages.empty()) {   // (windows of a layer split may still run)
+        e_.drive.d.q2_layer = INT64_MAX;   // whatever layer it misses first, the next window says it has begun
+        e_.q2_.rest();
+    }
     if (!profile_save_due(!e_.heat.empty(), e_.o.expert_profile_save_min, e_.profile_saved_at, Clock::now())) return;
     e_.ba_join();   // the last adaptive round may still be updating the placement and routing counts
     e_.save_profile("periodic");

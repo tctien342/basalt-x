@@ -70,13 +70,14 @@ void Engine::q2_note(int b, int drafts, int kept, float threshold) {
     if (const int own = stage_state(0, b >= 0 ? b : 0).q2miss; !q2_.on() || own == 0 || own == 3) return;
     ++q2w_.windows; q2w_.drafts += drafts; q2w_.kept += kept;
     if (q2w_.windows < 256) return;
-    const auto &s = q2_.stats, &a = q2w_.at;
+    const auto s = q2_.stats();
+    const auto& a = q2w_.at;
     const double w = (double) q2w_.windows, missed = std::max<double>(1.0, (double) (s.missed - a.missed));
     char price[96] = "shared window";
     if (b == solo_b_ && solo_q2_ > 0) std::snprintf(price, sizeof price, "%.1f ms a window of one, %.2f ms a row more", q2_rules_[solo_q2_ - 1].cost(1), q2_rules_[solo_q2_ - 1].cost(2) - q2_rules_[solo_q2_ - 1].cost(1));
     basalt::log::info("basalt q2", "%.0f windows: %.1f experts missed a window, %.0f%% light enough, %.0f%% from a copy (%llu of %llu places); drafts %.2f a window, %.2f kept, "
                       "%.0f%% of the tokens from drafted rows; threshold %.2f, %s", w, missed / w, 100.0 * (double) (s.allowed - a.allowed) / missed, 100.0 * (double) (s.used - a.used) / missed,
-                      (unsigned long long) s.held, (unsigned long long) s.places, (double) q2w_.drafts / w, (double) q2w_.kept / w, 100.0 * (double) q2w_.kept / (double) (q2w_.kept + q2w_.windows), threshold, price);
+                      (unsigned long long) s.held, (unsigned long long) s.room, (double) q2w_.drafts / w, (double) q2w_.kept / w, 100.0 * (double) q2w_.kept / (double) (q2w_.kept + q2w_.windows), threshold, price);
     q2w_ = {};
     q2w_.at = s;
 }
@@ -96,9 +97,9 @@ Engine::CopiesRead::~CopiesRead() {
     const uint64_t missed = read_->missed(), used = read_->used();
     read_.reset();   // (its counts join the totals)
     if (missed == 0) return;
-    const auto t = e_.q2_.read_totals();
+    const auto t = e_.q2_.stats();
     basalt::log::info("basalt q2", "a short prompt in performance mode: %llu experts on no card, %.0f%% of them from a copy (%.0f%% since the start)", (unsigned long long) missed,
-                      100.0 * (double) used / (double) missed, 100.0 * (double) t.second / (double) std::max<uint64_t>(1, t.first));
+                      100.0 * (double) used / (double) missed, 100.0 * (double) t.read_used / (double) std::max<uint64_t>(1, t.read_missed));
 }
 
 int64_t Session::prompt_copies_rows() const { return e_.q2_.started() ? basalt::prefill::Prefill::stream_all_from() : 0; }

@@ -169,6 +169,11 @@ void Runtime::stats_tick(bool force) {
         std::string line = ConsoleStats::table_line(t.held, t.capacity, t.row_bytes, t.asked, t.ssd);
         if (line != table_sent_) out += line, table_sent_ = std::move(line);
     }
+    if (basalt::model::ModelSession::ExpertCopies c; expert_copies(c)) {
+        copies_moving_ = c.room != c.target || c.loading > 0;
+        std::string line = ConsoleStats::copies_line({c.held, c.room, c.target, c.experts, c.bytes, c.linked, c.loading, c.loaded, c.missed, c.allowed, c.used, c.read_missed, c.read_used});
+        if (line != copies_sent_) out += line, copies_sent_ = std::move(line);
+    }
     std::string cards;
     for (const CardFacts& c : card_facts()) {
         char bus[32] = {}, gbps[32] = "-";
@@ -250,6 +255,7 @@ Flow Runtime::dispatch() {
         // asleep, the GPU is not the engine's to call (sleep_order.hpp): the idle work below, all of which reads it,
         // waits for the WAKE
         if (!asleep) kv_ceiling_note();   // between requests too: the free VRAM also moves without the KV
+        if (!asleep) slot_session(0).between_requests();   // (also after a window no request ran, the start's)
         // idle: once no line has come for a second (a client's next turn usually comes sooner), the idle conversations
         // whose time is up leave VRAM, one at a time while no line waits. Nothing that stays in a slot or in RAM is
         // written to the disk tier here: it takes a conversation that leaves RAM or that RAM refuses, and what a SLEEP
@@ -284,6 +290,13 @@ Flow Runtime::dispatch() {
             if (!parking) {
                 if ((park_wait_ms = park_wait_ms_for(next_park_due())) == 0) break;
             }
+        }
+        // the experts' copies change size on their own thread: their figures go out until that is over
+        while (!asleep && !got && copies_moving_) {
+            const int r = next_idle_line(500);
+            if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
+            if ((got = r == 1 || try_next_line(line))) break;
+            stats_tick(true);
         }
         // with --conversation-idle-seconds the wait wakes now and then, so an abandoned conversation expires on a quiet engine
         while (!asleep && !got && o.conversation_idle_seconds > 0) {
@@ -350,6 +363,7 @@ Flow Runtime::dispatch() {
     }
     if (is_set_line(line)) {   // a setting read or changed while the engine runs (between requests and windows)
         set_command(line);
+        if (line != "SET") stats_tick(true);   // (the experts' copies may change size)
         return Flow::next;
     }
     if (line == "TRACE") {   // a flight-recorder dump on request, at any time (the reader thread set the state)
@@ -411,7 +425,7 @@ Flow Runtime::dispatch() {
         set_asleep(sleep_or_wake(steps, line != "WAKE", line == "SLEEP DEEP") || host_released);
         return Flow::next;
     }
-    if (line == "STATS") {   // the server's console: XSLOT, XMAP and XTABLE lines from now on (console_stats.hpp)
+    if (line == "STATS") {   // the server's console: XSLOT, XMAP, XTABLE and XCOPIES lines from now on (console_stats.hpp)
         stats.on = true;
         stats_tick(true);
         if (!batch_on()) stats_peer_slots();

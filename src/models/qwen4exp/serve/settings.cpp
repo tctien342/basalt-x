@@ -3,6 +3,8 @@
 #include "session.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -53,6 +55,21 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
                            .get = [&e] { return (double) e.o.peer_adapt_swaps; },
                            .set = [&e](double v) { e.o.peer_adapt_swaps = (int) v; return std::string(); }});
     }
+    if (e.q2_.started() && basalt::core::Q2Experts::kResizes)
+        out.push_back({.key = "q2-cache-gib", .group = "cpu", .label = "RAM for 2-bit copies",
+                       .help = "Experts that no GPU holds are computed by the CPU. This much RAM keeps small 2-bit copies of the ones missed most, "
+                               "for replies and short prompts that may use them: more copies serve more misses. Less gives the RAM back at once and keeps "
+                               "the most wanted copies, more fills up while replies run. 0 keeps none.",
+                       .unit = "GiB", .min = 0, .max = std::ceil(e.q2_.most_gib()),
+                       .get = [&e] { return e.q2_.gib(); },
+                       .set = [&e](double v) { return e.q2_.resize(v); },
+                       .note = [&e] {
+                           const auto s = e.q2_.stats();
+                           char t[96];
+                           std::snprintf(t, sizeof t, "%.1f GiB of copies held, %.1f GiB would hold every expert",
+                                         (double) (s.held * e.q2_.copy_bytes()) / 1073741824.0, e.q2_.most_gib());
+                           return std::string(t);
+                       }});
     if (e.q2_.on())
         out.push_back({.key = "q2-score", .group = "cpu", .label = "When a 2-bit copy may serve a miss",
                        .help = "For replies that allow it: how much a token's better-ranked experts weigh together before the next ones, when no GPU holds them, "

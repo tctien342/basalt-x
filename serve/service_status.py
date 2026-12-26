@@ -292,6 +292,7 @@ class ServiceStatus:
                 "engine": engine, "live": live, "requests": hist[::-1][:REQUESTS_SHOWN], "best": best,
                 "experts_map": console.expert_map() if console is not None else None,
                 "table_rows": console.table_rows() if console is not None else None,
+                "expert_copies": console.expert_copies() if console is not None else None,
                 "gaps": console.gaps() if console is not None else None,
                 "started": int(self.started_at), "totals": totals,
                 "conversation": dict(getattr(self.engine, "conversation", None) or {}),

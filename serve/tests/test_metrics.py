@@ -76,7 +76,7 @@ class Http(unittest.TestCase):
     def test_the_contract(self):
         code, m = self.call("/metrics")
         self.assertEqual(code, 200)
-        self.assertEqual(set(m), {"engine", "live", "requests", "best", "totals", "conversation", "experts_map", "table_rows", "hardware", "hardware_static",
+        self.assertEqual(set(m), {"engine", "live", "requests", "best", "totals", "conversation", "experts_map", "table_rows", "expert_copies", "hardware", "hardware_static",
                                  "history", "gaps", "models", "swap", "started"})
         self.assertEqual(m["started"], int(self.svc.started_at))
         self.assertEqual(m["best"], {})

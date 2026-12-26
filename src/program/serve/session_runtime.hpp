@@ -110,6 +110,7 @@ public:
     void warm_prompt(const int32_t* ids, int64_t n) override { sessions_[0]->warm_prompt(ids, n); }
     LookupCounts lookup_counts() override;
     bool table_rows(basalt::model::ModelSession::TableRows& out) override { return sessions_[0]->table_rows(out); }
+    bool expert_copies(basalt::model::ModelSession::ExpertCopies& out) override { return sessions_[0]->expert_copies(out); }
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override {
         return sessions_[0]->expert_map(total, homes, routed);
     }

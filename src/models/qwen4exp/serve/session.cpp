@@ -1075,6 +1075,15 @@ bool Session::table_rows(TableRows& out) const {
     return e_.ple_table.row_counts(out.held, out.capacity, out.asked, out.ssd);
 }
 
+bool Session::expert_copies(ExpertCopies& out) const {
+    const basalt::core::Q2Experts& q = e_.q2_;
+    if (!q.started()) return false;
+    const auto s = q.stats();
+    out = {.held = s.held, .room = s.room, .target = s.target, .experts = (uint64_t) q.experts(), .bytes = q.copy_bytes(), .linked = s.linked, .loading = s.loading,
+           .loaded = s.loaded, .missed = s.missed, .allowed = s.allowed, .used = s.used, .read_missed = s.read_missed, .read_used = s.read_used};
+    return true;
+}
+
 std::vector<Session::CardExperts> Session::experts_by_card() const { return e_.cards_experts(); }
 
 bool Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {

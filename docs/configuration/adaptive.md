@@ -88,6 +88,13 @@ windows), every 64 windows up to 32 wanted ones replace the least wanted, and on
 `--exp q2_freeze=1` keeps the start's copies for a test. At the start a few copies are compared with every expert of their layer in the pack; if one is nearest to
 another number, or a read fails later, the copies are off with a line in the log and the pack's weights serve every miss.
 
+`q2-cache-gib` also changes while the engine runs (the Engine page, `SET q2-cache-gib N`; not on Windows): 0 to what every expert takes, 31.6 GiB for
+Flash-Next, in steps of 64 copies. More keeps every copy; the new places come 64 at a time (84 MiB, page-locked too when a prompt has asked for that)
+and fill with the usual rounds while replies run. Less keeps the most wanted copies, which move in RAM, and gives the rest of the RAM back at once, once
+no prompt in performance mode is being read. A size is refused when it would leave the machine less than 8 GiB of available RAM (or `ram-reserve-mib`, if
+that is more); a start takes only what fits by the same rule and says so in the log. `/metrics` `expert_copies` shows the places, the copies and what they
+served ([running](../running.md)).
+
 While such a request runs alone, `q2-draft-cost` 1 keeps a draft while the chance that it is accepted pays for the time a row was measured to add, at the
 tokens a millisecond of now, with times of their own for `drafts` and `all`; one window in 64 takes a draft more so that longer ones stay measured.
 0 keeps the usual rule, which windows shared by several requests always use. `basalt q2` in the log says every 256 windows how much was light, how

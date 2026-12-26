@@ -176,6 +176,7 @@ void weight_slices() {
 
 int main() {
     CHECK(ConsoleStats::table_line(7, 100, 90, 32, 9) == "XTABLE 7 100 90 32 9\n");
+    CHECK(ConsoleStats::copies_line({7, 100, 200, 0}) == "XCOPIES 7 100 200 0\n");
     slot_counts();
     timing();
     map_line();

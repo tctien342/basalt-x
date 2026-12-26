@@ -149,6 +149,11 @@ class Route(unittest.TestCase):
         # out of the limits, no whole number, more than the RAM: the config's value
         self.assertEqual(start(conversation_cache_disk_mib=100, conversation_cache_slots=2.5, conversation_cache_mib=1 << 40, conversation_idle_seconds=-1), {})
         self.assertEqual(start(conversation_idle_seconds=600), {"--conversation-idle-seconds": "600"})
+        # the 2-bit copies: their size too, also up from the config's 0
+        self.engine.spawn[1].extend(["--q2-cache-gib", "0"])
+        config.extend(["--q2-cache-gib", "0"])
+        self.assertEqual(start(q2_cache_gib=30), {"--q2-cache-gib": "30"})
+        self.assertEqual(start(), {})
         # the page: the engine names what it started with, the default is the config's; back to it leaves the start line too
         start(conversation_cache_disk_mib=102400)
         self.engine.settings.append({**self.engine.settings[1], "key": "conversation-cache-disk-mib", "min": 512, "max": 1 << 22, "value": 102400, "default": 102400})
@@ -164,7 +169,10 @@ class Route(unittest.TestCase):
 
     def test_the_limits_are_the_engines(self):
         table = (ROOT / "src/program/serve/settings.cpp").read_text()
+        self.assertRegex((ROOT / "src/models/qwen4exp/serve/settings.cpp").read_text(), r'(?s)"q2-cache-gib".{1,700}?\.unit = "GiB", \.min = 0, \.max = std::ceil\(e\.q2_\.most_gib\(\)\)')
         for key, (least, most) in START_KEYS.items():
+            if key == "q2-cache-gib":     # the model's row: its limit is what all its experts take
+                continue
             got = re.search(rf'\.key = "{key}".*?\.min = (\d+), \.max = ([^,]+),', table, re.S)
             self.assertEqual((int(got[1]), got[2] if most is None else eval(got[2])), (least, "ram_cache_most_mib(o.conversation_cache_mib" if most is None else most), key)
 

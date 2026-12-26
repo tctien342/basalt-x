@@ -197,9 +197,10 @@ struct RamSpan {
     uint64_t bytes;
 };
 /// Gives fresh memory (base pages, nothing written yet) its pages before anything is read into it: spans[k] from
-/// nodes[k]. `on_node` gets the bytes that lie on each node. False when under 90% of them lie where they were asked for.
+/// nodes[k], with `threads` threads a node. `on_node` gets the bytes that lie on each node. False when under 90% of them
+/// lie where they were asked for.
 bool place_ram(const std::vector<platform::MemoryNode>& nodes, const std::vector<RamSpan> (&spans)[2],
-               uint64_t (&on_node)[2]);
+               uint64_t (&on_node)[2], int threads = 8);
 
 /// Whether `bytes` of memory filled before its pin would take pages from the CMA pageblocks: the kernel serves movable
 /// faults from them once their free pages outnumber the free pages outside them.  The pin moves every such page out,

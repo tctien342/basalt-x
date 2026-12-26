@@ -122,6 +122,17 @@ class Lines(unittest.TestCase):
         c.feed("XTABLE 41 x")
         self.assertEqual(c.table_rows()["held"], 41)
 
+    def test_the_copies_of_experts(self):
+        c = ConsoleLines()
+        self.assertIsNone(c.expert_copies())
+        self.assertTrue(c.feed("XCOPIES 10 640 1280 24576 1382400 64 3 13 100 80 40 9 8"))
+        want = {"held": 10, "room": 640, "target": 1280, "experts": 24576, "bytes": 1382400, "linked": 64, "loading": 3, "loaded": 13,
+                "missed": 100, "allowed": 80, "used": 40, "read_missed": 9, "read_used": 8}
+        self.assertEqual(c.expert_copies(), want)
+        for broken in ("XCOPIES 1 2 3", "XCOPIES 10 640 1280 24576 1382400 64 3 13 100 80 40 9 x"):
+            self.assertTrue(c.feed(broken))
+        self.assertEqual(c.expert_copies(), want)
+
     def test_expert_map_is_thread_safe_under_concurrent_xmap_feeds(self):
         c = ConsoleLines()
         c.feed("XMAP experts 8 0123 1,2,3,4")
@@ -251,6 +262,7 @@ class Served(unittest.TestCase):
         eng.console.feed("XSLOT 0 10 30 60 90 10 0 8/10")
         eng.console.feed("XMAP experts 4 0122 1,0,0,3")
         eng.console.feed("XTABLE 5 10 90 0 0")
+        eng.console.feed("XCOPIES 1 2 3 4 5 6 7 8 9 10 11 12 13")
         svc = Service(eng, tok, ChatTemplate.from_file(TEMPLATE))
         row = svc.slot_table()[0][0]
         for k in ("started", "path", "prompt_ms"):
@@ -259,6 +271,7 @@ class Served(unittest.TestCase):
         self.assertEqual(row["hit"]["vram"], 0.6)
         self.assertEqual(svc.metrics()["experts_map"]["tier"], [0, 1, 2, 2])
         self.assertEqual(svc.metrics()["table_rows"]["bytes"], 450)
+        self.assertEqual(list(svc.metrics()["expert_copies"].values()), list(range(1, 14)))
 
     def test_a_running_slot_shows_its_start_path_and_read_time(self):
         tok = ByteTokenizer()

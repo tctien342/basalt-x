@@ -541,6 +541,12 @@ public:
     /// row's bytes, and the rows asked for and read from the SSD so far. False without one.
     struct TableRows { uint64_t held = 0, capacity = 0, row_bytes = 0, asked = 0, ssd = 0; };
     virtual bool table_rows(TableRows& out) const { (void) out; return false; }
+    /// The small copies of experts in RAM that serve misses (qwen4exp: --q2-experts): how many are held, the places now and those wanted (they differ
+    /// while a change is under way), all experts of the model, a copy's bytes, the places page-locked, the copies being read from disk now and those read
+    /// since the start; then experts since the start: the ones decode windows found on no card, those of them a copy was allowed to serve and those one
+    /// served, and the ones prompts in performance mode found and had served.  False without the feature.
+    struct ExpertCopies { uint64_t held = 0, room = 0, target = 0, experts = 0, bytes = 0, linked = 0, loading = 0, loaded = 0, missed = 0, allowed = 0, used = 0, read_missed = 0, read_used = 0; };
+    virtual bool expert_copies(ExpertCopies& out) const { (void) out; return false; }
     /// The experts each GPU holds now (CUDA ordinal, slots, their VRAM bytes); empty without routed experts.
     struct CardExperts { int device = 0; int64_t slots = 0; uint64_t bytes = 0; };
     virtual std::vector<CardExperts> experts_by_card() const { return {}; }

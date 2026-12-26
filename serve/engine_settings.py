@@ -32,10 +32,12 @@ START_GROUPS = {
 }
 BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min")
 # Stored values that the engine starts with, and the table's limits for them (src/program/serve/settings.cpp): it opens its
-# caches before the first `SET` and evicts down to what the start line says. Not the other keys: a start value is the most
+# caches before the first `SET` and evicts down to what the start line says, and it fills the 2-bit copies of `q2-cache-gib`. Not the other keys: a start value is the most
 # that mtp-max-t, target-k-thinking-num and adapt-swaps can be set to until the next start.
 START_KEYS = {"conversation-cache-mib": (512, None), "conversation-cache-slots": (1, 64), "conversation-cache-disk-mib": (512, 1 << 22),
-              "conversation-cache-disk-queue-mib": (256, 65536), "conversation-idle-seconds": (0, 604800)}
+              "conversation-cache-disk-queue-mib": (256, 65536), "conversation-idle-seconds": (0, 604800),
+              "q2-cache-gib": (0, 1024)}     # (the engine takes no more than all its experts need)
+ZERO_KEYS = ("conversation-idle-seconds", "q2-cache-gib")     # those where the config's 0 does not switch the feature off
 RAM_KEPT_MIB = 40 * 1024        # conversation-cache-mib: at most the RAM less this, or the config's value when that is more
 Q2_KEY = "q2-score"             # in the engine's table when it runs with 2-bit copies of the experts (`missed_q2`)
 KEY = re.compile(r"[a-z0-9-]+")
@@ -208,7 +210,7 @@ class EngineSettings:
                 value, (least, most) = self.stored.get(key, config), START_KEYS[key]
                 if most is None:
                     most = max(config, (meminfo_mib("MemTotal") or 0) - RAM_KEPT_MIB)
-                off = config == 0 and key != "conversation-idle-seconds"
+                off = config == 0 and key not in ZERO_KEYS
                 words[i + 1] = _text(value if not off and value == int(value) and least <= value <= most else config)
         engine.spawn = (spawn[0], words, *spawn[2:])
 
