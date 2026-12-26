@@ -269,7 +269,7 @@ class Index:
         for q in np.asarray(asked, np.float32):
             near = {}
             for ns, vectors in parts:
-                close = vectors @ q
+                close = np.einsum("ij,j->i", vectors, q)            # on one thread: `@` would take every core from the engine
                 best = np.argpartition(-close, CANDIDATES)[:CANDIDATES] if len(close) > CANDIDATES else range(len(close))
                 near.update((int(ns[i]), float(close[i])) for i in best)
             out.append(dict(sorted(near.items(), key=lambda x: -x[1])[:CANDIDATES]))

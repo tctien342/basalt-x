@@ -19,6 +19,7 @@ from serve.tests.test_knowledge import PackJob, Site, Written
 from serve.tests.test_system_tools import Lib
 from serve.tests.test_thinking_batch import calc, frame, run, service
 from serve.tests.test_warm import SYSTEM, USER, prompt, service as warm_service
+from serve.tests.test_train import until
 from serve.train.manager import Conflict
 from serve.train.store import Invalid
 
@@ -579,6 +580,31 @@ class Origin(PackJob):
         self.assertEqual([self.request("POST", path, {"wants_pack": True})[0], self.request("POST", "/v1/knowledge/sources", {"name": "x", "wants_pack": True, "origin_note": "claude"})[0]], [409, 409])
         self.assertEqual(self.request("POST", path, {"origin_note": None, "sure": True})[1]["wants_pack"], False)
         self.assertEqual(self.request("POST", path, {"wants_pack": 1})[0], 400)
+
+    def test_a_pack_is_given_up_at_any_time(self):
+        """While its text is written, while a job of it waits for the night: both end, and the pack that was made before stays as it is."""
+        path = f"/v1/knowledge/sources/{self.ident}/"
+        job = self.request("POST", path + "train", {})[1]
+        self.wait_state(job["id"], "done")
+        pack = lambda: self.packs.lib.registry()["ple_packs"][self.ident]
+        before, v = pack(), self.know.store.get(self.ident)["learnt"]["v"]
+        self.add("b.md", "# B\n\nSince v17 the `other.ts` file replaces `older.ts` as the request hook, and the cache lives 20 minutes.\n")
+        night = self.request("POST", path + "train", {"night": True})[1]
+        self.assertEqual(self.get(night["id"])["state"], "queued")
+        self.hold = threading.Event()                            # the writer's calls do not come back until they are cancelled
+        self.assertEqual(self.request("POST", path + "write", {})[0], 202)
+        until(lambda: self.running, "a call of the writer")
+        status, got = self.request("POST", path + "edit", {"wants_pack": False})
+        self.assertEqual((status, got["wants_pack"]), (200, False), got)
+        until(lambda: self.know.detail(self.ident)["writing"] is None and not self.running, "the end of the writing", 5)
+        self.hold = None
+        self.assertEqual((self.get(night["id"])["state"], self.know.store.get(self.ident)["learnt"]["v"]), ("stopped", v))
+        calls = len(self.calls)
+        threading.Event().wait(0.4)                              # several turns of the writer and the runner
+        self.assertEqual((len(self.calls), [j["state"] for j in self.center.store.jobs()].count("queued")), (calls, 0))
+        self.assertEqual((pack(), (self.packs.lib.registry()["ple_packs"]).keys() >= {self.ident}), (before, True))
+        self.assertEqual(self.request("POST", path + "edit", {"wants_pack": False})[0], 200)         # once more changes nothing
+        self.assertTrue(self.request("POST", path + "edit", {"wants_pack": True})[1]["wants_pack"])
 
     def test_a_script_that_asks_a_model_does_not_run_on_it(self):
         self.know.store.update(self.ident, script={"blocks": [{"asks": {"calls": 1}}], "sha": "1"}, origin_note="claude")
