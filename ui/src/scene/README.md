@@ -10,8 +10,12 @@ The engine's experts, cards and requests as one moving picture behind every page
 
 The slot of the engine's own decisions (`Stream.system`) has the colour `--sys`; while it decides, quick bright beats run through the bowl.
 
-The 2-bit copies (`SceneData.copies`): `copySheets` and `flights` in `training.ts` say where the sheets stand and how many fly, `feed` in `scene.ts` moves them, and they are drawn with the program of the blocks (`bindBlock("sheet")`), so they sleep, wake and load with them.
-The sizes and the use are the engine's (`expert_copies`); which copy goes to which block is made up, one that lies in RAM if there is any. Preview: `dev/show.html?play=chat&copies=grow`.
+The 2-bit copies (`SceneData.copies`) are a thin shell of tiles that turns around the blocks. `shell.ts` works it out without WebGL: where the tiles are and how bright (`paint`), the waves that leave them (`fronts`) and
+the light these bring to the blocks (`light`); `scene.ts` draws its far half before the blocks and its near half after them. The tiles are one plain mesh that is written anew each frame: as instances they cost more than all the rest of the picture.
+- Measured (`expert_copies`): how large the store is (the share of the shell that stands), how much of it is filled (the tiles in the colour of RAM) and how many copies are used a second (how many waves, how strong).
+- Derived: the layers the waves go to. The engine counts the use for the whole model only, so `copyLayers` weighs a layer by how much its sampled experts that live in RAM (`experts_map.tier` 2) were used lately (`recent`). Without that reading all weigh the same.
+- Made up: the place on its ring a wave leaves from.
+- With reduced motion the shell stands still and has no waves, only the brighter layers. Preview: `dev/show.html?play=chat&copies=grow`, and `play=idle&copies=busy` for the waves without the slots.
 
 What a slot at work shows of its experts and adapters (`Stream.keep`, `fan`, `loras`): blocks it may not pick stay dark and strands that would go there end at the mouth; a light goes through the layers when the number changes;
 a fan from above for a word that uses as many experts as it needs; a braid with LoRA adapters, one thread for the slot and one for each. The numbers are the server's (`SlotRow.experts`, `loras`); which block is meant is made up. Preview: `dev/show.html?play=experts`.

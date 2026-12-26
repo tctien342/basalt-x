@@ -1,4 +1,5 @@
 /** The shaders of the 3D picture (scene.ts). Colours leave them premultiplied: on the dark page light adds up, on the light one it covers. */
+import { SHELL } from "./shell"
 import { LATE, LAYERS, LENGTH, SIDE } from "./training"
 
 export const SLOTS = 8
@@ -182,6 +183,28 @@ void main() {
   // a white core as thin as a hair in a sleeve of light, wider where it strikes and where it leaves
   float x = vx * vx, ends = exp(-(1. - vu) * 22.) + .5 * exp(-vu * 30.), core = exp(-x * mix(90., 22., min(1., ends))), a = (core + exp(-x * 7.) * (.38 + .5 * ends)) * va;
   o = vec4(mix(vc, vec3(1.), core * .75 * (1. - uLight)) * a, a * uLight);
+}`
+
+/* ---- the 2-bit copies: the tiles of the shell around the blocks, and the waves between them ---- */
+
+export const SHELL_VS = `${COMMON}
+layout(location=0) in vec3 at; layout(location=1) in vec4 ink; out vec4 vc; void main() { vec3 v = view(at); vc = ink; gl_Position = clip(screen(v), v.z); }`
+export const SHELL_FS = `${HEAD} in vec4 vc; out vec4 o; void main() { o = vc; }`
+
+/** The front of a wave: it leaves as an arc of the shell and flattens to the side of the blocks it reaches. Twice each: a curtain as wide as the layer, and the light it trails in the plane of the layer. */
+export const FRONT_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 wave;   // side, place along the arc; along the pipe, angle, how far it is (1: at the blocks), strength
+uniform float uShow, uCurtain; out vec2 vq; out float va;
+void main() {
+  float t = wave.z, u = q.y * 2. - 1., a = wave.y + u * (.22 + .4 * min(t, 1.)), c = cos(a), s = sin(a), wall = ${f(SIDE / 2 + 0.05)} / max(abs(c), abs(s));
+  float way = clamp(t * (1. - .25 * u * u), 0., 1.), at = mix(${f(SHELL.round)}, wall, way * way * (3. - 2. * way)), r = uCurtain > .5 || q.x > 0. ? at : min(${f(SHELL.round)}, at + .2 + 1.3 * min(1., t));
+  vec3 v = view(vec3(wave.x + uCurtain * q.x * .42, c * r, s * r)); gl_Position = clip(screen(v), v.z);
+  vq = vec2(q.x, u); va = wave.w * uShow * smoothstep(0., .25, t) * (1. - smoothstep(.95, 1.4, t));
+}`
+export const FRONT_FS = `${HEAD} in vec2 vq; in float va; out vec4 o; uniform float uLight, uCurtain; uniform vec3 uRam;
+void main() {
+  float ends = 1. - vq.y * vq.y, x = vq.x * vq.x, tail = vq.x * .5 + .5, crest = uCurtain * exp(-x * 9.) * (1. - x), a = min(1., (uCurtain > .5 ? crest * .95 + .3 * (1. - x) : tail * tail * .6) * ends * va);
+  o = vec4(mix(uRam, vec3(1.), crest * .35 * (1. - uLight)) * a, a * uLight);
 }`
 
 /* ---- a LoRA: two strands of glass, lit as far as the steps are made, and a ring at every layer ---- */

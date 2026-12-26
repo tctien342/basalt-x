@@ -10,7 +10,7 @@ function fakeGl(more: Record<string, (...a: unknown[]) => unknown> = {}) {
   let target: unknown = null
   const does: Record<string, (...a: unknown[]) => unknown> = {
     bindFramebuffer: (_, to) => { target = to },
-    clear: () => { drawn.push(target) }, drawArraysInstanced: () => { drawn.push(target) }, drawArrays: () => { drawn.push(target) },
+    clear: () => { drawn.push(target) }, drawArraysInstanced: () => { drawn.push(target) }, drawElements: () => { drawn.push(target) }, drawArrays: () => { drawn.push(target) },
     isContextLost: () => false, getExtension: () => null, ...more,
   }
   const gl = new Proxy({}, { get: (_, name: string) => does[name] ?? (/^[A-Z_0-9]+$/.test(name) ? name : () => ({})) })
@@ -67,15 +67,15 @@ test("the fans of a slot whose words use what they need are drawn on top, and on
     expect(count({ mode: "read", rate: 1, fan })).toBeLessThanOrEqual(plain)
   } finally { document.createElement = make }
 })
-test("the 2-bit copies stand as one more thing drawn, and only fly while they are used", () => {
+test("the shell of 2-bit copies is drawn once behind the blocks and once before them; with reduced motion use sends no waves", () => {
   const { gl, drawn } = fakeGl(), canvas = document.createElement("canvas"), make = document.createElement
   Object.defineProperties(canvas, { clientWidth: { value: 1200 }, clientHeight: { value: 800 }, getContext: { value: () => gl } })
   document.createElement = (() => ({ getContext: () => ({ canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }) })) as never
   try {
     const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, snap: false }), true)!
     const count = (copies: SceneData["copies"], live = true) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [{ mode: "write", rate: 1 }], live, training: null, asleep: false, filled: 1, waking: false, table: null, copies }); return drawn.length }
-    const none = count(null)
-    expect([count({ room: 0.5, held: 0.4, used: 0 }), count({ room: 0.5, held: 0.4, used: 3000 }), count({ room: 0.5, held: 0, used: 3000 }), count({ room: 0, held: 0, used: 0 }), count(null)]).toEqual([none + 1, none + 2, none + 1, none, none])
-    expect(count({ room: 0.5, held: 0.4, used: 3000 }, false)).toBeLessThanOrEqual(none + 1)       // without a connection nobody knows that they are used
+    const none = count(null), layers = Array(16).fill(1 / 16)
+    expect([count({ room: 0.9, held: 0.4, used: 0, layers }), count({ room: 0.9, held: 0.4, used: 3000, layers }), count({ room: 0, held: 0, used: 0, layers }), count(null)]).toEqual([none + 2, none + 2, none, none])
+    expect(count({ room: 0.9, held: 0.4, used: 3000, layers }, false)).toBeLessThanOrEqual(none + 2)
   } finally { document.createElement = make }
 })

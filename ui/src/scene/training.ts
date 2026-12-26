@@ -22,7 +22,7 @@ const FAR = LENGTH / 2 + 2.5
 const FORWARD = 2.2, BACK = 2.8, REST = 0.9   // seconds of a pass of the coil
 const RISE = 1.3, UP = 1.3, DOWN = 1.2, FALL = 2, CALM = 0.4   // and of the bowl: rays, the wave up, its echo down, rays
 
-const layerX = (i: number) => (i / (LAYERS - 1) - 0.5) * LENGTH
+export const layerX = (i: number) => (i / (LAYERS - 1) - 0.5) * LENGTH
 
 /** Places for n samples: square slabs, filled row by row. */
 export function blocks(n: number): { side: number; at: V3[] } {
@@ -81,19 +81,6 @@ export function plates(time = 0): Plate[] {
 export const waves = (asked: number) => { const busy = Math.min(1, asked / 45); return { every: 1 / (0.14 + 1.5 * busy), speed: 0.16 + 0.5 * busy, strong: 0.22 + 0.45 * busy } }
 /** Lookups a second to show for a slot: their pace follows its speed, their number does not (every token makes several). */
 export const lookups = (mode: "off" | "read" | "write" | "hold", rate: number): number => (mode === "read" ? 12 + 16 * rate : mode === "write" ? 5 + 9 * rate : 0)
-
-/** The 2-bit copies of experts: four piles of thin sheets in the hole of the bowl. All sheets together stand for all experts of the model. */
-export const PILE = { sheets: 64, bottom: BOWL.bottom + 0.1, gap: 0.14, apart: 0.32 } as const
-// the piles from far to near for the place the camera stands at
-const PILES = [[1, -1], [-1, -1], [1, 1], [-1, 1]] as const
-/** The sheets there are when `many` of them stand (also a part of one: it is just sliding out of the one under it), from far to near. `n` counts them from below. */
-export function copySheets(many: number): { n: number; at: V3 }[] {
-  const out: { n: number; at: V3 }[] = []
-  PILES.forEach(([x, z], p) => { for (let n = p; n < Math.min(PILE.sheets, many); n += PILES.length) out.push({ n, at: [x * PILE.apart, PILE.bottom + (Math.floor(n / PILES.length) - 1 + Math.min(1, many - n)) * PILE.gap, z * PILE.apart] }) })
-  return out
-}
-/** Sheets a second that fly from the piles to the blocks, for so many copies used a second: thousands are used, so it is their magnitude that shows. */
-export const flights = (used: number): number => (used > 0 ? 2 + 16 * Math.min(1, Math.sqrt(used / 6000)) : 0)
 
 /** How far the last ray runs behind the first, of its way. */
 export const LATE = 0.6
