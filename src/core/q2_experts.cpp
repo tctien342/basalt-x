@@ -23,6 +23,8 @@ using namespace basalt::kernels::cpu;
 namespace {
 constexpr int kQ2 = 42;   // ggml's Q2_0
 constexpr uint64_t kPage = basalt::platform::DirectFile::alignment();
+// the places page-locked at once: a whole number of pages for any place of a multiple of 64 bytes, so no copy lies in two parts
+constexpr int64_t kLinkSlots = 768;
 
 struct HeatHead { char magic[8] = {'Q', '2', 'H', 'E', 'A', 'T', '0', '1'}; uint64_t size = 0, hash = 0; int64_t n = 0; };
 
@@ -93,6 +95,7 @@ Q2Experts::~Q2Experts() {
     { std::lock_guard<std::mutex> l(m_); quit_ = true; }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
+    unlink();
 }
 
 bool Q2Experts::read_layout(const std::string& path, std::string& err) {
@@ -244,9 +247,60 @@ void Q2Experts::stop(const std::string& why) {
     basalt::log::warn("basalt", "Q2_0 copies of missed experts are off, the pack's own weights serve every miss: %s", why.c_str());
 }
 
+Q2Read::Q2Read(Q2Experts& q) : q_(q) {
+    std::lock_guard<std::mutex> l(q.use_);
+    ++q.reads_;
+    on_ = q.on_;
+    if (on_ && !q.link_asked_) {
+        q.link_asked_ = true;
+        { std::lock_guard<std::mutex> m(q.m_); q.link_open_.store(true); }
+        q.cv_.notify_all();
+    }
+}
+
+Q2Read::~Q2Read() {
+    std::lock_guard<std::mutex> l(q_.use_);
+    --q_.reads_;
+    q_.stats.read_missed += wants_.size();
+    q_.stats.read_used += used_;
+    q_.handed_.insert(q_.handed_.end(), wants_.begin(), wants_.end());
+}
+
+// Page-locks the next part of the copies.
+void Q2Experts::link_part() {
+    std::lock_guard<std::mutex> l(link_);
+    if (!link_open_.load()) return;   // (taken back meanwhile)
+    if (linked_slots_ >= n_slots_) { link_open_.store(false); return; }
+    const int64_t n = std::min(kLinkSlots, n_slots_ - linked_slots_);
+    std::string note;
+    if (!hold_ram(base_ + (size_t) linked_slots_ * slot_bytes_, (uint64_t) n * slot_bytes_, note)) {
+        link_open_.store(false);
+        basalt::log::warn("basalt", "the Q2_0 copies are not page-locked (%lld of %lld places are): the cards read the pack's own weights for the others (%s)",
+                          (long long) linked_slots_, (long long) n_slots_, note.c_str());
+        return;
+    }
+    linked_slots_ += n;
+    linked_.store(base_ + (size_t) linked_slots_ * slot_bytes_, std::memory_order_release);
+    if (linked_slots_ == n_slots_) basalt::log::info("basalt", "the Q2_0 copies are page-locked: the cards read them over their links");
+}
+
+void Q2Experts::unlink() {
+    std::lock_guard<std::mutex> l(link_);
+    link_open_.store(false);
+    linked_.store(nullptr, std::memory_order_release);
+    for (int64_t s = 0; s < linked_slots_; s += kLinkSlots) release_ram(base_ + (size_t) s * slot_bytes_, (uint64_t) std::min(kLinkSlots, linked_slots_ - s) * slot_bytes_);
+    linked_slots_ = 0;
+    std::lock_guard<std::mutex> u(use_);
+    link_asked_ = false;
+}
+
 void Q2Experts::window(const std::function<bool(int64_t, int64_t)>& on_card) {
+    std::lock_guard<std::mutex> use(use_);
+    if (reads_ > 0) return;
     take_in();
+    const std::vector<int32_t> handed = std::exchange(handed_, {});
     if (!on_ || freeze_) return;
+    for (const int32_t k : handed) heat_[(size_t) k] += unit_;
     unit_ *= std::exp2(1.0 / kHalfWindows);
     if (unit_ > 1e9) { for (double& h : heat_) h /= unit_; unit_ = 1; }
     ++windows_;
@@ -300,8 +354,13 @@ void Q2Experts::run(const std::string& path, double node_share) {
     }
     for (;;) {
         std::unique_lock<std::mutex> l(m_);
-        cv_.wait(l, [&] { return quit_ || state_.load(std::memory_order_relaxed) == kBusy; });
+        cv_.wait(l, [&] { return quit_ || link_open_.load() || state_.load(std::memory_order_relaxed) == kBusy; });
         if (quit_) return;
+        if (state_.load(std::memory_order_relaxed) != kBusy) {   // (a round of copies goes first)
+            l.unlock();
+            link_part();
+            continue;
+        }
         const std::vector<Load> loads = round_;
         l.unlock();
         for (size_t i = 0; ok && i < loads.size(); ++i) {
