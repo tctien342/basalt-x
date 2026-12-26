@@ -531,6 +531,45 @@ int main() {
                 }
             std::printf("peer share, two formats in one run: %lld/%lld rows bitwise as alone, %lld finite, %lld alike in both formats\n", (long long) same, (long long) row, (long long) finite, (long long) alike);
             if (same != row || finite != row || alike != 0) ++fail;
+            // rows from Q2_0 copies against double precision: weight i of a 64-value block is (code - 1) x its fp16 scale
+            const auto weights = [](const uint8_t* w, int cols, std::vector<double>& to) {
+                to.resize((size_t) cols);
+                for (int i = 0; i < cols; ++i) {
+                    const uint8_t* const block = w + (size_t) (i / 64) * 18;
+                    uint16_t d;
+                    std::memcpy(&d, block, 2);
+                    to[(size_t) i] = ((block[2 + i % 64 / 4] >> (2 * (i % 4)) & 3) - 1) * (double) ggml_fp16_to_fp32(d);
+                }
+            };
+            double off = 0;
+            row = 0;
+            for (int e = 0; e < E; ++e) {
+                if (e / kGroup % 2 == 1 && e % 5 == 0 && !rt.pairs[(size_t) e].empty()) {
+                    const uint8_t* const b = form[1].blobs[(size_t) (e % kDistinct)];
+                    const float* const xr = x.data() + (size_t) (rt.pairs[(size_t) e][0] / K) * N;
+                    const size_t gu_row = ggml_row_size(GGML_TYPE_Q2_0, N), d_row = ggml_row_size(GGML_TYPE_Q2_0, FF);
+                    std::vector<double> w, hh(FF), o(N);
+                    for (int k = 0; k < FF; ++k) {
+                        double gg = 0, uu = 0;
+                        weights(b + (size_t) k * gu_row, N, w);
+                        for (int i = 0; i < N; ++i) gg += w[(size_t) i] * xr[i];
+                        weights(b + (size_t) (FF + k) * gu_row, N, w);
+                        for (int i = 0; i < N; ++i) uu += w[(size_t) i] * xr[i];
+                        hh[(size_t) k] = gg / (1.0 + std::exp(-gg)) * uu;
+                    }
+                    double nrm = 0, dmax = 0;
+                    for (int r = 0; r < N; ++r) {
+                        weights(b + form[1].L.down_off + (size_t) r * d_row, FF, w);
+                        for (int i = 0; i < FF; ++i) o[(size_t) r] += w[(size_t) i] * hh[(size_t) i];
+                        nrm = std::max(nrm, std::fabs(o[(size_t) r]));
+                    }
+                    for (int r = 0; r < N; ++r) dmax = std::max(dmax, std::fabs(o[(size_t) r] - (double) both[(size_t) (row * N + r)]));
+                    off = std::max(off, dmax / nrm);
+                }
+                row += (int64_t) rt.pairs[(size_t) e].size();
+            }
+            std::printf("rows from Q2_0 copies vs double-precision reference: max rel %.3g\n", off);
+            if (!(off < 0.05)) ++fail;
             std::vector<Share::Expert> mixed = ex;   // a group of two formats is refused
             for (Share::Expert& q : mixed) { q.blob = form[0].blobs[0]; q.on_peer = false; }
             mixed[0].second = true;
