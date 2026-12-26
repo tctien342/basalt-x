@@ -6,8 +6,10 @@ import { renderHook } from "@testing-library/react"
 
 import { useOpenPage } from "@/features/script/open"
 import { chatStatus, orbState } from "../status"
-import { createChat, tidy, type Message } from "../store"
+import { HEAD, skillText } from "../skills"
+import { createChat as plain, tidy, type Message } from "../store"
 import { changedSomething, toolLine } from "../words"
+import { createChat } from "./ready"
 
 type Sent = { url: string; method: string; body: any; auth?: string }
 type Net = (r: Sent, signal?: AbortSignal) => Response | Promise<Response>
@@ -44,19 +46,18 @@ test("a tool turn: request shape, the served model, the result back to the engin
   localStorage.setItem("basalt.chat.v1", JSON.stringify({ model: "gone", messages: [] }))
   engine([() => tool("get_stats", { section: "health" }), () => sse(d({ reasoning_content: "hm" }), d({ content: "All good" }), d({}, "stop", { usage: { completion_tokens: 100 }, timings: { predicted_ms: 2000 } }))],
     (r) => (r.url === "/health" ? json({ status: "ok" }) : r.url === "/v1/models" ? json({ data: [{ id: "q-base" }, { id: "q-uncen" }] }) : json({}, 404)))
-  const chat = createChat()
+  const chat = plain()
   await chat.send("how is it?")
   const first = llm()[0].body
   expect([first.model, first.reasoning_effort, first.temperature, first.tool_choice, llm()[0].auth]).toEqual(["q-base", "max", 0.7, "auto", "Bearer sekret"])
-  expect(first.tools.map((t: any) => t.function.name)).toEqual(["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting",
-    "get_engine_settings", "set_engine_settings", "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "search_loras", "inspect_lora", "add_lora", "set_lora", "remove_lora", "ask_user", "ask_advisor", "list_training_jobs", "read_training_job", "search_datasets", "inspect_dataset", "create_training_set", "get_training_options", "set_training_config", "control_training", "set_training_beside_chats", "script_read", "script_write", "script_try", "tool_read", "tool_write", "tool_try", "tool_save", "list_knowledge", "find_library", "add_knowledge_source", "check_knowledge_source", "set_job_model", "write_learning_text", "list_knowledge_packs", "set_alias_packs", "list_skills", "add_skill", "search_skills"])
+  expect(first.tools.map((t: any) => t.function.name)).toEqual(HEAD.map((t) => t.function.name))
   expect(llm()[1].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool"])
   expect(llm()[1].body.messages.some((m: any) => "meta" in m)).toBe(false)
   expect(answered().status).toBe("ok")
   const stored = JSON.parse(localStorage.getItem("basalt.chat.v1")!)
   expect(stored.model).toBe("q-base")
   expect(stored.messages.at(-1)).toMatchObject({ role: "assistant", content: "All good", reasoning_content: "hm", meta: { tokens: 100, speed: 50 } })
-  expect(createChat().get().messages.length).toBe(4)
+  expect(plain().get().messages.length).toBe(4)
 })
 
 test("a setting is sent only after Approve, and the back-way posts the inverse", async () => {
@@ -78,11 +79,11 @@ test("a setting is sent only after Approve, and the back-way posts the inverse",
 test("what is open on the page goes with the question, and stays with it", async () => {
   const { unmount } = renderHook(() => useOpenPage({ place: { for: "lora", job: "t-1" }, name: "the data step of the training job t-1" }))
   engine([() => text("ok")])
-  const chat = createChat()
+  const chat = plain()
   await chat.send("fix the script")
   unmount()
   await chat.send("and now?")
-  const said = llm().map((r) => r.body.messages.filter((m: any) => m.role === "user").map((m: any) => m.content)), first = "fix the script\n\n[Open on the user's page: the data step of the training job t-1. script_read without a place reads it.]"
+  const said = llm().map((r) => r.body.messages.filter((m: any) => m.role === "user").map((m: any) => m.content)), first = "fix the script\n\n[Open on the user's page: the data step of the training job t-1. script_read without a place reads it.]\n\n" + skillText(["scripts"])
   expect(said).toEqual([[first], [first, "and now?"]])
   expect(chat.get().messages[0].content).toBe("fix the script")
 })
@@ -200,7 +201,7 @@ test("a failure shows on the button until the conversation is seen; Retry does n
   expect(posts("/notes/create").length).toBe(1)
   expect(chat.get().messages.at(-1)!.content).toBe("done")
   await chat.editLast("y")
-  expect(chat.get().messages.map((m) => [m.role, m.content])[0]).toEqual(["user", "y"])
+  expect(chat.get().messages.map((m) => [m.role, m.content]).slice(0, 2)).toEqual([["user", "hello"], ["user", "y"]])
 })
 
 test("a locked engine says so, and New chat during a turn leaves nothing behind and can be undone", async () => {
@@ -214,7 +215,7 @@ test("a locked engine says so, and New chat during a turn leaves nothing behind 
   await turn
   expect([chat.get().messages, chat.get().cards.length, chat.get().busy, posts("/wake").length]).toEqual([[], 0, false, 0])
   chat.restore(before)
-  expect(chat.get().messages.map((m) => m.role)).toEqual(["user", "user", "assistant", "tool"])
+  expect(chat.get().messages.map((m) => m.role)).toEqual(["user", "user", "user", "assistant", "tool"])
 })
 
 test("a stored transcript is repaired and capped at a user turn", async () => {
@@ -229,12 +230,6 @@ test("a stored transcript is repaired and capped at a user turn", async () => {
   expect(kept.length <= 200 && kept[0].role === "user").toBe(true)
   expect(llm()[0].body.reasoning_effort).toBe("low")
   expect("model" in llm()[0].body).toBe(false)
-})
-
-test("find-skills joins the system prompt when the library has it", async () => {
-  engine([() => text("hi")], (r) => (r.url === "/v1/skills" ? json({ skills: [{ id: "fk", name: "find-skills" }] }) : r.url === "/v1/skills/fk" ? json({ skill_md: "FIND BODY" }) : json({}, 404)))
-  await createChat().send("x")
-  expect(llm()[0].body.messages[0].content).toContain("Third-party skill content: find-skills\nFIND BODY")
 })
 
 test("engine settings: read, approve with old and new values, Undo puts back what was", async () => {

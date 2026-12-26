@@ -1,7 +1,7 @@
 // Which addresses the agent reads without asking. Any public one, until a stranger's text stands in the conversation: such a text could
 // talk the model into an address that carries notes or secrets out of the house. From then on: those that the owner wrote, a search found
 // or a page shows, the owner's sites, and the front page of a site; for any other one the owner is asked.
-export interface Said { role: string; content: string; meta?: { screened?: string }; tool_calls?: { id: string; function: { name: string } }[]; tool_call_id?: string }
+export interface Said { role: string; content: string; meta?: { screened?: string; /** The agent's skills whose text went with it (skills.ts). */ skills?: string[] }; tool_calls?: { id: string; function: { name: string } }[]; tool_call_id?: string }
 
 export const NOT_READ = "This page was not read: do not name it as a page you read. If you use a search's excerpt of it, say that it is the excerpt."
 
@@ -44,10 +44,11 @@ export const STRANGERS: ReadonlySet<string> = new Set(["web_search", "web_fetch"
 /** The server's or the page's own refusal (tools.ts, NOT_READ): nothing of the site is in it. */
 const unread = (content: string) => { try { const got = JSON.parse(content); return typeof got?.error === "string" && got.note === NOT_READ } catch { return false } }
 
-/** Whether a stranger's text stands in the conversation: it may try to have something written. `trust`: what the engine found clean, or kept from the model, does not count (screen.ts; only in Auto). */
+/** Whether a stranger's text stands in the conversation: it may try to have something written. `trust`: what the engine found clean, or kept from the model, does not count (screen.ts; only in Auto).
+ * A call that only got the text of its skill (`meta.skills`) did not run: that text is ours. */
 export function strangers(said: Said[], trust = false): boolean {
   const ids = new Set(said.flatMap((m) => m.tool_calls ?? []).filter((c) => STRANGERS.has(c.function.name)).map((c) => c.id))
-  return said.some((m) => m.role === "tool" && ids.has(m.tool_call_id ?? "") && !unread(m.content) && !(trust && (m.meta?.screened === "clean" || m.meta?.screened === "held")))
+  return said.some((m) => m.role === "tool" && ids.has(m.tool_call_id ?? "") && !m.meta?.skills && !unread(m.content) && !(trust && (m.meta?.screened === "clean" || m.meta?.screened === "held")))
 }
 
 /** The address to ask for: as it was seen in the conversation, else the model's own without a name, password or fragment. `ask`: not without the owner's yes. Null: no web address. */

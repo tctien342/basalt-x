@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 
 import { baseVerdict, cardText, repoOf, verdict } from "../hub"
-import { createChat } from "../store"
+import { createChat } from "./ready"
 import { FOLLOW, runTool, toolContent, type Change, type Obj } from "../tools"
 import { toolLine } from "../words"
 

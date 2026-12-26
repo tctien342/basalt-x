@@ -15,6 +15,6 @@
 - Counts with `~` are estimates from the length of the text, until the server says the number (a phase that ended, the last chunk).
 - Leaving the page stops the replies. "Use it for an alias" is saved at once, through `defaults.thinking_template` of the alias; the other defaults stay.
 - A phase has its colour by its place (`--p0` to `--p5`), always with its number or heading beside it.
-- Also used by: the alias form (`features/models/ThinkingTemplate.tsx`), the Requests page (`PhaseUse`), the chat's `thinking_read` and `thinking_write`.
+- Also used by: the alias form (`features/models/ThinkingTemplate.tsx`), the Requests page (`PhaseUse`), the chat's `thinking_*` tools. Its `thinking_try` starts a run here (`startRun` gives the run as it ended) with `bare`: the asked model gets none of the server's private tools. Leaving the studio stops that run too, and the agent does not start one while another runs.
 
 Look at it without a server: `dev/think.html` (see `ui/README.md`). Tests: `__tests__/`, on the made-up server of `dev/think-server.ts`.

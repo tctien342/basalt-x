@@ -91,13 +91,13 @@ export const defersOf = (r: Reply): number => r.led?.defers ?? r.marks.filter((m
 
 /* ---- asking ---- */
 
-export interface Ask { model: string; effort: string; question: string; /** Null: without one, also where the alias has one. */ template: Template | null }
+export interface Ask { model: string; effort: string; question: string; /** Null: without one, also where the alias has one. */ template: Template | null; /** Without the tools that the server gives a model that thinks (its notes among them). */ bare?: true }
 /** Asks once. Never throws: how it ended is in the reply. `show` gets every state, the last one too. */
-export async function ask({ model, effort, question, template }: Ask, signal: AbortSignal, show: (r: Reply) => void): Promise<Reply> {
+export async function ask({ model, effort, question, template, bare }: Ask, signal: AbortSignal, show: (r: Reply) => void): Promise<Reply> {
   const began = performance.now(), s = () => (performance.now() - began) / 1000
   let r = NEW_REPLY
   try {
-    const stream = await api.chat.stream({ model, messages: [{ role: "user", content: question }], ...(effort ? { reasoning_effort: effort } : {}), thinking_template: template ?? "free", stream_options: { include_usage: true } }, signal)
+    const stream = await api.chat.stream({ model, messages: [{ role: "user", content: question }], ...(effort ? { reasoning_effort: effort } : {}), thinking_template: template ?? "free", ...(bare ? { tool_choice: "none" } : {}), stream_options: { include_usage: true } }, signal)
     for await (const event of stream.read()) {
       let chunk: Chunk
       try { chunk = JSON.parse(event.data) as Chunk } catch { continue }

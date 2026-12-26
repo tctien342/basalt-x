@@ -6,7 +6,7 @@ import { ask, isOver, NEW_REPLY, type Reply } from "./stream"
 
 export interface Side { plain: Reply; led: Reply }
 export interface Run { id: number; at: number; question: string; model: string; effort: string; /** The draft as it was. */ template: Template; /** One for each time it was asked. */ rounds: Side[]; over: boolean }
-export interface Order { question: string; model: string; effort: string; template: Template; times: number }
+export interface Order { question: string; model: string; effort: string; template: Template; times: number; /** The model gets no tools of the server's, so the question cannot make it save anything. */ bare?: true }
 
 const KEEP = 20
 let runs: Run[] = [], next = 1, ctl: AbortController | null = null
@@ -18,13 +18,18 @@ export const useRunList = (): Run[] => useSyncExternalStore(subscribe, () => run
 export const stopRun = () => ctl?.abort()
 export const clearRuns = () => { stopRun(); set([]) }
 
-/** Once: both at the same time. Several times: one reply after the other, so that none slows another down, and the two take turns at being first. */
-export async function startRun({ times, ...of }: Order): Promise<void> {
+export const isRunning = (): boolean => runs.some((r) => !r.over)
+
+/** Once: both at the same time. Several times: one reply after the other, so that none slows another down, and the two take turns at being first. Gives the run as it ended; `signal` stops it, as `stopRun` does. */
+export async function startRun({ times, ...of }: Order, signal?: AbortSignal): Promise<Run> {
   stopRun()
   const mine = new AbortController(), run: Run = { ...of, id: next++, at: Date.now() / 1000, rounds: Array.from({ length: times }, () => ({ plain: NEW_REPLY, led: NEW_REPLY })), over: false }
   ctl = mine
+  signal?.addEventListener("abort", () => mine.abort(), { once: true })
+  if (signal?.aborted) mine.abort()
+  let ended = run
   set([run, ...runs].slice(0, KEEP))
-  const change = (f: (r: Run) => Run) => set(runs.map((r) => (r.id === run.id ? f(r) : r)))
+  const change = (f: (r: Run) => Run) => { ended = f(ended); set(runs.map((r) => (r.id === run.id ? ended : r))) }
   const one = (n: number, side: keyof Side) => {
     let last = NEW_REPLY, timer: ReturnType<typeof setTimeout> | undefined
     const put = () => { clearTimeout(timer); timer = undefined; change((r) => ({ ...r, rounds: r.rounds.map((x, i) => (i === n ? { ...x, [side]: last } : x)) })) }
@@ -36,4 +41,5 @@ export async function startRun({ times, ...of }: Order): Promise<void> {
   // what was never asked is left out, unless nothing was
   change((r) => { const begun = r.rounds.filter((x) => isOver(x.plain) || isOver(x.led)); return { ...r, over: true, rounds: begun.length ? begun : r.rounds.slice(0, 1) } })
   if (ctl === mine) ctl = null
+  return ended
 }

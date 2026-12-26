@@ -122,7 +122,15 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
       return ["Changing the page", "change the blocks", [r.version !== undefined ? "Changed the blocks" : "", moved.length ? `Changed ${moved.join(", ")}` : ""].filter(Boolean).join(". ") || "Changed nothing"]
     }
     case "script_try": return ["Trying the blocks on some rows", "try the blocks", `Tried the blocks: ${String(r.counts ?? r.error ?? "")}`]
-    case "thinking_read": return ["Reading the open template", "read the open thinking template", "Read the thinking template"]
+    case "load_skill": return ["Loading a skill", "load a skill", "Loaded"]
+    case "thinking_list": return ["Looking up thinking templates", "look up thinking templates", `Looked up ${count(r.templates, "thinking template")}`]
+    case "thinking_read": return ["Reading a thinking template", "read the thinking template", `Read the thinking template${r.name ? ` ${String(r.name)}` : ""}`]
+    case "thinking_save": return ["Waiting to save a thinking template", `save the thinking template ${who}`, `Saved the thinking template ${who}`]
+    case "thinking_delete": return ["Waiting to delete a thinking template", `delete the thinking template ${who}`, `Deleted the thinking template ${who}`]
+    case "thinking_try": {
+      const moved = isObj(r.change) ? String(r.change.thinking_tokens || "") : ""
+      return ["Trying a thinking template beside none", "try the thinking template", `Tried the thinking template ${String(r.template ?? "")}${moved ? `, thinking tokens ${moved}` : ""}`]
+    }
     case "thinking_write": return ["Changing the template in the editor", "change the thinking template in the editor", "Changed the thinking template in the editor, not saved yet"]
     case "tool_read": return ["Reading the open tool", "read the open tool", `Read the tool ${String(r.name ?? "")}`]
     case "tool_write": return ["Changing the tool in the editor", "change the tool in the editor", "Changed the tool in the editor, not saved yet"]

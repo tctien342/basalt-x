@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { pieces } from "../screen"
 import { chatStatus } from "../status"
 import type { Permit } from "../permit"
-import { createChat } from "../store"
+import { createChat } from "./ready"
 import { roomy } from "../web"
 
 type Sent = { url: string; method: string; body: any }

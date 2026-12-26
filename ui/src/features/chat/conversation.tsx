@@ -27,6 +27,7 @@ import { chat, threads, useChat } from "./threads"
 import { createStream } from "./stream"
 import { INVERSE, isObj, type Obj } from "./tools"
 import { running, waiting } from "./waiting"
+import { SKILLS } from "./skills"
 import { changedSomething, parse, toolLine } from "./words"
 
 const QUESTIONS: [typeof IconActivity, string][] = [
@@ -123,7 +124,7 @@ function Rows() {
     const call = m.role === "tool" ? calls.get(m.tool_call_id ?? "") : undefined
     return { m, i, call }
   })
-  const changed = rows.some(({ m, i, call }) => i > at && !!call && changedSomething(call.function.name, m.content))
+  const changed = rows.some(({ m, i, call }) => i > at && !!call && !m.meta?.skills && changedSomething(call.function.name, m.content))
   // asking again after a change could make the change twice
   const again = (go: () => void) => (changed ? setConfirm({ run: go }) : go())
   return (
@@ -131,7 +132,7 @@ function Rows() {
       {[
         ...rows.map(({ m, i, call }) =>
           m.role === "user" ? <Question key={i} text={m.content} fresh={i >= first} again={i === at && !busy ? again : undefined} />
-          : m.role === "tool" ? (call ? <ToolRow key={i} message={m} call={call} fresh={i >= first} /> : null)
+          : m.role === "tool" ? (m.meta?.skills ? <LoadedRow key={i} skills={m.meta.skills} /> : call ? <ToolRow key={i} message={m} call={call} fresh={i >= first} /> : null)
           : <Reply key={i} message={m} last={i === answer && !busy} again={i === answer && !busy ? again : undefined} />),
         live === "tool" ? <ToolRow key={messages.length} fresh /> : live ? <Reply key={messages.length} last={false} /> : null,
       ]}
@@ -316,6 +317,10 @@ function Pages({ name, result }: { name: string; result: Obj }) {
 }
 
 const NONE: ToolCall = { id: "", type: "function", function: { name: "", arguments: "" } }
+
+/** The agent loaded instructions of its own; nothing when they were there already. */
+const LoadedRow = ({ skills }: { skills: string[] }) =>
+  skills.length ? <p className="chat-step py-1 pl-6 text-sm text-fg-3">Loaded: {skills.map((n) => SKILLS[n]?.title ?? n).join(", ")}</p> : null
 
 /** One call: a line in words while it runs and after it; its input and result on demand; Undo where the change has a way back. Without a message it is the call at work. */
 const ToolRow = memo(function ToolRow({ message, call: given, fresh }: { message?: Message; call?: ToolCall; fresh: boolean }) {

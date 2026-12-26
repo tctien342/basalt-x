@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { answersOf, questionsOf } from "../ask"
 import { caseText } from "../permit"
 import { chatStatus } from "../status"
-import { createChat, type Message } from "../store"
+import type { Message } from "../store"
+import { createChat } from "./ready"
 
 type Sent = { url: string; method: string; body: any }
 const real = globalThis.fetch
