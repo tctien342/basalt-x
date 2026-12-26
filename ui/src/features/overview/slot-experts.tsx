@@ -1,4 +1,4 @@
-/** Under a slot at work: its LoRA adapters, the experts it may pick, and how many a token uses. Nothing for a slot of the plain model. */
+/** Under a slot at work, and paler for a while after: its LoRA adapters, the experts it may pick, and how many a token uses. Nothing for a slot of the plain model. */
 import { cn } from "cn"
 
 import type { SlotRow } from "@/api/types"
@@ -20,11 +20,12 @@ export function expertsText(s: SlotRow): { set: string | null; how: string; k: s
   }
 }
 
-export function SlotExperts({ slot, color }: { slot: SlotRow; color: string }) {
+export function SlotExperts({ slot: now, color }: { slot: SlotRow; color: string }) {
+  const past = !now.is_processing && !!now.last, slot = past ? { ...now.last!, state: "idle" } : now
   const text = expertsText(slot), loras = slot.is_processing ? slot.loras ?? [] : []
   if (!text && !loras.length) return null
   return (
-    <div className="arrive mt-1.5 grid grid-cols-[minmax(0,1fr)] gap-1 text-xs text-fg-3">
+    <div className={cn("arrive mt-1.5 grid grid-cols-[minmax(0,1fr)] gap-1 text-xs text-fg-3 transition-[filter,opacity] duration-700", past && "opacity-45 saturate-50 **:[animation-play-state:paused]")}>
       {loras.length ? (
         <div className="flex items-center gap-2" title={`LoRA: ${loras.join(", ")}`}>
           <span className="w-14 shrink-0">LoRA</span>

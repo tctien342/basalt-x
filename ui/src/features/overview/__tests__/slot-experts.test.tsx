@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { render, screen } from "@testing-library/react"
 
 import type { SlotRow } from "@/api/types"
+import { createRecall, RECALL_MS } from "@/app/recall"
 import { slotKey, threadKey } from "@/lib/slots"
 import { expertsText, SlotExperts } from "../slot-experts"
 
@@ -31,4 +32,13 @@ test("adapters are named, also beside the whole model", () => {
 })
 test("an adapter never has the colour of its slot, nor of another of the same slot", () => {
   for (let i = 0; i < 6; i++) expect(new Set([slotKey(i), threadKey(i, 0), threadKey(i, 1), threadKey(i, 2)]).size).toBe(4)
+})
+test("a slot that just went idle keeps what it ran, and lets go of it after a while", () => {
+  const recall = createRecall(), busy = { ...slot({ name: "Coding", kept: 256, of: 512 }), loras: ["old-letters"] }, idle: SlotRow = { is_processing: false, state: "idle" }
+  expect(recall([busy, idle], 0)).toEqual([busy, idle])
+  const [soon, never] = recall([idle, idle], RECALL_MS - 1)
+  expect([soon!.last, never!.last]).toEqual([busy, undefined])
+  render(<SlotExperts color="red" slot={soon!} />)
+  expect(screen.getByText("256 of 512")).toBeTruthy()
+  expect(recall([idle], RECALL_MS)[0]!.last).toBeUndefined()
 })

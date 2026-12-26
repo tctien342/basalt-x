@@ -288,6 +288,8 @@ export interface SlotExperts {
   k?: { least: number; most: number; mean?: number | null } | null
 }
 export interface SlotRow {
+  /** Worked out here: the last picture of an idle slot's last request, for a while (`app/recall.ts`). */
+  last?: SlotRow
   experts?: SlotExperts | null
   /** The LoRA adapters it runs with. */
   loras?: string[] | null
