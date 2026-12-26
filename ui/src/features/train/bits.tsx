@@ -8,7 +8,7 @@ import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { issueText, originDoubt, originText, rowLines, sourcesOf, stateWord, VERB_WORDS, isActive, jobDetail, type DataInfo, type Origin, type Overview, type SetSource, type Verb } from "./domain"
+import { issueText, originDoubt, originText, rowLines, sourcesOf, stateWord, VERB_WORDS, isActive, jobDetail, type DataInfo, type Origin, type Overview, type SetSource, type Summary, type Verb } from "./domain"
 
 let training = false        // one feed, several readers: the cadence follows its last answer
 
@@ -31,8 +31,8 @@ export function useJob(id: string | null) {
   }, { intervalMs: () => (active.current ? 1000 : 4000), active: id !== null })
 }
 
-export function JobState({ state, mode, className }: { state: string; mode?: string | null; className?: string }) {
-  const { word, tone, live } = stateWord(state, mode)
+export function JobState({ state, mode, kind, className }: { state: string; mode?: string | null; kind?: Summary["kind"]; className?: string }) {
+  const { word, tone, live } = stateWord(state, mode, kind)
   return <Status tone={tone} live={live} className={className}>{word}</Status>
 }
 
@@ -133,7 +133,7 @@ function Sources({ sources, written, writer }: { sources: SetSource[]; written: 
 
 /** What the prepared data holds and what is wrong with it. */
 export function DataSummary({ data }: { data: DataInfo }) {
-  const facts: [string, string][] = [["Rows", int(data.rows)], ["Learns from", int(data.train)], ["Checked against", int(data.eval)], ["Tokens", tokens(data.tokens)]]
+  const facts: [string, string][] = [["Rows", int(data.rows)], [data.answers ? "Measured" : "Learns from", int(data.train)], ["Checked against", int(data.eval)], ["Tokens", tokens(data.tokens)]]
   const issues = data.issues ?? []
   return (
     <div className="flex flex-col gap-3">

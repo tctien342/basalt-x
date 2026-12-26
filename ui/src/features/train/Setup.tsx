@@ -8,6 +8,7 @@ import { cn } from "cn"
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { Field, Input, Textarea } from "@/components/ui/fields"
+import { Segmented } from "@/components/ui/segmented"
 import { Select } from "@/components/ui/select"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
@@ -16,8 +17,9 @@ import { int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { JobState, useAct, useOverview } from "./bits"
 import { DataStep } from "./DataStep"
+import { NOTHING_DELETED } from "./ExpertList"
 import {
-  canSetUp, changesOf, fieldErrors, flatConfig, fromText, loss, partsText, planText, promptText, settingsText,
+  answersText, canSetUp, changesOf, fieldErrors, flatConfig, fromText, isList, listText, loss, partsText, planText, promptText, settingsText,
   type Defaults, type JobDetail, type Plan, type Setting, type TrainConfig, toOwn,
 } from "./domain"
 import { TestStep } from "./TestStep"
@@ -25,12 +27,15 @@ import { useUnsaved } from "./unsaved"
 
 const STEPS = [["goal", "Goal"], ["data", "Data"], ["test", "Test set"], ["settings", "Settings"], ["review", "Review"]] as const
 export type Step = (typeof STEPS)[number][0]
+/** An expert list is checked on its held-back rows, not by a test set of questions. */
+const stepsOf = (job: JobDetail | null, kind: string | null) => (job ? isList(job) : kind === "experts") ? STEPS.filter(([id]) => id !== "test") : STEPS
 
 export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void }) {
   const [search, setSearch] = useSearchParams(), asked = search.get("step")
   // opened without a step: at the first that is not done. It stays there; a step that gets done does not carry the owner past the next
-  const [fallback] = useState<Step>(() => (!job ? "goal" : !job.data?.train ? "data" : job.prompts?.length ? "review" : "test"))
-  const step: Step = job ? (STEPS.find(([id]) => id === asked)?.[0] ?? fallback) : "goal"
+  const [fallback] = useState<Step>(() => (!job ? "goal" : !job.data?.train ? "data" : job.prompts?.length ? "review" : isList(job) ? "settings" : "test"))
+  const steps = stepsOf(job, search.get("kind")), list = !!job && isList(job)
+  const step: Step = job ? (steps.find(([id]) => id === asked)?.[0] ?? fallback) : "goal"
   const go = (to: Step) => setSearch({ step: to })
   useChanged((c) => { if (job && c.job === job.id) refresh() })
   useOpenPage(job && step !== "data" ? { place: { for: "lora", job: job.id }, name: `the ${step} step of the training job ${job.id}` } : null)
@@ -38,7 +43,7 @@ export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void
     <div className="mx-auto flex w-full max-w-220 flex-col gap-4">
       <nav aria-label="Setup steps">
         <ol className="flex flex-wrap gap-1">
-          {STEPS.map(([id, label], i) => (
+          {steps.map(([id, label], i) => (
             <li key={id}>
               <button type="button" disabled={!job && id !== "goal"} aria-current={id === step ? "step" : undefined} onClick={() => go(id)}
                 className={cn("flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors disabled:opacity-45", id === step ? "bg-raised text-fg" : "text-fg-2 hover:bg-hover")}>
@@ -50,7 +55,7 @@ export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void
         </ol>
       </nav>
       {step === "goal" ? <Goal key={job?.id ?? "new"} job={job} refresh={refresh} /> : null}
-      {job && step === "data" ? <DataStep key={job.id} job={job} refresh={refresh} next={() => go("test")} /> : null}
+      {job && step === "data" ? <DataStep key={job.id} job={job} refresh={refresh} next={() => go(list ? "settings" : "test")} /> : null}
       {job && step === "test" ? <TestStep key={job.id} job={job} refresh={refresh} next={() => go("settings")} /> : null}
       {job && step === "settings" ? <Settings key={job.id} job={job} from={search.get("from")} refresh={refresh} next={() => go("review")} /> : null}
       {job && step === "review" ? <Review job={job} refresh={refresh} go={go} /> : null}
@@ -61,7 +66,8 @@ export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void
 function Goal({ job, refresh }: { job: JobDetail | null; refresh(): void }) {
   const [name, setName] = useState(job?.name ?? ""), [about, setAbout] = useState(job?.about ?? "")
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
-  const navigate = useNavigate()
+  const navigate = useNavigate(), [search, setSearch] = useSearchParams(), defaults = useDefaults()
+  const list = job ? isList(job) : search.get("kind") === "experts"
   const dirty = name !== (job?.name ?? "") || about !== (job?.about ?? "")
   const { saved, dialog } = useUnsaved(dirty)
   const ready = !!name.trim() && !!about.trim() && !busy
@@ -70,9 +76,9 @@ function Goal({ job, refresh }: { job: JobDetail | null; refresh(): void }) {
     if (!ready) return
     setBusy(true); setError(""); setRefused({})
     try {
-      const body = { name: name.trim(), about: about.trim() }
+      const body = { name: name.trim(), about: about.trim() }, kind = list ? { kind: "experts" } : {}
       let id = job?.id
-      if (!id) id = ((await api.train.create({ ...body, data: { source: "none" }, config: {} })) as { id: string }).id
+      if (!id) id = ((await api.train.create({ ...body, ...kind, data: { source: "none" }, config: {} })) as { id: string }).id
       else if (dirty) { await api.train.act(id, "edit", body); refresh() }
       await saved(() => navigate(`/models/training/${encodeURIComponent(id)}?step=data`, { replace: !job }))
     } catch (x) {
@@ -80,12 +86,17 @@ function Goal({ job, refresh }: { job: JobDetail | null; refresh(): void }) {
     }
   }
   return (
-    <Panel title="Goal" note="What the adapter is for">
+    <Panel title="Goal" note={list ? "What the list is for" : "What the adapter is for"}>
       <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
+        {!job && defaults.data?.list_settings?.length ? (
+          <Segmented label="What to make" className="self-start" value={list ? "experts" : "lora"} onChange={(v) => setSearch(v === "experts" ? { kind: v } : {}, { replace: true })}
+            options={[{ value: "lora", label: "Adapter" }, { value: "experts", label: "Expert list" }]} />
+        ) : null}
+        {list ? <p className="text-sm text-pretty text-fg-2">The model answers with a part of its experts at a time. This measures which of them your texts need. An alias that uses only those answers faster, as more of them are on the cards. {NOTHING_DELETED}</p> : null}
         <Field label="Name" error={refused.name} hint="A short name for this job, such as support-tone.">
           {(c) => <Input {...c} autoFocus={!job} autoComplete="off" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />}
         </Field>
-        <Field label="What should the adapter do?" error={refused.about} hint="A few sentences in plain words. The model reads them to write the test prompts and to judge the result.">
+        <Field label={list ? "What is it for?" : "What should the adapter do?"} error={refused.about} hint={list ? "A sentence in plain words, such as writing Python for our own tools. It stands beside the list where an alias chooses it." : "A few sentences in plain words. The model reads them to write the test prompts and to judge the result."}>
           {(c) => <Textarea {...c} rows={5} maxLength={2000} value={about} onChange={(e) => setAbout(e.target.value)} />}
         </Field>
         {error && !Object.keys(refused).length ? <ErrorNote>{error}</ErrorNote> : null}
@@ -100,7 +111,7 @@ function useDefaults() {
   return usePoll("train-defaults", async () => (await api.train.defaults()) as Defaults, { intervalMs: 600_000 })
 }
 /** The job's settings over the server's defaults. */
-const settled = (job: JobDetail, defaults: Defaults | undefined): TrainConfig => ({ ...defaults?.config, ...job.config, early_stop: { ...defaults?.config.early_stop, ...job.config?.early_stop } })
+const settled = (job: JobDetail, defaults: Defaults | undefined): TrainConfig => isList(job) ? job.config : ({ ...defaults?.config, ...job.config, early_stop: { ...defaults?.config.early_stop, ...job.config?.early_stop } })
 
 /** How long the run is, and what in its settings asks for a second look. */
 export function PlanView({ plan }: { plan: Plan | null | undefined }) {
@@ -132,7 +143,7 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
     return <Panel title="Settings">{defaults.error ? <ErrorNote action={<Button size="sm" onClick={defaults.refresh}>Retry</Button>}>The defaults could not be read: {errorText(defaults.error)}</ErrorNote> : <Skeleton className="h-40" />}</Panel>
   }
   const errors = { ...refused, ...fieldErrors(tried.error) }, wrong = Object.keys(fieldErrors(tried.error)).length > 0
-  const described = defaults.data.settings, parts = described.find((s) => s.key === "targets")
+  const list = isList(job), described = (list ? defaults.data.list_settings : defaults.data.settings) ?? [], parts = described.find((s) => s.key === "targets")
   const save = async () => {
     setBusy(true); setError(""); setRefused({})
     try {
@@ -150,7 +161,7 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
     <div className="grid gap-4 sm:grid-cols-2">
       {described.filter((s) => s.group === group).map((s) => (
         <Field key={s.key} label={s.label} error={errors[s.key] && errors[s.key][0].toUpperCase() + errors[s.key].slice(1)} hint={hint(s)}>
-          {(c) => s.type === "experts" ? (
+          {(c) => s.type === "experts" || s.type === "choice" ? (
             <Select {...c} className="w-full" value={typed[s.key] ?? String(saved[s.key] ?? s.default)} onChange={(v) => { setTyped({ ...typed, [s.key]: v }); setRefused({}) }}
               options={(s.choices ?? []).map((x) => ({ value: x.value, title: x.label, about: x.help }))} />
           ) : <Input {...c} inputMode="decimal" className="num w-40" disabled={s.key === "rank" && !!fixed} value={(s.key === "rank" && fixed?.rank) || (typed[s.key] ?? String(saved[s.key] ?? ""))} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }} />}
@@ -161,7 +172,7 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
   return (
     <Panel title="Settings" note="The defaults are a sound start">
       <form onSubmit={(e) => { e.preventDefault(); if (!wrong && !busy) void save() }} className="flex flex-col gap-4">
-        {job.versions.length || begin ? (
+        {!list && (job.versions.length || begin) ? (
           <Field label="Start from" className="border-b border-line pb-4" error={errors.init_from && errors.init_from[0].toUpperCase() + errors.init_from.slice(1)}
             hint={!begin ? "A new adapter. Or go on from the weights of a version." : fixed ? "It goes on from these weights. Another alpha than before rescales what it learned."
               : "Its report does not say what it was trained with: keep the parts and the rank it had."}>
@@ -209,15 +220,18 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
 function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step: Step): void }) {
   const overview = useOverview(), { act, busy } = useAct(refresh), cfg = job.config, back = useSearchParams()[0].get("back") === "queue"
   const rows = job.data?.rows ?? 0, prompts = (job.prompts ?? []).map(promptText).filter(Boolean).length
-  const night = overview.data?.window, ready = canSetUp(job.state) && job.state !== "draft" && job.state !== "preparing" && !!job.data?.train
+  const list = isList(job), waits = list && !!job.data?.answers?.left, defaults = useDefaults(), night = overview.data?.window, ready = canSetUp(job.state) && job.state !== "draft" && job.state !== "preparing" && !!job.data?.train
+  const hours = night ? `between ${toOwn(night.start, night.tz)} and ${toOwn(night.end, night.tz)} your time` : "at night"
   const facts: [string, ReactNode, Step][] = [
     ["Name", job.name, "goal"],
     ["Goal", <span className="whitespace-pre-wrap">{job.about}</span>, "goal"],
     ["Data", rows ? `${int(rows)} rows, ${tokens(job.data?.tokens)} tokens${fromText(job.data) && `,${fromText(job.data)}`}` : "Not prepared yet", "data"],
+    ...(list ? [["Answers", answersText(job.data?.answers), "data"], ["Settings", <span className="num">{listText(cfg as unknown as Record<string, unknown>, defaults.data?.list_settings)}</span>, "settings"]] as [string, ReactNode, Step][] : [
     ["Test set", prompts ? `${int(prompts)} ${prompts === 1 ? "prompt" : "prompts"}` : "No prompts of its own", "test"],
     ...(job.versions.length || cfg.init_from ? [["Starts from", cfg.init_from ? `Version ${cfg.init_from.slice(1)}` : "The base model", "settings"] as [string, ReactNode, Step]] : []),
     ["Trains", partsText(job.plan?.parts), "settings"],
     ["Settings", <span className="num block first-letter:uppercase">{settingsText(cfg)}</span>, "settings"],
+    ] as [string, ReactNode, Step][]),
   ]
   return (
     <Panel title="Review" actions={<JobState state={job.state} mode={job.mode} className="text-sm" />}>
@@ -232,13 +246,14 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
       </dl>
       <div className="mt-3"><PlanView plan={job.plan} /></div>
       <p className="mt-3 text-sm text-pretty text-fg-3">
-        It starts once the engine is idle, and while it trains the engine sleeps. A request wakes it, which took 23 to 93 seconds when measured: training pauses, and goes on once the engine has been idle again.
-        {night ? ` Queued jobs start between ${toOwn(night.start, night.tz)} and ${toOwn(night.end, night.tz)} your time.${night.enabled ? "" : " The night queue is off at the moment."}` : ""}
+        {waits ? `The model first answers your prompts with all its experts, only ${hours}, and your chats go before it. Then the measuring starts in the same night. What does not fit into one night goes on in the next.`
+          : <>It starts once the engine is idle, and while it {list ? "measures" : "trains"} the engine sleeps. A request wakes it, which took 23 to 93 seconds when measured: {list ? "the run" : "training"} pauses, and goes on once the engine has been idle again.
+        {night ? ` Queued jobs start ${hours}.` : ""}</>}{night && !night.enabled ? " The night queue is off at the moment." : ""}
       </p>
       {ready ? null : <p role="status" className="mt-2 text-sm text-warn">{job.state === "preparing" ? back ? "The data is being prepared with the new blocks. Then put the job back in the queue here; it does not go back by itself." : "The job is still preparing." : "Prepare the data before it can start."}</p>}
       <div className="mt-3 flex flex-wrap justify-end gap-2 pr-14 md:pr-0">
-        <Button variant={back ? "primary" : "secondary"} disabled={!ready || busy} onClick={() => void act(job, "queue")}>Queue for tonight</Button>
-        <Button variant={back ? "secondary" : "primary"} disabled={!ready || busy} onClick={() => void act(job, "start")}>Start now</Button>
+        <Button variant={back || waits ? "primary" : "secondary"} disabled={!ready || busy} onClick={() => void act(job, "queue")}>Queue for tonight</Button>
+        {waits ? null : <Button variant={back ? "secondary" : "primary"} disabled={!ready || busy} onClick={() => void act(job, "start")}>Start now</Button>}
       </div>
     </Panel>
   )

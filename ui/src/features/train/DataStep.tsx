@@ -14,12 +14,12 @@ import { errorText } from "@/features/models/domain"
 import { askedText, countsText, every, FlowSheet, MovedFields, sent, startBlock, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { bytes, int } from "@/lib/format"
 import { DataSummary, OriginNote, Rows } from "./bits"
-import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, mappingReady, unused, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
+import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, isList, mappingReady, unused, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
 
 const SOURCES = [{ value: "hf", label: "Hugging Face" }, { value: "upload", label: "Upload a file" }, { value: "none", label: "Written by the model" }] as const
 
 export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): void; next(): void }) {
-  const data = job.data, prepared = !!data?.rows, preparing = job.state === "preparing"
+  const list = isList(job), data = job.data, prepared = !!data?.rows, preparing = job.state === "preparing"
   const why = job.state === "stopped" || job.state === "failed" ? "" : job.why      // those say it of the last run
   const [picked, setPicked] = useState<Source | "mix" | null>(null)
   const source: Source | "mix" = picked ?? (data?.source && (prepared || data.source !== "none") ? data.source : "hf")
@@ -120,7 +120,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
           {(c) => <Input {...c} inputMode="numeric" className="num w-32" value={limit} onChange={(e) => setLimit(e.target.value)} />}
         </Field>
       )}
-      <Field label="Held back to check, %" hint="Rows it never learns from. They tell when it stops getting better." error={refused.eval_share}>
+      <Field label="Held back to check, %" hint={list ? "Rows the list is not made from. It is checked on them." : "Rows it never learns from. They tell when it stops getting better."} error={refused.eval_share}>
         {(c) => <Input {...c} inputMode="decimal" className="num w-32" value={share} onChange={(e) => setShare(e.target.value)} />}
       </Field>
     </div>
@@ -128,7 +128,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
 
   return (
     <>
-      <Panel title="Data" note="The examples it learns from">
+      <Panel title="Data" note={list ? "Texts like those the alias will get" : "The examples it learns from"}>
         <div className="flex flex-col gap-4">
           <Segmented<Source | "mix"> label="Where the examples come from" className="self-start" value={source} options={data?.source === "mix" ? [{ value: "mix", label: "Set from the chat" }, ...SOURCES] : SOURCES} onChange={(v) => { setPicked(v); setScript(v === data?.source ? data.script ?? null : null); setFound(null); setMapping(v === "upload" ? mapped() : {}); setError("") }} />
 
@@ -228,7 +228,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
           </div>
         </Panel>
       ) : null}
-      <div className="flex justify-end pr-14 md:pr-0"><Button variant={prepared ? "primary" : "secondary"} disabled={!prepared || preparing} onClick={next}>Next: test set<IconChevronRight /></Button></div>
+      <div className="flex justify-end pr-14 md:pr-0"><Button variant={prepared ? "primary" : "secondary"} disabled={!prepared || preparing} onClick={next}>{list ? "Next: settings" : "Next: test set"}<IconChevronRight /></Button></div>
     </>
   )
 }

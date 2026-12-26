@@ -268,6 +268,8 @@ def recommend(judge: dict | None, regression: list[dict], what: tuple = ADAPTER,
     if judge["ci"][1] < 0.5:
         return f"{no}: judged worse on {judge['loss']} and better on {judge['win']} of {judge['n']} prompts."
     # 50 % lies in the interval: the count may be chance, whichever way it leans
+    if what is LIST and judge["loss"] <= judge["win"]:           # it is to be as good as the whole model, not better
+        return f"{yes}: no loss was seen. Better on {judge['win']}, worse on {judge['loss']} of {judge['n']} prompts, which can be chance."
     return f"Not proven: better on {judge['win']}, worse on {judge['loss']} of {judge['n']} prompts, which can be chance. " + (f"{no.removesuffix(' it')} it as it is." if judge["loss"] > judge["win"] else "More data, or more test prompts, may tell.")
 
 

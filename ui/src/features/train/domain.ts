@@ -3,8 +3,9 @@ import { every, type Counts, type Script } from "@/features/script/domain"
 import type { Stage } from "@/features/script/Way"
 import { duration, int, isNum, NONE } from "@/lib/format"
 
-export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
-export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null; names?: Names | null; /** Of a knowledge pack: how far its running round is, in tokens. */ round?: { done: number; all: number } | null; /** On how many cards it computes. */ cards?: number | null }
+export type JobState = "draft" | "preparing" | "ready" | "queued" | "answering" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
+export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null; names?: Names | null; /** Of a knowledge pack: how far its running round is, in tokens. */ round?: { done: number; all: number } | null; /** On how many cards it computes. */ cards?: number | null
+  /** Of an expert list: what the trainer is at, how far its reading is, and the prompts that the model has answered before it. */ phase?: string | null; tokens?: { done: number; all: number } | null; answers?: { done: number; all: number } | null }
 /** The names a knowledge pack teaches. A learnt one can open again for a while. */
 /** What the trainer counts as `learnt`: said to the owner as "memorised", as no answer was looked at. */
 export const MEMORISED = "Memorised: its training sentences; whether answers are right was not checked"
@@ -14,6 +15,10 @@ export interface Summary {
   id: string; name: string; about: string; state: JobState; progress?: Progress | null
   /** It trains a knowledge pack: its rows come from a source, its settings from the trainer. */
   pack?: boolean
+  /** `experts`: it measures which experts its texts use and makes a list of them. Not sent by an older server. */
+  kind?: "lora" | "pack" | "experts"
+  /** The expert mode that its list is used as. */
+  list?: { id: string; v: number; count: number } | null
   /** How far its data are; not sent by an older server. */
   data?: { source: string; rows: number | null; blocks: number; tests: number }
   versions: number; adapter: string | null; mode?: "now" | "night" | null; created?: number | string | null; updated?: number | string | null; why?: string | null
@@ -35,7 +40,7 @@ export interface Setting {
   key: string; group: "targets" | "common" | "advanced" | "other"; type: string; label: string; help: string; min?: number; max?: number; default: unknown
   choices?: { value: string; label: string; help?: string }[]
 }
-export interface Defaults { config: TrainConfig; settings: Setting[]; server_settings?: Omit<Setting, "group">[]; estimates?: { tok_s?: number | null } }
+export interface Defaults { config: TrainConfig; settings: Setting[]; /** Of a job that makes an expert list; none where the model has no expert modes. */ list_settings?: Setting[]; server_settings?: Omit<Setting, "group">[]; estimates?: { tok_s?: number | null } }
 /** What a run with a job's settings comes to. */
 export interface Plan { parts: string[]; steps: number | null; tokens: number | null; seconds: number | null; tok_s: number | null; measured?: boolean; warnings: { key: string; message: string }[] }
 
@@ -59,6 +64,8 @@ export interface Inspection {
 }
 export interface Issue { level?: string; message: string; count?: number }
 export interface DataInfo {
+  /** Of an expert list: rows whose answers are this model's own, prompts it has answered here, and those that it still has to. */
+  answers?: { own: number; done: number; left: number } | null
   /** Of a knowledge pack: the source it is made from. */
   of?: string | null
   source?: Source | "mix"; sources?: SetSource[]; written_by?: string; synthetic?: number | null; licence?: string | null; origin?: Origin | null; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
@@ -74,12 +81,19 @@ export interface Report {
   eval_loss?: number | { base?: number; adapter?: number } | null
   judge?: Judge | null
   regression?: { name: string; base: unknown; adapter: unknown }[]
+  /** Of an expert list: how many answers have a fault that needs no judge. */
+  faults?: { name: string; base: number; adapter: number; total: number }[]
   samples?: Sample[]
   recommendation?: string | null
   data?: Provenance[]
   notes?: string | string[] | null
 }
-export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null; trained?: { config: Partial<TrainConfig>; parts: string[] } | null }
+/** What the trainer measured for an expert list, by the size of the list and the kind of text (versions/vN/report.json). */
+export interface Found {
+  counts: Record<string, Record<string, { kl: number; top1: number; tokens?: number }>>; limits: { kl: number; top1: number }; fits: Record<string, boolean>; proposed: number | null
+  why?: string | null; halves?: Record<string, number>; n_expert?: number
+}
+export interface Version { /** Of an expert list. */ found?: Found | null; v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null; trained?: { config: Partial<TrainConfig>; parts: string[] } | null }
 export interface State extends Progress { phase?: string; total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
 /** GET /v1/train/jobs/ID: the summary with its details. `state` stays the job's state; the trainer's own file is `trainer`. */
 export interface JobDetail extends Omit<Summary, "versions" | "data"> {
@@ -128,6 +142,7 @@ const STATES: Record<JobState, [word: string, tone: Tone, live?: boolean]> = {
   preparing: ["Preparing data", "read", true],
   ready: ["Ready to start", "neutral"],
   queued: ["Queued", "neutral"],
+  answering: ["Writing answers", "ok", true],
   running: ["Training", "ok", true],
   pausing: ["Pausing", "warn", true],
   paused: ["Paused", "warn"],
@@ -138,14 +153,14 @@ const STATES: Record<JobState, [word: string, tone: Tone, live?: boolean]> = {
 }
 /** "Start now" and "Resume" queue the job too: it starts once the engine is quiet, not at night. */
 const startingSoon = (state: string, mode?: string | null): boolean => state === "queued" && mode === "now"
-export function stateWord(state: string, mode?: string | null): { word: string; tone: Tone; live: boolean } {
+export function stateWord(state: string, mode?: string | null, kind?: Summary["kind"]): { word: string; tone: Tone; live: boolean } {
   if (startingSoon(state, mode)) return { word: "Starting soon", tone: "read", live: true }
   const [word, tone, live] = STATES[state as JobState] ?? [state, "neutral"]
-  return { word, tone, live: !!live }
+  return { word: kind === "experts" && state === "running" ? "Measuring" : word, tone, live: !!live }
 }
 
 /** The job holds the runner, or is about to: its numbers move. */
-export const isActive = (state: string): boolean => state === "preparing" || state === "running" || state === "pausing" || state === "evaluating"
+export const isActive = (state: string): boolean => state === "preparing" || state === "answering" || state === "running" || state === "pausing" || state === "evaluating"
 /** Not started yet: its page is the setup. */
 export const isSetup = (job: { state: string; versions: number | unknown[]; pack?: boolean }): boolean =>
   !job.pack && (job.state === "draft" || job.state === "preparing" || job.state === "ready") && !(Array.isArray(job.versions) ? job.versions.length : job.versions)
@@ -163,7 +178,7 @@ export function verbsOf(state: string, mode?: string | null): Verb[] {
   switch (state) {
     case "draft": case "preparing": return ["delete"]
     case "queued": return ["start", "unqueue", "duplicate"]
-    case "running": case "evaluating": return ["pause", "stop"]
+    case "answering": case "running": case "evaluating": return ["pause", "stop"]
     case "pausing": return ["stop"]
     case "paused": return ["resume", "stop"]
     case "ready": case "done": case "stopped": case "failed": return ["duplicate", "delete"]
@@ -323,25 +338,69 @@ export const ACCEPTED = [".jsonl", ".json", ".csv", ".parquet", ".txt"]
 /** A job that never ran has nothing to count, plot or test. */
 export function hasRun(job: JobDetail): boolean {
   const lines = curve(job.metrics)
-  return ["running", "evaluating", "pausing"].includes(job.state) || (job.trainer?.step ?? job.progress?.step) != null || lines.steps.length > 0 || job.versions.length > 0
+  return ["answering", "running", "evaluating", "pausing"].includes(job.state) || (job.trainer?.step ?? job.progress?.step) != null || lines.steps.length > 0 || job.versions.length > 0
+}
+
+/* ---- expert lists ---- */
+
+export const isList = (job: { kind?: Summary["kind"] }): boolean => job.kind === "experts"
+/** The sizes measured, the largest first. */
+export const countsOf = (f: Found | null | undefined): number[] => Object.keys(f?.counts ?? {}).map(Number).sort((a, b) => b - a)
+const SET_NAMES: Record<string, string> = { own: "Your texts", vietnamese: "Vietnamese chat", tools: "Tool calls", code: "Code", knowledge: "General knowledge" }
+export const setName = (s: string): string => SET_NAMES[s] ?? s
+/** The kinds of text on which a list of `count` is too far from the full model. */
+export const outside = (f: Found, count: number): string[] => Object.entries(f.counts[count] ?? {}).filter(([, m]) => m.kl > f.limits.kl || m.top1 < f.limits.top1).map(([s]) => s)
+const PHASES: Record<string, string> = { loading: "Loading the model", measuring: "Reading the texts", choosing: "Choosing the experts", checking: "Checking the lists" }
+/** How far its run is, in the thing it counts at the moment. */
+export function listProgress(job: Pick<Summary, "state" | "progress">): { done: number; all: number; text: string } | null {
+  const p = job.progress
+  if (p?.tokens?.all) return { ...p.tokens, text: `${PHASES[p.phase ?? ""] ?? "Run"}, ${Math.floor((100 * p.tokens.done) / p.tokens.all)} % of the whole run` }
+  if (p?.answers?.all) return { ...p.answers, text: `${int(p.answers.done)} of up to ${int(p.answers.all)} prompts answered` }
+  return null
+}
+/** The settings of an expert list's job in a line; the names of its sizes are the server's. */
+export function listText(cfg: Record<string, unknown>, settings: Setting[] | undefined): string {
+  const size = settings?.find((s) => s.key === "size")?.choices?.find((c) => c.value === cfg.size)?.label ?? String(cfg.size ?? "")
+  return [size, isNum(cfg.tokens) && `up to ${int(cfg.tokens)} tokens of your data`, isNum(cfg.guard_share) && `general texts count ${Math.round(cfg.guard_share * 100)} %`].filter(Boolean).join(", ")
+}
+/** What the model has to write before it can measure. */
+export function answersText(a: DataInfo["answers"]): string {
+  if (!a) return "Known once the data is prepared"
+  return a.left ? `The model writes up to ${int(a.left)} answers of its own first, at night only${a.done ? `; ${int(a.done)} are there` : ""}` : a.done ? `${int(a.done)} written by the model` : "Your rows have this model's answers already"
 }
 
 /** The same way for a row of the list, from what the overview tells. */
 export function shortWay(job: Summary): Pick<Stage, "id" | "name" | "tone" | "live">[] {
-  const d = job.data, word = stateWord(job.state, job.mode), tone = (on: unknown) => (on ? "ok" : "neutral") as Tone, begun = !["draft", "preparing", "ready"].includes(job.state)
+  const d = job.data, word = stateWord(job.state, job.mode, job.kind), tone = (on: unknown) => (on ? "ok" : "neutral") as Tone, begun = !["draft", "preparing", "ready"].includes(job.state)
+  if (isList(job)) {
+    return [{ id: "data", name: "Data", tone: tone(d && d.source !== "none" || d?.rows) }, { id: "blocks", name: "Blocks", tone: tone(d?.blocks) }, { id: "split", name: "Check and split", tone: tone(d?.rows), live: job.state === "preparing" },
+      { id: "answers", name: "Answers", tone: tone(job.versions || job.progress?.tokens), live: job.state === "answering" }, { id: "train", name: "Measuring", tone: begun && job.state !== "answering" ? word.tone : tone(job.versions), live: job.state === "running" }, { id: "use", name: "In use", tone: tone(job.list) }]
+  }
   return [{ id: "data", name: "Data", tone: tone(d && d.source !== "none" || d?.rows) }, { id: "blocks", name: "Blocks", tone: tone(d?.blocks) }, { id: "split", name: "Check and split", tone: tone(d?.rows), live: job.state === "preparing" }, { id: "test", name: "Test set", tone: tone(d?.tests) },
     { id: "train", name: "Training", tone: begun ? word.tone : tone(job.versions), live: job.state === "running" }, { id: "report", name: "Test", tone: tone(job.versions), live: job.state === "evaluating" }, { id: "use", name: "In use", tone: tone(job.adapter) }]
 }
 
 /** The way of a job's rows on one strip. `step`: opens a step of the setup. */
 export function wayOf(job: JobDetail, step?: (to: "data" | "test") => void): Stage[] {
-  const d = job.data, some = every(d?.script).filter((b) => !b.off).length, made = d?.prepared, word = stateWord(job.state, job.mode), n = (job.prompts ?? []).length
+  const d = job.data, some = every(d?.script).filter((b) => !b.off).length, made = d?.prepared, word = stateWord(job.state, job.mode, job.kind), n = (job.prompts ?? []).length
+  const list = isList(job), a = d?.answers
   const p = job.trainer ?? job.progress, best = job.versions.at(-1), judge = best?.report?.judge, total = p?.total ?? (p as State | null)?.total_steps
   const sources = d?.sources?.length, rows = d?.rows ?? undefined, data = step && (() => step("data"))
-  return [
+  const begin: Stage[] = [
     { id: "data", name: "Data", go: data, tone: rows !== undefined ? "ok" : "neutral", out: made?.in, note: sources ? `${sources} datasets` : d?.repo ?? d?.file ?? (d?.source === "none" ? "written by the model" : "not chosen yet") },
     { id: "blocks", name: "Blocks", go: data, tone: !some ? "neutral" : made?.failed ? "warn" : "ok", out: made?.out, note: some ? `${int(some)} ${some === 1 ? "block" : "blocks"}${made ? `, ${int(made.out)} out` : ""}` : "none, rows go through as they are" },
-    { id: "split", name: "Check and split", go: data, live: job.state === "preparing", tone: rows !== undefined ? "ok" : "neutral", out: rows, note: rows !== undefined ? `${int(d?.train ?? 0)} to learn from, ${int(d?.eval ?? 0)} to check` : "not prepared yet" },
+    { id: "split", name: "Check and split", go: data, live: job.state === "preparing", tone: rows !== undefined ? "ok" : "neutral", out: rows, note: rows !== undefined ? `${int(d?.train ?? 0)} ${list ? "to measure" : "to learn from"}, ${int(d?.eval ?? 0)} to check` : "not prepared yet" },
+  ]
+  if (list) {
+    const f = best?.found
+    return [...begin,
+      { id: "answers", name: "Answers", go: job.state === "answering" ? "run" : undefined, live: job.state === "answering", tone: a && !a.left ? "ok" : "neutral", note: !a ? "after the data" : a.left ? `up to ${int(a.left)} to write, at night` : a.done ? `${int(a.done)} written by the model` : "the model's own already" },
+      { id: "train", name: "Measuring", go: hasRun(job) ? "run" : undefined, tone: job.state === "answering" ? "neutral" : word.tone, live: job.state === "running", note: job.state === "answering" ? "after the answers" : listProgress(job) && job.state === "running" ? PHASES[p?.phase ?? ""]?.toLowerCase() ?? "at work" : word.word.toLowerCase() },
+      { id: "report", name: "Check", go: best ? "versions" : undefined, tone: !best ? "neutral" : f?.proposed ? "ok" : "warn", note: !best ? "after the measuring" : f?.proposed ? `${f.proposed} experts proposed` : "no size is close enough" },
+      { id: "use", name: "In use", go: job.list ? "versions" : undefined, tone: job.list ? "ok" : "neutral", note: job.list ? `as ${job.list.id}` : "not yet" },
+    ]
+  }
+  return [...begin,
     { id: "test", name: "Test set", go: step && (() => step("test")), tone: n ? "ok" : "neutral", note: n ? `${int(n)} ${n === 1 ? "prompt" : "prompts"}` : "none of its own" },
     { id: "train", name: "Training", go: hasRun(job) ? "run" : undefined, tone: word.tone, live: word.live, note: job.state === "running" && total ? `step ${int(p?.step ?? 0)} of ${int(total)}` : word.word.toLowerCase() },
     { id: "report", name: "Test", go: best ? "versions" : undefined, tone: best?.report ? "ok" : "neutral", note: judge ? `better in ${int(judge.win)}, worse in ${int(judge.loss)}` : best ? "no report" : "after the training" },

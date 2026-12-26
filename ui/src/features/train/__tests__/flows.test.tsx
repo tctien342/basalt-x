@@ -8,6 +8,8 @@ import { runTool } from "@/features/chat/tools"
 import { toolLine } from "@/features/chat/words"
 import { Tokens } from "@/features/engine/token"
 import ModelsPage from "@/features/models"
+import { showOf } from "@/scene/feed"
+import type { Overview } from "../domain"
 import { CONFIG, DEFAULTS, detail, overview, PLAN, REPORT, summary } from "./fixtures"
 import { pickOption } from "../../../test-select"
 
@@ -401,5 +403,113 @@ describe("chat tool", () => {
     expect(toolLine("set_training_config", JSON.stringify(args), got).text).toBe("Set lr to 0.00005, early_stop.patience to 2 for training job a")
     const job = await runTool("read_training_job", JSON.stringify({ id: "a" }), no) as any
     expect(job.config.lr).toBe(0.00005)
+  })
+})
+
+const LIST_SETTINGS = [
+  { key: "size", group: "common", type: "choice", label: "How small", help: "Fewer is faster.", default: "balanced", choices: [{ value: "careful", label: "Careful", help: "384" }, { value: "balanced", label: "Balanced", help: "320" }] },
+  { key: "tokens", group: "advanced", type: "int", min: 16000, max: 1000000, label: "Tokens of your data", help: "How much.", default: 128000 },
+]
+const LIST_CONFIG = { size: "balanced", guard_share: 0.4, tokens: 128000, max_len: 4096, batch_tokens: 4096, seed: 42, base: null }
+const row = (top1: number, kl: number) => ({ top1, kl, tokens: 9000 })
+const FOUND = {
+  counts: { 256: { own: row(0.95, 0.03), knowledge: row(0.79, 0.21) }, 320: { own: row(0.96, 0.02), knowledge: row(0.91, 0.07) }, 384: { own: row(0.98, 0.01), knowledge: row(0.95, 0.03) } },
+  limits: { kl: 0.1, top1: 0.88 }, fits: { 384: true, 320: true, 256: false }, proposed: 320, why: "A list of 256 experts is outside the limits on knowledge.", halves: { own: 0.93 },
+}
+const listJob = (over: object = {}, data: object = {}) => {
+  const d = detail("a", { kind: "experts", config: LIST_CONFIG, plan: null, prompts: [], ...over })
+  return { ...d, data: { ...d.data, answers: { own: 0, done: 0, left: 200 }, ...data } }
+}
+
+describe("expert lists", () => {
+  beforeEach(() => { reads = { "/v1/train": overview([]), "/v1/train/defaults": { ...DEFAULTS, list_settings: LIST_SETTINGS } }; check = () => [{ plan: null }] })
+  it("is chosen as the kind of a new job", async () => {
+    const router = open("/models/training/new")
+    await click(await screen.findByRole("button", { name: "Expert list" }))
+    expect(screen.getByText(/Nothing is deleted\. The model keeps all its experts/)).toBeDefined()
+    expect(screen.queryByRole("button", { name: /Test set/ })).toBeNull()
+    type(screen.getByLabelText("Name"), "code")
+    type(screen.getByLabelText("What is it for?"), "Write Python.")
+    reads["/v1/train/jobs/new-job"] = listJob({ id: "new-job", state: "draft" })
+    await click(button(/Create and go on/))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/models/training/new-job"))
+    expect(writes).toEqual([{ path: "/v1/train/jobs", body: { name: "code", about: "Write Python.", kind: "experts", data: { source: "none" }, config: {} } }])
+  })
+  it("is not offered by a server without expert modes", async () => {
+    reads["/v1/train/defaults"] = { ...DEFAULTS, list_settings: [] }
+    open("/models/training/new")
+    await screen.findByLabelText("Name")
+    expect(screen.queryByRole("button", { name: "Expert list" })).toBeNull()
+  })
+  it("has its own settings", async () => {
+    reads["/v1/train/jobs/a"] = listJob()
+    open("/models/training/a?step=settings")
+    expect(await screen.findByLabelText("How small")).toBeDefined()
+    expect(screen.queryByLabelText("Rank")).toBeNull()
+    type(screen.getByLabelText("Tokens of your data"), "64000")
+    await click(button(/Save and review/))
+    expect(writes).toEqual([{ path: "/v1/train/jobs/a/edit", body: { config: { tokens: 64000 } } }])
+  })
+  it("can only be queued for the night while the model has answers to write", async () => {
+    reads["/v1/train/jobs/a"] = listJob()
+    open("/models/training/a?step=review")
+    expect(await screen.findByText(/The model writes up to 200 answers of its own first, at night only/)).toBeDefined()
+    expect(screen.queryByRole("button", { name: "Start now" })).toBeNull()
+    await click(button("Queue for tonight"))
+    expect(writes).toEqual([{ path: "/v1/train/jobs/a/queue", body: {} }])
+  })
+  it("can start at once when all answers are there", async () => {
+    reads["/v1/train/jobs/a"] = listJob({}, { answers: { own: 200, done: 0, left: 0 } })
+    open("/models/training/a?step=review")
+    expect(await screen.findByRole("button", { name: "Start now" })).toBeDefined()
+  })
+  it("shows the answers, the wait for the night, and the measuring", async () => {
+    reads["/v1/train/jobs/a"] = listJob({ state: "queued", mode: "night", why: "waiting for the night window", progress: { answers: { done: 40, all: 200 } } }, { answers: { own: 0, done: 40, left: 160 } })
+    open("/models/training/a")
+    expect((await screen.findAllByText("waiting for the night window")).length).toBe(1)
+    expect(screen.getByText("40 of up to 200 prompts answered")).toBeDefined()
+    expect(screen.queryByRole("button", { name: "Start now" })).toBeNull()
+    cleanup()
+    reads["/v1/train/jobs/a"] = listJob({ state: "running", progress: { phase: "measuring", tokens: { done: 100, all: 400 }, eta_s: 600, tok_s: 900 } })
+    open("/models/training/a")
+    expect(await screen.findByText("Reading the texts, 25 % of the whole run")).toBeDefined()
+    expect(screen.getByText(/^900 tok\/s, 10 min/).textContent).toEndWith("left")
+  })
+  it("uses the proposed list at once, and one that did not pass only after naming what suffers", async () => {
+    reads["/v1/train/jobs/a"] = listJob({ state: "done", versions: [{ v: 1, found: FOUND, report: null }] })
+    open("/models/training/a")
+    expect(await screen.findByText("Proposed: 320 of 512 experts in each layer.")).toBeDefined()
+    expect(within(screen.getByRole("row", { name: /^Close enough/ })).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Yes", "Yes", "No"])
+    await click(button("Use the list of 320"))
+    await click(within(screen.getByRole("group", { name: "Experts in each layer" })).getByRole("button", { name: "256" }))
+    await click(button("Use the list of 256"))
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog.textContent).toContain("These would suffer: general knowledge.")
+    expect(writes).toHaveLength(1)
+    await click(within(dialog).getByRole("button", { name: "Use it all the same" }))
+    expect(writes).toEqual([{ path: "/v1/train/jobs/a/versions/1/publish", body: { count: 320 } }, { path: "/v1/train/jobs/a/versions/1/publish", body: { count: 256, confirm: true } }])
+  })
+  it("leads to the aliases once it is in use, compares and removes it", async () => {
+    const report = { judge: null, regression: [], samples: [], recommendation: "No judgement: compare the samples before you use it.", faults: [{ name: "Has no end", base: 0, adapter: 2, total: 33 }] }
+    reads["/v1/train/jobs/a"] = listJob({ state: "done", list: { id: "code-list", v: 1, count: 320 }, versions: [{ v: 1, found: FOUND, report }] })
+    open("/models/training/a")
+    expect((await screen.findByRole("link", { name: "Choose it for an alias" })).getAttribute("href")).toBe("/models")
+    expect(screen.queryByRole("button", { name: /Use the list of/ })).toBeNull()
+    expect(screen.getByRole("row", { name: /Has no end/ }).textContent).toContain("2 of 33 (more)")
+    await click(button("Try it beside the full model"))
+    await click(button("Remove the list"))
+    await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove the list" }))
+    expect(writes.map((w) => w.path)).toEqual(["/v1/train/jobs/a/versions/1/compare", "/v1/train/jobs/a/versions/1/withdraw"])
+  })
+  it("says so when no size is close enough, and still shows the table", async () => {
+    reads["/v1/train/jobs/a"] = listJob({ state: "done", versions: [{ v: 1, found: { ...FOUND, proposed: null, fits: { 384: false, 320: false, 256: false } }, report: null }] })
+    open("/models/training/a")
+    expect(await screen.findByText(/so none is proposed/)).toBeDefined()
+    expect(screen.getByRole("table")).toBeDefined()
+  })
+  it("leaves the picture of the engine as it is", () => {
+    const o = (kind: string) => overview([summary("a", { state: "running", kind })], { runner: { state: "training", job: "a", why: null } }) as unknown as Overview
+    expect(showOf(o("experts"))).toBeNull()
+    expect(showOf(o("lora"))).not.toBeNull()
   })
 })

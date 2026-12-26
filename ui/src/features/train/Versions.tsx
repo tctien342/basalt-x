@@ -15,7 +15,8 @@ import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { ago, int, isNum, percent } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { canSetUp, isActive, loss, originText, partsText, settingsText, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
+import { ListVersion } from "./ExpertList"
+import { canSetUp, isActive, isList, loss, originText, partsText, settingsText, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
 
 export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const [picked, setPicked] = useState<number | null>(null)
@@ -24,8 +25,8 @@ export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) 
     <Panel title="Versions" note="Each run ends in one" actions={job.versions.length > 1
       ? <Segmented label="Version" value={String(version!.v)} onChange={(v) => setPicked(Number(v))} options={job.versions.map((v) => ({ value: String(v.v), label: `v${v.v}` }))} />
       : null}>
-      {version && job.pack ? <PackVersion key={version.v} job={job} version={version} refresh={refresh} /> : version ? <One key={version.v} job={job} version={version} refresh={refresh} />
-        : <Empty title="No version yet" className="py-6">{isActive(job.state) || job.state === "paused" ? job.pack ? "The pack is made when this run ends." : "The first one is made and tested when this run ends." : "A run that finishes or is stopped after a check makes one."}</Empty>}
+      {version && isList(job) ? <ListVersion key={version.v} job={job} version={version} refresh={refresh} /> : version && job.pack ? <PackVersion key={version.v} job={job} version={version} refresh={refresh} /> : version ? <One key={version.v} job={job} version={version} refresh={refresh} />
+        : <Empty title="No version yet" className="py-6">{isActive(job.state) || job.state === "paused" ? isList(job) ? "The lists and their check are here when this run ends." : job.pack ? "The pack is made when this run ends." : "The first one is made and tested when this run ends." : "A run that finishes or is stopped after a check makes one."}</Empty>}
     </Panel>
   )
 }
@@ -89,7 +90,9 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
   )
 }
 
-function ReportView({ report }: { report: Report }) {
+/** A version's test beside the model without it. `what`: the thing that was tested. */
+export function ReportView({ report, what = "adapter" }: { report: Report; what?: "adapter" | "list" }) {
+  const beside = what === "list" ? "With all experts" : "Without the adapter"
   const notes = Array.isArray(report.notes) ? report.notes : report.notes ? [report.notes] : []
   const losses = report.eval_loss && typeof report.eval_loss === "object" ? report.eval_loss : null
   const empty = !report.judge && !report.samples?.length && !report.regression?.length && !report.recommendation
@@ -100,17 +103,26 @@ function ReportView({ report }: { report: Report }) {
       {notes.length ? <ul className="text-sm text-fg-2">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul> : null}
       {report.data?.length ? (
         <p className="text-sm text-fg-2 [overflow-wrap:anywhere]">
-          Learned from {report.data.map((d) => d.repo ? `${d.repo}${d.revision ? ` at ${d.revision.slice(0, 8)}` : ""} (${int(d.rows)} rows, licence ${d.licence || "not stated"}, ${originText(d.origin)})`
+          {what === "list" ? "Measured on" : "Learned from"} {report.data.map((d) => d.repo ? `${d.repo}${d.revision ? ` at ${d.revision.slice(0, 8)}` : ""} (${int(d.rows)} rows, licence ${d.licence || "not stated"}, ${originText(d.origin)})`
             : d.written_by ? `${int(d.rows)} rows written by ${d.written_by}` : `the file ${d.file ?? ""} (${int(d.rows)} rows)`).join("; ")}.
         </p>
       ) : null}
-      {report.judge ? <JudgeView judge={report.judge} /> : null}
-      {losses ? <p className="num text-sm text-fg-2">Eval loss {loss(losses.base)} without the adapter, {loss(losses.adapter)} with it.</p> : null}
+      {report.judge ? <JudgeView judge={report.judge} what={what} /> : null}
+      {report.faults?.length ? (
+        <table className="w-full text-left text-sm">
+          <caption className="pb-1 text-left font-medium">Faults <span className="font-normal text-fg-3">counted without a judge, fewer is better</span></caption>
+          <thead className="text-fg-3"><tr className="border-b border-line"><th scope="col" className="py-1.5 pr-3 font-normal">Fault</th><th scope="col" className="py-1.5 pr-3 font-normal">{beside}</th><th scope="col" className="py-1.5 font-normal">With the {what}</th></tr></thead>
+          <tbody className="num divide-y divide-line">
+            {report.faults.map((f) => <tr key={f.name}><th scope="row" className="py-1.5 pr-3 font-normal">{f.name}</th><td className="py-1.5 pr-3">{int(f.base)} of {int(f.total)}</td><td className={cn("py-1.5", f.adapter > f.base && "font-medium text-warn")}>{int(f.adapter)} of {int(f.total)}{f.adapter > f.base ? " (more)" : ""}</td></tr>)}
+          </tbody>
+        </table>
+      ) : null}
+      {losses && what === "adapter" ? <p className="num text-sm text-fg-2">Eval loss {loss(losses.base)} without the adapter, {loss(losses.adapter)} with it.</p> : null}
       {report.regression?.length ? (
         <div className="min-w-0 overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="pb-1 text-left font-medium">Regression checks <span className="font-normal text-fg-3">what it must not break</span></caption>
-            <thead className="text-fg-3"><tr className="border-b border-line"><th className="py-1.5 pr-3 font-normal">Check</th><th className="py-1.5 pr-3 font-normal">Without</th><th className="py-1.5 font-normal">With the adapter</th></tr></thead>
+            <thead className="text-fg-3"><tr className="border-b border-line"><th className="py-1.5 pr-3 font-normal">Check</th><th className="py-1.5 pr-3 font-normal">{what === "list" ? beside : "Without"}</th><th className="py-1.5 font-normal">With the {what}</th></tr></thead>
             <tbody className="num divide-y divide-line">
               {report.regression.map((r) => <tr key={r.name}><th scope="row" className="py-1.5 pr-3 font-normal">{r.name}</th><td className="py-1.5 pr-3">{score(r.base)}</td><td className={cn("py-1.5", worse(r.base, r.adapter) && "font-medium text-warn")}>{score(r.adapter)}{worse(r.base, r.adapter) ? (isNum(r.base) ? " (lower)" : " (worse)") : ""}</td></tr>)}
             </tbody>
@@ -123,9 +135,9 @@ function ReportView({ report }: { report: Report }) {
           <ol className="divide-y divide-line">
             {report.samples.map((s, i) => (
               <li key={i} className="py-3">
-                <p className="mb-2 flex items-start gap-2"><span className="min-w-0 flex-1 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{s.prompt}</span>{s.verdict ? <Badge>{VERDICTS[s.verdict] ?? s.verdict}</Badge> : null}</p>
+                <p className="mb-2 flex items-start gap-2"><span className="min-w-0 flex-1 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{s.prompt}</span>{s.verdict ? <Badge>{s.verdict === "tie" ? "About the same" : s.verdict === "win" ? `${named(what)} better` : s.verdict === "loss" ? `${named(what)} worse` : s.verdict}</Badge> : null}</p>
                 <div className="grid gap-3 md:grid-cols-2">
-                  {([["Without the adapter", s.base], ["With the adapter", s.adapter]] as const).map(([label, text]) => (
+                  {([[beside, s.base], [`With the ${what}`, s.adapter]] as const).map(([label, text]) => (
                     <div key={label} className="min-w-0">
                       <p className="text-sm text-fg-3">{label}</p>
                       <p tabIndex={0} aria-label={`${label}, sample ${i + 1}`} className="max-h-60 overflow-y-auto text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
@@ -141,23 +153,23 @@ function ReportView({ report }: { report: Report }) {
   )
 }
 
-const VERDICTS: Record<string, string> = { win: "Adapter better", tie: "About the same", loss: "Adapter worse" }
+const named = (what: string) => what[0].toUpperCase() + what.slice(1)
 const score = (v: unknown): string => (typeof v === "boolean" ? (v ? "Passes" : "Fails") : isNum(v) ? String(+v.toFixed(3)) : String(v ?? "–"))
 const worse = (base: unknown, adapter: unknown): boolean => (typeof base === "boolean" || isNum(base)) && typeof adapter === typeof base && Number(adapter) < Number(base)
 
-function JudgeView({ judge }: { judge: Judge }) {
+function JudgeView({ judge, what }: { judge: Judge; what: string }) {
   const total = judge.win + judge.tie + judge.loss
   const parts = [
-    { label: "Adapter better", value: judge.win, className: "bg-ok" },
+    { label: `${named(what)} better`, value: judge.win, className: "bg-ok" },
     { label: "About the same", value: judge.tie, className: "bg-fg-3" },
-    { label: "Adapter worse", value: judge.loss, className: "bg-err" },
+    { label: `${named(what)} worse`, value: judge.loss, className: "bg-err" },
   ]
   return (
     <div className="flex flex-col gap-1.5">
       <p className="font-medium">Blind judge <span className="num text-sm font-normal text-fg-3">{int(total)} prompts, each pair read in both orders</span></p>
       <Meter total={total} label={parts.map((p) => `${p.label} ${p.value}`).join(", ")} parts={parts} />
       <Legend items={parts.map((p) => ({ label: p.label, className: p.className, value: `${int(p.value)} (${percent(p.value, total)})` }))} />
-      {judge.ci ? <p className="num text-sm text-fg-3">95% interval of the adapter's score: {interval(judge.ci[0])} to {interval(judge.ci[1])}{judge.ci[0] <= 0.5 && judge.ci[1] >= 0.5 ? ". 50% lies within it, so neither better nor worse is proven" : ""}.</p> : null}
+      {judge.ci ? <p className="num text-sm text-fg-3">95% interval of the {what}'s score: {interval(judge.ci[0])} to {interval(judge.ci[1])}{judge.ci[0] <= 0.5 && judge.ci[1] >= 0.5 ? ". 50% lies within it, so neither better nor worse is proven" : ""}.</p> : null}
     </div>
   )
 }

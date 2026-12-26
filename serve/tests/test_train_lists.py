@@ -265,6 +265,9 @@ class Rows(unittest.TestCase):
         found = evaluate.count_faults([("Thủ đô của Việt Nam là gì và ở đâu?", good, loop), ("What is it and where is it?", said("It is the one that is in the box."), said("It is", cut=True))], [])
         self.assertEqual([(f["base"], f["adapter"], f["total"]) for f in found], [(0, 1, 2), (0, 1, 2), (0, 1, 2)])
         self.assertIn("Do not use it", evaluate.recommend(None, [], evaluate.LIST, found))
+        judged = lambda win, loss: {"win": win, "tie": 20 - win - loss, "loss": loss, "n": 20, "ci": [0.3, 0.7]}
+        self.assertTrue(evaluate.recommend(judged(3, 3), [], evaluate.LIST).startswith("Use it: no loss was seen"))
+        self.assertTrue(evaluate.recommend(judged(3, 5), [], evaluate.LIST).startswith("Not proven"))
 
 
 if __name__ == "__main__":
