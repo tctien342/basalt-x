@@ -6,7 +6,7 @@ import { cleanup, renderHook } from "@testing-library/react"
 import { useOpenPage } from "@/features/script/open"
 import { draftOf } from "@/features/thinking/domain"
 import { clearRuns } from "@/features/thinking/runs"
-import { runTool, type Change, type Obj } from "../tools"
+import { runTool, toolContent, type Change, type Obj } from "../tools"
 import { toolLine } from "../words"
 import type { Said } from "../web"
 
@@ -134,4 +134,15 @@ test("an alias gets a template and loses it, and keeps its other defaults", asyn
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => (url === "/v1/lora/aliases" ? json({ error: "busy" }, 503) : fetched(url, init))) as typeof fetch
   seen = []
   expect([(await run("update_alias", { name: "m-a", thinking_template: "chat" })).result.http, writes()]).toEqual([503, []])
+})
+
+test("the list of aliases shortens long instructions, so that no alias is cut off; with a name they are whole", async () => {
+  const long = "x".repeat(5000), fetched = globalThis.fetch
+  const rows = Array.from({ length: 9 }, (_, i) => ({ name: `a${i}`, adapters: [], instructions: long }))
+  globalThis.fetch = (async (url: string, init: RequestInit = {}) => (url === "/v1/lora/aliases" ? json({ aliases: rows }) : fetched(url, init))) as typeof fetch
+  const { result } = await run("list_aliases", {})
+  expect(JSON.parse(toolContent(result, "list_aliases")).aliases.map((a: Obj) => a.name)).toEqual(rows.map((r) => r.name))
+  expect((await run("list_aliases", { name: "a3" })).result.aliases).toMatchObject([{ name: "a3", instructions: long }])
+  expect((await run("list_aliases", { name: "none" })).result.error).toContain("no alias none")
+  globalThis.fetch = fetched
 })

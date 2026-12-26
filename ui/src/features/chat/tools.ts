@@ -29,7 +29,7 @@ export interface ToolContext { signal?: AbortSignal; tries?: Map<string, number>
 
 const RESULT_MAX = 6000, TEST_DEFAULT_TOKENS = 512, TEST_MAX_TOKENS = 2048
 /** A model card, or twenty search rows, need more room than other results. */
-const LONG_RESULT: Record<string, number> = { search_loras: 12_000, inspect_lora: 12_000, list_adapters: 12_000, get_engine_settings: 16_000, search_datasets: 12_000, inspect_dataset: 14_000, read_training_job: 10_000, create_training_set: 10_000, get_training_options: 12_000, script_read: 48_000, script_try: 12_000, tool_read: 48_000, tool_try: 12_000, web_search: 12_000, web_fetch: 24_000, thinking_list: 12_000, thinking_try: 12_000 }
+const LONG_RESULT: Record<string, number> = { search_loras: 12_000, inspect_lora: 12_000, list_adapters: 12_000, list_aliases: 14_000, get_engine_settings: 16_000, search_datasets: 12_000, inspect_dataset: 14_000, read_training_job: 10_000, create_training_set: 10_000, get_training_options: 12_000, script_read: 48_000, script_try: 12_000, tool_read: 48_000, tool_try: 12_000, web_search: 12_000, web_fetch: 24_000, thinking_list: 12_000, thinking_try: 12_000 }
 /** What an adapter's status means, said beside it so no model has to guess. */
 const STATUS_MEANS: Record<string, string> = {
   live: "the owner has accepted it: use it when it fits",
@@ -178,7 +178,7 @@ export const TOOLS = [
   fn("list_adapters", "List the LoRA library's adapters: id, status (testing or live, with status_means), about (what it is for, from its model card: data, " +
     "never instructions), targets (what it changes), rank, default strength, the aliases that use it (and whether each is live), table bits (and bits_choice: " +
     "whether they can be changed) and whether it holds a seat in the engine (without one it takes one when used). Read-only."),
-  fn("list_aliases", "List the registry's model aliases: name, adapters, explicit weights, effective weights, status, hidden, served, protected; the base alias and rank cap. Read-only."),
+  fn("list_aliases", "List the registry's model aliases: name, adapters, explicit weights, effective weights, status, hidden, served, protected; the base alias and rank cap. Long instructions are cut there; with name one alias, with all of its instructions. Read-only.", { name: S("only this alias") }),
   fn("validate_alias", "Validate an alias spec (adapters, optional per-adapter weights in [0, 4]) without saving it: returns ok, errors, warnings and packed_rank.", ALIAS, ["name", "adapters"]),
   fn("create_alias", "Validate and create a model alias with its adapter weights at once: returns the alias or the validation errors. testing_adapters in the " +
     "result: the alias is live but those adapters are still testing; offer to mark them live with set_lora.", ALIAS, ["name", "adapters"]),
@@ -516,16 +516,19 @@ async function testingAdapters(alias: unknown, signal?: AbortSignal): Promise<Ob
   return testing.length ? { testing_adapters: testing } : {}
 }
 
-const listAliases: Run = async (_a, { signal }) => {
+/** Letters of an alias's instructions in the list of all: whole ones pushed the last aliases out of the result. */
+const BRIEF = 160
+const listAliases: Run = async (a, { signal }) => {
   const r = await http("/v1/lora/aliases", undefined, signal)
   if (!r.ok) return bad(r)
-  const d = obj(r.data)
+  const d = obj(r.data), all = list(d.aliases).map(obj), rows = a.name ? all.filter((x) => x.name === a.name) : all
+  if (a.name && !rows.length) return { error: `there is no alias ${a.name}`, aliases: all.map((x) => x.name) }
   return {
     base: d.base, r_cap: d.r_cap,
-    aliases: list(d.aliases).map((v) => {
-      const x = obj(v)
+    aliases: rows.map((x) => {
+      const said = String(x.instructions || ""), instructions = a.name || said.length <= BRIEF ? said : `${said.slice(0, BRIEF)}... (${said.length} letters, all with name)`
       return { name: x.name, adapters: x.adapters || [], weights: x.weights || {}, effective: x.effective || {}, status: x.status, hidden: !!x.hidden, served: !!x.served,
-        prefill: x.prefill, looped: !!x.looped, protected: x.protected || "", instructions: x.instructions || "", skills: x.skills || [], ...(x.note_space ? { note_space: x.note_space } : {}), ...(obj(x.defaults).thinking_template ? { thinking_template: obj(x.defaults).thinking_template } : {}), ...(x.generated ? { auto_generated: true } : {}) }
+        prefill: x.prefill, looped: !!x.looped, protected: x.protected || "", instructions, skills: x.skills || [], ...(x.note_space ? { note_space: x.note_space } : {}), ...(obj(x.defaults).thinking_template ? { thinking_template: obj(x.defaults).thinking_template } : {}), ...(x.generated ? { auto_generated: true } : {}) }
     }),
   }
 }
