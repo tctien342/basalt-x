@@ -105,7 +105,7 @@ class Lists(J.Base):
         job = self.wait_state(ident, "done")
         asked = json.loads((self.center.store.folder(ident) / "job.json").read_text())
         self.assertEqual((asked["least"], asked["counts"], asked["guard_share"], asked["guards"], asked["batch_tokens"]),
-                         (256, [384, 320, 256], 0.4, str(self.center.store.root / "guards"), 4096))
+                         (256, [384, 320, 256], 0.8, str(self.center.store.root / "guards"), 4096))
         self.assertNotIn("expert_list", asked)
         self.assertEqual([v["v"] for v in job["versions"]], [1])
         found = self.center.detail(ident)["versions"][0]["found"]
