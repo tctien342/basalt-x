@@ -76,13 +76,13 @@ export const SETTING_TEXT: Record<string, SettingText> = {
       "2": ["Performance", "Only experts that are on a graphics card right now are used. Much faster, and the same question may get another answer later."],
     },
     cost: "No memory. On this machine 0.6 s instead of 4.5 s for a question, with 67.1% instead of 68.2% right on 368 test questions.",
-    when: "Performance suits sorting, filtering and routing. Choose Quality where the same question must get the same answer. A request can ask for either one.",
+    when: "Performance suits sorting, filtering and routing. Choose Quality where the same question must get the same answer. A request can ask for either one. It holds for every alias that decides; an alias's own mode is not asked. With an expert list only the experts of the list that are on a card are used.",
   },
   "decision-alias": {
     group: "speed", label: "Who makes quick decisions", line: "The alias that makes one-word decisions when a request names none. The checks of web pages and of the agent's changes always use the built-in one.",
     choices: {
       "built-in": ["Built in", "The one in the server's config, with its calibration if it has one."],
-      "an alias": ["An alias", "Decides with its adapters and its expert list. Its instructions, notes and tools are left out, and its chances are not calibrated."],
+      "an alias": ["An alias", "Decides with its adapters and its expert list. Its instructions, notes, tools, own mode and automatic expert count (auto-384) are left out, and its chances are not calibrated."],
     },
     cost: "No memory. An alias with an expert list or knowledge packs answers its questions one after another, so many questions at once take longer.",
     when: "After training an alias for decisions. Its chances may lie elsewhere than the built-in one's: try it on known cases first.",

@@ -38,8 +38,8 @@ SHIPPED = {
         {"text": "What the code must do, and what it must fit into:", "share": 0.25}, {"text": "Now the cases it has to handle:", "share": 0.25},
         {"text": "Now the shape of the code to write in the answer:", "share": 0.50}]},
     "fix-bug": {"title": "Fix a bug", "about": "Something in a program fails: an error, a crash or a wrong result, and the cause has to be found.", "target_tokens": 1500, "phases": [
-        {"text": "Symptom:", "share": 0.10}, {"text": "Now the likely cause and the evidence for it:", "share": 0.45},
-        {"text": "Now the smallest fix:", "share": 0.30}, {"text": "How to verify it:", "share": 0.15}]},
+        {"text": "Symptom:", "share": 0.15}, {"text": "Now the likely cause and the evidence for it:", "share": 0.50},
+        {"text": "Now the smallest fix:", "share": 0.35}], "total_cap": 3000, "cap_grace": 500},   # the cap is what shortens it: 100 s for 500 s, 3 of 3 right (2026-12-26)
     "deep-analyze": {"title": "Deep analysis", "about": "A hard question without a ready answer: comparing options, finding out why something happens, judging a design or a plan.",
                      "target_tokens": 2500, "phases": [
         {"text": "What is really asked, and what the answer depends on:", "share": 0.20}, {"text": "Now the possible answers and what speaks for each:", "share": 0.40},
