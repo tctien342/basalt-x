@@ -23,7 +23,7 @@ export function indexText(s: Pick<Source, "index" | "state">): { text: string; t
   if (x.state === "failed") return { text: x.passages ? "Not up to date" : "Failed", tone: x.passages ? "warn" : "err", note: `${x.error ?? "The server does not say why"}.${x.passages ? ` ${all} from before can be found.` : ""}` }
   if (x.state === "building") return { text: "Being prepared", tone: "read", live: true, note: x.passages ? `${all} can be found by their words already${x.vectors ? `, ${int(x.vectors)} by their meaning too` : ""}.` : "The first passages can be found in a moment." }
   if (x.state === "none" || !x.passages) return { text: "Nothing to look up", tone: "neutral", note: s.state === "idle" ? "It holds no text yet." : "It is ready soon after the source was read." }
-  return { text: "Ready", tone: "ok", note: `${all}, found by their words${x.vectors >= x.passages ? " and their meaning" : x.vectors ? `, ${int(x.vectors)} of them by their meaning too` : ""}.` }
+  return { text: "Ready", tone: "ok", note: `${all}, found by ${x.passages === 1 ? "its" : "their"} words${x.vectors >= x.passages ? ` and ${x.passages === 1 ? "its" : "their"} meaning` : x.vectors ? `, ${int(x.vectors)} of them by their meaning too` : ""}.` }
 }
 
 export const foundLine = (f: Found): string => `${f.passages.length ? count(f.passages.length, "passage") : "Nothing found"} in ${int(f.ms)} ms, by ${f.how === "words" ? "words" : "words and meaning"}`
@@ -52,7 +52,12 @@ export function marked(text: string, words: string[]): { text: string; found: bo
   return out
 }
 /** Markdown as one plain line, for a short look at a text. */
-export const plain = (text: string): string => text.replace(/^\s*(```|~~~).*$/gm, "").replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/^\s*(#{1,6}|[-*+>]|\|)\s+/gm, "").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim()
+export const plain = (text: string): string => text.replace(/^\s*(```|~~~).*$/gm, "").replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/^\s*(#{1,6}|[-*+>]|\|)\s+/gm, "").replace(/\*\*|`/g, "").replace(/(^|\s)_([^_\n]* [^_\n]*)_(?=[\s.,;:]|$)/g, "$1$2").replace(/\s+/g, " ").trim()
+/** The text of a passage without the heading that it begins with, where that already stands over it. */
+export function unheaded(text: string, over: string): string {
+  const first = /^\s*#{1,6}\s+(.+?)\s*#*\s*(?:\n+|$)/.exec(text)
+  return first && plain(over).endsWith(plain(first[1])) ? text.slice(first[0].length) || text : text
+}
 /** About `most` letters of a text, from a little before the place where most of the words stand. */
 export function excerpt(text: string, words: string[], most = 280): string {
   const line = plain(text)

@@ -242,8 +242,13 @@ export const runKeys = (runs: readonly Run[]): string[] => {
   for (let i = runs.length - 1; i >= 0; i--) { const id = `${runs[i].at} ${runs[i].name}`, n = seen.get(id) ?? 0; seen.set(id, n + 1); out[i] = `${id} ${n}` }
   return out
 }
+/** A list of texts that the server keeps as JSON text, as it does with all but numbers; what it cut short is no JSON any more and stays as it is. */
+function listed(v: string): string[] | null {
+  if (!v.startsWith("[")) return null
+  try { const got: unknown = JSON.parse(v); return Array.isArray(got) && got.length && got.every((x) => typeof x === "string") ? got : null } catch { return null }
+}
 /** A value a model filled in; a list of texts as it reads, not as JSON. */
-export const argText = (v: unknown): string => (typeof v === "string" ? v : Array.isArray(v) && v.length && v.every((x) => typeof x === "string") ? v.map((x) => `“${x}”`).join(", ") : JSON.stringify(v))
+export const argText = (v: unknown): string => (typeof v === "string" ? ((l) => (l ? argText(l) : v))(listed(v)) : Array.isArray(v) && v.length && v.every((x) => typeof x === "string") ? v.map((x) => `“${x}”`).join(", ") : JSON.stringify(v))
 export const argsText = (args: Record<string, unknown>): string => Object.entries(args).map(([k, v]) => `${k}: ${argText(v)}`).join(", ")
 
 /* ---- on one alias ---- */

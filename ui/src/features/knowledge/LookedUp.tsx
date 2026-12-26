@@ -3,7 +3,7 @@ import { useMemo } from "react"
 import { IconSearch } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { lookedUp, lookedUpText, type LookedUp } from "./lookUp"
+import { lookedUp, lookedUpText, plain, type LookedUp } from "./lookUp"
 
 /** The calls in a thinking and the text without them. */
 export const useLookedUp = (text: string) => useMemo(() => lookedUp(text), [text])
@@ -18,7 +18,7 @@ export function PassageLines({ passages, className }: { passages: PassageLine[];
         <li key={i} className="min-w-0 [overflow-wrap:anywhere]">
           {/^https?:\/\//i.test(p.link) ? <a href={p.link} title={p.link} target="_blank" rel="noopener noreferrer" className="rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{p.heading || p.link}</a> : <span className="text-fg-2">{p.heading}</span>}
           <span className="num text-fg-3">{[p.source, p.date].filter(Boolean).map((x, n) => <span key={n}> · <span className={x === p.date ? "whitespace-nowrap" : undefined}>{x}</span></span>)}</span>
-          {p.text ? <span className="line-clamp-2 text-pretty text-fg-3">{p.text}</span> : null}
+          {p.text ? <span className="line-clamp-2 text-pretty text-fg-3">{plain(p.text)}</span> : null}
         </li>
       ))}
     </ol>

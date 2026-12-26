@@ -85,7 +85,7 @@ function Card({ t, last, busy, flip, remove, history }: { t: Tool; last?: LastRu
       {t.leaves ? <p className="text-sm text-pretty text-warn">Sends text to a server outside your network.</p> : null}
       {t.available ? null : <p className="text-sm text-pretty text-warn">Not available: {t.why ?? "the server does not say why"}</p>}
       <div className="mt-auto flex flex-col gap-2 pt-2">
-        {isByKnowledge(t) ? <p className="text-sm text-pretty text-fg-2">No switch: an alias has it as soon as it has a set to look up in, under Knowledge in the <Link to="/models" className="rounded-sm underline underline-offset-3 hover:text-fg">alias</Link>.</p> : <>
+        {isByKnowledge(t) ? <p className="text-sm text-pretty text-fg-2">Choose the sets under Knowledge in the <Link to="/models" className="rounded-sm underline underline-offset-3 hover:text-fg">alias</Link>.</p> : <>
         <label className="flex items-center justify-between gap-3">{t.enabled ? "Switched on" : "Switched off for every alias"}<Switch label={`${name}: switched on`} checked={t.enabled} disabled={busy} onCheckedChange={(enabled) => flip({ enabled })} /></label>
         <label className={cn("flex items-center justify-between gap-3", !t.enabled && "text-fg-3")}>On by default for aliases<Switch label={`${name}: on by default for aliases`} checked={t.default} disabled={busy || !t.enabled} onCheckedChange={(on) => flip({ default: on })} /></label>
         </>}

@@ -19,7 +19,7 @@ import { toast } from "@/components/ui/toast"
 import { Sketch } from "@/scene/sketch-view"
 import { duration, fixed, int } from "@/lib/format"
 import { LookedUpList, PassageLines, useLookedUp } from "@/features/knowledge/LookedUp"
-import { plain } from "@/features/knowledge/lookUp"
+import { plain, unheaded } from "@/features/knowledge/lookUp"
 import { useShow } from "@/scene/show"
 import { Orb } from "./orb"
 import { Approval, Code, Questions } from "./cards"
@@ -304,7 +304,7 @@ const pretty = (json: string) => {
 
 /** The pages or passages a search found, or the page that was read. Titles are a stranger's: plain text. */
 function Pages({ name, result }: { name: string; result: Obj }) {
-  if (name === "search_knowledge") return <PassageLines className="pl-6" passages={(Array.isArray(result.passages) ? result.passages.filter(isObj) : []).map((p) => ({ heading: String(p.heading || p.title || ""), link: String(p.link ?? ""), source: String(p.source_name ?? ""), date: String(p.date ?? ""), text: plain(String(p.text ?? "")) }))} />
+  if (name === "search_knowledge") return <PassageLines className="pl-6" passages={(Array.isArray(result.passages) ? result.passages.filter(isObj) : []).map((p) => ({ heading: String(p.heading || p.title || ""), link: String(p.link ?? ""), source: String(p.source_name ?? ""), date: String(p.date ?? ""), text: plain(unheaded(String(p.text ?? ""), String(p.heading || p.title || ""))) }))} />
   const pages = (name === "web_search" && Array.isArray(result.results) ? result.results.filter(isObj) : name === "web_fetch" ? [result] : []).filter((p) => /^https?:\/\//i.test(String(p.url)))
   if (!pages.length) return null
   return (

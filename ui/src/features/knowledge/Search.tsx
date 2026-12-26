@@ -11,7 +11,7 @@ import { Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Markdown } from "@/features/models/bits"
 import { errorText } from "@/features/models/domain"
-import { apart, dayOf, excerpt, foundLine, marked, wordsOf, type Found, type Passage, type PassageAt } from "./lookUp"
+import { apart, dayOf, excerpt, foundLine, marked, unheaded, wordsOf, type Found, type Passage, type PassageAt } from "./lookUp"
 import type { Source } from "./domain"
 
 const LIMIT = 8
@@ -66,7 +66,7 @@ export function TrySearch({ source }: { source?: Source }) {
                 <li key={p.id} className="py-3 last:pb-0">
                   <button type="button" onClick={() => setOpen(p)} className="block max-w-full rounded-sm text-left font-medium underline-offset-3 [overflow-wrap:anywhere] hover:underline"><Marked text={p.heading || p.title} words={words} /></button>
                   <Place p={p} source={!source} />
-                  <p className="mt-1 max-w-192 text-sm text-pretty text-fg-2 [overflow-wrap:anywhere]"><Marked text={excerpt(p.text, words)} words={words} /></p>
+                  <p className="mt-1 max-w-192 text-sm text-pretty text-fg-2 [overflow-wrap:anywhere]"><Marked text={excerpt(unheaded(p.text, p.heading || p.title), words)} words={words} /></p>
                 </li>
               ))}
             </Rows>
@@ -132,7 +132,7 @@ function Opened({ p, words, onClose }: { p: Passage; words: string[]; onClose():
         {apart(parts?.list ?? [{ id: p.id, heading: p.heading, text: p.text }], p.id).map((x) => (
           <section key={x.id} ref={x.id === p.id ? here : undefined} aria-label={x.id === p.id ? "The passage" : "Beside it"} className={x.id === p.id ? "border-l-2 border-ok pl-4" : "pl-4.5 text-fg-3"}>
             {x.id !== p.id && x.heading && x.heading !== p.heading ? <p className="mb-1 text-sm font-medium">{x.heading}</p> : null}
-            {x.id === p.id ? <MarkedPage text={x.text} words={words} /> : <Markdown text={x.text} />}
+            {x.id === p.id ? <MarkedPage text={unheaded(x.text, p.heading || p.title)} words={words} /> : <Markdown text={unheaded(x.text, x.heading)} />}
           </section>
         ))}
       </div>
