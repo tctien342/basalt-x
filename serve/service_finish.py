@@ -24,7 +24,7 @@ class ServiceFinish:
                       max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),
                       api="anthropic" if path == "/v1/messages" else "openai",
                       model=self.request_model, reasoning_effort=prepared.get("reasoning_effort"),
-                      quality_mode=prepared.get("quality_mode"), expert_mode=prepared.get("expert_mode"), adaptive_k=prepared.get("adaptive_k"), loras=loras, background=getattr(getattr(self.request_ctx, "background", None), "what", None),
+                      quality_mode=prepared.get("quality_mode"), expert_mode=prepared.get("expert_mode"), adaptive_k=prepared.get("adaptive_k"), loras=loras, thinking_template=None, background=getattr(getattr(self.request_ctx, "background", None), "what", None),
                       vision_route=prepared.get("vision_route"), vision_encode_ms=prepared.get("vision_encode_ms"))
             if par:
                 self.live_reqs[id(st)] = (st, rate)
@@ -132,7 +132,7 @@ class ServiceFinish:
             "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
             "model": st.get("model"), "n_ctx": self.engine.max_context,
             "reasoning_effort": st.get("reasoning_effort"), "quality_mode": st.get("quality_mode"), "expert_mode": st.get("expert_mode"), "adaptive_k": st.get("adaptive_k"),
-            "missed_q2": st.get("missed_q2"), "prompt_mode": st.get("prompt_mode"),
+            "missed_q2": st.get("missed_q2"), "prompt_mode": st.get("prompt_mode"), "thinking_template": st.get("thinking_template"),
             "vision_route": st.get("vision_route"), "vision_encode_ms": st.get("vision_encode_ms"),
             "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
             "prompt_ms": last.get("prompt_ms"),

@@ -33,7 +33,7 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
-from serve import ROOT, expert_modes, service  # noqa: E402
+from serve import ROOT, expert_modes, service, thinking_templates  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
@@ -1127,6 +1127,11 @@ def main() -> int:
         mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
         helper = helper_mod.Helper(helper_mod.path_of(a.config))
         system_tools = system_tools_mod.Tools(system_tools_mod.path_of(a.config), system=HostRunner(), helper=helper)
+        try:
+            thinking_templates.LIBRARY = thinking_templates.Library(thinking_templates.path_of(a.config))
+        except OSError as e:                            # a folder that cannot be made: the shipped ones, and none is saved
+            print(f"[server] warning: thinking templates: {e}", flush=True)
+            thinking_templates.LIBRARY = thinking_templates.Library(None)
         for i in ok:
             if stopped.is_set():
                 return

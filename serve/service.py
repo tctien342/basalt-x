@@ -12,7 +12,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, mini_batch
+from serve import expert_modes, mini_batch, thinking_templates
 from serve import skills as skills_mod
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
@@ -68,7 +68,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         this updates, and the answer-now signal that closes the thinking at its next clean point. A request with
         logprobs also gets ("logprobs", (channel, entry, index)) for each generated token ahead of the events of its
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
-        (serve/api/logprobs.py).
+        (serve/api/logprobs.py). A reply that a thinking template leads also gets ("steer", mark) (ThinkingSteer.events), a mark with text
+        ahead of the reasoning event that is that text.
         # A request that runs its thinking at its own temperature needs the tag that ends it: the engine reads the
         # reply's picks, so the serve sends the token id, or the ordinary tokens that spell it.
         if sampling is not None and sampling.get("thinking_temperature") is not None:
@@ -88,6 +89,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             sampling = {**(sampling or {}), GRAMMAR_KEY: dict(
                 spec if isinstance(spec, dict) else {"kind": "text", "calls": bool(tools)}, think=False)}
         prepared = self.request_ctx.__dict__.pop("prepared", {})
+        steer = prepared.get("steer")                   # a thinking template leads this reply (serve/thinking_templates.py)
         prompt0 = ids                                   # the prompt as prepared: its token count anchors the context milestone
         max_thinking = thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText))
         budget = self.reasoning_budget(sampling) if thinking else None
@@ -120,11 +122,16 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
         sampling = self.with_defaults(sampling)   # the request's own fields win
         prepared["quality_mode"] = self.quality_mode(sampling)
-        if sampling and any(k in sampling for k in ("_loop_guard_wire", "_think_wide", "_quality_call")):
-            sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide", "_quality_call")}
+        if sampling and any(k in sampling for k in ("_loop_guard_wire", "_think_wide", "_think_hold", "_quality_call")):
+            sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide", "_think_hold", "_quality_call")}
         sampling = expert_modes.with_digest(sampling)
         prepared["expert_mode"] = (sampling or {}).get("expert_mode")
         prepared["adaptive_k"] = (sampling or {}).get("adaptive_k") or None
+        hold_ids = None             # the engine ends a pass at a paragraph's end until one of these tokens comes
+        if steer is not None and (getattr(self.engine, "info", None) or {}).get("think_hold"):
+            close = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)
+            if len(close) == 1:
+                hold_ids = (close[0], call_open[0] if len(call_open) == 1 else -1)
         call_close = self.tok.encode("</tool_call>", parse_special=True)
         # a faster mode leaves nothing out inside a tool call: the engine is told the tokens around one
         quality_call = (call_open[0], call_close[0]) if prepared["quality_mode"] not in (None, "quality") and len(call_open) == len(call_close) == 1 else None
@@ -310,6 +317,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                     pass_hit_cap = False
                     for ev in opening:
                         yield "event", ev
+                    if steer is not None:               # its first heading, which the prompt ends with
+                        for mark in steer.take():
+                            yield "steer", mark
+                            yield "event", Event("reasoning", mark["text"])
                     while True:
                         # answer now stops the engine at its own pace: the tokens it still writes are kept, so the
                         # next pass extends exactly what it holds and reads only the close
@@ -329,6 +340,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         capped = bool(budget) and may_think and budget - thought < cap
                         if capped:
                             cap = max(1, budget - thought)
+                        room = steer.room() if steer is not None and may_think else None
+                        steer_capped = room is not None and room < cap      # a thinking that never ends: the template's limit
+                        if steer_capped:
+                            cap = room
                         if pin_session:
                             more = {**more, "pin_session": True}
                         if takes_stamps:
@@ -346,6 +361,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         if guard_markers is not None and guard_free(sampling) and not force:
                             pass_sampling = {**(pass_sampling or {}), "_loop_guard_wire": (
                                 guard_mode, int(parser.state == "reasoning"), *guard_markers)}
+                        if hold_ids is not None and parser.state == "reasoning" and (stop_at := steer.hold()) is not None:
+                            pass_sampling = {**(pass_sampling or {}), "_think_hold": (stop_at[0], *hold_ids, stop_at[1])}
                         if think_wide is not None and thinking and may_think:
                             pass_sampling = {**(pass_sampling or {}), "_think_wide": think_wide}
                         if quality_call is not None:
@@ -375,6 +392,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         looped = False                  # the wrap is for a loop event or code-block limit, not the budget
                         native_close = False
                         loop_reason = ""                # human-readable reason for the loop/stagnation wrap log line
+                        steered = False                 # a template's text goes in at the paragraph's end this pass stopped at
                         reopened = False                # the wrap is for a second thinking block: write a forced call
                         asked = False                   # the wrap is the client's answer now
                         drained = False                 # the pass ran to the engine's DONE
@@ -404,6 +422,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     last_out = time.monotonic()
                                     yield "ping", None
                                     continue
+                                if steer is not None and steer.asked is not None:
+                                    break               # the engine wrote past the paragraph's end (it takes no `think_hold`): dropped
                                 n += 1
                                 if t in self.stop_ids:
                                     if parser.state == "mini":
@@ -448,6 +468,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 evs = cut(parser.feed(piece))
                                 if evs and evs[-1].kind == "mini_batch":
                                     mini_call = evs.pop()   # private: run below, never sent
+                                if steer is not None:
+                                    steer.token(piece, state0, parser.state)
                                 if not answered and any(ev.kind in ("content", "tool_start", "tool_call") for ev in evs):
                                     answered = True
                                 if lp_channels is not None:
@@ -464,6 +486,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 last_print = self._progress(last_print, st=st)
                                 for ev in evs:
                                     yield "event", ev
+                                if steer is not None and steer.events:
+                                    for mark in steer.take():
+                                        yield "steer", mark
                                 if evs:
                                     last_out = time.monotonic()
                                 elif time.monotonic() - last_out >= KEEPALIVE_S:
@@ -647,6 +672,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             if sampling and GPROMPT_KEY in sampling:   # the grammar reads the new turn from its start
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
                             parser.reopen_answer() if final else parser.reopen_thinking()
+                            if steer is not None:
+                                steer.close() if final else steer.reopened()
                             if final and batches <= mini_batch.MAX_BATCHES:
                                 parser.mini_ok = True   # after a server close: a further call in the answer runs, not dropped
                             gap = bool(said)            # answer text came before: what resumes is set apart
@@ -702,7 +729,16 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 asked = not over
                             else:                       # a split tag or character, or the thinking ended meanwhile
                                 resumed = True
-                        if (hold.armed and not cancel.is_set() and not (wrap or opens or ended_thinking or resumed
+                        if steer is not None and not (wrap or opens or ended_thinking or cancel.is_set()):
+                            # The steer asked for its text at the pass's last token. An engine that held there holds exactly
+                            # that; one that wrote on goes back to a checkpoint and reads the reply's tokens again.
+                            steered = steer.asked is not None and room_left >= 1
+                            if steered:
+                                resumed, wrap = False, steer.asked[1]       # wrap: `total_cap`, the handover closes the thinking
+                            elif drained and room_left >= 1 and (steer_capped and n - n_pass0 >= pass_cap or (
+                                    isinstance(run_last, dict) and run_last is not engine_last0 and run_last.get("loop_guard") == "think_hold")):
+                                resumed = True          # no text here (the steer waits, or the thinking is over): the reply goes on
+                        if (hold.armed and not cancel.is_set() and not (wrap or opens or ended_thinking or resumed or steered
                                                                      or quoted) and parser.state == "content"
                                 and (stops is None or stops.hit is None) and not cancel.is_set()):
                             # The reply may end in tool-call markup the parser read as no call (a name that is no tool,
@@ -740,7 +776,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     parser_done, finish = False, "length"
                                     continue
                             break
-                        if not (wrap or opens or ended_thinking or resumed or quoted) or cancel.is_set():
+                        if not (wrap or opens or ended_thinking or resumed or steered or quoted) or cancel.is_set():
                             break
                         # budget reached or turn ended in thinking: close it and continue; the next prompt extends this
                         # one, so the engine keeps its prefix
@@ -749,17 +785,29 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             closed_early = True
                         elif wrap:
                             budget, loop_seen = None, loop_seen or looped
-                        extra, close_n, force, stop = self._continuation(
-                            ended_thinking=ended_thinking, wrap=wrap, resumed=resumed, quoted=quoted, force=force,
-                            room_left=room_left, parser=parser, tail=tail, n=n, thought=thought, thinking_n=thinking_n,
-                            looped=looped, asked=asked, reopened=reopened, loop_reason=loop_reason, run_n=watch.run_n,
-                            marker=marker, max_thinking=max_thinking, native_close=native_close)
+                        marks = []
+                        if steered and not wrap:
+                            extra, close_n, stop = self.tok.encode(steer.asked[0], parse_special=False), 0, None
+                            if room_left - len(extra) < 1:      # no room for it: the thinking goes on unled
+                                extra, steered = [], False
+                                steer.close()
+                        else:
+                            extra, close_n, force, stop = self._continuation(
+                                ended_thinking=ended_thinking, wrap=wrap, resumed=resumed, quoted=quoted, force=force,
+                                room_left=room_left, parser=parser, tail=tail, n=n, thought=thought, thinking_n=thinking_n,
+                                looped=looped, asked=asked, reopened=reopened, loop_reason=loop_reason, run_n=watch.run_n,
+                                marker=marker, max_thinking=max_thinking, native_close=native_close,
+                                handover=steer.asked[0] if steered else "")
                         if stop == "stop":
                             finish = "stop"
                             break
                         if stop == "room":
                             room_exhausted = True
                             break                       # no room to answer: "length"
+                        if steer is not None:
+                            steer.wrote() if steered else steer.unasked()
+                            marks = steer.take()
+                        led = []                        # a template's text goes out whole, with its mark
                         for t in extra:
                             n += 1
                             raw_ids.append(t)
@@ -772,8 +820,22 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 for item in lp_channels.token(None, state0, parser.state, evs):
                                     yield "logprobs", item
                             self._note(n, evs, st, rate)
+                            if steer is not None and parser.state not in thinking_templates.INSIDE:
+                                steer.close()
+                            if steered:
+                                led += evs
+                                continue
                             for ev in evs:
                                 yield "event", ev
+                        for mark in marks:
+                            yield "steer", mark
+                        if led and (text := "".join(ev.text for ev in led if ev.kind == "reasoning")):
+                            yield "event", Event("reasoning", text)
+                        for ev in led:
+                            if ev.kind != "reasoning":
+                                yield "event", ev
+                        for mark in steer.take() if steer is not None else ():
+                            yield "steer", mark
                         if ended_thinking or wrap:
                             closed_by_server = True
                             sampling = self._ban_reasoning(sampling)
@@ -797,7 +859,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         reply_at = base_len if reply_at is None else reply_at
                         sampling = {**(sampling or {}), REPLY_KEY: reply_at}
                         if has_grammar:
-                            if resumed or quoted:
+                            if resumed or quoted or (steered and not wrap):
                                 gprompt0 = gprompt0 if gprompt0 is not None else base_len
                             elif opens or forced_here:
                                 gprompt0 = base_len + len(seg) + close_n
@@ -817,6 +879,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                     finish = "disconnect"
                     raise
                 finally:
+                    if steer is not None:
+                        steer.close()
+                        st["thinking_template"] = steer.report()
                     timings = self._settle_request(
                         st, par, path, ids=ids, n=n, finish=finish, cancel=cancel, engine_last0=engine_last0,
                         before=before, reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
@@ -854,6 +919,14 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             library.replied(self.request_model, loop_seen)
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
+        if steer is not None:
+            for mark in steer.take():
+                yield "steer", mark
+            done["thinking_template"] = report = steer.report()
+            if finish not in ("cancel", "error") and thinking_templates.LIBRARY is not None:
+                thinking_templates.LIBRARY.replied(steer.template, report)
+            print(f"[server] thinking template {report['name']}: {report['thinking_tokens']} tokens, phases " + "/".join(str(p["tokens"]) for p in report["phases"])
+                  + f", {report['inserts']} inserted, {report['defers']} put off" + (", stopped at its limit" if report["capped"] else ""), flush=True)
         if guard_terminated:
             done["loop_guard"] = "terminated"
         if stops is not None and stops.hit is not None:

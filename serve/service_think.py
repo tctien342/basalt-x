@@ -90,11 +90,13 @@ class ServiceThink:
         return max_new, cap, budget, budget_ready
 
     def _continuation(self, *, ended_thinking, wrap, resumed, quoted, force, room_left, parser, tail, n, thought,
-                      thinking_n, looped, asked, reopened, loop_reason, run_n, marker, max_thinking=False, native_close=False):
+                      thinking_n, looped, asked, reopened, loop_reason, run_n, marker, max_thinking=False, native_close=False,
+                      handover=""):
         """The token ids a pass that stopped early goes on with: the thinking closed (the turn ended in it, the budget
         or a loop or answer now wrapped it up), nothing (the pass stopped at a split tag or character), a quoted
         marker, or the forced call's opening. The next prompt extends this one, so the engine keeps its prefix.
-        Returns (extra, close_n, force, stop): `close_n` the ids that close the thinking, `force` what is left to
+        `handover`: a thinking template's own last words in place of the wrap-up. Returns
+        (extra, close_n, force, stop): `close_n` the ids that close the thinking, `force` what is left to
         force, `stop` "stop" or "room" when the continuation leaves no room to answer, else None."""
         close_n = 0
         if ended_thinking:
@@ -110,7 +112,7 @@ class ServiceThink:
                 return extra, close_n, force, "stop"
             print("[server] the model ended while thinking, closing it for an answer", flush=True)
         elif wrap:
-            close = self.dialect.reasoning_close if looped or asked or max_thinking else \
+            close = handover + self.dialect.reasoning_close if handover else self.dialect.reasoning_close if looped or asked or max_thinking else \
                 (self.dialect.reasoning_wrap_up or self.dialect.reasoning_close)
 
             def closing(text):
@@ -126,7 +128,9 @@ class ServiceThink:
             force = None
             if room_left - len(extra) < 1:
                 return extra, close_n, force, "room"        # no room to answer: "length"
-            if asked:
+            if handover:
+                print(f"[server] thinking template: its limit of tokens reached after {thinking_n}, closing the thinking", flush=True)
+            elif asked:
                 print(f"[server] answer now: closing the thinking after {thinking_n} tokens", flush=True)
             elif native_close:
                 print(f"[server] loop guard closed thinking after {thinking_n} tokens", flush=True)

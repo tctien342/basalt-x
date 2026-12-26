@@ -43,7 +43,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from serve import expert_modes
+from serve import expert_modes, thinking_templates
 from serve.note_spaces import space_name
 from serve.engine.last_answer import LastAnswer
 from serve.engine.lora import NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, parse_plan, quant_error
@@ -1030,6 +1030,8 @@ class LoraLibrary(Edits, Trained):
             defaults = {}
         if (mode := defaults.get("expert_mode")) not in (None, ((current or {}).get("defaults") or {}).get("expert_mode")) and not expert_modes.known(mode):
             errors.append(f"defaults.expert_mode: no list {mode!r} on this server")
+        if (lead := defaults.get("thinking_template")) != ((current or {}).get("defaults") or {}).get("thinking_template") and not thinking_templates.known(lead):
+            errors.append(f"defaults.thinking_template: no template {lead!r} on this server")
         entry = None
         if creating:
             entry = {"adapters": list(unique), "hidden": hidden, "display": vals["display"], "purpose": vals["purpose"],

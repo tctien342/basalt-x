@@ -99,6 +99,7 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
     yield chunk({"role": "assistant", "content": ""})
     reading = progress                             # the prompt is still being read
     calls = 0
+    steered: list[dict] = []                       # the thinking template's marks whose text the next reasoning chunk carries
     streamed = {}                                  # tool call id -> index, for calls sent piece by piece
     finished = set()                               # ... and the ones whose final tool_call came
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
@@ -122,10 +123,20 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                 lps_reasoning.append(entry)
             else:
                 lps_tools.setdefault(index, []).append(entry)
+        elif kind == "steer":
+            if x["text"]:
+                steered.append(x)
+            else:                                  # nothing was written: a chunk of its own
+                c = chunk({})
+                c["thinking_steer"] = x
+                yield c
         elif kind == "event":
             ev: Event = x
             if ev.kind == "reasoning" and ev.text:
-                yield chunk({"reasoning_content": ev.text})
+                c = chunk({"reasoning_content": ev.text})
+                if steered:
+                    c["thinking_steer"] = steered.pop(0)
+                yield c
             elif ev.kind == "content" and ev.text:
                 yield chunk({"content": ev.text})
             elif ev.kind == "tool_start":
@@ -160,6 +171,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             last["usage"] = None if include_usage else usage
             if x.get("timings"):
                 last["timings"] = x["timings"]          # llama.cpp's field: the speed its clients show
+            if x.get("thinking_template"):
+                last["thinking_template"] = x["thinking_template"]
             yield last
             if include_usage:                          # OpenAI's shape: the counts in a chunk of their own
                 yield {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
@@ -254,4 +267,6 @@ def openai_collect(chunks) -> dict:
            "usage": usage}
     if last.get("timings"):
         out["timings"] = last["timings"]
+    if last.get("thinking_template"):
+        out["thinking_template"] = last["thinking_template"]
     return out

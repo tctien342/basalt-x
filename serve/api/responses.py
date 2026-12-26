@@ -773,6 +773,8 @@ class Assembler:
             "total_tokens": prompt + n}
         if done.get("loop_guard") == "terminated":
             self.response["usage"]["loop_guard"] = "terminated"
+        if done.get("thinking_template"):
+            self.response["thinking_template"] = done["thinking_template"]
         if length or unfinished:
             self.response["status"] = "incomplete"
             if length:

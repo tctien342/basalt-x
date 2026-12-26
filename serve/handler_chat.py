@@ -32,6 +32,7 @@ class ChatRoutes:
 
     def _openai(self, req):
         messages, tools, kw = openai_to_messages(req)
+        template = self.svc.thinking_template(req)        # an unknown one is a 400 before streaming
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # a bad choice is a 400 before streaming
         check_format(req.get("response_format"))
         self.svc.require_grammar(req.get("response_format"))
@@ -55,7 +56,7 @@ class ChatRoutes:
         self.svc.load()
         req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
         ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
-                                             image_access=self._image_access(), mini=mini, prefs=prefs)
+                                             image_access=self._image_access(), mini=mini, prefs=prefs, template=template)
         _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
         cancel = self._client_cancel()
         chunks = primed(self.svc.monitor.capture(
@@ -205,6 +206,10 @@ class ChatRoutes:
             raise ResponsesError(str(e), "tool_choice") from None
         kw = responses_api.template_kwargs(req)
         try:
+            template = self.svc.thinking_template(req)
+        except ValueError as e:
+            raise ResponsesError(str(e), "thinking_template") from None
+        try:
             check_format(responses_api.text_format(req))
         except ValueError as e:
             raise ResponsesError(str(e).replace("response_format", "text.format"), "text.format") from None
@@ -256,7 +261,7 @@ class ChatRoutes:
         self.svc.load()
         try:
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
-                                                 image_access=self._image_access(), mini=mini, prefs=prefs)
+                                                 image_access=self._image_access(), mini=mini, prefs=prefs, template=template)
         except ResponsesError:
             raise
         except ValueError as e:                          # too long for the context, or an image without vision
@@ -270,6 +275,7 @@ class ChatRoutes:
 
     def _anthropic(self, req):
         messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked)
+        template = self.svc.thinking_template(req)        # an unknown one is a 400 before streaming
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # "any" / {"type": "tool", "name": N}
         max_new = _checked_max_tokens(req, "max_tokens")           # 0/-1: the rest of the context
         response_format = anthropic_format(req)            # structured outputs
@@ -292,7 +298,7 @@ class ChatRoutes:
         self._take_turn(bool(req.get("stream")), messages=messages)
         self.svc.load()
         ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
-                                             image_access=self._image_access(), mini=mini, prefs=prefs)
+                                             image_access=self._image_access(), mini=mini, prefs=prefs, template=template)
         _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
         cancel = self._client_cancel()
         events = primed(self.svc.monitor.capture(

@@ -24,6 +24,7 @@ from serve.api import ple as ple_api
 from serve.api import skills as skills_api
 from serve.api import train as train_api
 from serve.api import helper as helper_api
+from serve.api import thinking as thinking_api
 from serve.api import tools as tools_api
 from serve.api import chats as chats_api
 from serve.api import knowledge as knowledge_api
@@ -131,7 +132,7 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings", "/v1/engine/experts",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, web_api.PREFIX, chats_api.PREFIX)      # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, web_api.PREFIX, chats_api.PREFIX)      # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -525,6 +526,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*tools_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
                 return
+            if thinking_api.owns(path):                     # the thinking templates: a key is needed
+                if self._authorized():
+                    self._json(*thinking_api.get(router.shown(), path))
+                return
             if chats_api.owns(path):                        # the console's conversations: a key is needed
                 if self._authorized():
                     self._json(*chats_api.get(router.shown(), path))
@@ -671,8 +676,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._unsupported(family)
 
         def do_PUT(self):
-            """The Tools page's: the same guards and the same way as a POST. No other route has a PUT or DELETE."""
-            if not tools_api.owns(request_path(self.path)):
+            """The Tools page's and the thinking templates': the same guards and the same way as a POST. No other route has a PUT or DELETE."""
+            if not (tools_api.owns(path := request_path(self.path)) or thinking_api.owns(path)):
                 return self.send_error(501, f"Unsupported method ({self.command!r})")
             self.do_POST()
 
@@ -697,6 +702,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         scripts_api.OWN_WHAT if scripts_api.owns(path) else
                         helper_api.OWN_WHAT if helper_api.owns(path) else
                         tools_api.OWN_WHAT if tools_api.owns(path) else
+                        thinking_api.OWN_WHAT if thinking_api.owns(path) else
                         web_api.OWN_WHAT if web_api.owns(path) else
                         chats_api.OWN_WHAT if chats_api.owns(path) else
                         lora_api.OWN_WHAT if lora_api.owns(path) else
@@ -758,6 +764,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*helper_api.post(router.shown(), path, req))
                 if tools_api.owns(path):
                     return self._json(*tools_api.change(router.shown(), self.command, path, req, self._client_cancel))
+                if thinking_api.owns(path):
+                    return self._json(*thinking_api.change(router.shown(), self.command, path, req))
                 if chats_api.owns(path):
                     return self._json(*chats_api.post(router.shown(), path, req))
                 if web_api.owns(path):

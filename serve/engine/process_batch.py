@@ -710,7 +710,7 @@ class EngineBatch:
                                  and not (out and out[-1] in self.eos_ids())
                                  and not (stop_soon is not None and stop_soon.is_set()))
                         self._carry_run(carry, first, last0, not again)
-                        cause = f[12] if len(f) > 12 and f[12] in ("loop_close", "loop_stop") else None   # field 11 is the SSD file reads
+                        cause = f[12] if len(f) > 12 and f[12] in ("loop_close", "loop_stop", "think_hold") else None   # field 11 is the SSD file reads
                         if isinstance(self.last, dict) and (cause is not None or "loop_guard" in self.last):
                             self.last = {**self.last, "loop_guard": cause}
                         if not again:

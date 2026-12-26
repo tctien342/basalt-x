@@ -129,6 +129,7 @@ def _schemas() -> dict:
             "missed_q2": {"type": "string", "enum": ["off", "drafts", "all"], "description": "Basalt's own: which tokens may use the 2-bit copy of an expert that no card holds and that weighs little: none, those the drafter guessed, or all (faster, slightly less exact); the alias's when absent, and refused by an engine without the copies"},
             "prompt_mode": {"type": "string", "enum": ["quality", "performance"], "description": "Basalt's own: `performance` reads new prompt parts under about 6,000 tokens faster, with the 2-bit copy of every expert that no card holds; what is read so less exactly stays in the conversation. The alias's when absent, and refused by an engine without the copies"},
             "quality_mode": {"type": "string", "enum": ["quality", "performance"], "description": "Basalt's own: `performance` lets the engine leave out light experts that no card holds, to answer faster; the alias's, then the engine's setting when absent"},
+            "thinking_template": {"oneOf": [{"type": "string"}, _ref("ThinkingTemplate")], "description": "Basalt's own: leads the thinking through a few headings, written at a paragraph's end once a phase has used its share: a name of `/v1/thinking/templates`, a whole template that is not saved, or `free` for none; also inside `chat_template_kwargs`. The alias's (`defaults.thinking_template`) when absent. The headings are part of `reasoning_content`; the chunks then carry `thinking_steer`, the last one `thinking_template`. An unknown name is a 400; ignored with thinking off"},
             "thinking": {"type": "boolean", "description": "Basalt's own: the thinking switch a request names"},
             "thinking_temperature": {"type": "number", "description": "Basalt's own: the thinking block's sampling"},
             "session_id": {"type": "string", "description": "Basalt's own: the conversation the request continues"},
@@ -273,6 +274,15 @@ def _schemas() -> dict:
             "code": {"type": "string", "description": "a function run(...) with the params as keyword arguments"},
             **_LIMITS, "rev": {"type": "integer", "description": "of the entry it was made from; none for a new tool"}}},
         "ToolState": {"type": "object", "properties": {"set": {"type": "object", "additionalProperties": True}, "remove": {"type": "array", "items": {"type": "string"}}, "clear": {"type": "boolean"}}},
+        "ThinkingTemplate": {"type": "object", "required": ["target_tokens", "phases"], "properties": {
+            "title": {"type": "string"}, "about": {"type": "string"},
+            "target_tokens": {"type": "integer", "description": "the thinking tokens the phases share; no hard limit"},
+            "phases": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "object", "required": ["text", "share"], "properties": {
+                "text": {"type": "string", "maxLength": 200, "description": "the heading: what to think about"},
+                "share": {"type": "number", "description": "of target_tokens; the shares add up to 1"}}}},
+            "max_defers": {"type": "integer", "default": 3, "description": "how often a heading waits while the model is in the middle of a doubt, a question or a list"},
+            "total_cap": {"type": "integer", "default": 16000, "description": "against a thinking that never ends: closed at the next paragraph's end"},
+            "cap_grace": {"type": "integer", "default": 1000, "description": "or after this many more tokens"}}},
         "ToolVersion": {"type": "object", "required": ["rev"], "properties": {"rev": {"type": "integer"}}},
         "ToolTry": {"type": "object", "required": ["kind", "code"], "properties": {
             "name": {"type": "string", "description": "the saved tool whose state it starts with"},
@@ -372,6 +382,10 @@ def _paths() -> dict:
         "/v1/cache/clear": {"post": post("Control", "clearCache", "empty the conversation cache", "ControlRequest")},
         "/v1/answer_now": {"post": post("Control", "answerNow", "end a running reply's thinking and answer",
                                         "ControlRequest")},
+        "/v1/thinking/templates": {"get": tool("listThinkingTemplates", "the thinking templates, which aliases use them and what came of them since the start", params=(), more=(), body="{templates, broken, handover, supported}")},
+        "/v1/thinking/templates/{name}": {
+            "put": tool("saveThinkingTemplate", "make or change one; running replies keep what they began with", "ThinkingTemplate", body="the template", more=("400",)),
+            "delete": tool("deleteThinkingTemplate", "delete one that no alias uses", body="{deleted}", more=("404", "409"))},
         "/v1/tools": {"get": tool("listTools", "the server's own internal_ tools, built in and made here", params=(), more=(), body="{available, tools, limits, system}")},
         "/v1/tools/{name}": {
             "put": tool("saveTool", "switch a built-in tool, or make or change one", "ServerTool", body="{tool}", more=("400", "409")),

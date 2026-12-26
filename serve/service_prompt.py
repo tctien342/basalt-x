@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import mini_batch, tool_prompt
+from serve import mini_batch, thinking_templates, tool_prompt
 from serve import skills as skills_mod
 from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
@@ -401,18 +401,55 @@ class ServicePrompt:
             if line is None:
                 return prompt
             prepared["ctx_line"] = line
-            if not text:
-                return type(prompt)([*prompt, *self.tok.encode(line + "\n", parse_special=False)])
-            size = len(prompt.body)
-            more = type(prompt)(self.tok, prompt.body + line + "\n", plain=[*prompt.plain, (size, size + len(line) + 1)],
-                                clip=prompt.clip, cuts=prompt.cuts)
-            more.max_new = prompt.max_new
-            return more
+            return self._longer(prompt, line + "\n")
         except Exception as exc:
             prepared.pop("ctx_line", None)
             prepared.pop("ctx_anchor", None)
             print(f"[server] context: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
             return prompt
+
+    def _longer(self, prompt, text: str):
+        """The prompt with plain text behind it, where the reply's thinking starts."""
+        if not isinstance(prompt, PromptText):
+            return type(prompt)([*prompt, *self.tok.encode(text, parse_special=False)])
+        size = len(prompt.body)
+        more = type(prompt)(self.tok, prompt.body + text, plain=[*prompt.plain, (size, size + len(text))], clip=prompt.clip, cuts=prompt.cuts)
+        more.max_new = prompt.max_new
+        return more
+
+    def _room_after(self, prompt, max_new: int) -> int:
+        """The answer cap once `_longer` took room from it; a text prompt's is settled by the engine."""
+        return max_new if isinstance(prompt, PromptText) else min(max_new, max(1, self.request_context() - CTX_SLACK - len(prompt)))
+
+    def thinking_template(self, req: dict):
+        """The template (serve/thinking_templates.py) that leads this request's thinking, or None: its `thinking_template`, also inside
+        `chat_template_kwargs`, else its alias's. ValueError for one that is not there or not right. Resolved once, so an
+        edit of the file does not reach a reply that runs."""
+        inner = req.get("chat_template_kwargs")
+        asked = req.get("thinking_template")
+        if asked is None and isinstance(inner, dict):
+            asked = inner.get("thinking_template")
+        found = thinking_templates.resolve(asked, self.alias_defaults().get("thinking_template"))
+        if found is not None and not self.dialect.gen_prompt:
+            if asked is not None:
+                raise ValueError("thinking_template: this model's thinking cannot be led")
+            return None
+        return found
+
+    def _lead(self, prompt, prepared, template):
+        """The prompt with the template's first heading where the thinking starts (behind a context line), and the reply's steer in
+        prepared["steer"]; a prompt that does not end there stays as it is and is not steered."""
+        line = prepared.get("ctx_line")
+        before = line + "\n" if line else ""
+        if isinstance(prompt, PromptText):
+            opens = not prompt.tail and prompt.body.endswith(self.dialect.gen_prompt + before)
+        else:
+            end = self.tok.encode(self.dialect.gen_prompt, parse_special=True) + (self.tok.encode(before, parse_special=False) if before else [])
+            opens = len(prompt) > len(end) and list(prompt[-len(end):]) == list(end)
+        if not opens:
+            return prompt
+        prepared["steer"] = steer = thinking_templates.ThinkingSteer(template)
+        return self._longer(prompt, steer.start())
 
     def _context_anchor(self, prompt, prepared) -> None:
         """After a request: store the token count of the text prompt's part before the generation prompt (the engine's count of the
@@ -583,7 +620,7 @@ class ServicePrompt:
         return out, self._mark_at(out, at)
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False, warm: str = "",
-                prefs: bool = False):
+                prefs: bool = False, template=None):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
@@ -594,7 +631,8 @@ class ServicePrompt:
         notes as data. `warm`: a
         request of serve/warm.py: "own" reads the server's own part ahead (no data notes, the mark at that part's end), "client"
         the system turn of a client (the notes of a new conversation, no row for it). `prefs` (takes_notes): without the
-        mini tools, for a reply that does not think, the owner's preferences still stand at the end of the system turn."""
+        mini tools, for a reply that does not think, the owner's preferences still stand at the end of the system turn. `template`
+        (thinking_template): what leads the thinking, if the reply thinks."""
         self.embeddings.path = self.embeddings.pictures = None
         self.request_ctx.__dict__.pop("prepared", None)
         kwargs = self.thinking_kwargs(kwargs)
@@ -653,9 +691,10 @@ class ServicePrompt:
             if prepared.get("ctx") is not None:
                 longer = self._context_line(result[0], prepared)
                 if longer is not result[0]:
-                    cap = result[2] if isinstance(longer, PromptText) else min(
-                        result[2], max(1, self.request_context() - CTX_SLACK - len(longer)))    # the line took room
-                    result = (longer, result[1], cap)
+                    result = (longer, result[1], self._room_after(longer, result[2]))
+            if template is not None and result[1]:
+                led = self._lead(result[0], prepared, template)
+                result = (led, result[1], self._room_after(led, result[2]))
             self.request_ctx.prepared = prepared
             return result
         except BaseException:
