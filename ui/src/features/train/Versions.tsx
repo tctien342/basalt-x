@@ -26,7 +26,7 @@ export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) 
       ? <Segmented label="Version" value={String(version!.v)} onChange={(v) => setPicked(Number(v))} options={job.versions.map((v) => ({ value: String(v.v), label: `v${v.v}` }))} />
       : null}>
       {version && isList(job) ? <ListVersion key={version.v} job={job} version={version} refresh={refresh} /> : version && job.pack ? <PackVersion key={version.v} job={job} version={version} refresh={refresh} /> : version ? <One key={version.v} job={job} version={version} refresh={refresh} />
-        : <Empty title="No version yet" className="py-6">{isActive(job.state) || job.state === "paused" ? isList(job) ? "The lists and their check are here when this run ends." : job.pack ? "The pack is made when this run ends." : "The first one is made and tested when this run ends." : "A run that finishes or is stopped after a check makes one."}</Empty>}
+        : <Empty title="No version yet" className="py-6">{isList(job) ? "The lists and their check are here once a run has finished." : isActive(job.state) || job.state === "paused" ? job.pack ? "The pack is made when this run ends." : "The first one is made and tested when this run ends." : "A run that finishes or is stopped after a check makes one."}</Empty>}
     </Panel>
   )
 }
