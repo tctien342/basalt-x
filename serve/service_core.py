@@ -667,6 +667,13 @@ class ServiceCore:
         the bare close."""
         return max_new - self.answer_reserve(max_new) - self.wrap_up_cost() >= 1
 
+    def thinking_room(self, max_new: int, *, max_thinking: bool = False) -> int:
+        """The tokens of a cap `max_new` the thinking may use: all but the answer's reserve and the wrap-up."""
+        room = max_new - self.answer_reserve(max_new, max_thinking=max_thinking)
+        if not max_thinking and self.wrap_up_fits(max_new):   # max thinking closes compactly: no wrap-up
+            room -= self.wrap_up_cost()
+        return room
+
     def answer_budget(self, req, max_new: int, budget: int | None, *, max_thinking: bool = False) -> int | None:
         """Limit thinking to leave answer space; an explicit non-positive request budget opts out. The wrap-up written
         at the limit is the thinking's: it comes out of the thinking's share, so the answer keeps its whole reserve."""
@@ -681,9 +688,7 @@ class ServiceCore:
             or isinstance(thinking, dict) and thinking.get("budget_tokens") is not None
         if explicit and request_budget is None:
             return budget
-        room = max_new - reserve
-        if not max_thinking and self.wrap_up_fits(max_new):   # max thinking closes compactly: no wrap-up
-            room -= self.wrap_up_cost()
+        room = self.thinking_room(max_new, max_thinking=max_thinking)
         if budget is None or budget > room:
             print(f"[server] thinking budget {room} tokens, output cap {max_new} (answer-room {self.answer_room})",
                   flush=True)
