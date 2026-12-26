@@ -118,6 +118,7 @@ void Runtime::prompt_command(const std::string& cmd) {
     basalt::model::LoraWeights lweights;
     std::vector<basalt::model::PlePackUse> packs;
     uint64_t experts = 0;
+    bool expreads = true;
     basalt::model::ModelSession::ExpertsKept expkeep;
     for (const char* k = end; (k = std::strchr(k, ' ')) != nullptr;) {
         ++k;
@@ -144,12 +145,13 @@ void Runtime::prompt_command(const std::string& cmd) {
         }
         else if (std::strncmp(k, "expkeep=", 8) == 0) expkeep = basalt::model::ModelSession::ExpertsKept::parse(k + 8);
         else if (std::strncmp(k, "experts=", 8) == 0) experts = std::strtoull(k + 8, nullptr, 16);
+        else if (std::strncmp(k, "expreads=0", 10) == 0) expreads = false;
         else if (std::strncmp(k, "loop=1", 6) == 0) loop = true;
         else if (std::strncmp(k, "qmode=", 6) == 0) qmode = std::clamp(std::atoi(k + 6), 0, 2);
         else if (std::strncmp(k, "rope_profile=1", 14) == 0) rope = true;
     }
     if (!slot_session(0).has_quality_modes()) qmode = 0;
-    const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expkeep.name())), qmode);
+    const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expreads, expkeep.name())), qmode);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
     const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) |
                         (rope && slot_session(0).has_rope_profiles() ? kRopeProfileBit : 0u);   // (a looped / profiled request on a plain engine errors at its GEN)

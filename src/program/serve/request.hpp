@@ -65,6 +65,7 @@ protected:
     int req_q2miss = 0;         ///< q2miss=1|2: missed experts from their Q2_0 copies, in drafted tokens' rows or all; 0: not
     int req_adaptk = 0;         ///< adaptk=<ceiling>: adaptive K, 0: not
     uint64_t req_experts = 0;   ///< experts=<digest>: the request's expert set (EXPSET ADD), 0: all experts
+    bool req_expreads = true;   ///< expreads=0: with a set, the prompt is read with all experts and only the reply is held to it
     std::string req_lweights_text;           ///< the raw key (parsed after the whole line)
     int req_rope = 0;        ///< rope_profile=0|1: the RoPE context profile (rope_scaling.hpp; 1 = the run's scaling); its own conversation profile
     bool req_loop = false;   ///< loop=1: Looped-Qwen4, the rows run the core layers again (--loop-depth); its own conversation profile

@@ -60,6 +60,7 @@ Flow Request::parse() {
     req_packs_text.clear();
     req_experts = 0;
     req_expkeep = {};
+    req_expreads = true;
     req_adaptk = 0;
     req_q2miss = 0;
     req_loop = false;
@@ -127,6 +128,7 @@ Flow Request::parse() {
             else if (key == "q2miss") req_q2miss = std::clamp(std::atoi(tok.c_str() + eq + 1), 0, 2);
             else if (key == "adaptk") req_adaptk = std::max(0, std::atoi(tok.c_str() + eq + 1));
             else if (key == "experts") req_experts = std::strtoull(tok.c_str() + eq + 1, nullptr, 16);
+            else if (key == "expreads") req_expreads = tok.substr(eq + 1) != "0";
             else if (key == "loop") req_loop = tok.substr(eq + 1) == "1";
             else if (key == "rope_profile") {
                 const std::string value = tok.substr(eq + 1);

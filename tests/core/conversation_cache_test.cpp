@@ -727,6 +727,11 @@ int run_conversation_cache_test() {
         for (int mode = 0; mode < 3; ++mode)
             check(!tag_serves(mode_tag(experts_tag(77, 5), mode), mode_tag(77, mode)) && !tag_serves(mode_tag(77, mode), mode_tag(experts_tag(77, 5), mode)), "a set and the whole model share nothing");
     }
+    {   // a set for the reply only: its conversations are neither the set's own, the whole model's nor those of a chosen set
+        const uint32_t all = experts_tag(77, experts_name(5, true, 0)), reply = experts_tag(77, experts_name(5, false, 0));
+        check(all == experts_tag(77, 5) && experts_name(0, false, 0) == 0, "a set that holds for the prompt too keeps its tag, and no set has none");
+        check(reply != all && reply != 77 && reply != experts_tag(77, experts_name(6, false, 0)) && reply != experts_tag(77, experts_name(0, true, 256)), "a set for the reply only has a tag of its own");
+    }
     {   // quality modes: cells serve requests of their own mode or a lower one, never a higher one
         check(mode_tag(0, 0) == 0 && mode_tag(77, 0) == 77, "a quality conversation keeps its tag");
         for (int held = 0; held < 3; ++held)
