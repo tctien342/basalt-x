@@ -13,6 +13,8 @@
  * Around the blocks turns a thin shell of small tiles, the 2-bit copies of experts: as much of it stands as their memory is part of all experts, and what holds a copy has the
  * colour of RAM. While copies are used, waves leave it: a ripple runs over the skin, a soft front crosses the gap and lights the blocks of its layer. How much is used is
  * measured; the layers are derived (`copyLayers`), and the place on the ring is made up. Without use it only turns.
+ * While search vectors are made and nobody asks (`sheets.ts`), sheets of text come in from the side in groups of eight, pass the layers that are computed for a vector and no others, and leave as points for a
+ * slowly turning ring around the bowl, which is filled as far as the passages have theirs. The layers behind it rest. A request ends it at once.
  * A slot that may pick a part of the experts only lights that part of the blocks, and what no slot at work may pick draws back into the dark.
  * With `auto` it reads with all of them; then a light goes through the layers and chooses, and again whenever their number changes. Where a
  * token uses as many experts as it needs, it is a fan of so many rays from above into one layer; those past ten are white and in the last layers only.
@@ -27,8 +29,9 @@
  *   which ripples. A learnt name flashes and its plate stays lit; one that opens again goes out. A finished round is a high ripple.
  *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
-import { BLUR_FS, COIL_FS, COIL_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, SHELL_FS, SHELL_VS, SLOTS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
+import { BLUR_FS, COIL_FS, COIL_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, RING_FS, RING_VS, SHEET_FS, SHEET_VS, SHELL_FS, SHELL_VS, SLOTS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
 import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, spread, waves, type Training, type V3 } from "./training"
+import { createSheets, POINTS, ringPoints, SHEET, type Indexed } from "./sheets"
 import { createShell, FRONT, TILES, type Copies } from "./shell"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey, threadKey } from "@/lib/slots"
 
@@ -45,6 +48,8 @@ export interface SceneData {
   table: { filled: number; ssd: number } | null
   /** The 2-bit copies. Null: there are none. */
   copies: Copies | null
+  /** Search vectors that are made now. Null: none, or a request goes before them. */
+  index: Indexed | null
 }
 /** The free area of the canvas to centre the picture in, in pixels. `calm`: at half the frames. `dim`: only shines through behind a page that is read, at a third of the frames.
  * `off`: nobody sees it, and nothing is drawn. `snap`: follow at once. */
@@ -121,7 +126,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     stage = bad ? "broken" : "built"
     return !bad
   }
-  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS)
+  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS), page = program(SHEET_VS, SHEET_FS), ringed = program(RING_VS, RING_FS)
   const ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
@@ -168,6 +173,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   })
   const frontVao = vao(() => { attr(ribbon, 0, 2, 0); attr(frontAt, 1, 4, 1) })
 
+  // the search vectors: the sheets under way, and the ring of points
+  const pages = createSheets(random, still), square = buffer(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])), sheetAt = buffer(), spotAt = buffer(ringPoints(random))
+  const sheetVao = vao(() => { attr(square, 0, 2, 0); attr(sheetAt, 1, 4, 1) }), ringVao = vao(() => { attr(square, 0, 2, 0); attr(spotAt, 1, 4, 1) })
+
   // the haze: what shines is drawn small, blurred twice and laid over the picture. Two sheets of a quarter, two of an eighth
   const sheets = Array.from({ length: 4 }, () => ({ tex: gl.createTexture(), to: gl.createFramebuffer(), w: 0, h: 0 }))
   const resize = (w: number, h: number) => sheets.forEach((s, i) => {
@@ -177,7 +186,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.to); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0)
   })
 
-  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null }, count = 0, state = new Float32Array(0), glowing = state, side = 1, at: V3[] = []
+  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null }, count = 0, state = new Float32Array(0), glowing = state, side = 1, at: V3[] = []
   let colours: Record<string, V3> = {}, light = false, hues: number[] = [], threads: number[] = [], beat = 0
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
@@ -297,6 +306,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       for (let n = 0; n < 3; n++) glowing[k + n] += (colours.ram[n] - glowing[k + n]) * much
       glowing[k + 3] += (1.25 - glowing[k + 3]) * much
     })
+    // the sheets light a block in the colour of its own card
+    pages.light(at, side * side, (b, much) => {
+      const k = (count - 1 - b) * 4
+      for (let n = 0; n < 3; n++) glowing[k + n] += (1 - glowing[k + n]) * much * (light ? 0 : 0.04)
+      glowing[k + 3] += Math.max(0, (light ? 1.1 : 0.62) - glowing[k + 3]) * much
+    })
     return glowing
   }
 
@@ -385,7 +400,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       pulse[i * 2] = (pulse[i * 2] + dt * 0.16) % 100
       pulse[i * 2 + 1] += ((on ? 0.45 + 0.55 * s.rate : hold ? 0.22 : 0) - pulse[i * 2 + 1]) * slow
       // how many strands should be under way, and so how often one sets off
-      const many = on ? STRANDS * (read ? 0.6 + 0.4 * s.rate : 0.35 + 0.4 * s.rate) : s && !hold && data.live && full > 0.99 ? 1.5 : 0, speed = read ? 0.27 : on ? 0.2 : 0.13
+      const many = on ? STRANDS * (read ? 0.6 + 0.4 * s.rate : 0.35 + 0.4 * s.rate) : s && !hold && data.live && full > 0.99 && !data.index ? 1.5 : 0, speed = read ? 0.27 : on ? 0.2 : 0.13
       due[i] = Math.min(6, due[i] + dt * many * speed)
       for (let n = 0; n < STRANDS; n++) {
         const k = i * STRANDS + n, f = k * 3
@@ -409,11 +424,13 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     for (let i = 0; i < count; i++) {
       const k = (count - 1 - i) * 4, c = tiers[data.tier[i]] ?? colours["fg-3"], fresh = state[k] < 0
       for (let n = 0; n < 3; n++) state[k + n] = fresh ? c[n] : state[k + n] + (c[n] - state[k + n]) * slow
-      state[k + 3] = Math.max(0, state[k + 3]) + ((data.heat[i] ?? 0) - Math.max(0, state[k + 3])) * slow
+      state[k + 3] = Math.max(0, state[k + 3]) + ((data.heat[i] ?? 0) * (pages.show ? pages.rests(at[i][0]) : 1) - Math.max(0, state[k + 3])) * slow
     }
     choose(dt)
     look(dt, p)
     fan(dt)
+    const asks = data.streams.some((s) => s.mode !== "off")
+    pages.step(dt, data.live && !data.asleep && !asks && !shown ? data.index : null, asks, toward)
     shell.step(dt, data.copies, data.live && !data.asleep, dim, toward)
     gl.bindBuffer(gl.ARRAY_BUFFER, blockState); gl.bufferData(gl.ARRAY_BUFFER, lit(), gl.DYNAMIC_DRAW)
     gl.bindBuffer(gl.ARRAY_BUFFER, nameAt); gl.bufferData(gl.ARRAY_BUFFER, names, gl.DYNAMIC_DRAW)
@@ -495,6 +512,21 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.bindVertexArray(rayVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, names.length / 5)
     }
 
+    /** The half of the ring of vectors behind the bowl (1) or before it (-1), and with that the sheets. */
+    const drawPages = (face: number) => {
+      if (pages.show < 0.01) return
+      const all = (g: Program) => { bind(g); gl.uniform1f(g.u("uEnd"), pages.end); gl.uniform1f(g.u("uShow"), pages.show * live); gl.uniform1f(g.u("uTurn"), pages.turn); gl.uniform3fv(g.u("uPaper"), colours.fg) }
+      all(ringed)
+      gl.uniform1f(ringed.u("uFill"), pages.fill); gl.uniform1f(ringed.u("uFace"), face); gl.uniform1f(ringed.u("uTime"), still ? 0 : time); gl.uniform3fv(ringed.u("uCard0"), colours.gpu0); gl.uniform3fv(ringed.u("uCard1"), colours.gpu1)
+      gl.bindVertexArray(ringVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, POINTS)
+      const sheets = pages.sheets()
+      if (face > 0 || !sheets.length) return
+      all(page); cover()
+      gl.bindBuffer(gl.ARRAY_BUFFER, sheetAt); gl.bufferData(gl.ARRAY_BUFFER, sheets, gl.DYNAMIC_DRAW)
+      gl.bindVertexArray(sheetVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, sheets.length / SHEET)
+      glow()
+    }
+
     gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND)
     if (shown > 0.01) {
       hazy = 1
@@ -512,10 +544,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)   // also at rest: a resize leaves the last sheet bound
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1); gl.clear(gl.COLOR_BUFFER_BIT)
-    cover(); if (coiled < 0.8) drawBlocks(true)
+    glow(); drawPages(1); cover(); if (coiled < 0.8) drawBlocks(true)
     glow(); drawRays(); drawShell(false)
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
-    glow(); drawShell(true)
+    glow(); drawShell(true); drawPages(-1)
     for (const [rays, to, from] of [[bolts, boltAt, boltVao], [fans, fanAt, fanVao]] as const) {
       let many = 0
       for (let k = 0; k < rays.length && coiled < 0.5; k += BOLT) if (rays[k + 3] > 0) sent.set(rays.subarray(k, k + BOLT), many++ * BOLT)

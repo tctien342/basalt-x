@@ -2,6 +2,7 @@
  * The Overview on a made-up engine, to work on the training show: http://localhost:5180/dev/show.html?play=lora&at=run
  * Only `index.html` is built, so this page is never shipped. `play`, `at`: see engine.ts. `theme=light`, `speed=4`, `bare` (no bar).
  * `copies=busy|still|unused|grow|shrink|empty|off`: what the 2-bit copies do (busy in a chat, else still); `cold`: their size is fixed at the start, as on an older engine.
+ * `index=5|45|98|waits|cards|end`: search vectors are made, so many percent done, and `reading=0..4` sources are read (knowledge.ts); also at #/models/knowledge and #/models/knowledge/nextjs. `flip=6`: a chat comes and goes every 6 s.
  * The settings are at #/engine/settings?open=speed; a new size for the copies is carried out.
  * The bar tells what a frame costs: open it full screen on an ordinary laptop after a change to the picture.
  */
@@ -9,10 +10,12 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import { copyStore, world, type At, type Copies, type Play } from "./engine"
+import { knowledge } from "./knowledge"
 import "../src/index.css"
 
 const query = new URLSearchParams(location.search), play = (query.get("play") ?? "lora") as Play, at = (query.get("at") ?? "run") as At
-const speed = Number(query.get("speed") ?? 1), opened = performance.now(), seconds = () => ((performance.now() - opened) / 1000) * speed, now = () => world(play, at, seconds())
+const speed = Number(query.get("speed") ?? 1), opened = performance.now(), seconds = () => ((performance.now() - opened) / 1000) * speed, flip = Number(query.get("flip") ?? 0), playing = (): Play => (flip ? (Math.floor(seconds() / flip) % 2 ? "chat" : "idle") : play), now = () => world(playing(), at, seconds())
+const know = () => knowledge({ index: query.get("index") ?? "none", reading: Number(query.get("reading") ?? 0) }, seconds(), playing() !== "idle")
 const kind = (query.get("copies") ?? (play === "chat" || play === "experts" ? "busy" : "still")) as Copies, store = copyStore(kind)
 const setting = (key: string, group: string, label: string, value: number, max: number, unit: string, more: object = {}) => ({ key, group, label, help: label, type: "int", value, default: value, min: 0, max, step: 1, unit, hot: true, source: "engine", changed: false, ...more })
 const settings = [setting("adapt-every", "cpu", "Windows between expert swaps", 8, 64, "windows"), setting("q2-cache-gib", "cpu", "Memory for 2-bit copies", kind === "shrink" ? 6 : kind === "empty" ? 0 : 24, 32, "GiB", { default: 8, changed: true, hot: !query.has("cold") }), setting("vram-reserve-mib", "gpu", "Free memory", 700, 4096, "MiB", { hot: false })]
@@ -26,7 +29,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     let timer = 0
     const text = new TextEncoder(), body = new ReadableStream({
       start(c) {
-        const send = () => c.enqueue(text.encode(`data: ${JSON.stringify({ ...now().frame, expert_copies: store.at(seconds()) })}\n\n`))
+        const send = () => { const { frame } = now(); c.enqueue(text.encode(`data: ${JSON.stringify({ ...frame, live: { ...frame.live, indexing: know().now }, expert_copies: store.at(seconds()) })}\n\n`)) }
         send(); timer = window.setInterval(send, 1000)
         init?.signal?.addEventListener("abort", () => { clearInterval(timer); try { c.close() } catch { /* closed */ } })
       },
@@ -46,6 +49,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ applied: Object.keys(sent), settings })
   }
   if (path === "/v1/lora/aliases") return json({ base: "flash-next", missed_q2: true, aliases: [{ name: "flash-next", defaults: {} }, { name: "coordinator", defaults: kind === "unused" ? {} : { missed_q2: "all" } }] })
+  if (path === "/v1/knowledge") return json(know().overview)
+  if (path.startsWith("/v1/knowledge/sources/")) return json(know().detail(path.split("/")[4]) ?? {})
+  if (path === "/v1/lora") return json({ adapters: [], operation: null })
+  if (path === "/v1/lora/auto") return json({ job: null })
+  if (path === "/v1/skills") return json({ skills: [] })
+  if (path === "/v1/ple" || path === "/v1/helper") return new Response("{}", { status: 404 })
   if (path === "/v1/train") return json(now().overview)
   if (path === "/v1/train/jobs/job") return json(now().detail)
   return json({})
@@ -81,7 +90,7 @@ createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictM
 if (!query.has("bare")) {
   const bar = document.createElement("nav"), link = (p: Play, a: At) => `<a style="text-decoration:${p === play && a === at ? "underline" : "none"}" href="?play=${p}&at=${a}&theme=${query.get("theme") ?? "dark"}">${p} ${a}</a>`
   bar.style.cssText = "position:fixed;z-index:99;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;gap:2px 12px;padding:4px 10px;font-size:12px;background:var(--surface);border-top:1px solid var(--line)"
-  bar.innerHTML = [link("idle", "run"), link("chat", "run"), ...(["run", "start", "late", "paused", "back", "cycle"] as const).map((a) => link("experts", a)), ...(["lora", "pack"] as const).flatMap((p) => (["start", "run", "late", "end", "failed", "stopped"] as const).map((a) => link(p, a))),
+  bar.innerHTML = [link("idle", "run"), `<a href="?play=idle&index=45&reading=3&theme=${query.get("theme") ?? "dark"}">indexing</a>`, link("chat", "run"), ...(["run", "start", "late", "paused", "back", "cycle"] as const).map((a) => link("experts", a)), ...(["lora", "pack"] as const).flatMap((p) => (["start", "run", "late", "end", "failed", "stopped"] as const).map((a) => link(p, a))),
     ...(["run", "cycle", "paused", "back"] as const).map((a) => link("beside", a))].join("")
   const said = document.createElement("b")
   bar.append(said); document.body.append(bar)

@@ -130,3 +130,11 @@ test("the system slot is no conversation: it is not counted, and what it does ha
   const beside = frame({ live: { state: "generating", slots: { ...slots, active: 2 } }, slots: [{ state: "decoding", is_processing: true }, sys] })
   expect(acts(beside).map((a) => [a.word, a.detail])).toEqual([["Writing", "1 answer · a decision beside it"]])
 })
+test("search vectors that are made are a state of their own, and a request goes before them", () => {
+  const x = { source: "nextjs", name: "nextjs.org", done: 2136, total: 4823, per_s: 12, waits: null, layers: [16, 48] }
+  const f = frame({ live: { state: "idle", slots: { active: 0, total: 4 }, indexing: x } })
+  expect(doing(f)).toMatchObject({ word: "Indexing", tone: "index", detail: "nextjs.org, 2,136 of 4,823 · 12 a second" })
+  expect(acts(f)[0]).toMatchObject({ word: "Indexing", figure: "2,136", unit: "of 4,823, 12 a second", detail: "nextjs.org" })
+  expect(doing(frame({ live: { state: "generating", tok_s: 80, slots: { active: 1, total: 4 }, indexing: { ...x, waits: "a request is running" } }, slots: [{ state: "decoding", is_processing: true }] })).word).toBe("Writing")
+  expect(doing(frame({ live: { state: "idle", slots: { active: 0, total: 4 }, indexing: { ...x, waits: "the cards are in use" } } })).word).toBe("Ready")
+})

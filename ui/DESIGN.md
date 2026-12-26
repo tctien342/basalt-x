@@ -10,6 +10,7 @@ the kit. Look at both before writing a page.
   links, headings or borders.
 - `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `s0`-`s3` = which slot. `ok`, `warn`, `err` = state.
   `p0`-`p5` = the phases of a thinking template by their place, always with the phase's number or heading beside the colour.
+  Search vectors that are made (`index`) are paper, `fg`: the only work without a hue, as nobody asked for it.
   Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).
 - The expert matrix (Engine page) has its own `--matrix-*` tokens and takes `gpu0` and `ram`: four places that must stay apart
   in squares of 3 px, also to colour-blind eyes. Its legend says each place in words.
@@ -42,6 +43,8 @@ the kit. Look at both before writing a page.
   Under the pipe stands a bowl of plates in neutral glass, the n-gram table (PLE), open in the middle; it goes round slowly like a galaxy, the inner rings faster, with two paler arms (that motion says nothing). Waves run from its hole to its rim, faster and closer together the more is looked up. The rows held in RAM are its inner plates, in the colour of RAM, as many as the row cache is full; the dark ones and the last ring are the SSD's. A lookup the SSD had to read comes from those, in white, at the engine's own share. A lookup lights a plate in the colour of its slot, and it shoots a beam into a block, which flashes. The pace follows the slot's speed; which plate and which block it is, is not measured. A training puts its own table there.
   Around the blocks turns a thin shell of small tiles, the 2-bit copies of experts: as much of it stands as their memory is part of all experts (it fills along a spiral, its edge shines while the size changes), in the colour of RAM where a place has its copy.
   It is glass: clear in front of the blocks, denser at its outline, never brighter than they are. While copies are used, waves leave it: a ripple over the skin, a soft front through the gap, light in the blocks of that layer; more use, more waves. Without use it only turns.
+  While search vectors are made and nobody asks, small sheets of text come in from the side, eight together as the engine takes them, and pass the pipe; only the layers that are computed for a vector light up, in the colours of their cards, and the others rest.
+  Behind the last one the sheets are points, which settle in a slowly turning ring around the bowl; its lit part is how many passages have their vector. It is calm: less light than a prompt, no colour of its own. A request ends it at once.
   The newest log lines float at the top right and fade downwards; the state is the first panel at the right (`Now`): an instrument with a ring for reading, one for writing and a scope of both, over a line for each with its word and figure.
   The Chat page has no 3D behind its text: a flat drawing of the same picture stands in its Engine panel.
   Changes glide. Every fact in it is also written beside it: `doing` in `readings.ts` says the state in one or two words, with one line of detail.

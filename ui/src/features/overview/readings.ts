@@ -79,7 +79,11 @@ export interface Act extends Doing { figure?: string; unit?: string; rate?: numb
 /** What the engine does, one by one: reading and writing are two things when both go on. All else is what `doing` says. */
 export function acts(f: Frame, now = Date.now() / 1000): Act[] {
   const d = doing(f, now), all = (f.slots ?? []).filter((s) => !s.held), at = all.filter((s) => !s.system), read = at.filter((s) => s.state === "prefill"), write = at.filter((s) => s.state === "decoding").length
-  if (f.live.state === "asleep" || f.live.state === "loading" || f.live.state === "unloaded" || !(read.length + write)) return [{ ...d, ...(d.part !== undefined ? { figure: percent(d.part, 1) } : {}) }]
+  if (f.live.state === "asleep" || f.live.state === "loading" || f.live.state === "unloaded" || !(read.length + write)) {
+    const x = d.tone === "index" ? f.live.indexing : null
+    if (x) return [{ ...d, figure: int(x.done), unit: [`of ${int(x.total)}`, paceText(x.per_s)].filter(Boolean).join(", "), detail: x.name }]
+    return [{ ...d, ...(d.part !== undefined ? { figure: percent(d.part, 1) } : {}) }]
+  }
   const held = (f.slots ?? []).length - all.length, queued = waiting(f.live)
   const rest = [all.length > at.length && all.some((s) => s.system && s.is_processing) ? "a decision beside it" : "", onlyOwn(at) ? "background work" : "", held ? `${several(held, "background task stands", "background tasks stand")} still` : "", queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
   if (read.length) {
