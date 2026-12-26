@@ -42,7 +42,10 @@ export interface DatasetLook {
 /** What a source keeps of its dataset; the counts are there once it was read. */
 export interface Dataset extends Partial<Taken> { repo: string; config: string; split: string; columns: Columns | null; rows: number; shape?: "facts" | "text"; origin: Origin; refused?: string | null }
 /** What of a source can be looked up: `vectors` of its `passages` can be found by their meaning too, all of them by their words from the first moment. */
-export interface Index { state: "none" | "building" | "ready" | "failed"; passages: number; vectors: number; at: number | null; error: string | null }
+export interface Index { state: "none" | "building" | "ready" | "failed"; passages: number; vectors: number; at: number | null; error: string | null
+  /** Passages that still get their vector: how many a second, why they wait, or that another source goes first (`next`). Null: none is left. Not sent by an older server. */
+  making?: { left: number; per_s: number | null; waits: string | null; next: boolean } | null
+}
 /** The most letters of `about`. */
 export const ABOUT_MAX = 200
 export interface Source {

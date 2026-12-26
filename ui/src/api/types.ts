@@ -82,7 +82,11 @@ export interface MetricsLive {
   queue?: QueueRow[] | null
   kv?: { used_tokens?: number | null; capacity_tokens?: number | null } | null
   preempted?: number | null
+  /** Search vectors that are made while nobody asks: no request, and no slot. Null: none to make. Not sent by an older server. */
+  indexing?: Indexing | null
 }
+/** `done` of `total` passages of a knowledge source have their vector. `per_s`: the pace of the last calls; `waits`: why it rests now; `layers`: up to which layer the engine computes for it, and how many there are. */
+export interface Indexing { source: string; name: string; done: number; total: number; per_s: number | null; waits: string | null; layers?: [number, number] | null }
 
 /** One finished request as `/metrics.requests` reports it (the Overview error card reads `finish`/`time`/`id`/`path`/`model`). */
 export interface MetricsRequest {

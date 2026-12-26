@@ -8,8 +8,8 @@ import { Button, IconButton } from "@/components/ui/button"
 import { Failure } from "@/components/ui/failure"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
-import { ago } from "@/lib/format"
-import { SourceState, useDo, useOverview } from "./bits"
+import { ago, percent } from "@/lib/format"
+import { EdgeBar, SourceState, useDo, useMaking, useOverview } from "./bits"
 import { WhoDoes } from "@/features/engine/helper-panel"
 import { SmallWay } from "@/features/script"
 import { canLookUp, hasPassages } from "./lookUp"
@@ -47,11 +47,11 @@ export function KnowledgeList() {
 }
 
 function Row({ source: s, pack, refresh }: { source: Source; pack?: Pack; refresh(): void }) {
-  const navigate = useNavigate(), to = `/models/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh)
+  const navigate = useNavigate(), to = `/models/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh), making = useMaking(s, refresh)
   const failed = s.last && !s.last.ok
   return (
     <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }}
-      className="flex cursor-pointer items-start gap-3 px-4 py-3 hover:bg-hover">
+      className="relative flex cursor-pointer items-start gap-3 px-4 py-3 hover:bg-hover">
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-baseline gap-x-3">
           <Link to={to} className="min-w-0 rounded-sm font-medium [overflow-wrap:anywhere]">{s.name}</Link>
@@ -65,7 +65,17 @@ function Row({ source: s, pack, refresh }: { source: Source; pack?: Pack; refres
         </p>
         {failed ? <p className={cn("text-sm [overflow-wrap:anywhere]", s.last!.limit ? "text-warn" : "text-err")}><Failure {...s.last!} /></p> : null}
       </div>
-      {s.kind !== "upload" ? <IconButton label={`Check ${s.name} now`} size="sm" disabled={busy || s.state !== "idle"} onClick={() => void run("check it", () => api.knowledge.act(s.id, "check"))}><IconRefresh /></IconButton> : null}
+      {/* always as wide, and never higher than the text beside it: what comes and goes here moves nothing */}
+      <div className="num flex w-9 shrink-0 flex-col items-end gap-1.5 text-right text-sm text-fg-3 lg:w-60">
+        {s.kind !== "upload" ? <IconButton label={`Check ${s.name} now`} size="sm" disabled={busy || s.state !== "idle"} onClick={() => void run("check it", () => api.knowledge.act(s.id, "check"))}><IconRefresh /></IconButton> : <span className="h-7" />}
+        {making ? (
+          <>
+            <p className="lg:hidden" title={`${making.word}: ${making.far} by their meaning too`}>{percent(making.share)}</p>
+            <p className="max-lg:hidden"><span className="block text-fg-2">By meaning too: {making.far}</span><span className="block">{making.live ? making.pace || "Indexing" : making.word}</span></p>
+          </>
+        ) : null}
+      </div>
+      <EdgeBar source={s} making={making} className="bottom-0" />
     </li>
   )
 }

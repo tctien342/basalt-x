@@ -1,9 +1,10 @@
 /** The engine as the whole app sees it: one state stream, its last frame, and what to call the state it is in. */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
-import type { Metrics, SlotRow } from "@/api/types"
+import type { Indexing, Metrics, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
-import { aliasName, fixed, int, isNum } from "@/lib/format"
+import { aliasName, fixed, int, isNum, percent } from "@/lib/format"
+import { indexing } from "@/lib/indexing"
 import { createCopiesMeter, type CopiesLately } from "./copies-meter"
 import { createLoadMeter } from "./load-meter"
 import { createPauseLog, type Gaps, type Pause } from "./pause-log"
@@ -60,6 +61,9 @@ export function useEngine(): EngineValue {
   return v
 }
 
+/** The search vectors under way, also while they wait; null when there are none, undefined while the engine does not say. */
+export const useIndexing = (): Indexing | null | undefined => { const v = useContext(Context); return v?.status === "live" ? v.frame?.live.indexing : undefined }
+
 export interface EngineState { word: string; tone: Tone; busy: boolean; detail: string }
 
 /** The state in one word and one short line. */
@@ -77,7 +81,10 @@ export function engineState({ frame, status }: Pick<EngineValue, "frame" | "stat
     case "generating": return say("Generating", "ember", load, true)
     case "asleep": return say("Asleep", "neutral", "Wakes on the next request")
     case "unloaded": return say("No model", "neutral", "Load one to start")
-    default: return say("Ready", "ok", frame.engine.model ?? "")
+    default: {
+      const x = indexing(frame)
+      return x ? say("Indexing", "index", `${x.name}, ${percent(x.done, x.total)}`, true) : say("Ready", "ok", frame.engine.model ?? "")
+    }
   }
 }
 

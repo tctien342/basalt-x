@@ -7,8 +7,10 @@ import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Field, Switch, Textarea } from "@/components/ui/fields"
 import { Confirm, Modal } from "@/components/ui/overlay"
+import { Meter } from "@/components/ui/meter"
 import { Panel } from "@/components/ui/panel"
-import { Aliases, sentence, type useDo } from "./bits"
+import { Aliases, sentence, useMaking, type useDo } from "./bits"
+import { int } from "@/lib/format"
 import { ABOUT_MAX, learntText, type Source, type SourceDetail } from "./domain"
 import { underWay } from "./due"
 import { indexText, noPack, onlyLookUp } from "./lookUp"
@@ -24,17 +26,26 @@ export const Part = ({ id, children }: { id: string; children: ReactNode }) => <
 
 const heading = (icon: ReactNode, name: string) => <span className="flex items-center gap-2 text-lg [&_svg]:size-4.5 [&_svg]:text-fg-3">{icon}{name}</span>
 
-export function Uses({ source: s, packs, found, run, way }: { source: SourceDetail; packs?: PacksData; found?: [string, Pack]; run: Run; way: ReactNode }) {
-  const state = indexText(s), by = s.looked_up_by ?? [], [writing, setWriting] = useState(false), [asking, setAsking] = useState(false), claude = s.origin_note === "claude", closed = onlyLookUp(s), unasked = !closed && noPack(s), made = packState(s)
+export function Uses({ source: s, refresh, packs, found, run, way }: { source: SourceDetail; refresh?(): void; packs?: PacksData; found?: [string, Pack]; run: Run; way: ReactNode }) {
+  const making = useMaking(s, refresh), state = indexText(s, making), x = s.index!, by = s.looked_up_by ?? [], [writing, setWriting] = useState(false), [asking, setAsking] = useState(false), claude = s.origin_note === "claude", closed = onlyLookUp(s), unasked = !closed && noPack(s), made = packState(s)
   // it also ends what is going on, and a training that is stopped does not go on later
   const [stopping, setStopping] = useState(false), going = underWay(s) ? "The training of its pack is stopped and does not go on later." : s.writing ? "The writing of its learning text is stopped." : ""
   const unwant = () => run("stop making a pack", () => api.knowledge.act(s.id, "edit", { wants_pack: false }), "Only looked up from now on")
   const note = (origin_note: "claude" | null) => run("change it", () => api.knowledge.act(s.id, "edit", { origin_note, ...(origin_note ? {} : { sure: true }) }), origin_note ? "Only for looking up from now on" : "Noted: no text by Claude is in it")
   return (
     <div className="mb-4 grid gap-4 lg:grid-cols-2">
-      <Panel title={heading(<IconSearch aria-hidden="true" />, "Look up")} actions={<Status tone={state.tone} live={state.live}>{state.text}</Status>} signal={s.index!.state} light={state.tone === "ok" ? "var(--ok)" : "var(--read)"} bodyClassName="flex flex-col gap-3">
+      <Panel title={heading(<IconSearch aria-hidden="true" />, "Look up")} actions={<Status tone={state.tone} live={state.live}>{state.text}</Status>} signal={s.index!.state} light={state.tone === "ok" ? "var(--ok)" : state.tone === "index" ? "var(--fg)" : "var(--read)"} bodyClassName="flex flex-col gap-3">
         <p className="text-sm text-pretty text-fg-2">The model searches the text while it answers, and reads the passages themselves. That is exact and names its place, and takes one more step.</p>
-        <p className="num text-pretty [overflow-wrap:anywhere]">{state.note}</p>
+        <div>
+          <p className="num text-pretty [overflow-wrap:anywhere] max-sm:min-h-11">{state.note}</p>
+          {/* it stays when all are done, so that the page does not move then */}
+          {x.passages && (making || x.vectors) ? (
+            <>
+              <Meter className="mt-2" total={x.passages} label={`${making?.far ?? `${int(x.vectors)} of ${int(x.passages)}`} passages found by their meaning too`} parts={[{ label: "By their meaning too", value: making?.done ?? x.vectors, className: making?.live ? "bg-fg-2" : making ? "bg-fg-3" : "bg-ok" }]} live={!!making?.live} />
+              <p className="num mt-1.5 flex flex-wrap justify-between gap-x-3 text-sm text-fg-3"><span>By their meaning too: <span className="text-fg-2">{making?.far ?? `${int(x.vectors)} of ${int(x.passages)}`}</span></span><span>{making ? making.live ? making.pace : making.why ? sentence(making.why) : making.word === "Indexing" ? "" : "Goes on when nobody asks" : ""}</span></p>
+            </>
+          ) : null}
+        </div>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
           <dt className="text-fg-3">Used by</dt><dd className="min-w-0 text-pretty">{by.length ? <Aliases names={by} /> : "No alias yet. Open an alias and switch it on under Knowledge."}</dd>
           <dt className="text-fg-3">Good for</dt><dd className="min-w-0 text-pretty [overflow-wrap:anywhere]">{s.about || <span className="text-fg-3">Not said yet. The model reads this line to know when to search here.</span>} <Button size="sm" variant="ghost" className="-my-1" onClick={() => setWriting(true)}>{s.about ? "Change" : "Say it"}</Button></dd>
@@ -95,7 +106,7 @@ export function SmallUses({ source: s, pack }: { source: Source; pack?: Pack }) 
   const look = indexText(s), by = s.looked_up_by ?? [], made = packState(s, pack)
   return (
     <dl className="my-1.5 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-      <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-fg-3">Look up</dt><dd className="min-w-0"><Status tone={look.tone} live={look.live} className="whitespace-normal">{look.text === "Ready" ? by.length ? `Used by ${by.join(", ")}` : "Ready, used by no alias" : look.text}</Status></dd></div>
+      <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-fg-3">Look up</dt><dd className="min-w-0"><Status tone={look.tone} live={look.live} className="whitespace-normal">{look.ready ? by.length ? `Used by ${by.join(", ")}` : "Ready, used by no alias" : look.text}</Status></dd></div>
       <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-fg-3">Pack</dt><dd className="min-w-0"><Status tone={made.tone} live={made.live} className="whitespace-normal">{made.text}</Status></dd></div>
     </dl>
   )
