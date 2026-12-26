@@ -4,7 +4,7 @@ Controls the engine and shows how it is set up. Four views with their own addres
 
 | Route | File | What |
 | --- | --- | --- |
-| `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting and pauses (`activity.tsx`: a picture each, their figures in a fold), scheduler, memory and cache |
+| `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting and pauses (`activity.tsx`: a picture each, their figures in a fold; a pause is one moment with all slots that waited in it, and `app/pause-log.ts` keeps the last 60 while the page is open, because the engine tells only eight; the totals are the engine's and count each slot), scheduler, memory and cache |
 | `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the tokens for Hugging Face and GitHub, the machine (`?open=speed,notes&q=&changed=1`) |
 | `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, a lane each: one place for its figure before, during and after the run, a bar with a mark where the run before was; while they run the last minute under them; best speeds since the start, share picture |
 | `/engine/log` | `log.tsx` | streamed server log: lines over time (a press goes there), progress lines of the same few shapes folded into one entry, from 1280 px every kind of warning and error beside it by its newest line; filter and level are in the address (`?show=warn\|err&q=`) |
@@ -25,7 +25,8 @@ numbering. 2 is the CPU, 4 not in RAM (any other byte is shown as CPU).
 in `settings-fields.tsx`: `LiveRow` for what can change now, `FixedRow` for the start words (`hot: false`), which are facts without a control. Under "Memory for 2-bit copies" either has `copies-strip.tsx`: how full the memory is, the way to a new size, and the hit rate of the last seconds and since the start (figures and words in `src/lib/copies.ts`, shared with the Overview). A hit rate is of the misses a copy was allowed to serve; with none asked for there is no rate.
 **All words are in `settings-text.ts`**, in the page's order: group, label, the line that is always visible, what more and less does, cost,
 when to change it, and for a start word the engine's own default, which the server does not send. `settings-text.test.ts` reads the
-server's field names from `src/**/settings.cpp` and `serve/engine_settings.py`, with the production config's start words, and fails for one without words. A field unknown here is
+server's field names from `src/**/settings.cpp` and `serve/engine_settings.py`, with the production config's start words, and fails for one without words. What was measured for a setting or a switch of `exp` is in `settings-measured.ts`: the visible line, the day, the circumstances
+for the fold and, where it may not hold today, why (`older set-up`, `another model`). A new setting needs a measurement there or `NOT_MEASURED`, else the same test fails; a figure is said there and nowhere else. After a change of the model file, the cards or the RAM: mark what was measured before as older. A field unknown here is
 still shown, with its raw name and the server's help. Values, checks, units (32768 MiB is set as 32 GiB, and sent as MiB) and "old → new"
 are in `src/lib/engineSettings.ts`, which the chat tools share. A server without `/v1/engine/settings` answers 404 and the view says so. `setup.tsx` adds the machine
 to the last group. A `Panel` inside `InPanel` (helper, tokens) brings its content without a second frame. `card.ts` draws the picture. `recent-errors.tsx` exports

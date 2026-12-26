@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from "react"
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
 import { createHashRouter, Navigate, RouterProvider, useLocation, useRouteError } from "react-router"
 
 import { Page } from "@/app/page"
@@ -8,15 +8,29 @@ import { Button } from "@/components/ui/button"
 import { Empty, ErrorNote, Skeleton } from "@/components/ui/panel"
 import OverviewPage from "@/features/overview"
 
-const RequestsPage = lazy(() => import("@/features/requests"))
-const NotesPage = lazy(() => import("@/features/notes"))
-const ModelsPage = lazy(() => import("@/features/models"))
-const ChatPage = lazy(() => import("@/features/chat"))
-const ToolsPage = lazy(() => import("@/features/tools"))
-const ThinkingPage = lazy(() => import("@/features/thinking"))
-const EnginePage = lazy(() => import("@/features/engine"))
+/** A page whose code comes later: at once when it was fetched ahead, else with a skeleton while it is on its way. */
+function later(load: () => Promise<{ default: ComponentType }>) {
+  let ready: ComponentType | null = null
+  const fetch = () => load().then((m) => { ready = m.default; return m }), Slow = lazy(fetch)
+  function Later() {
+    const [Page] = useState(() => ready ?? Slow)
+    return <Suspense fallback={<div className="p-6"><Skeleton className="h-8 w-48" /></div>}><Page /></Suspense>
+  }
+  return { fetch, element: <Later /> }
+}
+const PAGES = {
+  requests: later(() => import("@/features/requests")), notes: later(() => import("@/features/notes")), models: later(() => import("@/features/models")), tools: later(() => import("@/features/tools")),
+  thinking: later(() => import("@/features/thinking")), chat: later(() => import("@/features/chat")), engine: later(() => import("@/features/engine")),
+}
 
-const later = (page: ReactNode) => <Suspense fallback={<div className="p-6"><Skeleton className="h-8 w-48" /></div>}>{page}</Suspense>
+/** Fetches the other pages while nothing else goes on, one after the other: the server takes few connections at a time. */
+function fetchAhead(): () => void {
+  const todo = Object.values(PAGES), idle = window.requestIdleCallback ?? ((then: () => void) => setTimeout(then, 200))
+  let gone = false
+  const next = () => { if (!gone) idle(() => { void todo.shift()?.fetch().then(next, next) }, { timeout: 3000 }) }
+  const t = setTimeout(next, 1200)
+  return () => { gone = true; clearTimeout(t) }
+}
 
 function Unknown() {
   const { pathname } = useLocation(), old = OLD_ROUTES[pathname.slice(1)]
@@ -40,16 +54,19 @@ const router = createHashRouter([{
   // an error stays in its page: the menu around it goes on working
   children: [{ errorElement: <Broken />, children: [
     { index: true, element: <OverviewPage /> },
-    { path: "requests/:id?", element: later(<RequestsPage />) },
-    { path: "notes/:category?/:note?", element: later(<NotesPage />) },
-    { path: "models/:section?/:name?", element: later(<ModelsPage />) },
-    { path: "tools/:name?", element: later(<ToolsPage />) },
-    { path: "thinking/:name?", element: later(<ThinkingPage />) },
-    { path: "chat", element: later(<ChatPage />) },
-    { path: "engine/:section?", element: later(<EnginePage />) },
+    { path: "requests/:id?", element: PAGES.requests.element },
+    { path: "notes/:category?/:note?", element: PAGES.notes.element },
+    { path: "models/:section?/:name?", element: PAGES.models.element },
+    { path: "tools/:name?", element: PAGES.tools.element },
+    { path: "thinking/:name?", element: PAGES.thinking.element },
+    { path: "chat", element: PAGES.chat.element },
+    { path: "engine/:section?", element: PAGES.engine.element },
     { path: "*", element: <Unknown /> },
   ] }],
 }])
 
 // not as a transition: the engine's frames keep React busy, and a page change would wait behind them
-export default function App() { return <RouterProvider router={router} useTransitions={false} /> }
+export default function App() {
+  useEffect(fetchAhead, [])
+  return <RouterProvider router={router} useTransitions={false} />
+}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useLocation } from "react-router"
 
 import { useEngine } from "@/app/engine"
@@ -28,13 +28,14 @@ export function Backdrop() {
     const measure = () => {
       const c = canvas.getBoundingClientRect(), stage = document.querySelector<HTMLElement>("[data-stage]:not([data-stage=off])"), mark = stage?.getBoundingClientRect()
       // noted here and not asked with :has() in the style, which the browser would check again for every word a reply gets
-      box.current!.dataset.show = document.querySelector("[data-stage=off]") ? "off" : mark ? "full" : "dim"
+      const show = document.querySelector("[data-stage=off]") ? "off" : mark ? "full" : "dim"
+      box.current!.dataset.show = show
       const m = (document.getElementById("main") ?? canvas).getBoundingClientRect(), wide = innerWidth >= 1024
       if (mark && wide) inset.current = { left: mark.left - m.left, top: mark.top - m.top, right: m.right - mark.right, bottom: m.bottom - mark.bottom }
       // on the other pages it stays where the Overview has it
       const i = wide ? inset.current : { left: 0, top: 310, right: 0, bottom: m.height - 598 }
       const s = mark ?? { left: m.left + i.left, top: m.top + i.top, width: m.width - i.left - i.right, height: m.height - i.top - i.bottom }
-      return { x: s.left - c.left, y: s.top - c.top, w: Math.max(200, s.width), h: Math.max(200, s.height), calm: !stage || stage.dataset.stage === "calm", snap: !wide }
+      return { x: s.left - c.left, y: s.top - c.top, w: Math.max(200, s.width), h: Math.max(200, s.height), calm: stage?.dataset.stage === "calm", dim: !stage, off: show === "off", snap: !wide }
     }
     // six times a second are enough where the picture glides to its place; on a phone it is tied to the page that scrolls
     let place = measure(), next = 0
@@ -53,6 +54,10 @@ export function Backdrop() {
     themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
     return () => { if (idle) cancelIdleCallback(idle); clearTimeout(timer); canvas.removeEventListener("webglcontextlost", onLost); themes.disconnect(); s?.destroy(); scene.current = null; canvas.remove() }
   }, [still, lost])
+
+  // the page that opens is drawn before the picture goes on
+  const page = pathname.split("/")[1]
+  useLayoutEffect(() => scene.current?.yield(), [page])
 
   useEffect(() => {
     if (!frame) return

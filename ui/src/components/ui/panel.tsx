@@ -26,7 +26,8 @@ export function Panel({ title, note, actions, children, className, bodyClassName
   usePulse(box, signal)
   if (useContext(Inside)) return <div className={cn("min-w-0 pt-2", className)}>{note ? <p className="mb-2 text-sm text-fg-3">{note}</p> : null}{actions}{children}</div>
   return (
-    <section style={arrival} className={cn("arrive-plate relative flex min-w-0 flex-col hud", className)}>
+    <section style={arrival} className={cn("arrive relative flex min-w-0 flex-col hud", className)}>
+      <i aria-hidden="true" className="closing"><b /></i>
       {signal !== undefined ? <i ref={box} aria-hidden="true" className="panel-light" style={light ? { "--light": light } as CSSProperties : undefined} /> : null}
       {title || actions ? (
         <header className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-2">

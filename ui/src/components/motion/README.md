@@ -9,7 +9,7 @@ a `Meter` grows once (class `grow-in`), an `ErrorNote` and a failed `toast` shak
 
 | You want | Use |
 | --- | --- |
-| something of its own comes in | class `arrive` with `style={useArrival()}`; a plate: `arrive-plate`; all children of a box in turn: class `stagger` |
+| something of its own comes in | class `arrive` with `style={useArrival()}`; a plate: `arrive-plate` (`Panel` has its corners close in with `closing` instead, which moves lines and never paints the plate anew); all children of a box in turn: class `stagger` |
 | something is opened | class `unfold` on a box with one child: `[details[open]>&]:unfold` inside a `details` |
 | readings side by side | `Columns` (`components/ui/columns.tsx`); a column of your own: class `rise` with `--i` for its turn |
 | the content of a tab changes | `<Swap id={tab} order={index}>`: comes from the side its tab lies on. A new `id` begins its content anew |

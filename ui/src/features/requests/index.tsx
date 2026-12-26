@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { memo, useEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 import { IconArrowLeft, IconKeyboard } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -123,6 +123,7 @@ export default function RequestsPage() {
 
   // nothing was ever asked: how to ask stands in the reader's place, on a phone in the list's
   const first = feed.data && !kept.all && !id && base && neverAsked(frame) ? <FirstRequest model={base} className="min-h-0" /> : null
+  const now = Date.now() / 1000
   const offline = feed.error ? (feed.error instanceof Error ? feed.error.message : String(feed.error)) : ""
 
   return (
@@ -134,7 +135,7 @@ export default function RequestsPage() {
       </>}>
       <div className="grid h-full min-h-0 grid-cols-1 grid-rows-1 gap-4 md:grid-cols-[18.5rem_minmax(0,1fr)] lg:grid-cols-[23.75rem_minmax(0,1fr)]">
         {first && !wide ? first : wide || !id ? (
-          <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
+          <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
             <div className="flex flex-col gap-2 border-b border-line p-3">
               <SearchInput id="request-filter" label="Filter by question, model or id" value={query} onChange={(e) => setQuery(e.target.value)} />
               <Segmented label="Which requests" className="self-start" value={filter} onChange={(v) => pick("show", v === "all" ? "" : v)} options={[
@@ -155,12 +156,7 @@ export default function RequestsPage() {
             ) : shown.length ? (
               <Rows className="min-h-0 flex-1 divide-y divide-line overflow-y-auto pb-16" label="Requests, newest first">
                 {shown.map((r) => (
-                  <li key={r.id}>
-                    <Link data-row={r.id} to={to(r.id)} replace={wide} state={{ list: true }} aria-current={r.id === id ? "true" : undefined}
-                      className={cn("block px-3 py-2 -outline-offset-2", r.id === id ? "bg-raised" : "hover:bg-hover")}>
-                      <Row r={r} base={base} slot={slotOf(r, slots)} ended={endedOf(r, ended)} />
-                    </Link>
-                  </li>
+                  <Item key={r.id} r={r} base={base} slot={slotOf(r, slots)} ended={endedOf(r, ended)} on={r.id === id} search={location.search} wide={wide} started={when(r.started_at)} now={isLive(r) || r.wallclock_s == null ? now : 0} />
                 ))}
                 {feed.data.more ? <li className="p-3 text-center"><Button size="sm" onClick={() => setOlder({ about, limit: limit + PAGE })}>Show older</Button></li>
                   : feed.data.groups && shown.length >= MOST ? <li className="p-3 text-sm text-fg-3">These are the newest {int(MOST)}. Search or filter to find older ones.</li> : null}
@@ -173,7 +169,7 @@ export default function RequestsPage() {
           </Panel>
         ) : null}
         {first && wide ? first : wide || id ? (
-          <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
+          <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
             {!wide ? <div className="flex items-center justify-between border-b border-line py-1 pr-4 pl-2">
               <Button variant="ghost" onClick={back}><IconArrowLeft />All requests</Button>
               {/* the summary scrolls away while the reader follows the writing */}
@@ -210,8 +206,23 @@ const State = ({ tone, busy, word }: RowState) => (
 
 const KindBadge = ({ kind }: { kind: Kind }) => <Badge>{KINDS[kind].one}</Badge>
 
-function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest }) {
-  const state = rowState(r, slot, ended), c = counts(r), live = isLive(r), now = Date.now() / 1000
+interface RowProps { r: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest; /** When it began, in words: a new day changes them. */ started: string; /** The time, for one that runs; it stays 0 once it is over. */ now: number }
+
+/** One of the list, which stands as it is while the engine says nothing new about it: hundreds of them come with every reading. */
+const Item = memo(function Item({ on, search, wide, ...row }: RowProps & { on: boolean; search: string; wide: boolean }) {
+  return (
+    // up to a thousand rows: those out of view are not styled, laid out or painted
+    <li className="[contain-intrinsic-size:auto_5.25rem] [content-visibility:auto]">
+      <Link data-row={row.r.id} to={{ pathname: `/requests/${row.r.id}`, search }} replace={wide} state={{ list: true }} aria-current={on ? "true" : undefined}
+        className={cn("block px-3 py-2 -outline-offset-2", on ? "bg-raised" : "hover:bg-hover")}>
+        <Row {...row} />
+      </Link>
+    </li>
+  )
+})
+
+function Row({ r, base, slot, ended, started, now }: RowProps) {
+  const state = rowState(r, slot, ended), c = counts(r), live = isLive(r)
   const out = live ? slot?.generated : c.out, rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
   const name = aliasName(r.model, base), title = r.background ? r.task || "The engine's own work" : r.asked
   const facts = [
@@ -228,7 +239,7 @@ function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: Sl
     <>
       <span className="flex items-baseline justify-between gap-3">
         <span className="min-w-0 truncate font-medium">{title || name}</span>
-        <span className="num shrink-0 text-sm text-fg-3">{when(r.started_at)}</span>
+        <span className="num shrink-0 text-sm text-fg-3">{started}</span>
       </span>
       <span className="num flex flex-wrap items-center gap-x-3 text-sm text-fg-3">
         <State {...state} />

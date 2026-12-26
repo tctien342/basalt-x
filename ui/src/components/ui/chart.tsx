@@ -14,7 +14,7 @@ export interface Series {
 }
 
 const W = 600
-const niceTop = (v: number) => {
+export const niceTop = (v: number) => {
   if (v <= 0) return 10
   const p = 10 ** Math.floor(Math.log10(v))
   return (([1, 1.5, 2, 3, 4, 5, 8, 10].find((s) => s * p >= v * 1.05) ?? 10) * p)

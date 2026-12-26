@@ -2,14 +2,15 @@
 import type { ReactNode } from "react"
 
 import type { Frame } from "@/app/engine"
+import type { Pause } from "@/app/pause-log"
 import { Roll, Rows } from "@/components/motion"
+import { niceTop } from "@/components/ui/chart"
 import { Columns } from "@/components/ui/columns"
 import { Legend, Meter } from "@/components/ui/meter"
 import { Panel, Empty } from "@/components/ui/panel"
-import { Tip } from "@/components/ui/tooltip"
 import { aliasName, ago, clock, duration, fixed, int, percent } from "@/lib/format"
-import { slotBg } from "@/lib/slots"
-import { byPlace, causeWord, drafting, pauses } from "./info"
+import { slotBg, slotName } from "@/lib/slots"
+import { byPlace, causeWord, drafting, pauses, slotsText } from "./info"
 import { Fold } from "./settings-fields"
 
 const th = "py-1.5 pr-4 font-normal whitespace-nowrap", td = "num py-1.5 pr-4 whitespace-nowrap"
@@ -64,44 +65,40 @@ export function Drafting({ frame }: { frame: Frame }) {
 }
 
 export function Pauses({ frame }: { frame: Frame }) {
-  const p = pauses(frame, 60)
+  const p = pauses(frame)
   if (!p) return null
-  const now = p.now, first = p.rows.at(-1)?.t ?? now, span = Math.max(60, now - first), top = Math.max(p.bar ?? 0, ...p.rows.map((r) => r.gap_ms)) * 1.08
-  const slots = [...new Set(p.rows.map((r) => r.slot ?? 0))].sort()
+  const { rows } = p, system = frame.slots?.findIndex((s) => s.system), top = niceTop(Math.max(0, ...rows.map((r) => r.ms))), colour = (s: number) => slotBg(s, s === system)
+  const slots = [...new Set(rows.flatMap((r) => r.slots))].sort((a, b) => a - b), who = (r: Pause) => slotsText(r.slots, system)
   return (
-    <Panel title="Pauses while writing" note={`${int(p.total)} since the engine started${p.longest ? `, longest ${duration(p.longest / 1000)}` : ""}`} signal={p.total} light="var(--warn)">
-      {p.rows.length === 0 ? <Empty title="No pauses">Every slot has had its next tokens in time.</Empty> : (
+    <Panel title="Pauses while writing" note={`${int(p.total)} since the engine started, counted once for each slot${p.longest ? `, longest ${duration(p.longest / 1000)}` : ""}`} signal={p.tight ? undefined : p.total} light="var(--warn)">
+      {p.total === 0 ? <Empty title="No pauses">Every slot has had its next tokens in time.</Empty> : (
         <>
-          <p className="max-w-3xl text-sm text-pretty text-fg-3">A pause is a wait of more than {int(p.bar)} ms between two batches of tokens in one slot.</p>
-          <figure className="mt-4">
-            <figcaption className="mb-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm text-fg-2"><span>{p.rows.length === 1 ? "The last one" : `The last ${p.rows.length}`}, by length</span><Legend items={slots.map((s) => ({ label: `Slot ${s + 1}`, className: slotBg(s) }))} /></figcaption>
-            <ul aria-label="Pauses over time" className="relative h-28 border-b border-line">
-              {[1, 0.5].map((v) => <li key={v} aria-hidden="true" className="absolute inset-x-0 border-t border-dashed border-line" style={{ bottom: `${v * 100}%` }}><span className="num absolute right-0 -mt-px text-xs text-fg-3">{duration((top * v) / 1000)}</span></li>)}
-              {p.rows.toReversed().map((r, i) => {
-                const says = `Slot ${(r.slot ?? 0) + 1} waited ${int(r.gap_ms)} ms at ${clock(r.t)}: ${causeWord(r.cause).toLowerCase()}`
-                return (
-                  <li key={r.key} className="absolute bottom-0 flex w-3 -translate-x-1/2 justify-center transition-[left] duration-1000 ease-linear" style={{ left: `calc(0.5rem + (100% - 4.5rem) * ${((r.t - first) / span).toFixed(4)})`, height: `${(r.gap_ms / top) * 100}%` }}>
-                    <Tip label={says}><i className={`rise relative h-full w-0.5 rounded-full before:absolute before:-top-1 before:-left-[3px] before:size-2 before:rounded-full before:bg-inherit ${slotBg(r.slot ?? 0)}`} style={{ "--i": i } as never}><span className="sr-only">{says}</span></i></Tip>
-                  </li>
-                )
-              })}
-            </ul>
-            <p className="num mt-1 flex justify-between pr-14 text-xs text-fg-3"><span>{clock(first)}</span><span>now</span></p>
-          </figure>
+          <p className="max-w-3xl text-sm text-pretty text-fg-3">A pause is a wait of more than {int(p.bar)} ms between two batches of tokens in one slot.{p.tight ? " With several slots at work nearly every normal step takes longer than that, so most of these are no fault." : ""}</p>
+          {rows.length ? (
+            <figure className="mt-4">
+              <figcaption className="mb-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm text-fg-2"><span>{rows.length === 1 ? "The last one" : `The last ${rows.length}`}, by length <span className="text-fg-3">newest at the right</span></span><Legend items={slots.map((s) => ({ label: slotName(s, s === system), className: colour(s) }))} /></figcaption>
+              <div className="flex gap-2">
+                <Columns label="Pauses by length" className="min-w-0 flex-1" items={rows.map((r) => ({ key: r.key, value: r.ms / top, parts: r.slots.map(colour), says: `${who(r)} waited ${int(r.ms)} ms at ${clock(r.t)}: ${causeWord(r.cause).toLowerCase()}` }))} />
+                <div aria-hidden="true" className="num flex h-24 w-12 flex-col justify-between text-xs leading-none text-fg-3"><span>{duration(top / 1000)}</span><span>{duration(top / 2000)}</span><span>0</span></div>
+              </div>
+            </figure>
+          ) : null}
           <ul aria-label="Why, since the engine started" className="mt-4 grid gap-x-8 gap-y-2.5 sm:grid-cols-2">
             {p.causes.map((c) => (
               <li key={c.word} className="text-sm"><p className="flex justify-between gap-3"><span>{c.word}</span><span className="num text-fg-2">{int(c.n)}</span></p>
-                <Meter className="mt-1.5 h-1" total={p.total} label={`${c.word}: ${int(c.n)} of ${int(p.total)}`} parts={[{ label: c.word, value: c.n, className: "bg-warn" }]} /></li>
+                <Meter className="mt-1.5 h-1" total={p.total} label={`${c.word}: ${int(c.n)} of ${int(p.total)}`} parts={[{ label: c.word, value: c.n, className: p.tight ? "bg-fg-3" : "bg-warn" }]} /></li>
             ))}
           </ul>
-          <Table title="Every pause in figures" head={<><th className={th}>Time</th><th className={th}>Slot</th><th className={`${th} text-right`}>Length</th><th className={th}>Why</th></>}>
-            {p.rows.map((r) => (
-              <tr key={r.key}>
-                <td className={`${td} text-fg-3`}>{clock(r.t)}</td><td className={td}>{int((r.slot ?? 0) + 1)}</td><td className={`${td} text-right`}>{int(r.gap_ms)} ms</td>
-                <td className="min-w-36 py-1.5 pr-4">{causeWord(r.cause)}</td>
-              </tr>
-            ))}
-          </Table>
+          {rows.length ? (
+            <Table title="These pauses in figures" head={<><th className={th}>Time</th><th className={th}>Who waited</th><th className={`${th} text-right`}>Length</th><th className={th}>Why</th></>}>
+              {rows.toReversed().map((r) => (
+                <tr key={r.key}>
+                  <td className={`${td} text-fg-3`}>{clock(r.t)}</td><td className={td}>{who(r)}</td><td className={`${td} text-right`}>{int(r.ms)} ms</td>
+                  <td className="min-w-36 py-1.5 pr-4">{causeWord(r.cause)}</td>
+                </tr>
+              ))}
+            </Table>
+          ) : null}
         </>
       )}
     </Panel>

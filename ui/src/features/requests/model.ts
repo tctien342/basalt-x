@@ -105,11 +105,13 @@ export function counts(r: Rec) {
 
 export const took = (r: Rec, now: number): number => r.wallclock_s ?? Math.max(0, now - r.started_at)
 
+const TIME = new Intl.DateTimeFormat("en-GB", { hour: "numeric", minute: "numeric", second: "numeric", hour12: false }), SHORT = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })
+const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" })
 /** A request's start as a time of day, with the date when it was not today. */
 export function when(epoch: number, seconds = true): string {
   const d = new Date(epoch * 1000)
-  const time = d.toLocaleTimeString("en-GB", seconds ? { hour12: false } : { hour: "2-digit", minute: "2-digit", hour12: false })
-  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${time}`
+  const time = (seconds ? TIME : SHORT).format(d)
+  return d.toDateString() === new Date().toDateString() ? time : `${DAY.format(d)}, ${time}`
 }
 
 /* ---------- what the engine adds while a request runs, and how it ended ---------- */

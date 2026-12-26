@@ -9,7 +9,7 @@ import { StrictMode } from "react"
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
 
 import { ApiError } from "@/api/client"
-import { DEFAULT_INTERVAL_MS, usePoll, type UsePollOptions } from "@/lib/usePoll"
+import { BEAT_MS, DEFAULT_INTERVAL_MS, usePoll, type UsePollOptions } from "@/lib/usePoll"
 
 interface Captured {
   data: unknown
@@ -325,5 +325,27 @@ describe("errors", () => {
     jest.advanceTimersByTime(1000)
     await flush()
     expect(seen.at(-1)).toMatchObject({ data: "v", stale: false })
+  })
+})
+describe("an answer that says nothing new", () => {
+  it("draws nothing until the beat, keeps its identity, and counts as new when it was asked for", async () => {
+    let answer: object = { rows: [{ id: 1, n: 1 }, { id: 2, n: 1 }] }, asks = 0
+    const fetcher = async () => { asks += 1; return structuredClone(answer) }
+    const seen: Captured[] = [], name = resource("quiet")
+    render(<Probe resource={name} fetcher={fetcher} options={{ intervalMs: 1000 }} capture={(s) => seen.push(s)} />)
+    await flush()
+    const first = seen.at(-1)!.data, drawn = seen.length
+    for (let i = 0; i < 5; i += 1) { act(() => { jest.advanceTimersByTime(1000) }); await flush() }
+    expect([asks, seen.length]).toEqual([6, drawn])
+    for (let t = 5000; t < BEAT_MS; t += 1000) { act(() => { jest.advanceTimersByTime(1000) }); await flush() }
+    expect(seen.length).toBe(drawn + 1)                       // the words that tell the time
+    expect(seen.at(-1)!.data).toBe(first)
+    answer = { rows: [{ id: 1, n: 1 }, { id: 2, n: 2 }] }
+    act(() => { jest.advanceTimersByTime(1000) }); await flush()
+    const next = seen.at(-1)!.data as { rows: object[] }
+    expect([seen.length, next === first, next.rows[0] === (first as typeof next).rows[0]]).toEqual([drawn + 2, false, true])
+    act(() => { seen.at(-1)!.refresh() }); await flush()
+    expect(seen.length).toBe(drawn + 3)
+    expect(seen.at(-1)!.data).not.toBe(next)
   })
 })
