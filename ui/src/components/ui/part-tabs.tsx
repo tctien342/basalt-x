@@ -24,7 +24,7 @@ export function PartTabs<T extends string>({ label, value, onChange, parts, pane
         const on = p.value === value
         return (
           <button key={p.value} id={`${panel}-${p.value}`} type="button" role="tab" aria-selected={on} aria-controls={panel} tabIndex={on ? 0 : -1} data-on={on ? "" : undefined} onClick={() => onChange(p.value)}
-            className={cn("relative flex h-9 min-w-0 flex-auto items-center justify-center gap-1.5 rounded-md px-1.5 font-medium whitespace-nowrap max-sm:h-13 max-sm:flex-col max-sm:gap-0.5 max-sm:px-0.5 max-sm:text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0 sm:@max-[39rem]:[&_svg]:hidden", on ? "text-fg [&_svg]:text-ember" : "text-fg-2 hover:text-fg")}>
+            className={cn("relative flex h-9 min-w-0 flex-auto items-center justify-center gap-1.5 rounded-md px-1.5 font-medium whitespace-nowrap max-sm:h-13 max-sm:flex-col max-sm:gap-0.5 max-sm:px-0.5 max-sm:text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0", parts.length > 7 ? "sm:@max-[46rem]:[&_svg]:hidden" : "sm:@max-[39rem]:[&_svg]:hidden", on ? "text-fg [&_svg]:text-ember" : "text-fg-2 hover:text-fg")}>
             {p.icon}{p.label}
             {p.state ? <span className="num text-sm font-normal text-fg-3 max-sm:absolute max-sm:top-1 max-sm:right-2">{p.state}</span> : null}
             {p.bad ? <><i aria-hidden="true" className="size-2 rounded-full bg-err max-sm:absolute max-sm:top-1.5 max-sm:left-2" /><span className="sr-only">has a problem</span></>

@@ -34,6 +34,19 @@ export function changed(data: PacksData, alias: string, id: string, to: { on?: b
   })
 }
 
+/** Changes to the packs of an alias that are not saved yet, by the pack. */
+export type PackEdits = Record<string, { on?: boolean; strength?: number }>
+/** One more change; what is as it was saved is none. */
+export function edited(data: PacksData, alias: string, edits: PackEdits, id: string, to: PackEdits[string]): PackEdits {
+  const { [id]: was, ...rest } = edits, now = rowsOf(data, alias).find((p) => p.id === id), next = { ...was, ...to }
+  if (next.on === now?.on) delete next.on
+  if (next.strength === now?.strength) delete next.strength
+  return Object.keys(next).length ? { ...rest, [id]: next } : rest
+}
+/** The packs of the alias with these changes: what is sent for it. */
+export const withEdits = (data: PacksData, alias: string, edits: PackEdits): AliasPack[] =>
+  Object.entries(edits).filter(([id]) => id in data.packs).reduce<PacksData>((d, [id, to]) => ({ ...d, aliases: { ...d.aliases, [alias]: changed(d, alias, id, to) } }), data).aliases[alias] ?? []
+
 /** Two packs that write the same rows, in words. */
 export function sharedText(pair: Shared["pairs"][number], packs: Record<string, Pack>): string {
   const a = packName(packs, pair.a), b = packName(packs, pair.b), what = `${a} and ${b} change ${count(pair.rows, "row")} in common`

@@ -4,7 +4,7 @@ import "./chat.css"
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import {
   IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconCheck,
-  IconChevronRight, IconCopy, IconCpu, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconStack2, IconTool, IconWorld,
+  IconChevronRight, IconCopy, IconCpu, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconStack2, IconTool, IconWorld,
 } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -18,6 +18,8 @@ import { ErrorNote } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { Sketch } from "@/scene/sketch-view"
 import { duration, fixed, int } from "@/lib/format"
+import { LookedUpList, PassageLines, useLookedUp } from "@/features/knowledge/LookedUp"
+import { plain, unheaded } from "@/features/knowledge/lookUp"
 import { useShow } from "@/scene/show"
 import { Orb } from "./orb"
 import { Approval, Code, Questions } from "./cards"
@@ -263,7 +265,7 @@ function useSeconds(on: boolean): number {
 /** Folded once the thinking is over; open while it runs, until the reader chooses. */
 function Thinking({ text, seconds, running = false }: { text: string; seconds?: number; running?: boolean }) {
   const [choice, setChoice] = useState<boolean | null>(null), box = useRef<HTMLDivElement>(null)
-  const open = choice ?? running, so = useSeconds(running)
+  const open = choice ?? running, so = useSeconds(running), { calls, rest } = useLookedUp(text)
   useLayoutEffect(() => {
     const el = box.current
     if (!running || !el) return
@@ -278,14 +280,16 @@ function Thinking({ text, seconds, running = false }: { text: string; seconds?: 
         <IconChevronRight aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
       </button>
       <Fold open={open} className="pl-6">
-        <div ref={box} className={cn("mt-1 border-l border-line pl-4 text-base text-fg-2", running && "max-h-40 overflow-y-auto")}><Markdown text={text} writing={running} /></div>
+        <div ref={box} className={cn("mt-1 border-l border-line pl-4 text-base text-fg-2", running && "max-h-40 overflow-y-auto")}><Markdown text={rest} writing={running} /></div>
       </Fold>
+      <LookedUpList calls={calls} className="mt-1 mb-2 pl-6" />
     </div>
   )
 }
 
 function toolIcon(name: string) {
   if (name.startsWith("web_")) return <IconWorld />
+  if (name === "search_knowledge") return <IconSearch />
   if (name.includes("note")) return <IconNotebook />
   if (name.includes("skill")) return <IconBrain />
   if (name.startsWith("tool_")) return <IconTool />
@@ -298,8 +302,9 @@ const pretty = (json: string) => {
 }
 
 
-/** The pages a search found, or the one that was read. Titles are a stranger's: plain text. */
+/** The pages or passages a search found, or the page that was read. Titles are a stranger's: plain text. */
 function Pages({ name, result }: { name: string; result: Obj }) {
+  if (name === "search_knowledge") return <PassageLines className="pl-6" passages={(Array.isArray(result.passages) ? result.passages.filter(isObj) : []).map((p) => ({ heading: String(p.heading || p.title || ""), link: String(p.link ?? ""), source: String(p.source_name ?? ""), date: String(p.date ?? ""), text: plain(unheaded(String(p.text ?? ""), String(p.heading || p.title || ""))) }))} />
   const pages = (name === "web_search" && Array.isArray(result.results) ? result.results.filter(isObj) : name === "web_fetch" ? [result] : []).filter((p) => /^https?:\/\//i.test(String(p.url)))
   if (!pages.length) return null
   return (

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router"
-import { IconArrowDown, IconArrowLeft, IconArrowUp, IconBook2, IconCopyPlus, IconGridDots, IconId, IconMessage2, IconNote, IconPlus, IconSparkles, IconStack2, IconTool, IconTrash, IconX } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowLeft, IconArrowUp, IconBook2, IconBooks, IconCopyPlus, IconGridDots, IconId, IconMessage2, IconNote, IconPlus, IconSparkles, IconStack2, IconTool, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
@@ -17,7 +17,9 @@ import { PartTabs, type Part } from "@/components/ui/part-tabs"
 import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
 import { namesOf, valueOf } from "@/features/thinking/domain"
-import { isOn, type Tool } from "@/features/tools/domain"
+import { withEdits, type PackEdits, type PacksData } from "@/features/knowledge/packData"
+import { isByKnowledge, isOn, type Tool } from "@/features/tools/domain"
+import { AliasKnowledge } from "./AliasKnowledge"
 import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
 import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
@@ -51,8 +53,8 @@ const toList = <Link to="/models" className="inline-flex items-center gap-1 roun
 /** Beside the title: copy the id, and the way back. */
 const heading = (name: string) => <span className="flex items-center gap-3"><CopyButton text={name} label="Copy model id" className="-ml-2.5" />{toList}</span>
 
-export function AliasEditor({ name, data, adapters, skills, tools, onSaved, canGenerate }: EditorProps) {
-  const isNew = name === "new", [params] = useSearchParams(), location = useLocation()
+export function AliasEditor({ name, data, adapters, skills, tools: all, onSaved, canGenerate }: EditorProps) {
+  const isNew = name === "new", [params] = useSearchParams(), location = useLocation(), tools = all && all.filter((t) => !isByKnowledge(t))
   const polled = data.aliases.find((a) => a.name === name)
   // What a save answered, until the next poll has it too.
   const [just, setJust] = useState<{ row: AliasRow; before: string } | null>(null), stamp = JSON.stringify(polled)
@@ -88,6 +90,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
     ["Skills", row.skills.map((s) => (typeof s === "string" ? s : `${s.id}${s.force ? " (always loaded)" : ""}`)).join(", ")],
     ["Notes", row.notes === false ? "Not used" : row.note_space ? `Its own: ${row.note_space}` : ""],
+    ["Looks things up in", row.knowledge?.join(", ")],
     [Array.isArray(lead) ? "Thinking templates" : "Thinking template", Array.isArray(lead) ? `One picked for each message, or none: ${lead.join(", ")}` : lead],
     ["Tools", changedTools(tools, row.tools)],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
@@ -143,7 +146,9 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
 }) {
   const navigate = useNavigate()
   const defaults = defaultStrengths(adapters)
-  const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, dirty = !!edited && !sameDraft(edited, saved, defaults)
+  const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, typed = !!edited && !sameDraft(edited, saved, defaults)
+  // the packs of an alias are kept by the engine, not in the alias: they are saved after it
+  const [packs, setPacks] = useState<PackEdits>({}), dirty = typed || Object.keys(packs).length > 0
   const set = (patch: Partial<Draft>) => setEdited((d) => ({ ...(d ?? saved), ...patch }))
   const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false), [generate, setGenerate] = useState(false)
   // What it said of an earlier draft is not said of this one.
@@ -161,6 +166,11 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     return () => window.removeEventListener("beforeunload", warn)
   }, [dirty])
 
+  /** Why not, or "". The changes are made to the packs it has at that moment. */
+  const savePacks = async (alias: string): Promise<string> => {
+    if (!Object.keys(packs).length) return ""
+    try { await api.packs.setAlias(alias, withEdits((await api.packs.list()) as PacksData, alias, packs)); setPacks({}); return "" } catch (x) { return errorText(x) }
+  }
   const canSave = !busy && !unnamed && errors.length === 0 && (isNew || dirty)
   const save = async (e: FormEvent) => {
     e.preventDefault()
@@ -168,11 +178,12 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     setBusy(true); setDone(false); setFailed("")
     try {
       const body = draftBody(draft, defaults)
-      const got = isNew ? await api.lora.createAlias(body) : await api.lora.updateAlias(row!.name, body)
-      const next = got.alias as AliasRow | undefined
-      toast(isNew ? `Created ${body.name}` : `Saved ${body.name}`)
+      const got = isNew ? await api.lora.createAlias(body) : typed ? await api.lora.updateAlias(row!.name, body) : {}
+      const next = got.alias as AliasRow | undefined, refused = await savePacks(body.name)
+      if (refused) toast(`The packs of ${body.name} are not saved: ${refused}`, { tone: "err" })
+      else toast(isNew ? `Created ${body.name}` : `Saved ${body.name}`)
       onSaved(next)
-      setEdited(null); setDone(true)
+      setEdited(null); setDone(!refused)
       if (isNew) { leaving.current = true; void navigate(`/models/aliases/${encodeURIComponent(body.name)}`, { replace: true, state: { row: next } }) }
     } catch (x) {
       setFailed(errorText(x))
@@ -191,7 +202,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
       setFailed(errorText(x))
     }
   }
-  const [part, setPart] = useState<PartId>("basics")
+  const [params] = useSearchParams(), knows = data.aliases.some((a) => a.knowledge !== undefined), [chosen, setPart] = useState<PartId>(params.get("part") === "knowledge" ? "knowledge" : "basics"), part = chosen === "knowledge" && !knows ? "basics" : chosen
   const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = Number(draft.defaults.adaptive_k ?? 0)
   const missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2
   const count = (n: number) => (n ? int(n) : undefined)
@@ -201,9 +212,10 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     { value: "adapters", label: "Adapters", icon: <IconStack2 />, state: count(draft.adapters.length) },
     { value: "instructions", label: "Instructions", icon: <IconMessage2 /> },
     { value: "skills", label: "Skills", icon: <IconBook2 />, state: count(draft.skills.length) },
+    ...(knows ? [{ value: "knowledge", label: "Knowledge", icon: <IconBooks />, state: count(draft.knowledge?.length ?? 0) }] : []),
     { value: "notes", label: "Notes", icon: <IconNote />, state: draft.notes ? undefined : "off" },
     ...(tools === null ? [] : [{ value: "tools", label: "Tools", icon: <IconTool />, state: count(changedCount(tools, toolsOf(tools, draft))) }]),
-  ] as Part<PartId>[]).map((p) => ({ ...p, changed: changed.has(p.value), bad: errors.some((m) => sectionOf(m) === p.value) }))
+  ] as Part<PartId>[]).map((p) => ({ ...p, changed: changed.has(p.value) || (p.value === "knowledge" && !isNew && Object.keys(packs).length > 0), bad: errors.some((m) => sectionOf(m) === p.value) }))
   const elsewhere = parts.filter((p) => p.bad)
   const arena = data.arena?.map((a) => `card ${a.dev} ${a.total_mib} MiB`).join(", ")
 
@@ -355,6 +367,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
             <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
           </> : null}
 
+          {part === "knowledge" ? <AliasKnowledge alias={row?.name ?? ""} look={draft.knowledge ?? []} setLook={(knowledge) => set({ knowledge })} edits={packs} setEdits={setPacks}><Messages {...messages} section="knowledge" /></AliasKnowledge> : null}
+
           {part === "notes" ? <Panel title="Notes" note="What it remembers between chats">
             <div className="mb-5"><Explained art={<NotesArt on={draft.notes} own={!!draft.note_space?.trim()} />}>{!draft.notes ? "It remembers nothing between chats." : draft.note_space?.trim() ? "It reads and writes notes of its own, which other aliases do not see." : "It reads and writes the notes that all aliases share."}</Explained></div>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -389,7 +403,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 : <p className="text-fg-3">{!check ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}
               <Messages {...messages} section="other" />
             </div>
-            {dirty && !isNew ? <Button variant="ghost" onClick={() => { setEdited(null); setFailed("") }}>Discard changes</Button> : null}
+            {dirty && !isNew ? <Button variant="ghost" onClick={() => { setEdited(null); setPacks({}); setFailed("") }}>Discard changes</Button> : null}
             <Button type="submit" variant="primary" disabled={!canSave}>{busy ? "Saving…" : isNew ? "Create alias" : "Save alias"}</Button>
           </div>
         </form>

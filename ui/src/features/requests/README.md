@@ -22,5 +22,6 @@ What the engine was asked and what it answered: the list of recent requests and 
   "Show older". A request opened later shows what it showed when it ended: the engine's own account of it (`engine`: finish reason, mode, slot, drafts, experts) and the
   time of each stage (`wrote_s`: when the answer began) are kept with it. Files in a request are not kept, only a note such as "[image/png, 120 KB]". "Clear list" deletes them all.
 - While it runs the server shows 131,072 characters of a request; the conversation is shown up to the cut and says so.
+- What the model looked up in its knowledge stands in the thinking; it is taken out of the text and shown under it as questions and passages (`features/knowledge/LookedUp.tsx`).
 - `thinking_template` of a record: the row says "led by NAME" (with several to pick from "picked NAME by itself (0.87)" or "picked none", and the conversation the odds, the time of the decision and why there is none), the conversation shows the tokens of each phase against its budget, and how many headings were put in or put off.
 - Tests: `__tests__/`, run with `bash scripts/test-ram.sh 512 45 <file>`.

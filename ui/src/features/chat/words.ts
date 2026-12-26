@@ -108,6 +108,8 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "set_training_beside_chats": return ["Waiting to change the settings for training", "change the settings for training", "Changed the settings for training"]
     case "list_knowledge": return ["Looking up knowledge sources", "look up knowledge sources", `Looked up ${count(r.sources, "knowledge source")}`]
     case "add_knowledge_source": return ["Adding a knowledge source", `add ${String(a.link ?? "a source")}`, `Added ${String(r.name ?? a.link)}${r.pages ? ` with ${count(r.pages, r.dataset ? "row" : "page")}` : ", still being read"}`]
+    case "search_knowledge": return [`Searching the knowledge sources for “${query}”`, "search the knowledge sources", `Searched the knowledge sources for “${query}”, found ${count(r.passages, "passage")}`]
+    case "set_alias_knowledge": return ["Waiting to change what an alias looks things up in", `change what ${String(a.alias ?? "")} looks things up in`, `Changed what ${String(a.alias ?? "")} looks things up in`]
     case "check_knowledge_source": return ["Asking for a check", `check ${id}`, `Asked to read ${String(r.name ?? id)} again`]
     case "ask_user": return ["Asking you", "ask you", r.skipped ? "Asked you, no answer" : `Asked you ${count(a.questions, "question")}`]
     case "ask_advisor": return ["Asking the advisor", "ask the advisor", `The advisor says: ${r.verdict === "go" ? "start as it is" : r.verdict === "stop" ? "do not start this" : "change something first"}`]

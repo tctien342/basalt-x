@@ -24,6 +24,8 @@ export interface AliasRow {
   notes?: boolean
   /** The notes it has for itself and the other aliases with the same name; empty for the shared ones. */
   note_space?: string
+  /** The sources it looks things up in; absent on an older server. */
+  knowledge?: string[]
   /** The server's tools it has other than by default; absent on an older server. */
   tools?: AliasTools
   status: string
@@ -186,6 +188,8 @@ export interface Draft {
   tools?: AliasTools
   /** Likewise. */
   note_space?: string
+  /** Likewise. The packs are not here: they are saved apart (`/v1/ple`). */
+  knowledge?: string[]
 }
 
 export function draftOf(a?: AliasRow): Draft {
@@ -194,7 +198,7 @@ export function draftOf(a?: AliasRow): Draft {
     status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped, notes: a?.notes !== false,
     adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) }, defaults: { ...(a?.defaults ?? {}) },
     skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
-    ...(a?.tools ? { tools: a.tools } : {}), ...(a?.note_space !== undefined ? { note_space: a.note_space } : {}),
+    ...(a?.tools ? { tools: a.tools } : {}), ...(a?.note_space !== undefined ? { note_space: a.note_space } : {}), ...(a?.knowledge ? { knowledge: [...a.knowledge] } : {}),
   }
 }
 
@@ -222,13 +226,14 @@ export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
     status: d.status, looped: d.status === "live" && d.looped, notes: d.notes, ...(d.note_space !== undefined ? { note_space: d.note_space.trim().toLowerCase() } : {}),
     adapters: d.adapters, weights, defaults: d.defaults,
     skills: d.skills.map((s) => (s.force ? { id: s.id, force: true } : s.id)),
+    ...(d.knowledge ? { knowledge: [...d.knowledge].sort() } : {}),
     // in one order, so that a switch turned there and back is no change
     ...(d.tools ? { tools: Object.fromEntries(Object.entries(d.tools).sort(([a], [b]) => (a < b ? -1 : 1))) } : {}),
   }
 }
 export const sameDraft = (a: Draft, b: Draft, defaults?: Record<string, number>): boolean => JSON.stringify(draftBody(a, defaults)) === JSON.stringify(draftBody(b, defaults))
 
-export type Section = "basics" | "model" | "adapters" | "instructions" | "skills" | "notes" | "tools" | "other"
+export type Section = "basics" | "model" | "adapters" | "instructions" | "skills" | "knowledge" | "notes" | "tools" | "other"
 
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
@@ -238,13 +243,14 @@ export function sectionOf(message: string): Section {
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"
   if (message.startsWith("skills")) return "skills"
+  if (message.startsWith("knowledge")) return "knowledge"
   if (message.startsWith("tools")) return "tools"
   return "other"
 }
 
 const FIELDS: Record<Exclude<Section, "other">, readonly string[]> = {
   basics: ["name", "display", "purpose", "about", "status"], model: ["defaults", "looped"], adapters: ["adapters", "weights"],
-  instructions: ["instructions"], skills: ["skills"], notes: ["notes", "note_space"], tools: ["tools"],
+  instructions: ["instructions"], skills: ["skills"], knowledge: ["knowledge"], notes: ["notes", "note_space"], tools: ["tools"],
 }
 /** The parts of the form that a save would change. */
 export function changedSections(a: Draft, b: Draft, defaults?: Record<string, number>): Set<Section> {

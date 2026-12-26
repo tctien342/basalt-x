@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { Link } from "react-router"
 
 import { api } from "@/api/client"
 import { Status } from "@/components/ui/badge"
@@ -6,9 +7,11 @@ import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
+import type { AliasRow } from "@/features/models/domain"
+import { canLookUp } from "./lookUp"
 import { stateText, type Overview, type Source, type SourceDetail } from "./domain"
 
-const busy = (s: Source) => s.state !== "idle" || !!s.writing
+const busy = (s: Source) => s.state !== "idle" || !!s.writing || s.index?.state === "building"
 let reading = false         // several readers of one feed: the cadence follows its last answer
 
 export function useOverview() {
@@ -17,6 +20,13 @@ export function useOverview() {
     reading = got.sources.some(busy)
     return got
   }, { intervalMs: () => (reading ? 1500 : 10_000) })
+}
+
+/** Whether this server can look things up in its sources; told by the aliases too, as there may be no source yet. */
+export function useLookUp(): boolean {
+  const { data } = useOverview()
+  const names = usePoll("models-aliases", async () => (await api.lora.aliases()) as unknown as { aliases: AliasRow[] }, { intervalMs: 10_000 })
+  return !!data?.sources.some(canLookUp) || !!names.data?.aliases.some((a) => a.knowledge !== undefined)
 }
 
 export function useSource(id: string) {
@@ -52,6 +62,12 @@ export function useDo(refresh: () => void) {
   }
   return { run, busy }
 }
+
+/** Names of aliases, each leading to its Knowledge tab. */
+export const Aliases = ({ names }: { names: string[] }) => names.map((a, i) => <span key={a}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(a)}?part=knowledge`} className="rounded-sm underline underline-offset-3 [overflow-wrap:anywhere]">{a}</Link></span>)
+
+/** A reason of the server as a sentence. */
+export const sentence = (text: string): string => `${text[0].toUpperCase()}${text.slice(1).replace(/[.\s]+$/, "")}.`
 
 /** The words that wake a pack: it finds a fact by the name of what the fact is about. */
 export function Names({ names }: { names?: string[] }) {

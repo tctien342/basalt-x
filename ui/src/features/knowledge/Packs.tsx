@@ -153,15 +153,19 @@ function ImportDialog({ onClose, refresh }: { onClose(): void; refresh(): void }
   )
 }
 
+export const ShowPack = ({ id }: { id: string }) => <Link to={`/models/knowledge?pack=${encodeURIComponent(id)}`} className="text-sm underline underline-offset-3">Show pack</Link>
+
 /** On a source's page: the pack that was made from it. */
 export function PackOf({ source }: { source: string }) {
   const { data } = usePacks(), found = packFrom(data?.packs, source)
-  if (!data || !found) return null
-  const [id, pack] = found, last = pack.versions?.at(-1), newer = last && last.version !== pack.version ? last : null
+  return data && found ? <Panel title="Pack" actions={<ShowPack id={found[0]} />}><PackLines found={found} data={data} /></Panel> : null
+}
+export function PackLines({ found: [id, pack], data }: { found: [string, Pack]; data: PacksData }) {
+  const last = pack.versions?.at(-1), newer = last && last.version !== pack.version ? last : null
   return (
-    <Panel title="Pack" actions={<Link to={`/models/knowledge?pack=${encodeURIComponent(id)}`} className="text-sm underline underline-offset-3">Show pack</Link>}>
+    <>
       <p className="num text-sm text-pretty">Version {pack.version} is in use{pack.origin?.version ? `, made from version ${pack.origin.version} of this source` : ""}. {onFor(pack).length ? `On for ${onFor(pack).join(", ")}.` : `${packName(data.packs, id)} is on for no alias.`}</p>
       {newer ? <p className="mt-1 text-sm text-pretty">Version {newer.version} is ready, not in use yet: take it under Show pack.</p> : null}
-    </Panel>
+    </>
   )
 }

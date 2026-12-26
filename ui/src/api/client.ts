@@ -264,6 +264,10 @@ export interface Api {
     /** 100 facts of one state, from the `start`th. */
     facts(id: string, state: string, start: number): Promise<unknown>
     upload(id: string, file: File): Promise<unknown>
+    /** The passages for a question, best first; without `sources` from all of them. */
+    search(body: { query: string; sources?: string[]; limit?: number }, signal?: AbortSignal): Promise<unknown>
+    /** One passage, with `around` others of its page on each side. */
+    passage(id: string, around: number): Promise<unknown>
   }
 
   scripts: {
@@ -591,6 +595,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
       act: (id, verb, body) => post(url.knowledge.act(id, verb), body),
       facts: (id, state, start) => get(url.knowledge.facts(id, state, start)),
       upload: (id, file) => request(url.knowledge.upload(id, file.name), { method: "POST", file }),
+      search: (body, signal) => request(url.knowledge.search(), { method: "POST", body, signal }),
+      passage: (id, around) => get(url.knowledge.passage(id, around)),
     },
 
     scripts: {

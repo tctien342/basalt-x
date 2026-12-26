@@ -38,8 +38,8 @@ export function written(text: string, loose = false): string[] {
   })
 }
 
-/** Tools whose results hold what strangers wrote: search results, pages, model cards, the rows of a dataset. */
-export const STRANGERS: ReadonlySet<string> = new Set(["web_search", "web_fetch", "find_library", "ask_advisor", "search_loras", "inspect_lora", "search_datasets", "inspect_dataset", "create_training_set", "read_training_job", "search_skills", "add_skill", "script_read", "script_try", "tool_read", "tool_try"])
+/** Tools whose results hold what strangers wrote: search results, pages, model cards, the rows of a dataset, the passages of a documentation site. */
+export const STRANGERS: ReadonlySet<string> = new Set(["web_search", "web_fetch", "find_library", "ask_advisor", "search_loras", "inspect_lora", "search_datasets", "inspect_dataset", "create_training_set", "read_training_job", "search_skills", "add_skill", "search_knowledge", "script_read", "script_try", "tool_read", "tool_try"])
 
 /** The server's or the page's own refusal (tools.ts, NOT_READ): nothing of the site is in it. */
 const unread = (content: string) => { try { const got = JSON.parse(content); return typeof got?.error === "string" && got.note === NOT_READ } catch { return false } }

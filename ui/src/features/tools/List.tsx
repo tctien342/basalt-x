@@ -14,7 +14,7 @@ import { errorText } from "@/features/models/domain"
 import { Clamp } from "@/features/models/bits"
 import { KindBadge, LastRunLine } from "./bits"
 import { DeleteTool } from "./DeleteTool"
-import { isOwn, switchBody, type LastRun, type Tool } from "./domain"
+import { isByKnowledge, isOwn, switchBody, type LastRun, type Tool } from "./domain"
 import { useRuns } from "./feed"
 import { HistorySheet } from "./History"
 
@@ -85,11 +85,13 @@ function Card({ t, last, busy, flip, remove, history }: { t: Tool; last?: LastRu
       {t.leaves ? <p className="text-sm text-pretty text-warn">Sends text to a server outside your network.</p> : null}
       {t.available ? null : <p className="text-sm text-pretty text-warn">Not available: {t.why ?? "the server does not say why"}</p>}
       <div className="mt-auto flex flex-col gap-2 pt-2">
+        {isByKnowledge(t) ? <p className="text-sm text-pretty text-fg-2">Choose the sets under Knowledge in the <Link to="/models" className="rounded-sm underline underline-offset-3 hover:text-fg">alias</Link>.</p> : <>
         <label className="flex items-center justify-between gap-3">{t.enabled ? "Switched on" : "Switched off for every alias"}<Switch label={`${name}: switched on`} checked={t.enabled} disabled={busy} onCheckedChange={(enabled) => flip({ enabled })} /></label>
         <label className={cn("flex items-center justify-between gap-3", !t.enabled && "text-fg-3")}>On by default for aliases<Switch label={`${name}: on by default for aliases`} checked={t.default} disabled={busy || !t.enabled} onCheckedChange={(on) => flip({ default: on })} /></label>
+        </>}
       </div>
       <div className="border-t border-line pt-2 text-sm text-fg-3">
-        <Users names={t.aliases} />
+        <Users names={t.aliases} part={isByKnowledge(t) ? "?part=knowledge" : ""} />
         <p className="num mt-1"><LastRunLine last={last} none={own ? "Not run yet" : "No run lately"} /></p>
       </div>
     </Panel>
@@ -97,12 +99,12 @@ function Card({ t, last, busy, flip, remove, history }: { t: Tool; last?: LastRu
 }
 
 /** Three names, and the others on demand: a tool that is on by default is in every alias. */
-function Users({ names }: { names: string[] }) {
+function Users({ names, part }: { names: string[]; part: string }) {
   const [all, setAll] = useState(false), shown = all ? names : names.slice(0, 3)
   if (!names.length) return <p className="flex min-h-7 items-center">On in no alias</p>
   return (
     <p className="flex flex-wrap items-center gap-1"><span className="mr-1">On in</span>
-      {shown.map((a) => <Link key={a} to={`/models/aliases/${encodeURIComponent(a)}`} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{a}</Link>)}
+      {shown.map((a) => <Link key={a} to={`/models/aliases/${encodeURIComponent(a)}${part}`} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{a}</Link>)}
       {names.length > 3 ? <Button size="sm" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Fewer" : `${names.length - 3} more`}</Button> : null}
     </p>
   )

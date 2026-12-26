@@ -156,3 +156,15 @@ test("the chat shows what was searched and read, as links", () => {
   cleanup()     // an empty chat shows the engine, which is not here
   open().restore([])
 })
+
+test("the chat shows passages as a list, those of its own search and those that the model looked up while it thought", () => {
+  const found = { passages: [{ source: "gdb", source_name: "GDB", title: "W", heading: "Set **Watchpoints**", link: "https://g.example/w", date: "2026-12-24", text: "Stops **at once**." }], notice: "data" }
+  const thought = "Hm.\n\n**📚 Knowledge** · 1 passage · 3 ms\nSearched “x” in Ours\n1. Our page · Ours\n   > Text of ours\n\nSo."
+  open().restore([{ role: "user", content: "q" }, ...answered("search_knowledge", found).map((m) => (m.tool_calls ? { ...m, tool_calls: m.tool_calls.map((c) => ({ ...c, type: "function", function: { ...c.function, arguments: "{}" } })) } : m)), { role: "assistant", content: "Done", reasoning_content: thought }] as never)
+  render(<TooltipProvider><Conversation /></TooltipProvider>)
+  expect(screen.getByRole("link", { name: "Set **Watchpoints**" }).getAttribute("href")).toBe("https://g.example/w")
+  expect(screen.getByText("Stops at once.")).toBeTruthy()
+  expect(screen.getByText("Looked up “x” in Ours: 1 passage")).toBeTruthy()
+  expect(screen.getByText("Our page")).toBeTruthy()
+  expect(screen.queryByText(/📚/)).toBeNull()
+})

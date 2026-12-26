@@ -6,7 +6,7 @@ Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?
 - `index.tsx`: the page, its three views and the polls (aliases and skills 10 s, adapters 5 s, 1 s during an operation).
 - `domain.ts`: types and rules without React (grouping, the alias form, server message sections, adapter states, add form).
 - `AutoAlias.tsx`: "Auto generate" (the dialog on the new-alias form and the strip that follows the server's job, polled by `index.tsx`: Open, Make live, Discard).
-- `AliasEditor` has a tab for each part (`PartTabs` in `components/ui`): General, Model, Adapters, Instructions, Skills, Notes, Tools. One draft and one save bar for all; a tab shows a dot for a change and a red one for a problem (`sectionOf`, `changedSections`).
+- `AliasEditor` has a tab for each part (`PartTabs` in `components/ui`): General, Model, Adapters, Instructions, Skills, Knowledge, Notes, Tools (`?part=knowledge` opens that one). One draft and one save bar for all; a tab shows a dot for a change and a red one for a problem (`sectionOf`, `changedSections`).
   `Art.tsx`: over each part a small picture that draws its present settings; it moves with the `art-*` classes of `motion.css` and is right standing still.
 - `AliasList`, `AliasEditor`, `TryIt`, `Adapters`, `Skills`: the views. The lists are plates: an alias shows what it is made of as a stack (`Mix.tsx`) in the colour of the slot it works in, an adapter its size at 16 and 8 bits on one scale and who uses it, over them the room set aside on the card; a skill its files by size. `use.ts` finds what an alias does now and when it was last asked in the engine's frame. `Strength.tsx` is the one strength control; `TableBits.tsx` the 16/8-bit choice (the adapter's dialog, which follows the conversion, and the add form's control); `stream.ts` reads
   one test reply; `bits.tsx` has copy, Markdown, `Clamp` (a long description in a list: two lines, "More" shows the rest), the adapter status write and the offer to mark an alias's testing adapters live.
@@ -24,6 +24,8 @@ the size of an attached skill (`tokens` of `/v1/skills`) stands beside its "alwa
 
 `AliasTools.tsx`: a switch for each of the server's own tools (`/v1/tools`). The alias's field `tools` holds only what differs from the default; it is sent only when the server knows it, and the section is hidden on a server without tools.
 The tool "Notes" and "Uses the notes" are one switch to the server, so turning either turns both (`toolsOf`, `withTools`).
+
+`AliasKnowledge.tsx`: each set with two switches, "Look up" (`knowledge` of the alias) and "Pack" with its strength (`/v1/ple`, the engine's). One save does both: the alias first, then the packs, put onto what the alias has at that moment; when only the packs fail, their changes stay unsaved in the form. Hidden on a server whose aliases have no `knowledge`. Its tool `internal_search_knowledge` follows from the list, so it is not among the tools.
 
 Marking an adapter live asks one question when it has a testing alias of its own (one naming no other lora adapter): make that alias live too, ticked when there is exactly one. The chat tool `set_lora` answers with `testing_aliases`.
 

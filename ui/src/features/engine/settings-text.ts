@@ -6,7 +6,7 @@
 import type { SettingValue } from "@/api/types"
 import { MEASURED, type Measured } from "./settings-measured"
 
-export type GroupId = "speed" | "reading" | "writing" | "conversations" | "adapters" | "notes" | "helper" | "access" | "cards"
+export type GroupId = "speed" | "reading" | "writing" | "conversations" | "adapters" | "notes" | "knowledge" | "helper" | "access" | "cards"
 
 export interface SettingText {
   group: GroupId
@@ -376,6 +376,20 @@ const WORDS: Record<string, SettingText> = {
     cost: "Work buffers in graphics memory.", when: "When long notes are not found by what they say. The engine takes 16 to 1,024.", own: "256 tokens", unit: "tokens",
   },
 
+  /* ---- knowledge ---- */
+  "knowledge-candidates": {
+    group: "knowledge", label: "Passages compared", line: "How many passages a search hands to the model that puts them in order, best first.",
+    more: "A passage that the search itself ranked low can still come first. Every one takes reading time in each search.",
+    less: "The search answers sooner. With no more than are given to the model, nothing is put in order again.",
+    cost: "Reading time in every search, beside the replies that run.", when: "Raise it when the right passage is in the source and is not found; lower it when searches take too long. Try it with a search on the Knowledge page.",
+  },
+  "knowledge-passages": {
+    group: "knowledge", label: "Passages given to the model", line: "How many of them the model then reads for its answer.",
+    more: "The answer is more likely among them. They take room in the conversation, and the model reads longer before it goes on.",
+    less: "Shorter prompts and a sooner answer, but what was asked may be missing.",
+    cost: "Room in the conversation and reading time, for every search.", when: "Raise it when answers miss what the source says elsewhere. A request that names its own number keeps it.",
+  },
+
   /* ---- model and cards ---- */
   gpu: {
     group: "cards", label: "Graphics cards used", line: "The cards the engine runs on, by number. The first one is the main card.",
@@ -418,11 +432,15 @@ export const GROUPS: { id: GroupId; title: string; line: string; words?: string;
   { id: "conversations", title: "Conversations and memory", line: "How many, how long, and where they wait for their next message.", state: (v) => join(v("conversation-cache-mib") && `${v("conversation-cache-mib")} RAM`, v("conversation-cache-disk-mib") && `${v("conversation-cache-disk-mib")} disk`, v("conversation-cache-slots") && `${v("conversation-cache-slots")} kept`, v("max-running") && `${v("max-running")} at the same time`) },
   { id: "adapters", title: "Adapters (LoRA)", line: "When adapters load and leave, and the memory they get.", state: (v) => join(v("lora-idle-s") && (v("lora-idle-s") === "Never" ? "idle ones stay loaded" : `idle ones leave after ${v("lora-idle-s")}`)) },
   { id: "notes", title: "Notes", line: "When the notes are tidied up, and their search index.", state: (v) => join(v("notes-dream-start") && `tidied up between ${v("notes-dream-start")} and ${v("notes-dream-end")}`) },
+  { id: "knowledge", title: "Knowledge", line: "What a search in the knowledge sources compares, and what the model gets of it.", words: "look up rerank reranker top-k select-k", state: (v) => {
+    const [all, kept] = [v("knowledge-candidates"), v("knowledge-passages")].map((x) => parseInt(x ?? "", 10))
+    return all && kept ? (all > kept ? `best ${kept} of ${all} compared` : `the first ${all} found, not compared`).replace(/^./, (c) => c.toUpperCase()) : ""
+  } },
   { id: "helper", title: "Helper model and jobs", line: "A second model, and who does which small job.", words: "helper model second jobs curator gate datasets questions alias token address" },
   { id: "access", title: "Access", line: "The tokens for downloads from Hugging Face and GitHub, and the web search of the chat.", words: "web search internet address source router hugging face github token hf gated private download secret limit" },
   { id: "cards", title: "Model and cards", line: "What runs, on which hardware. All of it is fixed at the start.", words: "version commit driver address processor pcie quantisation hardware disk" },
 ]
 /** The group of a field this console has no words for, by the server's own group. */
-export const GROUP_OF: Record<string, GroupId> = { cpu: "cards", draft: "writing", thinking: "writing", prompt: "reading", cache: "conversations", lora: "adapters", notes: "notes" }
+export const GROUP_OF: Record<string, GroupId> = { cpu: "cards", draft: "writing", thinking: "writing", prompt: "reading", cache: "conversations", lora: "adapters", notes: "notes", knowledge: "knowledge" }
 
 const join = (...parts: (string | undefined | "")[]): string => parts.filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())
