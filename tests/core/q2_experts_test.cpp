@@ -3,9 +3,9 @@
 //
 // After every step each copy that `find` answers must have its expert's bytes, also through a `Q2Read` that is open over a resize and while a round of
 // the loader is out; places that go give their RAM back; a size the free RAM does not allow is refused and changes nothing.
-#include "basalt/core/expert_source.hpp"
+#include "q2_toy_model.hpp"
+
 #include "basalt/core/q2_experts.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -31,54 +31,7 @@ void check(bool ok, const std::string& what) {
     if (!ok) ++g_fail;
 }
 
-constexpr int64_t kLayers = 4, kExperts = 256, kEmbd = 640, kFf = 320, kAll = kLayers * kExperts;
-constexpr size_t kGu = kEmbd / 64 * 18 * kFf, kDown = kFf / 64 * 18 * kEmbd, kBytes = 2 * kGu + kDown;
-double gib(int64_t places) { return ((double) places + 0.5) * (double) kBytes / 1073741824.0; }
-
-// the pack: the same experts as the file's, in blobs of gate, up and down
-struct Pack : basalt::core::ExpertSource {
-    std::vector<uint8_t> all = std::vector<uint8_t>((size_t) kAll * kBytes);
-    const uint8_t* at(int64_t k) const { return all.data() + (size_t) k * kBytes; }
-    const uint8_t* blob(int64_t l, int64_t e) override { return at(l * kExperts + e); }
-    const uint8_t* resident_blob(int64_t l, int64_t e) const override { return at(l * kExperts + e); }
-};
-
-template <class T> void put(std::vector<uint8_t>& b, T v) { b.insert(b.end(), (const uint8_t*) &v, (const uint8_t*) &v + sizeof v); }
-
-void write_model(const std::string& path, Pack& pack) {
-    std::mt19937_64 rng(11);
-    for (size_t i = 0; i < pack.all.size(); i += 18) {
-        const uint16_t scale = 0x3000;
-        const uint64_t codes[2] = {rng(), rng()};
-        std::memcpy(&pack.all[i], &scale, 2);
-        std::memcpy(&pack.all[i + 2], codes, 16);
-    }
-    std::vector<uint8_t> b;
-    put<uint32_t>(b, 0x46554747u); put<uint32_t>(b, 3); put<uint64_t>(b, (uint64_t) kLayers * 3); put<uint64_t>(b, 0);
-    uint64_t off = 0;
-    const auto padded = [](uint64_t n) { return (n + 31) / 32 * 32; };
-    for (int64_t l = 0; l < kLayers; ++l)
-        for (int p = 0; p < 3; ++p) {
-            const std::string name = "blk." + std::to_string(l) + ".ffn_" + (p == 0 ? "gate" : p == 1 ? "up" : "down") + "_exps.weight";
-            put<uint64_t>(b, name.size());
-            b.insert(b.end(), name.begin(), name.end());
-            put<uint32_t>(b, 3);
-            put<uint64_t>(b, (uint64_t) (p < 2 ? kEmbd : kFf)); put<uint64_t>(b, (uint64_t) (p < 2 ? kFf : kEmbd)); put<uint64_t>(b, (uint64_t) kExperts);
-            put<uint32_t>(b, 42);
-            put<uint64_t>(b, off);
-            off += padded((p < 2 ? kGu : kDown) * (uint64_t) kExperts);
-        }
-    b.resize(padded(b.size()));
-    std::ofstream out(path, std::ios::binary);
-    out.write((const char*) b.data(), (std::streamsize) b.size());
-    for (int64_t l = 0; l < kLayers; ++l)
-        for (int p = 0; p < 3; ++p) {
-            const size_t n = p < 2 ? kGu : kDown;
-            for (int64_t e = 0; e < kExperts; ++e) out.write((const char*) pack.at(l * kExperts + e) + (size_t) p * kGu, (std::streamsize) n);
-            const std::vector<char> zero(padded(n * (uint64_t) kExperts) - n * (size_t) kExperts, 0);
-            out.write(zero.data(), (std::streamsize) zero.size());
-        }
-}
+using namespace q2_toy;
 
 int64_t rss_anon() {
     std::ifstream in("/proc/self/status");
@@ -132,6 +85,7 @@ struct Rig {
     }
     int64_t held() const { return (int64_t) q->stats().held; }
     int64_t room() const { return (int64_t) q->stats().room; }
+    bool rests() { return until([&] { return !q->stats().moving; }, false); }
 };
 
 void sizes(Pack& pack, const std::string& file, double share) {
@@ -165,7 +119,8 @@ void sizes(Pack& pack, const std::string& file, double share) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     check(r.room() == 704 && r.right(*read) == 600, "also with no window running");
     read.reset();
-    check(r.until([&] { return r.room() == 128 && r.locks.bytes() == 128 * kBytes; }, false), "then it shrinks without a window: 128 places, the parts behind them let go");
+    check(q.stats().moving && r.rests() && r.room() == 128 && r.held() == 128 && r.locks.bytes() == 128 * kBytes && q.stats().linked == 128,
+          "then it shrinks without a window: 128 places, the parts behind them let go; `moving` until then");
     r.window();   // (only a window or a read may look)
     int64_t best = 0;
     for (int64_t k = 0; k < 128; ++k) best += q.find(k / kExperts, k % kExperts) != nullptr;
@@ -197,6 +152,7 @@ void sizes(Pack& pack, const std::string& file, double share) {
     r.avail = Q2Experts::kKeptFree / 2;
     check(q.resize(gib(130)).empty() && r.until([&] { return r.room() == 128; }, true), "less is never refused");
     check(r.locks.ok, "each part was page-locked and let go once");
+    r.want(0, kAll);   // (a want of long ago counts less, by the windows since: how many there were is the machine's speed)
     q.save();
 
     // the next start
@@ -260,9 +216,8 @@ void beside(Pack& pack, const std::string& file, double share) {
 }  // namespace
 
 int main() {
-    std::string layout = "# experts v5: layer gu_type d_type offset blob_bytes (n_expert " + std::to_string(kExperts) + ", total " + std::to_string((uint64_t) kAll * kBytes) + ")\n", err;
-    for (int64_t l = 0; l < kLayers; ++l) layout += std::to_string(l) + " 42 42 " + std::to_string((uint64_t) (l * kExperts) * kBytes) + " " + std::to_string(kBytes) + "\n";
-    if (!basalt::kernels::cpu::expert_layout_load_text(layout, kLayers, kExperts, err, kEmbd, kFf)) { std::printf("the layout: %s\n", err.c_str()); return 1; }
+    std::string err;
+    if (!set_layout(err)) { std::printf("the layout: %s\n", err.c_str()); return 1; }
     const std::string file = std::string(BASALT_TEST_TMPDIR) + "/q2_experts_test.gguf";
     Pack pack;
     write_model(file, pack);
@@ -276,6 +231,8 @@ int main() {
         std::filesystem::resize_file(file, 4096);
         r.want(0, kAll);
         check(ok && r.until([&] { return !r.q->on(); }, true) && r.held() == 0 && r.right(*r.q) == 0 && !r.q->resize(1).empty() && r.q->started(), "a read that fails ends the copies, and their size cannot change");
+        r.q->rest();
+        check(!r.q->stats().moving, "and nothing moves any more");
     }
     std::filesystem::remove(file);
     std::filesystem::remove(file + ".heat");

@@ -240,7 +240,7 @@ bool Q2Experts::open(const Options& o, ExpertSource& pack, std::string& err) {
     for (size_t i = hot.size(); i-- > 0;) first_.push_back(hot[i].second);
     const size_t n = first_.size();
     on_ = started_ = true;
-    nudged_ = true;
+    nudged_ = moving_ = true;
     thread_ = std::thread([this, path = o.path] { run(path); });
     while (freeze_ && on()) {
         { std::lock_guard<std::mutex> l(use_); if (first_.empty() && state_.load() == kIdle) break; }
@@ -253,12 +253,13 @@ bool Q2Experts::open(const Options& o, ExpertSource& pack, std::string& err) {
 
 Q2Experts::Stats Q2Experts::stats() const {
     const auto at = [](const std::atomic<uint64_t>& v) { return v.load(std::memory_order_relaxed); };
+    const bool moving = moving_.load(std::memory_order_acquire);
     return {.missed = at(missed_), .allowed = at(allowed_), .used = at(used_), .loaded = at(loaded_), .loading = at(loading_), .held = at(held_), .room = at(room_),
-            .target = at(wanted_), .linked = (uint64_t) linked_slots_.load(std::memory_order_relaxed), .read_missed = at(read_missed_), .read_used = at(read_used_)};
+            .target = at(wanted_), .linked = (uint64_t) linked_slots_.load(std::memory_order_relaxed), .read_missed = at(read_missed_), .read_used = at(read_used_), .moving = moving};
 }
 
 void Q2Experts::nudge() {
-    { std::lock_guard<std::mutex> l(m_); nudged_ = true; }
+    { std::lock_guard<std::mutex> l(m_); nudged_ = true; if (!ended_) moving_ = true; }
     cv_.notify_all();
 }
 
@@ -556,6 +557,7 @@ void Q2Experts::run(const std::string& path) {
         if (loads.empty()) {
             if (settle_at_rest() || memory_part() || link_part()) continue;
             std::unique_lock<std::mutex> l(m_);
+            if (!nudged_) moving_.store(false, std::memory_order_release);
             cv_.wait(l, [&] { return quit_ || nudged_; });
             nudged_ = false;
             continue;
@@ -566,7 +568,7 @@ void Q2Experts::run(const std::string& path) {
             else if ((ok = read_expert(in, loads[i].key, to, err))) loading_.fetch_sub(1, std::memory_order_relaxed);
             if (std::lock_guard<std::mutex> q(m_); quit_) return;
         }
-        if (!ok) { fail_ = "reading " + path + ": " + err; state_.store(kFailed, std::memory_order_release); settle_at_rest(); return; }
+        if (!ok) { fail_ = "reading " + path + ": " + err; state_.store(kFailed, std::memory_order_release); settle_at_rest(); std::lock_guard<std::mutex> l(m_); ended_ = true; moving_ = false; return; }
         state_.store(kDone, std::memory_order_release);
     }
 }
