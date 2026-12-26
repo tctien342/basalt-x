@@ -286,9 +286,9 @@ class FlashNext:
             self._mine.part = part
         self._hands = [ThreadPoolExecutor(1, initializer=begin, initargs=(i,)) for i in range(len(self.devices))]
 
-    def keep_only(self, table: torch.Tensor) -> None:
-        """The router picks among these experts only: `table`, layers x experts, true = kept."""
-        self.keep = {d: table.to(d) for d in self.devices}
+    def keep_only(self, table: torch.Tensor | None) -> None:
+        """From the next pass on the router picks among these experts only: `table`, layers x experts, true = kept; None: among all."""
+        self.keep = {} if table is None else {d: table.to(d) for d in self.devices}
 
     def close(self) -> None:
         """Every frozen tensor and the experts' memory go; the LoRA is the caller's."""
@@ -649,6 +649,23 @@ class FlashNext:
             return self._each(lambda h, part: self._hc("output_hc", h[unlabelled(part.batch).to(h.device)])[0],
                               hs, self._parts(batch))
 
+    @torch.no_grad()
+    def answers(self, batch: Batch, check=None, ahead: Batch | None = None) -> list:
+        """For each part what the head reads at the positions with a label."""
+        hs = self.forward(batch, check=check, ahead=ahead)
+        return self._each(lambda h, part: self._hc("output_hc", h[(part.batch.labels >= 0).to(h.device)])[0], hs, self._parts(batch))
+
+    @torch.no_grad()
+    def apart(self, full: list, other: list) -> tuple[torch.Tensor, torch.Tensor]:
+        """For each position of two `answers` to one batch: KL(full || other) of the next token, and whether both find the same one likeliest."""
+        def part(a, b):
+            got = [(torch.empty(0), torch.empty(0, dtype=torch.bool))]
+            for i in range(0, len(a), LOSS_CHUNK):
+                p, q = (F.log_softmax(self._mm("output.weight", x[i:i + LOSS_CHUNK]), -1) for x in (a, b))
+                got.append((F.kl_div(q, p, reduction="none", log_target=True).sum(-1).cpu(), (p.argmax(-1) == q.argmax(-1)).cpu()))
+            return tuple(torch.cat(t) for t in zip(*got))
+        return tuple(torch.cat(t) for t in zip(*self._each(part, full, other)))
+
     def losses(self, hs: list, batch: Batch, scale: float | None = None, top: bool = False, base: list | None = None, keep: float = 0.0):
         """(each row's sum of its token losses, for each part the gradient of all rows' losses with respect to hs times `scale` or None, per-token rows
         (nll, best id) with `top`, each row's sum over its held positions (`unlabelled`) of the KL to base's prediction (its direction: `Batch.held`), 0 without `base`). The
@@ -751,8 +768,8 @@ class FlashNext:
     def rehearse(self, rows: int, tokens: int, pieces: int = 1) -> None:
         """The blocks that need the most memory, forward and backward, as a step with `pieces` times `rows` rows of `tokens` on every card runs them: a GDN
         layer, the PLE layer, an attention layer, the experts' block without its experts, and the loss. What PyTorch took for it, it
-        keeps; the LoRA gets nothing."""
-        c = self.cfg
+        keeps; the LoRA gets nothing. A model that trains nothing runs them forward only, and `apart` for the loss."""
+        c, learns = self.cfg, self.lora is not None or self.table is not None
         ids = torch.zeros(rows * pieces * len(self.devices), tokens, dtype=torch.long)
         parts = self._parts(Batch(ids, ids, [tokens] * len(ids)))
         table, _ = self._rows(Batch(ids[:1], ids[:1], [tokens]))
@@ -766,7 +783,10 @@ class FlashNext:
             return [torch.randn((len(part.batch.lengths), tokens, n * c.n_embd), device=part.device) for n in (c.hc, c.hc, 2)]
 
         def first(l, part, h, grad):
-            self._mix(l, h.requires_grad_(), self._cut(l, part, table), {}, part).backward(grad)
+            with torch.set_grad_enabled(learns):
+                y = self._mix(l, h.requires_grad_(learns), self._cut(l, part, table), {}, part)
+            if learns:
+                y.backward(grad)
 
         def after(light):
             torch.autograd.backward(light, [torch.ones_like(t) for t in light])
@@ -774,10 +794,15 @@ class FlashNext:
         for l in {0, c.attn_every - 1, max(c.ple_layer, 0)}:
             self._each(lambda *a: first(l, *a), parts, hs, grads)
             light = self._each(lambda h, part: self._light(l, h, part, {}), hs, parts)     # of every piece until the experts have run
-            self._each(after, light)
+            if learns:
+                self._each(after, light)
             del light
             hs = [h.detach() for h in hs]
-        self._each(lambda h, part: self._part_losses(h, part.batch, 1.0, False), hs, parts)
+        if learns:
+            self._each(lambda h, part: self._part_losses(h, part.batch, 1.0, False), hs, parts)
+        else:
+            rows = [torch.zeros(LOSS_CHUNK, c.n_embd, device=part.device) for part in parts]
+            self.apart(rows, rows)
         del held
         if self.lora is not None:
             self.lora.share(self.devices)                                                  # new copies: these gradients are nobody's
