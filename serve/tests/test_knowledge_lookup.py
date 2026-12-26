@@ -519,7 +519,6 @@ class Origin(PackJob):
         self.assertEqual((len(self.calls), self.center.store.jobs(), list(self.know.writer.asked)), (calls, [], []))
 
     def test_a_job_that_waits_or_runs_ends(self):
-        self.svc.train.store.set_queue(paused=True) if hasattr(self.svc.train.store, "set_queue") else None
         job = self.know.train(self.ident, {"night": True})
         self.assertEqual(self.get(job["id"])["state"], "queued")
         self.note()
@@ -527,6 +526,16 @@ class Origin(PackJob):
         status, said = self.request("POST", f"/v1/train/jobs/{job['id']}/start", {})
         self.assertEqual((status, said["error"]["message"]), (409, self.WHY))
         self.assertEqual(self.know.writer.stale_job(self.center.store.get(job["id"])), self.WHY)       # what the runner asks before a job begins
+
+    def test_a_job_that_trains_ends_without_a_pack(self):
+        for spec in ({"origin_note": "claude"}, {"wants_pack": False}):
+            with self.subTest(spec=spec), mock.patch.dict(self.fake, {"step_s": 0.3}):
+                self.know.store.update(self.ident, origin_note=None, wants_pack=True)
+                job = self.know.train(self.ident, {})
+                self.wait_state(job["id"], "running")
+                self.know.edit(self.ident, spec)
+                self.wait_state(job["id"], "stopped")
+                self.assertNotIn(self.ident, self.packs.lib.registry().get("ple_packs") or {})
 
     def test_an_adapter_from_the_same_dataset(self):
         self.know.store.update(self.ident, dataset={"repo": "Some/Set"}, origin_note="claude")
