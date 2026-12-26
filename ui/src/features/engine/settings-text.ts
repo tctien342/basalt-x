@@ -1,8 +1,10 @@
 /**
  * Every engine setting in words, in the order the page shows them. A new field of the server gets its entry here:
  * `__tests__/settings-text.test.ts` fails without one. Say only what the code or docs/configuration say.
+ * Figures that somebody measured are not said here but in `settings-measured.ts`, once.
  */
 import type { SettingValue } from "@/api/types"
+import { MEASURED, type Measured } from "./settings-measured"
 
 export type GroupId = "speed" | "reading" | "writing" | "conversations" | "adapters" | "notes" | "helper" | "access" | "cards"
 
@@ -29,13 +31,15 @@ export interface SettingText {
   /** Hours of the day: 1.5 is 01:30. */
   clock?: boolean
   /** A list of switches in one flag. */
-  switches?: Record<string, { label: string; line: string; own: string; unit?: string }>
+  switches?: Record<string, { label: string; line: string; own: string; unit?: string; measured?: Measured }>
+  /** Put in below, from `settings-measured.ts`. */
+  measured?: Measured
 }
 
 const ONOFF = (on: string, off: string): SettingText["choices"] => ({ true: ["On", on], on: ["On", on], false: ["Off", off], off: ["Off", off] })
 const perCard = (unit: string) => (v: string) => v.split(",").map((x, i) => `${x}${unit} on card ${i}`).join(", ")
 
-export const SETTING_TEXT: Record<string, SettingText> = {
+const WORDS: Record<string, SettingText> = {
   /* ---- speed ---- */
   "adapt-every": {
     group: "speed", label: "Windows between expert swaps", line: "How often the most used experts move onto the graphics cards, counted in decode windows.",
@@ -65,8 +69,7 @@ export const SETTING_TEXT: Record<string, SettingText> = {
       "0": ["Quality", "Every expert the model picks is computed. This is how the engine has always answered."],
       "2": ["Performance", "Light experts that no graphics card holds are left out, so the reply waits less for the CPU. The prompt, max thinking, tool calls and JSON answers stay in full quality."],
     },
-    // MODES-NUMBERS: the measured speed and quality of Performance go into `cost` before this ships; until then it says there are none.
-    cost: "No memory. Performance changes the answers; how much faster and how much worse it is has not been measured yet.",
+    cost: "No memory. Performance is faster and changes the answers.",
     when: "Leave it on Quality and choose Performance for one alias or one request where speed matters more. A reply keeps the mode it began with.",
   },
   "decision-mode": {
@@ -75,7 +78,7 @@ export const SETTING_TEXT: Record<string, SettingText> = {
       "0": ["Quality", "Every expert the model picks is used. Missing ones are copied to the card first, which takes seconds."],
       "2": ["Performance", "Only experts that are on a graphics card right now are used. Much faster, and the same question may get another answer later."],
     },
-    cost: "No memory. On this machine 0.6 s instead of 4.5 s for a question, with 67.1% instead of 68.2% right on 368 test questions.",
+    cost: "No memory. Performance trades some right answers for speed.",
     when: "Performance suits sorting, filtering and routing. Choose Quality where the same question must get the same answer. A request can ask for either one. It holds for every alias that decides; an alias's own mode is not asked. With an expert list only the experts of the list that are on a card are used.",
   },
   "decision-alias": {
@@ -115,7 +118,7 @@ export const SETTING_TEXT: Record<string, SettingText> = {
   "cpu-node-share": {
     group: "speed", label: "First processor's share of the experts", line: "On a machine with two processors, the part of every expert that lies in the first one's memory and is computed there.",
     more: "More work and memory for the first processor.", less: "More for the second one.",
-    cost: "No extra RAM; each side needs room for its part. The answers are the same bytes.", when: "Set it to the first processor's part of the two's combined memory speed: 0.5 when they are equal. 0.44 was the best measured on the Xeon machine this was written for.",
+    cost: "No extra RAM; each side needs room for its part. The answers are the same bytes.", when: "Set it to the first processor's part of the two's combined memory speed: 0.5 when they are equal.",
     own: "Off", zero: "Off",
   },
   "vram-reserve-mib": {
@@ -134,22 +137,22 @@ export const SETTING_TEXT: Record<string, SettingText> = {
   "prompt-alone-rows": {
     group: "reading", label: "Short prompts read alone", line: "A prompt with at most this many new tokens is read at full speed while running replies wait a moment.",
     more: "Longer prompts are read this way too, and running replies pause for longer.", less: "Fewer prompts pause the replies, and short prompts take longer to read.",
-    cost: "A short pause of the other replies. With four agents a turn took 12.1 s instead of 14.8 s.", when: "Lower it when replies must never pause.", zero: "Off",
+    cost: "A short pause of the other replies.", when: "Lower it when replies must never pause.", zero: "Off",
   },
   "prompt-joint-rows": {
     group: "reading", label: "Prompts read together", line: "Prompts that wait at the same moment are read in one go, up to this many new tokens together.",
     more: "Longer prompts can share a read.", less: "Fewer prompts share a read.",
-    cost: "No memory. It did not help agents, whose prompts rarely arrive together.", when: "When many short questions reach a resting engine at once.", zero: "Off",
+    cost: "No memory. The shorter of the prompts may wait for the longer one.", when: "When many short questions reach a resting engine at once.", zero: "Off",
   },
   "prompt-turn-ms": {
     group: "reading", label: "Turns of a short prompt with replies", line: "How long a short prompt reads before the running replies write one step.",
     more: "The prompt is ready sooner and the replies slow down more.", less: "The replies slow down less and the prompt takes longer.",
-    cost: "Speed of the running replies. It missed its goals when it was measured.", when: "Leave it off, except to try it out.", zero: "Off",
+    cost: "Speed of the running replies.", when: "Leave it off, except to try it out.", zero: "Off",
   },
   "prefill-link-cost": {
     group: "reading", label: "Cost of streaming a prompt expert", line: "Balances the CPU and the cards' links for a short prompt: how costly it is to send one expert to a card.",
     more: "Sending counts as slower, so the CPU computes more of the missing experts.", less: "More of them are sent to the cards. 0 uses the fixed CPU share below instead.",
-    cost: "Speed of short prompts only. Long prompts stream every expert and do not use it.", when: "After a change of the CPU, the PCIe slots or the model file. 60 suits this model on two PCIe 3.0 x8 cards with 32 CPU threads.", zero: "Off (fixed share)",
+    cost: "Speed of short prompts only. Long prompts stream every expert and do not use it.", when: "After a change of the CPU, the PCIe slots or the model file.", zero: "Off (fixed share)",
   },
   "prefill-cpu-share": {
     group: "reading", label: "CPU share of prompt experts", line: "The fixed part of a short prompt's missing experts that the CPU computes. Used only while the cost above is 0.",
@@ -168,7 +171,7 @@ export const SETTING_TEXT: Record<string, SettingText> = {
   },
   exp: {
     group: "reading", label: "Extra switches", line: "Newer behaviour that is switched on one by one. Most of it lets a long prompt be read without stopping the replies beside it.",
-    cost: "Each switch says its own.", when: "Only together with a new engine build: they were measured as one set.", own: "all off",
+    cost: "Each switch says its own.", when: "Only together with a new engine build.", own: "all off",
     choices: {},
     switches: {
       window_rows: { label: "Rows in a shared window", line: "Upper limit for the tokens of all replies in one decode window. Its buffers leave more room for reading prompts.", own: "no limit of its own" },
@@ -183,6 +186,8 @@ export const SETTING_TEXT: Record<string, SettingText> = {
       defer_room: { label: "No refill just before a read", line: "The expert cache does not grow back right before a read that would borrow the same places again.", own: "off" },
       park_pool_keep: { label: "Keep the buffers for leaving conversations", line: "Keeps the prepared RAM buffers for conversations that leave the card, as long as there is RAM to spare. Moving one out is then faster.", own: "off" },
       dual_peer: { label: "Shared experts run on the second card", line: "While writing, an expert that both cards hold is computed by the second card. The first card keeps its copy for reading prompts.", own: "off" },
+      slot_sparse: { label: "Conversations take only the room they need", line: "A running conversation takes graphics memory as it grows, not for its full length at once. The rest holds experts.", own: "off" },
+      pd_alone: { label: "Short prompts read alone, at the start", line: "The value the setting of that name has when the engine starts.", own: "off", unit: "tokens" },
     },
   },
 
@@ -199,13 +204,18 @@ export const SETTING_TEXT: Record<string, SettingText> = {
   },
   "target-k-thinking-num": {
     group: "writing", label: "Max thinking experts", line: "How many experts each token asks in the last layers while the model thinks at max effort.",
-    more: "The start's count gives the best thinking and is slower.", less: "0 uses the model's own count, which is faster.",
+    more: "Each token hears more experts, and thinking is slower.", less: "0 uses the model's own count, which is faster.",
     cost: "Speed while thinking at max effort. Other requests are not touched.", when: "Set 0 when max thinking is too slow for you.", zero: "The model's own",
   },
   "target-k-last-layer-num": {
     group: "writing", label: "Layers with max thinking experts", line: "How many of the last layers ask the larger number of experts at max effort.",
     more: "More layers with the wider choice, slower thinking.", less: "Faster, closer to normal thinking.",
     cost: "Speed while thinking at max effort.", when: "Together with the setting above, when max thinking is measured again.", own: "10 layers", unit: "layers",
+  },
+  "loop-depth": {
+    group: "writing", label: "Passes of a looped reply", line: "How often the middle layers run for each token when a name with looping is asked and the model thinks.",
+    more: "Slower thinking. The loop file must be made for that many passes.", less: "1 turns looping off.",
+    cost: "Speed of looped replies, and graphics memory for one looped conversation. Other replies are not touched.", when: "With another loop file, or to give its memory back to the experts.", own: "1 (off)",
   },
   drafter: {
     group: "writing", label: "Drafting method", line: "What makes the guesses that the model then checks.",
@@ -229,12 +239,12 @@ export const SETTING_TEXT: Record<string, SettingText> = {
   grammar: {
     group: "writing", label: "Exact tool calls and JSON", line: "Holds tool calls and JSON answers to the form the program asked for while they are written.",
     choices: ONOFF("Tool calls and JSON schemas are enforced inside the engine.", "The form is not enforced, and requests that ask for a JSON format may be refused."),
-    cost: "Some work for each token of such an answer. It was not measured here.", when: "Only to compare answers without it.", own: "on",
+    cost: "Some work for each token of such an answer.", when: "Only to compare answers without it.", own: "on",
   },
   "decision-batch": {
     group: "writing", label: "Quick decisions read together", line: "One-word decisions (a pick among given labels) that are read in one pass, without taking a conversation's place.",
     more: "More of them at a time.", less: "They wait for each other. 0 reads them like other requests.",
-    cost: "Graphics memory: 127 MiB for 16 in this engine's log.", when: "It follows the decision limit in the server's config.", own: "Off", zero: "Off",
+    cost: "Graphics memory for each of them.", when: "It follows the decision limit in the server's config.", own: "Off", zero: "Off",
   },
 
   /* ---- conversations and memory ---- */
@@ -309,7 +319,7 @@ export const SETTING_TEXT: Record<string, SettingText> = {
   "prompt-cache": {
     group: "conversations", label: "Return points in a conversation", line: "Places in each conversation to which the engine can go back, for example after an edited message.",
     more: "Less is read again after an edit or a new branch.", less: "Less RAM. 0 reads every prompt from the start.",
-    cost: "About 113 MiB of page-locked RAM each, for every place: 3.4 GiB in this engine's log.", when: "When edited or branched conversations take long to continue.", own: "6", unit: "for each conversation", zero: "None",
+    cost: "Page-locked RAM for each of them.", when: "When edited or branched conversations take long to continue.", own: "6", unit: "for each conversation", zero: "None",
   },
   "conversation-cache-prefault-mib": {
     group: "conversations", label: "RAM made ready for leaving conversations", line: "Prepares RAM in the background, so that a conversation leaves the card faster.",
@@ -386,11 +396,16 @@ export const SETTING_TEXT: Record<string, SettingText> = {
   },
 }
 
+const withMeasured = <T extends object>(words: Record<string, T>) => Object.fromEntries(Object.entries(words).map(([key, t]) => [key, { ...t, measured: MEASURED[key] }]))
+/** The words with what was measured beside them, so that the page's search finds that too. */
+export const SETTING_TEXT: Record<string, SettingText> = withMeasured(WORDS)
+SETTING_TEXT.exp.switches = withMeasured(WORDS.exp.switches!)
+
 /** A value of `exp`: "a=1,b=2" as rows, with the words for the ones known. */
-export function switchesOf(text: SettingText, value: SettingValue): { name: string; value: string; label: string; line: string; own?: string; unit?: string }[] {
+export function switchesOf(text: SettingText, value: SettingValue): { name: string; value: string; label: string; line: string; own?: string; unit?: string; measured?: Measured }[] {
   return String(value).split(",").filter(Boolean).map((part) => {
     const [name, v = "1"] = part.split("="), t = text.switches?.[name]
-    return { name, value: v, label: t?.label ?? name, line: t?.line ?? "This console does not know this switch.", own: t?.own, unit: t?.unit }
+    return { name, value: v, label: t?.label ?? name, line: t?.line ?? "This console does not know this switch.", own: t?.own, unit: t?.unit, measured: t?.measured }
   })
 }
 
