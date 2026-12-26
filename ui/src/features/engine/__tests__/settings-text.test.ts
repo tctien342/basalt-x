@@ -23,7 +23,8 @@ function live(): string[] {
 function bridge(): string[] {
   const py = read("serve/engine_settings.py"), named = (what: RegExp) => [...(what.exec(py)?.[1] ?? "").matchAll(/"([a-z0-9-]+)"(?=:|,|\)|$)/g)].map((m) => m[1])
   const start = [...(/START_GROUPS = \{([^}]*)\}/.exec(py)?.[1] ?? "").matchAll(/"([a-z0-9-]+)":/g)].map((m) => m[1])
-  return [...named(/BRIDGE_KEYS = (\([^)]*\))/), ...start]
+  // two of them may stand there by the name of their own list
+  return [...named(/BRIDGE_KEYS = (\([^)]*\))/), ...named(/\nDECISION_KEY = ("[^"]*")/), ...named(/\nKNOWLEDGE = \{([^]*?)\)\}\n/), ...start]
 }
 
 test("every field has a readable label and a full explanation", () => {
