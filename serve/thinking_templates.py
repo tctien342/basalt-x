@@ -46,6 +46,9 @@ SHIPPED = {
         {"text": "Now what speaks against the strongest one:", "share": 0.25}, {"text": "The answer this leads to:", "share": 0.15}]},
     "agent-step": {"title": "One agent step", "about": "An agent with tools in the middle of a longer task has to choose its next action.", "target_tokens": 400, "phases": [
         {"text": "Current state:", "share": 0.35}, {"text": "Next action and why:", "share": 0.65}]},
+    "harness": {"title": "Harness agent", "about": "An agent in a harness with tools, in the middle of a task: reading files, running commands, changing code or answering, whatever the next step is.",
+                "target_tokens": 600, "phases": [
+        {"text": "What the last result says about the task:", "share": 0.50}, {"text": "Back to what the user asked last. The next step for it is:", "share": 0.50}], "total_cap": 4000, "cap_grace": 500},
     "chat": {"title": "Chat", "about": "Small talk, a simple question, a translation or a short text: little thinking is needed.", "target_tokens": 500, "phases": [
         {"text": "What the user wants:", "share": 0.20}, {"text": "Now the key points:", "share": 0.80}]},
 }
