@@ -22,14 +22,18 @@ export function usePulse(ref: RefObject<HTMLElement | null>, signal: unknown): v
 
 /** Puts `ref` where the marked (`data-on`) element of its parent is, and lets it glide there afterwards. */
 export function useGlide(ref: RefObject<HTMLElement | null>): void {
-  const placed = useRef(false)
+  const placed = useRef(false), at = useRef<string | null>(null)
   const put = useCallback((glide: boolean) => {
     const me = ref.current, on = me?.parentElement!.querySelector<HTMLElement>("[data-on]")
     if (!me) return   // the observer may call once more after the mark has gone
+    const to = on && { transform: `translate(${on.offsetLeft}px, ${on.offsetTop}px)`, width: `${on.offsetWidth}px`, height: `${on.offsetHeight}px` }, now = to ? Object.values(to).join() : ""
+    // it is asked at every reading of the page: writing the same again would have the page laid out once more
+    if (now === at.current) return
+    at.current = now
     me.style.opacity = on ? "1" : "0"
-    if (!on) return
+    if (!to) return
     me.style.transition = glide && placed.current ? "" : "none"
-    Object.assign(me.style, { transform: `translate(${on.offsetLeft}px, ${on.offsetTop}px)`, width: `${on.offsetWidth}px`, height: `${on.offsetHeight}px` })
+    Object.assign(me.style, to)
     if (on.offsetWidth) placed.current = true
   }, [ref])
   useLayoutEffect(() => put(true))   // whatever was drawn anew may have moved it

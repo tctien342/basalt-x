@@ -2,8 +2,12 @@
 export const NONE = "–"
 export const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
 
-export const int = (v: unknown): string => (isNum(v) ? Math.round(v).toLocaleString("en-US") : NONE)
-export const fixed = (v: unknown, digits = 1): string => (isNum(v) ? v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }) : NONE)
+// made once: `toLocaleString` with options makes a new one at each call, which was a third of the work of a long list
+const WHOLE = new Intl.NumberFormat("en-US"), FIXED = Array.from({ length: 5 }, (_, d) => new Intl.NumberFormat("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }))
+const TIME = new Intl.DateTimeFormat([], { hour: "numeric", minute: "numeric", second: "numeric", hour12: false })
+
+export const int = (v: unknown): string => (isNum(v) ? WHOLE.format(Math.round(v)) : NONE)
+export const fixed = (v: unknown, digits = 1): string => (isNum(v) ? FIXED[digits].format(v) : NONE)
 export const percent = (part: unknown, whole: unknown = 1, digits = 0): string => (isNum(part) && isNum(whole) && whole > 0 ? `${((part / whole) * 100).toFixed(digits)}%` : NONE)
 
 /** Tokens: 940, 8.2K, 262K, 2.1M. */
@@ -47,7 +51,7 @@ export function ago(epoch: unknown, now = Date.now() / 1000): string {
   if (s < 86_400 * 30) return `${Math.floor(s / 86_400)} d ago`
   return new Date(epoch * 1000).toLocaleDateString()
 }
-export const clock = (epoch: unknown): string => (isNum(epoch) ? new Date(epoch * 1000).toLocaleTimeString([], { hour12: false }) : NONE)
+export const clock = (epoch: unknown): string => (isNum(epoch) ? TIME.format(epoch * 1000) : NONE)
 
 /** What a family's alias names repeat: "qwen4-35b-" under the base "qwen4-35b-base", "qwen3.8-flash-next-" under a base without "-base". */
 export function familyStem(base: string | null | undefined): string {

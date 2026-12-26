@@ -51,7 +51,7 @@ the kit. Look at both before writing a page.
   bursts and stays lit; the slots stay, dim, with what a message does. **Beside a running engine** the blocks of the lent card stand on a deck of their own over the table;
   the wind stays with the pipe. While the engine sleeps its blocks are dark glass. An end shows for 12 seconds how it ended. What the server does not send is left out.
 - Light has a haze (a small blurred copy); white is only for what happens this moment: the passing light, the place reached, a burst.
-- WebGL without a library, at most 60 frames a second. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
+- WebGL without a library, at most 60 frames a second, 20 behind a page. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
 
 ## Words
 - Name things as the operator does: "Prompt from cache", not "prefix hit rate". Units always shown. Missing is "–" (`lib/format`).
@@ -71,7 +71,7 @@ the kit. Look at both before writing a page.
 
 ## Code
 - `src/app` shell, routes, engine stream. `src/lib` pure helpers. `src/api` typed client. `src/features/<page>` one folder a page.
-- Live engine data comes from `useEngine()`. Other feeds use `usePoll`; no component makes its own interval.
+- Live engine data comes from `useEngine()`. Other feeds use `usePoll`; no component makes its own interval. What an answer leaves unchanged stays the same object (`lib/same.ts`), so a row in `memo` is drawn again only when its own data changed; an answer that says nothing new draws nothing, but for a beat every 10 s for words like "3 min ago".
 - Logic that can be tested without React lives in its own `.ts` with tests beside it. Test behaviour that could break; not markup.
 - No new dependency, no state library, no wrapper for one use.
 - The build is flat files under `/web/` with hash routes, because the bridge serves only that (`serve/handler.py`).
