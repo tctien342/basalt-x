@@ -554,16 +554,24 @@ class ServicePrompt:
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
 
     def _alias_meta(self) -> dict:
-        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills, notes, tools}."""
-        lora = getattr(self, "lora_library", None)
-        if lora is None or not hasattr(lora, "alias_meta"):
-            return {"instructions": "", "skills": [], "notes": True}
-        try:
-            meta = lora.alias_meta(self.request_model)
-        except Exception as exc:                    # noqa: BLE001 - never fails a request
-            print(f"[server] alias: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
-            return {"instructions": "", "skills": [], "notes": True}
-        return meta if isinstance(meta, dict) else {"instructions": "", "skills": [], "notes": True}
+        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills, notes, knowledge, tools}."""
+        lora, meta = getattr(self, "lora_library", None), None
+        if lora is not None and hasattr(lora, "alias_meta"):
+            try:
+                meta = lora.alias_meta(self.request_model)
+            except Exception as exc:                # noqa: BLE001 - never fails a request
+                print(f"[server] alias: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+        meta = meta if isinstance(meta, dict) else {"instructions": "", "skills": [], "notes": True}
+        asked = getattr(self.request_ctx, "knowledge", None)
+        return meta if asked is None else {**meta, "knowledge": asked}
+
+    def takes_knowledge(self, req: dict) -> None:
+        """The request's own `knowledge`, the sources it looks things up in: instead of its alias's, [] for none. ValueError for a bad list."""
+        self.request_ctx.knowledge = None
+        if (asked := req.get("knowledge")) is not None:
+            if getattr(self, "lora_library", None) is None:
+                raise ValueError("knowledge: this server keeps no knowledge sources")
+            self.request_ctx.knowledge = self.lora_library.check_knowledge(asked)
 
     def _alias_block(self, prepared, catalogue: bool = False) -> str:
         """The alias's system block: instructions, forced skill bodies, and the lazy skills catalogue only when

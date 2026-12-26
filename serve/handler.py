@@ -1121,6 +1121,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.__dict__.pop("session", None)
                 self.svc.request_ctx.__dict__.pop("background", None)
                 self.svc.request_ctx.__dict__.pop("keep", None)
+                self.svc.request_ctx.__dict__.pop("knowledge", None)
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None

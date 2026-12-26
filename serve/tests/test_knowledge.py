@@ -815,7 +815,7 @@ class Written(Base):
         self.know = kc.KnowledgeCenter(os.path.join(self.tmp, "knowledge"), web=Site().web, train=self.center, helper=self.helper)
         self.know.writer.start()
         self.addCleanup(self.know.close)
-        self.ident = self.know.create({"name": "Next.js"})["id"]
+        self.ident = self.know.create({"name": "Next.js", "wants_pack": True})["id"]
         self.add("a.md", PAGE)
 
     def add(self, name, text):
@@ -1123,7 +1123,7 @@ class ByItself(Written):
         self.written(3)
 
     def test_the_owner_s_click_goes_before_what_began_by_itself(self):
-        other = self.know.create({"name": "Other"})["id"]
+        other = self.know.create({"name": "Other", "wants_pack": True})["id"]
         self.know.upload(other, "a.md", lambda n: PAGE.encode(), len(PAGE.encode()))
         self.hold = threading.Event()
         self.when("idle")

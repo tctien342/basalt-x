@@ -30,6 +30,7 @@ CONFLICT = "its question has another answer in another row"
 COLUMNS = {"messages": ("messages", "conversations", "conversation"), "question": ("question", "query", "prompt", "instruction", "problem", "input"),
            "answer": ("answer", "answers", "solution", "object", "obj", "target", "output", "response", "completion"), "subject": ("subject", "subj", "head", "entity"),
            "relation": ("relation", "predicate", "property", "prop"), "text": ("text", "content", "passage", "article", "document", "body", "markdown", "context"), "title": ("title", "name")}
+CLAUDE = "its text was written by Claude: it can be looked up, and nothing may be trained on it"
 MADE = "the script's row has neither an answer nor a text"
 NEEDS = "say which columns hold the question and the answer, or subject, relation and answer, or a text"
 LONG = "its answer is long: a pack learns a name, a value, at most 4 words"
@@ -49,8 +50,14 @@ def is_rows(doc: dict | None) -> bool:
 
 
 def refused(doc: dict) -> str | None:
-    """Why nothing may be learnt from the source any more: a newer card says that Claude wrote its rows."""
-    return (doc.get("dataset") or {}).get("refused")
+    """Why nothing may be learnt from the source: its owner noted that Claude wrote it, or a newer card says that of its rows."""
+    return CLAUDE if doc.get("origin_note") == "claude" else (doc.get("dataset") or {}).get("refused")
+
+
+def wanted(doc: dict) -> bool:
+    """Whether a pack is made of the source. Its owner chooses (`wants_pack`), and until then it is only looked up; one from before the choice goes on with what it has learnt."""
+    said = doc.get("wants_pack")
+    return not refused(doc) and bool(doc.get("learn") or doc.get("learnt") if said is None else said)
 
 
 # -- the link and what the owner chose --

@@ -137,6 +137,7 @@ def _schemas() -> dict:
             "prompt_mode": {"type": "string", "enum": ["quality", "performance"], "description": "Basalt's own: `performance` reads new prompt parts under about 6,000 tokens faster, with the 2-bit copy of every expert that no card holds; what is read so less exactly stays in the conversation. The alias's when absent, and refused by an engine without the copies"},
             "quality_mode": {"type": "string", "enum": ["quality", "performance"], "description": "Basalt's own: `performance` lets the engine leave out light experts that no card holds, to answer faster; the alias's, then the engine's setting when absent"},
             "thinking_template": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 8}, _ref("ThinkingTemplate")], "description": "Basalt's own: leads the thinking through a few headings, the second and later ones written at a paragraph's end once a phase has used its share (the model begins the first phase by itself): a name of `/v1/thinking/templates`, a whole template that is not saved, `free` for none, or a list of names: the decision model picks one of them, or none, once for each user message and while the reply already runs (no error and no wait comes of it); also inside `chat_template_kwargs`. The alias's (`defaults.thinking_template`) when absent. The headings are part of `reasoning_content`; the chunks then carry `thinking_steer`, the last one `thinking_template`. An unknown name is a 400; ignored with thinking off"},
+            "knowledge": {"type": "array", "items": {"type": "string"}, "description": "Basalt's own, in `/v1/responses` and `/v1/messages` too: the knowledge sources (`/v1/knowledge`) that the model may look things up in while it thinks, instead of the alias's; `[]` for none"},
             "thinking": {"type": "boolean", "description": "Basalt's own: the thinking switch a request names"},
             "thinking_temperature": {"type": "number", "description": "Basalt's own: the thinking block's sampling"},
             "session_id": {"type": "string", "description": "Basalt's own: the conversation the request continues"},
@@ -310,6 +311,9 @@ def _schemas() -> dict:
             "max_defers": {"type": "integer", "default": 3, "description": "how often a heading waits while the model is in the middle of a doubt, a question or a list"},
             "total_cap": {"type": "integer", "default": 16000, "description": "against a thinking that never ends: closed at the next paragraph's end"},
             "cap_grace": {"type": "integer", "default": 1000, "description": "or after this many more tokens"}}},
+        "KnowledgeSearch": {"type": "object", "properties": {
+            "query": {"type": "string", "maxLength": 500}, "sources": {"type": "array", "items": {"type": "string"}, "description": "ids of `/v1/knowledge`; all of them when absent"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 10, "description": "the setting `knowledge-passages` when absent"}}, "required": ["query"]},
         "ThinkingPick": {"type": "object", "properties": {
             "message": {"type": "string", "description": "or `messages`, as a chat request has them"}, "messages": {"type": "array", "items": {"type": "object"}},
             "templates": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 8}, "alias": {"type": "string", "description": "instead of `templates`: one with a list of its own"}}},
@@ -422,6 +426,10 @@ def _paths() -> dict:
             "delete": tool("deleteThinkingTemplate", "delete one that no alias uses", body="{deleted}", more=("404", "409"))},
         "/v1/thinking/pick": {"post": tool("pickThinkingTemplate", "which of several templates the decision model would pick for a message, without a reply", "ThinkingPick", params=(),
                                            body="{name, p, probabilities, ms, model, why, sure}", more=("400", "503"))},
+        "/v1/knowledge/search": {"post": tool("searchKnowledge", "the passages of the knowledge sources that fit a query", "KnowledgeSearch", (), "{passages: [{id, source, source_name, title, heading, text, link, at, score}], ms, how, reranked, rerank_ms}", ("400", "404"))},
+        "/v1/knowledge/passage": {"get": {**tool("knowledgePassage", "one passage, with the ids of those beside it on its page", params=(), body="{id, source, title, heading, text, link, at, before, after, around?}", more=("400", "404")), "parameters": [
+            {"name": "id", "in": "query", "required": True, "schema": {"type": "string"}},
+            {"name": "around", "in": "query", "schema": {"type": "integer", "minimum": 0, "maximum": 5, "default": 0}}]}},
         "/v1/tools": {"get": tool("listTools", "the server's own internal_ tools, built in and made here", params=(), more=(), body="{available, tools, limits, system}")},
         "/v1/tools/{name}": {
             "put": tool("saveTool", "switch a built-in tool, or make or change one", "ServerTool", body="{tool}", more=("400", "409")),

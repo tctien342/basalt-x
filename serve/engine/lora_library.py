@@ -707,7 +707,7 @@ class LoraLibrary(Edits, Trained):
         return {"name": name, "adapters": ads, "weights": weights, "effective": effective, "display": al.get("display") or "",
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
                 "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
-                "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
+                "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "knowledge": list(al.get("knowledge") or []), "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
                 "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
                 "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served, "protected": alias_protection(reg, name)}
@@ -745,9 +745,44 @@ class LoraLibrary(Edits, Trained):
                 out.setdefault(space, []).append(name)
         return out
 
+    def sources(self) -> dict[str, dict]:
+        """{id: document} of the knowledge sources there are (serve/knowledge)."""
+        center = self.system_tools.knowledge if self.system_tools is not None else None
+        return {d["id"]: d for d in center.store.sources()} if center is not None else {}
+
+    def check_knowledge(self, value) -> list[str]:
+        """A list of knowledge sources to look things up in, of an alias or a request; ValueError for a bad one."""
+        if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+            raise ValueError("knowledge: a list of ids of knowledge sources")
+        if value and (gone := [x for x in value if x not in self.sources()]):
+            raise ValueError(f"knowledge: no source {gone[0][:60]!r} on this server")
+        return list(dict.fromkeys(value))
+
+    def knowledge(self) -> dict[str, list[str]]:
+        """{source: the aliases that look things up in it}."""
+        out: dict[str, list[str]] = {}
+        for name, al in self.registry()["aliases"].items():
+            for ident in al.get("knowledge") or []:
+                out.setdefault(ident, []).append(name)
+        return out
+
+    def drop_knowledge(self, ident: str) -> None:
+        """A knowledge source is deleted: it leaves the aliases' lists."""
+        if ident not in self.knowledge():
+            return
+        with self.held_op():
+            reg = self.registry()
+            new = copy.deepcopy(reg)
+            for al in new["aliases"].values():
+                if ident in (al.get("knowledge") or []):
+                    al["knowledge"] = [i for i in al["knowledge"] if i != ident]
+                    if not al["knowledge"]:
+                        del al["knowledge"]
+            self.commit(reg, new)
+
     def alias_meta(self, name: str) -> dict:
         """The registry alias's prompt extras for a request that names it (the alias, or its NAME:looped / NAME-512k
-        form): {instructions, skills, notes, note_space, tools}. Empty for an unknown alias."""
+        form): {instructions, skills, notes, note_space, knowledge, tools}. Empty for an unknown alias."""
         try:
             aliases = self.registry()["aliases"]
         except (OSError, ValueError):
@@ -759,7 +794,7 @@ class LoraLibrary(Edits, Trained):
         for c in cands:
             if isinstance(c, str) and c in aliases:
                 al = aliases[c]
-                return {"instructions": al.get("instructions") or "", "skills": list(al.get("skills") or []), "notes": al.get("notes") is not False, "note_space": al.get("note_space") or "", "tools": al.get("tools") or {}}
+                return {"instructions": al.get("instructions") or "", "skills": list(al.get("skills") or []), "notes": al.get("notes") is not False, "note_space": al.get("note_space") or "", "knowledge": list(al.get("knowledge") or []), "tools": al.get("tools") or {}}
         return {"instructions": "", "skills": [], "notes": True}
 
     @staticmethod
@@ -771,7 +806,7 @@ class LoraLibrary(Edits, Trained):
         if not isinstance(spec, dict):
             return {"ok": False, "errors": ["send a JSON object"], "warnings": [], "entry": None}
         allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped", "weights",
-                   "instructions", "skills", "notes", "note_space", "tools", "defaults"}
+                   "instructions", "skills", "notes", "note_space", "knowledge", "tools", "defaults"}
         extra = sorted(set(spec) - allowed)
         if extra:
             errors.append("send only " + ", ".join(sorted(allowed)) + f" (got {', '.join(extra)})")
@@ -1024,6 +1059,11 @@ class LoraLibrary(Edits, Trained):
         except ValueError as e:
             errors.append(f"note_space: {e}")
             note_space = ""
+        try:
+            knowledge = self.check_knowledge(spec.get("knowledge", []) if "knowledge" in spec else [i for i in (current or {}).get("knowledge") or [] if i in self.sources()])
+        except ValueError as e:
+            errors.append(str(e))
+            knowledge = []
         defaults = spec.get("defaults", (current or {}).get("defaults")) or {}
         try:
             alias_defaults("alias", defaults)
@@ -1072,6 +1112,9 @@ class LoraLibrary(Edits, Trained):
             entry.pop("notes", None)
             entry.pop("tools", None)
             entry.pop("note_space", None)
+            entry.pop("knowledge", None)
+            if knowledge:
+                entry["knowledge"] = knowledge
             if note_space:
                 entry["note_space"] = note_space
             if notes is False and preset.get("notes", True):
@@ -1080,7 +1123,7 @@ class LoraLibrary(Edits, Trained):
                 entry["tools"] = tools
         return {"ok": not errors, "errors": errors, "warnings": warnings, "entry": entry, "name": name,
                 "adapters": list(unique), "weights": clean_w, "status": status, "hidden": hidden, "looped": bool(looped),
-                "instructions": instructions, "skills": clean_sk, "notes": notes, "note_space": note_space, "tools": tools,
+                "instructions": instructions, "skills": clean_sk, "notes": notes, "note_space": note_space, "knowledge": knowledge, "tools": tools,
                 "packed_rank": ranks, "r_cap": r_cap, "lm_head": lm_head, "routed_expert": routed, "arena": arena}
 
     def validate_alias(self, spec, name=None, creating: bool | None = None) -> dict:

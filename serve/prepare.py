@@ -224,7 +224,7 @@ class _Worker:
 
 class Scripts:
     """The scripts' drafts, one for each source or dataset, their tries, and the runs. `sandbox`: a Sandbox with this file's limits (`jail`), None where the server runs no scripts.
-    `asker`: who puts a script's questions to a model (prepare_ask.py). `takers`: {"pack" | "lora": who has `script_rows(place)` -> (a key for the place, some of its rows, `check(rows)` -> what our own checks say of what the script made)}."""
+    `asker`: who puts a script's questions to a model (prepare_ask.py). `takers`: {"pack" | "lora": who has `script_rows(place)` -> (a key for the place, some of its rows, `check(rows)` -> what our own checks say of what the script made) and `may_ask(place)`, which raises where no model may write from the rows}."""
 
     def __init__(self, root, sandbox=None, clock=time.time):
         self.root, self.sandbox, self.clock, self.takers, self.lock = Path(root), sandbox, clock, {}, threading.Lock()
@@ -358,6 +358,8 @@ class Scripts:
             raise Invalid({"blocks": "write a function prepare(row) first"})
         if why := self.problem():
             raise DataError(why)
+        if blocks.asks(script):
+            taker.may_ask(place)
         rows, check = taker.script_rows(place)
         last = {"sha": script["sha"], "at": self.clock(), **self._try(script, rows, check)}
         with self.lock:                                 # the blocks may have changed meanwhile: `sha` says what was tried

@@ -22,8 +22,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from serve import image_view, mini_batch
+from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
-from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet
+from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet
 from serve.tool_runner import RESULT_MAX, TALK_MAX, USER, run_tool
 from serve.train.store import Invalid
 
@@ -42,6 +43,7 @@ BUILTIN = {
     ADVISOR: ("Ask the advisor", "Asks the advisor's model for advice, with only what the model writes to it.", (ADVISOR,)),
 }
 SWITCH = {item: name for name, (_, _, items) in BUILTIN.items() for item in items}
+LOOKS_UP = ("Search knowledge", "Searches the knowledge sources of the alias. It has them on the page of the alias: there is no switch here.")
 KINDS = ("sandbox", "system")
 TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool}
 NAME = re.compile(r"internal_[a-z][a-z0-9_]{1,30}")
@@ -216,6 +218,7 @@ class Tools:
         self.own: dict[str, dict] = {}                        # the tools made here, by name; an entry is replaced, never changed
         self.log: dict[str, collections.deque] = {}           # item or tool -> its last runs
         self.web = self.guard = None                          # serve/web_tools.py and serve/web_guard.py, given by the server
+        self.knowledge = None                                 # serve/knowledge/center.py, likewise
         self.sees = lambda: False                             # whether the model takes pictures
         self.jails: dict[tuple, object] = {}          # (the server's jail, memory, cpus) -> it with these limits
         if path and os.path.exists(path):
@@ -274,7 +277,7 @@ class Tools:
                 db.execute("INSERT OR REPLACE INTO switches VALUES (?, ?, ?)", (name, spec.get("enabled", enabled), spec.get("default", default)))
                 self._read(db)
             return
-        if not NAME.fullmatch(name) or name in SWITCH or name == mini_batch.TOOL_NAME:
+        if not NAME.fullmatch(name) or name in SWITCH or name in (mini_batch.TOOL_NAME, KNOWLEDGE):
             raise Invalid({"name": "internal_ and 2 to 31 small letters, digits and _, not the name of a built-in tool"})
         with self.lock:
             now, rev = self.own.get(name), spec.get("rev")
@@ -405,8 +408,17 @@ class Tools:
         """What an alias has now; a tool that cannot run here is not offered. The switch of the skills says nothing to an alias without any: its prompt stays."""
         off = frozenset(n for n in BUILTIN if n not in EXTRA and not self.has(n, meta) and (n != "skills" or meta.get("skills")))
         own = [{"name": n, **({"sources": self._search()["sources"]} if n == SEARCH else {})} for n in EXTRA if self.has(n, meta) and self.why_no(n) is None]
+        if sets := self.sets(meta):
+            own.append({"name": KNOWLEDGE, "sets": sets})
         own += [t for name, t in self.own.items() if self.has(name, meta) and self.why_not(t["kind"], sandbox) is None]
         return ToolSet(off, tuple(own))
+
+    def sets(self, meta: dict) -> list[dict]:
+        """The knowledge sources that the alias looks things up in, [{"id", "name", "about"}]; what is gone is left out."""
+        if not meta.get("knowledge") or self.knowledge is None:
+            return []
+        docs = {d["id"]: d for d in self.knowledge.store.sources()}
+        return [{"id": i, "name": " ".join(docs[i]["name"].split()), "about": self.knowledge.told(docs[i])} for i in meta["knowledge"] if i in docs]
 
     def _search(self) -> dict | None:
         return self.web.state()["search"] if self.web is not None else None
@@ -424,6 +436,10 @@ class Tools:
     # ---- the page ----
     def entry(self, name: str, svc=None, aliases: list | None = None, held: dict | None = None) -> dict | None:
         """The catalogue entry; `svc` for what this server offers and its aliases (`aliases`, `held`: these, read already)."""
+        if name == KNOWLEDGE:
+            return {"name": name, "enabled": True, "default": False, "leaves": False, "label": LOOKS_UP[0], "about": LOOKS_UP[1], "kind": "builtin", "available": self.knowledge is not None,
+                    "why": None if self.knowledge is not None else "this server keeps no knowledge sources: it was started without --train",
+                    "aliases": [a for a, meta in (_aliases(svc) if aliases is None else aliases) if self.sets(meta)]}
         with self.lock:
             tool = self.own.get(name)
         if tool is None and name not in BUILTIN:
@@ -454,7 +470,7 @@ class Tools:
     def shown(self, svc) -> dict:
         why = self.why_not("system", None)
         aliases, held = _aliases(svc), self.held()
-        return {"available": bool(svc.mini_tools_helper), "shared": held.get(ALL, {"keys": 0, "bytes": 0}), "tools": [self.entry(n, svc, aliases, held) for n in (*BUILTIN, *self.own)],
+        return {"available": bool(svc.mini_tools_helper), "shared": held.get(ALL, {"keys": 0, "bytes": 0}), "tools": [self.entry(n, svc, aliases, held) for n in (*BUILTIN, KNOWLEDGE, *self.own)],
                 "limits": {"tools": OWN_MAX, "versions": VERSIONS_MAX, "code": CODE_MAX, "args": ARGS_MAX, "params": PARAMS_MAX, "choices": CHOICES_MAX, **TEXTS,
                            **{k: most for k, (_, _, most) in LIMITS.items()}, "state_mib": STATE_MOST, "result": RESULT_MAX},
                 "system": {"ready": why is None, "why": why, "user": USER}}
@@ -553,6 +569,10 @@ class Session:
         if tool == VIEW:
             self._count(tool, len(args["cells"]) if isinstance(args.get("cells"), list) else 1, VIEWS, f"{VIEWS} views a reply are the most; go on with what you saw")
             return lambda: image_view.look(self.pictures, args), time.monotonic() + ADVISOR_S, "the picture could not be read", "the picture took too long"
+        if tool == KNOWLEDGE:
+            ask = lookup.checked(args, self.own[tool]["sets"])
+            self._count(tool, 1, KNOWLEDGE_CALLS, f"the knowledge was searched {KNOWLEDGE_CALLS} times in this reply already; go on with what you have")
+            return lambda: lookup.run(self.tools.knowledge, self.tools.guard, ask, stop), time.monotonic() + KNOWLEDGE_S, "the search failed", f"no answer in {KNOWLEDGE_S:.0f} s; go on without it"
         entry = self.own[tool]
         if "args" in args and len(args) > 1:
             raise ValueError("put every argument into args")

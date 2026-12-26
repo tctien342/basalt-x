@@ -1,8 +1,8 @@
 # serve/knowledge: sources that keep themselves up to date
 
-A source is a link (a documentation site, a GitHub folder, one page or file, a dataset on Hugging Face) or a set of uploaded files. One source is one knowledge
-pack. This folder reads the sources, says what changed, and has a model write the learning text for the pack. On with
-`--train`; its files are in `<train path>/knowledge/`.
+A source is a link (a documentation site, a GitHub folder, one page or file, a dataset on Hugging Face) or a set of uploaded files. This folder reads the sources and says what
+changed. A source has two uses, each by itself or both: it is looked up (below), and, where its owner chose a pack (`wants_pack`, off for a new one), a model writes the learning text for
+one knowledge pack. On with `--train`; its files are in `<train path>/knowledge/`.
 
 - `web.py`: the only way out. `https` on port 443, public addresses only (the name is resolved once and that address is connected to; every
   redirect is checked again), robots.txt (RFC 9309, unreadable means "do not read"), 0.1 s between two requests to a host or its Crawl-delay
@@ -17,6 +17,7 @@ pack. This folder reads the sources, says what changed, and has a model write th
   `python -I` process with limits on time and memory.
 - `dataset.py`: a Hugging Face dataset as a source (below).
 - `store.py`: `knowledge.sqlite` (a document per source, a row per page), `<id>/text/<sha256>` and beside it `<sha256>.facts.json`, `<id>/vN.json` (what version N held; the last 10).
+- `passages.py`, `index.py`, `rerank.py`, `lookup.py`: finding passages, and the tool for the model (below).
 - `writer.py`: the learning text. Two pairs of its steps run at the same time (`_side_by_side`): facts are sorted while pages are still read (from `POOL` conversations full of them on, by name), and a checked fact is put into words while others are compared. The choice between them needs all facts, so it waits; blocks behind the facts want all of them too and keep reading and sorting apart. It pays when two models share the work: calls of the engine stay at three at a time.
 - `center.py` (`KnowledgeCenter`): the verbs of the page and the one thread that checks what is due.
 
@@ -24,6 +25,48 @@ A check asks for a page only when it may have changed: a new commit and another 
 `Last-Modified`. Then the text's checksum decides. New, changed or removed pages make the source's next version; without any there is none.
 A page that cannot be read keeps its last text (`error` says why); a check that reads no page at all fails and changes nothing, and is tried again
 after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
+
+## Looking up
+
+- `passages.py` cuts a page at its headings into passages of about 1,000 characters. Paragraphs, tables and code stay whole up to 2,400; what is longer is divided, each part with the table's head or the code's first line (`lead`); a divided section shares up to 200 characters with
+  the passage before. A section under 250 characters goes with the next. A passage is a stretch of the page: the index keeps where it begins and ends, and the text stays the store's.
+- `index.py` keeps `index.sqlite` beside `knowledge.sqlite`: the places, the words (FTS5 without the text), the vectors, and what the web guard said. It is made from the store alone, so it may be deleted. Its own thread brings every source to its newest version, those from before the
+  index too; a page whose text, title, link and date are the same is left alone. A passage's `id` is `<source>:<hash of page and text>`. Its date is the one in the nearest heading, else in the title, the file name or the first 400 characters, else the site's own; unknown is null.
+- Vectors come from the engine's embed command as the notes have theirs (`Service.notes_embed`), one passage a call and about half a second each, over title, headings and the first 1,000 characters (the engine reads 256 tokens). They are made only while the engine is awake and has had no
+  request for 5 s, with no training, dream, GPU window or quiet file (`KnowledgeCenter._engine_busy`), asked before each call; a sleeping model is never woken for it. They are kept by their text, so a restart or a moved passage makes none anew. Until a passage has one, and with an engine
+  without slots, it is found by its words.
+- A search takes the 50 best by words and the 50 nearest by vector and adds the scores as the notes do (`notes.fuse`, `MEANING` = 0.3 of it the vectors'). The same text on two pages is given once. The vectors are for a question in another language than the documents,
+  or in other words; with 0.3 nothing is lost that the words find, and a new source without vectors is found beside those that have them.
+- `rerank.py`, the second ranking: `knowledge-candidates` passages (10) go to one decision of the engine (`/v1/systemone`, the built-in arm, performance mode), a letter for each, and the letters' probabilities are the order; `knowledge-passages` of them (5) are given. Both are live
+  settings (`serve/engine_settings.py`). As many candidates as passages, or fewer: no second ranking. Without a decision within 25 s, or with a sleeping model, the first ranking stands. Several queries of one call are ranked together.
+- Measured on 2026-12-26 with Qwen3.8-FN-UD-IQ4_XS-Q8PLE, 5,477 passages of four manuals and this engine's own documents, 60 questions whose passages were fixed before (40 English, 21 of them in other words than the text; 20 Vietnamese about English text). In the first 10:
+
+  | | English, 40 | Vietnamese as asked, 20 | Vietnamese, the engine's own queries, 20 |
+  |---|---|---|---|
+  | words | 28 | 6 | 14 |
+  | vectors | 21 | 6 | 12 |
+  | words and vectors in turn, 2:1 | 29 | 8 | 15 |
+  | added, 0.3 the vectors' | 28 | 10 | 15 |
+
+  Taking the passages' mean off the vectors gained nothing. After the first ranking with 0.3, all 60 (the Vietnamese with the engine's queries):
+
+  | candidates | right one first | among 3 | among 5 | added time |
+  |---|---|---|---|---|
+  | none | 26 | 31 | 41 | - |
+  | 10, performance | 37 | 41 | 43 | 2.0 s, 2,500 tokens |
+  | 10, quality | 37 | | 43 | 7.1 s |
+  | 10, performance, passages in reversed order | 34 | | 43 | 2.0 s |
+  | 20, performance | 37 | 42 | 46 | 2.9 s, 4,800 tokens |
+
+  The right passage was among the first 10, 20 and 50 for 43, 46 and 49 questions: the second ranking kept every one that it was given among its first 5. What it is for is a question that is searched as it was asked: of the 20 Vietnamese ones it
+  puts 10 right passages among the first 5 instead of 3. With good queries of the model's own it changes little: 20 questions answered from the 20 best passages, from 5 without and from 5 with the second ranking were answered right 15 times each, with 5,000, 1,200 and 1,300 tokens to read.
+- `lookup.py` is `internal_search_knowledge` (`serve/system_tools.py` offers it to an alias with `knowledge`; `serve/tool_prompt.py` names the sets with id, name and `about`): at most 5 calls a reply and 3 queries a call; the passages of a call have at most 9,000 characters, or 1,800 each when there are more than 5; `read` gives a passage with the ones
+  before and after it. The passages are marked as data, with their dates, and the newer counts where two disagree. What came from a link or a dataset is a stranger's: each passage goes through the web guard the first time the tool gives it out, and the verdict is kept with its text; when nobody
+  does the guard's job or a check failed, the result says so, and it is asked again. Uploads are the owner's and are not checked, nor is `POST /v1/knowledge/search`, the page's own search.
+- A deleted source first leaves the aliases' lists; while the adapter library is at work that is refused, and nothing is deleted.
+- **Text by Claude** (`origin_note: "claude"`): it may be looked up and never becomes training text. `dataset.refused` says so, and all ways ask it: `write`, `train`, `retrain`, `advise`, a script that asks a model (its try, its choice, its run), the facts' blocks, the writer's queue and its
+  nightly turn, `pack_rows`, and the runner before any job begins (`Writer.stale_job`), also for an adapter whose data is the same Hugging Face dataset. Setting the note stops what is being written or trained from the source. A pack that was made before stays; so does a file that somebody
+  uploads as an adapter's data by hand, which the server cannot tell.
 
 ## Datasets
 
@@ -91,7 +134,7 @@ a fact that comes out as before keeps its verdict and its wordings. The pack's j
   answers. Every fact and wording keeps `by`: both models, where they run, the date, and `also` when the default alias stepped in during that run.
   gemma-4-e4b (Q4) wants thinking on and temperature 0: 35 of 38 facts had their answer in the line they named, with thinking off most replies were cut or empty (12 sections, 2026-12-23).
 - `writer.py` (`Writer`): 3 calls side by side of the engine's 4 places; one source at a time, on the owner's click (`write`) or by itself:
-  a new source with the defaults (`_close` puts them into `learn`), a changed one that was learned before with its own choice (`learn.night`). One without `learn` when this came waits for a click. When, says the server's setting `prepare`
+  a new source whose owner wants a pack with the defaults (`_learns` puts them into `learn`), a changed one that was learned before with its own choice (`learn.night`). One without `learn` when this came waits for a click. When, says the server's setting `prepare`
   (`serve/train/README.md`). A stop is kept in the source (`stopped`, the version) and holds until the source changes or the owner starts it. The owner's click ends what began by itself, and that goes on later; the setting and the quiet file end it within a second. The same rules for an idle engine as a training job; a request of the owner drops all calls, which are made again later. No training job
   starts while it writes (`Runner.guest`). What did not change is not written again.
 - `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|question|chat, "lang", "fact", "subject", "answer"}`: `answer` is
@@ -104,4 +147,4 @@ a fact that comes out as before keeps its verdict and its wordings. The pack's j
 
 What is read is a stranger's text: it is data and never an instruction to a model or to this server.
 
-HTTP: `serve/api/knowledge.py`. Tests: `serve/tests/test_knowledge.py` (no network: a site of its own answers in memory).
+HTTP: `serve/api/knowledge.py`. Tests: `serve/tests/test_knowledge.py`, `test_knowledge_lookup.py` (no network: a site of its own answers in memory).
