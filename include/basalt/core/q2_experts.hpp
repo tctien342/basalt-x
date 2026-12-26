@@ -54,7 +54,8 @@ public:
     };
     /// missed, allowed, used: experts a window and layer since the start; read_: those of prompts in performance mode.  loaded: copies read since the
     /// start, loading: those the loader's round still has to read.  room: places now, target: places wanted, linked: places page-locked.
-    struct Stats { uint64_t missed = 0, allowed = 0, used = 0, loaded = 0, loading = 0, held = 0, room = 0, target = 0, linked = 0, read_missed = 0, read_used = 0; };
+    /// moving: the loader's thread is at work, so the figures change without a window too.
+    struct Stats { uint64_t missed = 0, allowed = 0, used = 0, loaded = 0, loading = 0, held = 0, room = 0, target = 0, linked = 0, read_missed = 0, read_used = 0; bool moving = false; };
 
     ~Q2Experts();
     /// False (with the reason): the feature stays off.  `pack`: the loaded pack's experts, of which a few are compared with their copies.
@@ -83,7 +84,7 @@ public:
     void want(int64_t layer, int64_t expert) { heat_[(size_t) (layer * n_expert_ + expert)] += unit_; }
     const basalt::kernels::cpu::NativeFmt& fmt(int64_t layer) const { return fmt_[(size_t) layer]; }
 
-    Stats stats() const;   ///< any thread, no lock
+    Stats stats() const;   ///< any thread, no lock; `moving` is read first: false says the other figures are final
     void count(bool allowed, bool used) { add(missed_, 1); add(allowed_, allowed); add(used_, used); }   ///< an expert a decode window found on no card
     void count_read(bool used) { add(read_missed_, 1); add(read_used_, used); }                          ///< ... for a short prompt in performance mode
     /// The copies are page-locked for the cards' links by the loader's thread, a part at a time; the first `Q2Read` asks for it, so an engine nobody
@@ -155,7 +156,8 @@ private:
     std::vector<Load> round_;
     std::string fail_;
     std::atomic<int> state_{kIdle};
-    bool quit_ = false, nudged_ = false;
+    bool quit_ = false, nudged_ = false, ended_ = false;   // ended_: the loader's thread is, after a read that failed
+    std::atomic<bool> moving_{false};            // the loader's thread has not come back to its wait since the last nudge
 
     std::mutex use_;                             // taken before m_, never held over a read, a copy or a system call for memory
     int reads_ = 0;

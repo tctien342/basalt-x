@@ -153,6 +153,14 @@ void Runtime::trace_on_gap(const WindowRecord& rec) {
     if (const uint64_t t = r.request_dump("gap")) trace_gap_ticket_.store(t);   // trace_reply says it in the log
 }
 
+bool Runtime::copies_tick(std::string& out) {
+    basalt::model::ModelSession::ExpertCopies c;
+    if (!expert_copies(c)) return false;
+    std::string line = ConsoleStats::copies_line({c.held, c.room, c.target, c.experts, c.bytes, c.linked, c.loading, c.loaded, c.missed, c.allowed, c.used, c.read_missed, c.read_used});
+    if (line != copies_sent_) out += line, copies_sent_ = std::move(line);
+    return c.moving;
+}
+
 void Runtime::stats_tick(bool force) {
     gaps_flush();   // after every solo window and every batch round, never inside one
     if (!stats.due(Clock::now(), force)) return;
@@ -169,11 +177,7 @@ void Runtime::stats_tick(bool force) {
         std::string line = ConsoleStats::table_line(t.held, t.capacity, t.row_bytes, t.asked, t.ssd);
         if (line != table_sent_) out += line, table_sent_ = std::move(line);
     }
-    if (basalt::model::ModelSession::ExpertCopies c; expert_copies(c)) {
-        copies_moving_ = c.room != c.target || c.loading > 0;
-        std::string line = ConsoleStats::copies_line({c.held, c.room, c.target, c.experts, c.bytes, c.linked, c.loading, c.loaded, c.missed, c.allowed, c.used, c.read_missed, c.read_used});
-        if (line != copies_sent_) out += line, copies_sent_ = std::move(line);
-    }
+    copies_tick(out);
     std::string cards;
     for (const CardFacts& c : card_facts()) {
         char bus[32] = {}, gbps[32] = "-";
@@ -255,13 +259,13 @@ Flow Runtime::dispatch() {
         // asleep, the GPU is not the engine's to call (sleep_order.hpp): the idle work below, all of which reads it,
         // waits for the WAKE
         if (!asleep) kv_ceiling_note();   // between requests too: the free VRAM also moves without the KV
-        if (!asleep) slot_session(0).between_requests();   // (also after a window no request ran, the start's)
         // idle: once no line has come for a second (a client's next turn usually comes sooner), the idle conversations
         // whose time is up leave VRAM, one at a time while no line waits. Nothing that stays in a slot or in RAM is
         // written to the disk tier here: it takes a conversation that leaves RAM or that RAM refuses, and what a SLEEP
         // and the exit hand it
         bool got = try_next_line(line), parking = true;
         int park_wait_ms = 0;   // >0: the wait is open only until a conversation ripens for parking, and for that long
+        if (!got && !asleep) slot_session(0).between_requests();   // (also after a window no request ran, the start's)
         if (!got && !asleep) drop_unused_conversations();
         if (!got && !asleep) expire_idle_conversations();   // after the read: a turn already waiting keeps its KV
         if (!got && !asleep) lora_tick();
@@ -290,13 +294,6 @@ Flow Runtime::dispatch() {
             if (!parking) {
                 if ((park_wait_ms = park_wait_ms_for(next_park_due())) == 0) break;
             }
-        }
-        // the experts' copies change size on their own thread: their figures go out until that is over
-        while (!asleep && !got && copies_moving_) {
-            const int r = next_idle_line(500);
-            if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
-            if ((got = r == 1 || try_next_line(line))) break;
-            stats_tick(true);
         }
         // with --conversation-idle-seconds the wait wakes now and then, so an abandoned conversation expires on a quiet engine
         while (!asleep && !got && o.conversation_idle_seconds > 0) {

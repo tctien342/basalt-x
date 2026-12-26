@@ -228,10 +228,22 @@ void Runtime::prefault_during_idle() {
 }
 
 int Runtime::next_idle_line(int ms) {
-    while (park_pool_active() && ms != 0) {
+    const auto copies_told = [this] {
+        std::string out;
+        const bool moving = stats.on && copies_tick(out);
+        if (!out.empty()) {
+            std::fputs(out.c_str(), stdout);
+            std::fflush(stdout);
+        }
+        return moving;
+    };
+    bool moving = copies_told();
+    int waited = 0;
+    while ((moving || park_pool_active()) && ms != 0) {
         const int wait = ms < 0 ? 100 : std::min(100, ms);
         if (const int got = next_line_within(line, wait); got != 0) return got;
-        (void) check_park_pool_ram();
+        if (moving && (waited += wait) >= 500) moving = copies_told(), waited = 0;
+        if (park_pool_active()) (void) check_park_pool_ram();
         if (ms > 0) ms -= wait;
     }
     if (ms < 0) return next_line(line) ? 1 : -1;

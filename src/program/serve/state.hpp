@@ -164,6 +164,8 @@ public:
     bool shed_park_pool(const char* why = nullptr);   ///< why: a tag logged with --exp park_timing=1
     void report_park_pool();
     size_t park_prefault_inflight_bytes() const;
+    /// Waits up to `ms` (-1: for as long as it takes) for a line while no request runs: 1 a line, 0 none, -1 the input ended.  Every idle wait
+    /// goes through it, so what changes without a request is told here: the experts' copies, every half second until their last figures are out.
     int next_idle_line(int ms);
     /// The refusal of a capture of `tokens` tokens (a snapshot of `snapshot_bytes`): counted, and said in the log once
     /// per episode, at warn level, while admission stays closed. `what` names the step ("parking", "disk write").
@@ -286,7 +288,8 @@ public:
     virtual void stats_peer_slots() {}
     virtual basalt::model::ModelSession::KvPoolCells physical_kv_pool() { return {}; }
     std::string cards_sent_{}, table_sent_{}, copies_sent_{};
-    bool copies_moving_ = false;   // the last XCOPIES line had a change under way
+    /// Adds the XCOPIES line to `out` when its figures have changed.  Whether they still change (`ExpertCopies::moving`).
+    bool copies_tick(std::string& out);
     /// A decode window of `slot` (see ConsoleStats::window); around a window or a batch round, its lookups.
     void stats_window(int slot, int offered, int accepted, int tokens) {
         stats.window(slot, offered, accepted, tokens);

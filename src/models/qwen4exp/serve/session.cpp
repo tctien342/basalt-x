@@ -1080,7 +1080,7 @@ bool Session::expert_copies(ExpertCopies& out) const {
     if (!q.started()) return false;
     const auto s = q.stats();
     out = {.held = s.held, .room = s.room, .target = s.target, .experts = (uint64_t) q.experts(), .bytes = q.copy_bytes(), .linked = s.linked, .loading = s.loading,
-           .loaded = s.loaded, .missed = s.missed, .allowed = s.allowed, .used = s.used, .read_missed = s.read_missed, .read_used = s.read_used};
+           .loaded = s.loaded, .missed = s.missed, .allowed = s.allowed, .used = s.used, .read_missed = s.read_missed, .read_used = s.read_used, .moving = s.moving};
     return true;
 }
 
