@@ -31,6 +31,8 @@ const SWEEP = `${IQ3}. Four chats at once and one Vietnamese reply, two runs eac
 
 const LOANS = "Qwen4-35B, the model used before Flash-Next. Six switches and larger reading steps together, on the engine that brought them, against the engine before. One run."
 
+const SEARCHES = `${IQ4}. 60 questions, each with its right passage fixed beforehand, 40 English and 20 Vietnamese about English documents, over 5,477 passages of four manuals and our own documents.`
+
 export const MEASURED: Record<string, Measured> = {
   /* ---- speed ---- */
   "adapt-every": {
@@ -261,8 +263,16 @@ export const MEASURED: Record<string, Measured> = {
   "embed-cap": NOT_MEASURED,
 
   /* ---- knowledge ---- */
-  "knowledge-candidates": NOT_MEASURED,
-  "knowledge-passages": NOT_MEASURED,
+  "knowledge-candidates": {
+    result: "10 instead of 5 put the right passage first in 37 of 60 searches instead of 26, for 2.0 s more a search", date: "26 Dec",
+    setup: `${SEARCHES} 5 passages given; with 5 compared nothing is put in order again. Times are medians.`,
+    more: "The right passage was among the 5 given in 41 searches with 5 compared, in 43 with 10 and in 46 with 20. 20 put it first as often as 10 and took 2.9 s. More than 20 was not run. 20 Vietnamese questions searched as they were asked: among the 5 given 10 times with 10 compared, 3 times with 5.",
+  },
+  "knowledge-passages": {
+    result: "5 held the right passage in 43 of 60 searches, 3 in 41 and 1 in 37; more than 5 found no more", date: "26 Dec",
+    setup: `${SEARCHES} 10 passages compared.`,
+    more: "2 held it in 40, 7 and 10 in 43. Five passages are about 4,000 characters (median), at most 5,400 here.",
+  },
 
   /* ---- model and cards ---- */
   gpu: {
