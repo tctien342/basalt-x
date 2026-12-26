@@ -89,6 +89,13 @@ class ServiceThink:
                 max_new = min(max_new, n_pass0 + room)
         return max_new, cap, budget, budget_ready
 
+    def _limit_in_context(self, max_new: int, n: int, held: int) -> int:
+        """The reply's limit once the server put text of its own (tool results, a retry's note) into the context. The
+        limit counts only what the model writes: it is cut only where the `held` tokens of the next prompt and what
+        is still allowed after `n` written ones would pass the context."""
+        ctx = self.request_context() or getattr(self.engine, "known_ctx", 0)
+        return min(max_new, n + ctx - CTX_SLACK - held) if ctx > 0 else max_new
+
     def _continuation(self, *, ended_thinking, wrap, resumed, quoted, force, room_left, parser, tail, n, thought,
                       thinking_n, looped, asked, reopened, loop_reason, run_n, marker, max_thinking=False, native_close=False,
                       handover=""):

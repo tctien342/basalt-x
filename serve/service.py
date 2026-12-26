@@ -23,8 +23,8 @@ from serve.util.text import IM_END, Detokenizer, StopMatcher, stop_strings
 from serve.engine.image_source import ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, AutoVision
 from serve.api.logprobs import DONE_KEY, KEEP_KEY, REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
-from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, LOOP_MEM_ERR, QUEUE_BEAT_S, QUOTE_CONTINUE_MAX, RATE_SAMPLES, RamShort,
-                                ServiceCore, WRAP_SOFT_MAX, done_line, pass_effective, prompt_tokens_seen, request_timings)
+from serve.service_core import (ANSWER_RESERVE_MIN, KEEPALIVE_S, KV_GROW_ERR, LOOP_MEM_ERR, QUEUE_BEAT_S, QUOTE_CONTINUE_MAX,
+                                RATE_SAMPLES, RamShort, ServiceCore, WRAP_SOFT_MAX, done_line, pass_effective, prompt_tokens_seen, request_timings)
 from serve.service_core import _MaxThinkingIds, _MaxThinkingText  # noqa: F401
 from serve.service_core import (GEN_PROMPT, LOG_FIRST_LINES, LOG_MAX_LINES, Outcome, REASONING_CLOSE,  # noqa: F401
                                 REASONING_WRAP_UP, REQUESTS_SHOWN, spill_of)
@@ -334,6 +334,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         if thinking and not budget_ready and not (isinstance(ids, PromptText) and ids.clip):
                             budget = self.answer_budget(budget_req, max_new, budget, max_thinking=max_thinking)
                             budget_ready = True
+                        if thinking and budget_ready and budget and self.answer_reserve(max_new, max_thinking=max_thinking):
+                            # what else was written (calls, a template's text) and what the context cut off the limit come
+                            # out of the thinking's share, so the answer keeps its reserve
+                            share = self.thinking_room(max_new, max_thinking=max_thinking) - (n - thought)
+                            budget = min(budget, max(thought + 1, share))
                         cap = max_new - n
                         may_think = parser.state == "reasoning" or (
                             self.dialect.thinks_in_blocks and parser.state == "between" and thought == 0 and not answered)
@@ -658,20 +663,27 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     results = [{"id": row.get("id"), "error": "the picture could not be shown"} if "images" in row else row for row in results]
                             extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
                                                           self.dialect.reasoning_close, shown)
-                            if emb_new is not None and len(extra) < max_new - n:
+                            # the results take room of the context, not of the client's limit; they go in when the
+                            # answer's reserve (at least its minimum) still fits behind them
+                            held = prompt + seg
+                            limit = self._limit_in_context(max_new, n, len(held) + len(extra))
+                            fits = limit - n >= max(1, min(max_new - n, ANSWER_RESERVE_MIN,
+                                                           self.answer_reserve(max_new, max_thinking=max_thinking)))
+                            if emb_new is not None and fits:
                                 Path(emb).unlink(missing_ok=True)
                                 emb, emb_new, pictures = emb_new, None, [*pictures, *new]
                             if emb_new is not None:
                                 Path(emb_new).unlink(missing_ok=True)
-                            if len(extra) >= max_new - n:
-                                results = [{"error": "the results exceed the reply's remaining token budget"}]
+                            if not fits:
+                                results = [{"error": "the results do not fit in the room the context has left"}]
                                 extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
                                                           self.dialect.reasoning_close)
-                            if len(extra) >= max_new - n:
+                                limit = self._limit_in_context(max_new, n, len(held) + len(extra))
+                            if limit - n < 1:
                                 break                   # no room to go on: "length"
-                            max_new -= len(extra)       # the results take the reply's room, not its tokens
-                            base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
-                            prompt = prompt + seg + extra
+                            max_new = limit
+                            base_len = len(held) - len(seg)
+                            prompt = held + extra
                             reply_at = base_len if reply_at is None else reply_at
                             sampling = {**(sampling or {}), REPLY_KEY: reply_at}
                             if sampling and GPROMPT_KEY in sampling:   # the grammar reads the new turn from its start
@@ -694,22 +706,26 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0
                                          and not cancel.is_set()):
                             cause = "call_long" if long_call else run_last.get("loop_guard")
+                            at = None                   # where the private call opens, maybe in an earlier pass of this reply
                             if (cause in ("loop_stop", "call_long") and parser.state == "mini" and not guard_dropped
-                                    and len(call_open) == 1 and call_open[0] in seg):
+                                    and len(call_open) == 1):
+                                held = prompt + seg
+                                begin = len(held) - len(seg) if reply_at is None else reply_at
+                                at = next((i for i in reversed(range(begin, len(held))) if held[i] == call_open[0]), None)
+                            if at is not None:
                                 # The private call repeated itself, or ran past its token limit or into the answer's
                                 # reserve: it is dropped unrun and the reply goes on from before its opener with no
                                 # call for the rest of it, in the thinking or the answer it was written in.
                                 guard_dropped = True
-                                at = len(seg) - 1 - seg[::-1].index(call_open[0])
                                 why = ("the private call repeated itself" if cause == "loop_stop" else
                                        f"the private call ran {call_n} tokens, past its limit or the answer's room")
-                                print(f"[server] loop guard: {why}, {len(seg) - at} tokens "
+                                print(f"[server] loop guard: {why}, {len(held) - at} tokens "
                                       "dropped; the reply goes on without calls", flush=True)
                                 call_n = 0
                                 parser.reopen_thinking() if parser.mini_from == "reasoning" else parser.reopen_answer()
                                 detok, tail = Detokenizer(self.tok, self.marks), ""
-                                base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
-                                prompt = prompt + seg[:at]
+                                base_len = len(held) - len(seg)
+                                prompt = held[:at]
                                 reply_at = base_len if reply_at is None else reply_at
                                 sampling = self._ban_ids({**(sampling or {}), REPLY_KEY: reply_at}, call_open)
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
@@ -761,7 +777,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 extra = self.tok.encode(IM_END + "\n<|im_start|>user\n" + note + IM_END
                                                         + "\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
                                                         parse_special=True)
-                                if room_left - len(extra) >= TOOL_RETRY_MIN_ROOM:
+                                grown = prompt + seg + extra
+                                limit = self._limit_in_context(max_new, n, len(grown))
+                                if min(room_left, limit - n) >= TOOL_RETRY_MIN_ROOM:
                                     for ev in hold.split(dead[0]):   # its prose before that block goes out as it is
                                         yield "event", ev
                                     dropped = hold.drop()
@@ -771,10 +789,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                           + (f": {', '.join(names[:3])}" if names else "")
                                           + f"; {len(dropped)} characters held back): writing the reply's end again"
                                           " once", flush=True)
-                                    eos_dropped = max(0, (n - n_pass0) - len(seg))
-                                    # the note replaces any uncounted EOS with its leading turn marker
-                                    max_new -= len(extra) - (eos_dropped if rest_of_ctx else 0)
-                                    prompt = prompt + seg + extra
+                                    max_new, prompt = limit, grown      # the note, like results, takes the context's room
                                     parser = self.dialect.parser(False, tools, stream_tools=stream_tools)
                                     detok, tail = Detokenizer(self.tok, self.marks), ""
                                     closed_early, force, budget = True, None, None

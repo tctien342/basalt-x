@@ -98,6 +98,10 @@ class Retry(unittest.TestCase):
         self.assertIn("Your last reply ended with a tool call that was not run",
                       tok.decode(engine.prompts[1]))           # the note the retry read
 
+    def test_the_note_takes_no_room_of_the_clients_limit(self):
+        engine, _, calls, done, _ = self.run_reply([STRAY, CALL], max_tokens=len(STRAY) + len(CALL) + 2)     # two end tokens
+        self.assertEqual((len(engine.prompts), calls, done["finish"]), (2, ["bash"], "stop"))
+
     def test_the_prose_before_the_dead_markup_goes_out(self):
         # the hold keeps everything from the first opener, so the retry gives back the answer's own prose and drops
         # only the block that is no call
@@ -142,8 +146,8 @@ class Retry(unittest.TestCase):
                     self.assertEqual(text.strip(), "answer text.")
 
     def test_the_report_names_what_the_retry_could_not_fix(self):
-        # no room for the note: the reply goes out as it is, and the done line says what it ends in
-        engine, text, calls, done, _ = self.run_reply([STRAY], max_tokens=300)
+        # no room to write it again: the reply goes out as it is, and the done line says what it ends in
+        engine, text, calls, done, _ = self.run_reply([STRAY], max_tokens=len(STRAY) + 40)
         self.assertEqual(len(engine.prompts), 1)
         self.assertIn("unread_tool_markup", done)
         self.assertIn(done["unread_tool_markup"]["reason"], ("fence", "unreadable"))
