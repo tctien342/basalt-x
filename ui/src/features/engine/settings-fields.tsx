@@ -9,6 +9,7 @@ import { Input, Switch } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
 import { check, shown } from "@/lib/engineSettings"
 import { isNum } from "@/lib/format"
+import { NOT_MEASURED, type Measured } from "./settings-measured"
 import { SETTING_TEXT, switchesOf, type SettingText } from "./settings-text"
 
 /** A field's text, a switch's value or, as `null`, "back to the default". */
@@ -39,13 +40,24 @@ export function Fold({ title, children }: { title: ReactNode; children: ReactNod
   )
 }
 
+/** What was measured, in one line; nothing when nothing was. */
+function MeasuredLine({ m }: { m?: Measured }) {
+  if (!m || m === NOT_MEASURED) return null
+  // a figure stays with its unit
+  const result = m.result.replace(/(\d) (?=(?:s|ms|MiB|GiB)\b)/g, "$1\u00a0")
+  return <span className="block text-sm text-fg-3"><span className="text-fg-2">Measured:</span> {result} <span className="whitespace-nowrap">({m.date}{m.old ? `, ${m.old}` : ""})</span></span>
+}
+/** How it was measured, for the fold. */
+const circumstances = (m?: Measured) => (!m || m === NOT_MEASURED ? "Not measured on this machine." : `${m.setup}${m.more ? ` ${m.more}` : ""}`)
+
 function Explain({ s, t }: { s: EngineSetting; t?: SettingText }) {
   const end = t?.clock ? say : shown
   const range = isNum(s.min) && isNum(s.max) ? `${end(s, s.min)} to ${end(s, s.max)}` : undefined
   const rows: [string, ReactNode][] = [
     ["More", t?.more], ["Less", t?.less],
     ...Object.entries(t?.choices ?? {}).filter(([v]) => (s.type === "bool" ? v === "true" || v === "false" : v !== "true" && v !== "false")).map(([, [name, text]]): [string, ReactNode] => [name, text]),
-    ["Costs", t?.cost], ["When", t?.when],
+    ["Costs", t?.cost], ["When", t?.when], ["Measured", circumstances(t?.measured)],
+    ...(t?.switches ? switchesOf(t, s.value) : []).map((x): [string, ReactNode] => [x.label, x.measured === NOT_MEASURED ? "Not measured on its own, only in the set above." : circumstances(x.measured)]),
     [s.hot ? "Default" : "Engine's own", s.hot ? `${say(s, s.default)}${range ? `, from ${range}` : ""}` : t?.own],
     ["Flag", <code key="f" className="font-mono text-sm">--{s.key}</code>],
   ]
@@ -80,6 +92,7 @@ export function LiveRow({ s, raw, edited, error, disabled, put, children }: {
           {edited ? <Badge tone="warn">Not applied</Badge> : s.changed ? <Badge>Not default</Badge> : null}
         </div>
         <p id={`${id}-help`} className="text-sm text-pretty text-fg-3">{t?.line ?? s.help}</p>
+        <MeasuredLine m={t?.measured} />
         <Explain s={s} t={t} />
       </div>
       <div className="min-w-0">
@@ -131,6 +144,7 @@ export function FixedRow({ s, children }: { s: EngineSetting; children?: ReactNo
         <p className="num ml-auto max-w-full text-right font-medium [overflow-wrap:anywhere]">{switches ? `${switches.length} set` : say(s, s.value)}</p>
       </div>
       <p className="text-sm text-pretty text-fg-3">{t?.line ?? s.help}</p>
+      <MeasuredLine m={t?.measured} />
       {s.note ? <p className="text-sm text-fg-2 [overflow-wrap:anywhere]">{noteText(s.note)}</p> : null}
       {switches ? (
         <ul aria-label={labelOf(s)} className="mt-2 divide-y divide-line border-l border-line pl-3 text-sm">
@@ -138,7 +152,7 @@ export function FixedRow({ s, children }: { s: EngineSetting; children?: ReactNo
             <li key={x.name} className="flex flex-wrap items-baseline justify-between gap-x-4 py-1.5">
               <span className="font-medium">{x.label}</span>
               <span className="num ml-auto">{x.own === "off" && x.value === "1" ? "On" : shown({ ...s, unit: x.unit }, Number.isFinite(+x.value) ? +x.value : x.value)}</span>
-              <span className="w-full text-pretty text-fg-3">{x.line} <span className="whitespace-nowrap">Without it: {x.own ?? "not known"}.</span> <code className="font-mono">{x.name}</code></span>
+              <span className="w-full text-pretty text-fg-3">{x.line} <span className="whitespace-nowrap">Without it: {x.own ?? "not known"}.</span> <code className="font-mono">{x.name}</code><MeasuredLine m={x.measured} /></span>
             </li>
           ))}
         </ul>

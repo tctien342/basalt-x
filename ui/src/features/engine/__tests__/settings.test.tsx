@@ -89,6 +89,18 @@ test("a link opens a group; an unknown field and an unknown switch are shown, no
   expect(within(screen.getByRole("list", { name: "Model and cards, fixed at start" })).getByText("newer-flag", { selector: "p" })).toBeTruthy()
 })
 
+test("what was measured stands under the setting, how it was measured in its fold, and nothing measured is said there", async () => {
+  await show("/engine/settings?open=writing,conversations,reading")
+  const row = (name: string) => screen.getByText(name, { selector: "label, p" }).closest("li")!
+  const drafts = row("Copy drafting: shortest match")
+  expect(within(drafts).getByText("Measured:").parentElement!.textContent).toBe("Measured: off instead of 3 made no difference on prose (8 Dec, older set-up)")
+  expect(drafts.querySelector("details")!.textContent).toContain("One reply 78.5 against 80.25 tokens/s")
+  const longest = row("Longest conversation")
+  expect(within(longest).queryByText("Measured:")).toBeNull()
+  expect(longest.querySelector("details")!.textContent).toContain("Not measured on this machine.")
+  expect(row("Extra switches").querySelector("details")!.textContent).toContain("Step of the reading buffersNot measured on its own, only in the set above.")
+})
+
 test("the search looks at names, flags and explanations; only changed keeps what differs", async () => {
   await show("/engine/settings?q=max-context")
   expect(screen.getByText("Longest conversation", { selector: "p" })).toBeTruthy()

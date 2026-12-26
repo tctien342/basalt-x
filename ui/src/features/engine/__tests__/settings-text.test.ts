@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { expect, test } from "bun:test"
 import { Glob } from "bun"
 
+import { MEASURED, NOT_MEASURED } from "../settings-measured"
 import { SETTING_TEXT } from "../settings-text"
 
 const ROOT = new URL("../../../../../", import.meta.url).pathname
@@ -11,9 +12,9 @@ const read = (p: string) => readFileSync(ROOT + p, "utf8")
 /** The start words of the production config (2026-12-26); its live fields are read from the sources below. */
 const STARTED_WITH = ("ple-io ple-row-cache vram-reserve-mib conversation-cache-prefault-mib rope-scaling cpu-node-share q2-cache-gib decision-batch vision gpu gpu-mode " +
   "lora-lazy grammar spec mtp-window drafter target-k-last-layer-num exp embed-batch embed-cap kv-resident prompt-cache kv-pool-cells kv max-context " +
-  "max-running lora-r-cap lora-arena-mib").split(" ")
+  "max-running lora-r-cap lora-arena-mib loop-depth").split(" ")
 const SWITCHES = ("window_rows loan_async_any defer_room loan_takeover own_headroom_alone_mib stage_cells split_min ovl_beside ovl_prio park_pool_keep " +
-  "beside_cap dual_peer").split(" ")
+  "beside_cap dual_peer slot_sparse pd_alone").split(" ")
 
 function live(): string[] {
   const files = [...new Glob("src/**/settings.cpp").scanSync(ROOT)]
@@ -35,4 +36,13 @@ test("every field has a readable label and a full explanation", () => {
   })
   expect(missing).toEqual([])
   expect(SWITCHES.filter((k) => !SETTING_TEXT.exp.switches?.[k])).toEqual([])
+})
+
+test("every setting and switch says what was measured, or that nothing was", () => {
+  const keys = [...Object.keys(SETTING_TEXT), ...Object.keys(SETTING_TEXT.exp.switches!)]
+  expect(Object.keys(MEASURED).sort()).toEqual([...keys].sort())
+  const wrong = Object.entries(MEASURED).filter(([, m]) => m !== NOT_MEASURED && !(m.result && m.setup && /^\d{1,2} (Oct|Nov|Dec)$/.test(m.date)))
+  expect(wrong).toEqual([])
+  // Of another model only when the visible line says so.
+  expect(Object.entries(MEASURED).filter(([, m]) => m !== NOT_MEASURED && m.setup.startsWith("Qwen4") !== (m.old === "another model")).map(([k]) => k)).toEqual([])
 })
