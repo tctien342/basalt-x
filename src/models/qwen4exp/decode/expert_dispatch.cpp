@@ -121,14 +121,13 @@ static void pick_q2(ExpertDispatch& d, const int32_t* ids, const int32_t* kind, 
         for (int b = 0; b < ns; ++b)
             if (ids[seen[b]] == e) { if (b < a) first = false; all = all && light[seen[b]] != 0; read = read || d.plan->q2_rows[seen[b] / k] == 2; }
         if (!first) continue;
-        ++(read ? q.stats.read_missed : q.stats.missed);
         bool use = false;
         if (all) {
-            if (!read) ++q.stats.allowed;
             q.want(d.layers, e);
             use = q.find(d.layers, e) != nullptr;
-            (read ? q.stats.read_used : q.stats.used) += use;
         }
+        if (read) q.count_read(use);
+        else { ++q.stats.missed; q.stats.allowed += all; q.stats.used += use; }
         for (int b = a; b < ns; ++b)
             if (ids[seen[b]] == e) { light[seen[b]] = use ? 2 : 0; q.stats.entries += use; }
     }

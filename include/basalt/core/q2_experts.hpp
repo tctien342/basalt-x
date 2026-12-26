@@ -59,6 +59,7 @@ public:
 
     /// Prompts in performance mode since the start: the experts they found on no card, and those a copy served.
     std::pair<uint64_t, uint64_t> read_totals() { std::lock_guard<std::mutex> l(use_); return {stats.read_missed, stats.read_used}; }
+    void count_read(bool used) { std::lock_guard<std::mutex> l(use_); ++stats.read_missed; stats.read_used += used; }   ///< one a decode window found for such a prompt
     /// The copies are page-locked for the cards' links by the loader's thread, a part at a time; the first `Q2Read` asks for it, so an engine nobody
     /// asks keeps the video memory the mapping takes (1/512 of the copies, on each card). This takes it back, before the engine sleeps; no `Q2Read`
     /// may be open.
