@@ -13,7 +13,7 @@ from pathlib import Path
 SETS = {"vietnamese": ("vietnamese", "english then vietnamese", "document then vietnamese", "roles then vietnamese", "code rules then vietnamese"),
         "tools": ("tools",), "code": ("code",), "knowledge": ("knowledge", "writing")}
 LEFT_OUT = {"toolace": "its prompts were written by a model that its card does not name"}
-HELD = 6                                    # one row in so many is held back, of every source and with and without thoughts alike
+HELD = 3                                    # one row in so many is held back, of every source and with and without thoughts alike: a check of 10 to 15 rows hung on which
 OF = {"oasst_en": "oasst", "oasst_vi": "oasst", "include_long": "include", "dolly_qa": "dolly", "dolly_write": "dolly", "roles_long": "roles"}
 MIXED = {"document_long": ("pep8", "shellguide"), "rules_long": ("pep8", "shellguide")}
 

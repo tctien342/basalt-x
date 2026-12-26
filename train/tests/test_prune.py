@@ -53,7 +53,7 @@ def job(tmp_path, name="job", **cfg):
     for g in P.GUARDS:
         write(tmp_path / "guards" / f"{g}.jsonl", says(g, 6))
         write(tmp_path / "guards" / f"{g}.held.jsonl", says(g[::-1], 2))
-    (d / "job.json").write_text(json.dumps({"kind": "experts", "batch_tokens": 64, "max_len": 64, "counts": COUNTS, "least": COUNTS[-1],
+    (d / "job.json").write_text(json.dumps({"kind": "experts", "batch_tokens": 16, "max_len": 64, "counts": COUNTS, "least": COUNTS[-1],
                                             "guards": str(tmp_path / "guards"), **cfg}))
     return d
 
@@ -108,12 +108,23 @@ def test_the_choice_on_a_small_table():
 
 
 def test_the_verdict():
-    good, bad = {"kl": 0.05, "top1": 0.95, "tokens": 9}, {"kl": 0.30, "top1": 0.80, "tokens": 9}
+    error = {"tokens": 9, "kl_error": 0.01, "top1_error": 0.01}
+    good, bad = {"kl": 0.05, "top1": 0.95, **error}, {"kl": 0.30, "top1": 0.80, **error}
     limits = {"kl": 0.10, "top1": 0.88}
     fits, proposed, why = P.judge({384: {"own": good}, 320: {"own": good, "tools": good}, 256: {"own": good, "tools": bad}}, limits)
     assert fits == {384: True, 320: True, 256: False} and proposed == 320 and "256" in why and "tools: KL 0.300" in why
     assert P.judge({384: {"own": bad}, 320: {"own": good}}, limits)[1] is None      # a smaller list that fits by chance
     assert P.judge({384: {"own": good}}, limits)[1:] == (384, None)
+
+
+def test_the_error_counts_rows_not_tokens():
+    even, odd = (P.summed(np.array(r, float)) for r in ([[1, 9, 10]] * 4, [[0, 10, 10], [2, 8, 10], [0, 10, 10], [2, 8, 10]]))
+    assert even == {"kl": 0.1, "top1": 0.9, "tokens": 40, "rows": 4, "kl_error": 0.0, "top1_error": 0.0}
+    assert odd["kl"] == 0.1 and odd["kl_error"] == pytest.approx(np.std([0, .2, 0, .2], ddof=1) / 2, abs=1e-4)
+
+
+def test_a_rehearsal_that_only_reads(tmp_path, small):
+    start(job(tmp_path), small).model.rehearse(2, 16, 2)
 
 
 def test_a_job_and_its_files(tmp_path, small, monkeypatch):

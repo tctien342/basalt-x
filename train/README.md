@@ -22,7 +22,7 @@ The server never imports this package; it starts `python -m train.run --job DIR`
   cache at the start of a job when 12 GiB of RAM stay available beside them, or come from the disk as needed.
 - `streams.py`: a block's input read from the residual streams, forward and backward, as native passes (`src/train/streams.cu`).
 - `experts.py`: the native experts. `experts_torch.py`: the same interface in plain PyTorch, the reference of the tests. `norms` is a forward pass that
-  also gives the length of every pick's own output: each pick is sent as a row of its own with weight 1.
+  also gives the length of every pick's own output: each pick is sent as a row of its own with weight 1, in the experts' order, so that several calls stream an expert once.
 
 ## Job folder
 
@@ -81,16 +81,23 @@ are. Same job folder, control words, exit codes, stall guard and `vram_reserve_m
 - **Keys of job.json**: `DEFAULTS` in `prune.py`, and `base`, `experts_ram`. `counts` are the sizes, those below `least` are left out. `guards`: a folder with
   `<name>.jsonl` (measured) and `<name>.held.jsonl` (the check) for each of `GUARDS`, made by `tools/guards/make.py`. The owner's rows are `data/train.jsonl`
   (measured) and `data/eval.jsonl` (the check). An assistant turn's thoughts (`reasoning_content`) are measured and checked with it.
-- **Measured** (`measuring`): for each set up to `MEASURE_TOKENS` tokens, prompt and answer, as a list holds for both: how often each expert is picked, and its
+- **Measured** (`measuring`): for each set up to `tokens` tokens, prompt and answer, as a list holds for both: how often each expert is picked, and its
   routing weight times the length of its output. Each set in two halves, to see how much of a list is chance (`halves` in the report).
 - **Chosen** (`choosing`): each set's sums as shares of their layer, 1 - `guard_share` for the owner's rows and the rest in equal parts for the guards; the best
-  `ALWAYS` experts of every set come first. The same count in every layer.
+  `ALWAYS` experts of every set come first. The same count in every layer. The default, 0.8 with four guards, gives every set the same share: as a list has to
+  pass on every set, the weakest one decides, and against 60 % for the owner's rows it had 0.024 ± 0.007 less KL on Vietnamese at 384 experts.
 - **Checked** (`checking`): on rows that were not measured, at the answers' tokens only: KL(all experts || list) and how often the likeliest token is the same,
-  for every count and set. The proposal is the smallest count inside `LIMITS` on every set whose larger ones are too; none: `proposed` is null, there is no
+  for every count and set, with their standard errors (`kl_error`, `top1_error`; rows are independent, a row's tokens are not). Up to `CHECK_ANSWERS` answer
+  tokens or `CHECK_TOKENS` tokens a set. The proposal is the smallest count inside `LIMITS` on every set whose larger ones are too; none: `proposed` is null, there is no
   `experts.json`, and the job is `done` all the same.
+- A micro-batch is `PIECES` times `batch_tokens`, as for a pack. The working room is rehearsed forward only.
 - `sums.npz` in the job folder is written after every micro-batch: a pause, a crash or a run out of card memory loses at most the running one.
   It is refused when the texts, the counts or the model changed.
 - `state.json`: `progress` {`done`, `all`} in tokens the model reads in the whole job (the check reads a text once for every list and once without), `eta_s`.
+- Sizes, measured on 2026-12-26 with the guards and 384 experts: a list from 32K tokens a set is as good as one from 64K (KL differs by less than its
+  error on four of five sets, by 0.005 on tools). A check of 10 to 15 rows a set is too small: knowledge had KL 0.138 on the first 1,600 tokens and 0.084 on 4,100.
+- `LIMITS` lie between what is known to be good and bad, no closer: the live lists that got 1 and 2 of 6 Vietnamese facts right have KL 4.4 and 1.7 there. No
+  list with a KL near 0.1 has been tried on questions yet.
 - What it cannot see: rare names, invented facts and pictures. A list is to be tried on the engine before it is trusted.
 
 ## Speed and memory

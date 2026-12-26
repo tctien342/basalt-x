@@ -28,18 +28,16 @@ def together(call, *lists) -> list[tuple]:
     return [[t.to(p.device) for t, p in zip(ts.split(sizes), lists[0])] for ts in out]
 
 
-def by_pick(forward, step: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """`norms` by way of `forward(ids, weights, x, whether another call follows)`: each pick goes in as a row of its own with weight 1, so what
-    comes back is the expert's own output. `step` tokens at a time; nothing leaves x's device but what `forward` moves."""
-    (T, k), w = ids.shape, weights.float()
-    y, size = torch.empty(T, x.shape[1], device=x.device), torch.empty(T, k, device=x.device)
-    for a in range(0, T, step):
-        i, some = ids[a:a + step], slice(a, a + step)
-        out = forward(i.reshape(-1, 1), torch.ones(i.numel(), 1, device=x.device), x[some].float().repeat_interleave(k, 0), a + step < T)
-        out = out.view(len(i), k, -1)
-        size[some] = torch.linalg.vector_norm(out, dim=-1)
-        y[some] = (w[some, None] @ out)[:, 0]
-    return y.to(x.dtype), size
+def by_pick(forward, rows: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """`norms` by way of `forward(ids, weights, x)`: each pick goes in as a row of its own with weight 1, so what comes back is the expert's own
+    output. At most `rows` a call, in the experts' order: what one call streams to a card, the next ones do not need again."""
+    k, flat = ids.shape[1], ids.reshape(-1)
+    y, size, w = torch.zeros(x.shape, device=x.device), torch.empty(len(flat), device=x.device), weights.float().reshape(-1, 1)
+    for at in torch.argsort(flat, stable=True).split(rows):
+        out = forward(flat[at][:, None], torch.ones(len(at), 1, device=x.device), x[at // k].float())
+        size[at] = torch.linalg.vector_norm(out, dim=-1)
+        y.index_add_(0, at // k, out.mul_(w[at]))
+    return y.to(x.dtype), size.view(ids.shape)
 
 
 class TorchExperts:
@@ -120,7 +118,7 @@ class TorchExperts:
 
     @torch.no_grad()
     def norms(self, layer: int, ids: list, weights: list, x: list, then: int = -1) -> list:
-        return together(lambda *a: by_pick(lambda i, w, rows, _: self._forward(layer, i, w, rows), self.max_rows, *a), ids, weights, x)
+        return together(lambda *a: by_pick(lambda *one: self._forward(layer, *one), self.max_rows, *a), ids, weights, x)
 
     def _forward(self, layer: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         y = torch.zeros_like(x, dtype=torch.float32)

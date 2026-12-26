@@ -768,8 +768,8 @@ class FlashNext:
     def rehearse(self, rows: int, tokens: int, pieces: int = 1) -> None:
         """The blocks that need the most memory, forward and backward, as a step with `pieces` times `rows` rows of `tokens` on every card runs them: a GDN
         layer, the PLE layer, an attention layer, the experts' block without its experts, and the loss. What PyTorch took for it, it
-        keeps; the LoRA gets nothing."""
-        c = self.cfg
+        keeps; the LoRA gets nothing. A model that trains nothing runs them forward only, and `apart` for the loss."""
+        c, learns = self.cfg, self.lora is not None or self.table is not None
         ids = torch.zeros(rows * pieces * len(self.devices), tokens, dtype=torch.long)
         parts = self._parts(Batch(ids, ids, [tokens] * len(ids)))
         table, _ = self._rows(Batch(ids[:1], ids[:1], [tokens]))
@@ -783,7 +783,10 @@ class FlashNext:
             return [torch.randn((len(part.batch.lengths), tokens, n * c.n_embd), device=part.device) for n in (c.hc, c.hc, 2)]
 
         def first(l, part, h, grad):
-            self._mix(l, h.requires_grad_(), self._cut(l, part, table), {}, part).backward(grad)
+            with torch.set_grad_enabled(learns):
+                y = self._mix(l, h.requires_grad_(learns), self._cut(l, part, table), {}, part)
+            if learns:
+                y.backward(grad)
 
         def after(light):
             torch.autograd.backward(light, [torch.ones_like(t) for t in light])
@@ -791,10 +794,15 @@ class FlashNext:
         for l in {0, c.attn_every - 1, max(c.ple_layer, 0)}:
             self._each(lambda *a: first(l, *a), parts, hs, grads)
             light = self._each(lambda h, part: self._light(l, h, part, {}), hs, parts)     # of every piece until the experts have run
-            self._each(after, light)
+            if learns:
+                self._each(after, light)
             del light
             hs = [h.detach() for h in hs]
-        self._each(lambda h, part: self._part_losses(h, part.batch, 1.0, False), hs, parts)
+        if learns:
+            self._each(lambda h, part: self._part_losses(h, part.batch, 1.0, False), hs, parts)
+        else:
+            rows = [torch.zeros(LOSS_CHUNK, c.n_embd, device=part.device) for part in parts]
+            self.apart(rows, rows)
         del held
         if self.lora is not None:
             self.lora.share(self.devices)                                                  # new copies: these gradients are nobody's

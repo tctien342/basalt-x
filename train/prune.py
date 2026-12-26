@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import random
 import shutil
@@ -25,12 +24,12 @@ from train.data import Chat, Rows, collate, load_rows, plan
 from train.model import Interrupted
 from train.pack import Pack
 
-DEFAULTS = {"batch_tokens": 4096, "max_len": 4096, "seed": 0, "counts": [384, 320, 256], "least": 320, "guards": None, "guard_share": 0.4,
-            "expert_profile": None, "vram_reserve_mib": 0}
+DEFAULTS = {"batch_tokens": 4096, "max_len": 4096, "seed": 0, "tokens": 32_000, "counts": [384, 320, 256], "least": 320, "guards": None, "guard_share": 0.8,
+            "expert_profile": None, "vram_reserve_mib": 0}      # tokens: measured of each set, from rows drawn by the seed
 OWN = "own"
 GUARDS = ("vietnamese", "tools", "code", "knowledge")
-MEASURE_TOKENS = 64_000                     # of each set, from rows drawn by the seed
-CHECK_ANSWERS, CHECK_TOKENS = 4_000, 16_000 # of each set: answer tokens that are compared, or tokens read (the tool rows are mostly definitions)
+CHECK_ANSWERS, CHECK_TOKENS = 16_000, 56_000    # of each set: answer tokens that are compared, or tokens read (the tool rows are mostly definitions)
+PIECES = 4                                  # how many times `batch_tokens` a micro-batch has: its experts are streamed once for all of it
 ALWAYS = 32                                 # the best experts of every set are on every list
 LIMITS = {"kl": 0.10, "top1": 0.88}         # of every set, at its answers: KL(all experts || list) at most, the same likeliest token at least
 
@@ -55,11 +54,21 @@ def choose(sums: dict[str, np.ndarray], guard_share: float, count: int) -> np.nd
     return top(score, count)
 
 
+def summed(rows: np.ndarray) -> dict:
+    """The means over all tokens of a set's rows (KL, same token, tokens), and their standard errors: a row's tokens are not independent, its rows are."""
+    n, rows = rows[:, 2].sum(), rows[rows[:, 2] > 0]
+    mean = rows[:, :2].sum(0) / n
+    apart = ((rows[:, :2] - mean * rows[:, 2:]) ** 2).sum(0)
+    error = np.sqrt(apart * len(rows) / max(len(rows) - 1, 1)) / n
+    return {"kl": round(float(mean[0]), 4), "top1": round(float(mean[1]), 4), "tokens": int(n), "rows": len(rows),
+            "kl_error": round(float(error[0]), 4), "top1_error": round(float(error[1]), 4)}
+
+
 def judge(found: dict[int, dict[str, dict]], limits: dict) -> tuple[dict[int, bool], int | None, str | None]:
     """(whether each count is inside the limits, the smallest one that is and has only such above it, why the next one is not)."""
     fits, proposed, why = {}, None, None
     for count in sorted(found, reverse=True):
-        bad = [f"{name}: KL {r['kl']:.3f} (at most {limits['kl']:.2f}), same next word {r['top1']:.1%} (at least {limits['top1']:.0%})"
+        bad = [f"{name}: KL {r['kl']:.3f} ± {r['kl_error']:.3f} (at most {limits['kl']:.2f}), same next word {r['top1']:.1%} ± {r['top1_error']:.1%} (at least {limits['top1']:.0%})"
                for name, r in found[count].items() if not (r["kl"] <= limits["kl"] and r["top1"] >= limits["top1"])]
         fits[count] = not bad
         if bad and why is None:
@@ -93,20 +102,22 @@ class Prune:
     def __init__(self, job: run.Job, model_factory=None):
         """`model_factory`: as `run.Trainer`'s."""
         self.job, c = job, job.cfg
+        job.pieces = PIECES
         job.put(phase="loading", reason="reading the data")
         self.pack = Pack(c["base"]) if model_factory is None else model_factory.pack
         self.chat = Chat(self.pack) if model_factory is None else model_factory.chat
         self.counts = sorted((n for n in c["counts"] if n >= c["least"]), reverse=True)
         self.rows: dict[str, tuple[Rows, Rows]] = {}                                # of each set: measured, held back for the check
         self._read()
-        self.measure = self._batches(0, lambda read, answers: read >= MEASURE_TOKENS)
+        self.measure = self._batches(0, lambda read, answers: read >= job.cfg["tokens"])
         self.check = self._batches(1, lambda read, answers: answers >= CHECK_ANSWERS or read >= CHECK_TOKENS)
         self.names = [*self._known(), *map(str, self.counts)]                       # the lists that are checked
         cfg, n = self.pack.cfg, len(self.rows)
         self.at = np.zeros(2, np.int64)                                             # micro-batches measured, checked
         self.count = np.zeros((n, 2, cfg.n_layers, cfg.n_expert), np.int64)         # sets, halves, layers, experts: picks, ..
         self.score = np.zeros(self.count.shape)                                     # .. and weight times output length
-        self.found = np.zeros((n, len(self.names), 3))                              # sets, lists: KL, same likeliest token, positions
+        self.first = np.cumsum([0, *(len(rows) for _, rows, _ in self.check)])      # of each micro-batch of the check, among all its rows
+        self.found = np.zeros((len(self.names), self.first[-1], 3))                 # lists, rows of the check: KL, same likeliest token, positions
         self.speed: dict[str, float] = {}
         self._resume()
         self._progress()
@@ -137,7 +148,7 @@ class Prune:
                 picked.append(r)
                 read, answers = read + len(both[which].ids[r]), answers + int(both[which].learn[r].sum())
             half = {r: i % 2 for i, r in enumerate(picked)}
-            out += [(s, rows, [half[r] for r in rows]) for rows in plan(both[which], self.job.cfg["batch_tokens"], None, picked)]
+            out += [(s, rows, [half[r] for r in rows]) for rows in plan(both[which], self.job.cfg["batch_tokens"] * PIECES, None, picked)]
         return out
 
     def _known(self) -> dict[str, np.ndarray]:
@@ -220,17 +231,19 @@ class Prune:
     def _check(self, lists: dict[str, np.ndarray]) -> None:
         batch = self._batch(1, int(self.at[1]))
         while batch is not None:
-            t0, s, found, ahead = time.time(), self.check[self.at[1]][0], [], self._batch(1, int(self.at[1]) + 1)
+            t0, n, ahead = time.time(), int(self.at[1]), self._batch(1, int(self.at[1]) + 1)
+            answers = (batch.labels >= 0).sum(1).numpy()
+            row = np.repeat(np.arange(len(answers)), answers)
             self.model.keep_only(None)
             full = self.model.answers(batch, self.job.check)
             for i, table in enumerate(lists.values()):
                 self.model.keep_only(torch.from_numpy(table))
                 kl, same = self.model.apart(full, self.model.answers(batch, self.job.check, ahead if i == len(lists) - 1 else None))
-                found.append((float(kl.double().sum()), int(same.sum()), len(kl)))
+                sums = [np.bincount(row, v.double().numpy(), len(answers)) for v in (kl, same)]
+                self.found[i, self.first[n]:self.first[n + 1]] = np.stack([*sums, answers], 1)
             self.job.beat(0)
-            if not all(math.isfinite(v) for one in found for v in one):
-                raise run.Failed(f"the check of the set {list(self.rows)[s]!r} gives no number")
-            self.found[s] += found
+            if not np.isfinite(self.found).all():
+                raise run.Failed(f"the check of the set {list(self.rows)[self.check[n][0]]!r} gives no number")
             self.at[1] += 1
             self._progress("checking", batch.n_tokens * (1 + len(lists)), time.time() - t0)
             self.save()
@@ -270,8 +283,8 @@ class Prune:
         tmp = final.with_name("v1.tmp")
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True)
-        found = {name: {of: {"kl": round(kl / n, 4), "top1": round(same / n, 4), "tokens": int(n)} for of, (kl, same, n) in zip(self.rows, one)}
-                 for name, one in zip(self.names, self.found.transpose(1, 0, 2))}
+        of = np.repeat([s for s, *_ in self.check], np.diff(self.first))
+        found = {name: {of_set: summed(one[of == s]) for s, of_set in enumerate(self.rows)} for name, one in zip(self.names, self.found)}
         fits, proposed, why = judge({n: found[str(n)] for n in self.counts}, LIMITS)
         for n in self.counts:
             rows = {str(l): np.flatnonzero(row).tolist() for l, row in enumerate(lists[str(n)])}
@@ -289,7 +302,7 @@ class Prune:
         shutil.rmtree(final, ignore_errors=True)
         os.replace(tmp, final)
         for name, one in found.items():
-            print(name, *(f"{of}: KL {r['kl']:.3f} same {r['top1']:.1%} of {r['tokens']}" for of, r in one.items()), sep=" | ", flush=True)
+            print(name, *(f"{of}: KL {r['kl']:.3f} ± {r['kl_error']:.3f} same {r['top1']:.1%} ± {r['top1_error']:.1%} of {r['tokens']}" for of, r in one.items()), sep=" | ", flush=True)
         return f"a list of {proposed} experts" if proposed else why
 
 

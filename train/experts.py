@@ -91,10 +91,10 @@ class Experts:
         return (290 << 20) + 20 * self.max_tokens * 1024 + AHEAD * max(l[2] for l in self.layers)
 
     def rehearse_norms(self, device) -> None:
-        """Takes and frees, for PyTorch to keep, what `norms` of a full call has on its card: the picks' rows, their outputs, and as much
-        again for the streams beside them."""
+        """Takes and frees, for PyTorch to keep, what `norms` has on its card: the tokens' rows and sums, a call's rows in and out, and beside
+        them the streams and the rest of the layer."""
         if device.type == "cuda":
-            _ = [torch.empty(self.max_tokens, self.n_embd, device=device) for _ in range(3)]
+            _ = [torch.empty(self.max_tokens, self.n_embd, device=device) for _ in range(8)]
 
     def place(self, budgets, order: np.ndarray) -> np.ndarray:
         """home [layers, experts]: the card index of each expert or -1. Takes `order` ((layer, expert) pairs, the most used first) while the
@@ -144,9 +144,9 @@ class Experts:
 
     @torch.no_grad()
     def norms(self, layer: int, ids: list, weights: list, x: list, then: int = -1) -> list:
-        """A call has k rows for each token, so `max_tokens` is to be k times the tokens of a micro-batch, or it goes in pieces."""
-        return together(lambda *a: by_pick(lambda i, w, rows, more: self._forward(layer, layer if more else then, i, w, rows),
-                                           max(1, self.max_tokens // ids[0].shape[1]), *a), ids, weights, x)
+        """Several calls of the library, k rows for each token; only when one is enough are the experts of layer `then` streamed ahead."""
+        ahead = then if sum(i.numel() for i in ids) <= self.max_tokens else -1
+        return together(lambda *a: by_pick(lambda *one: self._forward(layer, ahead, *one), self.max_tokens, *a), ids, weights, x)
 
     def _forward(self, layer: int, then: int, ids: torch.Tensor, weights: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         i, w, xs = self._inputs(ids, weights, x)
