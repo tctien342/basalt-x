@@ -71,6 +71,17 @@ class Request(unittest.TestCase):
         self.assertEqual(mode({}), "performance")
         self.assertNotIn("qmode", svc.engine.sampling_keys(svc.with_defaults({})))      # the engine applies its own setting
 
+    def test_expert_reads_is_the_requests_then_the_aliass(self):
+        svc = self.service()
+        svc.lora_plan = lora.parse_plan({}, {"q": [], "q-all": {"adapters": [], "defaults": {"expert_reads": "full"}}})
+        wire = lambda req: svc.engine.sampling_keys({**svc.with_defaults(req), "_experts": "ab"})
+        svc.request_ctx.model = "q-all"
+        self.assertIn(" experts=ab expreads=0", wire({}))
+        self.assertNotIn("expreads", wire({"expert_reads": "list"}))
+        svc.request_ctx.model = "q"
+        self.assertNotIn("expreads", wire({"temperature": 0.5}))
+        self.assertIn(" experts=ab expreads=0", wire({"expert_reads": "full"}))
+
     def test_missed_q2_is_the_requests_then_the_aliass_and_needs_the_copies(self):
         svc = self.service()
         svc.lora_plan = lora.parse_plan({}, {"q": [], "q-fast": {"adapters": [], "defaults": {"missed_q2": "all"}}})

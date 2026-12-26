@@ -24,6 +24,7 @@ MOVING = re.compile(r"auto-(\d{3})-(\d{3})")
 LEAST, MOST, STEP, START = 128, 512, 32, 256     # the bounds a moving number may have; where it starts, if they let it
 ADAPT_K = range(10, 17)                          # `adaptive_k`: the most experts a token may use in the last layers (the engine's wide count is 16)
 PREDICTOR = "predictor.keep"
+READS = ("list", "full")                  # `expert_reads`: what the prompt is read with under a list; `full` holds only the reply to it
 KEEP = "keep"                             # before the number in what `digest` gives for one of AUTO
 LIBRARY: "Library | None" = None          # the server's (serve/server.py); None: no model with expert modes
 
@@ -47,6 +48,13 @@ def adaptive_k(value) -> int | None:
         return None
     if type(value) is not int or value and value not in ADAPT_K:
         raise ValueError(f"adaptive_k: 0 (off) or {ADAPT_K[0]} to {ADAPT_K[-1]}")
+    return value
+
+
+def expert_reads(value) -> str | None:
+    """A request's or an alias's `expert_reads`; ValueError. It says nothing with `full` or `auto-...`, which read with all experts anyway."""
+    if value is not None and value not in READS:
+        raise ValueError(f"expert_reads: {' or '.join(READS)}, not {value!r}")
     return value
 
 
@@ -117,9 +125,11 @@ def _set_shown(mode: str | None, kept: float) -> dict | None:
     return {"name": row["name"], "auto": False, "kept": round(row["kept"] / LIBRARY.layers), "of": LIBRARY.experts}
 
 
-def for_decision(mode: str | None) -> dict:
-    """The sampling part of a decision under an alias with `mode`: its answer is the prompt's last row, which `auto` reads with all experts."""
-    return with_digest({"expert_mode": None if auto(mode) is not None else mode})
+def for_decision(defaults: dict) -> dict:
+    """The sampling part of a decision under an alias with these defaults: its answer is the prompt's last row, which `auto` and
+    `expert_reads: full` read with all experts."""
+    mode = defaults.get("expert_mode")
+    return with_digest({"expert_mode": None if auto(mode) is not None or defaults.get("expert_reads") == "full" else mode})
 
 
 def with_digest(sampling: dict | None) -> dict | None:

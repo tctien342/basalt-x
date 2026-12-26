@@ -55,8 +55,10 @@ struct SessionState {
     uint8_t quality = 0;
     /// Missed experts that weigh little may come from their Q2_0 copies (core::Q2Experts): 0 no, 1 in the rows of drafted tokens, 2 in every decode row.
     uint8_t q2miss = 0;
-    /// The request's expert set: 0 all experts, else the router picks among those of kernels/expert_set.hpp's place. For every row, prompt rows too.
+    /// The request's expert set: 0 all experts, else the router picks among those of kernels/expert_set.hpp's place. For the slot's next rows, prompt rows too.
     uint8_t experts = 0;
+    /// With a set for the reply only: its place, which `experts` takes when the prompt is read (serve/expert_sets.cpp); 0: none waits.
+    uint8_t experts_reply = 0;
     /// Rope context profile of this slot's conversation (kernels/rope_scaling.hpp): 0 native, 1 the run's scaling.  Its rows'
     /// rotary position words carry it (rope_word), the prompt path rotates by `rope_scaling(rope_prof)`.
     uint8_t rope_prof = 0;

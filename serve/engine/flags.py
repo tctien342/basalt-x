@@ -38,8 +38,14 @@ def quality_key(sampling) -> str:
     return (f" qmode={QUALITY_MODES[mode]}" if mode in QUALITY_MODES else "") + (f" qcall={call[0]},{call[1]}" if call else "") + experts_key(sampling)
 
 
+def reads_all(sampling) -> bool:
+    """Whether a request with a list reads its prompt with all experts (`expert_reads: full`): only its reply is held to the list."""
+    digest = (sampling or {}).get("_experts")
+    return bool(digest) and not digest.startswith("keep") and sampling.get("expert_reads") == "full"
+
+
 def experts_key(sampling) -> str:
-    """` experts=<digest>`: the list the router picks among (serve/expert_modes.py); empty for the whole model."""
+    """` experts=<digest>`: the list the router picks among (serve/expert_modes.py), with ` expreads=0` for the reply only; empty for the whole model."""
     digest = (sampling or {}).get("_experts")
     k = (sampling or {}).get("adaptive_k")
     adapt = f" adaptk={int(k)}" if k else ""         # as many experts a token as it needs, at most this many in the last layers
@@ -47,4 +53,4 @@ def experts_key(sampling) -> str:
         adapt += f" q2miss={q2}"
     if digest and digest.startswith("keep"):
         return f" expkeep={digest[4:]}{adapt}"
-    return (f" experts={digest}" if digest else "") + adapt
+    return (f" experts={digest}" if digest else "") + (" expreads=0" if reads_all(sampling) else "") + adapt
