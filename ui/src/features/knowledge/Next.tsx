@@ -11,6 +11,7 @@ import type { useDo } from "./bits"
 import { choiceText, chosenText, count, doneBy, isRows, learntText, nextText, things, type Learn, type Overview, type SourceDetail } from "./domain"
 import { byAlias, trainSays, writeTime, type Step } from "./due"
 import { WriteDialog } from "./Learning"
+import { canLookUp } from "./lookUp"
 import type { Pack } from "./packData"
 
 const upper = (text: string) => text[0].toUpperCase() + text.slice(1)
@@ -23,7 +24,7 @@ export function Next({ source: s, overview, step, pack, run, busy }: { source: S
   const again = !!s.learnt?.v, tonight = s.pack?.night
   const shown: { title: string; about?: string; says?: [string, string][]; buttons?: React.ReactNode; more?: React.ReactNode } =
     step === "read" ? { title: "The source is being read", more: <Progress label="Read" done={s.progress?.done ?? 0} total={s.progress?.total ?? 0} />, about: "What comes next is offered as soon as it is here." }
-    : step === "empty" ? { title: s.kind === "upload" ? "Add the first file" : "Nothing could be read yet", about: s.kind === "upload" ? "On the right. A model picks the facts from it." : `The reason stands on the right. ${upper(nextText(s) || "check it again when the link is right")}.` }
+    : step === "empty" ? { title: s.kind === "upload" ? "Add the first file" : "Nothing could be read yet", about: s.kind === "upload" ? canLookUp(s) ? "On the right. Things can be looked up in it soon after." : "On the right. A model picks the facts from it." : `The reason stands on the right. ${upper(nextText(s) || "check it again when the link is right")}.` }
     : step === "writing" ? {
       title: "The learning text is being written", more: <><p role="status" className="num text-pretty">{upper(learntText(s))}.</p>{w!.total ? <Progress label={w!.step} done={w!.done} total={w!.total} quiet /> : null}</>,
       buttons: <><Button onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop writing</Button>{w!.auto ? <Button variant="ghost" onClick={() => setOpen(true)}>Change</Button> : null}</>,
@@ -35,7 +36,7 @@ export function Next({ source: s, overview, step, pack, run, busy }: { source: S
         : `A model picks facts from the ${things(s)}s, each with the words it rests on, and puts them into sentences and questions. A knowledge pack is trained on them.`,
       says: [["With", upper(choiceText(learn, names).replace(/^with /, ""))], ["Done by", doneBy(overview.who)], ["Time", writeTime(s, overview, learn.facts)], ["Meanwhile", "Your requests always go first. What is written stays when it is stopped."],
         ...(s.waits && s.learn ? [["By itself", `Will be written ${again ? "again " : ""}by itself: ${s.waits}.`] as [string, string]] : [])],
-      buttons: <><Button variant="primary" disabled={busy || !s.version} onClick={() => { if (learn.subject.trim()) void write(learn); else setOpen(true) }}>{again ? "Write again" : "Write learning text"}</Button><Button disabled={!s.version} onClick={() => setOpen(true)}>Settings</Button>
+      buttons: <><Button variant={canLookUp(s) && !again ? "secondary" : "primary"} disabled={busy || !s.version} onClick={() => { if (learn.subject.trim()) void write(learn); else setOpen(true) }}>{again ? "Write again" : "Write learning text"}</Button><Button disabled={!s.version} onClick={() => setOpen(true)}>Settings</Button>
         {s.waits && s.learn ? <Button variant="ghost" onClick={() => void run("leave it", () => api.knowledge.act(s.id, "stop"), "Left until the source changes or you start it")}>Not now</Button> : null}</>,
     }
     : step === "train" ? {
@@ -51,7 +52,7 @@ export function Next({ source: s, overview, step, pack, run, busy }: { source: S
     }
     : { title: "The learning text is written", about: s.pack?.why ? `No pack can be trained here: ${s.pack.why}.` : "No pack can be trained on this server." }
   return (
-    <Panel title={<span className="text-lg">{shown.title}</span>} signal={step} light={step === "writing" || step === "read" ? "var(--read)" : step === "used" ? "var(--ok)" : undefined}>
+    <Panel title={<span className="text-lg">{shown.title}</span>} note={canLookUp(s) && !["read", "empty", "training"].includes(step) ? "For its pack" : undefined} signal={step} light={step === "writing" || step === "read" ? "var(--read)" : step === "used" ? "var(--ok)" : undefined}>
       <div className="flex flex-col gap-3">
         {shown.about ? <p className="max-w-160 text-pretty text-fg-2">{shown.about}</p> : null}
         {shown.more}

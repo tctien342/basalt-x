@@ -52,12 +52,14 @@ export const SKILLS: Record<string, Skill> = {
     tools: ["list_training_jobs", "read_training_job", "search_datasets", "inspect_dataset", "create_training_set", "get_training_options", "set_training_config", "control_training", "set_training_beside_chats", "ask_advisor"],
   },
   knowledge: {
-    title: "Knowledge", when: "documentation sources the server keeps up to date, learning texts, knowledge packs and which of them an alias has",
-    how: "list_knowledge reads the documentation sources; find_library finds a library's documentation by name; add_knowledge_source adds a link and write_learning_text has sentences written from one for a knowledge pack, both after the user " +
+    title: "Knowledge", when: "documentation sources the server keeps up to date: search them, choose which an alias looks things up in; learning texts, knowledge packs and which of them an alias has",
+    how: "A source has two uses, each by itself or both: an alias looks things up in it (the model searches while it answers and reads the passages: exact, with their place, one more step), or has a pack that was trained on it (short facts, at once, by name only). " +
+      "For most wishes looking up is right, and needs no training. list_knowledge reads the documentation sources; search_knowledge finds passages in them, for your own answers (name the source and link of what you use; say so when nothing fits) and to try what an alias would find; " +
+      "set_alias_knowledge sets the sources an alias looks things up in, after the user approves. A source with text by Claude in it is only for looking up: never have learning text written or a pack trained on it. find_library finds a library's documentation by name; add_knowledge_source adds a link and write_learning_text has sentences written from one for a knowledge pack, both after the user " +
       "approves; check_knowledge_source reads one again at once. list_knowledge_packs reads the packs in the engine, set_alias_packs changes an alias's packs and their strengths after the user approves. A pack recalls facts only in part, and " +
       "best when the question names the thing as its documentation writes it: check what matters against its source. ask_advisor has a second model look at a source before it is trained; pass on what it found and what you think of it, its " +
       "settings are proposals. Who writes the learning texts is changed with set_job_model, in the skill engine.",
-    tools: ["list_knowledge", "find_library", "add_knowledge_source", "check_knowledge_source", "write_learning_text", "list_knowledge_packs", "set_alias_packs", "ask_advisor"],
+    tools: ["list_knowledge", "search_knowledge", "set_alias_knowledge", "find_library", "add_knowledge_source", "check_knowledge_source", "write_learning_text", "list_knowledge_packs", "set_alias_packs", "ask_advisor"],
   },
   scripts: {
     title: "Scripts", when: "the Python blocks prepare(row) that turn a dataset, source or file into what is learnt, on the Knowledge and Training pages",

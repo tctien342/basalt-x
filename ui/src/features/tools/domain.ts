@@ -53,6 +53,8 @@ export interface Run { at: number; name: string; alias: string | null; args: Rec
 
 export const PREFIX = "internal_", OWN_MAX = 32, PARAMS_MAX = 12, LABEL_MAX = 60, DESCRIPTION_MAX = 1500
 export const isOwn = (t: Tool): boolean => t.kind !== "builtin"
+/** An alias has this one exactly when it has knowledge to look up in, so it has no switch. */
+export const isByKnowledge = (t: Pick<Tool, "name">): boolean => t.name === "internal_search_knowledge"
 
 export const KINDS: Record<Kind, { name: string; reach: (user: string) => string }> = {
   sandbox: { name: "Sandbox", reach: () => "Python on its own: no network and none of the machine's files." },
@@ -240,7 +242,9 @@ export const runKeys = (runs: readonly Run[]): string[] => {
   for (let i = runs.length - 1; i >= 0; i--) { const id = `${runs[i].at} ${runs[i].name}`, n = seen.get(id) ?? 0; seen.set(id, n + 1); out[i] = `${id} ${n}` }
   return out
 }
-export const argsText = (args: Record<string, unknown>): string => Object.entries(args).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ")
+/** A value a model filled in; a list of texts as it reads, not as JSON. */
+export const argText = (v: unknown): string => (typeof v === "string" ? v : Array.isArray(v) && v.length && v.every((x) => typeof x === "string") ? v.map((x) => `“${x}”`).join(", ") : JSON.stringify(v))
+export const argsText = (args: Record<string, unknown>): string => Object.entries(args).map(([k, v]) => `${k}: ${argText(v)}`).join(", ")
 
 /* ---- on one alias ---- */
 

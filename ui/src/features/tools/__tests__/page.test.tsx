@@ -7,9 +7,9 @@ import { EngineProvider } from "@/app/engine"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { world } from "../../../../dev/engine"
-import { toolsServer } from "../../../../dev/tools-server"
+import { BUILTIN, toolsServer } from "../../../../dev/tools-server"
 import ToolsPage from "../index"
-import { argsOf, draftOf, problems, type Tried } from "../domain"
+import { argsOf, argsText, draftOf, problems, type Tried } from "../domain"
 import { driftOf, signatureOf } from "../signature"
 import { STARTS } from "../starts"
 import { pickOption } from "../../../test-select"
@@ -328,4 +328,15 @@ test("with the assistant away nothing is asked, and an empty tool takes over the
   expect(button("Write it for me").disabled).toBe(true)
   await click(button("Empty"))
   expect((await description()).value).toBe("Count words")
+})
+
+test("the search in knowledge has no switch: its card says what gives it to an alias, and who has it", async () => {
+  server = toolsServer([{ ...BUILTIN[0], name: "internal_search_knowledge", label: "Search knowledge" }, BUILTIN[1]])
+  open("/tools")
+  await screen.findByText("Search knowledge")
+  expect(screen.queryByRole("switch", { name: /^Search knowledge/ })).toBeNull()
+  expect(screen.getByText(/as soon as it has a set to look up in/)).toBeTruthy()
+  expect(screen.getAllByRole("switch", { name: /^Date and time/ })).toHaveLength(2)
+  expect(screen.getAllByRole("link").some((a) => a.getAttribute("href") === "/models/aliases/m-base?part=knowledge")).toBe(true)
+  expect(argsText({ queries: ["stop on a change", "watch"], source: "gdb" })).toBe("queries: “stop on a change”, “watch”, source: gdb")
 })

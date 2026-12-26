@@ -198,6 +198,23 @@ export function NotesArt({ on, own }: { on: boolean; own: boolean }) {
   )
 }
 
+/** The two ways to knowledge: pages on a shelf that the model goes to and comes back from, and names that light up in the table under it. */
+export function KnowledgeArt({ lookUp, pack }: { lookUp: boolean; pack: boolean }) {
+  return (
+    <Frame>
+      <circle cx="28" cy="30" r="13" className="fill-raised stroke-ember" />
+      <path d="M44 30h70" strokeDasharray="2 4" className={lookUp ? "stroke-fg-3" : "stroke-line"} />
+      <g className={cn("transition-opacity duration-500", !lookUp && "opacity-30")}>
+        {[0, 1, 2].map((i) => <g key={i}><rect x={118 + i * 18} y="13" width="14" height="34" rx="2" className={cn("fill-raised", lookUp ? "stroke-ram" : "stroke-line-strong")} /><path d={`M${121 + i * 18} 21h8M${121 + i * 18} 27h8M${121 + i * 18} 33h5`} className={lookUp ? "stroke-ram" : "stroke-line-strong"} /></g>)}
+      </g>
+      {lookUp ? <><rect x="46" y="23" width="9" height="5" rx="1" className="art-go fill-ember" /><rect x="46" y="32" width="9" height="5" rx="1" className="art-come fill-ram" /></> : null}
+      <path d="M28 44v18" strokeDasharray="2 4" className={pack ? "stroke-fg-3" : "stroke-line"} />
+      {Array.from({ length: 15 }, (_, i) => <rect key={i} x={8 + i * 10.8} y="66" width="8.4" height="12" rx="1.5" className={cn("transition-[opacity,fill] duration-500", pack && i % 4 === 1 ? "fill-ok opacity-45" : "fill-fg-3 opacity-15")} />)}
+      {pack ? [1, 5, 9, 13].map((i, n) => <rect key={i} x={8 + i * 10.8} y="66" width="8.4" height="12" rx="1.5" className="art-pick fill-ok" style={at(n)} />) : null}
+    </Frame>
+  )
+}
+
 /** While it writes, the model calls a tool and goes on with what comes back. */
 export function ToolsArt({ on, of }: { on: number; of: number }) {
   const shown = Math.min(5, of), lit = of ? Math.ceil((shown * on) / of) : 0

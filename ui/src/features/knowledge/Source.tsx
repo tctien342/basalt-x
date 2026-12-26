@@ -28,15 +28,15 @@ import { stepOf } from "./due"
 import { Facts, Learning } from "./Learning"
 import { Next, Samples } from "./Next"
 import { onFor, packFrom } from "./packData"
+import { canLookUp, hasPassages, onlyLookUp } from "./lookUp"
 import { PackOf, usePacks } from "./Packs"
+import { TrySearch } from "./Search"
+import { Part, Uses } from "./Uses"
 import { COLUMN_NAMES, count, foundText, intervals, leftOut, nextText, things, wayOf, type Columns, type PageRow, type PageText, type SourceDetail } from "./domain"
 
 const SHOWN = 200       // rows drawn at once; the filter finds the others
 
 const Back = () => <Link to="/models/knowledge" className="mb-3 inline-flex h-8 items-center gap-1.5 rounded-sm text-sm text-fg-2 hover:text-fg"><IconArrowLeft aria-hidden="true" className="size-4" />All sources</Link>
-
-/** A part of the page that a stage of the strip leads to. */
-const Part = ({ id, children }: { id: string; children: React.ReactNode }) => <div id={id} tabIndex={-1} className="scroll-mt-4 rounded-md outline-offset-4 outline-line-strong empty:hidden focus:outline-1">{children}</div>
 
 export function SourcePage({ id }: { id: string }) {
   const feed = useSource(id), overview = useOverview(), navigate = useNavigate(), s = feed.data
@@ -51,31 +51,33 @@ export function SourcePage({ id }: { id: string }) {
       </Page>
     )
   }
-  const taught = Object.keys(overview.data?.languages ?? {}).length > 0, step = stepOf(s, pack)
+  const taught = Object.keys(overview.data?.languages ?? {}).length > 0, step = stepOf(s, pack), looks = canLookUp(s), trains = !onlyLookUp(s)
   return (
     <Page title={s.name} note={<SourceState source={s} />} actions={
       <>
         <Button variant="ghost" onClick={() => setAsking("delete")}>Delete source</Button>
         <Button variant="ghost" onClick={() => setAsking("name")}>Rename</Button>
-        {taught ? <AdvisorButton of="source" id={s.id} name={s.name} /> : null}
+        {taught && trains ? <AdvisorButton of="source" id={s.id} name={s.name} /> : null}
         {s.kind === "upload" ? null : s.state === "idle" ? <Button disabled={busy} onClick={() => void run("check it", () => api.knowledge.act(s.id, "check"))}><IconRefresh />Check now</Button>
           : <Button disabled={busy} onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop reading</Button>}
       </>
     }>
       <Back />
-      <Way label="From the source to its use" stages={wayOf(s, pack && onFor(pack), setWriting)} />
+      {looks ? <Uses source={s} packs={packs.data} found={found} run={run} way={<Way label="The way to a pack" stages={wayOf(s, pack && onFor(pack), setWriting)} />} />
+        : <Way label="From the source to its use" stages={wayOf(s, pack && onFor(pack), setWriting)} />}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(18rem,22rem)]">
         <div className="flex min-w-0 flex-col gap-4">
-          {taught ? <Part id="next"><Next source={s} overview={overview.data!} step={step} pack={found} run={run} busy={busy} /></Part> : null}
-          <Part id="facts"><FactList source={s} run={run} /></Part>
-          {taught ? <Part id="learning"><Learning source={s} overview={overview.data!} step={step} run={run} change={() => setWriting("facts")} /></Part> : null}
+          {hasPassages(s) ? <TrySearch source={s} /> : null}
+          {taught && (trains || step === "read" || step === "empty") ? <Part id="next"><Next source={s} overview={overview.data!} step={step} pack={found} run={run} busy={busy} /></Part> : null}
+          {trains ? <Part id="facts"><FactList source={s} run={run} /></Part> : null}
+          {taught && trains ? <Part id="learning"><Learning source={s} overview={overview.data!} step={step} run={run} change={() => setWriting("facts")} /></Part> : null}
           <Samples source={s} showAll={() => setSearch({ page: s.page_list[0].key })} />
           <Pages source={s} run={run} />
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           <Part id="source"><Current source={s} run={run} change={() => setWriting("in")} /></Part>
           {s.kind === "upload" ? <MoreFiles source={s} accepted={overview.data?.files ?? []} refresh={feed.refresh} /> : null}
-          {pack ? <Part id="pack"><PackOf source={s.id} /></Part> : null}
+          {pack && !looks ? <Part id="pack"><PackOf source={s.id} /></Part> : null}
           <Versions source={s} />
         </div>
       </div>

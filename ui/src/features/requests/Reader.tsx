@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
+import { LookedUpList, useLookedUp } from "@/features/knowledge/LookedUp"
 import { PhaseUse } from "@/features/thinking/Bar"
 import { ledName, times, whyNone, type Led } from "@/features/thinking/domain"
 import { Odds } from "@/features/thinking/Odds"
@@ -213,10 +214,16 @@ function Row({ who, sub, tone, id, children }: { who: string; sub?: string; tone
   )
 }
 
+/** Thinking, and under it what was looked up in it: that is shown without a click. */
+function Thought({ text, note }: { text: string; note: string }) {
+  const { calls, rest } = useLookedUp(text)
+  return <>{rest ? <Thinking text={rest} note={calls.length ? `${int(rest.length)} characters` : note} /> : null}<LookedUpList calls={calls} className={rest ? "mt-2" : undefined} /></>
+}
+
 function TurnRow({ t, last }: { t: Turn; last: boolean }) {
   return (
     <Row who={t.who}>
-      {t.kind === "thinking" ? <Thinking text={t.text} note={size(t.text.length)} />
+      {t.kind === "thinking" ? <Thought text={t.text} note={size(t.text.length)} />
         : t.kind === "call" ? <><p className="font-mono text-sm font-medium">{t.name}</p>{t.text ? <div className="mt-1 border-l-2 border-line pl-3 text-fg-2"><Body text={t.text} fold={FOLD} mono /></div> : null}</>
         : t.kind === "result" ? <div className="border-l-2 border-line pl-3 text-fg-2"><Body text={t.text} fold={last ? FOLD_LAST : FOLD} mono /></div>
         : <Body text={t.text} fold={last ? FOLD_LAST : FOLD} />}
@@ -262,7 +269,7 @@ function Transcript({ d, writing }: { d: Rec; writing: boolean }) {
           <Row id={at("thinking")} who="Thinking" tone={generating && !d.output ? "text-ember" : undefined}>
             {generating && !d.output
               ? <div className="border-l-2 border-ember/50 pl-3 text-fg-2"><p className="break-words whitespace-pre-wrap">{d.reasoning.length > 1500 ? "…" : ""}{d.reasoning.slice(-1500)}</p><Caret /></div>
-              : <>{d.thinking_template?.phases ? <LedBy led={d.thinking_template} /> : null}<Thinking text={d.reasoning} note={c.thinking ? `${int(c.thinking)} tokens` : size(d.reasoning.length)} /></>}
+              : <>{d.thinking_template?.phases ? <LedBy led={d.thinking_template} /> : null}<Thought text={d.reasoning} note={c.thinking ? `${int(c.thinking)} tokens` : size(d.reasoning.length)} /></>}
           </Row>
         ) : null}
         {answer ? (

@@ -155,3 +155,13 @@ it("says which template was picked by itself and how sure that was, or why none 
   expect(screen.getByText("No template").parentElement!.textContent).toBe("No template0.03")
   cleanup(); records = kept
 })
+
+it("shows what the model looked up in its knowledge as questions and passages, not as text of its thinking", async () => {
+  const kept = records
+  records = [rec("k1", { reasoning: "I should look.\n\n**📚 Knowledge** · 1 passage · 24 ms\nSearched “stop on a change” in GDB manual\n1. [Set Watchpoints](https://doc.example/w) · GDB manual · 2026-12-24\n   > You can use a watchpoint…\n\nNow I know." })]
+  render(<TooltipProvider><EngineProvider><RouterProvider router={createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/k1"] })} /></EngineProvider></TooltipProvider>)
+  expect(await screen.findByText("Looked up “stop on a change” in GDB manual: 1 passage", undefined, { timeout: 4000 })).toBeTruthy()
+  expect(screen.getByRole("link", { name: "Set Watchpoints" }).getAttribute("href")).toBe("https://doc.example/w")
+  expect(screen.queryByText(/📚/)).toBeNull()
+  cleanup(); records = kept
+})

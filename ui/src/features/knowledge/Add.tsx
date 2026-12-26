@@ -14,10 +14,11 @@ import { int } from "@/lib/format"
 import { Segmented } from "@/components/ui/segmented"
 import { FlowSheet, MovedFields, sent, startBlock, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { fieldErrors } from "@/features/train/domain"
-import { useOverview } from "./bits"
+import { useLookUp, useOverview } from "./bits"
 import { DatasetChoice, type Choice } from "./Dataset"
 import { FilePicker, sendFiles } from "./Files"
-import { asked, COLUMN_NAMES, count, INTERVALS, lookText, type Columns, type Library, type LibraryDocs, type Look } from "./domain"
+import { ONLY_LOOKED_UP } from "./Uses"
+import { ABOUT_MAX, asked, COLUMN_NAMES, count, INTERVALS, lookText, type Columns, type Library, type LibraryDocs, type Look } from "./domain"
 
 export function AddSource() {
   const { data, refresh } = useOverview(), [open, setOpen] = useState(false)
@@ -48,7 +49,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
   const [link, setLink] = useState(""), [look, setLook] = useState<Look | null>(null), [name, setName] = useState(""), [every, setEvery] = useState(24)
   const [libraries, setLibraries] = useState<Library[] | null>(null), [docs, setDocs] = useState<LibraryDocs | null>(null)
   const [rows, setRows] = useState(""), [script, setScript] = useState<Script | null>(null), [writing, setWriting] = useState(false)
-  const [files, setFiles] = useState<File[]>([]), [busy, setBusy] = useState(""), [error, setError] = useState<Failed | null>(null), [refused, setRefused] = useState<Record<string, string>>({})
+  const [files, setFiles] = useState<File[]>([]), looks = useLookUp(), [about, setAbout] = useState(""), [byClaude, setByClaude] = useState(false), [busy, setBusy] = useState(""), [error, setError] = useState<Failed | null>(null), [refused, setRefused] = useState<Record<string, string>>({})
   const run = async (what: string, go: () => Promise<void>) => {
     setBusy(what); setError(null); setRefused({})
     try { await go() } catch (e) { setRefused(fieldErrors(e)); setError(failed(e)) } finally { setBusy("") }
@@ -65,11 +66,12 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
     setDocs(got)
   }
   const shown = (id: string) => { onClose(); void navigate(`/models/knowledge/${encodeURIComponent(id)}`) }
+  const more = { ...(about.trim() ? { about: about.trim() } : {}), ...(byClaude ? { origin_note: "claude" } : {}) }
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (busy) return
     if (from === "files") return void run("add", async () => {
-      const { id } = (await api.knowledge.create({ name: name.trim() })) as { id: string }
+      const { id } = (await api.knowledge.create({ name: name.trim(), ...more })) as { id: string }
       await sendFiles(id, files)
       shown(id)
     })
@@ -82,7 +84,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
     })
     void run("add", async () => {
       const own = name.trim() !== look.name, d = look.dataset
-      shown(((await api.knowledge.create({ link: look.link, every_h: every, ...(own ? { name: name.trim() } : {}), ...(d ? { dataset: { config: d.config, split: d.split, ...(script ? {} : { columns: d.columns }), rows: Number(rows) }, ...(script ? { script: sent(script) } : {}) } : {}) })) as { id: string }).id)
+      shown(((await api.knowledge.create({ link: look.link, every_h: every, ...more, ...(own ? { name: name.trim() } : {}), ...(d ? { dataset: { config: d.config, split: d.split, ...(script ? {} : { columns: d.columns }), rows: Number(rows) }, ...(script ? { script: sent(script) } : {}) } : {}) })) as { id: string }).id)
     })
   }
   // what the chat may change here, and how
@@ -109,6 +111,13 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
   const fits = !look?.dataset || ((!!script || !look.dataset.why) && Number.isInteger(Number(rows)) && Number(rows) >= 1 && Number(rows) <= look.limit)
   const ready = from === "files" ? !!name.trim() && files.length > 0 : look ? !look.same && !!name.trim() && fits : !!link.trim()
   const nameField = <Field label="Name" error={refused.name}>{(c) => <Input {...c} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
+  // an older server knows neither
+  const uses = looks ? (
+    <>
+      <Field label="What it is good for (optional)" error={refused.about} hint="One line. The model reads it to know when to search here.">{(c) => <Input {...c} maxLength={ABOUT_MAX} placeholder="How to use the debugger GDB" value={about} onChange={(e) => setAbout(e.target.value)} />}</Field>
+      <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 size-4 accent-fg" checked={byClaude} onChange={(e) => setByClaude(e.target.checked)} /><span>Text by Claude is in it<span className="block text-sm text-pretty text-fg-3">{ONLY_LOOKED_UP}</span></span></label>
+    </>
+  ) : null
   return (
     <Modal beside open onOpenChange={(o) => { if (!o && busy !== "add") onClose() }} title="Add source" description="A source is read again by itself, so what it holds stays current."
       footer={<>{look?.dataset?.why && !script ? <p role="alert" className="mr-auto min-w-0 text-sm text-pretty text-warn">Not for a pack as it is: {look.dataset.why}. <Link to="/models/training" onClick={onClose} className="underline underline-offset-3">Training</Link></p> : null}<Button onClick={onClose} disabled={busy === "add"}>Cancel</Button><Button type="submit" form="add-source" variant="primary" disabled={!ready || !!busy}>
@@ -120,7 +129,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
           <Field label="Link or library name" error={refused.link ?? refused.name} hint="A documentation site, a GitHub folder, one page or file, or a dataset on Hugging Face: everything below the link is read. Or a library’s name, such as tailwind.">
             {(c) => <Input {...c} autoFocus autoCapitalize="none" placeholder="https://nextjs.org/docs" spellCheck={false} value={link} onChange={(e) => { setLink(e.target.value); setLook(null); setScript(null); setRefused({}); setLibraries(null); setDocs(null) }} />}
           </Field>
-        ) : <>{nameField}<FilePicker accepted={accepted} files={files} onChange={setFiles} disabled={!!busy} /></>}
+        ) : <>{nameField}<FilePicker accepted={accepted} files={files} onChange={setFiles} disabled={!!busy} />{uses}</>}
         {from === "link" && !look && docs ? (
           <Choices title={`${docs.name}: which part?`} hint="A part becomes a source and a pack of its own. You can add others later." rows={docs.links.map((l) => ({
             key: l.link, name: l.label, about: l.files === null ? "" : count(l.files, "document") }))} busy={!!busy}
@@ -141,6 +150,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
             <MovedFields fields={fields} />
             {look.dataset ? <DatasetChoice key={`${look.dataset.config} ${look.dataset.split} ${turn}`} of={look.dataset} limit={look.limit} rows={rows} setRows={setRows} busy={!!busy} refused={refused} again={again} script={!!script} write={() => setWriting(true)} /> : null}
             {nameField}
+            {uses}
             <Field label="Read it again">
               {(c) => <Select {...c} className="min-w-56 self-start" value={String(every)} onChange={(h) => setEvery(Number(h))} options={INTERVALS.map((i) => ({ value: String(i.h), title: i.label[0].toUpperCase() + i.label.slice(1), about: i.h ? undefined : "It stays as it is until you press the button." }))} />}
             </Field>

@@ -12,8 +12,11 @@ import { ago } from "@/lib/format"
 import { SourceState, useDo, useOverview } from "./bits"
 import { WhoDoes } from "@/features/engine/helper-panel"
 import { SmallWay } from "@/features/script"
-import { onFor, packFrom } from "./packData"
+import { canLookUp, hasPassages } from "./lookUp"
+import { onFor, packFrom, type Pack } from "./packData"
 import { Packs, usePacks } from "./Packs"
+import { TrySearch } from "./Search"
+import { SmallUses } from "./Uses"
 import { count, foundText, nextText, things, wayOf, type Source } from "./domain"
 
 export function KnowledgeList() {
@@ -27,7 +30,7 @@ export function KnowledgeList() {
       {feed.stale ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote> : null}
       {data.sources.length ? (
         <Panel bodyClassName="p-0 pt-0">
-          <ul aria-label="Knowledge sources" className="divide-y divide-line">{data.sources.map((s) => <Row key={s.id} source={s} on={packs.data && ((p) => p && onFor(p[1]))(packFrom(packs.data.packs, s.id))} refresh={feed.refresh} />)}</ul>
+          <ul aria-label="Knowledge sources" className="divide-y divide-line">{data.sources.map((s) => <Row key={s.id} source={s} pack={packFrom(packs.data?.packs, s.id)?.[1]} refresh={feed.refresh} />)}</ul>
         </Panel>
       ) : (
         <Panel>
@@ -36,13 +39,14 @@ export function KnowledgeList() {
           </Empty>
         </Panel>
       )}
+      {data.sources.some(hasPassages) ? <TrySearch /> : null}
       <WhoDoes jobs={["knowledge-reader", "knowledge-writer", "knowledge-checker"]} />
       <Packs />
     </div>
   )
 }
 
-function Row({ source: s, on, refresh }: { source: Source; on?: string[]; refresh(): void }) {
+function Row({ source: s, pack, refresh }: { source: Source; pack?: Pack; refresh(): void }) {
   const navigate = useNavigate(), to = `/models/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh)
   const failed = s.last && !s.last.ok
   return (
@@ -54,7 +58,7 @@ function Row({ source: s, on, refresh }: { source: Source; on?: string[]; refres
           <SourceState source={s} className="text-sm" />
         </p>
         <p className="truncate text-sm text-fg-2" title={s.link ?? undefined}>{s.link ?? "Uploaded files"}</p>
-        <div className="my-1"><SmallWay stages={wayOf(s, on, () => undefined)} /></div>
+        {canLookUp(s) ? <SmallUses source={s} pack={pack} /> : <div className="my-1"><SmallWay stages={wayOf(s, pack && onFor(pack), () => undefined)} /></div>}
         <p className="num text-sm text-fg-3">
           {[count(s.pages, things(s)), s.version ? `version ${s.version}` : "", s.changed ? `changed ${ago(s.changed)}` : "", nextText(s)].filter(Boolean).join(", ")}
           {s.last?.ok && s.state === "idle" && s.kind !== "upload" ? <span className="max-md:hidden">. Last check: {foundText(s.last)}</span> : null}

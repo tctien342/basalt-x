@@ -9,7 +9,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
 import { ago } from "@/lib/format"
 import { Ended, Text, took } from "./bits"
-import { argsText, runKeys, type Run, type Tool } from "./domain"
+import { argsText, argText, runKeys, type Run, type Tool } from "./domain"
 import { useRuns } from "./feed"
 
 export function RunsView({ tools }: { tools: Tool[] | undefined }) {
@@ -41,7 +41,7 @@ function Row({ r, label }: { r: Run; label: string }) {
         </span>
       </summary>
       <div className="group-open:unfold"><div className="flex min-h-0 flex-col gap-3 pt-2 pb-3 pl-6">
-        {Object.keys(r.args).length ? <Text label="Parameters">{Object.entries(r.args).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n")}</Text> : null}
+        {Object.keys(r.args).length ? <Text label="Parameters">{Object.entries(r.args).map(([k, v]) => `${k}: ${argText(v)}`).join("\n")}</Text> : null}
         {r.error ? <Text label="Error" tone="err">{r.error}</Text> : null}
         {r.result ? <Text label="Start of the result">{r.result}</Text> : r.error ? null : <p className="text-sm text-fg-3">It gave nothing back.</p>}
       </div></div>

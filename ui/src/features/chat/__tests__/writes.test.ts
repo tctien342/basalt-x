@@ -11,13 +11,13 @@ import type { Said } from "../web"
 
 /** These change nothing that stays. A new tool goes here only when that is true of it; else into WRITES. */
 const READERS = `get_stats notes_list note_search note_read note_history get_engine_settings list_adapters list_aliases validate_alias test_alias suggest_test_prompts list_skills search_skills
-  list_training_jobs read_training_job get_training_options search_datasets inspect_dataset search_loras inspect_lora list_knowledge find_library ask_user ask_advisor list_knowledge_packs script_read script_try tool_read tool_write thinking_list thinking_read thinking_write thinking_try web_search web_fetch`.split(/\s+/)
+  list_training_jobs read_training_job get_training_options search_datasets inspect_dataset search_loras inspect_lora list_knowledge search_knowledge find_library ask_user ask_advisor list_knowledge_packs script_read script_try tool_read tool_write thinking_list thinking_read thinking_write thinking_try web_search web_fetch`.split(/\s+/)
 const SHA = "b".repeat(40)
 /** A call of each tool with a card of its own that gets as far as the card. */
 const OWN: Record<string, Obj> = {
   change_setting: { setting: "sleep" }, set_engine_settings: { set: { spec: 2 } }, delete_alias: { name: "m" }, add_lora: { repo: "o/x", revision: SHA, id: "x" }, remove_lora: { id: "x" },
   control_training: { id: "t", action: "start" }, set_training_beside_chats: { prepare: "off" }, create_training_set: { name: "T", sources: [{ repo: "o/x" }] },
-  add_knowledge_source: { link: "https://docs.example/" }, write_learning_text: { id: "k" }, set_job_model: { job: "j", by: "m" }, set_alias_packs: { alias: "m", packs: [{ id: "p", on: true }] },
+  add_knowledge_source: { link: "https://docs.example/" }, write_learning_text: { id: "k" }, set_job_model: { job: "j", by: "m" }, set_alias_packs: { alias: "m", packs: [{ id: "p", on: true }] }, set_alias_knowledge: { alias: "m", sources: ["k"] },
   tool_try: { args: { symbol: "A" } }, tool_save: {}, thinking_save: { name: "t", target_tokens: 700 }, thinking_delete: { name: "t" },
 }
 const ANSWERS: Record<string, unknown> = {
@@ -25,6 +25,7 @@ const ANSWERS: Record<string, unknown> = {
   "/v1/lora": { adapters: [{ id: "x", kind: "lora", status: "testing", aliases: [] }] }, "/v1/train/jobs/t": { id: "t", name: "T", state: "ready" }, "/v1/train/defaults": { server_settings: [{ key: "prepare", label: "Texts" }] },
   "/v1/train/sets/plan": { job: null, name: "T", about: "a", eval_share: 0.1, sources: [{ repo: "o/x", revision: SHA, config: "c", split: "s", mapping: {}, filters: {}, origin: { kind: "human", models: [] }, files: [1, 1], bytes: 1 }] },
   "/v1/knowledge": { available: true, sources: [{ id: "k", name: "K", subject: "K", pages: 1 }], languages: { en: "English" }, trained: ["en"], who: {} },
+  "/v1/lora/aliases": { aliases: [{ name: "m", adapters: [], knowledge: [] }] },
   "/v1/helper": { helper: null, aliases: ["m"], jobs: [{ key: "j", label: "J", does: "d", default: "m" }] }, "/v1/thinking/templates": { templates: [{ name: "t", title: "T", about: "", target_tokens: 500, phases: [{ text: "What:", share: 1 }], updated: 1, used_by: [] }] }, "/v1/ple/packs": { packs: { p: { name: "P" } }, aliases: {} },
 }
 /** Posts that only ask the server something. */
