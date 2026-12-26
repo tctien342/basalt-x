@@ -3,8 +3,8 @@ each passage begins and ends (passages.py), its words (FTS5 without the text), a
 The texts stay the store's: there is no second copy of a document.
 
 A source is indexed at its newest version by a thread of its own: a page that is the same is left alone, a new or changed one is cut anew, one that is gone
-leaves. Words are found from then on; the vectors come after, GROUP texts a call, and only while `busy()` says that nothing else wants the engine. `now` says which
-source has its turn and how far it is, for whoever shows it: it is only written here, and reading it asks nothing."""
+leaves. Words are found from then on; the vectors come after, GROUP texts a call, and only while `busy()` says that nothing else wants the engine. Those of pages that a
+check is still reading are made ahead (`expect`): a vector is kept under its text, so a search meets it only once the check is over. `now` says which source has its turn and how far it is, for whoever shows it: it is only written here, and reading it asks nothing."""
 from __future__ import annotations
 
 import datetime as dt
@@ -42,10 +42,12 @@ CREATE INDEX IF NOT EXISTS passages_page ON passages (source, page, ord);
 CREATE INDEX IF NOT EXISTS passages_hash ON passages (hash);
 CREATE INDEX IF NOT EXISTS passages_vec ON passages (vec);
 CREATE TABLE IF NOT EXISTS vectors (key TEXT PRIMARY KEY, model TEXT NOT NULL, v BLOB);
+CREATE TABLE IF NOT EXISTS ahead (source TEXT, key TEXT, PRIMARY KEY (source, key));
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, heading, text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS guarded (hash TEXT PRIMARY KEY, at REAL NOT NULL, held INTEGER NOT NULL, text TEXT);
 """
 _ROW = "n, source, h, page, ord, sha, start, stop, lead, title, heading, link, at, hash"
+_UNUSED = "DELETE FROM vectors WHERE key NOT IN (SELECT vec FROM passages) AND key NOT IN (SELECT key FROM ahead)"
 _HAS = "passages JOIN vectors ON vectors.key = passages.vec AND vectors.model = ? AND vectors.v IS NOT NULL"
 
 
@@ -87,6 +89,7 @@ class Index:
         self.building: str | None = None
         self.now: dict | None = None                    # the vectors under way: {"source", "name", "done", "total", "per_s", "waits": why they rest, or None}; replaced, never changed
         self.pace: deque = deque(maxlen=PACED)          # (when a call ended, passages it gave), without a rest between them
+        self.pieces: dict[str, tuple[str, str]] = {}    # {a vector's key: (source, text)}: of pages whose check still runs
         self.failed: dict[str, float] = {}              # {source: when it may be tried again}
         self.thread = threading.Thread(target=self._run, name="knowledge-index", daemon=True)
         with self.lock, closing(self._db()) as db:
@@ -121,7 +124,8 @@ class Index:
         docs = {d["id"]: d for d in self.store.sources()}
         with closing(self._db()) as db:
             had = {r["id"]: r["v"] for r in db.execute("SELECT id, v FROM sources WHERE error IS NULL")}
-            known = {r[0] for r in db.execute("SELECT id FROM sources UNION SELECT DISTINCT source FROM pages")}
+            known = {r[0] for r in db.execute("SELECT id FROM sources UNION SELECT DISTINCT source FROM pages UNION SELECT DISTINCT source FROM ahead")}
+        known |= {source for source, _ in list(self.pieces.values())}
         for ident in known - docs.keys():
             self.forget(ident)
         for ident, doc in docs.items():
@@ -141,6 +145,25 @@ class Index:
                 finally:
                     self.building = None
 
+    def expect(self, ident: str, key: str, title: str, text: str) -> None:
+        """A page that a running check has read: its new passages get their vectors when no others wait."""
+        if self.embed is None:
+            return
+        title = ps.bare(title) or key
+        said = [_vector_text(title, ps.heading(p.path, title), p.lead + text[p.start:p.end]) for p in ps.cut(text)]
+        with self.lock, closing(self._db()) as db:
+            new = {k: (ident, t) for t in said if not db.execute("SELECT 1 FROM vectors WHERE key = ? AND model = ?", (k := _hash(t), self.model or "")).fetchone()}
+            first = new and not self.pieces
+            self.pieces.update(new)
+        if first:                                       # else its thread is at them, and each wake costs it a round
+            self.wake.set()
+
+    def _made(self, db, ident: str) -> None:
+        """The source's passages are the index's own now, or it is gone: nothing is ahead of them any more."""
+        self.pieces = {k: x for k, x in self.pieces.items() if x[0] != ident}
+        db.execute("DELETE FROM ahead WHERE source = ?", (ident,))
+        db.execute(_UNUSED)
+
     def vectorize(self) -> bool:
         """Gives passages their vectors, GROUP a call, until something else wants the engine; whether some still lack one."""
         many = GROUP
@@ -149,26 +172,29 @@ class Index:
             with closing(self._db()) as db:
                 rows = db.execute("SELECT * FROM passages WHERE vec NOT IN (SELECT key FROM vectors WHERE model = ?) LIMIT ?", (self.model or "", many)).fetchall()
             rows = list({r["vec"]: r for r in rows}.values())          # (the same text on two pages has one vector)
-            if not rows:
+            with self.lock:
+                early = [] if rows else [(k, *x) for k, x in list(self.pieces.items())[:many]]
+            if not rows and not early:
                 self.now = None
                 return False
             why = self.busy()
-            self._turn(rows[0]["source"], why)
+            source = early[0][1] if early else rows[0]["source"]
+            self._turn(source, why, bool(early))
             if why:
                 return True
             try:
-                said = [r["lead"] + self.store.text(r["source"], r["sha"])[r["start"]:r["stop"]] for r in rows]
-                got, model = self.embed([_vector_text(r["title"], r["heading"], s) for r, s in zip(rows, said)], passages=True)
+                todo = early or [(r["vec"], r["source"], _vector_text(r["title"], r["heading"], r["lead"] + self.store.text(r["source"], r["sha"])[r["start"]:r["stop"]])) for r in rows]
+                got, model = self.embed([text for _, _, text in todo], passages=True)
                 got = [_packed(v) for v in got]
             except KeyError:                            # the page changed just now
                 self.wake.set()
                 return True
             except ValueError as exc:
-                if len(rows) > 1:                       # one of them: each by itself
+                if len(todo) > 1:                       # one of them: each by itself
                     many = 1
                     continue
                 got, model = [None], self.model or ""   # this text cannot have one: it is found by its words
-                print(f"[server] knowledge: {rows[0]['source']}: no vector for a passage: {str(exc)[:120]}", flush=True)
+                print(f"[server] knowledge: {source}: no vector for a passage: {str(exc)[:120]}", flush=True)
             except Exception as exc:                    # noqa: BLE001 - the engine went away
                 print(f"[server] knowledge: vectors wait: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
                 self._rests("the engine gave none just now")
@@ -176,14 +202,19 @@ class Index:
                 return True
             self.model, many = model, min(GROUP, 2 * many)
             with self.lock, closing(self._db()) as db, db:
-                db.executemany("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)", [(r["vec"], model, v) for r, v in zip(rows, got)])
-            self.pace.append((time.monotonic(), len(rows)))
+                db.executemany("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)", [(key, model, v) for (key, _, _), v in zip(todo, got)])
+                if early:
+                    db.executemany("INSERT OR IGNORE INTO ahead VALUES (?, ?)", [(ident, key) for key, ident, _ in todo])
+                    for key, _, _ in todo:
+                        self.pieces.pop(key, None)
+            self.pace.append((time.monotonic(), len(todo)))
         return self.embed is not None
 
-    def _turn(self, ident: str, waits: str | None) -> None:
-        """Notes for `now` that this source has its turn. The pace is that of the last calls, and stays as it was while they rest."""
+    def _turn(self, ident: str, waits: str | None, early: bool = False) -> None:
+        """Notes for `now` that this source has its turn. `early`: of a check that still runs, so the total is what it has read so far. The pace is that of the last calls, and stays as it was while they rest."""
         with closing(self._db()) as db:
-            total, left = db.execute("SELECT count(*), coalesce(sum(vec NOT IN (SELECT key FROM vectors WHERE model = ?)), 0) FROM passages WHERE source = ?", (self.model or "", ident)).fetchone()
+            left = sum(source == ident for source, _ in list(self.pieces.values()))
+            total, left = (left + db.execute("SELECT count(*) FROM ahead WHERE source = ?", (ident,)).fetchone()[0], left) if early else db.execute("SELECT count(*), coalesce(sum(vec NOT IN (SELECT key FROM vectors WHERE model = ?)), 0) FROM passages WHERE source = ?", (self.model or "", ident)).fetchone()
         was, paced = self.now, list(self.pace)
         per_s = round(sum(n for _, n in paced[1:]) / (paced[-1][0] - paced[0][0]), 1) if len(paced) > 2 and paced[-1][0] > paced[0][0] else was and was["per_s"]
         if waits:
@@ -221,7 +252,7 @@ class Index:
                         work(db, ident, key)
         with self.lock, closing(self._db()) as db, db:
             db.execute("INSERT OR REPLACE INTO sources VALUES (?, ?, ?, NULL)", (ident, v, self.clock()))
-            db.execute("DELETE FROM vectors WHERE key NOT IN (SELECT vec FROM passages)")
+            self._made(db, ident)
 
     @staticmethod
     def _drop(db, ident: str, key: str) -> None:
@@ -248,7 +279,7 @@ class Index:
             for table, column in (("passages", "source"), ("pages", "source"), ("sources", "id")):
                 db.execute(f"DELETE FROM {table} WHERE {column} = ?", (ident,))
             db.execute("DELETE FROM guarded WHERE hash NOT IN (SELECT hash FROM passages)")
-            db.execute("DELETE FROM vectors WHERE key NOT IN (SELECT vec FROM passages)")
+            self._made(db, ident)
         self.matrix.pop(ident, None)
 
     def states(self) -> dict[str, dict]:

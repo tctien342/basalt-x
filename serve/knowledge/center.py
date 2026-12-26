@@ -819,6 +819,7 @@ class KnowledgeCenter:
             old = before.get(entry.key)
             page = {"key": entry.key, "url": entry.url, "show": entry.show, "title": entry.title, "tag": entry.tag, "at": at, "follow": bool(found.crawl)}
             links = (old or {}).get("links") or []
+            fresh = None
             with self.lock:                                     # a source that was stopped, or deleted, gets nothing more
                 if web.cancel.is_set():
                     raise WebError("stopped; the next check goes on from here")
@@ -839,11 +840,14 @@ class KnowledgeCenter:
                         links, licence = got["links"], licence or got["licence"]
                         self._keep(ident, {**page, "etag": reply.headers.get("etag"), "modified": reply.headers.get("last-modified")}, got)
                         chars += len(got["text"])
+                        fresh = (got["title"] or page["title"] or "", got["text"])
                 except github.Limited:                          # the commit is not read to its end: the next check goes on
                     raise
                 except (WebError, pg.Unreadable) as exc:
                     failed.append(entry.key)
                     self.store.put_page(ident, {**(old or page), "url": entry.url, "at": at, "error": str(exc)[:200]})
+            if fresh and not doing["script"]:                   # (a script makes other texts of them)
+                self.index.expect(ident, entry.key, *fresh)
             for url in links if found.crawl else ():
                 key = ls.page_key(url)
                 if key and key not in seen and ls.inside(url, *self._scope(found)):

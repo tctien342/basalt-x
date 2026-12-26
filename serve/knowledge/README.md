@@ -52,6 +52,8 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
   without slots, it is found by its words.
 - What is made now is told, never asked for: `Index.now` is null or `{source, name, done, total, per_s, waits}` (replaced as a whole at each group; `waits` is why it rests), the live state has it as `live.indexing` with `layers` `[16, 48]`, how deep of how many the engine computes, and a source has `index.making`
   `{left, per_s, waits, next}` (`next`: another source has its turn). `per_s` is the pace of the last groups without the rests. Reading it takes no lock and no query.
+- A page's vectors are made while its check still reads the others (`Index.expect`; not for a source with a script, whose texts come later), after those that the present versions lack. They lie in `vectors` under their text and are noted in `ahead` until the new version
+  is indexed, so a search sees the old version whole, then the new one. Meanwhile `now.total` counts what is read so far. A check that is stopped keeps them for the next one.
 - A search takes the 50 best by words and the 50 nearest by vector and adds the scores as the notes do (`notes.fuse`, `MEANING` = 0.3 of it the vectors'). The same text on two pages is given once. The vectors are for a question in another language than the documents,
   or in other words; with 0.3 nothing is lost that the words find, and a new source without vectors is found beside those that have them.
 - `rerank.py`, the second ranking: `knowledge-candidates` passages (10) go to one decision of the engine (`/v1/systemone`, the built-in arm, performance mode), a letter for each, and the letters' probabilities are the order; `knowledge-passages` of them (5) are given. Both are live

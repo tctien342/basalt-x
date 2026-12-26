@@ -1,5 +1,6 @@
 """Knowledge sources that are read side by side (serve/knowledge/center.py, web.py) from sites that live in memory: who is asked at the same time and how fast, and that what is kept is
 the same as with one page after the other."""
+import contextlib
 import http.client
 import os
 import random
@@ -51,7 +52,7 @@ class Timed(Site):
         return sorted(row[2] for row in self.log if row[0] == host)
 
 
-class SideBySide(unittest.TestCase):
+class Sites(unittest.TestCase):
     def setUp(self):
         self.site, self.tmp = Timed(), tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -73,6 +74,8 @@ class SideBySide(unittest.TestCase):
         at = self.site.begins(host)
         return [b - a for a, b in zip(at, at[1:])]
 
+
+class SideBySide(Sites):
     def test_two_sites_at_once_and_each_tells_how_far_it_is(self):
         both, seen = threading.Barrier(2, timeout=10), []
         self.site.docs("a.example", 3), self.site.docs("b.example", 5)
@@ -308,6 +311,95 @@ class Kept(unittest.TestCase):
         self.assertEqual(len(self.opened), 3)
         self.web.close()
         self.assertEqual([c for idle in self.web.idle.values() for c in idle], [])
+
+
+class Ahead(Sites):
+    """Vectors of a source whose check still runs."""
+    def setUp(self):
+        super().setUp()
+        self.index, self.asked = self.center.index, []
+
+        def embed(texts, passages=False):
+            self.asked.extend(texts if passages else [])
+            return [[1.0, len(t)] for t in texts], "m"
+        self.index.embed, self.index.busy, self.index.space = embed, lambda: None, lambda: None
+
+    def held(self):
+        """The check stands at the page 2 of 4 until the event is set."""
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.site.hook = lambda host, target: go.wait(10) and None if target == "/docs/2" else None
+        return go
+
+    def state(self, ident):
+        return self.index.states()[ident]
+
+    def rows(self, sql):
+        with contextlib.closing(self.index._db()) as db:
+            return db.execute(sql).fetchall()
+
+    def test_made_while_it_reads_and_used_once_it_is_over(self):
+        self.site.docs("a.example", 4)
+        go = self.held()
+        self.center.start()
+        ident = self.add("https://a.example/docs")
+        until(lambda: len(self.asked) >= 2 and self.index.now is None, "the first two pages")
+        self.assertEqual((self.state(ident)["state"], self.state(ident)["passages"], len(self.asked)), ("none", 0, 2))
+        self.assertEqual(self.center.search({"query": "page"})["passages"], [])          # nothing of half a source
+        go.set()
+        self.read(ident)
+        until(lambda: self.state(ident)["state"] == "ready" and not self.state(ident)["making"], "the index")
+        self.assertEqual((self.state(ident)["passages"], self.state(ident)["vectors"], len(self.asked), len(set(self.asked))), (4, 4, 4, 4))     # none made twice
+        self.assertEqual((self.index.pieces, len(self.rows("SELECT * FROM ahead"))), ({}, 0))
+
+    def test_the_old_version_stays_until_then_and_only_the_new_text_is_asked_for(self):
+        self.site.docs("a.example", 4)
+        self.center.start()
+        ident = self.add("https://a.example/docs")
+        self.read(ident)
+        until(lambda: self.state(ident)["vectors"] == 4, "the vectors")
+        self.asked.clear()
+        self.site.put("https://a.example/docs/0", f"# 0\nChanged since.{LONG}", type="text/markdown")
+        go = self.held()
+        self.center.check(ident)
+        until(lambda: self.asked and self.index.now is None, "the changed page")
+        self.assertEqual((len(self.asked), "Changed since" in self.asked[0], self.state(ident)["vectors"]), (1, True, 4))
+        self.assertFalse(any("Changed since" in p["text"] for p in self.center.search({"query": "changed since"})["passages"]))
+        go.set()
+        until(lambda: self.center.detail(ident)["version"] == 2 and self.state(ident)["state"] == "ready" and not self.state(ident)["making"], "the new version")
+        self.assertEqual((len(self.asked), self.state(ident)["vectors"], len(self.rows("SELECT * FROM vectors"))), (1, 4, 4))      # the old page's is gone
+
+    def test_deleted_while_it_reads(self):
+        self.site.docs("a.example", 4)
+        go = self.held()
+        self.center.start()
+        ident = self.add("https://a.example/docs")
+        until(lambda: len(self.asked) >= 2 and self.index.now is None, "the first two pages")
+        self.center.delete(ident)
+        go.set()
+        until(lambda: not self.rows("SELECT * FROM vectors") and not self.rows("SELECT * FROM ahead"), "the clean-up")
+        self.assertEqual(self.index.pieces, {})
+
+    def test_what_is_told_and_those_of_a_whole_source_go_first(self):
+        b = self.center.create({"name": "B"})["id"]
+        self.index.expect(b, "k", "", "# T\n" + LONG)
+        self.index.busy = lambda: "a request is running"
+        self.assertTrue(self.index.wake.is_set())
+        self.index.wake.clear()
+        self.assertTrue(self.index.vectorize())
+        self.assertEqual({k: self.index.now[k] for k in ("source", "done", "total", "waits")}, {"source": b, "done": 0, "total": 1, "waits": "a request is running"})
+        self.index.expect(b, "k2", "", "# T2\n" + LONG)
+        self.assertFalse(self.index.wake.is_set())      # its thread is at them already
+        docs = self.center.create({"name": "Files"})["id"]
+        body = ("# File\n" + LONG).encode()
+        self.center.upload(docs, "f.md", lambda n: body, len(body))
+        self.index.catch_up()
+        self.index.busy, group = lambda: None, []
+        embed = self.index.embed
+        self.index.embed = lambda texts, passages=False: (group.append(self.index.now["source"]), embed(texts))[1]
+        self.index.wake.clear()
+        self.assertFalse(self.index.vectorize())
+        self.assertEqual(group, [docs, b])
 
 
 if __name__ == "__main__":
