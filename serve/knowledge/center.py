@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from concurrent import futures
 
 from serve import blocks, github, prepare
 from serve.knowledge import dataset as ds
@@ -26,7 +27,7 @@ from serve.knowledge import pages as pg
 from serve.knowledge import rerank
 from serve.knowledge.index import FOUND_MAX, Index
 from serve.knowledge.store import SOURCE_ID, Store
-from serve.knowledge.web import Web, WebError, clean_url
+from serve.knowledge.web import BUSY, Hosts, Web, WebError, clean_url
 from serve.knowledge.writer import CAPACITY, FACTS, STALE, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
 from serve.knowledge.corpus import LANGUAGES
 from serve.train import advisor
@@ -47,6 +48,9 @@ SOURCE_CHARS = 64 << 20             # text of one source
 CHECKS_KEPT = 20
 CHECK_S, LOOK_S = 3600.0, 45.0
 TICK_S = 30.0
+SOURCES_AT_ONCE = 4                 # checks at the same time
+PAGES_AHEAD = 8                     # pages of one check that are asked for or taken apart at the same time; how many requests a site gets is web.py's
+TRIES = 3                           # for a page whose site is busy
 VECTOR_LAYER = 16                   # of the passages' and the questions' vectors: finds as much as the notes' 32 for less than two thirds of the time (README)
 SETTLE_S = 5.0                      # without a request, before passages are given vectors
 _MARKS = re.compile(r"[<>|\[\]{}()`*#;:\"\\]+")
@@ -56,11 +60,11 @@ SAMPLED = 8                         # facts of a dataset that its page shows
 class KnowledgeCenter:
     def __init__(self, path: str, clock=time.time, web=Web, train=None, helper=None):
         """`train`: the TrainCenter whose engine writes the learning text; None: sources only."""
-        self.store, self.clock, self.web = Store(path, clock), clock, web
+        self.store, self.clock, self.web = Store(path, clock), clock, functools.partial(web, hosts=Hosts())
         self.lock = threading.RLock()               # a source's document and its pages change together
         self.wake, self.closed = threading.Event(), threading.Event()
         self.asked: deque[str] = deque()
-        self.doing: dict | None = None              # {"id", "done", "total", "cancel", "stopped"}: the check that runs
+        self.doing: dict[str, dict] = {}            # {source: {"done", "total", "cancel", "script": whether it has one, "stopped", "thread"}}: the checks that run
         self.auto = False                           # whether nobody asked for it
         self.thread = threading.Thread(target=self._run, name="knowledge", daemon=True)
         self.writer = Writer(self.store, train, clock, helper) if train is not None else None
@@ -83,10 +87,15 @@ class KnowledgeCenter:
         self.index.close()
         self.closed.set()
         self.wake.set()
-        if self.doing:
-            self.doing["cancel"].set()
+        end = time.monotonic() + 10
         if self.thread.is_alive():
             self.thread.join(10)
+        running = list(self.doing.values())
+        for doing in running:
+            doing["cancel"].set()
+        for doing in running:
+            if "thread" in doing:
+                doing["thread"].join(max(0.0, end - time.monotonic()))
 
     # -- reading --
     def _source(self, ident: str) -> dict:
@@ -117,8 +126,7 @@ class KnowledgeCenter:
 
     def summary(self, doc: dict, states: dict | None = None, by: dict | None = None) -> dict:
         """`states`, `by`: of the index and the aliases, when many are asked for at once."""
-        doing, why = self.doing, ds.refused(doc)
-        mine = doing if doing and doing["id"] == doc["id"] else None
+        mine, why = self.doing.get(doc["id"]), ds.refused(doc)
         return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")}, "dataset": doc.get("dataset"), "script": doc.get("script"), "fact_script": doc.get("fact_script"), "prepared": {k: v for k, v in p.items() if k not in ("of", "answered")} if (p := doc.get("prepared")) else None,
                 "index": (states or self.index.states()).get(doc["id"]), "looked_up_by": (self.looked_up_by() if by is None else by).get(doc["id"], []), "about": doc.get("about") or "",
                 "origin_note": doc.get("origin_note"), "wants_pack": ds.wanted(doc), "trainable": why is None, "why_not": why,
@@ -547,7 +555,7 @@ class KnowledgeCenter:
         doc = self._source(ident)
         if doc["kind"] == "upload":
             raise Conflict("uploaded files have no link to check: upload the newer file under the same name")
-        if not (self.doing and self.doing["id"] == ident):
+        if ident not in self.doing:
             self._ask(ident)
         return self.summary(doc)
 
@@ -555,7 +563,7 @@ class KnowledgeCenter:
         doc = self._source(ident)
         if ident in self.asked:
             self.asked.remove(ident)
-        if (doing := self.doing) and doing["id"] == ident:
+        if doing := self.doing.get(ident):
             doing["cancel"].set()
         if self.writer:
             self.writer.stop(ident)
@@ -614,38 +622,58 @@ class KnowledgeCenter:
             return self.summary(doc)
         return self.summary(self._close(ident, {}))
 
-    # -- one check --
+    # -- the checks --
     def _run(self) -> None:
+        """Begins what is due, each in a thread of its own."""
         while not self.closed.is_set():
             ident = self._due()
             if ident is None:
                 self.wake.wait(TICK_S)
                 self.wake.clear()
                 continue
-            try:
-                self.refresh(ident, self.auto)
-            except Exception as exc:                    # one bad source must not end the others' updates
-                print(f"[server] knowledge: {ident}: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
-                self._failed(ident, "the check ended with an error of this server; its log says which")
+            doing = self._begin(ident)                  # here: until then it is due
+            doing["thread"] = threading.Thread(target=self.refresh, args=(ident, self.auto, doing), name=f"knowledge-{ident}", daemon=True)
+            doing["thread"].start()
+
+    def _begin(self, ident: str) -> dict:
+        doing = self.doing[ident] = {"done": 0, "total": 0, "cancel": threading.Event(), "script": bool((self.store.get(ident) or {}).get("script"))}
+        return doing
+
+    def _free(self, doc: dict) -> bool:
+        """Whether it can be checked beside those that are. Of sources with a script one at a time: its blocks take the cores, or the engine."""
+        running = list(self.doing.values())
+        return len(running) < SOURCES_AT_ONCE and doc["id"] not in self.doing and not (doc.get("script") and any(d["script"] for d in running))
 
     def _due(self) -> str | None:
-        while self.asked:
-            ident = self.asked.popleft()
-            if self.store.get(ident) is not None:
-                self.auto = False
-                return ident
+        """The source whose check can begin now: what was asked for first."""
+        for ident in list(self.asked):
+            if (doc := self.store.get(ident)) is None or self._free(doc):
+                with contextlib.suppress(ValueError):   # stopped meanwhile
+                    self.asked.remove(ident)
+                    if doc is not None:
+                        self.auto = False
+                        return ident
         self.auto = True
-        due = [(at, d["id"]) for d in self.store.sources() if (at := self._next(d)) is not None and at <= self.clock() and not (self._asks(d) and self.writer.why_not(False))]
+        due = [(at, d["id"]) for d in self.store.sources() if self._free(d) and (at := self._next(d)) is not None and at <= self.clock() and not (self._asks(d) and self.writer.why_not(False))]
         return min(due)[1] if due else None
+
+    def _held_up(self) -> bool:
+        """Whether something that the owner asked for waits for the end of a check."""
+        return any(not self._free(doc) for ident in list(self.asked) if (doc := self.store.get(ident)))
 
     def _asks(self, doc: dict) -> bool:
         """Whether its script asks a model here: reading it is then the engine's work too."""
         return self.writer is not None and blocks.asks(doc.get("script"))
 
-    def _failed(self, ident: str, why: str, limit: dict | None = None) -> None:
+    def _gone(self, doc: dict) -> bool:
+        """Whether the source was deleted since its check began, also when a new one has its name."""
+        now = self.store.get(doc["id"])
+        return now is None or now["created"] != doc["created"]
+
+    def _failed(self, doc: dict, why: str, limit: dict | None = None) -> None:
         with self.lock:
-            if (doc := self.store.get(ident)) is not None:
-                self.store.update(ident, checks=[{"at": self.clock(), "ok": False, "error": why, **({"limit": limit} if limit else {})}, *doc["checks"]][:CHECKS_KEPT])
+            if not self._gone(doc):
+                self.store.update(doc["id"], checks=[{"at": self.clock(), "ok": False, "error": why, **({"limit": limit} if limit else {})}, *self.store.get(doc["id"])["checks"]][:CHECKS_KEPT])
 
     @staticmethod
     def _read(reply) -> dict:
@@ -671,15 +699,17 @@ class KnowledgeCenter:
         self.store.put_page(ident, {**page, "title": got["title"] or page.get("title") or "", "sha": self.store.put_text(ident, got["text"]), "chars": len(got["text"]),
                                     "links": got["links"] if page.get("follow") else [], "fetched": self.clock(), "error": None})
 
-    def refresh(self, ident: str, auto: bool = False) -> dict | None:
+    def refresh(self, ident: str, auto: bool = False, doing: dict | None = None) -> dict | None:
         """Read the source again. What cannot be read keeps its last text; a check that finds no page at all changes nothing. `auto`: nobody asked for it, so a script
         that asks a model ends when the server may not prepare data any more or the owner wants something read; the answers it had are kept for its next turn."""
-        doc = self._source(ident)
-        cancel, auto = threading.Event(), auto and self._asks(doc)
-        ended = lambda: auto and bool(self.asked or self.writer.train.runner.why_not_prepare())
-        doing = self.doing = {"id": ident, "done": 0, "total": 0, "cancel": cancel, "stopped": lambda: cancel.is_set() or ended()}
-        began = time.monotonic()
+        doing, web, began = doing or self._begin(ident), None, time.monotonic()
+        cancel, ended = doing["cancel"], lambda: False
         try:
+            if (doc := self.store.get(ident)) is None:
+                return None
+            if auto and self._asks(doc):
+                ended = lambda: bool(self._held_up() or self.writer.train.runner.why_not_prepare())
+            doing["stopped"] = lambda: cancel.is_set() or ended()
             if blocks.asks(doc.get("script")) and (why := ds.refused(doc)):
                 raise DataError(f"its script asks a model, and {why}: take the script away")
             if doc.get("dataset"):
@@ -687,20 +717,20 @@ class KnowledgeCenter:
             if doc["kind"] == "upload":                                 # only its script has something to do
                 made = self._prepared(doc, doing)
                 with self.lock:
-                    return self._close(ident, {"seconds": round(time.monotonic() - began, 1)}, **made) if self.store.get(ident) else None
-            web = self.web(seconds=CHECK_S, cancel=doing["cancel"])
+                    return self._close(ident, {"seconds": round(time.monotonic() - began, 1)}, **made) if not self._gone(doc) else None
+            web = self.web(seconds=CHECK_S, cancel=cancel)
             found, first = ls.look(web, doc["link"], doc["commit"] if doc["pages"] else None)
             before = self.store.pages(ident)
             if found.kind == "github" and not found.entries:            # the same commit
                 made = self._prepared(doc, doing)
                 with self.lock:
-                    return self._close(ident, {"seconds": round(time.monotonic() - began, 1)}, **made) if self.store.get(ident) else None
+                    return self._close(ident, {"seconds": round(time.monotonic() - began, 1)}, **made) if not self._gone(doc) else None
             facts = self._fetch(ident, web, found, first, before, doing)
             made = self._prepared(doc, doing)
             facts["seconds"] = round(time.monotonic() - began, 1)
             subject = doc.get("subject") or self._subject(web, doc["link"], found, first)
             with self.lock:
-                if self.store.get(ident) is None:                       # deleted meanwhile
+                if self._gone(doc):
                     return None
                 title = found.title if not doc["named"] else None
                 more = f"{found.found:,} pages were found and the first {len(found.entries):,} are read: link to a part of it for the rest" if found.found > len(found.entries) else ""
@@ -709,9 +739,16 @@ class KnowledgeCenter:
                 return self._close(ident, facts, **made)
         except (WebError, DataError) as exc:
             if cancel.is_set() or not ended():
-                self._failed(ident, str(exc), getattr(exc, "limit", None))
+                self._failed(doc, str(exc), getattr(exc, "limit", None))
+        except Exception as exc:                        # one bad source must not end the others' updates
+            print(f"[server] knowledge: {ident}: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+            self._failed(doc, "the check ended with an error of this server; its log says which")
         finally:
-            self.doing = None
+            cancel.set()                                # for the pages that are still asked for
+            if web is not None:
+                web.close()
+            self.doing.pop(ident, None)                 # after its check is kept: until then it is due
+            self.wake.set()
         return None
 
     def _refresh_dataset(self, doc: dict, doing: dict, began: float) -> dict | None:
@@ -719,7 +756,7 @@ class KnowledgeCenter:
         ident, want, script = doc["id"], doc["dataset"], doc.get("script")
         now = ds.resolve(want)
         with self.lock:
-            if self.store.get(ident) is None:
+            if self._gone(doc):
                 return None
             want = {**want, **now["of"]}
             self.store.update(ident, dataset=want)
@@ -729,7 +766,7 @@ class KnowledgeCenter:
             return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
         want, pages, told = ds.read(want, now["commit"], self.store.root, self.python, doing["stopped"], lambda n: doing.update(done=n, total=max(n, want["rows"])), self.scripts.lent(script, self.script_folder({"source": ident})))
         with self.lock:
-            if self.store.get(ident) is None:                       # deleted meanwhile
+            if self._gone(doc):
                 return None
             before = self.store.pages(ident)
             for at, page in enumerate(pages, 1):
@@ -738,28 +775,60 @@ class KnowledgeCenter:
             self.store.update(ident, dataset=want, prepared=told and self._told(told, pages, {"dataset": want}), commit=now["commit"], licence=now["licence"], how=f"the dataset {want['repo']} on Hugging Face")
             return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
 
+    def _page(self, web, get, entry: ls.Entry, old: dict | None, first) -> tuple:
+        """(the site's answer, what its page says) for one page that is asked for only when it may have changed; (None, None) when it did not."""
+        if old and old["sha"] and entry.tag and entry.tag == old["tag"]:
+            return None, None
+        asks = {"If-None-Match": old["etag"]} if old and old["sha"] and old["etag"] else \
+            {"If-Modified-Since": old["modified"]} if old and old["sha"] and old["modified"] else {}
+        reply = first if first is not None and entry.url == first.url else None
+        for _ in range(TRIES):
+            if reply is None or reply.status in BUSY:       # its next turn is after the rest that the site wants (web.py)
+                reply = get(entry.url, {"Accept": ls.PAGE_TYPES, **asks})
+        return reply, self._read(reply) if reply.status == 200 else None
+
+    @staticmethod
+    def _aside(work, *args) -> futures.Future:
+        """`work` in a thread of its own, which nobody has to wait for."""
+        out = futures.Future()
+
+        def run():
+            try:
+                out.set_result(work(*args))
+            except BaseException as exc:
+                out.set_exception(exc)
+        threading.Thread(target=run, name="knowledge-page", daemon=True).start()
+        return out
+
     def _fetch(self, ident: str, web, found: ls.Listing, first, before: dict, doing: dict) -> dict:
-        """Every page of the list, asked for only when it may have changed. {"failed", "gone", "licence"}."""
-        todo, seen, chars = deque(found.entries), {e.key for e in found.entries}, 0
+        """Every page of the list. {"failed", "gone", "licence"}. Up to `PAGES_AHEAD` are read at the same time and kept in the order of the list, so it ends as if one were read after the other."""
+        todo, seen, chars, reading = deque(found.entries), {e.key for e in found.entries}, 0, deque()
         failed, licence, at, limit = [], None, 0, ls.CRAWL_MAX if found.crawl else ls.PAGES_MAX
         gone, get = set(), functools.partial(github.raw, web) if found.kind == "github" else web.get
-        while todo and at < limit:
-            entry = todo.popleft()
-            doing.update(done=at, total=min(limit, at + 1 + len(todo)))
+        while True:
+            while todo and len(reading) < PAGES_AHEAD and at + len(reading) < limit and chars <= SOURCE_CHARS:
+                entry = todo.popleft()
+                reading.append((entry, self._aside(self._page, web, get, entry, before.get(entry.key), first)))
+            if not reading and (not todo or at >= limit):
+                break
+            doing.update(done=at, total=min(limit, at + len(reading) + len(todo)))
+            entry, page_read = reading.popleft() if reading else (todo.popleft(), None)
+            while page_read and not web.cancel.is_set() and not page_read.done():
+                futures.wait([page_read], 0.2)
             at += 1
             old = before.get(entry.key)
             page = {"key": entry.key, "url": entry.url, "show": entry.show, "title": entry.title, "tag": entry.tag, "at": at, "follow": bool(found.crawl)}
             links = (old or {}).get("links") or []
-            try:
-                if chars > SOURCE_CHARS:
-                    raise pg.Unreadable("the source is full: link to a part of it")
-                if old and old["sha"] and entry.tag and entry.tag == old["tag"]:
-                    self.store.put_page(ident, {**old, "url": entry.url, "show": entry.show, "at": at, "error": None})
-                else:
-                    asks = {"If-None-Match": old["etag"]} if old and old["sha"] and old["etag"] else \
-                        {"If-Modified-Since": old["modified"]} if old and old["sha"] and old["modified"] else {}
-                    reply = first if first is not None and entry.url == first.url else get(entry.url, {"Accept": ls.PAGE_TYPES, **asks})
-                    if reply.status == 304:
+            with self.lock:                                     # a source that was stopped, or deleted, gets nothing more
+                if web.cancel.is_set():
+                    raise WebError("stopped; the next check goes on from here")
+                try:
+                    if chars > SOURCE_CHARS:
+                        raise pg.Unreadable("the source is full: link to a part of it")
+                    reply, got = page_read.result()
+                    if reply is None:
+                        self.store.put_page(ident, {**old, "url": entry.url, "show": entry.show, "at": at, "error": None})
+                    elif reply.status == 304:
                         self.store.put_page(ident, {**old, "url": entry.url, "tag": entry.tag, "at": at, "error": None})
                     elif reply.status in (404, 410):
                         gone.add(entry.key)
@@ -767,17 +836,14 @@ class KnowledgeCenter:
                     elif reply.status != 200:
                         raise WebError(f"the site answered {reply.status}", reply.status)
                     else:
-                        got = self._read(reply)
                         links, licence = got["links"], licence or got["licence"]
                         self._keep(ident, {**page, "etag": reply.headers.get("etag"), "modified": reply.headers.get("last-modified")}, got)
                         chars += len(got["text"])
-            except github.Limited:                          # the commit is not read to its end: the next check goes on
-                raise
-            except (WebError, pg.Unreadable) as exc:
-                if web.cancel.is_set():
-                    raise WebError("stopped; the next check goes on from here") from None
-                failed.append(entry.key)
-                self.store.put_page(ident, {**(old or page), "url": entry.url, "at": at, "error": str(exc)[:200]})
+                except github.Limited:                          # the commit is not read to its end: the next check goes on
+                    raise
+                except (WebError, pg.Unreadable) as exc:
+                    failed.append(entry.key)
+                    self.store.put_page(ident, {**(old or page), "url": entry.url, "at": at, "error": str(exc)[:200]})
             for url in links if found.crawl else ():
                 key = ls.page_key(url)
                 if key and key not in seen and ls.inside(url, *self._scope(found)):
