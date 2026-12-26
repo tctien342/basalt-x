@@ -304,7 +304,7 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
         )}
         <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[13.5rem_minmax(0,1fr)]">
           {columns ? <div className="flex min-h-0 flex-col gap-3 [&>nav]:flex-1">{spacePick}{ov ? <PlaceColumn places={allPlaces} active={active} dreaming={dream?.active ? dreamStage(dream.step).detail : undefined} overview={ov} href={placeHref} /> : <Skeleton />}</div> : null}
-          <Panel className="min-h-0 overflow-hidden" bodyClassName="grid min-h-0 p-0 pt-0 md:grid-cols-[18rem_minmax(0,1fr)] lg:grid-cols-[22rem_minmax(0,1fr)]">
+          <Panel className="min-h-0" bodyClassName="overflow-hidden grid min-h-0 p-0 pt-0 md:grid-cols-[18rem_minmax(0,1fr)] lg:grid-cols-[22rem_minmax(0,1fr)]">
             <div className={cn("flex min-h-0 min-w-0 flex-col md:border-r md:border-line", open && "max-md:hidden")}>
               <header className="border-b border-line px-4 pt-3 pb-3">
                 <div className="flex min-h-7.5 flex-wrap items-baseline gap-x-2">

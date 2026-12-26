@@ -16,6 +16,18 @@
 @utility arrive-plate { animation: arrive var(--t-arrive) var(--ease-out) calc(var(--i, 0) * 45ms) backwards, lock-on 700ms var(--ease-out) calc(var(--i, 0) * 45ms) backwards; }
 @keyframes arrive { from { opacity: 0; transform: translateY(12px) scale(0.985); } }
 @keyframes lock-on { from { --corner: 50%; } }
+/* the same for a page full of plates: the lines are pushed out of the frame, where `lock-on` has each plate painted anew with all its text in every frame.
+   <i class="closing"><b /></i> in the plate; the left and right halves are the i's, the upper and lower ones the b's, each under the plate's half-clear border as its own corners are. Afterwards nothing of it is left, and the plate's own corners stand */
+.closing { --veil: color-mix(in oklab, var(--line-strong) 45%, transparent); --edge: linear-gradient(var(--veil), var(--veil)); position: absolute; inset: -1px; z-index: 1; overflow: clip; border-radius: 2px; pointer-events: none; }
+.closing b { position: absolute; inset: 0; }
+.closing::before, .closing::after, .closing b::before, .closing b::after { content: ""; position: absolute; inset: 0; opacity: 0; background-repeat: no-repeat; animation: closing 700ms var(--ease-out) calc(var(--i, 0) * 45ms) backwards; }
+.closing::before, .closing::after { background-image: var(--edge), var(--edge), var(--tick), var(--tick); background-size: 100% 1px; background-position: 0 0, 0 100%; }
+.closing b::before, .closing b::after { background-image: var(--edge), var(--edge), var(--tick), var(--tick); background-size: 1px 100%; background-position: 0 0, 100% 0; }
+.closing::before { right: 50%; --out: translateX(calc(12px - 100%)); }
+.closing::after { left: 50%; --out: translateX(calc(100% - 12px)); }
+.closing b::before { bottom: 50%; --out: translateY(calc(12px - 100%)); }
+.closing b::after { top: 50%; --out: translateY(calc(100% - 12px)); }
+@keyframes closing { from { opacity: 1; transform: none; } to { opacity: 1; transform: var(--out); } }
 
 /* children come in one after the other */
 @utility stagger {
@@ -113,7 +125,8 @@ html[data-hidden] *, html[data-hidden] ::before, html[data-hidden] ::after { ani
   *, ::before, ::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 
-/* a slot with LoRA adapters: a bar of many colours that runs */
-@keyframes lora-wind { to { background-position: -200% 0; } }
-.lora-wind { background: linear-gradient(90deg, var(--own), var(--s1), var(--s2), var(--s3), var(--own)) 0 0 / 200% 100%; animation: lora-wind 4s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .lora-wind { animation: none; } }
+/* a slot with LoRA adapters: a bar of many colours that runs. The colours lie on a strip three bars wide, one round of them two bars long, that moves on by one round. It stands still when the bar is told to */
+@keyframes lora-wind { to { transform: translateX(66.6667%); } }
+.lora-wind { position: relative; overflow: hidden; }
+.lora-wind::after { content: ""; position: absolute; inset: 0 0 0 -200%; background: linear-gradient(90deg, var(--own), var(--s1), var(--s2), var(--s3), var(--own)) 0 0 / 66.6667% 100%; animation: lora-wind 4s linear infinite; animation-play-state: inherit; }
+@media (prefers-reduced-motion: reduce) { .lora-wind::after { animation: none; } }
