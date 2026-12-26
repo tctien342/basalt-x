@@ -1,5 +1,7 @@
 # The web console
 
+<p align="center"><img src="img/basalt-x-console.webp" alt="The Overview: the experts as a pipe of glass blocks over the n-gram table, with the slots at work, speed, cards and memory" width="960"></p>
+
 The server's address opens the console. It is this fork's own page, written in React in [`ui/`](../ui/README.md); its build is in
 `serve/web` and the server reads it from disk, so a new build needs no restart, only a reload of the page. The endpoints it uses are
 described in [the API](api.md) and [the metrics](metrics.md).
