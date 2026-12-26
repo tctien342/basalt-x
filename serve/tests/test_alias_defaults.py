@@ -25,7 +25,7 @@ class Config(unittest.TestCase):
 
     def test_malformed_defaults_are_refused(self):
         for bad in ({"temperature": "hot"}, {"temperature": True}, {"seed": 1}, {"reasoning_effort": "lots"}, {"quality_mode": "fast"}, {"quality_mode": "balance"},
-                    {"missed_q2": "some"}, {"missed_q2": True}, {"missed_q2": ["all"]}, [1]):
+                    {"missed_q2": "some"}, {"missed_q2": True}, {"missed_q2": ["all"]}, {"prompt_mode": "fast"}, {"prompt_mode": True}, [1]):
             with self.assertRaises(lora.AdapterError, msg=bad):
                 lora.parse_plan({}, {"q": {"adapters": [], "defaults": bad}})
 
@@ -87,6 +87,23 @@ class Request(unittest.TestCase):
         self.assertNotIn("q2miss", wire({"missed_q2": "off"}))
         svc.request_ctx.model = "q"
         self.assertNotIn("q2miss", wire({}))
+
+    def test_prompt_mode_is_the_requests_then_the_aliass_and_needs_the_copies(self):
+        svc = self.service()
+        svc.lora_plan = lora.parse_plan({}, {"q": [], "q-fast": {"adapters": [], "defaults": {"prompt_mode": "performance", "missed_q2": "all"}}})
+        wire = lambda req: svc.engine.sampling_keys(svc.missed_q2(svc.with_defaults(req), req))
+        svc.request_ctx.model = "q-fast"
+        self.assertNotIn("pmode", wire({}))                     # an engine without the copies: the alias's is off
+        with self.assertRaisesRegex(ValueError, "^prompt_mode: "):
+            wire({"prompt_mode": "performance"})
+        self.assertNotIn("pmode", wire({"prompt_mode": "quality"}))
+        svc.engine.info["missed_q2"] = 1
+        self.assertIn(" q2miss=2 pmode=1", wire({}))
+        self.assertNotIn("pmode", wire({"prompt_mode": "quality"}))
+        self.assertNotIn("qmode", wire({}))                     # how the reply is written stays its own setting
+        svc.request_ctx.model = "q"
+        self.assertNotIn("pmode", wire({}))
+        self.assertIn(" pmode=1", wire({"prompt_mode": "performance"}))
 
 
 if __name__ == "__main__":

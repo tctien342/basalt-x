@@ -34,7 +34,7 @@ import numpy as np
 
 from serve.engine.errors import AdapterNoRoom
 from serve import expert_modes
-from serve.engine.flags import MISSED_Q2, QUALITY_MODES
+from serve.engine.flags import MISSED_Q2, PROMPT_MODES, QUALITY_MODES
 
 FORMAT_VERSION = 1
 FORMAT_VERSION_EXPERTS = 2      # a file with routed-expert modules (kinds 14/15: serve/engine/lora_experts.py)
@@ -109,8 +109,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "adaptive_k", "missed_q2"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, adaptive_k and missed_q2")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "adaptive_k", "missed_q2", "prompt_mode"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, adaptive_k, missed_q2 and prompt_mode")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -126,6 +126,9 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k == "missed_q2":
             if not isinstance(v, str) or v not in MISSED_Q2:
                 raise AdapterError(f"aliases.{name}.defaults.missed_q2: one of {', '.join(MISSED_Q2)}")
+        elif k == "prompt_mode":
+            if v not in PROMPT_MODES:
+                raise AdapterError(f"aliases.{name}.defaults.prompt_mode: one of {', '.join(PROMPT_MODES)}")
         elif k == "expert_mode":
             if not isinstance(v, str) or not expert_modes.ID.fullmatch(v):
                 raise AdapterError(f"aliases.{name}.defaults.expert_mode: the name of a list (serve/expert_modes.py)")

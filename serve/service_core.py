@@ -395,12 +395,16 @@ class ServiceCore:
 
     def missed_q2(self, sampling, asked):
         """`sampling` (its alias's defaults in it) for the engine that runs now. One without the 2-bit copies computes every expert as
-        the pack stores it: an alias's `missed_q2` is then off, a request's own (in `asked`, as it came) is refused."""
-        if (sampling or {}).get("missed_q2") in (None, "off") or (getattr(self.engine, "info", None) or {}).get("missed_q2"):
+        the pack stores it: an alias's `missed_q2` and `prompt_mode` are then off, a request's own (in `asked`, as it came) is refused."""
+        if (getattr(self.engine, "info", None) or {}).get("missed_q2"):
             return sampling
-        if (asked or {}).get("missed_q2") is not None:
-            raise ValueError("missed_q2: the engine runs without 2-bit copies of the experts (q2-experts)")
-        return {**sampling, "missed_q2": "off"}
+        for key, off in (("missed_q2", "off"), ("prompt_mode", "quality")):
+            if (sampling or {}).get(key) in (None, off):
+                continue
+            if (asked or {}).get(key) is not None:
+                raise ValueError(f"{key}: the engine runs without 2-bit copies of the experts (q2-experts)")
+            sampling = {**sampling, key: off}
+        return sampling
 
     def request_context(self) -> int:
         """The context this request's alias may reach: the engine's, capped by its RoPE profile (the engine's own when the

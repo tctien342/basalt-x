@@ -263,6 +263,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         sampling = self.missed_q2(sampling, budget_req)
                         q2 = (sampling or {}).get("missed_q2")
                         st["missed_q2"] = None if q2 == "off" else q2
+                        st["prompt_mode"] = "performance" if (sampling or {}).get("prompt_mode") == "performance" else None
                         gprompt0 = None
                         if forced_now and has_grammar:
                             if isinstance(ids, PromptText) and ids.tail:

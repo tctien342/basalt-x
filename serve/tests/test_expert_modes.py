@@ -79,6 +79,13 @@ class ExpertModes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^missed_q2: "):
                 config.checked_sampling({"missed_q2": bad})
 
+    def test_prompt_mode_in_a_request(self):
+        for good in (None, "quality", "performance"):
+            config.checked_sampling({"prompt_mode": good})
+        for bad in ("fast", True, ["performance"]):
+            with self.assertRaisesRegex(ValueError, "^prompt_mode: "):
+                config.checked_sampling({"prompt_mode": bad})
+
     def test_a_reply_with_missed_q2(self):
         from serve.tests.test_qwen_mini_tools import service
         svc, engine = service(["Hi.\n</think>\n\nHello."] * 3)

@@ -29,6 +29,9 @@ QUALITY_MODES = {"quality": 0, "performance": 2}
 # a request's or an alias's `missed_q2` as the engine's `q2miss=` numbers it: which tokens may use the 2-bit copy of a light expert
 # that no card holds
 MISSED_Q2 = {"off": 0, "drafts": 1, "all": 2}
+# a request's or an alias's `prompt_mode`: `performance` (the engine's `pmode=1`) reads new prompt parts under about 6,000 tokens with the 2-bit
+# copy of every expert that no card holds
+PROMPT_MODES = ("quality", "performance")
 
 
 def quality_key(sampling) -> str:
@@ -45,6 +48,8 @@ def experts_key(sampling) -> str:
     adapt = f" adaptk={int(k)}" if k else ""         # as many experts a token as it needs, at most this many in the last layers
     if q2 := MISSED_Q2.get((sampling or {}).get("missed_q2") or "off"):
         adapt += f" q2miss={q2}"
+    if (sampling or {}).get("prompt_mode") == "performance":
+        adapt += " pmode=1"
     if digest and digest.startswith("keep"):
         return f" expkeep={digest[4:]}{adapt}"
     return (f" experts={digest}" if digest else "") + adapt
