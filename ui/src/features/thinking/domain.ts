@@ -91,7 +91,7 @@ export function problems(d: Draft, taken: readonly string[] = []): Problems {
     const text = p.text.trim(), at = `phases.${i}.text`
     if (!text) e[at] = "Write what this phase should think about."
     else if (/[\r\n]/.test(text)) e[at] = "One line only."
-    else if (/<\/?think>|<\|[^|]*\|>/i.test(text)) e[at] = "A control token such as </think> would break the reply."
+    else if (/<\/?(think|tool_call|tool_response)>|<\|[^|]*\|>|```/i.test(text)) e[at] = "A control token such as </think>, or ```, would break the reply."
     else if (text.length > TEXT_MAX) e[at] = `At most ${TEXT_MAX} characters, this has ${text.length}.`
   })
   if (!d.phases.length) e.phases = "It needs at least one phase."

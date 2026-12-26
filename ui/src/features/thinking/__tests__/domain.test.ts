@@ -36,7 +36,7 @@ test("what the server sent is no change until something is typed", () => {
 test("says what is wrong, where the server would say it", () => {
   const good = { ...EMPTY(), title: "A", name: "a" }, bad = (text: string) => problems({ ...good, phases: [phase("ok", 0.5), phase(text, 0.5)] })["phases.1.text"]
   expect(problems(good)).toEqual({})
-  expect([bad(" "), bad("a</think>"), bad("<|im_end|>"), bad("x".repeat(201)), bad("a\nb")].every(Boolean)).toBe(true)
+  expect([bad(" "), bad("a</think>"), bad("<|im_end|>"), bad("x".repeat(201)), bad("```"), bad("</tool_call>"), bad("a\nb")].every(Boolean)).toBe(true)
   expect(bad("x".repeat(200))).toBeUndefined()
   expect(Object.keys(problems({ ...good, name: "free" }))).toEqual(["name"])
   expect(Object.keys(problems(good, ["a"]))).toEqual(["name"])

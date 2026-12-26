@@ -33,7 +33,8 @@ export function take(r: Reply, chunk: Chunk, s: number): Reply {
     const thought = u.completion_tokens_details?.reasoning_tokens
     if (isNum(thought)) { out.thinkingTokens = thought; out.answerTokens = Math.max(0, u.completion_tokens - thought) }
   }
-  if (led?.phases) { out.led = led; out.thinkingTokens = led.thinking_tokens; out.answerTokens = led.answer_tokens }
+  // the usage goes first: it counts both sides of a comparison the same way
+  if (led?.phases) { out.led = led; if (!isNum(u?.completion_tokens_details?.reasoning_tokens)) { out.thinkingTokens ??= led.thinking_tokens; out.answerTokens ??= led.answer_tokens } }
   return out
 }
 
