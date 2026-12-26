@@ -164,6 +164,10 @@ struct Prefill::Run::Chunk {
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     void copy_ahead(int64_t L);
+    bool takes_copies(int64_t L) const;   // copies.cpp: experts no card holds from their Q2_0 copies
+    bool on_card(int64_t L, int32_t e) const;
+    const uint8_t* linked_copy(int64_t L, int32_t e) const;
+    void stage_copy(int64_t L, int slot, const uint8_t* copy);
     // the consumer's side: entry k's copy is on the copy stream (the thread issued it), then k is given back
     void wait_issued(size_t k) {
         while (a_issued.load(std::memory_order_acquire) <= k) std::this_thread::yield();

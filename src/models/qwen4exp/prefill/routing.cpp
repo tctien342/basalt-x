@@ -147,17 +147,21 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
         }
         rows_local = T * K - rows_peer;
     }
+    find_copies();
     cpu_select();
+    settle_copies();
     {
         int32_t r = 0;
+        for (const bool copy : {false, true})   // (those from copies last: experts.hpp)
         for (int32_t e = 0; e < m.g->n_expert; ++e)
-            if ((on_peer.empty() || !on_peer[(size_t) e]) && (on_cpu.empty() || !on_cpu[(size_t) e])) {
+            if ((copy_of(e) != nullptr) == copy && (on_peer.empty() || !on_peer[(size_t) e]) && (on_cpu.empty() || !on_cpu[(size_t) e])) {
                 m.off[(size_t) e] = r;
                 r += m.cnt[(size_t) e];
             }
         // the peer's rows in order_peer's order: its groups need them contiguous
+        for (const bool copy : {false, true})
         for (int32_t e = 0; e < m.g->n_expert && !on_peer.empty(); ++e)
-            if (on_peer[(size_t) e]) { m.off[(size_t) e] = r; r += m.cnt[(size_t) e]; }
+            if ((copy_of(e) != nullptr) == copy && on_peer[(size_t) e]) { m.off[(size_t) e] = r; r += m.cnt[(size_t) e]; }
         for (int32_t e = 0; e < m.g->n_expert && !on_cpu.empty(); ++e)   // the CPU's block, last
             if (on_cpu[(size_t) e]) { m.off[(size_t) e] = r; r += m.cnt[(size_t) e]; }
         m.off[(size_t) m.g->n_expert] = r;
@@ -182,10 +186,13 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
             return false;
         }
     }
-    // the experts, in id order: resident ones from VRAM, the others through the staging ring
-    for (int32_t e = 0; e < m.g->n_expert; ++e)
-        if (m.cnt[(size_t) e] > 0 && (on_cpu.empty() || !on_cpu[(size_t) e]))
-            (!on_peer.empty() && on_peer[(size_t) e] ? order_peer : order).push_back(e);
+    // the experts, in id order: resident ones from VRAM, the others through the staging ring; those from copies after them
+    for (const bool copy : {false, true}) {
+        for (int32_t e = 0; e < m.g->n_expert; ++e)
+            if (m.cnt[(size_t) e] > 0 && (copy_of(e) != nullptr) == copy && (on_cpu.empty() || !on_cpu[(size_t) e]))
+                (!on_peer.empty() && on_peer[(size_t) e] ? order_peer : order).push_back(e);
+        if (!copy) n_own = order.size();
+    }
     return true;
 }
 

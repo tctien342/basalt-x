@@ -86,6 +86,7 @@ public:
         const int32_t* pair = nullptr;            ///< optional: index into Reduce::w_main for each of the expert's n rows
         int n = 0;
         bool group = false;
+        bool second = false;                      ///< its blob is in `run`'s second format; a group has one format
     };
     /// Optional peer-side FP32 weighted-sum reduction: when `acc_dst` and `w_main` are set, the second card has headroom
     /// for a temporary [n_tokens, n_embd] accumulator, and the layer sends more than `n_tokens` rows, `run` accumulates
@@ -109,9 +110,9 @@ public:
     void prepare(const Layer& L, const std::vector<Expert>& experts);
     /// Starts one layer: x [n_tokens][n_embd] (main card) is ready on `main_stream`; the experts' rows, in order, land in
     /// the consecutive rows of `dst` (main card, n_embd floats a row), or in `reduce->acc_dst` when peer reduction activates.
-    /// False only on a bad argument.
+    /// `second`: the format of the experts marked so, multiplied by the same activations (its `stage` set). False only on a bad argument.
     bool run(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts, float* dst, void* main_stream,
-             std::string& err, Reduce* reduce = nullptr);
+             std::string& err, Reduce* reduce = nullptr, const Layer* second = nullptr);
     /// `stream` (main card) waits for the rows of the last `run`. The host waits only until the second card's calls are
     /// issued (a thread of its own issues them). False when one of them failed.
     bool join(void* stream, std::string& err);

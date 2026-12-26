@@ -43,17 +43,22 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
     const int b = (int) (L & 1);
     std::vector<int32_t>& slot_of = m.ahead_slot[b];
     std::fill(slot_of.begin(), slot_of.end(), -1);
+    m.ahead_copy[b].assign(slot_of.size(), 0);
+    const bool copies = takes_copies(L);
     m.ahead_layer[b] = L;
     cudaEventRecord(m.ahead_ev, m.cs);
     cudaStreamWaitEvent(m.copy, m.ahead_ev, 0);
     int k = 0;
     for (size_t i = 0; i < want.size() && k < ahead_n; ++i) {
         const int32_t e = want[i].second;
-        const uint8_t* bl = m.src->blob(L, e);
+        const uint8_t* const cp = copies ? linked_copy(L, e) : nullptr;
+        const uint8_t* bl = cp != nullptr ? cp : m.src->blob(L, e);
         if (bl == nullptr) continue;
         const int sl = STAGE + b * ahead_n + k++;
         if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        cudaMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_size(L, e), cudaMemcpyHostToDevice, m.copy);
+        if (cp != nullptr) stage_copy(L, sl, cp);
+        else cudaMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_size(L, e), cudaMemcpyHostToDevice, m.copy);
+        m.ahead_copy[b][(size_t) e] = cp != nullptr;
         cudaEventRecord(m.copied[sl], m.copy);
         m.stage_live[sl] = true;
         slot_of[(size_t) e] = sl;

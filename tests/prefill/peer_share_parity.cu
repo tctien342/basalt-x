@@ -461,6 +461,83 @@ int main() {
             cudaFree(dacc);
         }
 
+        // two formats in one run, group by group (a prompt part with experts from their Q2_0 copies): every row as in a run of its format alone
+        {
+            constexpr int kGroup = 8, kDistinct = 4;
+            using Share = basalt::prefill::PeerShare;
+            struct Form { ggml_type gu, down; Share::Layer L; std::vector<uint8_t*> blobs; };
+            Form form[2] = {{GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, {}, {}}, {GGML_TYPE_Q2_0, GGML_TYPE_Q2_0, {}, {}}};
+            if (!mmq::same_activations(form[0].gu, form[1].gu) || !mmq::same_activations(form[0].down, form[1].down)) { std::printf("the two formats read different activations\n"); ++fail; }
+            size_t widest = 0;
+            for (Form& f : form) {
+                const size_t a = ggml_type_size(f.gu), c = ggml_type_size(f.down), down_at = ggml_row_size(f.gu, N) * 2 * FF, bytes = down_at + ggml_row_size(f.down, FF) * N;
+                size_t unit = a;
+                while (unit % c != 0) unit += a;
+                const size_t stride = (bytes + 4096 + unit - 1) / unit * unit;   // (the products read a little past the last row: zeros)
+                widest = std::max(widest, stride);
+                for (int i = 0; i < kDistinct; ++i) {   // random codes, a small fp16 scale at the start of each block
+                    uint8_t* b = nullptr;
+                    ck(cudaHostAlloc((void**) &b, stride, cudaHostAllocPortable), "host blob");
+                    std::memset(b, 0, stride);
+                    for (size_t k = 0; k + 4 <= bytes; k += 4) { const uint32_t v = rng(); std::memcpy(b + k, &v, 4); }
+                    for (size_t k = 0; k < bytes; k += k < down_at ? a : c) { const uint16_t d = (uint16_t) (0x1c00 + (b[k] & 0xff)); std::memcpy(b + k, &d, 2); }
+                    f.blobs.push_back(b);
+                }
+                f.L.gu_type = f.gu;
+                f.L.d_type = f.down;
+                f.L.blob_bytes = f.L.stride = f.L.gu_stride = f.L.d_stride = stride;
+                f.L.down_off = down_at;
+                f.L.act = L.act;
+                f.L.stage = [stride](const std::vector<std::pair<const uint8_t*, bool>>& blobs, uint8_t* stage, void* stream) {
+                    for (size_t i = 0; i < blobs.size(); ++i) cudaMemcpyAsync(stage + i * stride, blobs[i].first, stride, cudaMemcpyHostToDevice, (cudaStream_t) stream);
+                };
+            }
+            basalt::prefill::PeerShare::Dims d;
+            d.n_embd = N;
+            d.n_ff = FF;
+            d.group_bytes = widest * kGroup;
+            d.act_bytes = mmq::q8_bytes(T, N);
+            d.max_tokens = T;
+            d.max_rows = (int64_t) T * K;
+            d.n_expert = E;
+            d.launch_experts = kGroup;
+            d.launch_rows = 2048;
+            Share share;
+            std::string err;
+            if (!share.open(0, 1, d, err)) throw std::runtime_error(err);
+            const auto rows_of = [&](int which) {   // 0, 1: one format; 2: the groups in turn
+                std::vector<Share::Expert> q = ex;
+                for (int e = 0; e < E; ++e) {
+                    const bool second = which == 1 || (which == 2 && e / kGroup % 2 == 1);
+                    q[(size_t) e].blob = form[second].blobs[(size_t) (e % kDistinct)];
+                    q[(size_t) e].on_peer = false;
+                    q[(size_t) e].group = e % kGroup == 0;
+                    q[(size_t) e].second = which == 2 && second;
+                }
+                if (!share.run(form[which == 1].L, dx, T, q, ddst, st, err, nullptr, which == 2 ? &form[1].L : nullptr) || !share.join(st, err)) throw std::runtime_error(err);
+                ck(cudaStreamSynchronize(st), "two formats");
+                std::vector<float> out((size_t) R * N);
+                cudaMemcpy(out.data(), ddst, out.size() * 4, cudaMemcpyDeviceToHost);
+                return out;
+            };
+            const std::vector<float> one = rows_of(0), two = rows_of(1), both = rows_of(2);
+            int64_t row = 0, same = 0, alike = 0, finite = 0;
+            for (int e = 0; e < E; ++e)
+                for (size_t i = 0; i < rt.pairs[(size_t) e].size(); ++i, ++row) {
+                    const float *x1 = one.data() + row * N, *x2 = two.data() + row * N, *y = both.data() + row * N;
+                    same += std::memcmp(y, e / kGroup % 2 == 1 ? x2 : x1, (size_t) N * 4) == 0;
+                    alike += std::memcmp(x1, x2, (size_t) N * 4) == 0;
+                    finite += std::isfinite(y[0]) && y[0] != 0.0f;
+                }
+            std::printf("peer share, two formats in one run: %lld/%lld rows bitwise as alone, %lld finite, %lld alike in both formats\n", (long long) same, (long long) row, (long long) finite, (long long) alike);
+            if (same != row || finite != row || alike != 0) ++fail;
+            std::vector<Share::Expert> mixed = ex;   // a group of two formats is refused
+            for (Share::Expert& q : mixed) { q.blob = form[0].blobs[0]; q.on_peer = false; }
+            mixed[0].second = true;
+            if (share.run(form[0].L, dx, T, mixed, ddst, st, err, nullptr, &form[1].L)) { share.join(st, err); std::printf("a group of two formats was taken\n"); ++fail; }
+            for (Form& f : form) for (uint8_t* b : f.blobs) cudaFreeHost(b);
+        }
+
         // a double-precision reference on a sample of rows (FP32 activations, ggml's dequantized weights)
         double worst = 0;
         for (int e = 0; e < E; e += 5)

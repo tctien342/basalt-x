@@ -7,6 +7,7 @@
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/core/q2_experts.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cstring>
@@ -25,14 +26,16 @@ bool Prefill::Run::Chunk::Experts::Group::prepare_products() {
         }
         // each group's rows: absolute bounds (gate/up reads the layer's rows), relative ones (down
         // reads the group's own quantized H)
-        const size_t n = order.size(), ng = (n + MMQ_GROUP - 1) / MMQ_GROUP;
+        const size_t n = order.size(), ng = n == 0 ? 0 : group_no(n - 1) + 1;
         m.bounds_host.resize(n + 1 + ng * (MMQ_GROUP + 1));
         for (size_t j = 0; j < n; ++j) m.bounds_host[j] = m.off[(size_t) order[j]];
         m.bounds_host[n] = (int32_t) rows_local;
-        for (size_t g = 0; g < ng; ++g)
+        for (size_t j = 0; j < n; ++j) {
+            if (!group_ends(j)) continue;
+            const size_t j0 = group_first(j);
             for (size_t i = 0; i <= MMQ_GROUP; ++i)
-                m.bounds_host[n + 1 + g * (MMQ_GROUP + 1) + i] =
-                    m.bounds_host[std::min(n, g * MMQ_GROUP + i)] - m.bounds_host[g * MMQ_GROUP];
+                m.bounds_host[n + 1 + group_no(j) * (MMQ_GROUP + 1) + i] = m.bounds_host[std::min(j + 1, j0 + i)] - m.bounds_host[j0];
+        }
         if (grp_mapped) {
             int32_t* bh = m.grp_host + 3 * m.grp_tk;
             std::memcpy(bh, m.bounds_host.data(), m.bounds_host.size() * 4);
@@ -81,14 +84,20 @@ void Prefill::Run::Chunk::Experts::Group::flush() {
 }
 
 bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* blob_dev, int slot) {
-    const size_t q = j % MMQ_GROUP;
-    const auto& f = lay.fmt[(size_t) l];
+    const size_t q = j - group_first(j);
+    // a group of copies: their format, read in place from the ring's slots whatever the pack's is (stage_copy)
+    const bool copy = copy_of(order[j]) != nullptr;
+    const auto& f = copy ? owner.copies_->fmt(l) : lay.fmt[(size_t) l];
+    const bool in_place = this->in_place || copy;
+    const int mmq_gt = copy ? f.gu_type : this->mmq_gt, mmq_ut = copy ? f.up_type : this->mmq_ut, mmq_dt = copy ? f.d_type : this->mmq_dt;
+    const size_t mmq_gub = copy ? mmq::gu_slot_bytes(mmq_gt, mmq_ut, FF, N) : this->mmq_gub, mmq_gb = copy ? mmq::matrix_bytes(mmq_gt, FF, N) : this->mmq_gb;
+    const size_t mmq_db = copy ? mmq::matrix_bytes(mmq_dt, N, FF) : this->mmq_db;
     const void** ptrs = (const void**) m.grp_gu;   // in place: the group's matrix pointers, where a gathered group's gate/up sit
     if (in_place) {
         gg.blob[q] = blob_dev;
         gg.n = (int) q + 1;
         if (slot >= 0) gg_slots[gg_nslots++] = slot;
-        if (q + 1 < MMQ_GROUP && j + 1 < order.size()) return true;
+        if (!group_ends(j)) return true;
         mmq::point_group(gg, f.up_off, f.down_off, ptrs, m.cs, f.tail ? f.bytes - f.tail : 0,
                          f.tail ? grp_scales(m.grp_d) : nullptr);
         gg = mmq::GatherGroup{};
@@ -96,7 +105,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
         gg.blob[q] = blob_dev;
         gg.n = (int) q + 1;
         if (slot >= 0) gg_slots[gg_nslots++] = slot;
-        if (q + 1 < MMQ_GROUP && j + 1 < order.size()) return true;
+        if (!group_ends(j)) return true;
         flush();
         gg = mmq::GatherGroup{};
     } else if (lay.native) {
@@ -108,9 +117,9 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
         mmq::gather_q2(blob_dev, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs);
     }
     if (slot >= 0 && !group_gather && !in_place) { cudaEventRecord(m.used[slot], m.cs); m.used_of[slot] = slot; }
-    if (q + 1 < MMQ_GROUP && j + 1 < order.size()) return true;
+    if (!group_ends(j)) return true;
     // the group's products: gate/up, swiglu, the group's H to q8_1, down
-    const size_t j0 = j - q, g = j0 / MMQ_GROUP, n = order.size();
+    const size_t j0 = j - q, g = group_no(j), n = order.size();
     const int ngx = (int) (q + 1);
     const int64_t r0 = m.bounds_host[j0], nr = m.bounds_host[j + 1] - r0;
     int64_t maxr = 0;
@@ -134,7 +143,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     }
     m.mmq_ctx->run(gu, m.cs);
     if (xl_l && !xl_gu(j0, ngx, r0, nr)) return false;   // the routed-expert adapter's gate/up delta, before the SwiGLU
-    const bool scaled = lay.native && lay.fmt[(size_t) l].tail != 0;
+    const bool scaled = lay.native && f.tail != 0;
     mmq::swiglu(m.GU + r0 * 2 * FF, m.H + r0 * FF, nr, FF, !lay.native, m.cs,
                 scaled ? grp_scales(m.grp_d) : nullptr,
                 m.bounds_dev + n + 1 + g * (MMQ_GROUP + 1), ngx, experts.scale_form());

@@ -141,6 +141,7 @@ struct Prefill::Impl {
     int64_t guess_cap = 0, guess_layer = -1;
     std::vector<int32_t> guess_rows;
     std::vector<int32_t> ahead_slot[2];
+    std::vector<uint8_t> ahead_copy[2];      // ... and whether what was copied is the expert's Q2_0 copy (copies.cpp)
     int64_t ahead_layer[2] = {-1, -1};
     cudaEvent_t ahead_ev = nullptr;          // where on the compute stream the copies ahead may start
     // PLE

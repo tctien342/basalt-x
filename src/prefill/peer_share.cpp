@@ -486,7 +486,7 @@ void PeerShare::prepare(const Layer& L, const std::vector<Expert>& experts) {
 }
 
 bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts, float* dst,
-                    void* main_stream, std::string& err, Reduce* reduce) {
+                    void* main_stream, std::string& err, Reduce* reduce, const Layer* second) {
     Impl& m = *m_;
     const Dims& d = m.d;
     const int prepared = m.prepared;
@@ -517,6 +517,7 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
     };
     struct Group {
         size_t i0 = 0, i1 = 0;
+        bool second = false;
         std::vector<Cut> launches;
     };
     std::vector<Group> groups;
@@ -526,6 +527,12 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
         Group g;
         g.i0 = i0;
         g.i1 = i1;
+        g.second = experts[i0].second;
+        for (size_t i = i0; i < i1; ++i)
+            if (experts[i].second != g.second || (g.second && (second == nullptr || !second->stage))) {
+                err = "peer share: a group of two formats, or none given for the second";
+                return false;
+            }
         // the group's rows, cut into launches of at most launch_rows rows
         Cut l;
         int k0 = 0;
@@ -628,7 +635,7 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
             for (size_t i = groups[gi].i0; i < groups[gi].i1; ++i) blobs[gi].emplace_back(experts[i].blob, experts[i].on_peer);
     }
     Impl* w = &m;
-    m.post([w, L, n_tokens, act_copy, acc_bytes, use_reduce, w_count, acc_dst, dst, r, nb, tok, pair, bounds, prepared,
+    m.post([w, first = L, other = second != nullptr ? *second : Layer{}, n_tokens, act_copy, acc_bytes, use_reduce, w_count, acc_dst, dst, r, nb, tok, pair, bounds, prepared,
             groups = std::move(groups), nums = std::move(nums), blobs = std::move(blobs)] {
         Impl& m = *w;
         const Dims& d = m.d;
@@ -651,6 +658,7 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
         }
         for (size_t gi = 0; gi < groups.size(); ++gi) {
             const Group& g = groups[gi];
+            const Layer& L = g.second ? other : first;
             if ((int) gi >= prepared) m.stage_group(L, blobs[gi], nums[gi]);
             const int sb = (int) (nums[gi] % (uint64_t) d.stage_bufs);
             const core::OnDevice od(m.peer);

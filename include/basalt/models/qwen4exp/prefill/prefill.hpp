@@ -46,7 +46,7 @@ struct PrefillStats {
 };
 
 }  // namespace basalt::prefill
-namespace basalt::core { class MtpDrafter; }
+namespace basalt::core { class MtpDrafter; class Q2Read; }
 namespace basalt::prefill {
 
 /// Looped-Qwen4 (kernels/loop.hpp): the next `run()` reads a sub-range of the stage's layers as ONE PIECE of a looped
@@ -155,6 +155,9 @@ public:
     void set_decision_moe(bool on, bool cards = false) { decision_moe_ = on; decision_cards_ = on && cards; }
     bool decision_moe() const { return decision_moe_; }
     bool decision_cards() const { return decision_cards_; }
+    /// The next runs' chunks below `stream_all_min()` compute every expert no card holds from its Q2_0 copy where it has one (prefill/copies.cpp);
+    /// null: from the pack's weights.  The caller keeps `r` until it sets null again.
+    void set_copies(core::Q2Read* r) { copies_ = r; }
 
     /// The next `run()` (once; cleared by it, also when it fails) reads as this piece instead of the stage's whole layer
     /// range: layers [p.lb, p.le), with `p.in` as its input rows when set.  It never hands a chunk to the next stage, never
@@ -187,6 +190,7 @@ public:
     /// at most this: the largest chunk `auto` reads when experts stream from RAM stays streamed.
     static constexpr int64_t kStreamAllMinCap = 16384;
     static void set_stream_all_min(int64_t tokens);
+    static int64_t stream_all_from();   ///< ... as it stands
 
     /// The streamed ring's depth for the layouts made from now on (`relayout`, `bytes_needed`, `ring_slots_for`); at
     /// most the one `init` laid out.  A shallower ring takes fewer of the lent cache slots.
@@ -353,6 +357,7 @@ private:
     bool ucen_ = false;
     uint32_t lora_ = 0;
     basalt::model::LoraWeights lora_w_;
+    core::Q2Read* copies_ = nullptr;
     bool decision_moe_ = false, decision_cards_ = false;
     int64_t head_chunk_ = 0;
     int64_t stage_want_ = 0;    // the cells the next layout stages (<= 0: all), and what the carve gave: stage_cells_

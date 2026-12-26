@@ -255,6 +255,40 @@ int main(int argc, char** argv) {
                     }
         }
     }
+    // A prompt part's misses, some from their Q2_0 copies: one batch of both formats, experts of 32 rows cut into jobs, each job by its own format.
+    {
+        const Format &own = formats[3], &copy = formats[8];   // IQ4_XS over IQ4_NL, and Q2_0
+        constexpr int kExperts = 12, kRows = 32, kCut = kRows / MAXT, kJobs = kExperts * kCut;
+        std::vector<cpu::ExpertJobMulti> jobs((size_t) kJobs);
+        std::vector<std::vector<float>> want((size_t) kJobs * MAXT, std::vector<float>(H)), got((size_t) kJobs * MAXT, std::vector<float>(H, kSentinel));
+        for (int i = 0; i < kJobs; ++i) {
+            const int e = i / kCut;
+            const Format& fm = e % 3 == 0 ? own : copy;
+            cpu::ExpertJobMulti& j = jobs[(size_t) i];
+            j.blob = fm.blobs[(size_t) e].data();
+            j.nt = MAXT;
+            if (&fm == &copy) j.fmt = &copy.f;
+            float* o[MAXT];
+            Format turned = {fm.gu, fm.d, fm.f, {}, {}, {}};   // each job's rows in an order of their own
+            for (int t = 0; t < MAXT; ++t) {
+                const size_t a = (size_t) ((t + i) % MAXT);
+                turned.nact.push_back(fm.nact[a]);
+                turned.actq.push_back(fm.actq[a]);
+                j.nact[t] = fm.nact[a].data();
+                j.act[t] = &fm.actq[a];
+                j.out[t] = got[(size_t) (i * MAXT + t)].data();
+                o[t] = want[(size_t) (i * MAXT + t)].data();
+            }
+            serial_expert(turned, j.blob, MAXT, o);
+        }
+        for (cpu::ExpertPool* p : {&pool, &nodes}) {
+            for (auto& v : got) std::fill(v.begin(), v.end(), kSentinel);
+            if (p == &pool) p->run_split_multi_native(own.f, jobs.data(), kJobs);
+            else if (p->start_split_multi_native(own.f, jobs.data(), kJobs)) p->finish_split_multi_native();
+            ++checked;
+            if (got != want) { std::printf("MISMATCH: a batch of pack experts and Q2_0 copies%s\n", p == &nodes ? ", split over nodes" : ""); ++bad; }
+        }
+    }
     std::printf("pool_native_test: %d runs over %zu formats, %d mismatches\n", checked, formats.size(), bad);
 
     // Bounds checks in native_fmt and expert_layout_load_text, Q2_0 null-act fallback, and Q2_0 swiglu_limit parity.

@@ -39,6 +39,7 @@ bool Prefill::Run::Chunk::Experts::Group::start_staging() {
         std::vector<Stager::Job> js;
         for (size_t j = 0; j < order.size(); ++j) {
             const int32_t e = order[j];
+            if (copy_of(e) != nullptr) continue;   // (a copy on a link is page-locked)
             if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) continue;
             if (other_card(e) != nullptr) continue;
             if (m.src->pinned(l, e)) continue;
@@ -57,19 +58,24 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
     const int32_t e = order[j];
     const bool resident = m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
     if (resident) return true;
-    if (ahead_n > 0 && m.ahead_layer[l & 1] == l && m.ahead_slot[l & 1][(size_t) e] >= 0) {
+    if (copied_ahead(e)) {
         stage_of[j] = m.ahead_slot[l & 1][(size_t) e];   // copied ahead of the routing
         return true;
     }
     const int sl = stage_next;
     stage_next = (stage_next + 1) % STAGE;
     const auto th = Clock::now();
-    const uint8_t* via = other_card(e);
-    const bool pinned = via == nullptr && m.src->pinned(l, e);
+    const uint8_t* const cp = copy_of(e);
+    const uint8_t* via = cp != nullptr ? nullptr : other_card(e);
+    const bool pinned = cp == nullptr && via == nullptr && m.src->pinned(l, e);
     const uint8_t* b = pinned ? m.src->blob(l, e) : nullptr;
     if (pinned && !b) { err = "prefill: expert source has no blob"; return false; }
     const size_t ebytes = (size_t) lay.blob_size(l, e);
-    if (via != nullptr) {
+    if (cp != nullptr) {
+        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        chunk.stage_copy(l, sl, cp);
+        ++owner.stats_.experts_dma;
+    } else if (via != nullptr) {
         if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], via, ebytes, m.copy);
         else cudaMemcpyPeerAsync(m.stage_dev[sl], m.device, via, remote_device, ebytes, m.copy);

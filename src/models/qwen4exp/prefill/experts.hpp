@@ -136,6 +136,8 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool execute();
     bool group();
     void cpu_select();
+    void find_copies();     // copies.cpp
+    void settle_copies();
     void split_misses_by_cost();
     bool cpu_start();
     bool prepare_products();
@@ -241,6 +243,17 @@ struct Prefill::Run::Chunk::Experts::Group {
     int64_t rows_local = T * K, rows_peer = 0;
     std::vector<int32_t> pair_h;   // row -> its (token, pick) index, where the second card sums its rows by the picks' weights
     std::vector<int32_t> order, order_peer;
+    // Performance mode for short prompts (copies.cpp): the layer's experts no card holds, and by expert the Q2_0 copy its rows are computed from
+    // (null: the pack's weights; empty: the layer takes none).  In `order` and `order_peer` those from copies follow the others, in MMQ groups of
+    // their own: a group's products read one format.
+    std::vector<int32_t> missed;
+    std::vector<const uint8_t*> copies;
+    const uint8_t* copy_of(int32_t e) const { return copies.empty() ? nullptr : copies[(size_t) e]; }
+    bool copied_ahead(int32_t e) const { return ahead_n > 0 && m.ahead_layer[l & 1] == l && m.ahead_slot[l & 1][(size_t) e] >= 0; }
+    size_t n_own = 0;   // the experts of `order` from the pack's weights
+    size_t group_first(size_t j) const { return j < n_own ? j - j % MMQ_GROUP : j - (j - n_own) % MMQ_GROUP; }
+    size_t group_no(size_t j) const { return j < n_own ? j / MMQ_GROUP : (n_own + MMQ_GROUP - 1) / MMQ_GROUP + (j - n_own) / MMQ_GROUP; }
+    bool group_ends(size_t j) const { return j - group_first(j) + 1 == MMQ_GROUP || j + 1 == order.size() || j + 1 == n_own; }
     // a gate/up slot (gate rows, then up rows) and the gate's bytes in it; mmq_gub - mmq_gb or less are the up's
     const size_t mmq_gub = use_mmq ? mmq::gu_slot_bytes(mmq_gt, mmq_ut, FF, N) : 0;
     const size_t mmq_gb = use_mmq ? mmq::matrix_bytes(mmq_gt, FF, N) : 0, mmq_ub = use_mmq ? mmq::matrix_bytes(mmq_ut, FF, N) : 0;

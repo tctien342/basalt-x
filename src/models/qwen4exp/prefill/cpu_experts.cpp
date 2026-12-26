@@ -9,6 +9,7 @@
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/core/q2_experts.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cmath>
@@ -65,12 +66,15 @@ void Prefill::Run::Chunk::Experts::Group::split_misses_by_cost() {
         const int32_t c = m.cnt[(size_t) e];
         if (c == 0 || (!on_peer.empty() && on_peer[(size_t) e]) || (m.host_res && m.host_res[(size_t) (l * E + e)] >= 0) ||
             (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e)) ||
-            (ahead_n > 0 && m.ahead_layer[l & 1] == l && m.ahead_slot[l & 1][(size_t) e] >= 0))
+            copied_ahead(e))
             continue;
         int fd = -1;
         uint64_t fo = 0;
         const bool pinned = m.src->pinned(l, e), lent = m.cache && m.cache->slot_of(l, e) >= 0;
-        misses.push_back({c, e, !lent && (pinned || !m.src->file_extent(l, e, fd, fo)), pinned});
+        const uint8_t* const copy = copy_of(e);
+        const bool linked = copy != nullptr && owner.copies_->linked(copy);   // (else the links bring the pack's expert)
+        misses.push_back({c, e, copy != nullptr || (!lent && (pinned || !m.src->file_extent(l, e, fd, fo))), pinned || linked, copy != nullptr,
+                          linked ? (double) owner.copies_->fmt(l).bytes / (double) lay.blob_size(l, e) : 1.0});
     }
     n_stream = (int64_t) misses.size();
     const MissSplit s = split_misses(std::move(misses), m.link_cost, peer_link, peer_link ? ppc->cap_rows - rows_peer : 0);
@@ -116,10 +120,15 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
         const size_t inputs = m.cpu_inputs.tokens.size();
         const basalt::kernels::cpu::NativeFmt& cf = lay.fmt[(size_t) l];
         namespace kc = basalt::kernels::cpu;
+        // the pack's activations, and those of the Q2_0 kernels where a job reads a copy
         const bool q2 = kc::q2_native_kernels(cf.gu_type);
-        if (q2 && m.cpu_actq.size() < inputs) m.cpu_actq.resize(inputs);
+        bool copy = false, own = false;
+        for (int32_t e = 0; e < m.g->n_expert; ++e)
+            if (on_cpu[(size_t) e]) (copy_of(e) != nullptr ? copy : own) = true;
+        const bool act_q2 = copy || q2, act_own = own && !q2;
+        if (act_q2 && m.cpu_actq.size() < inputs) m.cpu_actq.resize(inputs);
         const size_t act_stride = kc::native_act_stride();   // an EXL3 layer's activation is its floats
-        if (!q2 && m.cpu_nact.size() < inputs * act_stride) m.cpu_nact.resize(inputs * act_stride);
+        if (act_own && m.cpu_nact.size() < inputs * act_stride) m.cpu_nact.resize(inputs * act_stride);
         // the jobs are built here: the source's blob() is not for two threads at once
         m.cpu_jobs.clear();
         const bool per_exp = lay.has_per_expert(l);
@@ -128,9 +137,12 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
         for (int32_t e = 0; e < m.g->n_expert; ++e) {
             if (!on_cpu[(size_t) e]) continue;
             kc::ExpertJobMulti j;
-            j.blob = m.src->blob(l, e);
+            const uint8_t* const cp = copy_of(e);
+            j.blob = cp != nullptr ? cp : m.src->blob(l, e);
             if (j.blob == nullptr) { err = "prefill: expert source has no blob"; return false; }
-            if (per_exp) {
+            if (cp != nullptr) {
+                j.fmt = &owner.copies_->fmt(l);
+            } else if (per_exp) {
                 kc::NativeFmt ef;
                 std::string ferr;
                 if (!kc::native_fmt(lay.gu_type(l, e), lay.d_type(l, e), cf.n_embd, cf.n_ff, ef, ferr,
@@ -146,7 +158,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
                 for (int r = 0; r < j.nt; ++r) {
                     const int64_t pr = (int64_t) m.off[(size_t) e] + r0 + r;
                     const size_t slot = (size_t) m.cpu_inputs.slot[(size_t) src_h[(size_t) pr]];
-                    if (q2) j.act[r] = &m.cpu_actq[slot];
+                    if (q2 || cp != nullptr) j.act[r] = &m.cpu_actq[slot];
                     else j.nact[r] = m.cpu_nact.data() + slot * act_stride;
                     j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
                 }
@@ -158,14 +170,14 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
             err = "prefill: cannot submit CPU expert inputs";
             return false;
         }
-        cpu_fut = std::async(std::launch::async, [&m = m, &cf, q2, inputs, &owner = owner, act_stride, per_fmts]() -> bool {
+        cpu_fut = std::async(std::launch::async, [&m = m, &cf, act_q2, act_own, inputs, &owner = owner, act_stride, per_fmts]() -> bool {
             const core::OnDevice od(m.device);
             if (cudaStreamSynchronize(m.cpu_s) != cudaSuccess) return false;
             // Each input may feed several jobs. Finish all quantization before any job writes back to cpu_rows.
             for (size_t i = 0; i < inputs; ++i) {
                 const float* x = m.cpu_rows + i * N;
-                if (q2) kc::act_quant_any(x, (int) N, m.cpu_actq[i]);
-                else kc::native_quant_act(cf, x, m.cpu_nact.data() + i * act_stride);
+                if (act_q2) kc::act_quant_any(x, (int) N, m.cpu_actq[i]);
+                if (act_own) kc::native_quant_act(cf, x, m.cpu_nact.data() + i * act_stride);
             }
             // rows laid out over two nodes (--cpu-node-share) run as a start/finish pair: only that takes each node's rows from
             // a list of their own, so a thread computes the rows its node holds first
