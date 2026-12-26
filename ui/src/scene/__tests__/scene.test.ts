@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
 import type { Overview, Summary } from "@/features/train/domain"
-import { createFollower, filled, heat, places, rests, showOf, streams, training } from "../feed"
-import { blocks, LATE, pass, seats, spread, type TrainingMode } from "../training"
+import { copies, createFollower, filled, heat, places, rests, showOf, streams, training } from "../feed"
+import { blocks, flights, LATE, pass, PILE, seats, copySheets, spread, type TrainingMode } from "../training"
 
 test("every sampled expert gets its own place, layers from left to right", () => {
   const { side, at } = blocks(576)
@@ -31,6 +31,16 @@ test("a share of the experts is the same share of the blocks in every layer", ()
   const own = spread(576, 36)
   for (let l = 0; l < 16; l++) expect([0.25, 0.5, 0.75].map((k) => own.slice(l * 36, l * 36 + 36).filter((v) => v < k).length)).toEqual([9, 18, 27])
   expect(spread(40, 36).length).toBe(40)
+})
+test("the piles of copies are as high as their memory, a new sheet slides out of the one under it, and more use sends more of them", () => {
+  const f = (expert_copies: object | null, copies_lately: object | null = null) => copies({ live: {}, expert_copies, copies_lately } as unknown as Frame), c = { room: 500, held: 250, experts: 1000, bytes: 1 }
+  expect([f(null), f(c), f(c, { used: 300, read_used: 100, seconds: 4 })]).toEqual([null, { room: 0.5, held: 0.25, used: 0 }, { room: 0.5, held: 0.25, used: 100 }])
+  expect([copySheets(0).length, copySheets(32).length, copySheets(999).length]).toEqual([0, 32, PILE.sheets])
+  const top = (many: number) => copySheets(many).find((s) => s.n === 32)!.at[1], under = copySheets(33).find((s) => s.n === 28)!.at[1]
+  expect(top(32.01) - under).toBeCloseTo(0.01 * PILE.gap)
+  expect(top(33) - under).toBeCloseTo(PILE.gap)
+  expect(flights(0)).toBe(0)
+  expect([flights(10) >= 2, flights(3000) > flights(300), flights(1e6)]).toEqual([true, true, 18])
 })
 test("held work stands still, whatever its slot says", () => {
   expect(streams({ live: {}, slots: [{ state: "decoding", tok_s: 50, held: true }] } as unknown as Frame)).toEqual([{ mode: "hold", rate: 0 }])

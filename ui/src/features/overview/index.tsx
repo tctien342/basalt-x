@@ -13,6 +13,7 @@ import { Legend, Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { shortCpu, shortGpu } from "@/features/engine/info"
 import { RecentErrors } from "@/features/engine/recent-errors"
+import { copiesNote } from "@/lib/copies"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { clientRequests, noneListed } from "@/lib/requests"
 import { useMediaQuery } from "@/lib/useMediaQuery"
@@ -243,7 +244,7 @@ function Device({ name, model, color, load, used, total, memory, parts, children
 }
 
 function Experts({ frame }: { frame: Frame }) {
-  const r = room(frame), map = frame.experts_map
+  const r = room(frame), map = frame.experts_map, copies = frame.expert_copies
   const part = (frame.slots ?? []).some((x) => x.is_processing && x.experts && x.experts.kept < x.experts.of)
   if (!r) return null
   const all = r.card0 + r.card1, short = r.total - all
@@ -252,19 +253,21 @@ function Experts({ frame }: { frame: Frame }) {
     <Panel title="Experts" note={short > 0 ? `${percent(all, r.total)} fit on the cards` : "All fit on the cards"} className="shrink-0">
       <Meter className="h-2" total={Math.max(all, r.total)} label={`Room for ${int(r.card0)} experts on card 0 and ${int(r.card1)} on card 1, of ${int(r.total)}`} parts={parts} />
       <div className="mt-2.5"><Legend items={[...parts.map((x) => ({ ...x, value: int(x.value) })), ...(map?.tier?.includes(2) ? [{ label: "Used from RAM", className: "bg-ram" }] : [])]} /></div>
-      {map?.tier?.length ? <p className="lg:[@media(max-height:64rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.{part ? " Dark ones stand for the experts that no running slot may pick: how many, not which." : ""} The plates under them stand for the n-gram table (PLE), lit at the pace of its lookups.</p> : null}
+      {copies && copies.room > 0 ? <p className="num mt-1.5 flex flex-wrap items-baseline justify-between gap-x-3 text-sm"><span className="text-fg-2" title="Of the experts that no card held and that a 2-bit copy in RAM was allowed to serve, the part that it did serve">From 2-bit copies</span><span>{copiesNote(copies, frame.copies_lately)}</span></p> : null}
+      {map?.tier?.length ? <p className="lg:[@media(max-height:64rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.{part ? " Dark ones stand for the experts that no running slot may pick: how many, not which." : ""} The plates under them stand for the n-gram table (PLE), lit at the pace of its lookups.{copies?.room ? " The sheets in their middle are the 2-bit copies in RAM: some fly up while copies are used." : ""}</p> : null}
     </Panel>
   )
 }
 
 function Memory({ frame }: { frame: Frame }) {
   const c = frame.conversation ?? {}, pool = frame.kv_pool, e = frame.engine
-  const t = frame.table_rows, disk = isNum(c.disk_budget) && c.disk_budget > 0
+  const t = frame.table_rows, x = frame.expert_copies, disk = isNum(c.disk_budget) && c.disk_budget > 0
   const rows = [
     ...(pool ? [{ label: "Active conversations", used: pool.used_cells, total: pool.total_cells, text: `${tokens(pool.used_cells)} of ${tokens(pool.total_cells)} tokens`, note: "", cls: "bg-ember" }] : []),
     { label: "Saved in RAM", used: c.bytes, total: isNum(e.conversation_cache_mib) ? e.conversation_cache_mib * 1024 ** 2 : null, text: `${bytes(c.bytes)}${isNum(e.conversation_cache_mib) ? ` of ${bytes(e.conversation_cache_mib * 1024 ** 2)}` : ""}`, note: `${int(c.parked)} chats`, cls: "bg-read" },
     ...(disk ? [{ label: "Saved on disk", used: c.disk_bytes as number, total: c.disk_budget as number, text: `${bytes(c.disk_bytes)} of ${bytes(c.disk_budget)}`, note: `${int(c.disk_files)} files`, cls: "bg-read" }] : []),
     ...(t && t.room > 0 ? [{ label: "PLE rows in RAM", used: t.held, total: t.room, text: `${bytes(t.bytes)} of ${bytes((t.bytes / Math.max(1, t.held)) * t.room)}`, note: isNum(t.ssd_share) ? `${percent(t.ssd_share, 1)} read from the SSD` : "", cls: "bg-ram" }] : []),
+    ...(x && (x.room > 0 || x.target > 0) ? [{ label: "2-bit copies", used: x.held, total: x.room, text: `${bytes(x.held * x.bytes)} of ${bytes(x.room * x.bytes)}`, note: x.room === x.target ? `${int(x.held)} of ${int(x.experts)} experts` : `${x.target > x.room ? "growing" : "shrinking"} to ${bytes(x.target * x.bytes)}`, cls: "bg-ram" }] : []),
   ]
   return (
     <Panel title="Memory" signal={c.parked} light="var(--read)" className="shrink-0">

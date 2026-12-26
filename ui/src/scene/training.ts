@@ -82,6 +82,19 @@ export const waves = (asked: number) => { const busy = Math.min(1, asked / 45); 
 /** Lookups a second to show for a slot: their pace follows its speed, their number does not (every token makes several). */
 export const lookups = (mode: "off" | "read" | "write" | "hold", rate: number): number => (mode === "read" ? 12 + 16 * rate : mode === "write" ? 5 + 9 * rate : 0)
 
+/** The 2-bit copies of experts: four piles of thin sheets in the hole of the bowl. All sheets together stand for all experts of the model. */
+export const PILE = { sheets: 64, bottom: BOWL.bottom + 0.1, gap: 0.14, apart: 0.32 } as const
+// the piles from far to near for the place the camera stands at
+const PILES = [[1, -1], [-1, -1], [1, 1], [-1, 1]] as const
+/** The sheets there are when `many` of them stand (also a part of one: it is just sliding out of the one under it), from far to near. `n` counts them from below. */
+export function copySheets(many: number): { n: number; at: V3 }[] {
+  const out: { n: number; at: V3 }[] = []
+  PILES.forEach(([x, z], p) => { for (let n = p; n < Math.min(PILE.sheets, many); n += PILES.length) out.push({ n, at: [x * PILE.apart, PILE.bottom + (Math.floor(n / PILES.length) - 1 + Math.min(1, many - n)) * PILE.gap, z * PILE.apart] }) })
+  return out
+}
+/** Sheets a second that fly from the piles to the blocks, for so many copies used a second: thousands are used, so it is their magnitude that shows. */
+export const flights = (used: number): number => (used > 0 ? 2 + 16 * Math.min(1, Math.sqrt(used / 6000)) : 0)
+
 /** How far the last ray runs behind the first, of its way. */
 export const LATE = 0.6
 /** Where the light is: along the pipe for a LoRA; for a pack `lift` is its height, 0 in the bowl, 1 where it enters the pipe, 2 at its top; on its last way down a little below 0, for the rays that are late. */

@@ -60,8 +60,9 @@ function Explain({ s, t }: { s: EngineSetting; t?: SettingText }) {
 
 const ROW = "grid gap-x-8 gap-y-1 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]"
 
-export function LiveRow({ s, raw, edited, error, disabled, put }: {
-  s: EngineSetting; raw: Draft[string] | undefined; edited: boolean; error?: string; disabled: boolean; put(value: Draft[string] | undefined): void
+/** `children`: what the setting does now, under the whole row. */
+export function LiveRow({ s, raw, edited, error, disabled, put, children }: {
+  s: EngineSetting; raw: Draft[string] | undefined; edited: boolean; error?: string; disabled: boolean; put(value: Draft[string] | undefined): void; children?: ReactNode
 }) {
   const id = useId(), t = SETTING_TEXT[s.key], label = labelOf(s)
   const now = raw === undefined ? s.value : raw === null ? s.default : raw
@@ -115,12 +116,13 @@ export function LiveRow({ s, raw, edited, error, disabled, put }: {
         </div>
         {error || wrong ? <p id={`${id}-error`} role="alert" className="text-sm text-err">{error || wrong}</p> : null}
       </div>
+      {children}
     </li>
   )
 }
 
 /** Fixed when the engine starts: read as a fact, no control. */
-export function FixedRow({ s }: { s: EngineSetting }) {
+export function FixedRow({ s, children }: { s: EngineSetting; children?: ReactNode }) {
   const t = SETTING_TEXT[s.key], switches = t?.switches ? switchesOf(t, s.value) : null
   return (
     <li className="py-3">
@@ -142,6 +144,7 @@ export function FixedRow({ s }: { s: EngineSetting }) {
         </ul>
       ) : null}
       <Explain s={s} t={t} />
+      {children}
     </li>
   )
 }

@@ -4,7 +4,7 @@ import { useLocation } from "react-router"
 import { useEngine } from "@/app/engine"
 import { useJob } from "@/features/train/bits"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { filled, heat, places, rests, streams, tableRows, training } from "./feed"
+import { copies, filled, heat, places, rests, streams, tableRows, training } from "./feed"
 import { createScene, type Scene } from "./scene"
 import { useShow } from "./show"
 
@@ -58,7 +58,7 @@ export function Backdrop() {
     if (!frame) return
     const tier = tiers.current = places(frame.experts_map, tiers.current)
     const asleep = rests(show) || frame.live.state === "asleep"
-    scene.current?.update({ tier, heat: heat(asleep ? [] : frame.experts_map?.recent, tier.length), streams: asleep ? [] : streams(frame), live, training: training(show, trainer), asleep, filled: filled(frame), waking: frame.live.state === "loading" && frame.live.load?.kind === "wake", table: tableRows(frame) })
+    scene.current?.update({ tier, heat: heat(asleep ? [] : frame.experts_map?.recent, tier.length), streams: asleep ? [] : streams(frame), live, training: training(show, trainer), asleep, filled: filled(frame), waking: frame.live.state === "loading" && frame.live.load?.kind === "wake", table: tableRows(frame), copies: copies(frame) })
   }, [frame, show, trainer, live, still, lost, up])
 
   return <div ref={box} aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden opacity-20 transition-opacity duration-500 data-[show=full]:opacity-100 data-[show=off]:hidden" />

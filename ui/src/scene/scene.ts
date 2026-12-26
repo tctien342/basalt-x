@@ -10,6 +10,8 @@
  * are empty frames, and as it is loaded each block comes down into its own. When the engine is up a light runs through all of it once.
  * Under the pipe stands a bowl of plates, the n-gram table (PLE). While a slot is at work its lookups light up plates in its colour, and each
  * shoots a beam into a block, which flashes. The pace follows the speed; which plate and which block it is, is not measured.
+ * In the open middle of the bowl stand the 2-bit copies of experts, four piles of thin sheets as high as their memory is large; those that hold a copy have the colour of RAM. While
+ * copies are used, sheets fly from there into the blocks, the more the denser; otherwise the piles stand still. Which copy and which block it is, is not measured.
  * A slot that may pick a part of the experts only lights that part of the blocks, and what no slot at work may pick draws back into the dark.
  * With `auto` it reads with all of them; then a light goes through the layers and chooses, and again whenever their number changes. Where a
  * token uses as many experts as it needs, it is a fan of so many rays from above into one layer; those past ten are white and in the last layers only.
@@ -25,7 +27,7 @@
  *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
 import { BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, SLOTS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
-import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, spread, waves, type Training, type V3 } from "./training"
+import { BOWL, blocks, flights, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, PILE, plates, seats, copySheets, SIDE, spread, waves, type Training, type V3 } from "./training"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey, threadKey } from "@/lib/slots"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number; /** The slot of the engine's own decisions: its colour, and a beat through the bowl while it decides. */ system?: boolean; /** 0..1, the share of the experts it may pick. */ keep?: number; /** A token uses between `least` and `most` experts, `mean` lately. */ fan?: { least: number; most: number; mean?: number | null }; /** How many LoRA adapters it runs with. */ loras?: number }
@@ -39,6 +41,8 @@ export interface SceneData {
   waking: boolean
   /** The rows of the n-gram table held in RAM, 0..1 of their room, and the share of the lookups that go to the SSD. Null: the engine does not say. */
   table: { filled: number; ssd: number } | null
+  /** The 2-bit copies: places and copies, 0..1 of all experts, and how many are used a second. Null: there are none. */
+  copies: { room: number; held: number; used: number } | null
 }
 /** The free area of the canvas to centre the picture in, in pixels. `calm`: behind a page that is read, at half the frames. `snap`: follow at once. */
 export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; snap: boolean }
@@ -48,6 +52,7 @@ const STRANDS = 110, BENDS = 24, THICK = 0.36
 const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
 const RAYS = 96, OWN_K = 10, WIDE_FROM = 2 / 3   // rays of the fans; how many experts the model itself uses; the share of the layers in front of those that may use more
 const BOLTS = 64, BOLT = 10, PLATES = plates().length
+const FLIGHTS = 40, SHEET = 7   // sheets of the 2-bit copies under way at most; numbers a sheet: at (3), colour and heat (4)
 const COIL = 240, FLOOR = -SIDE / 2 - 1.9   // pieces of a coil; the height of the floor
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
 const VIEWS = { engine: [-0.62, 0.36, 0.86, -1.25], lora: [-0.5, 0.3, 1.08, 0] } as const
@@ -146,6 +151,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const fanVao = vao(() => { attr(ribbon, 0, 2, 0); attr(fanAt, 1, 4, 1, 40); attr(fanAt, 2, 3, 1, 40, 16); attr(fanAt, 3, 3, 1, 40, 28) })
   let nextRay = 0, own: number[] = []   // each block's turn among those a slot keeps
 
+  // the 2-bit copies: how many sheets stand and how many of them hold a copy, both on their way; which glow because one has just left; those under way
+  let stock = 0, stored = 0, leaves = 0, nextFlight = 0, standing = 0, flying = 0, cold: number[] = []
+  const left = new Float32Array(PILE.sheets), pile = new Float32Array(PILE.sheets * SHEET), aloft = new Float32Array(FLIGHTS * SHEET), sheetAt = buffer()
+  const trips: { age: number; from: V3; to: number }[] = Array.from({ length: FLIGHTS }, () => ({ age: 0, from: [0, 0, 0], to: 0 }))
+  const sheetVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(sheetAt, 2, 3, 1, 28); attr(sheetAt, 3, 4, 1, 28, 12) })
+
   // the haze: what shines is drawn small, blurred twice and laid over the picture. Two sheets of a quarter, two of an eighth
   const sheets = Array.from({ length: 4 }, () => ({ tex: gl.createTexture(), to: gl.createFramebuffer(), w: 0, h: 0 }))
   const resize = (w: number, h: number) => sheets.forEach((s, i) => {
@@ -155,7 +166,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.to); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0)
   })
 
-  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, table: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
+  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
   let colours: Record<string, V3> = {}, light = false, hues: number[] = [], threads: number[] = [], beat = 0
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
@@ -265,6 +276,38 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     })
     boltFrom.forEach((id, i) => bolts.set(where[id], i * BOLT))
     seat.forEach((id, i) => names.set(where[id], i * 5))
+  }
+
+  /** The piles of 2-bit copies, and the sheets that fly from them into the blocks. */
+  function feed(dt: number, toward: (speed: number) => number) {
+    const c = data.copies, slow = toward(1.6), many = c && data.live && count ? flights(c.used) : 0
+    stock += ((c?.room ?? 0) * PILE.sheets - stock) * slow; stored += ((c?.held ?? 0) * PILE.sheets - stored) * slow
+    if (!c && stock < 0.02) stock = stored = 0
+    const all = copySheets(stock), have = all.filter((s) => s.n < stored), ram = colours.ram, rest = colours["fg-3"], bright = ram.map((v) => v + (1 - v) * 0.15)
+    // an expert that no card holds is what a copy is for; with none in the sample any block will do
+    const target = (n: number) => (cold.length ? cold[n % cold.length] : n % count)
+    if (still) { trips.forEach((t, i) => { t.age = 0; if (i < many && have.length) Object.assign(t, { age: 0.2 + 0.6 * ((i * 0.618) % 1), from: have[(i * 7) % have.length].at, to: target(i * 37) }) }); left.fill(0) }
+    else {
+      for (const t of trips) if (t.age && (t.age += dt * 0.8) >= 1) { t.age = 0; if (t.to < count) state.set([...bright, 1.5], (count - 1 - t.to) * 4) }
+      leaves = many && have.length ? Math.min(3, leaves + dt * many * (0.6 + 0.8 * random())) : 0
+      for (; leaves >= 1; leaves--) {
+        const t = trips[nextFlight], s = have[Math.floor(random() * have.length)]
+        if (t.age) continue
+        Object.assign(t, { age: 0.001, from: [...s.at], to: target(Math.floor(random() * 1e6)) }); left[s.n] = 1
+        nextFlight = (nextFlight + 1) % FLIGHTS
+      }
+    }
+    standing = flying = 0
+    for (const { n, at: spot } of all) {
+      const has = Math.min(1, Math.max(0, stored - n)); left[n] *= Math.exp(-dt * 3)
+      pile.set([...spot, ...rest.map((v, i) => v + (ram[i] - v) * has), 0.05 + 0.4 * has + 0.6 * left[n]], standing++ * SHEET)
+    }
+    for (const { age, from: a, to } of trips) {
+      const b = at[to]
+      if (!age || !b) continue
+      const s = age * age * (3 - 2 * age)   // up first, then over to its block
+      aloft.set([a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * age, a[2] + (b[2] - a[2]) * s, ...bright, 0.75 * Math.min(1, age * 6)], flying++ * SHEET)
+    }
   }
 
   /** What each slot may pick: a new number goes through the layers behind a light. */
@@ -378,6 +421,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     choose(dt)
     look(dt, p)
     fan(dt)
+    feed(dt, toward)
     gl.bindBuffer(gl.ARRAY_BUFFER, blockState); gl.bufferData(gl.ARRAY_BUFFER, state, gl.DYNAMIC_DRAW)
     gl.bindBuffer(gl.ARRAY_BUFFER, nameAt); gl.bufferData(gl.ARRAY_BUFFER, names, gl.DYNAMIC_DRAW)
 
@@ -395,26 +439,41 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     }
     // light on dark adds up; on a light page it covers
     const glow = () => gl.blendFunc(gl.ONE, light ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE), cover = () => gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-    const drawBlocks = (table = false) => {
-      if (!count && !table) return
+    /** The program of the blocks, for what is drawn `as` them. The waves of the slots and of the training are the pipe's alone. */
+    const bindBlock = (as: "block" | "plate" | "sheet") => {
       const moods = dim > 0.001 || full < 0.996 || sweep[1] > 0.004, block = moods ? moody : working
       bind(block)
-      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live)
+      gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uBowl"), as === "plate" ? 1 : 0)
+      if (as !== "block") { gl.uniform2fv(block.u("uSlot"), QUIET); gl.uniform3f(block.u("uPass"), 0, 0, 1) }
       if (moods) {
-        gl.uniform1f(block.u("uDim"), table ? dim * (1 - tabled) : dim); gl.uniform1f(block.u("uBreath"), still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)); gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), ready > 0 ? colours.ok : colours.read); gl.uniform3fv(block.u("uSweep"), sweep)
+        gl.uniform1f(block.u("uDim"), as === "plate" ? dim * (1 - tabled) : dim); gl.uniform1f(block.u("uBreath"), still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)); gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), ready > 0 ? colours.ok : colours.read); gl.uniform3fv(block.u("uSweep"), sweep)
       }
+      return block
+    }
+    const drawBlocks = (table = false) => {
+      if (!count && !table) return
+      const block = bindBlock(table ? "plate" : "block")
+      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half)
       if (table) {
-        // the waves of the slots and of the training are the pipe's; for a LoRA, which has nothing to do with the table, the plates shrink away
+        // for a LoRA, which has nothing to do with the table, the plates shrink away
         const size = 1 - Math.min(1, coiled * 1.2)
-        gl.uniform3f(block.u("uHalf"), 0.16 * size, 0.04 * size, 0.142 * size); gl.uniform2fv(block.u("uSlot"), QUIET); gl.uniform3f(block.u("uPass"), 0, 0, 1); gl.uniform1f(block.u("uBowl"), 1)
+        gl.uniform3f(block.u("uHalf"), 0.16 * size, 0.04 * size, 0.142 * size)
         gl.bindBuffer(gl.ARRAY_BUFFER, plateLook); gl.bufferData(gl.ARRAY_BUFFER, plateState, gl.DYNAMIC_DRAW)
         gl.bindBuffer(gl.ARRAY_BUFFER, plateAt); gl.bufferData(gl.ARRAY_BUFFER, platePlace, gl.DYNAMIC_DRAW)
         gl.bindVertexArray(plateVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, PLATES)
         return
       }
-      gl.uniform1f(block.u("uBowl"), 0)
       gl.bindVertexArray(blockVao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count)
+    }
+    /** Sheets of the 2-bit copies: those that stand in the bowl or those under way. For a LoRA they go with the bowl. */
+    const drawSheets = (list: Float32Array, many: number) => {
+      const size = 1 - Math.min(1, coiled * 1.2)
+      if (!many || size <= 0) return
+      const block = bindBlock("sheet")
+      gl.uniform3f(block.u("uHalf"), 0.24 * size, 0.03 * size, 0.24 * size)
+      gl.bindBuffer(gl.ARRAY_BUFFER, sheetAt); gl.bufferData(gl.ARRAY_BUFFER, list, gl.DYNAMIC_DRAW)
+      gl.bindVertexArray(sheetVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, many)
     }
     /** The half of the coil behind the blocks (1), in front of them (-1), or all of it (0). */
     const drawCoil = (face: number) => {
@@ -452,9 +511,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)   // also at rest: a resize leaves the last sheet bound
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1); gl.clear(gl.COLOR_BUFFER_BIT)
-    cover(); if (coiled < 0.8) drawBlocks(true)
+    cover(); if (coiled < 0.8) { drawBlocks(true); drawSheets(pile, standing) }
     glow(); drawRays()
-    cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
+    cover(); drawCoil(1); drawBlocks(); drawCoil(-1); drawSheets(aloft, flying)
     glow()
     for (const [rays, to, from, many] of [[bolts, boltAt, boltVao, BOLTS], [fans, fanAt, fanVao, RAYS]] as const) {
       if (coiled >= 0.5 || !rays.some((v, i) => i % BOLT === 3 && v > 0)) continue
@@ -512,6 +571,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     update(d) {
       const t = d.training, before = data.training
       data = d; if (colours.s0) paint()
+      cold = d.tier.flatMap((t, i) => (t >= 2 ? [i] : []))
       if (d.tier.length !== count) {
         count = d.tier.length; const b = blocks(count); side = b.side; at = b.at
         state = new Float32Array(count * 4).fill(-1)

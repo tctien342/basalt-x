@@ -99,9 +99,9 @@ export const SETTING_TEXT: Record<string, SettingText> = {
   },
   "q2-cache-gib": {
     group: "speed", label: "Memory for 2-bit copies", line: "RAM that holds thin 2-bit copies of experts, for aliases and requests that may use them.",
-    more: "More experts have a copy ready.", less: "More RAM stays free, and fewer experts have a copy.",
+    more: "More experts have a copy ready. The new places fill up while the engine runs.", less: "More RAM stays free, and fewer experts have a copy.",
     cost: "This much RAM. One copy of an expert of Flash-Next is about 1.3 MiB.", when: "Lower it when the machine needs the RAM for something else.",
-    own: "8 GiB", unit: "GiB",
+    own: "8 GiB", unit: "GiB", zero: "0 (no copies)",
   },
   "cpu-node-share": {
     group: "speed", label: "First processor's share of the experts", line: "On a machine with two processors, the part of every expert that lies in the first one's memory and is computed there.",

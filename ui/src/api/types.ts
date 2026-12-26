@@ -218,6 +218,29 @@ export interface ConversationCache {
   [key: string]: unknown
 }
 
+/** The thin 2-bit copies of experts in RAM (`q2-cache-gib`). The last five and `loaded` are totals since the engine started. */
+export interface ExpertCopies {
+  held: number
+  /** Places there are now, and how many are wanted: they differ while the size changes. */
+  room: number
+  target: number
+  /** All experts of the model. */
+  experts: number
+  /** What one copy takes. */
+  bytes: number
+  linked: number
+  /** Being read from the disk now. */
+  loading: number
+  loaded: number
+  /** While writing: experts found on no card, those of them a copy was allowed to serve, and those one did serve. */
+  missed: number
+  allowed: number
+  used: number
+  /** The same for short prompts read in performance mode, where a copy may serve every miss. */
+  read_missed: number
+  read_used: number
+}
+
 export interface Metrics {
   engine: MetricsEngineInfo
   live: MetricsLive
@@ -226,6 +249,8 @@ export interface Metrics {
   experts_map: ExpertsMap | null
   /** The rows of the n-gram table held in RAM, and the share of those asked for lately that the SSD had to read. An engine that does not count them: null. */
   table_rows?: { held: number; room: number; bytes: number; ssd_share: number | null } | null
+  /** Null or absent: an engine without copies. */
+  expert_copies?: ExpertCopies | null
   gaps: { engine_start?: number; [key: string]: unknown } | null
   started?: number
   totals?: MetricsTotals
