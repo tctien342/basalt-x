@@ -64,3 +64,15 @@ export function MissedExperts({ value, there, onChange }: { value: MissedQ2; the
     </Field>
   )
 }
+
+/** How new prompt parts under about 6,000 tokens are read. `there`: the engine has the 2-bit copies. */
+export function PromptMode({ performance, there, onChange }: { performance: boolean; there: boolean; onChange(performance: boolean): void }) {
+  return (
+    <Field label="Reading short prompts" hint={there ? "For requests that do not say. How the reply is written has its own settings." : "The engine was started without 2-bit copies, so every prompt is read in full quality."}>
+      {(c) => <Select {...c} className="w-full" disabled={!there} value={performance ? "performance" : "quality"} onChange={(v) => onChange(v === "performance")} options={[
+        { value: "quality", title: "Quality", about: "Every expert is computed as the model pack stores it." },
+        { value: "performance", title: "Performance", about: "A faster start for new parts under about 6,000 tokens. Longer ones are read as in Quality." },
+      ]} />}
+    </Field>
+  )
+}

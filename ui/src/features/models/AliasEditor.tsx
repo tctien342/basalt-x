@@ -25,7 +25,7 @@ import {
   changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
 } from "./domain"
-import { AdaptiveK, ExpertMode, MissedExperts } from "./ExpertMode"
+import { AdaptiveK, ExpertMode, MissedExperts, PromptMode } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -277,6 +277,17 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   <MissedExperts value={missed} there={!!data.missed_q2} onChange={(v) => {
                     const { missed_q2: _, ...rest } = draft.defaults
                     set({ defaults: v === "off" ? rest : { ...rest, missed_q2: v } })
+                  }} />
+                </div>
+              ) : null}
+              {data.expert_modes?.length ? (
+                <div className="grid gap-3">
+                  <Explained art={<MissedArt use={data.missed_q2 && draft.defaults.prompt_mode === "performance" ? "all" : "off"} />}>
+                    In Performance, the experts that no graphics card holds are computed from their 2-bit copies while a short prompt is read. What is read less exactly stays in that conversation.
+                  </Explained>
+                  <PromptMode performance={draft.defaults.prompt_mode === "performance"} there={!!data.missed_q2} onChange={(on) => {
+                    const { prompt_mode: _, ...rest } = draft.defaults
+                    set({ defaults: on ? { ...rest, prompt_mode: "performance" } : rest })
                   }} />
                 </div>
               ) : null}

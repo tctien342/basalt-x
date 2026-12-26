@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, mock, test } from "bun:test"
 import { keepBounds, modeRow, type ExpertModeRow } from "../domain"
-import { AdaptiveK, ExpertMode, MissedExperts } from "../ExpertMode"
+import { AdaptiveK, ExpertMode, MissedExperts, PromptMode } from "../ExpertMode"
 
 const row = (id: string, name: string): ExpertModeRow => ({ id, name, about: `${name}.`, source: "", kept: 1, of: 2, fewest: 1, most: 2 })
 const modes = [row("auto-128-512", "Moving"), row("auto-256", "Auto 256"), row("code", "Code")]
@@ -45,6 +45,19 @@ test("missed experts: three choices, and none on an engine without the copies", 
   fireEvent.click(screen.getByRole("option", { name: /Drafted tokens only/ }))
   expect(set).toHaveBeenCalledWith("drafts")
   rerender(<MissedExperts value="off" there={false} onChange={set} />)
+  expect(control().disabled).toBe(true)
+  expect(screen.getByText(/started without 2-bit copies/)).toBeTruthy()
+})
+
+test("reading short prompts: quality or performance, and quality only on an engine without the copies", () => {
+  const set = mock()
+  const { rerender } = render(<PromptMode performance={false} there onChange={set} />)
+  const control = () => screen.getByLabelText("Reading short prompts") as HTMLButtonElement
+  fireEvent.click(control())
+  expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-option"))).toEqual(["quality", "performance"])
+  fireEvent.click(screen.getByRole("option", { name: /Performance/ }))
+  expect(set).toHaveBeenCalledWith(true)
+  rerender(<PromptMode performance={false} there={false} onChange={set} />)
   expect(control().disabled).toBe(true)
   expect(screen.getByText(/started without 2-bit copies/)).toBeTruthy()
 })
