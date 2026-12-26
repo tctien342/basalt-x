@@ -286,7 +286,9 @@ int main(int argc, char** argv) {
             if (p == &pool) p->run_split_multi_native(own.f, jobs.data(), kJobs);
             else if (p->start_split_multi_native(own.f, jobs.data(), kJobs)) p->finish_split_multi_native();
             ++checked;
-            if (got != want) { std::printf("MISMATCH: a batch of pack experts and Q2_0 copies%s\n", p == &nodes ? ", split over nodes" : ""); ++bad; }
+            bool same = true;   // (bits: a random blob may give a NaN)
+            for (size_t i = 0; i < want.size(); ++i) same = same && std::memcmp(want[i].data(), got[i].data(), H * sizeof(float)) == 0;
+            if (!same) { std::printf("MISMATCH: a batch of pack experts and Q2_0 copies%s\n", p == &nodes ? ", split over nodes" : ""); ++bad; }
         }
     }
     std::printf("pool_native_test: %d runs over %zu formats, %d mismatches\n", checked, formats.size(), bad);

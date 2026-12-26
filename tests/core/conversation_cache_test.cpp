@@ -731,6 +731,12 @@ int run_conversation_cache_test() {
         const uint32_t all = experts_tag(77, experts_name(5, true, 0)), reply = experts_tag(77, experts_name(5, false, 0));
         check(all == experts_tag(77, 5) && experts_name(0, false, 0) == 0, "a set that holds for the prompt too keeps its tag, and no set has none");
         check(reply != all && reply != 77 && reply != experts_tag(77, experts_name(6, false, 0)) && reply != experts_tag(77, experts_name(0, true, 256)), "a set for the reply only has a tag of its own");
+        for (const uint32_t set : {all, reply}) {   // beside a prompt's performance mode, each its own mark
+            const uint32_t exact = basalt::core::mode_tag(set, 0), copies = basalt::core::mode_tag(set, 0, true);
+            check(basalt::core::tag_serves(exact, copies) && !basalt::core::tag_serves(copies, exact), "rows read exactly serve both prompt modes under one set, rows from copies only theirs");
+        }
+        check(!basalt::core::tag_serves(basalt::core::mode_tag(all, 0), basalt::core::mode_tag(reply, 0, true)) && !basalt::core::tag_serves(basalt::core::mode_tag(reply, 0, true), basalt::core::mode_tag(all, 0, true)),
+              "... and never those of a prompt read under the other expert_reads");
     }
     {   // quality modes: cells serve requests of their own mode or a lower one, never a higher one
         check(mode_tag(0, 0) == 0 && mode_tag(77, 0) == 77, "a quality conversation keeps its tag");
