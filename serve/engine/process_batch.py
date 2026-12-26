@@ -45,7 +45,7 @@ class EngineBatch:
             if background is not None:
                 extra["background"] = background
                 self.backgrounds.append(background)
-            if self._pipelined(sampling, max_new, embeddings, session, loop or rope or packs):
+            if self._pipelined(sampling, max_new, embeddings, session, loop or rope or packs or (sampling or {}).get("_experts")):
                 if (yield from self._generate_pipelined(held, n, sampling, cancel, ucen=ucen, lora=lora, lweights=lweights)):
                     return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
@@ -79,8 +79,9 @@ class EngineBatch:
             there[-1].drop()
 
     def _pipelined(self, sampling, max_new, embeddings, session, loop) -> bool:
-        """Whether a request goes through the pipeline: a decision (one token, `lpids`, no picture, no session, no loop) on an
-        engine that answers decisions in one slotless pass (INFO `decision_batch`)."""
+        """Whether a request goes through the pipeline: a decision (one token, `lpids`, no picture, no session) on an engine that
+        answers decisions in one slotless pass (INFO `decision_batch`). `loop`: the loop, or another thing the pass does not do (long
+        RoPE, knowledge packs, a list of experts): such a decision reads its prompt in a slot."""
         return bool(self.info.get("decision_batch")) and LPIDS_KEY in (sampling or {}) and int(max_new) == 1 \
             and not embeddings and session is None and not loop
 

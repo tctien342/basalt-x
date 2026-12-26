@@ -18,6 +18,13 @@ _LIMITS = {"timeout_s": {"type": ["integer", "null"], "minimum": 1, "maximum": 8
            "shared": {"type": "string", "enum": ["none", "read", "write"]}, "state_mib": {"type": "integer", "minimum": 1, "maximum": 20}}      # of a tool made here; null: no limit
 
 
+_DECIDER = {"type": "string", "description": "a decision arm of the config, or any alias the server serves: it decides with its adapters, knowledge packs and "
+                                             "list of experts, not with its instructions, notes, tools or thinking, and without a calibration. Absent: the one chosen "
+                                             "on the Engine page, else the config's default arm"}
+_BUILT_IN = {"type": "string", "enum": ["built-in"], "description": "instead of `model`: the config's default arm, whatever is chosen on the Engine page"}
+_DECISION_MODE = {"type": "string", "enum": ["quality", "performance"], "description": "absent: the live setting `decision-mode`, not the alias's own mode"}
+
+
 def _ref(name: str) -> dict:
     return {"$ref": f"#/components/schemas/{name}"}
 
@@ -217,6 +224,26 @@ def _schemas() -> dict:
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
             "stop_sequences": {"type": "array", "items": {"type": "string"}}},
             "required": ["model", "messages", "max_tokens"], "additionalProperties": True},
+        "DecisionQuestion": {"type": "object", "properties": {
+            "type": {"type": "string", "enum": ["choice", "score", "noul"]},
+            "instructions": {"description": "text, an object or an array"},
+            "criteria": {"description": "choice: {option: description or null}, 2 to 255; score: 2 to 10 levels, the lowest first; "
+                                        "noul: optional, {\"true\": text, \"false\": text}"}},
+            "required": ["type", "instructions"]},
+        "DecisionRequest": {"type": "object", "properties": {
+            "model": _DECIDER, "decider": _BUILT_IN, "quality_mode": _DECISION_MODE,
+            "state": {"description": "what is judged: text, an object, or an array of texts, objects and chat parts (text, pictures and videos as data URLs)"},
+            "files": {"type": "array", "items": {"type": "string"}, "description": "pictures and videos as data URLs"},
+            "images": {"type": "array", "items": {"type": "string"}},
+            "questions": {"type": "object", "additionalProperties": _ref("DecisionQuestion"), "description": "1 to 32, by name"}},
+            "required": ["state", "questions"]},
+        "BetaDecisionRequest": {"type": "object", "properties": {
+            "model": _DECIDER, "decider": _BUILT_IN, "quality_mode": _DECISION_MODE,
+            "input": {"type": "array", "items": {"type": "object", "properties": {
+                "type": {"type": "string", "enum": ["text", "image"]}, "text": {"type": "string"},
+                "data": {"type": "string", "description": "base64"}, "mime_type": {"type": "string"}}, "required": ["type"]}},
+            "questions": {"type": "object", "additionalProperties": _ref("DecisionQuestion")}},
+            "required": ["input", "questions"]},
         "CountTokensRequest": {"type": "object", "properties": {
             "model": {"type": "string"},
             "messages": {"type": "array", "items": {"type": "object", "properties": {
@@ -330,6 +357,10 @@ def _paths() -> dict:
             {"responses": {"200": {"description": "the token count",
                                    "content": {"application/json": {"schema": _ref("CountTokensResponse")}}},
                            "400": _err(), "401": _err()}})},
+        **{path: {"post": post("Decisions", op, "answers to short questions, read from the probabilities of one token each (404 without a `decisions` block in the config)", req,
+                               {"responses": {"200": {"description": "the answers by question; the headers `X-Decision-Model` and `X-Decision-Calibrated` say who decided and "
+                                                                     "whether a calibration was applied"}, "400": _err(), "401": _err(), "503": _err()}})}
+           for path, op, req in (("/v1/systemone", "decide", "DecisionRequest"), ("/v1beta/decisions", "decideBeta", "BetaDecisionRequest"))},
         "/v1/responses": {"post": post("Responses", "createResponse", "one stateless response, streamed or not",
                                        "ResponsesRequest",
                                        {"responses": {"200": {"description": "the response object, or `text/event-stream` events under `stream`",
@@ -417,7 +448,7 @@ def spec(version: str | None = None) -> dict:
                  "license": {"name": "MIT"}},
         "servers": [{"url": "./"}],   # the document's own place: a proxy prefix keeps every API call under it
         "security": [{"bearerAuth": []}, {"apiKey": []}],
-        "tags": [{"name": t} for t in ("Chat", "Messages", "Responses", "Models", "Tokenization", "Server",
+        "tags": [{"name": t} for t in ("Chat", "Messages", "Responses", "Decisions", "Models", "Tokenization", "Server",
                                        "Control", "Tools", "Compat")],
         "paths": _paths(),
         "components": {"schemas": _schemas(), "securitySchemes": {

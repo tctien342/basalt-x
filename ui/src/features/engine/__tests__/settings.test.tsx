@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation } from "react-router"
 import type { EngineSetting } from "@/api/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { change, check, edits, inLargerUnit, shown } from "@/lib/engineSettings"
+import { pickOption } from "@/test-select"
 import { Settings } from "../settings"
 
 const base = { help: "What it does.", source: "engine" as const, hot: true, changed: false }
@@ -51,6 +52,19 @@ test("values are checked, compared with what runs, and said in the units people 
   expect(inLargerUnit(cache)).toMatchObject({ value: 32, default: 32, min: 0.5, max: 112, step: 0.5, unit: "GiB", per: 1024 })
   expect([shown(cache, 32768), shown(cache, 640), shown({ ...cache, unit: "s" }, 600), shown({ ...cache, unit: "windows" }, 1), shown({ ...cache, unit: "%" }, 15)])
     .toEqual(["32 GiB", "640 MiB", "10 min", "1 window", "15%"])
+})
+
+test("who makes quick decisions is chosen by name", async () => {
+  const names = ["built-in", "assistant", "judge"]
+  const who: EngineSetting = { ...base, key: "decision-alias", group: "cpu", label: "x", type: "choice", value: "built-in", default: "built-in", choices: names, source: "bridge" }
+  read = () => Response.json({ settings: [who] })
+  await show("/engine/settings?open=speed")
+  const pick = screen.getByRole("combobox", { name: "Who makes quick decisions" })
+  expect(pick.textContent).toBe("Built in")
+  await pickOption(pick, "judge")
+  expect(pending()?.textContent).toContain("built-in → judge")
+  await click("Apply")
+  expect(posted).toEqual([{ set: { "decision-alias": "judge" } }])
 })
 
 test("groups are folded to their state, and the address remembers what is open", async () => {

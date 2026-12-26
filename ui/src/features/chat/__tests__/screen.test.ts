@@ -47,6 +47,7 @@ test("a clean page: what the user ordered is written without a card, after the c
   await t.turn
   expect([t.read().meta?.screened, posts("/notes/create").length, t.chat.get().messages.find((m) => m.tool_call_id === "w")?.meta?.by]).toEqual(["clean", 1, "auto"])
   const asked = posts("/v1/systemone").map((r) => r.body)
+  expect(asked.map((b) => b.decider)).toEqual(asked.map(() => "built-in"))
   expect(asked[0].state).toContain("PAGE TEXT")
   expect(asked[1].state).toContain("second line")
 })

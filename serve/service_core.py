@@ -9,7 +9,7 @@ import time
 from serve import expert_modes
 from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
-from serve.engine_settings import EngineSettings
+from serve.engine_settings import DECISION_KEY, EngineSettings
 from serve.helper import Helper
 from serve.system_tools import Tools
 from serve.web_tools import WebTools
@@ -380,6 +380,28 @@ class ServiceCore:
                 **({"lora": Mask(v.lora, getattr(self.engine, "info", None) or {})} if v.lora else {}),
                 **({"lweights": v.lweights} if v.lweights else {}), **({"packs": v.packs} if v.packs else {}),
                 **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
+
+    def decision_aliases(self) -> dict:
+        """The aliases a decision may name, with what each sends: not their `:looped` and `-512k` forms, which say how a long
+        reply is computed."""
+        return {name: v for name, v in self.variants().items() if not v.loop and not v.rope}
+
+    def decision_choice(self) -> tuple[str | None, str | None]:
+        """(the arm or alias chosen on the Engine page for decisions that name none, why it cannot decide now); (None, None): the
+        config's default arm."""
+        name = self.engine_settings.stored.get(DECISION_KEY)
+        if name is None or self.decisions is None:
+            return None, None
+        aliases = self.decision_aliases()
+        try:
+            v = aliases.get(self.decisions.arm(name, aliases).alias)
+            if v is None:
+                return name, "this server does not serve it"
+            if v.refused is None:
+                expert_modes.for_decision(dict(v.defaults))      # its list of experts is there
+            return name, v.refused
+        except ValueError:
+            return name, "its alias or its list of experts is gone"
 
     def alias_defaults(self) -> dict:
         """The sampling and reasoning_effort defaults of this request's alias (its config's `defaults`); empty for most."""

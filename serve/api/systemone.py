@@ -28,6 +28,7 @@ from serve.engine.flags import QUALITY_MODES
 
 BACKEND = "qwen4-logprob-v1"            # X-Decision-Backend
 PATHS = ("/v1/systemone", "/v1beta/decisions")
+BUILT_IN = "built-in"                   # `decider`: the config's default arm, whatever the Engine page has chosen
 MAX_QUESTIONS = 32
 MAX_OPTIONS = 255
 MAX_CRITERIA = 256                      # over the whole request (a noul question counts 2)
@@ -85,7 +86,7 @@ class Calibration:
 @dataclass(frozen=True)
 class Arm:
     name: str
-    alias: str                          # the model alias that runs it (its adapters and KV namespace)
+    alias: str                          # the model alias that runs it (its adapters, knowledge packs, expert list and KV namespace)
     calibration: Calibration
     calibrated: bool                    # the config gave a calibration block
 
@@ -181,9 +182,11 @@ class Decisions:
         self.gate = Gate(max_slots, max_slots)         # as many may wait as are in flight
         self._tokens = None
         self._lock = threading.Lock()
+        self._warned = None
 
-    def arm(self, model) -> Arm:
-        """The arm a request's `model` names: an arm name or its alias; none means the default."""
+    def arm(self, model, aliases=()) -> Arm:
+        """What a request's `model` names: an arm, by its name or its alias, else one of the model entry's `aliases`, which
+        decides without a calibration; none means the default arm."""
         if model is None:
             return self.arms[self.default]
         if not isinstance(model, str):
@@ -193,7 +196,17 @@ class Decisions:
         for arm in self.arms.values():
             if arm.alias == model:
                 return arm
-        raise ValueError(f"model: unknown decision model {model!r}; use one of {', '.join(self.arms)}")
+        if model in aliases:
+            return Arm(model, model, Calibration(), False)
+        raise ValueError(f"model: unknown decision model {model!r}; use one of {', '.join(dict.fromkeys([*self.arms, *aliases]))}")
+
+    def fell_back(self, name: str, why: str | None) -> None:
+        """Log once that the chosen alias `name` cannot decide and the default arm does; `why` None: it can (again)."""
+        now = (name, why) if why else None
+        if now is not None and now != self._warned:
+            print(f"[server] warning: decisions: {name!r} is chosen for them but cannot decide ({why}); "
+                  f"{self.default!r} does", flush=True)
+        self._warned = now
 
     def tokens(self, tok) -> Tokens:
         with self._lock:
@@ -258,6 +271,7 @@ class Request:
     model: str | None
     beta: bool                          # /v1beta/decisions: the reference's answer fields
     mode: str | None = None             # `quality_mode`; None: the engine's setting decision-mode
+    built_in: bool = False              # `decider`: the default arm, not the one chosen on the Engine page
 
 
 def _text(value) -> str:
@@ -396,8 +410,17 @@ def parse_mode(body: dict) -> str | None:
     return mode
 
 
+def parse_built_in(body: dict) -> bool:
+    """`decider`: "built-in", for a caller whose limits were measured with the default arm. A field of its own: a server that does not
+    know it ignores it, and would refuse an unknown `model`."""
+    who = body.get("decider")
+    if who is not None and (who != BUILT_IN or body.get("model") is not None):
+        raise ValueError(f'decider: "{BUILT_IN}", without a model')
+    return who is not None
+
+
 def parse_systemone(body: dict) -> Request:
-    """`POST /v1/systemone`: {"state", "questions": {id: {type, instructions, criteria}}, "model"?, "quality_mode"?}."""
+    """`POST /v1/systemone`: {"state", "questions": {id: {type, instructions, criteria}}, "model"? | "decider"?, "quality_mode"?}."""
     if "state" not in body or body["state"] is None:
         raise ValueError('"state" must be provided')
     files = []
@@ -408,11 +431,11 @@ def parse_systemone(body: dict) -> Request:
             files += body[key]
     if body.get("videos"):
         raise ValueError('"videos" is not supported; send a video as a chat part in "state"')
-    return Request(state_parts(body["state"], files), parse_questions(body), body.get("model"), False, parse_mode(body))
+    return Request(state_parts(body["state"], files), parse_questions(body), body.get("model"), False, parse_mode(body), parse_built_in(body))
 
 
 def parse_decisions_request(body: dict) -> Request:
-    """`POST /v1beta/decisions`: {"model"?, "input": [{type: text, text} | {type: image, data, mime_type}], "questions"}."""
+    """`POST /v1beta/decisions`: {"model"? | "decider"?, "input": [{type: text, text} | {type: image, data, mime_type}], "questions"}."""
     blocks = body.get("input")
     if not isinstance(blocks, list):
         raise ValueError('"input" must be an array of text and image blocks')
@@ -434,7 +457,7 @@ def parse_decisions_request(body: dict) -> Request:
             raise ValueError(f"input[{i}]: \"type\" must be text or image")
     if sum(1 for p in parts if p["type"] != "text") > MAX_MEDIA:
         raise ValueError(f"at most {MAX_MEDIA} media parts are supported")
-    return Request(parts, parse_questions(body), body.get("model"), True, parse_mode(body))
+    return Request(parts, parse_questions(body), body.get("model"), True, parse_mode(body), parse_built_in(body))
 
 
 # ---- prompts and label tokens ----

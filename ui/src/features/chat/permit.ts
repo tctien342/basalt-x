@@ -1,6 +1,6 @@
 // Who says yes to a change of the agent: the user each time (ask), the engine where the user's own words order it (auto), or nobody (full).
 import { answerLines } from "./ask"
-import { chance } from "./screen"
+import { BUILT_IN, chance } from "./screen"
 import { http, isObj, type Change, type Obj } from "./tools"
 import { strangers } from "./web"
 import type { Message } from "./store"
@@ -55,7 +55,7 @@ export async function doubt(change: Change, messages: Message[], signal?: AbortS
   if (change.code?.length && !change.screened) return "Auto always asks before a script or a longer text is used."
   const late = AbortSignal.timeout(WAIT_MS)
   try {
-    const r = await http("/v1/systemone", { state: caseText(change, messages), questions: change.link ? LINK_QUESTIONS : QUESTIONS }, signal ? AbortSignal.any([signal, late]) : late)
+    const r = await http("/v1/systemone", { state: caseText(change, messages), questions: change.link ? LINK_QUESTIONS : QUESTIONS, ...BUILT_IN }, signal ? AbortSignal.any([signal, late]) : late)
     const p = (id: string) => (r.ok ? chance(r.data, id) : null)
     if (change.link) {
       const fits = p("fits"), carries = p("carries")

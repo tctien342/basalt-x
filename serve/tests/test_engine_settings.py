@@ -15,6 +15,8 @@ from types import SimpleNamespace
 from serve.engine.errors import EngineDied
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
+from serve.api.systemone import parse_decisions
+from serve.engine.lora import parse_plan
 from serve.engine_settings import START_KEYS, EngineSettings, settings_path_of
 from serve.frontend import ChatTemplate
 from serve.handler import serve
@@ -93,6 +95,30 @@ class Route(unittest.TestCase):
         self.assertEqual(self.engine.settings[1]["value"], 16)
         self.assertEqual(self.svc.dream.until, dt.time(6))
         self.assertEqual(self.stored(), {"light-expert-cpu": 0.5})
+
+    def test_who_decides_is_a_name_that_is_kept(self):
+        self.assertNotIn("decision-alias", self.rows())             # a model without decisions
+        self.svc.lora_plan = parse_plan({}, {"m": [], "judge": [], "hid": {"adapters": [], "hidden": True}})
+        self.svc.decisions = parse_decisions("t", {"arms": {"base": {"alias": "m"}, "other": {"alias": "m"}}}, {"m"})
+        row = self.rows()["decision-alias"]
+        self.assertEqual((row["value"], row["default"], row["changed"], row["hot"]), ("built-in", "built-in", False, True))
+        self.assertEqual(row["choices"], ["built-in", "other", "m", "judge"])
+        for bad in ("nobody", 3, True, ["judge"], "hid"):
+            self.assertEqual(self.call({"set": {"decision-alias": bad}})[0], 400, bad)
+        status, body = self.call({"set": {"decision-alias": "judge"}})
+        self.assertEqual((status, body["applied"]), (200, [{"key": "decision-alias", "from": "built-in", "to": "judge"}]))
+        self.assertEqual(self.stored(), {"decision-alias": "judge"})
+        self.assertFalse(any("decision-alias" in line for line in self.engine.set_lines))          # the engine knows nothing of it
+        self.svc.engine_settings = EngineSettings(self.path)        # the server starts again
+        self.svc.engine_settings.attach(self.svc)
+        self.svc.engine_settings.apply_stored(self.engine)
+        self.assertEqual((self.rows()["decision-alias"]["value"], self.svc.engine_settings.refused), ("judge", {}))
+        del self.svc.lora_plan.aliases["judge"]
+        row = self.rows()["decision-alias"]
+        self.assertEqual((row["value"], row["changed"]), ("judge", True))
+        self.assertIn("judge cannot decide now", row["note"])
+        self.assertEqual(self.call({"set": {"decision-alias": None}})[0], 200)
+        self.assertEqual((self.stored(), self.rows()["decision-alias"]["note"]), ({}, ""))
 
     def test_all_are_checked_before_any_is_applied(self):
         status, body = self.call({"set": {"adapt-every": 8, "light-expert-cpu": 2, "spec": 4, "nope": 1}})

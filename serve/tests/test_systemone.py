@@ -10,8 +10,10 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from serve import expert_modes, web_guard
 from serve.api import systemone as s1
 from serve.api.logprobs import Token
 from serve.config import build_parser, load_config_file
@@ -899,6 +901,93 @@ class Http(unittest.TestCase):
         code, body, _ = self.post("/v1/systemone", dict(q, model="gpt-9"))
         self.assertEqual(code, 400)
         self.assertIn("unknown decision model 'gpt-9'", body["error"]["message"])
+
+    def with_aliases(self, **start):
+        """The server with aliases that are no arms: a LoRA, a LoRA with a weight and a list of experts, and one without its adapter."""
+        self.start(**{"lora_info": "d15:r,d1:r,dx:-", **start})
+        more = [lora.Alias("tone", ("d1",)), lora.Alias("judge", ("d1",), weights=(("d1", 0.5),), defaults=(("expert_mode", "few"), ("quality_mode", "performance"), ("temperature", 0.7), ("adaptive_k", 12))),
+                lora.Alias("whole", (), defaults=(("expert_mode", "few"), ("expert_reads", "full"))), lora.Alias("gone-list", (), defaults=(("expert_mode", "lost"),)),
+                lora.Alias("broken", ("dx",)), lora.Alias("base", ("d15",)), lora.Alias("secret", (), hidden=True)]
+        plan = lora.parse_plan({"d15": {"kind": "lora", "path": "a"}, "d1": {"kind": "lora", "path": "b"}, "dx": {"kind": "lora", "path": "c"}},
+                               {"q-base": [], "qwen4-decision-system15": ["d15"], "qwen4-decision-system1": ["d1"]})
+        plan.aliases.update({a.name: a for a in more})
+        self.svc.lora_plan = plan
+        ready = []
+
+        def digest(mode):
+            if mode != "few":
+                raise ValueError(f"expert_mode: no list {mode!r} on this server")
+            return "00ff"
+        lists = patch.object(expert_modes, "LIBRARY", SimpleNamespace(digest=digest, ready=ready.append))
+        lists.start()
+        self.addCleanup(lists.stop)
+        return ready
+
+    ONE = {"state": "x", "questions": {"t": {"type": "noul", "instructions": "Is it?"}}}
+
+    def test_any_alias_decides_with_its_weights_and_its_experts(self):
+        ready = self.with_aliases()
+        for model, lora_mask, experts in (("tone", 2, None), ("judge", 2, "00ff"), ("whole", None, None), ("secret", None, None)):
+            self.engine.calls.clear()
+            code, body, headers = self.post("/v1/systemone", {**self.ONE, "model": model})
+            self.assertEqual(code, 200, body)
+            self.assertEqual((headers["X-Decision-Model"], headers["X-Decision-Calibrated"]), (model, "false"))
+            call = self.engine.calls[0]
+            self.assertEqual((call["kw"].get("lora"), call["sampling"].get("_experts")), (lora_mask, experts), model)
+            self.assertEqual({"quality_mode", "adaptive_k"} & set(call["sampling"]), set())       # its replies' defaults
+            self.assertEqual(call["sampling"]["temperature"], 0.0)
+            prompts = {c["text"] for c in self.engine.calls}
+            self.post("/v1/systemone", {**self.ONE, "model": "system1"})
+            self.assertEqual({self.engine.calls[-1]["text"]}, prompts)                            # the arms' prompt, byte for byte
+        self.assertEqual(ready, ["00ff"])
+        self.engine.calls.clear()
+        self.assertEqual(self.post("/v1beta/decisions", {"model": "judge", "input": [{"type": "text", "text": "x"}], "questions": self.ONE["questions"], "quality_mode": "quality"})[1]["model"], "judge")
+        call = self.engine.calls[0]
+        self.assertEqual((call["sampling"]["quality_mode"], call["kw"]["lweights"]), ("quality", ((1, 0.5),)))
+
+    def test_an_arm_wins_over_an_alias_of_its_name_and_the_rest_is_refused_with_a_reason(self):
+        self.with_aliases()
+        code, _, headers = self.post("/v1/systemone", {**self.ONE, "model": "base"})
+        self.assertEqual((code, headers["X-Decision-Calibrated"], self.engine.calls[0]["kw"].get("lora")), (200, "true", None))
+        self.engine.calls.clear()
+        code, body, _ = self.post("/v1/systemone", {**self.ONE, "model": "broken"})
+        self.assertEqual((code, body["error"]["code"]), (400, "model_not_available"))
+        code, body, _ = self.post("/v1/systemone", {**self.ONE, "model": "gone-list"})
+        self.assertEqual(code, 400)
+        self.assertIn("no list 'lost'", body["error"]["message"])
+        code, body, _ = self.post("/v1/systemone", {**self.ONE, "model": "nobody"})
+        self.assertEqual(code, 400)
+        self.assertRegex(body["error"]["message"], r"unknown decision model 'nobody'; use one of base, system-1\.5, system1, .*tone, judge")
+        self.assertNotIn("secret", body["error"]["message"])
+        self.assertNotIn("broken", body["error"]["message"])
+        self.assertEqual(self.engine.calls, [])
+
+    def test_the_chosen_alias_decides_and_a_lost_one_gives_way_to_the_built_in(self):
+        self.with_aliases()
+        chosen, said = self.svc.engine_settings.stored, []
+        with patch("builtins.print", lambda *a, **k: said.append(a[0])):
+            for name, who in (("judge", "judge"), ("system1", "system1"), ("deleted", "system-1.5"), ("deleted", "system-1.5"),
+                              ("broken", "system-1.5"), ("gone-list", "system-1.5"), ("judge", "judge")):
+                chosen["decision-alias"] = name
+                code, body, headers = self.post("/v1/systemone", self.ONE)
+                self.assertEqual((code, headers.get("X-Decision-Model")), (200, who), (name, body))
+            self.assertEqual(self.post("/v1/systemone", {**self.ONE, "model": "base"})[2]["X-Decision-Model"], "base")
+        warned = [s for s in said if "warning: decisions" in s]
+        self.assertEqual([s.split("'")[1] for s in warned], ["deleted", "broken", "gone-list"])       # each once
+
+    def test_the_web_guard_keeps_the_built_in_arm_whoever_is_chosen(self):
+        self.with_aliases()
+        self.svc.engine_settings.stored["decision-alias"] = "judge"
+        decide = web_guard.http_decide("127.0.0.1", self.httpd.server_address[1])
+        for questions in (web_guard.QUESTIONS, web_guard.CARRIES):
+            self.engine.calls.clear()
+            self.assertEqual(set(decide("a page", questions)), set(questions))
+            self.assertEqual({(c["kw"].get("lora"), c["sampling"].get("_experts")) for c in self.engine.calls}, {(1, None)})      # system-1.5
+        self.assertEqual(self.post("/v1/systemone", self.ONE)[2]["X-Decision-Model"], "judge")
+        self.assertEqual(self.post("/v1/systemone", {**self.ONE, "decider": "built-in"})[2]["X-Decision-Model"], "system-1.5")
+        self.assertEqual(self.post("/v1beta/decisions", {"input": [], "questions": self.ONE["questions"], "decider": "built-in"})[1]["model"], "system-1.5")
+        for wrong in ({"decider": "judge"}, {"decider": "built-in", "model": "judge"}):
+            self.assertEqual(self.post("/v1/systemone", {**self.ONE, **wrong})[0], 400)
 
     def test_an_arm_whose_adapter_is_not_loaded_is_refused(self):
         self.start(lora_info="d15:r,d1:-")

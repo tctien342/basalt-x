@@ -211,6 +211,18 @@ class Pipe(unittest.TestCase):
         self.assertLess(int(ins[8].split()[1]), 4)                                       # the refused one on a real slot, `more` or not
         self.assertIn(ins[8].split()[-1], [e.split()[-1] for e in ins[:8]])              # the same held prompt
 
+    def test_a_decision_with_a_list_of_experts_is_not_offered_to_the_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine = self.engine(d, cont=True, gather=1)
+            sampling = {logprobs.LPIDS_KEY: [3, 4], logprobs.AFFINITY_KEY: (0, "system", "00ff"), "temperature": 0.0, "_experts": "00ff"}
+            pick = next(t for t in engine.generate([5, 6, 7, 40], 1, sampling, threading.Event()) if t is not None)
+            engine.unload()
+            ins = [e for e in self.events() if e.startswith("in ")]
+        self.assertEqual(pick.lp[0], -0.4)
+        self.assertEqual(len(ins), 1)
+        self.assertLess(int(ins[0].split()[1]), 4)                                       # a real slot at once
+        self.assertIn(" experts=00ff ", ins[0])
+
     def test_a_cancelled_request_does_not_break_the_blocks_of_the_others(self):
         ks = list(range(21, 29))
         with tempfile.TemporaryDirectory() as d:

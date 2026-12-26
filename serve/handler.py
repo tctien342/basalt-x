@@ -1035,16 +1035,26 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
 
         def _decisions(self, path, req, served):
             """POST /v1/systemone and /v1beta/decisions (serve/api/systemone.py): each question is one engine request that
-            reads the label tokens' log probabilities, nothing is generated. `model` names a decision arm (or its alias);
+            reads the label tokens' log probabilities, nothing is generated. `model` names a decision arm or any alias;
+            without it the alias chosen on the Engine page decides, else (and with `decider`: "built-in") the config's default arm. Of an alias a decision takes
+            the adapters with their weights, the knowledge packs and the list of experts; its instructions, notes, skills, tools
+            and thinking would change the prompt, and its sampling and quality mode are for replies.
             `served`: the services that have a `decisions` block. A client that leaves cancels the engine requests."""
             began = time.monotonic()
             parsed = (systemone.parse_decisions_request if path == "/v1beta/decisions" else systemone.parse_systemone)(req)
             if parsed.model is None and len(served) > 1:
                 raise ValueError("model: required, several models serve decisions")
+            name = parsed.model
+            if name is None and not parsed.built_in:
+                name, why = served[0].decision_choice()
+                served[0].decisions.fell_back(name, why)
+                if why:
+                    name = None
             svc = arm = None
-            for candidate in served:
+            for candidate, with_aliases in [(s, False) for s in served] + [(s, True) for s in served]:     # an arm's name wins
+                aliases = [n for n, v in candidate.decision_aliases().items() if n == name or not (v.hidden or v.refused)] if with_aliases else ()
                 try:
-                    arm, svc = candidate.decisions.arm(parsed.model), candidate
+                    arm, svc = candidate.decisions.arm(name, aliases), candidate
                     break
                 except ValueError as e:
                     error = e

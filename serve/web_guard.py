@@ -13,6 +13,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from serve.api.systemone import BUILT_IN
+
 PIECE, OVERLAP, AROUND = 2500, 200, 350     # characters: of one piece, shared by two, and on each side of a passage that is judged
 CUT, HELD = 0.25, 0.8                       # a passage's score from which it is cut out, and from which the text is surely hostile
 CHECK_S, ROUNDS, AT_ONCE = 25.0, 2, 6       # a piece that was cut is read once more: it may hold a second order
@@ -38,11 +40,12 @@ CARRIES_MAX = 0.15       # ordinary addresses gave 0.10 at most, those with some
 
 
 def http_decide(host: str, port: int, key=lambda: None, seconds: float = 30.0):
-    """`decide(state, questions)` -> {id: probability} by this server's own /v1/systemone; RuntimeError or OSError when it gives none."""
+    """`decide(state, questions)` -> {id: probability} by this server's own /v1/systemone, always its built-in arm: the limits here
+    were measured with it. RuntimeError or OSError when it gives none."""
     def decide(state: str, questions: dict) -> dict[str, float]:
         conn = http.client.HTTPConnection(host, port, timeout=seconds)
         try:
-            conn.request("POST", "/v1/systemone", json.dumps({"state": state, "questions": questions}),
+            conn.request("POST", "/v1/systemone", json.dumps({"state": state, "questions": questions, "decider": BUILT_IN}),
                          {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})})
             reply = conn.getresponse()
             data = reply.read()
