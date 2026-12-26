@@ -67,7 +67,7 @@ BY_KEY = {s["key"]: s for s in SETTINGS}
 LEAST = {"careful": 384, "balanced": 320, "specialist": 256}      # the fewest experts a layer that an expert list's job may propose; all counts from the first down to it are measured
 # ... of an expert list's job (store.is_list), which trains nothing
 LIST_SETTINGS = [
-    {"key": "size", "group": "common", "type": "choice", "default": "balanced", "choices": [
+    {"key": "size", "group": "common", "type": "choice", "default": "careful", "choices": [
         {"value": "careful", "label": "Careful", "help": "At least 384 of the 512 experts in each layer. For an alias that talks about anything, in Vietnamese too."},
         {"value": "balanced", "label": "Balanced", "help": "At least 320. For one kind of work."},
         {"value": "specialist", "label": "Specialist", "help": "Down to 256. For one narrow task: general knowledge will suffer."}],
