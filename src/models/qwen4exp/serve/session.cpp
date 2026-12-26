@@ -974,10 +974,10 @@ bool Session::embed_info(EmbedInfo& info) const {
     info.tag = e_.emb_tag_;
     return true;
 }
-Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, const std::function<bool()>& stop,
+Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, bool copies, const std::function<bool()>& stop,
                          std::vector<float>& out) {
     std::string err;
-    if (!e_.embed_read(texts, layer, mean, stop, out, err)) return {Status::Error, err};
+    if (!e_.embed_read(texts, layer, mean, copies, stop, out, err)) return {Status::Error, err};
     return {};
 }
 int64_t Session::decision_rows() const { return e_.decision_rows(); }

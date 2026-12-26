@@ -502,9 +502,9 @@ class EngineControl:
             raise ValueError("the engine runs without --embed-batch")
         return f"{info['model_tag']}:{pool}:{layer or info['layers']}:v1"
 
-    def embed(self, texts: list[list[int]], layer: int = 0, pool: str = "last", timeout: float | None = None) -> list[list[float]]:
+    def embed(self, texts: list[list[int]], layer: int = 0, pool: str = "last", timeout: float | None = None, performance: bool = False) -> list[list[float]]:
         """EMB: one L2-normalized vector (the base model's, no adapter) per text of token ids; layer 0 = after the last layer, else after that
-        many; pool `last` token or `mean`. One short pass beside decoding slots (the control lines are taken as for ENC). Caller holds the
+        many; pool `last` token or `mean`; `performance`: experts on no card from their 2-bit copies. One short pass beside decoding slots (the control lines are taken as for ENC). Caller holds the
         service FIFO. ValueError carries the engine's refusal (limits: embed_info()); EngineDied when it does not answer."""
         if pool not in ("last", "mean"):
             raise ValueError(f"pool is last or mean, not {pool!r}")
@@ -512,7 +512,7 @@ class EngineControl:
             raise ValueError("every text needs at least one token id")
         if not self.alive():
             raise EngineDied("the engine is not running")
-        command = f"EMB layer={int(layer)} pool={pool} " + " ; ".join(" ".join(str(int(i)) for i in t) for t in texts)
+        command = f"EMB layer={int(layer)} pool={pool} " + "pmode=1 " * performance + " ; ".join(" ".join(str(int(i)) for i in t) for t in texts)
         timeout = self.EMBED_TIMEOUT_S if timeout is None else timeout
         have_ctl = False
         if self.batch:

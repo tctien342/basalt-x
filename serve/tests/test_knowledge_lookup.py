@@ -13,7 +13,7 @@ from serve import blocks, mini_batch, system_tools, tool_prompt
 from serve.handler import serve
 from serve.router import Router
 from serve.knowledge import center as kc
-from serve.knowledge import dataset, lookup, passages
+from serve.knowledge import dataset, index, lookup, passages
 from serve.tests import test_lora_aliases
 from serve.tests.test_knowledge import PackJob, Site, Written
 from serve.tests.test_system_tools import Lib
@@ -171,12 +171,13 @@ MODEL = ["m1"]
 
 
 class Vectors(Sources):
-    """With an embedder: made in the background, one at a time, giving way."""
+    """With an embedder: made in the background, a few at a time, giving way."""
     def setUp(self):
         super().setUp()
+        self.enterContext(mock.patch.object(index, "GROUP", 2))
         self.busy, self.asked = None, []
 
-        def embed(texts):
+        def embed(texts, passages=False):
             self.asked.append(list(texts))
             return meaning(texts)
         self.index.embed, self.index.busy = embed, lambda: self.busy
@@ -193,11 +194,12 @@ class Vectors(Sources):
         self.assertEqual(self.know.search({"query": "seats"})["how"], "words")
         self.index.busy = lambda: "a request is running" if self.asked else None
         self.assertTrue(self.fill())
-        self.assertEqual((len(self.asked), len(self.asked[0]), sum(s["vectors"] for s in self.index.states().values())), (1, 1, 1))      # one, then the request goes first
+        self.assertEqual((len(self.asked), len(self.asked[0]), sum(s["vectors"] for s in self.index.states().values())), (1, 2, 2))      # a group, then the request goes first
         again = kc.Index(self.know.store, embed=self.index.embed)                                                # after a restart
         self.assertFalse(again.vectorize())
         total = sum(s["passages"] for s in again.states().values())
-        self.assertEqual((len(self.asked), sum(s["vectors"] for s in again.states().values())), (total, total))
+        self.assertEqual((sum(map(len, self.asked)), sum(s["vectors"] for s in again.states().values())), (total, total))
+        self.assertLessEqual(max(map(len, self.asked)), 2)
 
     def test_found_by_meaning(self):
         self.fill()
@@ -216,6 +218,20 @@ class Vectors(Sources):
         self.assertEqual(self.know.search({"query": "seats"})["how"], "words")
         self.fill()
         self.assertEqual((self.know.search({"query": "seats"})["how"], self.state()["vectors"]), ("words+meaning", self.state()["passages"]))
+        MODEL[0], self.index.space = "m3", lambda: MODEL[0]      # another layer since an update: made anew before anybody asks
+        self.fill()
+        self.assertEqual((self.index.model, self.state()["vectors"]), ("m3", self.state()["passages"]))
+
+    def test_one_text_that_cannot_does_not_keep_the_others(self):
+        good = self.index.embed
+
+        def embed(texts, passages=False):
+            if any("debug registers" in t for t in texts):
+                raise ValueError("degenerate vector")
+            return good(texts)
+        self.index.embed = embed
+        self.assertFalse(self.fill())
+        self.assertEqual(self.state()["passages"] - self.state()["vectors"], 1)
 
     def test_an_engine_that_cannot(self):
         self.fill()
@@ -228,6 +244,16 @@ class Vectors(Sources):
         self.index.embed = mock.Mock(side_effect=ValueError("no text"))
         self.assertFalse(self.fill())                 # left out, and not asked for again and again
         self.assertEqual(self.state()["passages"] - self.state()["vectors"], 1)
+
+    def test_passages_go_together_in_performance_mode_and_questions_do_not(self):
+        with mock.patch.object(self.know, "_awake", return_value=True), mock.patch.object(self.svc, "notes_embed", side_effect=lambda texts, *a, **k: meaning(texts)) as asked:
+            self.index.embed = self.know._embed
+            self.fill()
+            self.assertTrue(asked.call_args_list)
+            self.assertTrue(all(c == mock.call(mock.ANY, kc.VECTOR_LAYER, "mean", rows=4096, performance=True) for c in asked.call_args_list))
+            asked.reset_mock()
+            self.assertEqual(self.know.search({"query": "seats"})["how"], "words+meaning")
+            asked.assert_called_once_with(["seats"], kc.VECTOR_LAYER, "mean")
 
     def test_when_the_engine_is_free(self):
         runner = self.center.runner

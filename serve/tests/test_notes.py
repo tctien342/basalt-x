@@ -877,8 +877,8 @@ class FakeEngine:
     def embed_info(self):
         return self.info
 
-    def embed(self, texts, layer=0, pool="last"):
-        self.calls.append((texts, layer, pool))
+    def embed(self, texts, layer=0, pool="last", performance=False):
+        self.calls.append((texts, layer, pool, performance))
         return [bag(" ".join(map(str, t))) for t in texts]
 
     def embed_model_id(self, layer, pool):
@@ -913,7 +913,8 @@ class Embedding(unittest.TestCase):
         self.assertTrue(all(len(c) <= fake.info["cap"] for call in fake.calls for c in call[0]))
         self.assertEqual(model, "abc123:last:48:v1:eol1")
         self.assertEqual(svc.notes_embed(["a"], 12, "mean")[1], "abc123:mean:12:v1:raw1")
-        self.assertEqual(fake.calls[-1][1:], (12, "mean"))
+        self.assertEqual(fake.calls[-1][1:], (12, "mean", False))
+        self.assertEqual(svc.embed_space(12, "mean"), "abc123:mean:12:v1:raw1")
 
     def test_a_call_stays_within_the_engines_row_limit(self):
         svc, fake = with_engine(batch=4)
@@ -921,6 +922,9 @@ class Embedding(unittest.TestCase):
         svc.notes_embed(["x" * 200, "y" * 200, "z" * 200])      # PromptEOL adds a few tokens to each
         self.assertEqual([len(c[0]) for c in fake.calls], [1, 1, 1])      # each text is over half of a 256-row call
         self.assertTrue(all(sum(map(len, call[0])) <= svc.EMBED_ROWS for call in fake.calls))
+        fake.calls.clear()
+        svc.notes_embed(["x" * 200, "y" * 200, "z" * 200], 16, "mean", rows=450, performance=True)      # the caller's own limit
+        self.assertEqual([(len(c[0]), *c[1:]) for c in fake.calls], [(2, 16, "mean", True), (1, 16, "mean", True)])
 
     def test_an_engine_without_embed_leaves_notes_findable_by_words(self):
         svc, _ = service(["ok"])
@@ -947,6 +951,8 @@ class Embedding(unittest.TestCase):
         self.assertEqual((status, body["model"], body["dim"], len(body["vectors"])), (200, "abc123:mean:20:v1:raw1", DIM, 3))
         # the longest text a re-embed sends is a full title and a full note ("title. text"); one character more is refused
         longest = notes._etext("t" * notes.MAX_TITLE, "x" * notes.MAX_NOTE)
+        self.assertEqual((post({"texts": ["one"], "rows": 4096, "performance": True})[0], fake.calls[-1][3]), (200, True))
+        self.assertEqual([post({"texts": ["one"], **more})[0] for more in ({"rows": 0}, {"rows": 4097}, {"performance": 1})], [400] * 3)
         self.assertEqual(post({"texts": [longest]})[0], 200)
         for bad in ({"texts": []}, {"texts": [""]}, {"texts": ["x"] * 17}, {"texts": [longest + "x"]}, {"texts": ["x"], "pool": "first"}, {"texts": ["x"], "layer": -1}):
             with self.subTest(bad=bad):

@@ -96,6 +96,7 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
     sums.w_count = T * K;
     sums.acc_dst = m.Dm + (size_t) rows_local * N;
     if (!P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, sums.acc_dst, m.cs, err, pair_h.empty() ? nullptr : &sums, ex.back().second ? &copy : nullptr)) return false;
+    owner.stats_.expert_rows_peer += rows_peer;
     if (sums.active) {
         experts.sum0 = rows_local;
         experts.sum1 = rows_local + rows_peer;

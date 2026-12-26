@@ -136,7 +136,9 @@ bool Engine::decision_init(std::string& e) {
         size_t free_b = 0, total_b = 0;
         (void) basalt::core::gpu_mem_info(&free_b, &total_b);
         const bool last = k + 1 == n_stages;
-        const uint64_t emb_bytes = last && o.embed_batch > 0 ? (uint64_t) kEmbedMaxRows * (uint64_t) g.n_embd * 4 : 0;
+        const uint64_t emb_row = last && o.embed_batch > 0 ? (uint64_t) g.n_embd * 4 : 0;
+        const uint64_t emb_work = emb_row > 0 ? basalt::core::lm_head_mix_work_floats(g) * 4 : 0;
+        const uint64_t emb_bytes = (uint64_t) kEmbedBlockRows * emb_row + emb_work;
         const uint64_t head_bytes = !last ? 0 : (uint64_t) kit->n * ((uint64_t) n_vocab * 4 + (uint64_t) basalt::kernels::kLogprobStride * 4 + 4) +
                                                 basalt::kernels::row_logprobs_scratch_floats(kit->n, (int) n_vocab) * 4 + emb_bytes;
         const uint64_t want = sk.pocket_bytes * (uint64_t) kit->n + (uint64_t) kit->n * floats * 4 + head_bytes;
@@ -177,8 +179,8 @@ bool Engine::decision_init(std::string& e) {
                 cudaMemset(h.picks, 0, (size_t) kit->n * 4) != cudaSuccess ||
                 cudaHostAlloc((void**) &h.h_logits, (size_t) kit->n * (size_t) n_vocab * 4, cudaHostAllocPortable) != cudaSuccess ||
                 cudaHostAlloc((void**) &h.h_lp, (size_t) kit->n * basalt::kernels::kLogprobStride * 4, cudaHostAllocPortable) != cudaSuccess ||
-                (emb_bytes > 0 && (cudaMalloc((void**) &h.emb, emb_bytes) != cudaSuccess ||
-                                   cudaHostAlloc((void**) &h.h_emb, emb_bytes, cudaHostAllocPortable) != cudaSuccess))) {
+                (emb_bytes > 0 && (cudaMalloc((void**) &h.emb, (uint64_t) kEmbedBlockRows * emb_row) != cudaSuccess || cudaMalloc((void**) &h.emb_work, emb_work) != cudaSuccess ||
+                                   cudaHostAlloc((void**) &h.h_emb, (uint64_t) (o.embed_batch * std::min<int64_t>(o.embed_cap, kit->cap)) * emb_row, cudaHostAllocPortable) != cudaSuccess))) {
                 e = std::string("the head's buffers: ") + cudaGetErrorString(cudaGetLastError());
                 (void) cudaGetLastError();
                 decision_release(*kit);
@@ -240,6 +242,7 @@ void Engine::decision_release(DecisionKit& kit) {
         if (h.h_logits != nullptr) (void) cudaFreeHost(h.h_logits);
         if (h.h_lp != nullptr) (void) cudaFreeHost(h.h_lp);
         if (h.emb != nullptr) (void) cudaFree(h.emb);
+        if (h.emb_work != nullptr) (void) cudaFree(h.emb_work);
         if (h.h_emb != nullptr) (void) cudaFreeHost(h.h_emb);
         h = DecisionKit::Head{};
     }
@@ -342,7 +345,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     std::vector<basalt::model::RowSegment> rows;
     int64_t total = 0;
     for (const DecisionRead& d : reads) total += d.n - (d.root == nullptr ? 0 : (int64_t) d.root->ids.size());
-    if (total > decision_rows()) { e = "decision pass: the rows do not fit one chunk"; return false; }
+    if (total > (det_moe ? decision_rows() : embed_rows())) { e = "decision pass: the rows do not fit one chunk"; return false; }
     // a read with no root (EMB) starts from an empty sequence: base weights, the engine's zero state (decision_zero), PLE window -1 -1
     const bool pass_ucen = reads[0].root != nullptr && reads[0].root->ucen;
     const uint32_t pass_lora = reads[0].root != nullptr ? reads[0].root->lora : 0;
@@ -429,7 +432,11 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     sp.should_stop = stop;
     PromptRead rd(*this, &dec_->stage[0].view[0], tok.data(), (int64_t) tok.size() - 1);
     const auto on_rows = [&](const float* R, int64_t T, int64_t, std::string& err) { return on_pass(R, T, rows, err); };
-    const bool ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, (int64_t) tok.size(), e, on_rows);
+    bool ok = false;
+    {
+        const CopiesRead copies(*this, reads[0].copies, -1);
+        ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, (int64_t) tok.size(), e, on_rows);
+    }
     res_audit("pocket-read-done");
     std::string fe;
     const bool fin = PromptRead(*this, nullptr, nullptr, 0).finish({}, fe);   // the read's loans go back before any window runs

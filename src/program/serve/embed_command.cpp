@@ -1,6 +1,6 @@
 // src/program/serve/embed_command.cpp - the EMB command: prefill-only embeddings through ModelSession::embed (embed_line.hpp has the wire form).
 //
-//   EMB [layer=<L|final>] [pool=last|mean] <ids> ; <ids> ...
+//   EMB [layer=<L|final>] [pool=last|mean] [pmode=0|1] <ids> ; <ids> ...
 //   -> EMB OK <n_texts> <dim> <layer> <pool> <rows> <ms> <pack tag>   then   EV <i> <base64 little-endian float32 x dim>   per text
 //   -> ERR EMB: <why>   (one line; nothing computed)
 // One short pass between two decode windows (the engine thread runs it like a decision pass); no slot, no KV, no conversation entry is touched.
@@ -29,7 +29,7 @@ void Runtime::embed_command(const std::string& line) {
     const bool chat = batch_on();
     std::vector<float> vec;
     const auto t0 = std::chrono::steady_clock::now();
-    const basalt::model::Result res = ses.embed(el.texts, el.layer, el.mean, [&] { return halted(); }, vec);
+    const basalt::model::Result res = ses.embed(el.texts, el.layer, el.mean, el.copies, [&] { return halted(); }, vec);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (!res.ok()) return fail(res.message);
     if (vec.size() != el.texts.size() * (size_t) info.dim) return fail("the model returned the wrong number of values");

@@ -938,12 +938,13 @@ private:
     float* emb_gdn0_ = nullptr;                              ///< pinned zeros, the GDN rows of an empty sequence (stage 0's size); null: EMB off
     std::string emb_tag_;                                    ///< the pack's identity (16 hex), reported in INFO embed= and every reply
     bool embed_init(std::string& e);
+    int64_t embed_rows() const;                              ///< the rows one EMB pass takes in all: one routed-only chunk of the prompt path
     bool decision_zero(size_t k, int i, std::string& e);     ///< pocket i of stage k to the engine's empty-sequence state
     bool embed_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, bool mean, std::vector<int64_t>& used, std::string& err);
     /// `texts` (token ids) to one L2-normalized vector each (`out`: n x n_embd floats): layer 0 or n_layers = after the last layer, else the state
-    /// after `layer` layers; `mean` pools every row, else the last.  Nothing is kept.
-    bool embed_read(const std::vector<std::vector<int32_t>>& texts, int64_t layer, bool mean, const std::function<bool()>& stop, std::vector<float>& out,
-                    std::string& e);
+    /// after `layer` layers; `mean` pools every row, else the last; `copies`: performance mode (CopiesRead).  Nothing is kept.
+    bool embed_read(const std::vector<std::vector<int32_t>>& texts, int64_t layer, bool mean, bool copies, const std::function<bool()>& stop,
+                    std::vector<float>& out, std::string& e);
     bool read_windows_ok(int64_t a, int64_t b) const;
     /// ModelSession::warm_prompt: the PLE rows of ids[2..n) into the table's row cache (any thread; nothing is kept but the cache)
     void warm_prompt(const int32_t* ids, int64_t n);

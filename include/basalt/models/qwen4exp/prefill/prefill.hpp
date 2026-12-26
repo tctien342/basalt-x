@@ -41,6 +41,7 @@ struct PrefillStats {
     int64_t experts_dma = 0;        ///< ...of which straight from the pinned arena (no CPU copy)
     int64_t experts_resident = 0;   ///< expert-layer groups served from the VRAM tier
     int64_t experts_cpu = 0;        ///< experts computed on the CPU pool instead of streamed
+    int64_t expert_rows_peer = 0;   ///< (token, expert) rows the second card computed
     double cpu_share = 0;           ///< the share of the streamed experts the CPU took last
     double ms_ple = 0;
 };

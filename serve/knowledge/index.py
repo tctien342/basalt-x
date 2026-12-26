@@ -3,7 +3,7 @@ each passage begins and ends (passages.py), its words (FTS5 without the text), a
 The texts stay the store's: there is no second copy of a document.
 
 A source is indexed at its newest version by a thread of its own: a page that is the same is left alone, a new or changed one is cut anew, one that is gone
-leaves. Words are found from then on; the vectors come after, one text a call, and only while `busy()` says that nothing else wants the engine."""
+leaves. Words are found from then on; the vectors come after, GROUP texts a call, and only while `busy()` says that nothing else wants the engine."""
 from __future__ import annotations
 
 import datetime as dt
@@ -27,6 +27,7 @@ WEIGHTS = "2.0, 3.0, 1.0"   # of a word in the page's title, the headings, the t
 DATED = 400                 # characters at a page's beginning in which a date is the page's own
 SENSIBLE = 946684800.0      # the year 2000
 TICK_S, RETRY_S = 30.0, 60.0
+GROUP = 8                   # passages of one call: a request that comes just then waits for the call (README)
 BUSY_S = 2.0                # until the engine is asked for again when something else had it
 READ = 1000                 # characters of a passage behind its vector, title and headings among them: the engine reads 256 tokens of a text
 _WORD = re.compile(r"\w+")
@@ -73,11 +74,12 @@ def _vector_text(title: str, heading: str, said: str) -> str:
 
 
 class Index:
-    """`embed(texts)` -> (unit vectors, the model's id), raising while the engine cannot; None: words only. `busy()`: why the engine is not free for the passages' vectors now, or None."""
+    """`embed(texts, passages=False)` -> (unit vectors, the model's id), raising while the engine cannot; None: words only. `busy()`: why the engine is not free for the passages' vectors now, or None.
+    `space()`: the id `embed` would name now, or None while that is not known."""
 
-    def __init__(self, store, clock=time.time, embed=None, busy=lambda: None):
+    def __init__(self, store, clock=time.time, embed=None, busy=lambda: None, space=lambda: None):
         self.store, self.clock, self.path = store, clock, store.root / "index.sqlite"
-        self.embed, self.busy = embed, busy
+        self.embed, self.busy, self.space = embed, busy, space
         self.lock = threading.RLock()                   # one writer at a time
         self.wake, self.closed, self.asked = threading.Event(), threading.Event(), deque()
         self.building: str | None = None
@@ -135,31 +137,37 @@ class Index:
                     self.building = None
 
     def vectorize(self) -> bool:
-        """Gives passages their vectors, one a call, until something else wants the engine; whether some still lack one."""
+        """Gives passages their vectors, GROUP a call, until something else wants the engine; whether some still lack one."""
+        many = GROUP
         while self.embed is not None and not self.closed.is_set() and not self.wake.is_set():
+            self.model = self.space() or self.model     # (another layer or model since: all are made anew)
             with closing(self._db()) as db:
-                row = db.execute("SELECT * FROM passages WHERE vec NOT IN (SELECT key FROM vectors WHERE model = ?) LIMIT 1", (self.model or "",)).fetchone()
-            if row is None:
+                rows = db.execute("SELECT * FROM passages WHERE vec NOT IN (SELECT key FROM vectors WHERE model = ?) LIMIT ?", (self.model or "", many)).fetchall()
+            rows = list({r["vec"]: r for r in rows}.values())          # (the same text on two pages has one vector)
+            if not rows:
                 return False
             if self.busy():
                 return True
             try:
-                said = row["lead"] + self.store.text(row["source"], row["sha"])[row["start"]:row["stop"]]
-                (v,), model = self.embed([_vector_text(row["title"], row["heading"], said)])
-                v = _packed(v)
+                said = [r["lead"] + self.store.text(r["source"], r["sha"])[r["start"]:r["stop"]] for r in rows]
+                got, model = self.embed([_vector_text(r["title"], r["heading"], s) for r, s in zip(rows, said)], passages=True)
+                got = [_packed(v) for v in got]
             except KeyError:                            # the page changed just now
                 self.wake.set()
                 return True
-            except ValueError as exc:                   # this text cannot have one: it is found by its words
-                v, model = None, self.model or ""
-                print(f"[server] knowledge: {row['source']}: no vector for a passage: {str(exc)[:120]}", flush=True)
+            except ValueError as exc:
+                if len(rows) > 1:                       # one of them: each by itself
+                    many = 1
+                    continue
+                got, model = [None], self.model or ""   # this text cannot have one: it is found by its words
+                print(f"[server] knowledge: {rows[0]['source']}: no vector for a passage: {str(exc)[:120]}", flush=True)
             except Exception as exc:                    # noqa: BLE001 - the engine went away
                 print(f"[server] knowledge: vectors wait: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
                 self.wake.wait(RETRY_S)
                 return True
-            self.model = model
+            self.model, many = model, min(GROUP, 2 * many)
             with self.lock, closing(self._db()) as db, db:
-                db.execute("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)", (row["vec"], model, v))
+                db.executemany("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)", [(r["vec"], model, v) for r, v in zip(rows, got)])
         return self.embed is not None
 
     def build(self, ident: str) -> None:

@@ -32,8 +32,20 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
   the passage before. A section under 250 characters goes with the next. A passage is a stretch of the page: the index keeps where it begins and ends, and the text stays the store's.
 - `index.py` keeps `index.sqlite` beside `knowledge.sqlite`: the places, the words (FTS5 without the text), the vectors, and what the web guard said. It is made from the store alone, so it may be deleted. Its own thread brings every source to its newest version, those from before the
   index too; a page whose text, title, link and date are the same is left alone. A passage's `id` is `<source>:<hash of page and text>`. Its date is the one in the nearest heading, else in the title, the file name or the first 400 characters, else the site's own; unknown is null.
-- Vectors come from the engine's embed command as the notes have theirs (`Service.notes_embed`), one passage a call and about half a second each, over title, headings and the first 1,000 characters (the engine reads 256 tokens). They are made only while the engine is awake and has had no
-  request for 5 s, with no training, dream, GPU window or quiet file (`KnowledgeCenter._engine_busy`), asked before each call; a sleeping model is never woken for it. They are kept by their text, so a restart or a moved passage makes none anew. Until a passage has one, and with an engine
+- Vectors come from the engine's embed command (`Service.notes_embed`), `GROUP` passages a call, after layer `VECTOR_LAYER` (16; the notes keep 32, in a store of their own), over title, headings and the first 1,000 characters (the engine reads 256 tokens). They are made only while the engine is awake and has had no
+  request for 5 s, with no training, dream, GPU window or quiet file (`KnowledgeCenter._engine_busy`), asked before each call; a sleeping model is never woken for it. They are kept by their text, so a restart or a moved passage makes none anew. Each has the id of its model, layer and pool (`Service.embed_space`): when that is another one (a new pack, another `VECTOR_LAYER`), all are made anew by themselves, and until
+  then a passage is found by its words. A request that comes during a call waits for its end, which is why a group is not larger.
+  Passages are read in performance mode (experts on no card from their 2-bit copies), questions in quality and in calls of at most 256 tokens; the id does not tell the two apart. Measured on 26 December 2026, 318 passages of real sources and 60 questions, layer 16:
+
+  | together | quality, ms a passage | quality, ms a call | performance, ms a passage | performance, ms a call |
+  |---|---|---|---|---|
+  | 1 | 318 | 301 | 236 | 236 |
+  | 4 | 143 | 576 | 114 | 457 |
+  | 8 | 112 | 903 (most 999) | 82 | 656 (most 736) |
+  | 16 | 79 | 1261 | 72 | 1147 |
+
+  (8: all 318 passages; the others 16 to 48.) The right passage among the first 1/5/10 of the search's mix: 17/34/37 of 40 English and 0/8/15 of 20 Vietnamese questions with 8 in performance mode, 17/33/36 and 0/8/15 with each alone in quality: no loss, and one hit
+  more is no gain on so few. A vector in a group is the one made alone (cosine 0.999 or more); in performance mode it is a little another (median 0.995, least 0.983). Layer 32 found as much as 16 in an earlier run, layer 8 lost most of the Vietnamese. Until a passage has one, and with an engine
   without slots, it is found by its words.
 - A search takes the 50 best by words and the 50 nearest by vector and adds the scores as the notes do (`notes.fuse`, `MEANING` = 0.3 of it the vectors'). The same text on two pages is given once. The vectors are for a question in another language than the documents,
   or in other words; with 0.3 nothing is lost that the words find, and a new source without vectors is found beside those that have them.
