@@ -70,6 +70,12 @@ class ExpertModes(unittest.TestCase):
         self.assertEqual(flags.experts_key({"_experts": "keep256:128:512", "adaptive_k": 14}), " expkeep=256:128:512 adaptk=14")
         self.assertEqual(flags.experts_key({"adaptive_k": 0}), "")
 
+    def test_what_a_slot_shows_is_what_the_engine_said(self):
+        expert_modes.LIBRARY = self.lib
+        for mode, said, kept in (("auto-256", None, 256), ("auto-256", "256:0.00", 256), ("auto-256", "512:0.00", 512), ("auto-256", "0:7.10", 256),
+                                 ("auto-256-512", None, 256), ("auto-256-512", "384:0.00", 384), ("auto-256-512", "512:0.00", 512)):
+            self.assertEqual(expert_modes.shown(mode, None, said)["kept"], kept, (mode, said))      # 512: nothing was known of the prompt, all experts
+
     def test_a_list_for_the_reply_only(self):
         self.assertEqual([flags.experts_key({"_experts": "ab", "expert_reads": v}) for v in (None, "list", "full")], [" experts=ab", " experts=ab", " experts=ab expreads=0"])
         self.assertEqual(flags.experts_key({"_experts": "keep256", "expert_reads": "full"}), " expkeep=256")

@@ -293,6 +293,7 @@ private:
     int64_t split_hist_tokens{};
     std::vector<uint32_t> read_hist_;     // the same of every split part of the running read, until its slot's end_prompt
     int64_t read_hist_tokens_{};
+    uint64_t shared_counts_ = 0;          // a bit a slot: rows of its prompt were read together with other prompts, whose picks are in the same counts
     // the penalty-history buffer: one row per verify-window row (`penalty_rows`), each the last `penalty_last_n`
     // tokens that row's pick follows, -1 padded in front.  Allocated once at the cap for the widest window; a
     // request without penalties gets a null buffer and takes the byte-for-byte neutral path (no upload, no buffer

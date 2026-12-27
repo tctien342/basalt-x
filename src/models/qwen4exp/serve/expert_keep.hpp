@@ -24,12 +24,15 @@ public:
 
     /// What the prompt's rows of a conversation picked: `read`, on top of what an earlier request noted for a prefix of `ids`. The last
     /// user turn begins at `turn` (-1: not known); `before`: the part of `read` in front of it. Noted for the requests that go on from here.
-    void add(const int32_t* ids, int64_t n, const Picks& read, int64_t turn, const Picks& before);
+    /// `shared`: rows of it were read together with other prompts, so the counts are of all of them. Without a note of exactly these tokens
+    /// nothing is known of the prompt then, and that is what is noted.
+    void add(const int32_t* ids, int64_t n, const Picks& read, int64_t turn, const Picks& before, bool shared = false);
 
     /// The `keep` best experts of each layer as a table of an expert set, from the counts of `add`'s last call. The last user turn counts
     /// b = max(u / (u + v), u / (u + 32)) of the whole (u: its tokens, v: those before it), or a long system prompt decides alone.
     /// `scores`, if given, takes every expert's score.
     std::vector<uint8_t> choose(int keep, int k, std::vector<float>* scores = nullptr) const;
+    /// 0: nothing is known of the prompt, `choose` would give the prior alone.
     int64_t tokens() const { return before_.tokens + turn_.tokens; }
     int64_t turn_tokens() const { return turn_.tokens; }
 

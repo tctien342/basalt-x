@@ -104,6 +104,44 @@ int main() {
     check(k.tokens() == 29 && k.choose(20, K) == want(none, next, 20), "other tokens, other counts");
     k.add(c.data() + 5, 20, {}, 3, {});
     check(k.tokens() == 0 && k.choose(20, K) == want(none, none, 20), "nothing known: the prior");
+    {   // prompts read together: one count for all of them
+        std::vector<int32_t> s = b;
+        s[6] ^= 1;
+        const Picks both = picks(150), own = picks(99), tail = picks(29);
+        k.add(s.data(), 100, both, 70, {}, true);
+        check(k.tokens() == 0, "read together: nothing is known of the prompt");
+        k.add(s.data(), 100, {}, 70, {});
+        check(k.tokens() == 0, "the same text again, nothing read: still not known");
+        k.add(s.data(), 101, {}, 70, {});
+        check(k.tokens() == 0, "nor of the text with a token more");
+        k.add(s.data(), 130, tail, 100, {});
+        check(k.tokens() == 29 && k.choose(20, K) == want(none, tail, 20), "a next turn has its own rows only");
+        k.add(s.data(), 100, own, -1, {});
+        k.add(s.data(), 100, {}, -1, {});
+        check(k.tokens() == 99 && k.choose(20, K) == want(none, own, 20), "read alone since: its own counts");
+        k.add(s.data(), 101, {}, -1, {});
+        check(k.tokens() == 99, "and those go on with a token more");
+        k.add(s.data(), 100, both, -1, {}, true);
+        check(k.tokens() == 99 && k.choose(20, K) == want(none, own, 20), "read together again: the note of its own stays");
+        k.add(s.data(), 160, both, 130, {}, true);
+        check(k.tokens() == 0, "a later turn read together: the turns before it are not taken for the whole");
+        k.add(s.data(), 160, {}, 130, {});
+        check(k.tokens() == 0, "nor when the same text comes again");
+    }
+    {   // only the last 64 prompts are noted
+        std::vector<int32_t> s = b;
+        s[7] ^= 1;
+        const Picks own = picks(99), other = picks(9);
+        k.add(s.data(), 100, own, -1, {});
+        std::vector<int32_t> o(10);
+        const auto others = [&](int from, int to) { for (int i = from; i < to; ++i) { o[0] = 1000 + i; k.add(o.data(), 10, other, -1, {}); } };
+        others(0, 63);
+        k.add(s.data(), 100, {}, -1, {});
+        check(k.tokens() == 99, "after 63 others it is still known");
+        others(63, 127);
+        k.add(s.data(), 100, {}, -1, {});
+        check(k.tokens() == 0, "after 64 others nothing is known: 0 tokens");
+    }
     {   // a list that follows its reply: one layer of 256 experts, 128 at the start, between 96 and 192
         using basalt::models::qwen4exp::serve::ExpertList;
         std::vector<uint8_t> on(256);

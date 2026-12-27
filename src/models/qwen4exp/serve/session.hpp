@@ -280,6 +280,7 @@ private:
     void use_expert_place(int i);
     bool counts_windows_ = false;          // count_prompt_windows
     ExpertsKept kept_ask_;                 // set_experts_kept
+    float reply_kept_ = 0;                 // experts a layer the reply began with, 0: no list was asked for
     ExpertList list_;                      // the list of a reply whose number moves
     std::vector<float> asked_;             // experts_step's
     int64_t looked_ = -1;                  // the position of its last look, -1: none yet in this reply

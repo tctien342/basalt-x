@@ -117,7 +117,7 @@ def _set_shown(mode: str | None, kept: float) -> dict | None:
         return None
     if (a := auto(mode)) is not None:
         start, least, most = a
-        return {"name": "Auto", "auto": True, "kept": round(kept) if least and kept else start, "of": LIBRARY.experts, **({"least": least, "most": most} if least else {})}
+        return {"name": "Auto", "auto": True, "kept": round(kept) if kept else start, "of": LIBRARY.experts, **({"least": least, "most": most} if least else {})}
     try:
         row = LIBRARY._entry(mode)[3]
     except (KeyError, ValueError, OSError):

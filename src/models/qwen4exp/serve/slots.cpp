@@ -150,6 +150,7 @@ void Engine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
 
 // a request that starts at position 0 finds the slot's state as a new sequence's: zeroed, on every stage
 bool Engine::zero_slot(int b, std::string& e) {
+    shared_counts_ &= ~(uint64_t{1} << b);
     if (!slot_wake(b, e)) return false;
     // the windows' deferred commit lands before the slot is zeroed: a bound slot's, or the main session's without slot sessions
     if ((solo_b_ == b || solo()) && !ver.wait_commit(e)) return false;
@@ -1562,6 +1563,7 @@ bool Engine::multi_read_setup(int b, const basalt::model::PrefillRequest& r, std
         }
         stages[k]->sp.set_segments(rows, on_stage);
     }
+    for (const int s : slots) shared_counts_ |= uint64_t{1} << s;
     return true;
 }
 

@@ -49,8 +49,8 @@ bool ExpertKeep::load(const std::string& path, int64_t layers, int64_t experts, 
     return true;
 }
 
-void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t turn, const Picks& before) {
-    const int64_t tokens = read.tokens;
+void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t turn, const Picks& before, bool shared) {
+    const int64_t tokens = shared ? 0 : read.tokens;
     // the hash of every prefix that a note has, in one pass
     std::vector<int64_t> at;
     for (const Note& x : notes_) if (x.n <= n) at.push_back(x.n);
@@ -70,6 +70,7 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
         if (i == at.end() || *i != x.n || of[(size_t) (i - at.begin())] != x.hash) continue;
         if (x.n - 1 <= from || tokens == 0) { if (best == nullptr || x.n > best->n) best = &x; }
     }
+    if (shared && best != nullptr && best->n != n) best = nullptr;   // (the rows behind it are in no count)
     Picks old_before, old_turn;
     if (best != nullptr) {
         // the turn began in what is noted already: it goes on; else all of that is before it
@@ -88,7 +89,7 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
         }
         put(turn_, rest);
     }
-    if (this->tokens() == 0) return;
+    if (this->tokens() == 0 && !shared) return;
     notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& x) { return x.n == n && x.hash == h; }), notes_.end());
     notes_.push_front({n, h, turn, before_, turn_});
     if (notes_.size() > kNotes) notes_.pop_back();
