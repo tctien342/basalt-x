@@ -84,6 +84,8 @@ class Figures(unittest.TestCase):
         self.assertAlmostEqual(got["covered"], 0.9)
         self.assertAlmostEqual(got["above"]["mean"], got["kld"]["mean"])
         self.assertEqual(list(got["kinds"]), ["vi", "en"])
+        texts[0]["alias"][1] = row(0.01)
+        self.assertAlmostEqual(ac.compare(texts, "alias")["worst"], ac.kl(row(0.6)[1], row(0.01)[1]))       # one bad token is seen beside the mean
 
     def test_the_verdict(self):
         said = lambda above, se, lost=0.0: ac.verdict({"above": {"mean": above, "se": se}, "same": {"mean": 0.98 - lost}, "noise_same": {"mean": 0.98}})     # noqa: E731

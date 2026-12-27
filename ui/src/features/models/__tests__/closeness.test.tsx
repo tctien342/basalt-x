@@ -6,7 +6,7 @@ import { Closeness, speedOf, type CheckState, type PathResult, type Result } fro
 
 const m = (mean: number) => ({ mean, se: 0.001 })
 const figures = { texts: 12, kld: m(0.007), noise: m(0.0024), same: m(0.966), noise_same: m(0.984), nll: m(0.012), noise_nll: m(0) }
-const path = (over: Partial<PathResult> = {}): PathResult => ({ ...figures, kinds: { vi: figures, code: figures, en: figures }, covered: 0.97, tokens: 384, copies: { used: 900, read_used: 0 }, verdict: "small", why: null, ...over })
+const path = (over: Partial<PathResult> = {}): PathResult => ({ ...figures, kinds: { vi: figures, code: figures, en: figures }, covered: 0.97, worst: 0.31, tokens: 240, copies: { used: 900, read_used: 0 }, verdict: "small", why: null, ...over })
 const result = (over: Partial<Result> = {}, both: Partial<PathResult> = {}): Result => ({ paths: { writing: path(both), alias: path(both) }, asked: { missed_q2: "all" }, settings: { missed_q2: "all", expert_mode: "full" }, at: Date.now() / 1000 - 60, seconds: 58, upper: false, outdated: false, ...over })
 const state = (over: Partial<CheckState> = {}): CheckState => ({ available: true, running: null, failed: null, results: {}, ...over })
 const server = { now: state(), start: mock(async (_: string, __: unknown): Promise<unknown> => ({})), cancel: mock(async (): Promise<unknown> => ({})) }
@@ -49,6 +49,7 @@ test("the noise stands beside the result, which is out of date once a setting ch
   expect((await screen.findAllByText("Small")).length).toBe(3)
   expect(screen.getByRole("row", { name: /Vietnamese/ }).textContent).toContain("0.0070 ± 0.00100.002496.6%98.4%+0.012")
   expect(screen.getByRole("row", { name: /Reading alone/ }).textContent).toContain("As the full model")
+  expect(screen.getByText(/worst single token it is 0\.31/)).toBeTruthy()
   expect(screen.queryByText("Out of date")).toBeNull()
   rerender(<Closeness name="fast" defaults={{ missed_q2: "all", adaptive_k: 12 }} />)
   expect(screen.getByText("Out of date")).toBeTruthy()

@@ -18,7 +18,7 @@ interface Mean { mean: number; se: number | null }
 interface Figures { texts: number; kld: Mean; noise: Mean; same: Mean; noise_same: Mean; nll: Mean; noise_nll: Mean }
 type PathId = "reading" | "writing" | "alias"
 /** One path of the alias against the original. `why`: what keeps it from a verdict. */
-export interface PathResult extends Figures { kinds: Record<string, Figures>; covered: number; tokens: number; copies: { used: number; read_used: number } | null; verdict: "noise" | "small" | "large" | "unclear" | null; why: string | null }
+export interface PathResult extends Figures { kinds: Record<string, Figures>; covered: number; worst: number; tokens: number; copies: { used: number; read_used: number } | null; verdict: "noise" | "small" | "large" | "unclear" | null; why: string | null }
 /** `paths`: a path that runs as the original does is left out. */
 export interface Result { paths: { alias: PathResult } & Partial<Record<PathId, PathResult>>; asked: Defaults; settings: Defaults; at: number; seconds: number; upper: boolean; outdated: boolean }
 export interface CheckState {
@@ -124,7 +124,7 @@ export function Closeness({ name, defaults, disabled }: { /** The saved alias; "
         </p>
         <Table paths={result.paths} />
         <p className="num text-sm text-pretty text-fg-3">
-          {int(alias.tokens)} tokens of {alias.texts} texts, {ago(result.at)}, in {int(result.seconds)} s. Noise is the full model against itself in the same run. The divergence is a lower bound: the likeliest tokens of each place, {pct(alias.covered)} of the probability, are compared one by one and all others as one.
+          {int(alias.tokens)} tokens of {alias.texts} texts, {ago(result.at)}, in {int(result.seconds)} s. Noise is the full model against itself in the same run. The divergence is a lower bound: the likeliest tokens of each place, {pct(alias.covered)} of the probability, are compared one by one and all others as one. At the worst single token it is {alias.worst.toFixed(2)}.
           {result.upper ? " Drafted tokens only was measured as All tokens, so the real distance is smaller." : ""}
           {keepBounds(String(result.settings.expert_mode)) ? " The moving list stayed at its first size; in a long reply it can grow." : ""}
           {alias.copies ? ` 2-bit copies used: ${int(alias.copies.read_used)} while reading, ${int(alias.copies.used)} while writing.` : ""}

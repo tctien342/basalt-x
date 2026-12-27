@@ -56,7 +56,7 @@ KINDS = {"vi": "vietnamese", "code": "code", "en": "knowledge"}         # kind o
 PATHS = ("reading", "writing", "alias")
 COUNTED = {"writing": ("missed_q2", "off", "used"), "reading": ("prompt_mode", "quality", "read_used")}      # what a path's copies hang on, and the engine's count of them
 LANES = 3                       # side by side, as many as serve/background.py lets the server's own calls run
-PER_KIND, SKIP, SCORED = 4, 16, 32          # texts of a kind; tokens of the answer read before the first scored one; scored tokens a text
+PER_KIND, SKIP, SCORED = 4, 16, 20          # texts of a kind; tokens of the answer read before the first scored one; scored tokens a text (a step took 0.08 to 0.09 s, a first request 1.7 s on 2026-12-27)
 MAX_PROMPT = 320                # tokens: longer prompts take the time and add no scored token
 COUNTS = ("missed", "used", "read_missed", "read_used")
 COUNT_S = 3.0                   # the engine's counters follow a request's end by up to half a second
@@ -102,14 +102,15 @@ def _mean(values: list[float]) -> dict:
 
 def compare(texts: list[dict], path: str) -> dict:
     """`texts`: [{kind, target: [id], original | again | <path>: [(likeliest id, {id: logprob})]}] -> the figures, over all and by kind.
-    `nll`: how much worse (above 0) the path expects the given text."""
+    `nll`: how much worse (above 0) the path expects the given text; `worst`: the distance at the worst single token."""
     rows = []
     for t in texts:
         a, b, x = t["original"], t["again"], t[path]
         each = list(zip(t["target"], a, b, x))
+        far = [(kl(o[1], s[1]) + kl(o2[1], s[1])) / 2 for _, o, o2, s in each]
         rows.append({
             "kind": t["kind"],
-            "kld": statistics.fmean((kl(o[1], s[1]) + kl(o2[1], s[1])) / 2 for _, o, o2, s in each),
+            "kld": statistics.fmean(far), "worst": max(far),
             "noise": statistics.fmean((kl(o[1], o2[1]) + kl(o2[1], o[1])) / 2 for _, o, o2, _ in each),
             "same": statistics.fmean(((o[0] == s[0]) + (o2[0] == s[0])) / 2 for _, o, o2, s in each),
             "noise_same": statistics.fmean(float(o[0] == o2[0]) for _, o, o2, _ in each),
@@ -121,7 +122,7 @@ def compare(texts: list[dict], path: str) -> dict:
     def of(some: list[dict]) -> dict:
         return {"texts": len(some), **{k: _mean([r[k] for r in some]) for k in ("kld", "noise", "same", "noise_same", "nll", "noise_nll")},
                 "above": _mean([r["kld"] - r["noise"] for r in some])}
-    return {**of(rows), "covered": statistics.fmean(r["covered"] for r in rows), "tokens": sum(len(t["target"]) for t in texts),
+    return {**of(rows), "covered": statistics.fmean(r["covered"] for r in rows), "worst": max(r["worst"] for r in rows), "tokens": sum(len(t["target"]) for t in texts),
             "kinds": {k: of(some) for k in KINDS if (some := [r for r in rows if r["kind"] == k])}}
 
 
