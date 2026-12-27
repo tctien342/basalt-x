@@ -818,7 +818,7 @@ int run_conversation_cache_test() {
                           "a prompt read from copies serves only requests that read so, whatever their mode");
         ConversationCache modes(1 << 20, 8);
         const std::vector<int32_t> next{1, 2, 3, 4};
-        const auto park = [&](int mode) { auto s = image({1, 2, 3}); s.wtag = mode_tag(0, mode); return modes.put(std::move(s)); };
+        const auto park = [&](int mode) { auto s = image({1, 2, 3}, 1); s.wtag = mode_tag(0, mode); return modes.put(std::move(s)); };
         check(park(2) && modes.best(next, {}, true, mode_tag(0, 2)).tokens == 3, "a performance conversation goes on in performance");
         check(modes.best(next, {}, true, mode_tag(0, 1)).tokens == 0 && modes.best(next, {}, true).tokens == 0,
               "... and in no better mode");

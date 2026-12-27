@@ -944,9 +944,9 @@ int run_prompt_parts_test() {
 
         kept.clear();
         std::vector<Ck> many{ck(10, R), ck(20, T), ck(30, T), ck(40, T), ck(50, T), ck(60, T)};
-        select_slot_checkpoints(many, std::vector<int32_t>(70, 1), same, kept, -1, -1, 5);
-        check(lens(kept) == L({10, 30, 40, 50, 60}) && lens(many) == L({20}),
-              "slot_limit keeps the root and the latest turn ends up to that limit");
+        select_slot_checkpoints(many, std::vector<int32_t>(70, 1), same, kept, -1, -1, 3);
+        check(lens(kept) == L({10, 50, 60}) && lens(many) == L({20, 30, 40}),
+              "a limit below 4 keeps the root and the latest turn ends up to it (from 4 on: chain_victim)");
     }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     // near-tail stops of a long read: a turn boundary 8K and 32K back, else the plain position on the chunk grid
