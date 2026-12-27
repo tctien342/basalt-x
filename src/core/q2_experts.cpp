@@ -61,31 +61,36 @@ void gu_rows(const NativeFmt& f, const uint8_t* blob, const float* x, int nt, in
 }
 }  // namespace
 
-// The three ranges of an expert through unbuffered reads: nothing of the file stays in the file cache.
+// The three ranges of each expert through unbuffered reads: nothing of the file stays in the file cache.
 class ExpertReader {
 public:
+    static constexpr int kExperts = 8;   ///< read at once: an SSD gives a few reads in flight a third of its speed
+    struct Part { uint64_t at; size_t bytes; uint8_t* to; };
     ~ExpertReader() { if (buf_ != nullptr) basalt::platform::DirectFile::free_aligned(buf_); }
     bool open(const std::string& path, size_t part, std::string& err) {
         room_ = (part + 2 * kPage - 1) / kPage * kPage;
-        buf_ = (uint8_t*) basalt::platform::DirectFile::alloc_aligned(3 * room_);
+        buf_ = (uint8_t*) basalt::platform::DirectFile::alloc_aligned(3 * kExperts * room_);
         if (buf_ == nullptr) { err = "no memory for the reads"; return false; }
-        return file_.open(path, err, 3);
+        return file_.open(path, err, 3 * kExperts);
     }
-    bool read(const uint64_t (&at)[3], const size_t (&bytes)[3], uint8_t* const (&to)[3], std::string& err) {
-        for (int p = 0; p < 3; ++p) {
-            const uint64_t lo = at[p] / kPage * kPage, hi = (at[p] + bytes[p] + kPage - 1) / kPage * kPage;
-            if (!file_.submit(lo, buf_ + (size_t) p * room_, (uint32_t) (hi - lo), (uint64_t) p, err)) return false;
+    /// At most 3 x kExperts parts.  Every read that was queued has ended when it returns.
+    bool read(const std::vector<Part>& parts, std::string& err) {
+        int left = 0;
+        for (const Part& p : parts) {
+            const uint64_t lo = p.at / kPage * kPage, hi = (p.at + p.bytes + kPage - 1) / kPage * kPage;
+            if (!file_.submit(lo, buf_ + (size_t) left * room_, (uint32_t) (hi - lo), (uint64_t) left, err)) break;
+            ++left;
         }
-        for (int left = 3; left > 0;) {
-            basalt::platform::Completion c[3];
-            const int n = file_.wait(c, 3, -1);
+        while (left > 0) {
+            basalt::platform::Completion c[8];
+            const int n = file_.wait(c, 8, -1);
             for (int i = 0; i < n; ++i) {
-                if (c[i].tag > 2) continue;
+                if (c[i].tag >= parts.size()) continue;
                 --left;
-                const int p = (int) c[i].tag;
-                const uint64_t skip = at[p] % kPage;
-                if (!c[i].ok || c[i].bytes < skip + bytes[p]) { if (err.empty()) err = c[i].ok ? "the file ends early" : basalt::platform::os_error_text(c[i].os_error); continue; }
-                std::memcpy(to[p], buf_ + (size_t) p * room_ + skip, bytes[p]);
+                const Part& p = parts[(size_t) c[i].tag];
+                const uint64_t skip = p.at % kPage;
+                if (!c[i].ok || c[i].bytes < skip + p.bytes) { if (err.empty()) err = c[i].ok ? "the file ends early" : basalt::platform::os_error_text(c[i].os_error); continue; }
+                std::memcpy(p.to, buf_ + (size_t) c[i].tag * room_ + skip, p.bytes);
             }
         }
         return err.empty();
@@ -138,12 +143,20 @@ bool Q2Experts::read_layout(const std::string& path, std::string& err) {
     return got > 0;
 }
 
-bool Q2Experts::read_expert(ExpertReader& in, int32_t key, uint8_t* slot, std::string& err) const {
-    const int64_t l = key / n_expert_, e = key % n_expert_;
-    const NativeFmt& f = fmt_[(size_t) l];
-    const size_t gu = f.gu_row * (size_t) f.n_ff, down = f.d_row * (size_t) f.n_embd;
-    const uint64_t* const a = &at_[(size_t) l * 3];
-    return in.read({a[0] + (uint64_t) e * gu, a[1] + (uint64_t) e * gu, a[2] + (uint64_t) e * down}, {gu, gu, down}, {slot, slot + f.up_off, slot + f.down_off}, err);
+bool Q2Experts::read_experts(ExpertReader& in, const Load* loads, int n, uint8_t* base, std::string& err) const {
+    std::vector<ExpertReader::Part> parts;
+    for (int i = 0; i < n; ++i) {
+        const int64_t l = loads[i].key / n_expert_;
+        const uint64_t e = (uint64_t) (loads[i].key % n_expert_);
+        const NativeFmt& f = fmt_[(size_t) l];
+        const size_t gu = f.gu_row * (size_t) f.n_ff, down = f.d_row * (size_t) f.n_embd;
+        const uint64_t* const a = &at_[(size_t) l * 3];
+        uint8_t* const to = base + (size_t) loads[i].slot * slot_bytes_;
+        parts.push_back({a[0] + e * gu, gu, to});
+        parts.push_back({a[1] + e * gu, gu, to + f.up_off});
+        parts.push_back({a[2] + e * down, down, to + f.down_off});
+    }
+    return in.read(parts, err);
 }
 
 // A few copies against every expert of their layer in the pack: the same rows on the same inputs must agree best with the expert of the same number.
@@ -166,7 +179,8 @@ bool Q2Experts::same_model(ExpertSource& pack, std::string& err) const {
         }
         for (int i = 0; i < kEach; ++i) {
             const int64_t e = (int64_t) (rng() % (uint64_t) n_expert_);
-            if (!read_expert(in, (int32_t) (l * n_expert_ + e), slot, err)) return false;
+            const Load one{0, (int32_t) (l * n_expert_ + e)};
+            if (!read_experts(in, &one, 1, slot, err)) return false;
             std::vector<float> mine;
             gu_rows(fmt_[(size_t) l], slot, x.data(), kInputs, kRows, mine);
             int64_t best = -1;
@@ -572,10 +586,10 @@ void Q2Experts::run(const std::string& path) {
             nudged_ = false;
             continue;
         }
-        for (size_t i = 0; ok && i < loads.size(); ++i) {
-            uint8_t* const to = base_ + (size_t) loads[i].slot * slot_bytes_;
-            if (loads[i].from >= 0) std::memcpy(to, base_ + (size_t) loads[i].from * slot_bytes_, slot_bytes_);
-            else if ((ok = read_expert(in, loads[i].key, to, err))) loading_.fetch_sub(1, std::memory_order_relaxed);
+        for (size_t i = 0, n; ok && i < loads.size(); i += n) {   // (a round reads, or it moves copies)
+            n = loads[i].from >= 0 ? 1 : std::min<size_t>(ExpertReader::kExperts, loads.size() - i);
+            if (loads[i].from >= 0) std::memcpy(base_ + (size_t) loads[i].slot * slot_bytes_, base_ + (size_t) loads[i].from * slot_bytes_, slot_bytes_);
+            else if ((ok = read_experts(in, &loads[i], (int) n, base_, err))) loading_.fetch_sub(n, std::memory_order_relaxed);
             if (std::lock_guard<std::mutex> q(m_); quit_) return;
         }
         if (!ok) { fail_ = "reading " + path + ": " + err; state_.store(kFailed, std::memory_order_release); settle_at_rest(); std::lock_guard<std::mutex> l(m_); ended_ = true; moving_ = false; return; }

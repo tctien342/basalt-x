@@ -103,7 +103,7 @@ private:
 
     bool read_layout(const std::string& path, std::string& err);
     bool same_model(ExpertSource& pack, std::string& err) const;
-    bool read_expert(class ExpertReader& in, int32_t key, uint8_t* slot, std::string& err) const;
+    bool read_experts(class ExpertReader& in, const Load* loads, int n, uint8_t* base, std::string& err) const;   // each to its place from `base`
     static void add(std::atomic<uint64_t>& to, uint64_t n) { to.fetch_add(n, std::memory_order_relaxed); }
     int64_t slots_for(double gib) const;
     double worth(int32_t key) const { return heat_[(size_t) key] * saves_[(size_t) (key / n_expert_)]; }   // which copies stand here: the wants times the time each saves
