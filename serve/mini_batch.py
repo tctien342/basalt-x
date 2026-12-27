@@ -893,6 +893,11 @@ QWEN_TURNS = Turns("<|im_end|>\n<|im_start|>user\n<tool_response>\n",
                    "\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n", "\n</think>\n\n")
 
 
+# Mistral 5 (serve/models/mistral5.py): a call ends the assistant's turn with `</s>`, a result is `[TOOL_RESULTS]x[/TOOL_RESULTS]`,
+# and the next reply opens its thinking with `[THINK]`, which the server writes for it
+MISTRAL5_TURNS = Turns("</s>[TOOL_RESULTS]", "[/TOOL_RESULTS][THINK]", "[/THINK]")
+
+
 def result_ids(tok, results, reasoning: bool, final: bool = False, left=None, turns: Turns = QWEN4_TURNS,
                think_close: str = "</think>", pictures: list[int] = ()) -> list[int]:
     """The tokens that follow the model's `</tool_call>`: the end of its turn (closing its thinking first, with the

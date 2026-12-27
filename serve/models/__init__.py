@@ -52,6 +52,8 @@ class Dialect:
     own_xhigh = False                       # the template's xhigh is a level of its own (else a client's xhigh is max)
     own_part_before = ""                    # the template's text the server's own part of the prompt goes before (its tool comes right after it); "": the old order
     mini_turns = None                       # serve.mini_batch.Turns: the text around a tool result; None: no private helper tools
+    call_open = "<tool_call>"               # the token that opens a call, also a private one (banned once the server closed the thinking)
+    call_close = "</tool_call>"             # the token that closes a call ("": none)
     loop_guard = False                      # the engine watches a reply for repeats: the thinking closes with one token, a call opens with <tool_call>
     max_thinking = False                    # max effort thinks with the engine's wide expert count (`think_wide`) and keeps answer room
     late_system = False                     # a system message after the first keeps its role (else it is sent as the user's)
