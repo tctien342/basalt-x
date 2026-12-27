@@ -65,6 +65,9 @@ int model(Context& context) {
             basalt::kernels::rope_profiles_enable();
         }
     }
+    basalt::adapter::Bank adapters;
+    if (const int code = read_adapters(o, *context.split_same, context.tp != nullptr && context.tp->active, *context.multi_gpu, g, adapters)) return code;
+    if (g.adapters != nullptr) context.adapters = &adapters;
     basalt::core::LoadPlan reads;
     std::vector<std::function<bool(std::string&)>> after;
     basalt::core::Loader loader(8, basalt::core::Loader::kHostReaders);

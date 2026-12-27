@@ -1,9 +1,9 @@
 // src/kernels/cpu/iq_avx2_rows.inc - the i-quant expert rows in 256-bit lanes, several tokens at once.
 //
-// Included by iq_avx2.cpp and iq_avx2_bmi2.cpp (BASALT_IQ_VNNI 0: `madd` and `add`) and iq_avx2_vnni.cpp (BASALT_IQ_VNNI 1:
-// the AVX-VNNI instruction that does both), which name the exported functions through BASALT_IQ_EXPORT.  BASALT_IQ_BMI2 1
-// builds the IQ3_S and IQ2_S grid indices with `pdep`; the build without it keeps the scalar index arithmetic, since `pdep`
-// is slow on some AVX2 CPUs.
+// Included by iq_avx2.cpp (BASALT_IQ_VNNI 0, BASALT_IQ_BMI2 0: `madd` and `add`), iq_avx2_bmi2.cpp (VNNI 0, BMI2 1) and
+// iq_avx2_vnni.cpp (VNNI 1, BMI2 1: the AVX-VNNI instruction that does both), which name the exported functions through
+// BASALT_IQ_EXPORT.  BASALT_IQ_BMI2 1 builds the IQ3_S and IQ2_S grid indices with `pdep`; the build without it keeps the
+// scalar index arithmetic, since `pdep` is slow on some AVX2 CPUs.
 // The AVX-512 kernels' (iq_avx512.cpp) multi-token scheme on the CPUs without AVX-512: each 32-value chunk is decoded once - grid lookups, one sign vector,
 // one scale vector - and every token of the verify window applies them with a load, a `sign`, a `maddubs`,
 // a `madd` and an `add`.  ggml-cpu's own AVX2 dot products for these formats are single-token: every token
@@ -513,7 +513,7 @@ inline void row_dot_any(const uint8_t* row, int nblocks, const block_q8_K* const
 
 // Gathered grid rows pay on Intel performance cores and lose on efficient ones (core type 0x20 in CPUID leaf 0x1a) and on
 // other vendors' cores: a hybrid part reads the calling thread's core type again every 64 calls, as the OS may move it.
-// The base build never gathers.  The BMI2 build (Broadwell) takes mode 1 for IQ3_S and for IQ3_XXS (row_dot_iq3xxs_block);
+// The base build never gathers.  The BMI2 build takes mode 1 on Broadwell for IQ3_S and for IQ3_XXS (row_dot_iq3xxs_block);
 // IQ2_S is faster with four loads by `pdep` indices.
 inline bool core_gathers_fast() {
     unsigned r[4] = {0, 0, 0, 0};
@@ -547,7 +547,7 @@ inline bool gather_here() {
 
 inline int rows_mode(int type) {
 #if BASALT_IQ_BMI2 && !BASALT_IQ_VNNI
-    return type == 21 || type == 18 ? 1 : 0;
+    return (type == 21 || type == 18) && cpu_broadwell_ok() ? 1 : 0;
 #else
     (void) type;
     return gather_here() ? 1 : 0;

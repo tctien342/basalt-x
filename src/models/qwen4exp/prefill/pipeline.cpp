@@ -26,7 +26,7 @@ int64_t Prefill::release_hand_off() {
 
 bool Prefill::reserve_hand_off(int64_t rows, std::string& err) {
     Impl& m = *impl_;
-    if (m.hand[0] != nullptr && m.hand[1] != nullptr && m.hand_rows >= rows) return true;
+    if (m.hand[0] != nullptr && m.hand[1] != nullptr && m.hand_rows >= rows && m.hand_row_bytes >= (size_t) D * 4) return true;
     (void) release_hand_off();
     for (int b = 0; b < 2; ++b)
         if (core::host_alloc((void**) &m.hand[b], (size_t) rows * D * 4, cudaHostAllocPortable) != cudaSuccess) {
@@ -35,6 +35,7 @@ bool Prefill::reserve_hand_off(int64_t rows, std::string& err) {
             return false;
         }
     m.hand_rows = rows;
+    m.hand_row_bytes = (size_t) D * 4;
     return true;
 }
 

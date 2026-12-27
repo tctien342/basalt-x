@@ -36,6 +36,7 @@ class EngineRun:
         self.lines: queue.Queue = queue.Queue()
         self.prompt_q: queue.Queue = queue.Queue()      # the engine's answers to held prompts
         self.trace_q: queue.Queue = queue.Queue()       # the flight recorder's TRACE answers, never a reply line
+        self.cache_pending = False                     # a timed-out clear still owes one reply on this run
         self.cache_q: queue.Queue = queue.Queue()       # the CACHE CLEAR answers, never a reply line
         self.lora_q: queue.Queue = queue.Queue()        # the LORA command answers, never a reply line
         self.unknown: set[str] = set()                  # LORA or PLEPACK, once this engine did not know the word
@@ -45,6 +46,7 @@ class EngineRun:
         # that read it. The time is there for a reader that held a request's status across the record: a thread's ident
         # comes back for a later request, and the time is what tells the two apart.
         self.dispatch: dict[int, tuple[str, int | None, float]] = {}
+        self.on_left = None                             # called with the engine's answers to LEFT
         self.slot_ends = 0                              # BDONE lines so far: a request that got BWAIT waits for the next
         self.batch_progress = 0.0                       # batch replies can advance while a slot or admission waits
 
@@ -139,6 +141,11 @@ class EngineRun:
                 if line.startswith(('{"settings"', '{"layers"', "OK ", "ERR SET:", "PEER ", "ERR PEER:")):   # a SET, EXPERTS, PROFILE or PEER answer; never a reply line
                     set_q.put(line)
                     continue
+                if line.startswith("ERR engine_exit: "):
+                    # The child is exiting, but its teardown can outlast an immediate retry.
+                    # Publish EOF to every queue only after this run is marked ended.
+                    self.silent_note = line.removeprefix("ERR engine_exit: ").strip() or "the engine is exiting"
+                    break
                 if line.startswith(FATAL_PREFIXES):         # before batch routing
                     self.silent_note = "unrecoverable verification failure: " + line[4:].strip()
                     self.ended = True
@@ -147,7 +154,11 @@ class EngineRun:
                     except OSError:
                         pass
                     break                                   # publish EOF, never the trailing DONE
-                if line.startswith("PROMPT "):              # the answer to a held prompt, for whoever sent it
+                if line.startswith("LEFT "):                # what the engine holds of a waiting prompt
+                    if self.on_left is not None:
+                        self.on_left(line)
+                    continue
+                if line.startswith(("PROMPT ", "PHEAD ")):  # input-thread answers, for whoever sent them
                     prompt_q.put(line)
                     continue
                 if line.startswith("WAIT "):                # bounded heartbeat: the scheduler waits for room, not hung
@@ -182,3 +193,5 @@ class EngineRun:
             set_q.put(None)
             for q in slot_q:
                 q.put(None)
+            with slot_cv:
+                slot_cv.notify_all()

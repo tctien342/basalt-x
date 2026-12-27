@@ -34,7 +34,7 @@ int64_t met(const ConversationStore& st, const std::vector<int32_t>& ids, uint32
 
 size_t live_ids(const ConversationStore& st, uint32_t cvec) {
     size_t n = 0;
-    st.each_live_ids(cvec, [&n](const std::vector<int32_t>&) { ++n; });
+    st.each_live(cvec, [&n](const std::vector<int32_t>&, const auto&) { ++n; });
     return n;
 }
 

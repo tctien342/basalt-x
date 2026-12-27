@@ -37,7 +37,7 @@ bool Verifier::WindowRecorder::run() {
     if (!inputs()) return false;
     fuse_head_gr = (b_ == g.n_layers) &&
                    ((v_.head_ != nullptr && v_.head_->loaded()) || v_.tp_head_w_ != nullptr) &&
-                   !cvec().covers(g.n_layers - 1);
+                   !cvec().covers(g.n_layers - 1) && !steered(g.n_layers - 1);
     if (pc_ != nullptr && !loop_before(a_)) return false;
     if (!pre(a_)) return false;
     for (int64_t l = a_; l < b_; ++l) {

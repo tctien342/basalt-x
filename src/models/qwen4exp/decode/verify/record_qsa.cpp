@@ -27,6 +27,7 @@ using namespace verify_detail;
 
 bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) {
     using namespace basalt::kernels;
+    using basalt::models::qwen4exp::Proj;
     const int n = T;
     float* xm = v_.mixed_;
     // ======================= QSA =======================
@@ -109,7 +110,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     namespace lk = basalt::models::qwen4exp::lora;
     // the query projection's query rows first; its gate rows, which only the merge reads, beside the selection and the
     // attention chunks
-    const bool qhalf = qsaf_wide && !v_.batch_rec_ && N == 2560 &&
+    const bool qhalf = qsaf_wide && !v_.batch_rec_ && !touched(l, Proj::Q) && N == 2560 &&
                        qsa_qproj_half_supported(wq->native_type, wq->native_data, (int) N, (int) (NH * 2 * HD), n);
     // The selection on a branch of its own: both indexer projections in one launch (they read the hc read's output),
     // both posts' indexer halves in one, then the scores and the top-k, each launch after its predecessor. A batch
@@ -163,12 +164,14 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             PdlScope pz(pdl, true);
             dense_proj(32, wv->native_type, wv->native_data, v_.xq_, v_.vcur_, (int) N, (int) (NKV * HD),
                        n, v_.qs_[1]);
+            adapt(l, {{Proj::V, v_.vcur_, NKV * HD}}, xm, N, kAdV, v_.qs_[1]);
         }
         cudaEventRecord(v_.qev_[1], v_.qs_[1]);
         {
             PdlScope pz(pdl, true);
             dense_proj(32, wk->native_type, wk->native_data, v_.xq_, v_.kcur_, (int) N, (int) (NKV * HD),
                        n, v_.qs_[0]);
+            adapt(l, {{Proj::K, v_.kcur_, NKV * HD}}, xm, N, kAdK, v_.qs_[0]);
         }
         cudaStreamWaitEvent(v_.qs_[0], v_.qev_[1], 0);
         p1_save(v_.qs_[0]);
@@ -185,6 +188,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
                                0, cs);
             else
                 dense_proj(8, wq->native_type, wq->native_data, v_.xq_, v_.qfull_, (int) N, (int) (NH * 2 * HD), n, cs);
+            adapt(l, {{Proj::Q, v_.qfull_, NH * 2 * HD}}, xm, N, kAdMain, cs);
         }
         for (int i = 7; i <= 9; ++i) stamp(l, i);
         {
@@ -214,6 +218,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         stamp(l, 7);
         dense_proj(32, wk->native_type, wk->native_data, v_.xq_, v_.kcur_, (int) N, (int) (NKV * HD), n, cs);
         dense_proj(32, wv->native_type, wv->native_data, v_.xq_, v_.vcur_, (int) N, (int) (NKV * HD), n, cs);
+        adapt(l, {{Proj::K, v_.kcur_, NKV * HD}, {Proj::V, v_.vcur_, NKV * HD}}, xm, N, kAdMain, cs);
     }
     v_.lora_pair(lk::kK, v_.kcur_, lk::kV, v_.vcur_, l, xm, n, cs);
     if (fused_pre || fused_q4) {
@@ -266,6 +271,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         dense_proj(8, wq->native_type, wq->native_data, v_.xq_, v_.qfull_, (int) N,
                    (int) (NH * 2 * HD), n, cs);
         v_.lora_layer(lk::kQ, l, xm, nullptr, kLoraInF32, v_.qfull_, n, cs);
+        adapt(l, {{Proj::Q, v_.qfull_, NH * 2 * HD}}, xm, N, kAdMain, cs);
         if ((fused_pre || fused_q4) && (qb || fused_q4))
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) wiq->data, v_.qidx_,
                                       IQ * ID, N, IQ * ID, n, cs);
@@ -399,6 +405,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         ka.tail_restore = false;
         kv_post(ka, cs);
     }
+    adapt(l, {{Proj::O, v_.bo_, N}}, v_.attn32_, NH * HD, kAdMain, cs);
     return true;
 }
 

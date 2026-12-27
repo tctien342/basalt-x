@@ -1,4 +1,5 @@
 // src/program/serve/request_finish.cpp - request complete operations.
+#include "err_line.hpp"
 #include "prompt_parts.hpp"
 #include "request.hpp"
 
@@ -35,6 +36,7 @@ bool Request::leave_in_slot() {
         runtime_.live_ok = solo_book.live_ok;
         runtime_.cvec_cached = solo_book.cvec;
         runtime_.wtag_cached = solo_book.wtag;
+        runtime_.adapter_cached = solo_book.adapter;
         runtime_.checks = std::move(solo_book.checks);
         runtime_.live_keep = solo_book.keep;
         if (solo_moved) {   // its cells went to this request (hold_slot)
@@ -46,6 +48,56 @@ bool Request::leave_in_slot() {
         runtime_.solo_draft_back(!solo_moved);
     }
     return ok;
+}
+
+void Request::restore_decode_only_neutral() {
+    set_adapter(0);
+    decode_adapter_on = false;
+    runtime_.ckd_finish();
+    auto drop_live = [&] {
+        runtime_.live.clear();
+        runtime_.live_imgs.clear();
+        runtime_.live_ok = false;
+        runtime_.adapter_cached = 0;
+        if (runtime_.conversations) runtime_.conversations->limit_reuse(0);
+    };
+    if (runtime_.o.prompt_cache > 0 && neutral_snap.has_value()) {
+        if (checkpoint_mount(*neutral_snap)) {
+            runtime_.live = std::move(neutral_snap->ids);
+            runtime_.live_imgs = std::move(neutral_snap->imgs);
+            runtime_.adapter_cached = 0;
+            runtime_.live_ok = true;
+            runtime_.checks.erase(std::remove_if(runtime_.checks.begin(), runtime_.checks.end(), [&](const ConvCheckpoint& c) {
+                                      return c.ids.size() > runtime_.live.size();
+                                  }),
+                                  runtime_.checks.end());
+        } else {
+            basalt::log::warn("basalt serve", "restoring a decode-only prompt snapshot failed (%s); the slot's prefix is dropped",
+                              runtime_.err.c_str());
+            runtime_.err.clear();
+            runtime_.checks.clear();
+            drop_live();
+        }
+        neutral_snap.reset();
+        return;
+    }
+    neutral_snap.reset();
+    if (runtime_.o.prompt_cache > 0) {
+        if (const ConvCheckpoint* c = stopped_prompt_checkpoint(runtime_.checks)) {
+            if (checkpoint_mount(*c)) {
+                runtime_.live = c->ids;
+                runtime_.live_imgs = c->imgs;
+                runtime_.adapter_cached = 0;
+                runtime_.live_ok = true;
+                return;
+            }
+            basalt::log::warn("basalt serve", "restoring a decode-only fallback checkpoint failed (%s); the slot's prefix is dropped",
+                              runtime_.err.c_str());
+            runtime_.err.clear();
+            runtime_.checks.clear();
+        }
+    }
+    drop_live();
 }
 
 Flow Request::complete() {
@@ -61,7 +113,7 @@ Flow Request::complete() {
     runtime_.ckd_finish();
     // A stopped read still owns the cells before its completed checkpoints. Rewind its running state before its
     // slot keeps them, rather than holding those checkpoints with an invalid live conversation (which no park moves out).
-    if (cancelled && yielded_at < 0 && runtime_.o.prompt_cache > 0) {
+    if (cancelled && yielded_at < 0 && runtime_.o.prompt_cache > 0 && !(req_decode_only && decode_adapter_on)) {
         if (const ConvCheckpoint* c = stopped_prompt_checkpoint(runtime_.checks)) {
             if (!checkpoint_mount(*c)) {
                 basalt::log::warn("basalt serve", "restoring a stopped prompt checkpoint failed (%s); the slot's prefix is dropped",
@@ -120,7 +172,7 @@ Flow Request::complete() {
     std::fflush(stdout);
     // Drain the main adaptive pipeline once the reply is out. A peer refill can still own an unpublished slot.
     if (!tiers_settle()) {
-        std::printf("ERR an adaptive refill failed\n");
+        emit_err("an adaptive refill failed");
         return Flow::error;
     }
     if (!runtime_.batch_on()) runtime_.stats_peer_slots();
@@ -195,6 +247,7 @@ Flow Request::complete() {
                 sl.pend.assign(ids32.begin() + defer_read + 1, ids32.begin() + n);
                 if (turn_at > defer_read) sl.pend_check = turn_at;
                 sl.pend_anchor = sl.pend_check >= 0 && turn_anchor;
+                sl.pend_limit = slot_source >= 0 || incoming_lent || !shared_at.empty();
             }
             sl.produced = batch_first ? 0 : 1;
             sl.drawn0 = reply_drawn();
@@ -223,9 +276,21 @@ Flow Request::complete() {
             sl.wtag = runtime_.wtag_cached;
             sl.keep = req_keep != 0;
             sl.pin = req_pin;
+            sl.adapter = runtime_.adapter_cached;
+            sl.decode_adapter = req_decode_only ? req_adapter : 0;
+            sl.decode_only = req_decode_only;
+            sl.neutral_snap = std::move(neutral_snap);
+            if (req_decode_only) decode_adapter_on = false;
             sl.imgs = runtime_.live_imgs;
             sl.lp_top = req_logprobs;
             sl.lp_ids = req_lpids;
+            if (ppl != nullptr) {
+                sl.gate = std::move(ppl_own);
+                sl.gate_t = std::max(1, req_ppl_t);
+                sl.gate_score = req_ppl_score != 0;
+                basalt::log::info("basalt ppl", "slot %d gate at p=%lld x=%d first=%lld gate-token=%d", runtime_.admit_slot,
+                                  (long long) sl.p, (int) sl.x, (long long) sl.gate->first(), (int) sl.gate->token(sl.gate->first()));
+            }
                             sl.guard = std::move(gguard);   // the request's grammar, already past the tokens the request decoded here
                             sl.grammar_resamples = grammar_resamples;
                             sl.script_guard = script_guard;
@@ -239,7 +304,7 @@ Flow Request::complete() {
                                     },
                                     sl.checks, runtime_.req_imgs.size() > 1 ? runtime_.req_imgs.back().start : -1,
                                     media_end_boundary(runtime_.req_imgs, ids, runtime_.o.image_pad_id, runtime_.o.video_pad_id),
-                                    runtime_.o.prompt_cache);
+                                    (int64_t) basalt::program::conv_cache::slot_checkpoints(runtime_.o.prompt_cache));
             basalt::log::info("basalt batch", "slot %d takes %lld tokens (copied in %.1f ms)", runtime_.admit_slot,
                          (long long) runtime_.live.size(), std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
         }
@@ -251,6 +316,7 @@ Flow Request::complete() {
         std::fflush(stdout);
         runtime_.admit_slot = -1;
     }
+    if (req_decode_only && decode_adapter_on && !in_batch) restore_decode_only_neutral();
     if (in_slot && !in_batch) {   // the conversation stays in the slot it ran in (a batch admission's too, ended here)
         slot_state_back(slot_b);
         if (yielded_at < 0) {   // (a read that gave way was parked in the slot already)
@@ -262,8 +328,13 @@ Flow Request::complete() {
             sb.keep = req_keep != 0;
             sb.cvec = runtime_.cvec_cached;
             sb.wtag = runtime_.wtag_cached;
+            sb.adapter = runtime_.adapter_cached;
             sb.imgs = runtime_.live_imgs;
             sb.cached = runtime_.live_ok && runtime_.o.prompt_cache > 0;
+            if (sb.cached && req_decode_only) {
+                sb.p = (int64_t) sb.ids.size();
+                sb.x = -1;
+            }
             sb.idle_busy = runtime_.busy_now();
             sb.idle_wall = Clock::now();
             if (sb.cached) sb.checks = std::move(runtime_.checks);
@@ -275,7 +346,7 @@ Flow Request::complete() {
     }
     if (in_slot) {   // the solo session and its bookkeeping again
         if (!leave_in_slot()) {
-            std::printf("ERR %s\n", runtime_.err.c_str());
+            emit_err("%s", runtime_.err.c_str());
             return Flow::error;
         }
     } else {

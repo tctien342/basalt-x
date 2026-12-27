@@ -93,7 +93,7 @@ public:
     /// What stands behind a conversation profile's bits beyond the identity (an adapter file, the ucen table), as a digest;
     /// 0: nothing.  A conversation is stored with its profile's digest at put()/write() time and matched only while `f` gives
     /// the same one for that profile: a bit is only a position, and the files outlive the process that assigned it.  Called on
-    /// the caller's thread of put, write, best, holds and each_live_ids, never by the writer.  Set before open; none: 0.
+    /// the caller's thread of put, write, best, holds and each_live, never by the writer.  Set before open; none: 0.
     void set_profile_content(std::function<uint64_t(uint32_t cvec)> f) { content_ = std::move(f); }
 
     /// Creates `dir` if needed and indexes the files written under `identity`.  `budget` bytes of files at most (every
@@ -117,7 +117,8 @@ public:
     /// Each stored conversation of this identity with no pictures and the control-vector state `cvec`: its live tokens,
     /// under the store's lock (copy what must outlive the call).  A prompt that spells a reply in other pieces than the
     /// model wrote it is respelled against these before `best` matches it by ids (Request::respell_prompt).
-    void each_live_ids(uint32_t cvec, const std::function<void(const std::vector<int32_t>&)>& f, uint32_t wtag = 0) const;
+    void each_live(uint32_t cvec, const std::function<void(const std::vector<int32_t>&,
+                                                           const std::vector<ConversationImageKey>&)>& f, uint32_t wtag = 0) const;
 
     /// Bytes `load` allocates for `m` (the RAM admission's figure); with `kv` false, those of a load that leaves the
     /// K/V in its files.

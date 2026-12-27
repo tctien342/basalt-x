@@ -26,7 +26,8 @@ union DmPeerShared {
 // of its own for the a-variant architecture: every layer the window serves is NVFP4, 2048 wide with 512 rows)
 // XL: the expert-adapter build (dm_peer_kernel_xl; its own variant, so a window without an adapter runs the pre-adapter kernel: instructions, parameter
 // and all - the adapter's code and reads are not in it)
-template<bool Q2, bool MIX, bool TILE, bool XL>
+// EXL: the peer's EXL3/STQ experts run the multi-stage trellis products over the ring's float rows (dec_moe_peer_exl3.cuh)
+template<bool Q2, bool MIX, bool TILE, bool XL, bool EXL = false>
 __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp) {
     __shared__ DmPeerShared<MIX> su;
     extern __shared__ __align__(128) uint8_t tsmem[];   // TILE: one item's stages
@@ -34,6 +35,9 @@ __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp
     __shared__ uint32_t s_seq;
     __shared__ int32_t s_ok;
     __shared__ float s_part[MIX ? kDmMixMaxT : 1][kDmThreads / 32];
+#ifdef DM_PEER_EXL3
+    __shared__ alignas(16) uint32_t exl_wsmem[8][2][4][32];   // EXL: each warp's cp.async staging for the PAIR1 band products
+#endif
     const int tid = threadIdx.x;
     const int nb = gridDim.x;
     float* gate = (float*) a.scratch;
@@ -48,6 +52,12 @@ __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp
     // with the warm-up the rings alternate two row buffers: the router pass may still read a ring's rows while
     // block 0 fetches the next ring's
     uint8_t* xq2 = (uint8_t*) (wlist + kDmCap);
+#ifdef DM_PEER_EXL3
+    // EXL: the activation rows and the multi-stage scratch live past the second row buffer (256-byte aligned)
+    uint8_t* exbase = (uint8_t*) (((uintptr_t) (xq2 + rbytes) + 255u) & ~(uintptr_t) 255u);
+    float* xf = (float*) exbase;
+    uint8_t* xscr = exbase + (size_t) kVerifyDmMaxRows * (size_t) a.n_embd * sizeof(float);
+#endif
     const bool warm = a.rq != nullptr && a.rs != nullptr && nb > 1;
     // a.arrive (zeroed before every launch): [0] ring arrivals, [1] the grid barrier, [2] the abort word, [3, 8) the
     // warm-up's words
@@ -70,6 +80,13 @@ __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp
     };
     for (int s = 0; s < a.steps; ++s) {
         const uint32_t ring = (uint32_t) s + 1u;
+#ifdef DM_PEER_EXL3
+        if (a.stage_stamps_m != nullptr && blockIdx.x == 0 && tid == 0) {
+            unsigned long long t;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+            a.stage_stamps_m[s * 16 + 7] = t;
+        }
+#endif
         uint8_t* xq = warm && (s & 1) ? xq2 : xq0;
         w.ring = ring; w.layer = -1; w.n_tok = 0; w.n = 0;
         if (a.mix != nullptr && a.mix[s]) {   // the layer's mixer doorbell, ahead of its MoE ring
@@ -164,13 +181,24 @@ __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp
             const uint32_t v = s_seq;
             if (v == 0xffffffffu) {
                 if (tid == 0) hdr->n_tok = -1;
-            } else if ((v >> 28) & 3u) {         // the header and the ring's q8_1 rows, in one pass
+            } else if ((v >> 28) & 3u) {         // the header and the ring's rows, in one pass
+#ifdef DM_PEER_EXL3
+                const int nt = min((int) ((v >> 16) & 0xffu), kVerifyDmMaxRows);
+#else
                 const int nt = (int) ((v >> 16) & 0xffu);
+#endif
                 const uint4* src = (const uint4*) (a.rings_m + s);
                 const uint4* xs = (const uint4*) ((TILE ? a.xh_m + (size_t) s * a.xh_stride : a.xq_m + (size_t) s * a.xq_stride));
                 constexpr int h16 = (int) (sizeof(DmRing) / 16);
                 const int row16 = TILE ? a.n_embd * 2 / 16 : (a.n_embd / 32) * (int) sizeof(block_q8_1) / 16;
+#ifdef DM_PEER_EXL3
+                // EXL3/STQ rings (bit 27: float rows published) cross as the header alone; every block copies the
+                // ring's float rows after this barrier
+                const bool skip_rows = EXL && (v & (1u << 27)) != 0;
+                const int n16 = h16 + (skip_rows ? 0 : nt * row16);
+#else
                 const int n16 = h16 + min(nt, kVerifyDmMaxRows) * row16;
+#endif
                 // a thread's loads all go out before its first store: one round trip over the link, not one a pass
                 constexpr int kLd = 4;
                 for (int i0 = tid; i0 < n16; i0 += kLd * kDmThreads) {
@@ -195,6 +223,13 @@ __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp
         }
         if (!dm_grid_sync(w, bar, ++bars * (unsigned int) nb, &s_ok)) return;
         stamp(s, 1);
+#ifdef DM_PEER_EXL3
+        if (a.stage_stamps_m != nullptr && blockIdx.x == 0 && tid == 0) {
+            unsigned long long t;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+            a.stage_stamps_m[s * 16 + 8] = t;
+        }
+#endif
         if (hdr->n_tok < 0) return;              // released: the window is being abandoned
         const bool warm_next = warm && s + 1 < a.steps && blockIdx.x != 0;
         const int w_tok = min(hdr->n_tok, kVerifyDmMaxRows), w_layer = hdr->layer;
@@ -206,6 +241,21 @@ __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp
         const int layer = hdr->layer, ring_k = dm_layer_k(a, layer);
         const int n_tok = min(hdr->n_tok, min(kVerifyDmMaxRows, kDmCap / ring_k)), n = n_tok * ring_k;
         w.layer = layer; w.n_tok = n_tok; w.n = n;
+        // EXL3: the ring's float activation rows, each block's first 16-byte piece issued now and stored after the
+        // grouping, so the link's latency hides behind the plan's local work
+#ifdef DM_PEER_EXL3
+        bool xf_do = false;
+        int xf_i = 0, xf_n = 0;
+        uint4 xf_v{};
+        if constexpr (EXL) {
+            if (dm_exl3_layer(a.lay[layer])) {
+                xf_do = true;
+                xf_n = n_tok * (a.n_embd / 4);
+                xf_i = (int) blockIdx.x * kDmThreads + tid;
+                if (xf_i < xf_n) xf_v = __ldcv(((const uint4*) (a.xf_m + (size_t) s * a.xf_stride)) + xf_i);
+            }
+        }
+#endif
         unsigned long long blob = 0ull;   // a peer entry's blob, loaded while the block groups
         if (tid < n) {
             const int32_t id = hdr->ids[tid], kd = hdr->kind[tid];
@@ -229,12 +279,39 @@ __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp
         }
         if (big && tid == 0) dm_abort(w, &sm, 2u, 0u, -1, 0u, 0u);
         stamp(s, 2);
+#ifdef DM_PEER_EXL3
+        if constexpr (EXL) {
+            if (xf_do) {
+                uint4* xfd = (uint4*) xf;
+                if (xf_i < xf_n) xfd[xf_i] = xf_v;
+                const uint4* xfs = (const uint4*) (a.xf_m + (size_t) s * a.xf_stride);
+                for (int i = xf_i + nb * kDmThreads; i < xf_n; i += nb * kDmThreads) xfd[i] = __ldcv(xfs + i);
+                if (a.stage_stamps_m != nullptr && blockIdx.x == 0 && tid == 0) {
+                    unsigned long long t;
+                    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+                    a.stage_stamps_m[s * 16 + 9] = t;
+                }
+            }
+        }
+#endif
+
         if constexpr (TILE) {
             if (tid == 0) sm.ntile = dm_tile_count(sm);
             __syncthreads();
         }
         if (XL && !TILE && tid == 0) sm.ntile = layer;   // an expert adapter's layer (dm_xl_group); read after the gate/up items' barriers
         if (!bad && !big) {
+#ifdef DM_PEER_EXL3
+            if constexpr (EXL) {
+                const NativeExpertLayout Lr = a.lay[layer];
+                if (dm_exl3_layer(Lr)) {
+                    unsigned long long* ss = a.stage_stamps_m != nullptr ? a.stage_stamps_m + (size_t) s * 16 : nullptr;
+                    if (!dm_peer_exl3_ring(sm, Lr, xf, xscr, a.rows_m, (float*) sm.grid, w, bar, bars, &s_ok, exl_wsmem, ss)) return;
+                } else {
+                    dm_experts_any<Q2>(sm, (const block_q8_1*) xq, Lr, gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w);
+                }
+            } else
+#endif
             if constexpr (TILE)
                 dm_tile_experts(std::bool_constant<TILE>{}, sm, (const uint16_t*) xq, a.lay[layer], (uint16_t*) gate, a.rows_m,
                                 done, blockIdx.x, nb, &w, tsmem);
@@ -261,9 +338,10 @@ __device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp
     }
 }
 
-template<bool Q2, bool MIX, bool TILE>
-__global__ void __launch_bounds__(kDmThreads, MIX ? (TILE ? 1 : 2) : (TILE ? 2 : 4)) dm_peer_kernel(DmPeerArgs a) {
-    dm_peer_run<Q2, MIX, TILE, false>(a, nullptr);
+// EXL: the peer's EXL3/STQ experts run the multi-stage trellis products over the ring's float rows (dec_moe_peer_exl3.cuh)
+template<bool Q2, bool MIX, bool TILE, bool EXL = false>
+__global__ void __launch_bounds__(kDmThreads, MIX ? (TILE ? 1 : 2) : ((TILE || EXL) ? 2 : 4)) dm_peer_kernel(DmPeerArgs a) {
+    dm_peer_run<Q2, MIX, TILE, false, EXL>(a, nullptr);
 }
 
 // an expert-adapter window's peer kernel (never TILE): the DmXl rides as a second kernel parameter, not a DmPeerArgs field (dm_warm copies those by value)

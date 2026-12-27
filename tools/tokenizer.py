@@ -264,6 +264,8 @@ class Tokenizer:
     LONG = 32768
     _one_long = threading.Lock()
 
+    # The scans here and in _encode_matching pass concurrent=False: regex otherwise gives the GIL up and takes it back
+    # around every match, and a match is one short word, so threads that encode at the same time mostly wait for it.
     def _split(self, text: str) -> list[str]:
         if len(text) < self.LONG:
             return self._pieces(text)
@@ -272,13 +274,13 @@ class Tokenizer:
 
     def _pieces(self, text: str) -> list[str]:
         if len(self._res) == 1:
-            return self._res[0].findall(text)
+            return self._res[0].findall(text, concurrent=False)
         pieces = [text]
         for rx in self._res:
             nxt = []
             for p in pieces:
                 pos = 0
-                for m in rx.finditer(p):
+                for m in rx.finditer(p, concurrent=False):
                     if m.start() > pos:
                         nxt.append(p[pos:m.start()])
                     if m.end() > m.start():
@@ -356,7 +358,7 @@ class Tokenizer:
         j = 0
         out: list[int] = []
         pos = 0
-        for m in pat.finditer(text):
+        for m in pat.finditer(text, concurrent=False):
             start = m.start()
             if n_spans:
                 while j < n_spans and spans[j][1] <= start:

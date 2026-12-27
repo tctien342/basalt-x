@@ -1,7 +1,8 @@
-// src/kernels/cpu/iq_avx2_bmi2.cpp - iq_avx2_rows.inc built with BMI2 but without AVX-VNNI: the base build's arithmetic, the
-// grid indices made with `pdep`, IQ3_S's grid rows gathered, IQ3_XXS's signs decoded a block at a time.  Only called behind
-// cpu_broadwell_ok().
+// src/kernels/cpu/iq_avx2_bmi2.cpp - iq_avx2_rows.inc built for AVX2 + BMI2 without AVX-VNNI: the base build's arithmetic,
+// the grid indices made with `pdep`, and on Broadwell IQ3_S's grid rows gathered and IQ3_XXS's signs decoded a block at a
+// time.  Only called behind cpu_broadwell_ok() or cpu_bmi2_fast_ok().
 
+#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/iq_avx2.hpp"
 
 #define GGML_COMMON_DECL_CPP

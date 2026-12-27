@@ -33,6 +33,7 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
         x.blob = x.second ? cp : x.on_peer ? P.peer->slot_ptr(l, e) : m.src->blob(l, e);   // (else pinned RAM: split_misses_by_cost)
         if (x.blob == nullptr) { err = "prefill: expert source has no blob"; return false; }
         x.tok = src_h + m.off[(size_t) e];
+        if (peer_reduce) x.pair = m.ids_host.data() + m.off[(size_t) e];
         x.n = (int) c;
         if (!pair_h.empty()) x.pair = pair_h.data() + m.off[(size_t) e];
         x.group = j == 0 || j - g0 == (size_t) MMQ_GROUP || gr + c > P.G || x.second != ex.back().second;
@@ -95,11 +96,15 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
     sums.w_main = m.w;
     sums.w_count = T * K;
     sums.acc_dst = m.Dm + (size_t) rows_local * N;
-    if (!P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, sums.acc_dst, m.cs, err, pair_h.empty() ? nullptr : &sums, ex.back().second ? &copy : nullptr)) return false;
+    if (!P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, sums.acc_dst, m.cs, err, peer_reduce || !pair_h.empty() ? &sums : nullptr, ex.back().second ? &copy : nullptr)) return false;
     owner.stats_.expert_rows_peer += rows_peer;
-    if (sums.active) {
+    if (sums.active && !pair_h.empty()) {
         experts.sum0 = rows_local;
         experts.sum1 = rows_local + rows_peer;
+    } else if (sums.active) {
+        peer_acc = sums.acc_dst;
+        peer_lo = (int32_t) rows_local;
+        peer_hi = (int32_t) (rows_local + rows_peer);
     }
     return true;
 }

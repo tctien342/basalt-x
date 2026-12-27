@@ -187,8 +187,9 @@ void iq256_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void*
 void iq_exact_256_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                        float* const* out, int r0, int r1) {
     static const bool vnni = cpu_avxvnni_ok(), bmi2 = cpu_broadwell_ok();
+    const bool bmi2fast = nt == 1 && cpu_bmi2_fast_ok();
     if (vnni) iq_exact_256_rows_vnni(type, w, row_bytes, n, act, nt, out, r0, r1);
-    else if (bmi2) iq_exact_256_rows_bmi2(type, w, row_bytes, n, act, nt, out, r0, r1);
+    else if (bmi2 || bmi2fast) iq_exact_256_rows_bmi2(type, w, row_bytes, n, act, nt, out, r0, r1);
     else iq_exact_256_rows_base(type, w, row_bytes, n, act, nt, out, r0, r1);
 }
 

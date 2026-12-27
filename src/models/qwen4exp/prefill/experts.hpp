@@ -112,10 +112,10 @@ struct Prefill::Run::Chunk::Experts {
     // NVFP4 experts: FP4 block-scaled tensor cores, read in place from the blobs
     const bool fp4_l = use_mmq && lay.native && mmq_gt == GGML_TYPE_NVFP4 && mmq_dt == GGML_TYPE_NVFP4 &&
                        lay.fmt[(size_t) l].tail != 0 && T >= FP4_MIN_TOKENS;
-    const bool fused_nat = !xl_l && use_mmq && stream_all && lay.native &&
+    const bool fused_nat = !xl_l && use_mmq && stream_all && !chunk.expert_steps && lay.native &&
                            fused::native_supported(mmq_gt, mmq_dt, mmq_ut, lay.fmt[(size_t) l].n_embd,
                                                    lay.fmt[(size_t) l].n_ff);
-    const bool fused_l = !xl_l && ((use_mmq && stream_all && !lay.native && fused::enabled()) || fused_nat);
+    const bool fused_l = !xl_l && ((use_mmq && stream_all && !lay.native && !chunk.expert_steps && fused::enabled()) || fused_nat);
     // GPU-grouped host-sync-free flat NVFP4 path: eliminates per-layer cudaStreamSynchronize and CPU scatter.
     const bool fp4_fused_l = !xl_l && fp4_l && stream_all && !fused_l && !ppc &&
                              fp4_fused_layout((size_t) m.T, m.src != nullptr);
@@ -124,6 +124,8 @@ struct Prefill::Run::Chunk::Experts {
     const bool mx8_l = mmq_plan().mx8_any && mmq_plan().mx8[(size_t) l];
     const bool mx8_flat_l = !xl_l && mx8_l && stream_all && !ppc && fused::built();
     bool peer_now = false;                // multi-GPU: the peer computed rows of this layer (MMQ path only)
+    const float* peer_acc = nullptr;      // non-null when PeerShare::Reduce wrote [T, N] sum into Dm
+    int32_t peer_lo = 0, peer_hi = 0;     // [peer_lo, peer_hi): slot range covered by peer_acc
     // CPU results form the last rows_cpu rows of Dm.
     std::vector<char> on_cpu;
     std::future<bool> cpu_fut;
@@ -224,6 +226,9 @@ struct Prefill::Run::Chunk::Experts::Group {
     decltype(Experts::fused_l)& fused_l = experts.fused_l;
     decltype(Experts::xl_l)& xl_l = experts.xl_l;
     decltype(Experts::peer_now)& peer_now = experts.peer_now;
+    decltype(Experts::peer_acc)& peer_acc = experts.peer_acc;
+    decltype(Experts::peer_lo)& peer_lo = experts.peer_lo;
+    decltype(Experts::peer_hi)& peer_hi = experts.peer_hi;
     decltype(Experts::on_cpu)& on_cpu = experts.on_cpu;
     decltype(Experts::cpu_fut)& cpu_fut = experts.cpu_fut;
     decltype(Experts::rows_cpu)& rows_cpu = experts.rows_cpu;
@@ -234,12 +239,13 @@ struct Prefill::Run::Chunk::Experts::Group {
     int32_t* ids_h = grp_mapped ? m.grp_host : m.ids_host.data();
     int32_t* slot_h = grp_mapped ? m.grp_host + m.grp_tk : m.slot_host.data();
     int32_t* src_h = grp_mapped ? m.grp_host + 2 * m.grp_tk : m.src_host.data();
-    const bool cpu_maybe = !owner.decision_moe_ && !xl_l && owner.cpu_pool_ != nullptr && !chunk.overlaps && !stream_all && m.tp_sync == nullptr && m.src != nullptr && lay.native &&
+    const bool cpu_maybe = !owner.decision_moe_ && !xl_l && owner.cpu_pool_ != nullptr && !chunk.expert_steps && !chunk.overlaps && !stream_all && m.tp_sync == nullptr && m.src != nullptr && lay.native &&
                            owner.next_ == nullptr && owner.stage_lb_ == 0;
     const bool pre_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
     std::vector<char> on_peer;
     int64_t rows_local = T * K, rows_peer = 0;
     std::vector<int32_t> pair_h;   // row -> its (token, pick) index, where the second card sums its rows by the picks' weights
+    bool peer_reduce = false;
     std::vector<int32_t> order, order_peer;
     // Performance mode for short prompts (copies.cpp): the layer's experts no card holds, and by expert the Q2_0 copy its rows are computed from
     // (null: the pack's weights; empty: the layer takes none).  In `order` and `order_peer` those from copies follow the others, in MMQ groups of

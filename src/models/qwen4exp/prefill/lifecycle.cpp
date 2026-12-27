@@ -141,8 +141,9 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         return false;
     }
     if (!basalt::kernels::lora_layer_replicate(stage_lb_, stage_le_, err)) return false;   // (once per device)
+    if (next_ != nullptr && m.hand[0] == nullptr) m.hand_row_bytes = (size_t) D * 2;   // a layer split hands its rows on in BF16
     for (int b = 0; next_ != nullptr && b < 2; ++b)
-        if (!m.hand[b] && core::host_alloc((void**) &m.hand[b], (size_t) chunk * D * 4, cudaHostAllocPortable) != cudaSuccess) {
+        if (!m.hand[b] && core::host_alloc((void**) &m.hand[b], (size_t) chunk * m.hand_row_bytes, cudaHostAllocPortable) != cudaSuccess) {
             err = "prefill: the layer split's hand-off buffers";
             return false;
         }

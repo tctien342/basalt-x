@@ -131,7 +131,9 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
                                     return true; }};
                     uint64_t read = 0;
                     size_t bad = 0;
-                    const Read end = read_parts({Source{rf.fd, &hashes}}, parts, read, why, bad, read_bufs_);
+                    // not read_bufs_: a load on another thread may be using them
+                    std::vector<std::unique_ptr<ConversationStoreBuffer>> bufs;
+                    const Read end = read_parts({Source{rf.fd, &hashes}}, parts, read, why, bad, bufs);
                     if (end == Read::kStopped) {   // no read buffer: the files stay, for an open that has one
                         error = "conversation store: cannot index " + dir + " (" + why + ")";
                         return false;
@@ -192,12 +194,13 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
 
 // ------------------------------------------------------------------------------------------------ matching
 
-void ConversationStore::each_live_ids(uint32_t cvec, const std::function<void(const std::vector<int32_t>&)>& f, uint32_t wtag) const {
+void ConversationStore::each_live(uint32_t cvec, const std::function<void(const std::vector<int32_t>&,
+                                                                         const std::vector<ConversationImageKey>&)>& f, uint32_t wtag) const {
     if (!open_) return;
     const uint64_t content = content_of(cvec);
     std::lock_guard<std::mutex> lk(mu_);
     for (const auto& e : entries_)
-        if (e->mine && e->cvec == cvec && tag_serves(e->wtag, wtag) && e->content == content && e->imgs.empty() && !e->ids.empty()) f(e->ids);
+        if (e->mine && e->cvec == cvec && tag_serves(e->wtag, wtag) && e->content == content && !e->ids.empty()) f(e->ids, e->imgs);
 }
 
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,

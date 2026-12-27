@@ -1,6 +1,7 @@
 // src/program/serve/request_base.hpp - one request's state and the phases every model shares.
 #pragma once
 
+#include "prefix_anchor.hpp"
 #include "state.hpp"
 #include "basalt/model/lora_weights.hpp"
 #include "basalt/model/ple_packs.hpp"
@@ -10,7 +11,7 @@ namespace basalt::program::serve {
 class Request {
 public:
     explicit Request(Runtime& runtime) : runtime_(runtime) {}
-    virtual ~Request() = default;
+    virtual ~Request();
     Flow execute();
 
 protected:
@@ -70,6 +71,10 @@ protected:
     std::string req_lweights_text;           ///< the raw key (parsed after the whole line)
     int req_rope = 0;        ///< rope_profile=0|1: the RoPE context profile (rope_scaling.hpp; 1 = the run's scaling); its own conversation profile
     bool req_loop = false;   ///< loop=1: Looped-Qwen4, the rows run the core layers again (--loop-depth); its own conversation profile
+    uint64_t req_adapter{};        ///< the adapter it runs with (ModelSession::adapter_id)
+    bool req_decode_only{};        ///< adapter applies only during decode (prompts run neutrally on base)
+    bool decode_adapter_on{};      ///< true while req_adapter is active on the session for decode
+    std::optional<ConvCheckpoint> neutral_snap{};   ///< neutral prompt snapshot at n - 1 for decode-only restore
     float req_relax{};
     int req_ppl{};
     int req_ppl_t{};
@@ -98,12 +103,14 @@ protected:
     basalt::program::ScriptGuard script_guard{};
     bool grammar_dead{};   // the grammar allowed no token: the reply ends as an error
     int64_t grammar_resamples{};
-    basalt::program::PplGate* ppl{};
+    basalt::program::PplGate::Session* ppl{};
+    std::unique_ptr<basalt::program::PplGate::Session> ppl_own{};
     bool bad{};
     std::vector<int32_t> ids32{};
     Clock::time_point r0{};
     uint32_t want_cvec{};
     uint32_t want_wtag{};   ///< identity tag of the request's adapter weights (0: all 1.0)
+    uint64_t want_adapter{};
     int slot_b{};
     bool in_slot{};
     bool slot_swapped{};
@@ -128,7 +135,8 @@ protected:
     int own_slot{};
     basalt::core::ConversationCache::Match parked{};
     std::optional<basalt::core::SavedConversation> incoming{};
-    bool incoming_lent{};   ///< `incoming` is another conversation that shares this prompt's start: it goes back to the cache
+    bool incoming_lent{};   ///< the incoming RAM image remains available to other requests
+    void return_incoming();
     /// The incoming image's K/V while a disk read has left it in its files (see disk_kv_in_files).
     std::unique_ptr<basalt::core::ConversationKvRead> incoming_kv{};
     /// The incoming image goes, with what holds its K/V.
@@ -140,6 +148,8 @@ protected:
     bool in_live{};
     basalt::core::ConversationStore::Match on_disk{};
     bool from_disk{};
+    bool room_admitted_{true};
+    int64_t admit_reused_{-1};   ///< prefix tokens already known reused when admit_room() runs (-1: query held_tokens)
     Clock::time_point restore_t0{};
     int64_t read_from{};
 
@@ -190,11 +200,13 @@ protected:
     /// near-tail stops of a long read (tail_stops), -1 for none
     int64_t tail_at[2]{-1, -1};
     int64_t media_prefix_at{};
+    std::vector<int64_t> shared_at;
     /// Whether the read stops at `to` to save a conversation checkpoint: the root, either edge of the last picture, a
     /// near-tail stop, the client's mark, the turn, a repeated document's end, a stride.
     bool part_checkpoint(int64_t to) const {
         return to == turn_at || to == root_at || to == document_at || to == media_at || to == media_prefix_at ||
-               to == tail_at[0] || to == tail_at[1] || to == mark_at || stride_checkpoint(to);
+               to == tail_at[0] || to == tail_at[1] || to == mark_at || stride_checkpoint(to) ||
+               std::binary_search(shared_at.begin(), shared_at.end(), to);
     }
     /// The read's stops inside its long text parts (stride_stops), ascending.
     std::vector<int64_t> stride_at{};
@@ -215,8 +227,12 @@ protected:
     /// The net prompt read: from that RESUME to the read's end, without the restore's time.
     double read_ms{};
     bool starts_with(const std::vector<int32_t>& pre, const std::vector<ImgKey>& pre_imgs);
+    /// How a held conversation and its pictures meet this prompt; `shared`: the ids the two share from the start.
+    HeldMeet meets(const std::vector<int32_t>& held, const std::vector<ImgKey>& held_imgs, int64_t& shared) const;
     /// The prompt, with the ids a held conversation wrote standing for the tokens that spell the same bytes.
     void respell_prompt();
+    /// respell_prompt() has moved the pictures (`req_imgs`): a request's own list of them follows.
+    virtual void place_media() {}
     Flow restore();
     Flow parse();
     Flow prepare_prompt();
@@ -251,6 +267,8 @@ protected:
     virtual Flow set_sampling() = 0;
     virtual void limit_parts() {}
     virtual void prompt_parts_begin() {}
+    virtual void prompt_sfx_begin() {}
+    virtual void prompt_sfx_end() {}
     virtual Flow read_to(int64_t to) = 0;
     /// Whether the checkpoint at `to` is saved while the read goes on past it, so no part ends there.
     virtual bool stop_inside(int64_t) { return false; }
@@ -276,6 +294,14 @@ protected:
     virtual int64_t limit_context(int64_t context) const { return context; }
     /// Switch the loaded vector to `want_cvec` before the prompt is read.
     virtual void set_cvec() {}
+    /// The adapter this request's prompt and caches key to, 0 when it runs on base or is decode-only.
+    virtual uint64_t adapter_wanted() const { return req_decode_only ? 0 : req_adapter; }
+    /// Tell the session which adapter to run with.
+    virtual void set_adapter(uint64_t id) { (void) id; }
+    /// Snapshot the neutral running state at `to` before enabling a decode-only adapter.
+    virtual bool capture_neutral_snap(int64_t to, ConvCheckpoint& out) { (void) to; (void) out; return false; }
+    /// Restores `neutral_snap` (or falls back to an earlier neutral checkpoint / clears live) and resets adapter to 0.
+    void restore_decode_only_neutral();
     virtual void select_view() {}
     virtual bool slot_draft_in(int) { return true; }
     virtual void drop_stale_reuse() {}

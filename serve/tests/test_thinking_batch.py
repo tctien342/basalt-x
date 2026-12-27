@@ -352,8 +352,8 @@ class ResumedAnswer(unittest.TestCase):
     def test_thinking_off_is_unchanged(self):
         svc, engine = service(["Result:" + frame(calc("a", "17*23")) + "391"])
         _, evs, _ = run(svc, [{"role": "user", "content": "Solve."}], {"enable_thinking": False})
-        self.assertEqual(len(engine.requests), 1)       # no private helper: the call is the client's
-        self.assertEqual(joined(evs, "content"), "Result:391")
+        self.assertEqual(len(engine.requests), 1)       # no private helper and no client tools: the call is text as written
+        self.assertEqual(joined(evs, "content"), "Result:" + frame(calc("a", "17*23")) + "391")
 
     def test_every_api_stream_shows_the_gap(self):
         scripts = ["Plan.</think>Để tôi thử:" + frame(calc("a", "17*23")), "Ok.</think>391."]

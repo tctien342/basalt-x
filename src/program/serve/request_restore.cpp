@@ -1,4 +1,5 @@
 // src/program/serve/request_restore.cpp - request restore operations.
+#include "err_line.hpp"
 #include "prefix_anchor.hpp"
 #include "prompt_parts.hpp"
 #include "request.hpp"
@@ -32,6 +33,22 @@ bool Request::starts_with(const std::vector<int32_t>& pre, const std::vector<Img
     return runtime_.imgs_below(runtime_.req_imgs, L) == pre_imgs;
 }
 
+// Either the held ids are the prompt's first, or they spell the same bytes in other pieces.  The pictures among them are
+// then the prompt's first, and the prompt's next one starts after them.
+HeldMeet Request::meets(const std::vector<int32_t>& held, const std::vector<ImgKey>& held_imgs, int64_t& shared) const {
+    const std::vector<ImgKey>& imgs = runtime_.req_imgs;
+    const HeldMeet m = meet_held(ids32.data(), n, held.data(), (int64_t) held.size(), true,
+                                 [this](int32_t id) { return runtime_.token_bytes(id); }, &shared);
+    if (!leads_pictures(held_imgs, imgs)) return {};
+    if (held_imgs.size() < imgs.size() && m.resume > imgs[held_imgs.size()].start) return {};
+    if ((geni || !imgs.empty()) && !respell_keeps_pads(ids32.data(), held.data(), m, !held_imgs.empty(),
+                                                       runtime_.o.image_pad_id, runtime_.o.video_pad_id))
+        return {};
+    // A continuation must keep the reply tokens already drawn, even when the prompt changes length.
+    if (m.respelled() && req_reply > 0 && req_reply <= n && m.resume > req_reply) return {};
+    return m;
+}
+
 // ---- a reply the model wrote in other pieces than the tokenizer cuts it into: the client sends it back unchanged,
 // the prompt is tokenized canonically, and the ids stop matching inside the reply. Where a conversation this request
 // can continue (the live one, an idle slot's, one of their checkpoints, or one parked in the RAM cache or on disk) holds
@@ -39,14 +56,25 @@ bool Request::starts_with(const std::vector<int32_t>& pre, const std::vector<Img
 // for those tokens: the request continues them instead of reading the reply again from a checkpoint (and leaving a copy
 // of the conversation behind in another slot).  A parked conversation needs it most: the cache tiers match a prompt by
 // ids, so unrespelled it is reached only through a checkpoint before its first respelled reply - often just the root.
-// Pictures inside the respelled span cannot be matched; ones after its end stay in the prompt tail.
+// Pictures inside the respelled span take the places they have in the held conversation; the ones after it move with the text.
 void Request::respell_prompt() {
-    if (geni || ppl != nullptr || !runtime_.text_tokenizer_note.empty()) return;
-    const auto bytes = [this](int32_t id) { return runtime_.token_bytes(id); };
+    if (ppl != nullptr || !runtime_.text_tokenizer_note.empty()) return;
+    int64_t first_image = -1;
+    if (!runtime_.req_imgs.empty()) {
+        first_image = runtime_.req_imgs.front().start;
+        for (const ImgKey& img : runtime_.req_imgs) {
+            if (img.start < 0 || img.start >= n) return;
+            first_image = std::min(first_image, img.start);
+        }
+    }
+    if (geni && first_media_pad(ids32.data(), first_image >= 0 ? first_image : n,
+                                runtime_.o.image_pad_id, runtime_.o.video_pad_id) >= 0)
+        return;
     const std::vector<int32_t>* best = nullptr;
+    const std::vector<ImgKey>* best_imgs = nullptr;
     HeldMeet meet;
+    const bool has_reply_boundary = req_reply > 0 && req_reply <= n;
     std::string from;
-    const int64_t first_image = runtime_.req_imgs.empty() ? -1 : runtime_.req_imgs.front().start;
     // the request's own context: max_context capped by ITS rope profile. A slot's slot_context() follows the profile of the
     // conversation the slot last ran (the request's is set only later, in restore), so it must not decide admission.
     const int64_t ctx = limit_context(runtime_.o.max_context);
@@ -55,19 +83,22 @@ void Request::respell_prompt() {
     int64_t longest_shared = -1;
     HeldMeet left;            // the longest spelling the cells alone left
     std::string left_from;
-    const auto offer = [&](const std::vector<int32_t>& held, const auto& name) {
+    // Deferred batch-slot admission has not fixed a cell limit yet; admit_room() backs the grown length after respell.
+    const int64_t backed = room_admitted_ ? runtime_.admit_backed : ctx;
+    const auto offer = [&](const std::vector<int32_t>& held, const std::vector<ImgKey>& imgs, const auto& name) {
         if ((int64_t) held.size() <= meet.held) return false;
         int64_t shared;
-        const HeldMeet m = meet_held(ids32.data(), n, held.data(), (int64_t) held.size(), true, bytes, &shared);
+        const HeldMeet m = meets(held, imgs, shared);
         longest_shared = std::max(longest_shared, shared);
-        const RespellRefusal refusal = respell_refusal(m, meet, n, want, ctx, req_clip, first_image, runtime_.admit_backed);
+        const RespellRefusal refusal = respell_refusal(m, meet, n, want, ctx, req_clip, backed);
         if (refusal == RespellRefusal::PastCells && m.held > left.held) {
             left = m;
             left_from = name();
         }
         if (refusal != RespellRefusal::Eligible) return false;
-        respell_offer(m, n, want, ctx, req_clip, first_image, runtime_.admit_backed, meet, best_cap);   // Eligible past the check above: commits meet and best_cap
+        respell_offer(m, n, want, ctx, req_clip, backed, meet, best_cap);   // Eligible past the check above: commits meet and best_cap
         best = &held;
+        best_imgs = &imgs;
         from = name();
         return true;
     };
@@ -75,39 +106,45 @@ void Request::respell_prompt() {
         return [slot] { return slot < 0 ? std::string("the live conversation") : "slot " + std::to_string(slot); };
     };
     const auto own = slot_name(own_slot);
-    if (want_cvec == runtime_.cvec_cached && basalt::core::tag_serves(runtime_.wtag_cached, want_wtag)) {
-        if (runtime_.live_ok && runtime_.live_imgs.empty()) offer(runtime_.live, own);
-        // its checkpoints too: a prompt that leaves the live tokens (an edited or shortened reply) still continues the
-        // deepest of them that spells its bytes, instead of the deepest one before the first respelled reply
+    const bool own_serves = want_cvec == runtime_.cvec_cached && basalt::core::tag_serves(runtime_.wtag_cached, want_wtag);
+    if (runtime_.live_ok && own_serves) offer(runtime_.live, runtime_.live_imgs, own);
+    // its checkpoints too: a prompt that leaves the live tokens (an edited or shortened reply, a client's fork) still continues the
+    // deepest of them that spells its bytes, instead of the deepest one before the first respelled reply
+    if (own_serves)
         for (const ConvCheckpoint& c : runtime_.checks)
-            if (c.imgs.empty()) offer(c.ids, [&] { return "a checkpoint of " + own(); });
-        if (!in_slot && runtime_.slots_share_cells())
-            for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
-                const BSlot& sl = runtime_.bs[(size_t) b];
-                if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && basalt::core::tag_serves(sl.wtag, want_wtag) && sl.imgs.empty())
-                    offer(sl.ids, slot_name(b));
-            }
-    }
-    // the parked tiers (every source checks its own control-vector state: a parked conversation may hold the wanted one
-    // when the live conversation does not). The RAM cache's entries stay put until the restore below takes one: its live
-    // tokens and checkpoints, which the conversation's next prompt spells canonically
-    runtime_.conversations->for_each_point(want_cvec, [&](const ConvCheckpoint& c) {
-        if (c.imgs.empty()) offer(c.ids, [] { return std::string("a conversation parked in RAM"); });
+            offer(c.ids, c.imgs, [&] { return "a checkpoint of " + own(); });
+    if (!in_slot && runtime_.slots_share_cells())
+        for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
+            const BSlot& sl = runtime_.bs[(size_t) b];
+            if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && basalt::core::tag_serves(sl.wtag, want_wtag))
+                offer(sl.ids, sl.imgs, slot_name(b));
+        }
+    // the parked tiers (every source checks its own profile: a parked conversation may hold the wanted one when the live
+    // conversation does not). The RAM cache's entries stay put until the restore below takes one: its live tokens and
+    // checkpoints, which the conversation's next prompt spells canonically
+    runtime_.conversations->each_live(want_cvec, [&](const std::vector<int32_t>& held, const std::vector<ImgKey>& imgs) {
+        offer(held, imgs, [] { return std::string("a conversation parked in RAM"); });
     }, want_wtag);
     // a stored conversation's ids live under the disk store's lock, so the one that meets the prompt is copied out
     std::vector<int32_t> stored;
+    std::vector<ImgKey> stored_imgs;
     if (runtime_.disk.enabled())
-        runtime_.disk.each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) {
-            if (offer(held, [] { return std::string("a conversation on disk"); })) {
+        runtime_.disk.each_live(want_cvec, [&](const std::vector<int32_t>& held, const std::vector<ImgKey>& imgs) {
+            if (offer(held, imgs, [] { return std::string("a conversation on disk"); })) {
                 stored = held;
+                stored_imgs = imgs;
                 best = &stored;
+                best_imgs = &stored_imgs;
             }
         }, want_wtag);
+    runtime_.conversations->each_checkpoint(want_cvec, [&](const std::vector<int32_t>& held, const std::vector<ImgKey>& imgs) {
+        offer(held, imgs, [] { return std::string("a checkpoint parked in RAM"); });
+    }, want_wtag);
     if (left.held > meet.held)
         basalt::log::info("basalt serve",
                           "a held spelling of %s was left: the respell grows the prompt to %lld tokens, "
                           "past the %lld the admission backed",
-                          left_from.c_str(), (long long) respell_grown(left, n), (long long) runtime_.admit_backed);
+                          left_from.c_str(), (long long) respell_grown(left, n), (long long) backed);
     if (first_token_timing) {
         const char* outcome = best ? (meet.exact ? "exact" : "same bytes") :
                               longest_shared < 0 ? "no candidate" : "no eligible continuation";
@@ -115,15 +152,20 @@ void Request::respell_prompt() {
                           "eligible held tokens %lld", outcome, (long long) std::max<int64_t>(0, longest_shared),
                           (long long) meet.held);
     }
-    if (best == nullptr || !respell_before_media(meet, first_image)) return;
+    if (best == nullptr || !meet.respelled()) return;
     const int64_t grown = respell_grown(meet, n);
+    const int64_t delta = grown - n;
     want = best_cap;
     const int64_t at = std::mismatch(best->begin(), best->begin() + std::min<int64_t>((int64_t) best->size(), n), ids32.begin()).first - best->begin();
     splice_held(best->data(), meet, ids32.data(), n, ids);
     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
     runtime_.cur = ids;
+    if (has_reply_boundary) req_reply += delta;
+    std::copy(best_imgs->begin(), best_imgs->end(), runtime_.req_imgs.begin());
+    for (size_t i = best_imgs->size(); i < runtime_.req_imgs.size(); ++i) runtime_.req_imgs[i].start += delta;
+    place_media();
     basalt::log::info("basalt serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "
-                      "(%+lld tokens)", from.c_str(), (long long) at, (long long) (grown - n));
+                      "(%+lld tokens)", from.c_str(), (long long) at, (long long) delta);
     n = grown;
 }
 
@@ -138,8 +180,9 @@ Flow Request::restore() {
     PreTiming pt;
     want_cvec = cvec_wanted();
     want_wtag = wtag_wanted();
+    want_adapter = adapter_wanted();
     if (!restore_begin()) {   // (a refusal before anything moved, like the parse errors: this request ends with the ERR, the engine and its other conversations go on)
-        std::printf("ERR %s\n", runtime_.err.c_str());
+        emit_err("%s", runtime_.err.c_str());
         return Flow::next;
     }
     mark_first_phase(FirstTokenTiming::Wait);
@@ -160,13 +203,23 @@ Flow Request::restore() {
     own_partial = false;
     own_partial_from0 = false;   // the slot holds a read that gave way (BYIELD)
     own_partial_chunk = 0;
-    const auto same_partial = [&](const BSlot& slot) {
-        return slot.partial && (slot.partial_prompt.empty() ||
-                                (slot.partial_prompt == ids32 && slot.partial_imgs == runtime_.req_imgs));
+    std::vector<int32_t> partial_prompt;
+    std::vector<ImgKey> partial_imgs;
+    const auto take_partial = [&](BSlot& slot) {
+        if (geni && slot.partial && !slot.partial_prompt.empty()) {
+            partial_prompt = std::move(slot.partial_prompt);
+            partial_imgs = std::move(slot.partial_imgs);
+        } else {
+            own_partial = slot.partial && (slot.partial_prompt.empty() ||
+                                           (slot.partial_prompt == ids32 && slot.partial_imgs == runtime_.req_imgs));
+        }
+        own_partial_from0 = slot.partial_from0;
+        own_partial_chunk = slot.partial_chunk;
     };
     if (in_slot) {
         slot_draft_out();
-        solo_book = {std::move(runtime_.live), std::move(runtime_.live_imgs), runtime_.live_ok, runtime_.cvec_cached, runtime_.wtag_cached, std::move(runtime_.checks), runtime_.live_keep};
+        solo_book = {std::move(runtime_.live), std::move(runtime_.live_imgs), runtime_.live_ok, runtime_.cvec_cached, runtime_.wtag_cached,
+                     runtime_.adapter_cached, std::move(runtime_.checks), runtime_.live_keep};
         runtime_.solo_out = &solo_book;   // idle while this request works in its slot
         slot_swapped = true;
         BSlot& sb = runtime_.bs[(size_t) slot_b];
@@ -177,15 +230,14 @@ Flow Request::restore() {
         runtime_.live_keep = sb.keep;
         runtime_.cvec_cached = sb.cvec;
         runtime_.wtag_cached = sb.wtag;
+        runtime_.adapter_cached = sb.adapter;
         if (sb.cached) {
             runtime_.live = sb.ids;
             runtime_.live_imgs = sb.imgs;
             runtime_.live_ok = runtime_.o.prompt_cache > 0;
             runtime_.checks = std::move(sb.checks);
             if (!slot_draft_in(slot_b)) runtime_.live_ok = false;
-            own_partial = same_partial(sb);
-            own_partial_from0 = sb.partial_from0;
-            own_partial_chunk = sb.partial_chunk;
+            take_partial(sb);
         }
         sb.cached = false;
         sb.end_partial();
@@ -198,15 +250,14 @@ Flow Request::restore() {
     // slot 0 is the solo session: what an idle slot 0 holds is the live conversation, in place
     if (runtime_.slot0_solo() && !in_slot && !runtime_.bs.empty() && runtime_.bs[0].cached && !runtime_.bs[0].active) {
         BSlot& s0 = runtime_.bs[0];
-        own_partial = same_partial(s0);
-        own_partial_from0 = s0.partial_from0;
-        own_partial_chunk = s0.partial_chunk;
+        take_partial(s0);
         runtime_.live = std::move(s0.ids);
         runtime_.live_imgs = std::move(s0.imgs);
         runtime_.live_ok = runtime_.o.prompt_cache > 0;
         runtime_.live_keep = s0.keep;
         runtime_.cvec_cached = s0.cvec;
         runtime_.wtag_cached = s0.wtag;
+        runtime_.adapter_cached = s0.adapter;
         merge_slot_checkpoints(s0.checks, runtime_.checks,
                                [](const int32_t* a, size_t n_ids, const int32_t* b) {
                                    return basalt::core::conversation_ids_equal(a, n_ids, b);
@@ -219,25 +270,14 @@ Flow Request::restore() {
     from_live = false;
     // the slot this request reads into: its own conversation is `live` already
     own_slot = in_slot ? slot_b : runtime_.slot0_solo() ? 0 : -1;
-    // every source checks its own control-vector state: a parked conversation may hold the wanted one when the live
+    // every source checks its own adapter: a parked conversation may hold the wanted one when the live
     // conversation does not
     if (runtime_.o.prompt_cache > 0) respell_prompt();
-    if (runtime_.o.prompt_cache > 0 && want_cvec == runtime_.cvec_cached && basalt::core::tag_serves(runtime_.wtag_cached, want_wtag)) {
-        if (runtime_.live_ok && starts_with(runtime_.live, runtime_.live_imgs)) { resume = (int64_t) runtime_.live.size(); from_live = true; }
-        for (const ConvCheckpoint& c : runtime_.checks)
-            if ((int64_t) c.ids.size() > resume && starts_with(c.ids, c.imgs)) {
-                resume = (int64_t) c.ids.size();
-                from_live = false;
-            }
-    }
-    // the slots: an idle slot that holds the start of this prompt (the conversation it served last) is a
-    // source too - its sessions are copied back below, so only the new part is read
-    slot_source = -1;
-    slot_tokens = 0;
+    // Compare against the post-respell prompt and media positions so a yielded read before the first image resumes.
+    if (!partial_prompt.empty()) own_partial = partial_prompt == ids32 && partial_imgs == runtime_.req_imgs;
     resumed_partial = false;
     resumed_from0 = false;   // a prompt read parked in a slot (BYIELD) that had started at token 0
     resumed_chunk = 0;    // its chunk, if it was read beside decoding slots: its first part's plan
-    slot_ck = nullptr;   // the slot's checkpoint the prompt continues from (else its end)
     // A decoding slot's checkpoints are sources too: the K/V before a checkpoint never changes, so requests that
     // share a start (a system prompt, a conversation that goes on in another slot) read it once, whichever slot holds it.
     // Slots with sessions of their own copy only a checkpoint.
@@ -248,40 +288,67 @@ Flow Request::restore() {
     // state (a decoding slot's too), is forked by sharing the full target pages (supports_prefix_fork), not copied.  Its
     // pictures come with the running state; they match by place and content (starts_with).
     const bool shared_fork = own_slot >= 0 && runtime_.slot_session(own_slot).supports_prefix_fork();
-    SlotStart<ConvCheckpoint> from;
-    if (runtime_.o.prompt_cache > 0 && shared_fork) {
-        const auto starts = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) { return starts_with(ids, imgs); };
-        const auto below = [&](const std::vector<ImgKey>& m, int64_t l) { return runtime_.imgs_below(m, l); };
-        from = fork_start(runtime_.bs, own_slot, want_cvec, want_wtag, resume,
-                          [&](int b) { return runtime_.slot_session(b).supports_prefix_fork(); }, starts, below);
-        // slot 0's conversation while this request works in another slot is in the solo book, not in slot 0's entry
-        if (in_slot && !runtime_.bs.empty() && !runtime_.bs[0].cached && !runtime_.bs[0].active && solo_book.live_ok &&
-            solo_book.cvec == want_cvec && basalt::core::tag_serves(solo_book.wtag, want_wtag) && runtime_.slot_session(0).supports_prefix_fork())
-            from = fork_chain(from, 0, solo_book.live, solo_book.live_imgs, solo_book.checks, resume, starts, below);
-    } else if (runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
-        from = slot_start(runtime_.bs, own_slot, want_cvec, resume, runtime_.slots_share_cells() && !in_slot, eligible, want_wtag);
-        // The solo session's chain is slot 0's conversation, a source for requests in another slot.
-        if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec && basalt::core::tag_serves(solo_book.wtag, want_wtag))
-            from = chain_or_slot(from, 0, solo_book.checks, resume, eligible);
+    const auto match_slots = [&] {
+        // the slots: an idle slot that holds the start of this prompt (the conversation it served last) is a
+        // source too - its sessions are copied back below, so only the new part is read
+        SlotStart<ConvCheckpoint> from;
+        if (runtime_.o.prompt_cache > 0 && shared_fork) {
+            const auto starts = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) { return starts_with(ids, imgs); };
+            const auto below = [&](const std::vector<ImgKey>& m, int64_t l) { return runtime_.imgs_below(m, l); };
+            from = fork_start(runtime_.bs, own_slot, want_cvec, want_wtag, resume,
+                              [&](int b) { return runtime_.slot_session(b).supports_prefix_fork(); }, starts, below);
+            // slot 0's conversation while this request works in another slot is in the solo book, not in slot 0's entry
+            if (in_slot && !runtime_.bs.empty() && !runtime_.bs[0].cached && !runtime_.bs[0].active && solo_book.live_ok &&
+                solo_book.cvec == want_cvec && basalt::core::tag_serves(solo_book.wtag, want_wtag) && runtime_.slot_session(0).supports_prefix_fork())
+                from = fork_chain(from, 0, solo_book.live, solo_book.live_imgs, solo_book.checks, resume, starts, below);
+        } else if (runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
+            from = slot_start(runtime_.bs, own_slot, want_cvec, resume, runtime_.slots_share_cells() && !in_slot, eligible, want_wtag);
+            // The solo session's chain is slot 0's conversation, a source for requests in another slot.
+            if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec && basalt::core::tag_serves(solo_book.wtag, want_wtag))
+                from = chain_or_slot(from, 0, solo_book.checks, resume, eligible);
+        }
+        // Do not replace a better local or tiered match. Retain the original checkpoint and root on the new branch.
+        slot_source = from.slot;
+        slot_tokens = from.tokens;
+        slot_ck = from.at;
+        slot_chain = from.chain;
+    };
+    const auto select_sources = [&] {
+        resume = 0;
+        from_live = false;
+        if (runtime_.o.prompt_cache > 0 && want_cvec == runtime_.cvec_cached && basalt::core::tag_serves(runtime_.wtag_cached, want_wtag)) {
+            if (runtime_.live_ok && starts_with(runtime_.live, runtime_.live_imgs)) { resume = (int64_t) runtime_.live.size(); from_live = true; }
+            for (const ConvCheckpoint& c : runtime_.checks)
+                if ((int64_t) c.ids.size() > resume && starts_with(c.ids, c.imgs)) {
+                    resume = (int64_t) c.ids.size();
+                    from_live = false;
+                }
+        }
+        match_slots();
+        parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, want_wtag);
+        in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
+        in_live = parked.live;
+        // the disk tier, when it holds a longer start than every other source: read back cut at its match, after the
+        // RAM guard's wait below (the read takes RAM)
+        on_disk = runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec, want_wtag)
+                           : basalt::core::ConversationStore::Match{};
+        from_disk = on_disk.tokens > std::max({resume, slot_tokens, parked.tokens});
+    };
+    select_sources();
+    // (a prefix fork writes into the slot's K/V: its room is admitted first)
+    const bool will_copy_slot = slot_source >= 0 && !shared_fork && !from_disk && parked.tokens <= std::max(resume, slot_tokens);
+    if (!room_admitted_ && !will_copy_slot) {
+        admit_reused_ = std::max({resume, slot_tokens, parked.tokens, on_disk.tokens});
+        if (const Flow flow = admit_room(); flow != Flow::proceed) return flow;
+        room_admitted_ = true;
+        // Admission can park or preempt another slot into the RAM/disk cache, invalidating
+        // prior ConversationCache indices, disk matches, and live slot sources.
+        select_sources();
     }
-    // Do not replace a better local or tiered match. Retain the original checkpoint and root on the new branch.
-    slot_source = from.slot;
-    slot_tokens = from.tokens;
-    slot_ck = from.at;
-    slot_chain = from.chain;
-    parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, want_wtag);
-
-    in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
-    in_live = parked.live;
-    // the disk tier, when it holds a longer start than every other source: read back cut at its match, after the
-    // RAM guard's wait below (the read takes RAM)
-    on_disk = runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec, want_wtag)
-                       : basalt::core::ConversationStore::Match{};
     if (runtime_.disk.enabled()) runtime_.disk.use_starts(ids32.data(), ids32.size(), want_cvec, want_wtag);
-    from_disk = on_disk.tokens > std::max({resume, slot_tokens, parked.tokens});
     incoming_lent = false;
     if (!from_disk && parked.tokens > std::max(resume, slot_tokens)) {
-        incoming_lent = req_keep == 0 || runtime_.conversations->shares_start_only(parked);   // (a request that is not kept takes none along)
+        incoming_lent = req_keep == 0 || runtime_.conversations->keep_after_restore(parked, runtime_.bs.size());   // (a request that is not kept takes none along)
         runtime_.conversations->note_hit(parked.index);
         incoming.emplace(runtime_.conversations->take(parked.index));
     }
@@ -294,20 +361,22 @@ Flow Request::restore() {
     mark_first_phase(FirstTokenTiming::Match);
     const basalt::platform::RamLevel ram_at_start = basalt::platform::ram_guard_level();
     if (ram_at_start == basalt::platform::RamLevel::Ok) runtime_.ram_low_steady = false;
-    if (!runtime_.batch_on() && ram_at_start != basalt::platform::RamLevel::Ok) {
+    if (!runtime_.batch_on() && (ram_at_start != basalt::platform::RamLevel::Ok || basalt::platform::ram_guard_commit_low()))
         runtime_.shed_if_low();
+    if (!runtime_.batch_on() && ram_at_start != basalt::platform::RamLevel::Ok) {
         if (runtime_.ram_low_steady) {
             uint64_t avail = 0, floor = 0;
-            (void) basalt::platform::ram_guard_level(&avail, &floor);
-            basalt::log::info("basalt serve", "RAM low (%llu MiB free < %llu MiB guard), as through the last wait: "
-                              "the request starts without waiting", (unsigned long long) (avail >> 20),
-                              (unsigned long long) (floor >> 20));
+            bool commit = false;
+            (void) basalt::platform::ram_guard_level(&avail, &floor, nullptr, nullptr, &commit);
+            basalt::log::info("basalt serve", "%s, as through the last wait: the request starts without waiting",
+                              basalt::platform::ram_low_text(avail, floor, commit).c_str());
         } else if (!basalt::platform::ram_continues_live(from_live && !incoming && !from_disk && slot_source < 0,
                                                           n - resume)) {
             uint64_t avail = 0, floor = 0;
-            (void) basalt::platform::ram_guard_level(&avail, &floor);
-            basalt::log::info("basalt serve", "RAM low (%llu MiB free < %llu MiB guard): the request waits up "
-                              "to %llu s", (unsigned long long) (avail >> 20), (unsigned long long) (floor >> 20),
+            bool commit = false;
+            (void) basalt::platform::ram_guard_level(&avail, &floor, nullptr, nullptr, &commit);
+            basalt::log::info("basalt serve", "%s: the request waits up to %llu s",
+                              basalt::platform::ram_low_text(avail, floor, commit).c_str(),
                               (unsigned long long) (basalt::platform::kRamAdmitWaitMs / 1000));
             basalt::core::progress_at("RAM wait");
             const auto w0 = Clock::now();
@@ -323,8 +392,10 @@ Flow Request::restore() {
             // would continue goes back to the cache, the live one stays as it is (a batch slot's request ends
             // in its prompt read, which hands the slot back)
             if ((runtime_.stop_req.load() || runtime_.stdin_lost.load()) && !in_slot && runtime_.admit_slot < 0) {
-                if (incoming && incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
+                if (incoming_lent) return_incoming();
+                else if (incoming && incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
                 else if (incoming) (void) runtime_.conversations->put(std::move(*incoming));
+                drop_incoming();
                 runtime_.release_park_heap();
                 basalt::log::info("basalt serve", "RAM wait: the request was stopped after %.1f s",
                                   waited() / 1000.0);
@@ -336,15 +407,16 @@ Flow Request::restore() {
                 std::fflush(stdout);
                 return Flow::next;
             }
-            const basalt::platform::RamLevel level = basalt::platform::ram_guard_level(&avail, &floor);
+            const basalt::platform::RamLevel level =
+                basalt::platform::ram_guard_level(&avail, &floor, nullptr, nullptr, &commit);
             if (level == basalt::platform::RamLevel::Ok)
                 basalt::log::info("basalt serve", "RAM back after %.1f s (%llu MiB free): the request starts",
                                   waited() / 1000.0, (unsigned long long) (avail >> 20));
             else if (!runtime_.stop_req.load() && !runtime_.stdin_lost.load()) {
                 runtime_.ram_low_steady = true;
-                basalt::log::warn("basalt serve", "RAM still low after %.1f s (%llu MiB free < %llu MiB guard): "
-                                  "the request starts, and the next ones start without waiting while it stays low",
-                                  waited() / 1000.0, (unsigned long long) (avail >> 20), (unsigned long long) (floor >> 20));
+                basalt::log::warn("basalt serve", "%s, still after %.1f s: the request starts, and the next ones start "
+                                  "without waiting while it stays low",
+                                  basalt::platform::ram_low_text(avail, floor, commit).c_str(), waited() / 1000.0);
             }
             basalt::core::progress_at("request");
         }
@@ -414,7 +486,7 @@ Flow Request::restore() {
         if (!incoming) {   // not read: the RAM tier's match, when the shed left one
             const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, want_wtag);
             if (again.tokens > std::max(resume, slot_tokens)) {
-                incoming_lent = req_keep == 0 || runtime_.conversations->shares_start_only(again);
+                incoming_lent = req_keep == 0 || runtime_.conversations->keep_after_restore(again, runtime_.bs.size());
                 runtime_.conversations->note_hit(again.index);
                 incoming.emplace(runtime_.conversations->take(again.index));
                 in_tokens = again.tokens;
@@ -446,7 +518,7 @@ Flow Request::restore() {
     // slot_ck stays valid: the ckd_finish at the read's start drained every save, none starts before here, a failed one leaves every chain
     if (!skip_untiered && outgoing_parks(runtime_.live_keep, from_live && !incoming && slot_source < 0, req_keep != 0) &&
         !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 || req_keep == 0 ? 0 : resume)) {
-        std::printf("ERR %s\n", runtime_.err.c_str());
+        emit_err("%s", runtime_.err.c_str());
         return Flow::error;
     }
     mark_first_phase(FirstTokenTiming::Park);
@@ -461,6 +533,11 @@ Flow Request::restore() {
         }
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::next;
+    }
+    if (slot_source >= 0) {
+        // Windows beside an outgoing disk write may replace or evict the selected checkpoint.
+        runtime_.ckd_finish();
+        match_slots();
     }
     if (slot_source >= 0) {
         const auto t0 = Clock::now();
@@ -490,6 +567,7 @@ Flow Request::restore() {
             runtime_.slot_held = SlotHeld{};
             runtime_.live.clear();
             runtime_.live_imgs.clear();
+            runtime_.live_ok = false;
             runtime_.checks.clear();
             resume = 0;
             from_live = false;
@@ -506,6 +584,8 @@ Flow Request::restore() {
                 }
             }
             slot_source = -1;   // nothing of the donor is in the session
+            // Re-verify admitted KV backing (and fail closed if the failed copy left an arena unusable).
+            room_admitted_ = false;
         } else {
             runtime_.checks.clear();   // the main session's checkpoints were of the conversation it held before
             runtime_.conversations->limit_reuse(0);   // its cells now hold the slot's conversation, not the retained buffers'
@@ -555,6 +635,22 @@ Flow Request::restore() {
         }
     }
     runtime_.park_keep = -1;
+    if (!room_admitted_) {
+        admit_reused_ = resume;
+        if (const Flow flow = admit_room(); flow != Flow::proceed) {
+            if (slot_source >= 0) {
+                runtime_.slot_session(slot_b).kv_trim(0);
+                runtime_.live.clear();
+                runtime_.live_imgs.clear();
+                runtime_.live_ok = false;
+                runtime_.checks.clear();
+                resume = 0;
+                from_live = false;
+            }
+            return flow;
+        }
+        room_admitted_ = true;
+    }
     // already set when a disk tier was read: that read is part of what the restore's time covers
     if (restore_t0.time_since_epoch().count() == 0) restore_t0 = Clock::now();
     if (incoming) {
@@ -574,14 +670,7 @@ Flow Request::restore() {
         runtime_.wtag_cached = incoming->wtag;
         resume = in_tokens;
         from_live = in_live;
-        if (incoming->from_slot) {
-            // Keep the displaced conversation in the sole untiered slot if it was parked successfully.
-            if (!untiered || runtime_.conversations->slot_size() == 0) {
-                const size_t recycle_limit = runtime_.conversations->has_recyclable_slot()
-                    ? runtime_.park_recycle_limit(runtime_.park_prefault_segments((int64_t) runtime_.live.size())) : 0;
-                runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size(), recycle_limit);
-            }
-        } else (void) runtime_.conversations->put(std::move(*incoming));
+        return_incoming();
     } else if (incoming) {
         runtime_.live = std::move(incoming->live.ids);
         runtime_.live_imgs = std::move(incoming->live.imgs);
@@ -613,6 +702,8 @@ Flow Request::restore() {
     }
     runtime_.wtag_cached = want_wtag;   // better cells it goes on from count as its own mode's from here on
     set_cvec();
+    runtime_.adapter_cached = want_adapter;
+    set_adapter(want_adapter);
     // this request rewrites every cell from `resume` on, so a checkpoint past it (or not on this prompt's
     // path) no longer has its cells; the ones kept are prefixes of both the old tokens and the new
     runtime_.checks.erase(std::remove_if(runtime_.checks.begin(), runtime_.checks.end(), [&](const ConvCheckpoint& c) {
@@ -637,8 +728,13 @@ Flow Request::restore() {
             runtime_.err.clear();
             runtime_.live.clear();
             runtime_.live_imgs.clear();
+            runtime_.live_ok = false;
+            runtime_.checks.clear();
             resume = 0;
-            from_live = false;   // the reset below clears the checkpoints with it
+            from_live = false;
+            // Re-verify admitted KV backing (and fail closed if a failed mount trimmed or poisoned an arena).
+            admit_reused_ = 0;
+            if (const Flow flow = admit_room(); flow != Flow::proceed) return flow;
         }
     }
     if (resume == 0) {
@@ -663,7 +759,7 @@ Flow Request::restore() {
     // a longer one before it gives them back to the expert cache
     mark_first_phase(FirstTokenTiming::Other);
     if (!release_room()) {
-        std::printf("ERR %s\n", runtime_.err.c_str());
+        emit_err("%s", runtime_.err.c_str());
         return Flow::error;
     }
     mark_first_phase(FirstTokenTiming::Kv);

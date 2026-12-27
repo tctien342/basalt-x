@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/adapter/bank.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -36,8 +37,10 @@ bool Prefill::Run::Chunk::inputs() {
     // ---- embeddings, broadcast to the four streams - or, in a later stage of a layer split, the rows the
     // previous stage handed on
     if (run.in_rows != nullptr) {
-        if (cudaMemcpyAsync(m.R, run.in_rows + (size_t) c0 * D, (size_t) T * D * 4, cudaMemcpyHostToDevice, m.cs) !=
-            cudaSuccess) {
+        const size_t each = run.in_bf16 ? 2 : 4;
+        void* const rows = run.in_bf16 ? (void*) m.Rb : (void*) m.R;
+        if (cudaMemcpyAsync(rows, reinterpret_cast<const uint8_t*>(run.in_rows) + (size_t) c0 * D * each, (size_t) T * D * each,
+                            cudaMemcpyHostToDevice, m.cs) != cudaSuccess) {
             err = "prefill: the layer split's hand-off upload failed";
             return false;
         }
@@ -51,6 +54,7 @@ bool Prefill::Run::Chunk::inputs() {
         (wemb == nullptr || wemb->codebook_iq4nl || wemb->ne0 != g.n_embd || wemb->group_elems <= 0 ||
          (wemb->code_bits != 2 && wemb->code_bits != 4 && wemb->code_bits != 8)))
         can_batch_text = false;
+    const bool adapted_rows = first_stage && owner.adapter_ >= 0 && g.adapters->host(basalt::models::qwen4exp::embed_place(g), owner.adapter_) != nullptr;
     bool batched = can_batch_text;
     for (int64_t t = 0; batched && t < T; ++t) {
         const int64_t tok = tokens[c0 + t];
@@ -81,6 +85,7 @@ bool Prefill::Run::Chunk::inputs() {
                 basalt::kernels::ucen_project(m.emb + t * N, 0, k, nullptr, m.cs);
             } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
         }
+        adapt_embedding(t, k);
         return true;
     };
     if (batched) {
@@ -107,7 +112,7 @@ bool Prefill::Run::Chunk::inputs() {
                     ++k;
                 }
             }
-            if (k >= 2) {
+            if (k >= 2 || (adapted_rows && k == 1)) {
                 if (!gather_text_run(t, k)) return false;
                 t += k;
             } else {
@@ -122,11 +127,13 @@ bool Prefill::Run::Chunk::inputs() {
         }
     }
     if (first_stage) gr_broadcast(m.emb, m.Rb, T, m.cs);
-    else r_wide = true;   // the rows handed on, or left by the run before (FP32): BF16 inside the chunk (layer() narrows them)
+    else if (!run.in_bf16)
+        r_wide = true;   // the rows handed on, or left by the run before (FP32): BF16 inside the chunk (layer() narrows them)
     // ---- the PLE rows of the whole chunk, one batched SSD request on a thread (see ple_gather).  A later chunk's
     // were read ahead during the previous chunk; the first chunk's are read beside layer 0 - they are needed from
     // layer 1 on, and gathering them here first would leave the GPU idle for the whole read
-    if (ple_on && !ple_next.valid())
+    // Landing the last chunk early also consumes the future. Its rows are already here, and a peer has no next gather.
+    if (ple_pending && !ple_next.valid())
         ple_next = std::async(std::launch::async, [&run = run, c0 = c0, b = ple_buf] {
             return run.ple_gather(c0, b, run.ple_next_err);
         });

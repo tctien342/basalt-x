@@ -188,7 +188,7 @@ void dec_moe_wait(const DmPlan* plan, const volatile uint32_t* peer_done_m, cons
                   uint32_t ring, void* stream, unsigned long long* stats, int layer, bool trigger, bool skip_peer,
                   unsigned long long* peer_stamp) {
     launch_pdl(dm_wait_kernel, dim3(1), dim3(1), 0, (cudaStream_t) stream, plan, peer_done_m, host_flag_m, ring, stats, layer,
-               (trigger ? 1 : 0) | (skip_peer ? 2 : 0), peer_stamp);
+               (trigger ? 1 : 0) | (skip_peer ? 2 : 0), peer_stamp, wait_abort_device_word());
     check("dec_moe_wait");
 }
 
@@ -306,11 +306,15 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
     return s;
 }
 
-size_t dec_moe_peer_scratch_bytes(int n_embd, int n_ff) {
+size_t dec_moe_peer_scratch_bytes(int n_embd, int n_ff, bool exl) {
     // two rows buffers (the warm-up alternates them): q8_1 rows, or f16 rows (the bigger) for the tile kernels
-    return (size_t) kDmCap * n_ff * 2 * sizeof(float) + dec_moe_xh_bytes(n_embd) +
-           sizeof(DmRing) + (kDmCap + 4) * sizeof(unsigned int) + (size_t) kVerifyDmMaxRows * kDmPredExperts * sizeof(float) +
-           kDmCap * sizeof(unsigned long long) + dec_moe_xh_bytes(n_embd) + 256;
+    size_t b = (size_t) kDmCap * n_ff * 2 * sizeof(float) + dec_moe_xh_bytes(n_embd) +
+               sizeof(DmRing) + (kDmCap + 4) * sizeof(unsigned int) + (size_t) kVerifyDmMaxRows * kDmPredExperts * sizeof(float) +
+               kDmCap * sizeof(unsigned long long) + dec_moe_xh_bytes(n_embd) + 256;
+    if (exl)   // the EXL3/STQ activation rows and multi-stage scratch past the second row buffer
+        b += 256 + (size_t) kVerifyDmMaxRows * (size_t) n_embd * sizeof(float) +
+             exl3_expert_scratch_bytes(kDmCap, n_embd, n_ff);
+    return b;
 }
 
 std::string dec_moe_peer_diag(const uint32_t* d) {
@@ -367,11 +371,15 @@ bool dec_moe_formats_ok(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, i
 
 bool dec_moe_layer_ok(const cpu::NativeFmt& f, bool has_peer) {
     if (dec_moe_formats_ok(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.up_type, has_peer)) return true;
-    // float-row layers: engine_run's start check (exl3_expert_supported) has already required the grouped kernels to cover them
-    return !has_peer && f.gu_act == cpu::kNativeActF32 && f.up_type == f.gu_type && f.n_embd % kDmThreads == 0;
+    // float-row layers: engine_run's start check (exl3_expert_supported) has already required the grouped kernels to cover them;
+    // CUDA0 reads them through the grouped kernels and the peer's EXL3 product reads the peer's entries (uniform layers: dm_init
+    // keeps mixed-rate layers on the host-planned tail).
+    (void) has_peer;
+    return f.gu_act == cpu::kNativeActF32 && f.up_type == f.gu_type && f.n_embd % kDmThreads == 0;
 }
 
-static const void* dm_peer_fn(bool q2, bool mix = false, bool tile = false, bool xl = false) {
+static const void* dm_peer_fn(bool q2, bool mix = false, bool tile = false, bool exl = false, bool xl = false) {
+    if (exl) return mix ? dm_peer_fn_x_m1() : dm_peer_fn_x_m0();
     if (tile) return mix ? dm_peer_fn_t_m1() : dm_peer_fn_t_m0();
     if (xl) {
         if (mix) return q2 ? dm_peer_fn_q1_m1_x() : dm_peer_fn_q0_m1_x();
@@ -395,9 +403,9 @@ bool dec_moe_peer_tile_ok() {
 
 size_t dec_moe_xh_bytes(int n_embd) { return (size_t) kVerifyDmMaxRows * n_embd * 2; }
 
-int dec_moe_peer_blocks(bool q2, bool tile, bool mix) {
+int dec_moe_peer_blocks(bool q2, bool tile, bool mix, bool exl) {
     int dev = 0, sms = 0, coop = 0, per = 0;
-    const void* fn = dm_peer_fn(q2, mix, tile);   // the mixer split's kernel takes fewer blocks a multiprocessor
+    const void* fn = dm_peer_fn(q2, mix, tile, exl);   // the mixer split's kernel takes fewer blocks a multiprocessor
     if (tile && !dm_peer_tile_prepare(fn)) {
         cudaGetLastError();
         return 0;
@@ -412,16 +420,16 @@ int dec_moe_peer_blocks(bool q2, bool tile, bool mix) {
     return sms * per;
 }
 
-bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2, bool tile, const DmXl* xl) {
+bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2, bool tile, bool exl, const DmXl* xl) {
     DmPeerArgs args = a;
     args.gu2 = 1;
     DmXl xlv = xl != nullptr && !tile ? *xl : DmXl{};   // (the tile build has no adapter hook: xlora_accepts refuses ptile)
     void* params[] = {&args, &xlv};
     // an expert-adapter window runs the adapter build (same registers and shared memory, so the same grid fits); every other window the
     // pre-adapter kernel, which takes the first parameter only
-    const void* fn = dm_peer_fn(q2, a.mixl != nullptr, tile, xlv.xtab != nullptr);
+    const void* fn = dm_peer_fn(q2, a.mixl != nullptr, tile, exl, xlv.xtab != nullptr);
     if (a.mixl != nullptr) {   // the mixer split's kernel holds fewer blocks a multiprocessor than the rings' one
-        const int cap = dec_moe_peer_blocks(q2, tile, true);
+        const int cap = dec_moe_peer_blocks(q2, tile, true, exl);
         if (cap > 0) blocks = std::min(blocks, cap);
     }
     if (tile && !dm_peer_tile_prepare(fn)) {

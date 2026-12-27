@@ -39,7 +39,7 @@ std::vector<basalt::model::ModelSession::CardExperts> Engine::cards_experts() {
 
 basalt::program::serve::LookupCounts Engine::lookup_counts() {
     const basalt::core::ExpertDispatch& d = drive.d;   // DONE's counts (done_counts)
-    return {d.cache_hits, d.cache_hits + d.cache_admitted + d.cache_refused, d.offload_entries, src.file_reads()};
+    return {d.cache_hits, d.cache_hits + d.cache_admitted + d.cache_refused, d.offload_entries, src.file_reads(), d.peer_entries};
 }
 
 // the pairs' lookups since the last call, for the Overview's map and the Engine page's matrix
@@ -284,6 +284,11 @@ bool Engine::vram_reserve(int64_t mib, int64_t& slots_now, std::string& e) {
 }
 
 Engine::~Engine() {
+    if (ver.fold_on()) {
+        const std::string fs = ver.fold_summary();
+        if (ver.fold_check_failed()) basalt::log::error("basalt batch", "gdn fold: %s", fs.c_str());
+        else basalt::log::info("basalt batch", "gdn fold: %s", fs.c_str());
+    }
     if (loan_return_.worker.joinable()) loan_return_.worker.join();
     ba_join();
     decision_free();

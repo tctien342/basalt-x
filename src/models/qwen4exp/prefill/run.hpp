@@ -17,8 +17,10 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/lora_file.hpp"
+#include "basalt/models/qwen4exp/adapters.hpp"
 #include <algorithm>
 #include <atomic>
+#include <initializer_list>
 #include <string>
 #include <thread>
 #include <vector>
@@ -94,6 +96,7 @@ struct Prefill::Run {
     const bool rows_in_place = owner.rows_in_place_;
     // (a piece reads its own `in` rows, or embeds the tokens when it has none)
     const float* const in_rows = looped ? lp.in : owner.hand_in_;
+    const bool in_bf16 = !looped && owner.hand_in_ != nullptr && owner.hand_in_bf16_;   // (a split's hand-off; a loop's rows are FP32)
     const bool first_stage = looped ? lp.in == nullptr : owner.hand_in_ == nullptr && !rows_in_place;
     const bool single_chunk = first_stage || looped ? n <= tcap : owner.single_chunk_;
     // the first chunk may be shorter (head_chunk_); the rest are m.T long
@@ -168,6 +171,18 @@ struct Prefill::Run::Chunk {
     bool mask_to_cards(int64_t l);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);
+    /// The run's adapter at layer l: `x` [T][in] (FP16) through its factors at each place onto the place's rows, BF16 or FP32.
+    /// Nothing without an adapter or factors there.
+    struct AdStep { basalt::models::qwen4exp::Proj at; void* y; int64_t ld; };
+    void adapt(int64_t l, std::initializer_list<AdStep> places, const uint16_t* x, bool y_f32 = false);
+    bool adapted(int64_t l, basalt::models::qwen4exp::Proj at) const;
+    void adapt_streams(int64_t l);                   // the residual streams after layer l, in FP32
+    void adapt_embedding(int64_t t, int64_t rows);   // the token rows emb [t, t + rows) of tok_dev, before they are broadcast
+    /// What the adapter adds to the outputs of `n` experts whose rows [bounds[i], bounds[i + 1]) (device; null: one expert's, from row 0) the down product
+    /// took from h, whose first row is h_start, and wrote to `down`; `rows`: about how many in all. down_scale[i]: a scale folded
+    /// into h (device), null: none.
+    void adapt_experts(int64_t l, const int32_t* experts, int n, int64_t rows, const int32_t* bounds, const void* h, basalt::adapter::Num h_num,
+                       int64_t h_start, void* down, basalt::adapter::Num down_num, const float* const* down_scale = nullptr);
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     bool copy_ahead(int64_t L);
@@ -213,6 +228,9 @@ struct Prefill::Run::Chunk {
     decltype(Run::pos0)& pos0 = run.pos0;
     decltype(Run::err)& err = run.err;
     decltype(Run::owner)& owner = run.owner;
+    /// The run's adapter has factors for routed experts: this card computes all of the chunk's, on the paths that keep the
+    /// down product's input.
+    const bool expert_steps = owner.adapted_experts();
     int64_t c0;
     const int64_t T, p0;
     bool ple_pending = ple_on;
@@ -226,11 +244,11 @@ struct Prefill::Run::Chunk {
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
     const bool stream_all = (m.tp_sync != nullptr || m.ring > STAGE) && T >= stream_all_min() && m.src != nullptr;
     bool overlaps = basalt::model::beside_worker() && !basalt::model::beside_held();   // decode windows run while the layers do (execute clears it once none does)
-    // the peer takes the rows of a routed-only chunk up to its buffers' size; past kPeerSlowRows only with the
-    // link cost (a live setting: without it the rows come back unsummed) and not while decode windows run
+    // the peer takes a balanced share of a routed-only chunk up to its buffers' size (never under stream_all, TP, or adapted
+    // experts); past kPeerSlowRows not while decode windows run
     PeerPrefill* peer_for_rows() const {
-        return m.pp && m.peer_share && (!owner.decision_moe_ || owner.decision_cards_) && !run.xl_on && T <= m.pp->T_max &&
-                       (T <= kPeerSlowRows || (m.link_cost > 0 && !overlaps))
+        return !stream_all && m.tp_sync == nullptr && m.pp && m.peer_share && !expert_steps && (!owner.decision_moe_ || owner.decision_cards_) && !run.xl_on && T <= m.pp->T_max &&
+                       (T <= kPeerSlowRows || !overlaps)
                    ? m.pp.get() : nullptr;
     }
     PeerPrefill* ppc = peer_for_rows();

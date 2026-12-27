@@ -13,6 +13,9 @@ bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::We
     if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T,
                     {{"ffn_gate_shexp.weight", wsg, m.sgate}, {"ffn_up_shexp.weight", wsu, m.sup}}, err, i8::Epilogue::StoreBF16))
         return false;
+    using basalt::models::qwen4exp::Proj;
+    const int64_t l = v.layer();
+    adapt(l, {{Proj::Gate, m.sgate, SFF}, {Proj::Up, m.sup, SFF}}, m.mixed_h);
     if (!lora16(lora::kShGate, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sgate) ||
         !lora16(lora::kShUp, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sup))
         return false;
@@ -36,6 +39,10 @@ bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::We
                         m.tp_sync != nullptr ? i8::Epilogue::Store : i8::Epilogue::StoreBF16))
             return false;
         if (!lora16(lora::kShDown, m.sgate, nullptr, basalt::kernels::kLoraInF16, m.shared)) return false;
+    }
+    if (adapted(l, Proj::Down)) {
+        if (!g.native_dense) swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
+        adapt(l, {{Proj::Down, m.shared, N}}, m.sgate);
     }
     if (gate_done) return true;   // the router's launch computed the scalar gate
     if (wgi->kind != core::WeightKind::Bf16InF32) { err = "prefill: shared gate is not BF16"; return false; }

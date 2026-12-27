@@ -27,7 +27,8 @@ _MARK_ESCAPED = tuple((escaped, tag) for _, escaped, tag in _MARK_PAIRS)
 
 class Qwen4Template:
     """Renders messages with Qwen4's encoder, taking the keyword arguments of its Jinja template: `enable_thinking`,
-    `reasoning_effort` (xhigh, high, low, off) and `preserve_thinking`. A request the encoder refuses is a 400."""
+    `reasoning_effort` (xhigh, high, low, off), `preserve_thinking` and `terse` (the Qwen Sharp terse block). A request
+    the encoder refuses is a 400."""
 
     source = "qwen4 encoder (serve/models/qwen4_encoding.py)"
 
@@ -38,7 +39,7 @@ class Qwen4Template:
         return self.render_spans(messages, tools, **kwargs)[0]
 
     def render_spans(self, messages, tools=None, add_generation_prompt=True, enable_thinking=None,
-                     reasoning_effort=None, preserve_thinking=True, **_) -> tuple[str, list, list]:
+                     reasoning_effort=None, preserve_thinking=True, terse=False, **_) -> tuple[str, list, list]:
         """(prompt, plain, cuts): the encoder's segments joined, the character spans of its data segments (control-token
         text there is text) and the offsets between segments. The model's tokenizer reads each segment on its own, so
         tokenizing starts afresh at every cut."""
@@ -48,7 +49,7 @@ class Qwen4Template:
         try:
             segments = self.encoder.encode(messages, tools, add_generation_prompt=add_generation_prompt,
                                            enable_thinking=enable_thinking, reasoning_effort=reasoning_effort,
-                                           preserve_thinking=preserve_thinking)
+                                           preserve_thinking=preserve_thinking, terse=terse)
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             raise frontend.TemplateRequestError(str(e)) from None
         texts, plain, cuts, at = [], [], [], 0
@@ -111,7 +112,8 @@ class Qwen4Parser(frontend.OutputParser):
     thinking ends on it: its `</think>` token or the end of the turn follows, with only whitespace or more calls
     between (the reference parser keeps it as thinking text, and the client got no call). It is held until that is
     known. A call the thinking goes on after is one the model was considering: thinking text, as the reference reads
-    it. In history the encoder writes the call after the answer, where the model's template puts it."""
+    it. In history the encoder writes the call after the answer, where the model's template puts it. The server's own
+    private calls are not held: they run where the thinking writes them (`_own_call`)."""
     trim_newlines = False
     by_id = True
     think_close, call_open, call_close = MARK["</think>"], MARK["<tool_call>"], MARK["</tool_call>"]
@@ -119,17 +121,20 @@ class Qwen4Parser(frontend.OutputParser):
     capped = False          # the token cap ended the output: what would have followed a held call is unknown
 
     # An orphan closing sequence after prose, only when the final tag is an actual control token.
-    _orphan = "\n</parameter>\n</function>\n" + call_close
+    _orphans = ("\n</parameter>\n</function>\n" + call_close,
+                "\r\n</parameter>\r\n</function>\r\n" + call_close)
 
     def _hold(self, text, tags):
         if self.schemas and tags == (self.call_open,):
-            if text.rstrip("\r\n").endswith(self._orphan):
-                return len(self._orphan) + len(text) - len(text.rstrip("\r\n"))
-            tags += (self._orphan,)
+            trimmed = text.rstrip("\r\n")
+            for tail in self._orphans:
+                if trimmed.endswith(tail):
+                    return len(tail) + len(text) - len(trimmed)
+            tags += self._orphans
         return super()._hold(text, tags)
 
     def feed(self, delta: str, *, final: bool = False) -> list[frontend.Event]:
-        if not self.schemas and self.call_open in delta:
+        if not self.openers and self.call_open in delta:
             # No tools are offered: keep native call openers as plain text in the active channel.
             delta = delta.replace(self.call_open, TAG_OF[self.call_open])
         if self.holding and not final and self.call_close not in delta:
@@ -142,11 +147,20 @@ class Qwen4Parser(frontend.OutputParser):
     def finish(self, capped: bool = False) -> list[frontend.Event]:
         self.capped = capped
         if self.schemas and not self._in_code() and not self.think_open:
-            if self.state == "content" and self.buf.rstrip("\r\n") == self._orphan:
+            if self.state == "content" and self.buf.rstrip("\r\n") in self._orphans:
                 self.buf = ""
             elif self.state == "call" and not self.buf.strip() and self.scall is None:
                 self.state, self.buf = "content", ""
         return [_event_text(e) for e in super().finish(capped)]
+
+    def _own_call(self, rest: str, final: bool) -> bool | None:
+        """For the text after a call's opening tag: True for a private call or a client skill call that may run as one
+        (serve/mini_batch.py), None while the name has not arrived."""
+        private = self._private(rest) if self.mini else None
+        skill = self._skill_tool_here(rest, final)
+        if private or skill:
+            return True
+        return None if not final and (private == "" or skill is None) else False
 
     def _feed_thinking(self, delta: str, final: bool) -> list[frontend.Event]:
         """The base parser's thinking, given a call only once what follows it says the thinking ends there."""
@@ -162,6 +176,12 @@ class Qwen4Parser(frontend.OutputParser):
                 out += super().feed(self.call_open)
                 text = text[len(self.call_open):]
                 continue
+            own = self._own_call(text[len(self.call_open):].lstrip(), final)
+            if own is None:                                 # its name has not arrived
+                self.buf = text
+                return out
+            if own:                                         # the server runs it here, and the thinking goes on
+                return out + super().feed(text, final=final)
             stop, rest = 0, text
             while rest.startswith(self.call_open):
                 close = text.find(self.call_close, stop)
@@ -186,6 +206,7 @@ class Qwen4(Qwen):
     turn (xhigh, high, low or off) and the tool results in their own role."""
     name = "qwen4"
     uses_template_source = False
+    terse_block = True
     reasoning_close = "</think>"
     gen_prompt = "<|im_start|>assistant\n<think>"     # no newline after <think>: the milestone line follows it directly
     reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer.</think>"

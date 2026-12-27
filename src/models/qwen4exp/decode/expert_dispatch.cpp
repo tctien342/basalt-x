@@ -3,7 +3,9 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
 #include "basalt/core/load_progress.hpp"
+#include "basalt/adapter/bank.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/models/qwen4exp/adapters.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/core/pinned.hpp"
@@ -163,6 +165,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             }
         }
     } job_of_reset{d, ids, n};
+    const int expert_place = models::qwen4exp::adapter_place(d.layers, models::qwen4exp::Proj::ExpertDown);
     if ((int64_t) d.act_multi.size() < n_tok) d.act_multi.resize((size_t) std::max<int64_t>(n_tok, MAXT));
     const ExpertLayout& lay = expert_layout();
     const bool native = lay.native;
@@ -318,6 +321,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (kind[i] == 2) kind[i] = -1;
     if (peer_ok && !ext) {         // multi-GPU: start the second GPU's share before the CPU's own work
         std::string perr;
+        d.peer->adapt(d.row_adapter == nullptr ? PeerExperts::RowAdapters{}
+                                               : PeerExperts::RowAdapters{d.adapters->slots(expert_place, d.peer->device()), d.adapters->stride(), d.row_adapter});
         if (!d.peer->launch(d.layers, x_f, ids, n_tok, k, kind, perr, out)) {
             basalt::log::error("basalt", "%s (layer %lld)", perr.c_str(), (long long) d.layers);
             d.failed = true;
@@ -455,9 +460,17 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     // (--cpu-node-share) run as a start/finish pair: only the pair has a task list per node, from which a thread takes
     // the rows of its own node first; run_split_multi_native hands any row to any thread.
     const bool by_node = !d.prompt && d.pool->groups() > 0;
+    ExpertPool::AfterDown adapt;
+    if (d.row_adapter != nullptr)
+        adapt = [&](const ExpertJobMulti& job, int t, const float* h) {
+            const int64_t i = (job.out[t] - out) / H;   // the entry: its row and its expert
+            if (const adapter::Factors* f = d.adapters->host(expert_place, d.row_adapter[i / k]))
+                adapter::add_expert(*f, d.adapters->places().list[(size_t) expert_place], (int) ids[i], h, job.out[t]);
+        };
     for (int j0 = 0; j0 < njobs; j0 += ExpertPool::kMaxSplitMulti) {
         const int nj = std::min(ExpertPool::kMaxSplitMulti, njobs - j0);
-        if (!by_node) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data() + j0, nj, !d.prompt);
+        if (!by_node || adapt)   // (the pair takes no `after`: rows with an adapter run here)
+            d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data() + j0, nj, !d.prompt, adapt ? &adapt : nullptr);
         else if (d.pool->start_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data() + j0, nj))
             d.pool->finish_split_multi_native();
     }

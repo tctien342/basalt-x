@@ -54,6 +54,8 @@ inline constexpr uint64_t kPromptHandleBytes = 62ull << 20;
 /// 4 slots, `--prefill 4096`): the start ended with 521 MiB free where the cache was sized for 128 beside a prompt estimate
 /// 928 MiB above `bytes_needed`. Booked only where the prompt path has no loan (`prompt_own_mib`); a loan's reserve covers it.
 inline constexpr uint64_t kFeatureLateBytes = 536ull << 20;
+/// The same on each card of tensor mode: 44 to 48 MiB as measured on Qwen4-35B-A3B.
+inline constexpr uint64_t kTensorHandleBytes = 48ull << 20;
 /// The penalty history's entries: a window of the widest penalty span for every row of the widest verify window.
 inline constexpr size_t kHistSlots = (size_t) basalt::program::serve::Runtime::kPenaltyWindowCap * (size_t) basalt::kernels::kVerifyMaxT;
 
@@ -71,6 +73,7 @@ struct Context {
     const bool& no_spec;
     std::string& err;
     double& main_link_gbps;
+    double peer_link_gbps;
     basalt::core::ModelGeometry& g;
     int64_t& K;
     std::vector<std::pair<int32_t, int32_t>>& profile;
@@ -87,6 +90,7 @@ struct Context {
     basalt::kernels::PleTable& ple_table;
     basalt::vision::CudaEncoder& vis_enc;
     int vis_card;   ///< the card the encoder runs on: 0 borrows CUDA0's expert cache, else the tier card's tail (vision_card.hpp)
+    basalt::vision::CudaEncoder* aux_vis_enc;
     std::vector<std::unique_ptr<engine_local::GpuStage>>& stages;
     engine_local::GpuStage* const& last_st;
     engine_local::TpPeer& tp;

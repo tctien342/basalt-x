@@ -85,6 +85,7 @@ struct DecMoe {
     float* rs = nullptr;
     bool pq2 = false;   // a layer's gate/up is Q2_0: the peer kernel's Q2_0 build
     bool ptile = false; // every layer is NVFP4 on the tiles and every peer card runs them: the peers' rows are f16 and their kernel the tile build
+    bool pexl = false;  // a layer is EXL3/STQ: the peers run the EXL3 product over float rows and its scratch
     bool peer_live = false;                  ///< a peer window was launched and not yet waited for
     // --exp peer_stamps=1 (st_log) or Verifier::stamp_windows: the peer window's stamps (DmPeerArgs::stamps_m, [2 * rings][8]) and their sums since the last
     // log line: [0] idle (the last ring's end to the doorbell), [1] the rows' fetch, [2] grouping, [3] the experts (to done)
