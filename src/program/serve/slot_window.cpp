@@ -144,12 +144,12 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     if (sl.wide_close >= 0 && w.T > 1) {
         // max thinking: rows that read the close are the answer's and take the model's count, so a window never
         // carries the close as a draft (it ends one row early instead, once per reply)
-        const int32_t* prop = w.from_sfx ? sl.sbuf : sl.dr;
+        const int32_t* prop = w.from_sfx ? sl.sbuf.data() : sl.dr;
         if (std::find(prop, prop + (w.T - 1), sl.wide_close) != prop + (w.T - 1)) w.T = 1;
     }
     const bool strict = sl.guard != nullptr && sl.guard->on() && !sl.guard->waiting();
     const int mode = sl.quality.rows(false, sl.wide_close >= 0, strict);
-    if (mode != 0 && sl.quality.opens_call(w.from_sfx ? sl.sbuf : sl.dr, w.T - 1)) w.T = 1;
+    if (mode != 0 && sl.quality.opens_call(w.from_sfx ? sl.sbuf.data() : sl.dr, w.T - 1)) w.T = 1;
     slot_rows(b, sl.wide_close >= 0, mode, adaptk, strict ? 0 : sl.q2miss);
     experts_step(b, s, sl.p);
     int T = w.T;

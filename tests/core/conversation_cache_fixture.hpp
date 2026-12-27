@@ -20,11 +20,11 @@ inline void check(bool value, const char* description) {
     ++checks;
     if (!value) { std::fprintf(stderr, "FAIL: %s\n", description); std::exit(1); }
 }
-inline SavedConversation image(std::initializer_list<int32_t> ids, uint64_t adapter = 0) {
+inline SavedConversation image(std::initializer_list<int32_t> ids, uint32_t cvec = 0) {
     SavedConversation s;
     s.live.ids = ids;
     s.live.state_a.resize(64, 7);
-    s.adapter = adapter;
+    s.cvec = cvec;
     return s;
 }
 inline size_t g_locked = 0, g_unlocked = 0;

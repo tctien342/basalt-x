@@ -198,7 +198,7 @@ void test_disk_writes() {
     rt.conversations->set_spill(true);
     CHECK(rt.conversations->put(conversation({10, 11})));
     CHECK(rt.conversations->put(conversation({20, 21})));
-    CHECK(!rt.admit_streamed(1ull << 60, 0));   // never admitted: every parked conversation leaves
+    CHECK(!rt.admit_streamed(1ull << 60, {}));   // never admitted: every parked conversation leaves
     CHECK(rt.conversations->size() == 0);
     CHECK(rt.disk.stats().written == 2);
 
