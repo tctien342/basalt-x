@@ -243,7 +243,7 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
             SavedConversation s;
             s.live.ids = {1, 2, 3};
             s.live.state_a.resize(pad, 3);
-            s.adapter = 0;
+            s.cvec = 0;
             return s;
         };
         check(oversized(budget + 528).bytes() > budget, "the image is larger than the whole budget");
@@ -332,7 +332,7 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(one, 3);
-            s.adapter = 0;
+            s.cvec = 0;
             return s;
         };
         ConversationCache cache(one * 3, 4);
@@ -647,7 +647,7 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(one, 3);
-            s.adapter = 0;
+            s.cvec = 0;
             return s;
         };
         check(cache.put(padded({1, 2, 3})), "spill-shed: park A");
@@ -678,7 +678,7 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(one, 3);
-            s.adapter = 0;
+            s.cvec = 0;
             return s;
         };
         check(cache.put(padded({1, 2, 3})), "RAM-shed: park A");
@@ -712,7 +712,7 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(one, 3);
-            s.adapter = 0;
+            s.cvec = 0;
             return s;
         };
         ConversationCache cache(one * 8, 4);
@@ -739,7 +739,7 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(state_bytes, 7);
-            s.adapter = 0;
+            s.cvec = 0;
             return s;
         };
         check(cache.put(made({1, 2, 3}, 30 * one)), "value: park the sparse one");
@@ -758,7 +758,7 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(state_bytes, 7);
-            s.adapter = 0;
+            s.cvec = 0;
             return s;
         };
         check(cache.put(made({1, 2, 3}, 10 * one)), "tie: park the older");
@@ -793,7 +793,7 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(state_bytes, 7);
-            s.adapter = 0;
+            s.cvec = 0;
             return s;
         };
         cache.put_slot(made({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, one), 1);

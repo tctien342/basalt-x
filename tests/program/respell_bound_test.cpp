@@ -153,7 +153,7 @@ int main() {
         SavedConversation s;
         s.live.ids = {10, 1, 2, 3};     // one split, the rest exact: grows to 5
         s.live.state_a.resize(64, 7);
-        s.adapter = 0;
+        s.cvec = 0;
         ConversationCheckpoint root;
         root.source = ConversationCheckpoint::kRoot;
         root.ids = {10};
@@ -392,7 +392,7 @@ int main() {
         h.rt.solo0 = true;
         h.rt.bs.resize(1);
         h.rt.bs[0].cached = true;
-        h.rt.bs[0].adapter = 0;
+        h.rt.bs[0].cvec = 0;
         h.rt.bs[0].ids = {10, 11, 1, 2};
         h.rt.bs[0].partial = true;
         h.rt.bs[0].partial_from0 = true;
@@ -413,7 +413,7 @@ int main() {
         basalt::core::SavedConversation s;
         s.live.ids = std::move(toks);
         s.live.state_a.resize(64, 7);
-        s.adapter = 0;
+        s.cvec = 0;
         basalt::core::ConversationCheckpoint root;
         root.source = basalt::core::ConversationCheckpoint::kRoot;
         root.ids = {s.live.ids.front()};
@@ -518,14 +518,14 @@ int main() {
         h.rt.solo0 = true;
         h.rt.bs.resize(2);
         h.rt.bs[0].cached = true;
-        h.rt.bs[0].adapter = 0;
+        h.rt.bs[0].cvec = 0;
         h.rt.bs[0].ids = {1, 2, 3, 9};
         ConvCheckpoint ck;
         ck.ids = {1, 2, 3};
         ck.state_a.resize(64, 1);
         h.rt.bs[0].checks = {ck};
         h.rt.bs[1].cached = true;
-        h.rt.bs[1].adapter = 0;
+        h.rt.bs[1].cvec = 0;
         h.rt.bs[1].ids = {9, 9};
         h.rt.admit_slot = 1;
         h.rt.admit_max_new = 4;
@@ -549,7 +549,7 @@ int main() {
         h.rt.solo0 = true;
         h.rt.bs.resize(2);
         h.rt.bs[1].cached = true;
-        h.rt.bs[1].adapter = 0;
+        h.rt.bs[1].cvec = 0;
         h.rt.bs[1].ids = {1, 2, 3, 9};
         ConvCheckpoint ck;
         ck.ids = {1, 2, 3};
@@ -583,7 +583,7 @@ int main() {
         h.rt.solo0 = true;
         h.rt.bs.resize(2);
         h.rt.bs[0].cached = true;
-        h.rt.bs[0].adapter = 0;
+        h.rt.bs[0].cvec = 0;
         h.rt.bs[0].ids = {1, 2, 3, 9};
         ConvCheckpoint ck;
         ck.ids = {1, 2, 3};
@@ -642,14 +642,14 @@ int main() {
         h.rt.solo0 = true;
         h.rt.bs.resize(3);
         h.rt.bs[0].cached = true;
-        h.rt.bs[0].adapter = 0;
+        h.rt.bs[0].cvec = 0;
         h.rt.bs[0].ids = {1, 2, 3, 9};
         ConvCheckpoint ck;
         ck.ids = {1, 2, 3};
         ck.state_a.resize(64, 1);
         h.rt.bs[0].checks = {ck};
         h.rt.bs[1].cached = true;
-        h.rt.bs[1].adapter = 0;
+        h.rt.bs[1].cvec = 0;
         h.rt.bs[1].ids = {9, 9};
         h.rt.admit_slot = 1;
         h.rt.admit_max_new = 4;
@@ -686,7 +686,7 @@ int main() {
         h.rt.live_ok = true;
         h.rt.checks.clear();
         h.rt.bs[1].cached = true;
-        h.rt.bs[1].adapter = 0;
+        h.rt.bs[1].cvec = 0;
         h.rt.bs[1].ids = {1, 2, 3, 9};
         h.rt.bs[1].checks = {ck};
         h.rt.admit_slot = 0;

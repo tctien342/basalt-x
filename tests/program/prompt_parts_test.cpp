@@ -344,6 +344,7 @@ int run_prompt_parts_test() {
             std::vector<int32_t> imgs;
             Source source;
             bool anchor = false;
+            uint64_t used = 0;
         };
         std::vector<Tagged> checks{{{1}, {}, Tagged::kPeriodic}, {{1, 2}, {}, Tagged::kRoot},
                                   {{1, 2, 3}, {}, Tagged::kTurnEnd}, {{1, 2, 3, 4}, {}, Tagged::kTurnEnd}};

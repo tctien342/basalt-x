@@ -230,12 +230,11 @@ bool Prefill::Run::Chunk::gdn_multi(const core::LayerView& v) {
         else
             gdn_recurrence_bf16(state, conv, m.qkv + r * C, (const float*) wc->data, m.gate + r * HV, m.beta + r * HV, m.z + r * ZV,
                                 (const float*) wnm->data, EPS, m.gdn_work, m.y + r * ZV, sg.n, m.cs, act, nullptr, nullptr,
-                                m.yn + r * ZV, nullptr, (int) HV, nullptr, nullptr);
+                                nullptr, nullptr, (int) HV, nullptr, nullptr, m.yn + r * ZV);
     }
     if (plane_path) {
         if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16)) return false;
     } else {
-        bf16_to_f16(m.yn, m.yn, T * K, m.cs);
         if (!dense_proj(m.gemm, g.native_dense, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16)) return false;
         if (!lora16(lora::kGdnOut, m.yn, nullptr, basalt::kernels::kLoraInF16, m.bo)) return false;
     }
