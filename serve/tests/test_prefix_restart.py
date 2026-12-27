@@ -22,6 +22,7 @@ class PrefixRestart(unittest.TestCase):
         engine.slot_held, engine.slot_epoch = [0, 0], [0, 0]
         engine.slot_used, engine.slot_thread = [0.0, 0.0], [None, None]
         engine.slot_cancelled, engine.slot_owner = [False, False], {}
+        engine.slot_affinity = {}
         engine.slot_q = [queue.Queue(), queue.Queue()]
         engine.slot_ends, engine._yielded, engine._ctl_erred = 0, None, False
         prompt = [11] * 8193
@@ -85,7 +86,8 @@ class PrefixRestart(unittest.TestCase):
             self.assertTrue(blocked.wait(5), "both requests reached the old engine's slot queue")
             with engine.slot_cv:
                 self.assertFalse(engine.ctl.locked())
-                self.assertEqual(len(engine.admission), 0 if room_wait else 2)
+                # (while one waits for room, one later request may ask in its place)
+                self.assertEqual(len(engine.admission), 1 if room_wait else 2)
                 self.assertEqual(len(engine.admission.room), 3 if room_wait else 0)
                 engine.gen = 2
                 engine.slot_busy = [False, False]

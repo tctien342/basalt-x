@@ -202,6 +202,7 @@ def _bare_process_engine(batch=0, max_context=CTX):
         eng.slot_owner = {}
         eng.backgrounds = []
         eng.slot_affinity = {}
+        eng.own_line = AdmissionQueue()
         eng.slot_thread = [None] * batch
         eng.slot_q = [queue.Queue() for _ in range(batch)]
         eng.slot_ends = 0

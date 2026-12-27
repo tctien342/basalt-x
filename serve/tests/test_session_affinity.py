@@ -58,7 +58,7 @@ class SessionAffinity(test_parallel.PickSlot):
         sent = []
         e._send = sent.append
         e._drain_control = lambda *a, **kw: "PMATCH 7 0:9000 0:0 1216:1216"
-        meet, turns = e._meet(7, born=1, adapter="Qwen4%20pi")
+        meet, turns = e._meet(7, born=1, adapter=" adapter=Qwen4%20pi")
         self.assertEqual((meet, turns, e.slot_held), ([0, 0, 1216], set(), [9000, 0, 1216]))
         self.assertEqual(e.pick_slot(meet, 9100, turns=turns), 2)
         e._drain_control = lambda *a, **kw: "PMATCH 7 0:9000 0:0 0:1216"
