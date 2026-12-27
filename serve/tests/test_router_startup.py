@@ -168,8 +168,8 @@ class Startup(unittest.TestCase):
         code, _, calls, _ = self.run_main({"engine": {"kv": "int8"}, "models": [{"model": "a.basalt"}, {"model": "b.basalt"}]}, plan,
                                        refused=lambda bin_, path, group: path.endswith("b.basalt") and group[0] == "--kv")
         self.assertEqual(code, 0)
-        self.assertEqual(calls[0].args[3], ["--kv", "int8"])
-        self.assertEqual(calls[1].args[3], [])
+        # a plan refused a flag: the flags are asked for one by one and the plans again
+        self.assertEqual({c.args[1][-8:]: c.args[3] for c in calls[-2:]}, {"a.basalt": ["--kv", "int8"], "b.basalt": []})
 
     def test_a_context_past_the_maximum_stops_the_start(self):
         def plan(engine_bin, path, gpu, words, mode=None, share=None):
@@ -179,12 +179,15 @@ class Startup(unittest.TestCase):
         self.assertIn("past the model's maximum", err)
 
     def test_a_top_level_flag_a_model_refuses_is_left_out(self):
+        def plan(engine_bin, path, gpu, words, mode=None, share=None):
+            if path.endswith("b.basalt") and "--spec" in words:
+                raise ValueError("unknown argument: --spec")
+            return {"devices": "0", "cards": []}
         code, _, calls, _ = self.run_main({"engine": {"spec": 7},
-                                        "models": [{"model": "a.basalt"}, {"model": "b.basalt"}]},
+                                        "models": [{"model": "a.basalt"}, {"model": "b.basalt"}]}, plan,
                                        refused=lambda bin_, path, group: path.endswith("b.basalt") and group[0] == "--spec")
         self.assertEqual(code, 0)
-        self.assertEqual(calls[0].args[3], ["--spec", "7"])
-        self.assertEqual(calls[1].args[3], [])
+        self.assertEqual({c.args[1][-8:]: c.args[3] for c in calls[-2:]}, {"a.basalt": ["--spec", "7"], "b.basalt": []})
 
     def test_a_flag_no_model_has_stops_the_start(self):
         code, err, _, reg = self.run_main({"engine": {"spc": 7}, "models": [{"model": "a.basalt"}]})

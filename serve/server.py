@@ -1111,6 +1111,8 @@ def main() -> int:
         if engine_bin and any(p is None or isinstance(p, ValueError) for p in plans):
             # a plan says that its model has every flag; without one, ask which flags a model does not have
             checked = model_settings(ap, sys.argv[1:], refused, lambda path, words: flags_taken(engine_bin, path, words))
+            if choice is not None:
+                checked = choice.pick(checked)
             plans = parallel_map(lambda m: plan_of(m[0], m[2], m[3]), checked)
         cfgs: list[dict | None] = []
         for i, ((m, used, file_engine, cli_engine), plan) in enumerate(zip(checked, plans)):
