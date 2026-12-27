@@ -458,16 +458,26 @@ Flow Request::restore() {
     }
     if (slot_source >= 0) {
         const auto t0 = Clock::now();
+        bool held = true;
+        if (slot_ck != nullptr) {   // a window beside the park may have moved or dropped its chain's checkpoints
+            const std::vector<ConvCheckpoint>& chain = slot_chain != nullptr ? *slot_chain : runtime_.bs[(size_t) slot_source].checks;
+            const auto ck = std::find_if(chain.begin(), chain.end(), [&](const ConvCheckpoint& c) {
+                return (int64_t) c.ids.size() == slot_tokens && starts_with(c.ids, c.imgs);
+            });
+            held = ck != chain.end();
+            slot_ck = held ? &*ck : nullptr;
+            if (!held) runtime_.err = "its checkpoint is gone";
+        }
         const BSlot& source = runtime_.bs[(size_t) slot_source];
         const bool from_book = slot_chain == &solo_book.checks;
         const uint32_t donor_cvec = from_book ? solo_book.cvec : source.cvec;
         const uint32_t donor_wtag = from_book ? solo_book.wtag : source.wtag;
         // (a session that forks prefixes takes a whole idle conversation by the fork itself)
-        const bool copied_tail = !shared_fork && slot_ck && slot_chain == &source.checks && !geni && ppl == nullptr && runtime_.req_imgs.empty() &&
+        const bool copied_tail = held && !shared_fork && slot_ck && slot_chain == &source.checks && !geni && ppl == nullptr && runtime_.req_imgs.empty() &&
                       idle_tail(source, slot_source, slot_tokens, ids32, runtime_.idle_copy_limit(), eligible);
-        if ((shared_fork && (donor_cvec != want_cvec || !basalt::core::tag_serves(donor_wtag, want_wtag))) ||
+        if (!held || (shared_fork && (donor_cvec != want_cvec || !basalt::core::tag_serves(donor_wtag, want_wtag))) ||
             !runtime_.copy_from_slot(slot_source, copied_tail ? nullptr : slot_ck, runtime_.err)) {
-            // Private state may have changed, but a refused fork has not published aliases.
+            // Private state may have changed, but a refused fork has not published aliases: read this prompt from the start.
             basalt::log::warn("basalt batch", "restoring slot %d failed (%s); reading the prompt",
                          slot_source, runtime_.err.c_str());
             runtime_.err.clear();

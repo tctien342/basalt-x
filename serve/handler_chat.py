@@ -17,7 +17,7 @@ from serve.config import checked_sampling
 from serve.frontend import anthropic_to_messages, forced_call, openai_to_messages
 from serve.api.openai import checked_n, checked_return_progress, checked_stream_options, openai_chunks, openai_collect
 from serve.api.responses import ResponsesError
-from serve.prompt import primed
+from serve.prompt import ContextOverflow, primed
 from serve.service import _debug_req
 from serve.api.structured import anthropic_format, check_format
 from serve.util.text import stop_strings
@@ -36,6 +36,7 @@ class ChatRoutes:
         self.svc.takes_knowledge(req)
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # a bad choice is a 400 before streaming
         check_format(req.get("response_format"))
+        kw.update(self.svc.dialect.format_kwargs(req.get("response_format")))
         self.svc.require_grammar(req.get("response_format"))
         checked_sampling(req)                             # a sampling value out of range is a 400 likewise
         checked_n(req)                                   # and an n other than 1: one choice per request
@@ -48,7 +49,7 @@ class ChatRoutes:
         mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, req.get("response_format"), own_grammar,
                                       raw_tools=req.get("tools"))
         req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
-            tools, req.get("tool_choice"), req.get("tools"), req.get("response_format"), mini))
+            tools, req.get("tool_choice"), req.get("tools"), req.get("response_format"), mini), tools)
         self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
         stop_strings(req)                                 # likewise a bad stop
         self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req)
@@ -218,6 +219,7 @@ class ChatRoutes:
             check_format(responses_api.text_format(req))
         except ValueError as e:
             raise ResponsesError(str(e).replace("response_format", "text.format"), "text.format") from None
+        kw.update(self.svc.dialect.format_kwargs(responses_api.text_format(req)))
         try:
             self.svc.require_grammar(responses_api.text_format(req))
         except ValueError as e:
@@ -231,7 +233,7 @@ class ChatRoutes:
             raise ResponsesError(str(e), "tools") from None
         try:
             req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
-                tools, choice, req.get("tools"), responses_api.text_format(req), mini))
+                tools, choice, req.get("tools"), responses_api.text_format(req), mini), tools)
         except ValueError as e:
             raise ResponsesError(str(e), "grammar") from None
         noted = self.svc.__dict__.setdefault("hosted_tools_noted", set())   # once per tool (bounded)
@@ -285,6 +287,7 @@ class ChatRoutes:
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # "any" / {"type": "tool", "name": N}
         max_new = _checked_max_tokens(req, "max_tokens")           # 0/-1: the rest of the context
         response_format = anthropic_format(req)            # structured outputs
+        kw.update(self.svc.dialect.format_kwargs(response_format))
         try:
             self.svc.require_grammar(response_format)
         except ValueError as e:
@@ -294,7 +297,7 @@ class ChatRoutes:
         mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, response_format, own_grammar,
                                       raw_tools=req.get("tools"))
         req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
-            tools, req.get("tool_choice"), req.get("tools"), response_format, mini))
+            tools, req.get("tool_choice"), req.get("tools"), response_format, mini), tools)
         self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
         checked_sampling(req)                             # likewise a sampling value out of range
         self.svc.require_more_samplers(req)              # likewise a sampler the server was not started for
@@ -331,6 +334,7 @@ class ChatRoutes:
             self.wfile.write(b"event: error\ndata: " + json.dumps(err, ensure_ascii=False).encode() + b"\n\n")
             self.wfile.flush()
         except (ValueError, EngineStarting) as e:        # engine ERR (or no LoRA seat) after the stream started
-            err = {"type": "error", "error": {"type": "api_error", "message": str(e)}}
+            message = e.anthropic_text() if isinstance(e, ContextOverflow) else str(e)
+            err = {"type": "error", "error": {"type": "api_error", "message": message}}
             self.wfile.write(b"event: error\ndata: " + json.dumps(err, ensure_ascii=False).encode() + b"\n\n")
             self.wfile.flush()

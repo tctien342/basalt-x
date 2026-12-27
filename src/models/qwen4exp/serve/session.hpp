@@ -66,7 +66,7 @@ public:
     int window_rows_class(int rows) const override;
     bool timed_windows() const override { return false; }
     bool measured_rounds() const override { return false; }   // one group a round (batch_groups): no split from measured times
-    bool full_draft_windows() const override { return true; }
+    bool full_draft_windows(int) const override { return true; }
     std::pair<int, int> routed_experts() const override;
     basalt::model::Result round_begin(int running) override;
     basalt::model::Result decode_kept(basalt::model::ModelSession* const* sessions, const int* kept, int n) override;
@@ -155,7 +155,8 @@ public:
                                        basalt::model::ImageGrid& grid) override;
     basalt::model::Result encode_patches(const std::vector<float>& patches, int w, int h, std::vector<float>& rows) override;
     void images_done() override;
-    basalt::model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid) override;
+    basalt::model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid,
+                                             const basalt::model::PrefillCallbacks&) override;
 
     // Looped-Qwen4: the engine's seats (slots.cpp)
     bool has_loop() const override { return e_.loop_depth > 1; }
@@ -316,7 +317,11 @@ private:
         drawn_bank_ = 0;
     }
     bool solo_now() const { return e_.solo() || solo_win_; }
+    /// Every expert of every layer has a slot on the main card, which plans each window's experts on the device: the
+    /// batch rounds can draft their slots in one pass.
+    bool experts_all_resident() const;
     bool solo_win_ = false;   ///< the last window ran on the verifier's solo path
+    float batch_scale_ = 1.0f;   ///< the factor on the slot's draft threshold in its last batch round
     bool reading_ = false;   ///< a prompt read of this slot is open (its parts after the first, end_prompt)
     static constexpr int kTurnTokens = 2000;   ///< the longest prompt read that takes turns with the windows
     bool turns_ = false;     ///< the open read does (prefill_beside)

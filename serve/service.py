@@ -903,6 +903,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                     if steer is not None:
                         steer.close()
                         st["thinking_template"] = steer.report()
+                    if live is not None:            # generation is over: answer now hears "finished" from here on
+                        live.state = "finished"
                     timings = self._settle_request(
                         st, par, path, ids=ids, n=n, finish=finish, cancel=cancel, engine_last0=engine_last0,
                         before=before, reused0=reused0, prompt_ms0=prompt_ms0, seen0=seen0, arrived=arrived,

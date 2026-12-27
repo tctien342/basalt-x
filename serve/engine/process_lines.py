@@ -7,7 +7,7 @@ import time
 
 from serve.engine.console import LINES as CONSOLE_LINES
 from serve.engine.errors import AdapterNoRoom, EngineError, KvRoomRefused, LoraNoRoom, split_err
-from serve.prompt import PromptText, kv_room_error
+from serve.prompt import ContextOverflow, PromptText, kv_room_error
 from serve.util.console import tagged
 from serve.util.loglevel import STAMP_FORMAT
 from serve.engine.progress import server_line
@@ -187,9 +187,14 @@ def request_err(err: str, shown: str | None = None) -> Exception:
     else EngineError. A prompt the KV pool cannot back is a KvRoomRefused, worded as the API words a prompt over the
     context on every path (a slot's admission has no text prompt to explain it). `ERR lora: model_busy: ...` (no room for an adapter
     the request needs) and `ERR loop: model_busy: ...` (no room for a looped request's device memory) are an AdapterNoRoom, a 503."""
-    code, _, message = split_err(err)
+    code, fields, message = split_err(err)
     if err.startswith(("lora: model_busy:", "loop: model_busy:")):   # the arena has no room for what the request needs: a 503, not a failure
         return (LoraNoRoom if err.startswith("lora:") else AdapterNoRoom)(err.split("model_busy:", 1)[1].strip())
     if code == "context_kv_room":
         return KvRoomRefused(shown if shown is not None else str(kv_room_error(message)))
+    if code == "context_overflow" and {"prompt", "context", "max_new"} <= fields.keys():
+        return ContextOverflow(message if shown is None else shown, prompt=fields["prompt"],
+                               context=fields["context"], max_new=fields["max_new"])
+    if code == "context_no_room" and {"prompt", "context"} <= fields.keys():
+        return ContextOverflow(message if shown is None else shown, prompt=fields["prompt"], context=fields["context"])
     return (ValueError if message.startswith(REQUEST_ERRS) else EngineError)(message if shown is None else shown)

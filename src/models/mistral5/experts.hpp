@@ -41,6 +41,13 @@ public:
     /// Before a window: the copies the one before carried land and the tables are written again (on `stream`) when the
     /// placement moved. The doorbell's thread spins from here.
     bool begin_window(cudaStream_t stream, std::string& err);
+    /// After begin_window, when a second card can be reached card to card: has its chain for a window of `rows` rows queued
+    /// (by a thread of its own, the launches may wait on the card), so the window's second-card pairs skip the host. Rows
+    /// beyond kPeerRows, or no such card, leave the window on the doorbell.
+    bool launch_peers(int rows, std::string& err);
+    /// After layer l's router and latent projection (before the card's own experts): the choices and `x` (the latent rows)
+    /// to the second card that holds layer l's experts, when the window runs card to card.
+    void peer_send(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream);
     /// After layer l's router: the rows and choices of the pairs off the card to the host (`x` the experts' latent input
     /// rows); and the window's choices into the log.
     void ring(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream);
@@ -58,6 +65,9 @@ public:
     void issue_copies();
     /// At the window's end (before its sync): the choices' log to the host, for the next window's issue_copies.
     void end_window(int rows, cudaStream_t stream);
+    /// A session settled at a position: of the last window's rows, the `kept` from `row0` are tokens it kept. Only kept rows are learned (the tier's recency is a function of the accepted tokens, not of the window shapes);
+    /// the rows of a window nobody settles are never learned.
+    void settle_rows(int row0, int kept);
     /// Before a prompt: every queued copy lands, the tables follow (the prompt reads the places as they are) and the last
     /// window's choices go through the lookups.
     bool prompt_begin(cudaStream_t stream, std::string& err);

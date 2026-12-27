@@ -79,12 +79,45 @@ class Pictures(unittest.TestCase):
         self.assertEqual(self.pads(), 15)
         self.assertEqual(self.encoder.seen, [[URL, URL + "AA"]])
 
+    def test_adjacent_pictures_in_one_message_expand_contiguously(self):
+        self.chat([self.picture({"type": "text", "text": "Attached:"},
+                                {"type": "image_url", "image_url": {"url": URL}},
+                                {"type": "image_url", "image_url": {"url": URL + "AA"}})])
+        pad = self.tok.encode(IMAGE, parse_special=True)[0]
+        self.assertEqual(self.pads(), 15)
+        self.assertEqual(self.encoder.seen, [[URL, URL + "AA"]])
+        first = self.engine.last_prompt.index(pad)
+        self.assertEqual(self.engine.last_prompt[first:first + 15], [pad] * 15)
+
+    def test_consecutive_image_only_user_messages(self):
+        self.chat([self.picture({"type": "image_url", "image_url": {"url": URL}}),
+                   self.picture({"type": "image_url", "image_url": {"url": URL + "AA"}})])
+        self.assertEqual(self.pads(), 15)
+        self.assertEqual(self.encoder.seen, [[URL, URL + "AA"]])
+
     def test_a_picture_in_a_later_turn(self):
         self.chat([{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"},
                    self.picture({"type": "image_url", "image_url": {"url": URL}}, {"type": "text", "text": "this?"})])
         self.assertEqual(self.pads(), 6)
         text = self.tok.decode(self.engine.last_prompt)
         self.assertLess(text.index("hello"), text.index(IMAGE))
+
+    def test_a_picture_in_a_tool_result(self):
+        call = {"id": "c1", "type": "function", "function": {"name": "shot", "arguments": "{}"}}
+        tools = [{"type": "function", "function": {"name": "shot", "description": "d", "parameters": {"type": "object", "properties": {}}}}]
+        for effort in (None, "low", "max"):
+            body = {"model": "m5", "max_tokens": 60, "tools": tools, "messages": [
+                {"role": "user", "content": "look"}, {"role": "assistant", "content": "", "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": "c1", "content": [{"type": "image_url", "image_url": {"url": URL}}]}]}
+            if effort:
+                body["reasoning_effort"] = effort
+            req = urllib.request.Request(self.base + "/v1/chat/completions", headers={"Content-Type": "application/json"},
+                                         data=json.dumps(body).encode())
+            with urllib.request.urlopen(req, timeout=10) as r:
+                self.assertEqual(r.status, 200)
+            self.assertEqual(self.pads(), 6)
+            self.assertLess(self.tok.decode(self.engine.last_prompt).index("[TOOL_RESULTS]"),
+                            self.tok.decode(self.engine.last_prompt).index(IMAGE))
 
     def test_text_that_spells_the_marker_stays_text(self):
         self.chat([self.picture({"type": "text", "text": "the template writes " + IMAGE + " per picture"},
