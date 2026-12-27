@@ -191,10 +191,10 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
         ConversationCache cache(one * 4, 4);
         check(cache.put(image({1, 2, 3})) && cache.put(image({4, 5, 6})) && cache.put(image({7, 8, 9})), "three park");
         cache.set_limits(one * 2, 4, 1);
-        check(cache.size() == 2 && cache.bytes() <= one * 2 && cache.best(a, {}, true).tokens == 0,
+        check(cache.size() == 2 && cache.bytes() <= one * 2 && cache.best(a, {}, 0).tokens == 0,
               "a smaller budget evicts the oldest at once");
         cache.set_limits(one * 2, 1, 1);
-        check(cache.size() == 1 && cache.best(std::vector<int32_t>{7, 8, 9, 1}, {}, true).tokens == 3,
+        check(cache.size() == 1 && cache.best(std::vector<int32_t>{7, 8, 9, 1}, {}, 0).tokens == 3,
               "a smaller count keeps the newest");
         cache.set_limits(one * 4, 4, 1);
         check(cache.put(image({1, 2, 3})) && cache.size() == 2, "and a larger one takes parks again");
