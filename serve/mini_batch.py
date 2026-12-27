@@ -56,6 +56,13 @@ LEGACY_TOOLS = {
     "load_skill": "internal_load_skill", "read_skill_file": "internal_read_skill_file",
 }
 
+def private_names(items, client) -> set[str]:
+    """The names a private call may be written with: the helper's, and those of its `items` (their old names too), less
+    the `client`'s own tools."""
+    items = {canonical_tool(t) for t in items}
+    return {TOOL_NAME, OLD_TOOL_NAME, *items, *(old for old, new in LEGACY_TOOLS.items() if new in items)} - set(client)
+
+
 def canonical_tool(name):
     """The canonical internal_ name for an item tool, accepting the old unprefixed names."""
     return LEGACY_TOOLS.get(name, name) if isinstance(name, str) else name
@@ -891,6 +898,15 @@ QWEN4_TURNS = Turns("<|im_end|>\n<|im_start|>tool\n", "\n<|im_end|>\n<|im_start|
 # thinking-off turn opens `<think>\n\n</think>\n\n`
 QWEN_TURNS = Turns("<|im_end|>\n<|im_start|>user\n<tool_response>\n",
                    "\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n", "\n</think>\n\n")
+
+
+# Mistral 5 (serve/models/mistral5.py): a call ends the assistant's turn with `</s>`, a result is `[TOOL_RESULTS]x[/TOOL_RESULTS]`,
+# and the next reply opens its thinking with `[THINK]`, which the server writes for it
+MISTRAL5_TURNS = Turns("</s>[TOOL_RESULTS]", "[/TOOL_RESULTS][THINK]", "[/THINK]")
+# Muse Glimmer (its Jinja template): a call is a message of its own, the last of its turn; the next turn's message opens
+# without a recipient, which the model writes (so the server cannot close a thinking that is not open yet)
+MUSEGLIMMER_TURNS = Turns(f'<|eot|><|start|>tool {TOOL_NAME}<|message|><tool_output name="{TOOL_NAME}">\n',
+                          "\n</tool_output><|eot|><|start|>assistant", "")
 
 
 def result_ids(tok, results, reasoning: bool, final: bool = False, left=None, turns: Turns = QWEN4_TURNS,

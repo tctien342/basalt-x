@@ -106,7 +106,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         loop_seen = False       # the reply repeated itself and was stopped, or its thinking was closed for it
         if guard_mode and self.dialect.loop_guard and (getattr(self.engine, "info", {}) or {}).get("continuous"):
             close = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)
-            tool = self.tok.encode("<tool_call>", parse_special=True)
+            tool = self.tok.encode(self.dialect.call_open, parse_special=True)
             if len(close) == len(tool) == 1:
                 guard_markers = (close[0], tool[0])
         think_wide = None   # max thinking: the close token the engine's wide expert routing runs until
@@ -117,7 +117,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         guard_terminated = False
         guard_dropped = False   # a private call the loop guard stopped, or one too long, was dropped (once per reply)
         call_n = 0              # tokens of the private call being written (across passes)
-        call_open = self.tok.encode("<tool_call>", parse_special=True)   # its opener, where a dropped call resumes
+        call_open = self.tok.encode(self.dialect.call_open, parse_special=True)   # its opener, where a dropped call resumes
         closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
         sampling = self.with_defaults(sampling)   # the request's own fields win
         prepared["quality_mode"] = self.quality_mode(sampling)
@@ -142,7 +142,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             close = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)
             if len(close) == 1:
                 hold_ids = (close[0], call_open[0] if len(call_open) == 1 else -1)
-        call_close = self.tok.encode("</tool_call>", parse_special=True)
+        call_close = self.tok.encode(self.dialect.call_close, parse_special=True)
         # a faster mode leaves nothing out inside a tool call: the engine is told the tokens around one
         quality_call = (call_open[0], call_close[0]) if prepared["quality_mode"] not in (None, "quality") and len(call_open) == len(call_close) == 1 else None
         parser = self.dialect.parser_for_prompt(ids, self.tok, thinking, tools, stream_tools=stream_tools, grammar=spec)
@@ -1076,7 +1076,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             # the server closed the thinking (budget, loop guard, answer now, a turn that ended in it):
                             # the reply answers, with no private call to think on in (its results would open a turn
                             # whose next call is dropped unrun, which can end the reply with no answer)
-                            call = self.tok.encode("<tool_call>", parse_special=True)
+                            call = self.tok.encode(self.dialect.call_open, parse_special=True)
                             if len(call) == 1:
                                 sampling = self._ban_ids(sampling, call)
                         if live is not None:

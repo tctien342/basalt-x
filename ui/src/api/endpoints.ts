@@ -202,6 +202,8 @@ export const url = {
   /** The closeness test of an alias's speed settings (serve/alias_check.py). */
   aliasCheck: (verb?: "cancel") => (verb ? `/v1/alias-check/${verb}` : "/v1/alias-check"),
 
+  /** The model in use and the change to another one (serve/model_choice.py). */
+  modelChoice: () => "/v1/model-choice",
   /** Past runs of the benchmark (serve/benchmarks.py). */
   benchmarks: (id?: number) => (id === undefined ? "/v1/benchmarks" : `/v1/benchmarks/${id}/delete`),
 

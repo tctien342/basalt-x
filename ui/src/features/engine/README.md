@@ -10,6 +10,8 @@ Controls the engine and shows how it is set up. Five views with their own addres
 | `/engine/profile` | `profile.tsx` | what one output token costs, drafts included, and which step on which of the two cards, the CPU and the SSD takes the time: measure 32 to 128 windows of the next reply or of a test prompt, one real window as a moving time line (`profile-timeline.tsx`), lanes and steps, a column a layer, a comparison with one of the last eight results, all as text to copy |
 | `/engine/log` | `log.tsx` | streamed server log: lines over time (a press goes there), progress lines of the same few shapes folded into one entry, from 1280 px every kind of warning and error beside it by its newest line; filter and level are in the address (`?show=warn\|err&q=`) |
 
+`model-choice.tsx` (logic in `model-choice-data.ts`; server side `serve/model_choice.py`) is on Control when the server has `model-choice` and two models or more: which one runs, what the other lacks, the change and how it goes. The page asks every 3 s; while the server starts again it is offline for some seconds.
+
 Logic without React: `info.ts` (frame to model rows, machine facts, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
 (stream, filter, folding, lines over time, kinds of lines, the weight of words, recent errors), `rig.ts`, `prices.ts`. `model-panel.tsx` shows a start as a row of marks that stand up as the weights come in, and says for some seconds that the engine is up (`useCameUp`); its `LoadButton` is the Overview's one thing to do when no model is up. `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
 a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. The squares experts have just moved into light up (`squaresWith`). A click or Enter enlarges a layer: a square an
@@ -45,7 +47,7 @@ The chat's `set_job_model` changes a job after approval; the helper itself is se
 
 `search-panel.tsx` (server side `serve/web_tools.py`) sets the address and token the chat searches the web with, in the group Access; saving asks every source behind it once and shows which ones the chat can choose.
 
-Depends on the shared kit, `useEngine()`, `api` and `usePoll`. Side effects: `POST /v1/load`, `/v1/unload`, `/sleep`,
+Depends on the shared kit, `useEngine()`, `api` and `usePoll`. Side effects: `POST /v1/model-choice`, `/v1/load`, `/v1/unload`, `/sleep`,
 `/wake`, `/v1/cache/clear`, `/v1/engine/settings`, `/v1/helper`, `/v1/web` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, `/v1/engine/profile`, and the benchmark's and the profile's `/v1/chat/completions`. Results
 of the benchmark are kept by the server (`/v1/benchmarks`, `serve/benchmarks.py`).
 
