@@ -90,12 +90,12 @@ inline constexpr uint32_t kLoopProfileBit = 0x80000000u;
 /// ... and bit 30 a request of RoPE profile 1 (`rope_profile=1`, rope context profiles): its K/V is rotated by the run's resolved
 /// scaling (YaRN), another model's cells to a native-RoPE request.  The LoRA bits end at bit 29 then (a start with more refuses).
 inline constexpr uint32_t kRopeProfileBit = 0x40000000u;
-/// The profile of a model that takes upstream's adapters (`ModelSession::adapter_id`): the id folded to a `cvec`, 0 for the base model
-/// and only for it.
+/// The profile of a model that takes upstream's adapters (`ModelSession::adapter_id`): the id folded to a `cvec` with bit 0 clear, so
+/// that it is never the base model's, which is 1 there (`cvec_wanted` without a ucen projection); 0 for no adapter.
 inline uint32_t adapter_cvec(uint64_t id) {
     if (id == 0) return 0;
-    const uint32_t folded = (uint32_t) (id ^ (id >> 32));
-    return folded != 0 ? folded : 1u;
+    const uint32_t folded = (uint32_t) (id ^ (id >> 32)) << 1;
+    return folded != 0 ? folded : 2u;
 }
 
 enum class Flow { proceed, next, quit, error };
