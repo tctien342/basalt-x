@@ -647,7 +647,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     bool card_reads = false;
     for (size_t i = 0; i < items.size(); ++i)
         if (items[i].from == nullptr && items[i].dev != nullptr) { last_card_item = i; card_reads = true; }
-    const bool lock_beside = plan.lock_start() != nullptr;
+    const bool lock_beside = plan.lock_start() != nullptr, kept_ram = plan.has_there();
     // beside card reads RAM is filled early only where its pages are taken already (locked beside the reads)
     const bool host_readers = m.host_readers > 0 && (lock_beside || !card_reads);
     const uint64_t chunk = host_readers ? kChunk / 4 : kChunk;   // more workers, smaller staging: no more RAM in all
@@ -783,6 +783,9 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     auto take = [&](int wi, const std::vector<Task>& tasks, std::atomic<size_t>& next) -> size_t {
         if (&tasks != &rounds[0]) return next.fetch_add(1);
         if (wi >= n_workers) return take_ram(false);   // a host reader
+        // (RAM that was there from the start is still being locked: the drive reads the cards' share meanwhile)
+        if (kept_ram)
+            if (const size_t i = next.fetch_add(1); i < device_tasks) return i;
         if (const size_t c = beside.take(false); c < beside.tasks().size()) return n_reads + c;
         if (n_readers == 0 && n_workers >= 2 * kRamFirst && wi >= n_workers - kRamFirst && next.load() < device_tasks)
             if (const size_t i = take_ram(true); i < tasks.size()) return i;

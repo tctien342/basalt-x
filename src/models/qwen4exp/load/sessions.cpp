@@ -290,6 +290,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             }
             host_backing.push_back(view);
         }
+        shared_host.start();
         basalt::log::info("basalt generate", "shared %s host KV: %u cells, %llu pinned bytes",
                           int8 ? "INT8" : "FP16", cells, (unsigned long long) (layer_bytes * g.n_qsa_layers()));
     }

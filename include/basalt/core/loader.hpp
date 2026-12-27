@@ -96,6 +96,7 @@ public:
     /// The bytes [p, p + bytes) are there already: read_once() drops the reads into them, and with the RAM locked beside the
     /// reads (lock_beside) a card copies from them as soon as they are locked.
     void there(const uint8_t* p, uint64_t bytes) { there_ = {p, bytes}; }
+    bool has_there() const { return there_.first != nullptr; }
     bool is_there(const uint8_t* p, uint64_t bytes) const {
         return there_.first != nullptr && p >= there_.first && p + bytes <= there_.first + there_.second;
     }

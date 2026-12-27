@@ -2,6 +2,11 @@
 // This file: advice to the kernel (read-ahead, huge pages and their budget, dropping a mapped view), aligned
 // allocations, the page size.
 #include "memory_internal.hpp"
+#include <vector>
+#include <thread>
+#include <cstring>
+#include <atomic>
+#include <algorithm>
 
 #if defined(__linux__)
 #include <sys/file.h>
@@ -475,6 +480,18 @@ int own_file(const std::string& path, int flags) {
 }
 }  // namespace
 #endif
+
+void zero_pages(void* p, uint64_t bytes) {
+    constexpr uint64_t kPart = 64ull << 20;
+    std::atomic<uint64_t> next{0};
+    const auto work = [&] {
+        for (uint64_t at; (at = next.fetch_add(kPart)) < bytes;) std::memset((uint8_t*) p + at, 0, (size_t) std::min(kPart, bytes - at));
+    };
+    std::vector<std::thread> more;
+    for (uint64_t t = std::min<uint64_t>(8, (bytes + kPart - 1) / kPart); t > 1; --t) more.emplace_back(work);
+    work();
+    for (std::thread& t : more) t.join();
+}
 
 void* alloc_shared(uint64_t bytes, int& fd) {
     fd = -1;

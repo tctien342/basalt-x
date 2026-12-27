@@ -225,6 +225,13 @@ struct HostMemory {
 bool host_available_memory(HostMemory& m, const std::string& meminfo = "", const std::string& self_cgroup = "",
                            const std::string& cgroup_root = "");
 
+/// Writes zeros over fresh memory on a few threads, so that its pages are there before a driver locks them (a lock that has to
+/// make them, or several locks at once, runs at a fraction of one lock's speed).
+void zero_pages(void* p, uint64_t bytes);
+
+/// RAM that this process will take: host_available_memory of the system's own files counts it as gone.
+void set_planned_ram(uint64_t bytes);
+
 /// RAM that is taken but this process's to reuse or free: host_available_memory of the system's own files counts it as
 /// available, so a plan makes the room for it that it already has.
 void set_claimed_ram(uint64_t bytes);

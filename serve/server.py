@@ -532,18 +532,24 @@ def debug_trace_words(debug: bool, known, margs: list[str]) -> list[str]:
     return [] if any(w == "--trace-ring" or w.startswith("--trace-ring=") for w in margs) else ["--trace-ring"]
 
 
-def mini_sandbox_of(a):
-    """The one python sandbox of this bridge (--mini-tools-python with --mini-tools-helper), None for none; an unusable
-    one is logged once and python items stay off."""
+def mini_sandbox_of(a, services):
+    """The one python sandbox of this bridge (--mini-tools-python with --mini-tools-helper), None for none. It is tried beside
+    the engine's start; an unusable one is logged once and taken from `services()`: python items are off."""
     if not a.mini_tools_helper or not a.mini_tools_python:
         return None
     from serve.sandbox import Sandbox
     sandbox = Sandbox(**a.mini_tools_python)
-    problem = sandbox.problem()
-    if problem:
+
+    def attempt():
+        problem = sandbox.problem()
+        if not problem:
+            print(tagged("engine", f"mini tools: python items on (sandbox {a.mini_tools_python['venv']})"), flush=True)
+            return
         print(tagged("warning", f"mini tools: python items are off: {problem}"), flush=True)
-        return None
-    print(tagged("engine", f"mini tools: python items on (sandbox {a.mini_tools_python['venv']})"), flush=True)
+        for svc in services():
+            if svc.mini_sandbox is sandbox:
+                svc.mini_sandbox = None
+    threading.Thread(target=attempt, daemon=True, name="sandbox-check").start()
     return sandbox
 
 
@@ -1134,7 +1140,7 @@ def main() -> int:
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
-        mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
+        mini_sandbox = mini_sandbox_of(checked[ok[0]][0], lambda: list(router.services))
         helper = helper_mod.Helper(helper_mod.path_of(a.config))
         system_tools = system_tools_mod.Tools(system_tools_mod.path_of(a.config), system=HostRunner(), helper=helper)
         try:

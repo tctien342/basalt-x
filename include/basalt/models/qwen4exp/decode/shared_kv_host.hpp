@@ -9,7 +9,6 @@
 #include "basalt/models/qwen4exp/decode/shared_kv_pages.hpp"
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -28,8 +27,11 @@ public:
     SharedKvHost& operator=(const SharedKvHost&) = delete;
 
     /// A layer's block: planes one after another, `page_bytes[i]` bytes of plane i to each of the pool's `pages`. Its address on
-    /// the host and on every card; null with `err` when there is no memory. Its pages are taken and locked on a thread: finish().
+    /// the host and on every card; null with `err` when there is no memory. It has no pages yet: start().
     uint8_t* add(uint32_t pages, std::vector<uint64_t> page_bytes, std::string& err);
+    /// Takes the blocks' pages and locks them, one block after the other, on a thread: the driver locks one range at a time,
+    /// and several at once are slower.
+    void start();
     /// Every block has its pages and is locked; false with `err` when the driver refused one. Before anything uses the pool, and
     /// before a card's free memory is read for what is sized from it (the lock's mapping takes some).
     bool finish(std::string& err);
@@ -45,13 +47,13 @@ private:
         uint64_t bytes = 0;
         std::vector<uint64_t> page_bytes;
         bool locked = false;
-        std::unique_ptr<bool> made = std::make_unique<bool>(false);   ///< its thread's answer
+        int device = 0;   ///< current when it was added: the lock's context
         int node = -1;                                         ///< the node its first page lay on
         std::vector<std::pair<uint8_t*, uint64_t>> dropped;    ///< the ranges restore() makes again
     };
     const HostPin& pin_;
     std::vector<Block> blocks_;
-    std::vector<std::thread> making_;   ///< one a block, from add() to finish()
+    std::thread making_;   ///< from start() to finish()
 };
 
 }  // namespace basalt::core
