@@ -28,6 +28,7 @@ from serve.api import thinking as thinking_api
 from serve.api import tools as tools_api
 from serve.api import alias_check as alias_check_api
 from serve.api import benchmarks as benchmarks_api
+from serve.api import model_choice as model_choice_api
 from serve.api import chats as chats_api
 from serve.api import knowledge as knowledge_api
 from serve.api import scripts as scripts_api
@@ -135,7 +136,7 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings", "/v1/engine/experts", "/v1/engine/profile",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, benchmarks_api.PREFIX, alias_check_api.PREFIX)      # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, benchmarks_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -541,6 +542,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*benchmarks_api.get(router.shown(), path))
                 return
+            if model_choice_api.owns(path):                 # the model in use and the others: a key is needed, no model
+                if self._authorized():
+                    self._json(*model_choice_api.get(router))
+                return
             if alias_check_api.owns(path):                  # the closeness test of an alias: a key is needed
                 if self._authorized():
                     self._json(*alias_check_api.get(router.shown(), path))
@@ -718,6 +723,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         chats_api.OWN_WHAT if chats_api.owns(path) else
                         benchmarks_api.OWN_WHAT if benchmarks_api.owns(path) else
                         alias_check_api.OWN_WHAT if alias_check_api.owns(path) else
+                        model_choice_api.OWN_WHAT if model_choice_api.owns(path) else
                         lora_api.OWN_WHAT if lora_api.owns(path) else
                         ple_api.OWN_WHAT if ple_api.owns(path) else
                         skills_api.OWN_WHAT if skills_api.owns(path) else OWN_PAGE_ROUTES.get(path))
@@ -786,6 +792,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*chats_api.post(router.shown(), path, req))
                 if benchmarks_api.owns(path):
                     return self._json(*benchmarks_api.post(router.shown(), path, req))
+                if model_choice_api.owns(path):
+                    return self._json(*model_choice_api.post(router, req))
                 if alias_check_api.owns(path):
                     return self._json(*alias_check_api.post(router.shown(), path, req))
                 if web_api.owns(path):

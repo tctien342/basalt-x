@@ -126,6 +126,8 @@ class Router(RouterStatus):
         self.swaps = 0                                  # swaps done since start
         self.errors: dict[int, str] = {}                # id(service) -> its last load's failure, until one succeeds
         self.stopping = False
+        self.held = None                                # why no request is taken: the server changes its model
+        self.choice = None                              # serve/model_choice.py, with `model-choice`
         self.worker = None
         self.live = LiveRequests()                      # the running requests, for answer now
         self.peaks = Peaks()                            # each model's high-water marks since start, for /metrics
@@ -330,6 +332,8 @@ class Router(RouterStatus):
         with self.cv:
             if self.stopping:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
+            elif self.held:
+                turn.state, turn.error = FAILED, ServerStarting(self.held)
             elif self.slept or self._sleep_control:
                 turn.state, turn.error = FAILED, GpuBusy("GPU control is held; POST /wake before using the model")
             elif not self._held_back(svc) and not any(t.svc is svc for t in self.queue):
@@ -396,6 +400,22 @@ class Router(RouterStatus):
                 self.queue.remove(turn)
             turn.state = LEFT
             self.cv.notify_all()
+
+    def hold(self, why: str | None) -> None:
+        """Take no new request (None: take them again); the server's own calls are dropped, the owner's go on."""
+        with self.cv:
+            self.held = why
+        if why and self.services:
+            self.services[0].background.drop_all()
+
+    def idle(self, timeout: float) -> bool:
+        """Whether no request runs or waits, after up to `timeout` seconds."""
+        with self.cv:
+            return self.cv.wait_for(lambda: not self.running and not self.queue, timeout)
+
+    def starting(self) -> bool:
+        """Whether the models are still being checked or one is loading."""
+        return self.registering or any(s.booting or s.loading for s in self.engines)
 
     def stop(self) -> None:
         """Shutdown: the waiting requests get an error and no swap starts."""

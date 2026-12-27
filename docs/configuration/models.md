@@ -32,6 +32,32 @@ Several models share one server. A request's `model` field picks one, and one is
 - `version` is `2`. A file in the old shape (no `models`) is refused.
 - The command line wins for every model.
 
+## One chosen model
+
+```json
+{
+  "version": 2,
+  "engine": { "max-context": 524288, "conversation-cache-mib": 32768 },
+  "models": [
+    { "alias": "Flash-Next", "model": "flash-next.basalt", "gpu": "0,1", "gpu-mode": "peer", "conversation-cache-dir": "cache-fn" },
+    { "alias": "Glimmer", "model": "glimmer.basalt", "gpu": "0,1", "gpu-mode": "split", "conversation-cache-dir": "cache-glimmer" }
+  ],
+  "server": { "model-choice": true }
+}
+```
+
+With `model-choice` the server runs one entry, the first until another is chosen on the console's Engine page
+(`GET`/`POST /v1/model-choice`). A request cannot change the model: the server answers as if the chosen entry were the only one.
+
+- A change takes no new requests (503 with `Retry-After`), lets the running ones end, stops the server and starts it again in the
+  same process with the other entry. It removes the file of `resident-keep`, which holds the experts of the old model in RAM.
+- A model that does not start or load is given up by itself: the server goes back to the one before and the page says why.
+- The choice is kept in `<config>.model.json` beside the config file. The first entry uses the plain `<config>.settings.json` and
+  totals files, the others have their own.
+- What only one model takes belongs in its entry: an engine flag of the command line goes to whichever model runs, so give
+  the `ucen` adapter its `path` in the entry instead of `--ucen-artifact`.
+- Training jobs wait while a model runs that the trainer does not know.
+
 ## LoRA adapters and aliases
 
 A native model entry may declare adapters once and name aliases as lists of them. Every alias runs on the same engine

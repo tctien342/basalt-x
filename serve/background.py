@@ -129,6 +129,11 @@ class Background:
             if not call.holdable():
                 call.cancel.set()
 
+    def drop_all(self) -> None:
+        """The server stops for another model: whoever asked asks again after it."""
+        for call in self._all():
+            call.drop()
+
     def drop_held(self, wait_s: float = 3.0) -> None:
         """Before something that a held call must not outlive: they are gone when this returns, or on their way."""
         held = [c for c in self._all() if c.since is not None]

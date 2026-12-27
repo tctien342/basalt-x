@@ -214,6 +214,12 @@ export interface Api {
     start(alias: string, settings: Record<string, unknown>, quick?: boolean): Promise<unknown>
     cancel(): Promise<unknown>
   }
+  /** The model in use and the others; 404 from an older server. */
+  modelChoice: {
+    state(): Promise<unknown>
+    /** Changes the model; the one in use takes a waiting change back. */
+    set(model: string): Promise<unknown>
+  }
   /** Past runs of the benchmark; 404 from an older server. */
   benchmarks: {
     list(): Promise<unknown>
@@ -583,6 +589,11 @@ export function createApi(options: ApiClientOptions = {}): Api {
       state: () => get(url.aliasCheck()),
       start: (alias, settings, quick = false) => post(url.aliasCheck(), { alias, settings, ...(quick ? { quick } : {}) }),
       cancel: () => post(url.aliasCheck("cancel"), {}),
+    },
+
+    modelChoice: {
+      state: () => get(url.modelChoice()),
+      set: (model) => post(url.modelChoice(), { model }),
     },
 
     benchmarks: {
