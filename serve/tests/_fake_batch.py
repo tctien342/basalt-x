@@ -153,6 +153,7 @@ def window():        # one batch window: every active slot one token
                 break
         if "--bdone-wire" in args and got and got[-1] == 257:   # a loop-guard stop ends without the end token
             got.pop()
+            produced -= 1
         if lp_top.get(b) is not None:
             for t2 in got:
                 print(f"BP {b} " + lp_fields(t2, lp_top[b]), flush=True)

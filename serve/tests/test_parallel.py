@@ -332,7 +332,8 @@ class GiveWayCancel(unittest.TestCase):
                     return (yield from take(cancel, plen, after_epoch))
 
                 def control(cancel, on_tok, **kw):
-                    cached, fresh, e._yielded = next(runs)
+                    cached, fresh, gave_way = next(runs)
+                    e._yielded = (*gave_way, False) if gave_way else None      # (True: for prompts that wait for company)
                     if waiting == "kv" and not e._yielded:
                         e._ctl_result = ("wait",)  # BWAIT has no DONE of its own
                         cancel.set()
