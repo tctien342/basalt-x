@@ -61,6 +61,7 @@ One screen from 1024 px on; the panels scroll, the page does not.
 - **Chat:** (nothing moves behind the text; a flat picture of the engine stands in the panel at the right) a chat with any alias that can also look into the engine, read web pages and search the web (with a search address set on the Engine page) and, after you approve it, change notes, aliases and settings.
 - **Engine:** load, unload, sleep and wake, prices and totals; every setting explained, with the helper model, who does which small job, the Hugging Face token and the hardware (Settings); benchmark and the
   configuration file.
+- **Cache Prune:** what the server keeps to be faster, how much of the graphics cards, the RAM and the SSD each part takes, how often it helped, and a reset for each one alone. The learned expert list is one of them: after a reset the engine starts again from the list the model came with. A reset costs time, never notes, sources, chats, adapters or settings, and says first what it costs.
 
 ## Limits
 

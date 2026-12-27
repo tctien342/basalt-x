@@ -851,6 +851,31 @@ export interface EngineSettingsResponse {
 }
 
 /** GET /v1/engine/experts: where every routed expert is. `home` and `heat` are base64, layers x experts bytes, row by row. */
+/** One cache of the engine or the server (serve/caches.py). */
+export interface CacheRow {
+  key: string
+  place: "vram" | "ram" | "ssd"
+  bytes: number
+  /** The most it may take; 0: no limit of its own. */
+  room: number
+  entries?: number
+  most?: number
+  hits?: number
+  asked?: number
+  /** Seconds since the entry unused longest was used, and since it began to fill. */
+  oldest_s?: number
+  filling_s?: number
+  note?: string
+  reset: boolean
+  /** Why it cannot be emptied now. */
+  why?: string
+}
+export interface CachesResponse {
+  engine: "up" | "busy" | "asleep" | "unloaded" | "unknown"
+  caches: CacheRow[]
+  places: Partial<Record<CacheRow["place"], { total: number; used: number }>>
+}
+
 export interface ExpertsResponse {
   layers: number
   experts: number

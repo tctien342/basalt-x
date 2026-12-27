@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Dialog, DropdownMenu } from "radix-ui"
@@ -56,11 +56,12 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
 }
 
 export function Modal({ open, onOpenChange, title, description, children, footer, className, beside = false }: OverlayProps) {
+  const opener = useRef<Element | null>(null)   // without a Trigger the focus would fall back to the page's top on closing
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={!beside}>
       <Dialog.Portal>
         {beside ? <div aria-hidden="true" className={scrim} /> : <Dialog.Overlay className={scrim} />}
-        <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col hud hud-solid shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
+        <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={(e) => { opener.current = document.activeElement; focusInside(e) }} onCloseAutoFocus={beside ? undefined : (e) => { e.preventDefault(); (opener.current as HTMLElement | null)?.focus?.() }} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col hud hud-solid shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
           <Head title={title} description={description} beside={beside} />
           {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div> : null}
           {footer ? <footer className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">{footer}</footer> : null}

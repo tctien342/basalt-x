@@ -4,12 +4,14 @@
  * `copies=busy|still|unused|grow|shrink|empty|off`: what the 2-bit copies do (busy in a chat, else still); `cold`: their size is fixed at the start, as on an older engine.
  * `index=5|45|98|waits|cards|end`: search vectors are made, so many percent done, and `reading=0..4` sources are read (knowledge.ts); also at #/models/knowledge and #/models/knowledge/nextjs. `flip=6`: a chat comes and goes every 6 s.
  * `profile=ready|empty|waiting|running|refused|broken|cannot|old`: the Profile view at #/engine/profile (profile.ts); Measure works there, also with a test prompt.
+ * `caches=up|unloaded|refused|old`: the Cache Prune page at #/cache (caches.ts); a reset empties its row for a while.
  * The settings are at #/engine/settings?open=speed; a new size for the copies is carried out.
  * The bar tells what a frame costs: open it full screen on an ordinary laptop after a change to the picture.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
+import { cacheStore } from "./caches"
 import { copyStore, world, type At, type Copies, type Play } from "./engine"
 import { knowledge } from "./knowledge"
 import { profiler, type Show } from "./profile"
@@ -18,7 +20,7 @@ import "../src/index.css"
 const query = new URLSearchParams(location.search), play = (query.get("play") ?? "lora") as Play, at = (query.get("at") ?? "run") as At
 const speed = Number(query.get("speed") ?? 1), opened = performance.now(), seconds = () => ((performance.now() - opened) / 1000) * speed, flip = Number(query.get("flip") ?? 0), playing = (): Play => (flip ? (Math.floor(seconds() / flip) % 2 ? "chat" : "idle") : play), now = () => world(playing(), at, seconds())
 const know = () => knowledge({ index: query.get("index") ?? "none", reading: Number(query.get("reading") ?? 0) }, seconds(), playing() !== "idle")
-const kind = (query.get("copies") ?? (play === "chat" || play === "experts" ? "busy" : "still")) as Copies, store = copyStore(kind), profile = profiler((query.get("profile") ?? "ready") as Show)
+const kind = (query.get("copies") ?? (play === "chat" || play === "experts" ? "busy" : "still")) as Copies, store = copyStore(kind), profile = profiler((query.get("profile") ?? "ready") as Show), caches = cacheStore(query.get("caches") ?? "up")
 const setting = (key: string, group: string, label: string, value: number, max: number, unit: string, more: object = {}) => ({ key, group, label, help: label, type: "int", value, default: value, min: 0, max, step: 1, unit, hot: true, source: "engine", changed: false, ...more })
 const settings = [setting("adapt-every", "cpu", "Windows between expert swaps", 8, 64, "windows"), setting("q2-cache-gib", "cpu", "Memory for 2-bit copies", kind === "shrink" ? 6 : kind === "empty" ? 0 : 24, 32, "GiB", { default: 8, changed: true, hot: !query.has("cold") }), setting("vram-reserve-mib", "gpu", "Free memory", 700, 4096, "MiB", { hot: false })]
 document.documentElement.dataset.theme = query.get("theme") ?? "dark"
@@ -50,6 +52,13 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     for (const s of settings) if (s.key in sent) { s.value = sent[s.key] ?? s.default; s.changed = s.value !== s.default; if (s.key === "q2-cache-gib") store.resize(s.value) }
     return json({ applied: Object.keys(sent), settings })
   }
+  if (path.startsWith("/v1/caches") && query.get("caches") !== "old") {
+    if (init?.method !== "POST") return json(caches.list(seconds()))
+    if (query.get("caches") === "refused") return new Response(JSON.stringify({ error: { message: "expert-profile: a request is running" } }), { status: 409 })
+    return json(caches.reset((JSON.parse(String(init.body)) as { key: string }).key, seconds()))
+  }
+  if (path.startsWith("/v1/caches")) return new Response("{}", { status: 404 })
+  if (path === "/v1/engine/experts" && query.has("caches")) return json(caches.matrix())
   if (path === "/v1/engine/profile") {
     const got = profile.answer(seconds(), init?.method === "POST" ? (JSON.parse(String(init.body)) as { windows: number }).windows : undefined)
     return got instanceof Response ? got : json(got)

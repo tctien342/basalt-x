@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { IconActivity, IconAdjustmentsHorizontal, IconBulb, IconLayoutDashboard, IconMessageCircle, IconNotebook, IconStack2, IconTool } from "@tabler/icons-react"
+import { IconActivity, IconAdjustmentsHorizontal, IconBulb, IconEraser, IconLayoutDashboard, IconMessageCircle, IconNotebook, IconStack2, IconTool } from "@tabler/icons-react"
 
 export interface NavEntry { to: string; label: string; icon: ReactNode; /** Under its icon on a phone. */ short?: string }
 
@@ -13,6 +13,7 @@ export const NAV: readonly NavEntry[] = [
   { to: "/thinking", label: "Thinking studio", short: "Thinking", icon: <IconBulb /> },
   { to: "/chat", label: "Chat", icon: <IconMessageCircle /> },
   { to: "/engine", label: "Engine", icon: <IconAdjustmentsHorizontal /> },
+  { to: "/cache", label: "Cache Prune", short: "Cache", icon: <IconEraser /> },
 ]
 
 /** Hash routes and page URLs of the earlier console, still in bookmarks. */

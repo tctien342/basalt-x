@@ -20,7 +20,7 @@ function later(load: () => Promise<{ default: ComponentType }>) {
 }
 const PAGES = {
   requests: later(() => import("@/features/requests")), notes: later(() => import("@/features/notes")), models: later(() => import("@/features/models")), tools: later(() => import("@/features/tools")),
-  thinking: later(() => import("@/features/thinking")), chat: later(() => import("@/features/chat")), engine: later(() => import("@/features/engine")),
+  thinking: later(() => import("@/features/thinking")), chat: later(() => import("@/features/chat")), engine: later(() => import("@/features/engine")), cache: later(() => import("@/features/cache")),
 }
 
 /** Fetches the other pages while nothing else goes on, one after the other: the server takes few connections at a time. */
@@ -61,6 +61,7 @@ const router = createHashRouter([{
     { path: "thinking/:name?", element: PAGES.thinking.element },
     { path: "chat", element: PAGES.chat.element },
     { path: "engine/:section?", element: PAGES.engine.element },
+    { path: "cache", element: PAGES.cache.element },
     { path: "*", element: <Unknown /> },
   ] }],
 }])
