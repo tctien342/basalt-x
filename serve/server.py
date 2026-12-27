@@ -68,6 +68,7 @@ from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # no
 from serve.util.loglevel import ERR, WARN, LevelReader                     # noqa: E402
 from serve.util.console import LEGEND, tagged  # noqa: E402
 from serve.util.lazy import Lazy  # noqa: E402
+from serve.util.native_tokenizer import native_tokenizer  # noqa: E402
 from serve.util.parallel import parallel_map  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 
@@ -471,9 +472,14 @@ def merge_lines(raw: bytes) -> list[str]:
 
 
 def tokenizer_of(files: dict):
-    """The tokenizer the files describe: the byte one for none."""
+    """The tokenizer the files describe: the byte one for none, the engine's own where its library knows the pack's rule,
+    else the reference one."""
     if "vocab.json" not in files:
         return ByteTokenizer()
+    pre = json.loads(files["tokenizer.json"].decode("utf-8")).get("pre", "qwen35") if "tokenizer.json" in files else "qwen35"
+    native = native_tokenizer(files, pre)
+    if native is not None:
+        return native
     import tokenizer as ST
     vocab = json.loads(files["vocab.json"].decode("utf-8"))
     tokens = [None] * len(vocab)
@@ -481,7 +487,6 @@ def tokenizer_of(files: dict):
         tokens[i] = t
     merges = merge_lines(files["merges.txt"])
     types = json.loads(files["token_type.json"])
-    pre = json.loads(files["tokenizer.json"].decode("utf-8")).get("pre", "qwen35") if "tokenizer.json" in files else "qwen35"
     return ST.Tokenizer(tokens, merges, types, pre=pre)
 
 
