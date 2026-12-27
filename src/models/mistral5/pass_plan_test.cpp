@@ -11,10 +11,12 @@ using basalt::models::mistral5::chunk_by_chunk;
 using basalt::models::mistral5::grid_lead;
 using basalt::models::mistral5::pass_chunks;
 using basalt::models::mistral5::pass_serves;
+using basalt::models::mistral5::peer_direct_pays;
 using basalt::models::mistral5::prompt_chunk_from;
 using basalt::models::mistral5::prompt_need;
 using basalt::models::mistral5::prompt_peer_resident;
 using basalt::models::mistral5::prompt_room_shortfall;
+using basalt::models::mistral5::prompt_sweep_slow;
 using basalt::models::mistral5::protect_loan;
 using basalt::models::mistral5::room_after;
 using basalt::models::mistral5::room_chunks;
@@ -70,6 +72,13 @@ int main() {
     expect(prompt_peer_resident(10751, 14336, 128, 512), false, "one expert short on the cards");
     expect(prompt_peer_resident(10752, 14336, 127, 512), false, "one home short on the peers");
     expect(prompt_peer_resident(14336, 14336, 0, 512), false, "every expert on the main card");
+    // two cards on PCIe 3.0 x8 on two CPU sockets, as measured; then PCIe 5.0 x8
+    expect(peer_direct_pays(4.7, 6.9), false, "card to card slower than through the host");
+    expect(peer_direct_pays(26.0, 27.0), true, "as fast but for noise");
+    expect(peer_direct_pays(0, 6.9), true, "not measured: as the driver says");
+    expect(prompt_sweep_slow(27700000000ull, 6.9, 15300000000ull, 6.9), true, "6.2 s to copy the experts in");
+    expect(prompt_sweep_slow(27700000000ull, 27.0, 15300000000ull, 27.0), false, "1.6 s");
+    expect(prompt_sweep_slow(27700000000ull, 0, 15300000000ull, 0), false, "links not measured");
     expect(prompt_peer_resident(0, 0, 0, 0), false, "no experts");
     for (const int64_t from : {0, 1, 200, 12768, R - 200, R, R + 200, 20000, 2 * R, 3 * R - 1, 3 * R, 3 * R + 5000, 7 * R + 9})
         for (const int64_t rows : {1, 300, 5000, R, R + 1, 40000, 3 * R, 100000, 9 * R + 77})

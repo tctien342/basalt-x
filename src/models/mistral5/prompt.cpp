@@ -102,6 +102,44 @@ PromptPath::~PromptPath() {
     if (bounce_.host) cudaFreeHost(bounce_.host);
 }
 
+void PromptPath::time_peer(size_t c, double& direct, double& host) {
+    constexpr size_t kBytes = 64ull << 20;
+    direct = host = 0;
+    const int peer = m_.tier()->peers()[c]->device();
+    void *from = nullptr, *to = nullptr, *pin = nullptr;
+    bool ok = cudaMalloc(&to, kBytes) == cudaSuccess && cudaHostAlloc(&pin, 2 * kBytes, cudaHostAllocPortable) == cudaSuccess;
+    if (ok) {
+        const core::OnDevice there(peer);
+        ok = cudaMalloc(&from, kBytes) == cudaSuccess;
+    }
+    const auto gbps = [&](const auto& queue) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!queue() || cudaStreamSynchronize(bounce_.st[c]) != cudaSuccess || cudaStreamSynchronize(copy_) != cudaSuccess) return 0.0;
+        return (double) kBytes / std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    };
+    // the first round also wakes the links; a disturbance only slows a copy
+    for (int round = 0; round < 4 && ok; ++round) {
+        const double h = gbps([&] {
+            const core::OnDevice there(peer);
+            return cudaMemcpyAsync(pin, from, kBytes, cudaMemcpyDeviceToHost, bounce_.st[c]) == cudaSuccess &&
+                   cudaMemcpyAsync(to, (char*) pin + kBytes, kBytes, cudaMemcpyHostToDevice, copy_) == cudaSuccess;
+        });
+        const double d = direct_[c] ? gbps([&] { return cudaMemcpyAsync(to, from, kBytes, cudaMemcpyDeviceToDevice, copy_) == cudaSuccess; }) : 0;
+        ok = h > 0 && (d > 0 || !direct_[c]);
+        host = std::max(host, h), direct = std::max(direct, d);
+    }
+    if (from) {
+        const core::OnDevice there(peer);
+        cudaFree(from);
+    }
+    if (to) cudaFree(to);
+    if (pin) cudaFreeHost(pin);
+    if (!ok) {
+        cudaGetLastError();
+        direct = host = 0;
+    }
+}
+
 bool PromptPath::open_bounce(std::string& err) {
     core::ExpertTier* tier = m_.tier();
     if (!tier || tier->peers().empty() || tier->peer_homes() <= 0) return true;
@@ -125,6 +163,27 @@ bool PromptPath::open_bounce(std::string& err) {
         direct_[c] = core::enable_peer_access_pair(m_.device(), peers[c]->device()) &&
                      core::enable_peer_access_pair(peers[c]->device(), m_.device()) &&
                      core::peer_copy_verified(peers[c]->device(), copy_);
+    double slowest = 0;   // the second cards' link as their experts will use it, and the host's
+    double from_host = 0;
+    for (size_t c = 0; c < peers.size() && ok; ++c) {
+        double direct = 0, host = 0;
+        time_peer(c, direct, host);
+        if (direct_[c] && !peer_direct_pays(direct, host)) direct_[c] = 0;
+        if (host > 0) basalt::log::info("basalt mistral5", "prompt path: second card %zu to the main card %.1f GB/s direct, %.1f through the host", c, direct, host);
+        const double used = direct_[c] ? direct : host;
+        slowest = c == 0 ? used : std::min(slowest, used);
+        from_host = std::max(from_host, host);
+    }
+    if (!m_.flags().reproducible && !m_.flags().diag_tier_frozen) {
+        uint64_t ram = 0, homed = 0;
+        for (int l = 0; l < m_.geo().n_moe; ++l)
+            for (int e = 0; e < m_.geo().n_expert; ++e)
+                if (const core::ExpertTier::Source x = tier->locate(l, e); !x.dev) (x.peer ? homed : ram) += m_.pack().experts[(size_t) l].blob_bytes;
+        slow_sweep_ = prompt_sweep_slow(ram, from_host, homed, slowest);
+        if (slow_sweep_)
+            basalt::log::info("basalt mistral5", "prompt path: %.1f GB of experts off the card take long to copy in, reads of up to %d rows run as decode windows",
+                              (double) (ram + homed) / 1e9, kPromptChunkFromPeer);
+    }
     basalt::log::info("basalt mistral5", "the prompt's staging copies the experts of %d of %zu second cards card to card, the others through the host",
                       (int) std::count(direct_.begin(), direct_.end(), 1), peers.size());
     peer_ping_.clear();

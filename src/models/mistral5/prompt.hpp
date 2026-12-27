@@ -102,6 +102,9 @@ public:
     static constexpr int kTailRides = 4096;
     void ride(int rows) { ride_ = std::min(rows, kTailRides); }
     int tail_ride() const { return ride_; }
+    /// Beside a second card: copying in every expert the main card lacks takes long (prompt_sweep_slow), by the links as measured
+    /// at the start and the placement it ended with.
+    bool slow_sweep() const { return slow_sweep_; }
     /// The rows a read still brings, this call's and later ones': begin() opens buffers and a pass for those too, so that a first
     /// call of few chunks does not leave the read with a pass of as few. 0: only the rows begin() is given.
     void expect(int rows) { expect_ = rows; }
@@ -270,6 +273,10 @@ private:
         int n = 0;
     } bounce_;
     bool open_bounce(std::string& err);
+    /// The GB/s from second card `c` to this one: card to card, and through page-locked host memory with both legs under way.
+    /// 0 for what could not be measured.
+    void time_peer(size_t c, double& direct, double& host);
+    bool slow_sweep_ = false;
     uint8_t* bounce_slot(int b, int j) const { return bounce_.host + ((size_t) b * bounce_.n + j) * m_.stage_slot(); }
     std::vector<std::vector<Staged>> ram_;           // [moe layer] the experts copied in, by staging slot
     // the pass: each chunk's streams [rows_][kStreams][E] and rows [2][rows_] (chunk 0's are the work's own)
@@ -293,7 +300,7 @@ private:
     std::vector<const void*> batch_src_;
     std::vector<size_t> batch_len_;
     bool batch_ok_[3] = {true, true, true};          // [0 out to the bounce, 1 in to the staging, 2 card to card] the runtime took a batched copy
-    std::vector<char> direct_;                       // [second card] its experts go card to card: each card reaches the other
+    std::vector<char> direct_;                       // [second card] its experts go card to card: each card reaches the other, and no slower than through the host
     std::vector<void*> peer_ping_;                   // 4-byte per-direct-peer device word keeping peer memory clocks awake
     std::chrono::steady_clock::time_point last_peer_ping_{};
     bool ping_direct_peers(std::string& err);

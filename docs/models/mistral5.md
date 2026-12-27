@@ -64,7 +64,8 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 ## Prompt and decode
 
 - **Prompt:** a read longer than 320 rows on one card or with off-card experts, 1,024 rows beside a peer when the cards start
-  with most of the experts (at least 75% of all, and at least 25% of a layer's on the peers), or 32 rows on fully resident TP2
+  with most of the experts (at least 75% of all, and at least 25% of a layer's on the peers) or copying in those the main card lacks takes 3.5 s or
+  more by the links as measured at the start, or 32 rows on fully resident TP2
   runs in chunks of up to 16,384 rows. A pass takes the rows of up to three full chunks, in as many chunks as the room beside the buffers
   (counted as they are allocated) holds residual streams for, about 0.56 GiB a full chunk; when a full chunk cannot fit,
   more, smaller chunks share it. Each layer stages its experts once for the pass while each chunk keeps its own residual
@@ -126,8 +127,9 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   (`--resident-budget-gib`) than as file cache. A start with the free RAM to keep the whole file cached computes these
   experts from there instead.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
-  two layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed,
-  otherwise through a page-locked host buffer. When direct peer copies are active, staging uses `cudaMalloc` memory outside
+  two layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed
+  and that is no slower than through a page-locked host buffer (measured at the start and logged; between cards on two CPU
+  sockets it is slower), otherwise through that buffer. When direct peer copies are active, staging uses `cudaMalloc` memory outside
   the borrowed arena when free memory above the tier floor allows it, falling back to the borrowed arena when memory is tight.
   The expert hidden rows reuse the mixer's projection buffer, and DeltaProduct and
   sparse attention share scratch because only one runs in each block. The buffers and staging can borrow VRAM from
