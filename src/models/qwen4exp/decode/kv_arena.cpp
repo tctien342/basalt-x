@@ -53,6 +53,9 @@ bool KvArena::open(const std::vector<uint64_t>& page_bytes, int64_t pages, int64
     reservoir_ = current_card_reservoir();
     pages_ = pages;
     page_cells_ = page_cells;
+    // An arena of one page (a slot's whole state) is there or not: no part of it is shared or trimmed, so it is one mapping.
+    // In granules, a slot's 370 MiB took 12 ms to give back instead of 2.
+    const bool whole = pages == 1;
     for (size_t i = 0; i < page_bytes.size(); ++i) {
         const uint64_t pb = page_bytes[i];
         Array a;
@@ -62,7 +65,7 @@ bool KvArena::open(const std::vector<uint64_t>& page_bytes, int64_t pages, int64
         a.range = std::make_unique<ElasticArray>();
         std::string why;
         // a range the driver would not reserve is not allocated whole instead: the arena is elastic or it is not
-        if (!a.range->open(a.reserved, why, 1, /*shareable=*/true) || a.range->plain() != flat_) {
+        if (!a.range->open(a.reserved, why, whole ? (uint32_t) (a.reserved / gran_) : 1, /*shareable=*/!whole) || a.range->plain() != flat_) {
             err = flat_ ? std::string(kKvNoVram) + " (no virtual memory management: a KV pool is allocated whole, " +
                               std::to_string(a.reserved >> 20) + " MiB)"
                         : "KvArena: cannot reserve the address range of a KV pool";
