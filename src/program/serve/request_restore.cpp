@@ -539,6 +539,7 @@ Flow Request::restore() {
         runtime_.ckd_finish();
         match_slots();
     }
+    bool copy_failed = false;   // the slot this request reads in may be half written
     if (slot_source >= 0) {
         const auto t0 = Clock::now();
         bool held = true;
@@ -584,6 +585,7 @@ Flow Request::restore() {
                 }
             }
             slot_source = -1;   // nothing of the donor is in the session
+            copy_failed = true;
             // Re-verify admitted KV backing (and fail closed if the failed copy left an arena unusable).
             room_admitted_ = false;
         } else {
@@ -638,7 +640,7 @@ Flow Request::restore() {
     if (!room_admitted_) {
         admit_reused_ = resume;
         if (const Flow flow = admit_room(); flow != Flow::proceed) {
-            if (slot_source >= 0) {
+            if (slot_source >= 0 || copy_failed) {
                 runtime_.slot_session(slot_b).kv_trim(0);
                 runtime_.live.clear();
                 runtime_.live_imgs.clear();

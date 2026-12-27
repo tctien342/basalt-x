@@ -754,7 +754,7 @@ int run_conversation_cache_test() {
         for (const int32_t first : {1, 2, 3}) check(cache.put(image({first, 6, 7})), "park three to age");
         const auto keep = [](const SavedConversation& c) { return c.live.ids[0] == 2; };
         check(cache.drop_idle(3600ull * 1000000000, keep) == 0 && cache.size() == 3, "none is an hour old");
-        check(cache.drop_idle(0, keep) == 2 && cache.size() == 1 && cache.best(std::vector<int32_t>{2, 6, 7, 8}, {}, true).tokens > 0,
+        check(cache.drop_idle(0, keep) == 2 && cache.size() == 1 && cache.best(std::vector<int32_t>{2, 6, 7, 8}, {}, 0).tokens > 0,
               "the unused leave, the one asked for stays");
         cache.clear();
         check(cache.bytes() == 0, "their bytes are given back");
