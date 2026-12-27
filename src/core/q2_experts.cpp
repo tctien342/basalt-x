@@ -12,6 +12,7 @@
 #include "basalt/platform/direct_file.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -64,7 +65,7 @@ void gu_rows(const NativeFmt& f, const uint8_t* blob, const float* x, int nt, in
 // The three ranges of each expert through unbuffered reads: nothing of the file stays in the file cache.
 class ExpertReader {
 public:
-    static constexpr int kExperts = 8;   ///< read at once: an SSD gives a few reads in flight a third of its speed
+    static constexpr int kExperts = 2;   ///< read at once: what is out when the n-gram table's reads come is soon done (give_way), at 1.2 GB/s
     struct Part { uint64_t at; size_t bytes; uint8_t* to; };
     ~ExpertReader() { if (buf_ != nullptr) basalt::platform::DirectFile::free_aligned(buf_); }
     bool open(const std::string& path, size_t part, std::string& err) {
@@ -567,6 +568,14 @@ bool Q2Experts::settle_at_rest() {
     return !computing_ && reads_ == 0 && settle();
 }
 
+bool Q2Experts::give_way() {
+    while (basalt::platform::urgent_readers.load(std::memory_order_acquire) > 0) {
+        if (std::lock_guard<std::mutex> l(m_); quit_) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    return true;
+}
+
 void Q2Experts::run(const std::string& path) {
     ExpertReader in;
     std::string err;
@@ -588,6 +597,7 @@ void Q2Experts::run(const std::string& path) {
             continue;
         }
         for (size_t i = 0, n; ok && i < loads.size(); i += n) {   // (a round reads, or it moves copies)
+            if (loads[i].from < 0 && !give_way()) return;
             n = loads[i].from >= 0 ? 1 : std::min<size_t>(ExpertReader::kExperts, loads.size() - i);
             if (loads[i].from >= 0) std::memcpy(base_ + (size_t) loads[i].slot * slot_bytes_, base_ + (size_t) loads[i].from * slot_bytes_, slot_bytes_);
             else if ((ok = read_experts(in, &loads[i], (int) n, base_, err))) loading_.fetch_sub(n, std::memory_order_relaxed);

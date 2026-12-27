@@ -173,6 +173,11 @@ struct PleReader::Impl {
         done_gen.fetch_add(1, std::memory_order_release);
         cv_done.notify_all();
     }
+    bool urgent = false;                  // this reader is counted in platform::urgent_readers
+    void set_urgent(bool on) {            // (`mu` held, or no worker)
+        if (on != urgent) platform::urgent_readers.fetch_add(on ? 1 : -1, std::memory_order_acq_rel);
+        urgent = on;
+    }
     bool busy() const { return free_slots.size() < max_inflight || !delayed.empty(); }
 
     void cancel_queued() {
@@ -354,6 +359,7 @@ struct PleReader::Impl {
     void worker_loop() {
         std::unique_lock<std::mutex> lk(mu);
         for (;;) {
+            set_urgent(!queue.empty() || busy());
             // Idle: wait for work. While rows are being asked for, the wait ends in time for a keep-alive read.
             while (!(stop || !queue.empty() || busy())) {
                 const double now = now_us();
@@ -504,6 +510,7 @@ void PleReader::close() {
         m.file.wake();
         m.worker.join();
     }
+    m.set_urgent(false);
     // Outstanding reads must finish before their buffers are released (caller-thread mode, or a worker that
     // stopped on an error).
     if (m.file.is_open()) {
@@ -669,6 +676,7 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
         const bool failed = !m.error.empty();
         if (failed) ts.pending -= std::min<uint32_t>(ts.pending, (uint32_t) jobs.size());
         else for (Job& j : jobs) m.queue.push_back(std::move(j));
+        if (!m.queue.empty()) m.set_urgent(true);
         const bool any = !failed && !jobs.empty();
         if (failed) m.signal_done();
         jobs.clear();

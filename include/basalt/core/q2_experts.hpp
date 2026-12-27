@@ -124,6 +124,7 @@ private:
     bool memory_part();
     bool link_part();
     void place(int64_t from, int64_t to, int threads);
+    bool give_way();   // waits while a window's own reads are out; false: quit
     void nudge();   // (any thread: there may be work for it)
 
     std::atomic<bool> on_{false};

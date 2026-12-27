@@ -242,8 +242,10 @@ int run(const std::filesystem::path& dir, uint32_t rb) {
             p.out.assign(p.rows.size() * rb, 0);
             p.t = rd.issue(p.rows.data(), p.rows.size(), p.out.data());
         }
+        CHECK(basalt::platform::urgent_readers == 1, "reads are out, urgent_readers says %d", basalt::platform::urgent_readers.load());
         const auto t0 = std::chrono::steady_clock::now();
         rd.close();
+        CHECK(basalt::platform::urgent_readers == 0, "after close urgent_readers says %d", basalt::platform::urgent_readers.load());
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         CHECK(ms < 5000, "close with tickets in flight took %.0f ms", ms);
         CHECK(!rd.is_open(), "closed reader reports open");
@@ -253,6 +255,8 @@ int run(const std::filesystem::path& dir, uint32_t rb) {
         const auto t = rd.issue(rows.data(), rows.size(), out.data());
         CHECK(rd.collect(t, err), "after reopen: %s", err.c_str());
         rows_match(rows, out.data(), rb, "after reopen");
+        for (int i = 0; i < 1000 && basalt::platform::urgent_readers != 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(basalt::platform::urgent_readers == 0, "with every ticket read urgent_readers says %d", basalt::platform::urgent_readers.load());
     }
     std::filesystem::remove(path);
     std::printf("ple_reader concurrency (row_bytes=%u): %llu tickets, %s\n", rb, (unsigned long long) total,

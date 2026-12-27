@@ -6,6 +6,7 @@
 #include "q2_toy_model.hpp"
 
 #include "basalt/core/q2_experts.hpp"
+#include "basalt/platform/direct_file.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -191,6 +192,20 @@ void ranking(Pack& pack, const std::string& file) {
     check(r.q->stats().loaded == loaded && held(1) == 64, "and replace none");
     want(2, 10);
     check(r.until([&] { return held(2) == 64; }, true) && r.right(*r.q) == 64, "what is worth more takes their places");
+
+    basalt::platform::urgent_readers = 1;   // the n-gram table is being read
+    const uint64_t before = r.q->stats().loaded;
+    want(3, 60);
+    for (int i = 0; i < 300; ++i) { r.window(); std::this_thread::sleep_for(std::chrono::microseconds(300)); }
+    check(r.q->stats().loaded == before && r.q->stats().loading == 64, "the n-gram table's reads go first: no copy is read beside them");
+    basalt::platform::urgent_readers = 0;
+    check(r.until([&] { return held(3) == 64; }, true) && r.right(*r.q) == 64, "then the round goes on");
+    basalt::platform::urgent_readers = 1;
+    want(0, 2000);
+    check(r.until([&] { return r.q->stats().loading > 0; }, true), "a round waits");
+    r.q.reset();
+    check(true, "and the engine can end meanwhile");
+    basalt::platform::urgent_readers = 0;
 }
 
 // sizes at random beside windows, and reads on another thread that look at every copy

@@ -10,6 +10,7 @@
 // Reads past end of file return the bytes that exist; `Completion::bytes` says how many.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -69,6 +70,10 @@ private:
     struct Impl;
     Impl* impl_ = nullptr;
 };
+
+/// The readers a decode window waits for (the n-gram table's) with reads out or queued.  Reads that only fill a cache (Q2Experts) are not
+/// begun meanwhile: they share the SSD, and behind them the others take up to twice as long.
+inline std::atomic<int> urgent_readers{0};
 
 /// Monotonic time in microseconds, for latency accounting.
 double now_us();
