@@ -250,11 +250,12 @@ class Trainer:
         return c["lr"] * (MIN_LR + (1 - MIN_LR) * 0.5 * (1 + math.cos(math.pi * min(at, 1.0))))
 
     def _micro(self, n: int) -> list[int]:
-        """The rows of micro-batch n, counted from the start of the run."""
+        """The rows of micro-batch n, counted from the start of the run. An epoch counts `per_epoch` micro-batches (the size of epoch 0's
+        plan); another epoch's shuffle can pack its rows into fewer or more, so its plan is read round (a few rows twice, or a few left)."""
         epoch, at = divmod(n, self.per_epoch)
         if getattr(self, "_plan_of", None) != epoch:
             self._plan_of, self._plan = epoch, plan(self.train, self.job.cfg["batch_tokens"], self._seed(epoch))
-        return self._plan[at]
+        return self._plan[at % len(self._plan)]
 
     def _one(self, batch, ahead, scale: float, held: float, base: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """Forward and backward of the running step's next micro-batch, its gradients added to `gathered`: `FlashNext.step`'s two losses of each row."""
