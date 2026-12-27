@@ -45,7 +45,7 @@ export const TEXT: Readonly<Record<string, CacheText>> = {
   "knowledge-vectors": { label: "Search vectors of the knowledge sources", what: "Passages are found by meaning, not only by their words.",
     lost: "All vectors are deleted and made again from the kept text while nobody asks, some minutes to an hour with many sources. Until then a search finds passages by their words alone. The sources stay as they are." },
   "gpu-programs": { label: "Compiled GPU programs", what: "The driver compiled the engine's programs for these cards once; a start takes them from here.",
-    lost: "The next start compiles them again and takes minutes longer. Useful after a new driver, when old ones only take space." },
+    lost: "The next start compiles them again, some only when they are first used, so the first messages after it can be slower. Useful after a new driver, when old ones only take space." },
 }
 
 export const textOf = (key: string): CacheText => TEXT[key] ?? { label: key, what: "", lost: "It is emptied and fills again with use." }
