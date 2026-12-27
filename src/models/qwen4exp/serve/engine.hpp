@@ -13,6 +13,7 @@
 #include "expert_sets.hpp"
 #include "expert_keep.hpp"
 #include "ple_packs.hpp"
+#include "window_profile.hpp"
 #include "qfn_decision.hpp"
 #include "pipe_gate.hpp"
 #include "reading_claims.hpp"
@@ -1037,16 +1038,30 @@ private:
         int slots = 0, rows = 0, kept = 0, drafted = 0, accepted = 0;
         double run = 0, commit = 0, draft = 0;   // host ms
         PwSnap s0{};
+        struct Host { WindowProfile::Stage stage; Clock::time_point from, to; };
+        std::vector<Host> host;                  // the same as spans, while a profile runs
     };
-    struct PwSpan {   // adds the host ms of its scope to `x` when phase_log is on
+    struct PwSpan {   // adds the host ms of its scope to `x` when the windows are timed
+        Engine& e;
         double* d;
+        WindowProfile::Stage stage;
         Clock::time_point t0;
-        PwSpan(bool on, double& x) : d(on ? &x : nullptr), t0(on ? Clock::now() : Clock::time_point{}) {}
+        PwSpan(Engine& en, double& x, WindowProfile::Stage s) : e(en), d(en.pw_on_ ? &x : nullptr), stage(s), t0(en.pw_on_ ? Clock::now() : Clock::time_point{}) {}
         PwSpan(const PwSpan&) = delete;
         PwSpan& operator=(const PwSpan&) = delete;
-        ~PwSpan() { if (d) *d += std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); }
+        ~PwSpan() { if (d) { *d += std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); e.pw_host(stage, t0); } }
     };
-    bool pw_on_ = false;
+    bool pw_on_ = false;    // the windows are timed: for the log (pw_log_) or for the page's Profile (stamping_)
+    bool pw_log_ = false;
+    bool stamping_ = false;
+    WindowProfile profile_;                    // (profile_run.cpp, with the four below)
+    uint64_t profile_copies_ = 0;              // the expert copies read when the last window ended
+    bool window_profile(int windows, std::string& json);
+    bool profile_turn(std::string& e);
+    void profile_window(Clock::time_point now);
+    void pw_host(WindowProfile::Stage s, Clock::time_point from) {
+        if (stamping_ && pw_.open) pw_.host.push_back({s, from, Clock::now()});
+    }
     PwRec pw_{};
     double pw_up_ = 0;   // round_begin's host ms since the last window began
     PwSnap pw_snap() const;

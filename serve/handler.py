@@ -106,6 +106,7 @@ OWN_PAGE_ROUTES = {
     **dict.fromkeys(notes_api.POST, "the notes can be changed and the dream run"),
     "/v1/cache/clear": "the conversation cache can be emptied",
     "/v1/engine/settings": "the engine's settings can be changed",
+    "/v1/engine/profile": "the engine can be measured",
 }
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
 TURN_POLL_S = 0.5                           # how soon a request waiting for its turn notices its client left
@@ -131,7 +132,7 @@ WEB_PATHS = frozenset({
     "/api/state/stream", "/api/logs", "/api/logs/stream", "/api/monitor", "/api/monitor/clear",
     "/api/pricing", "/api/totals-reset", "/api/docs/search", "/api/docs/read", "/api/salty/config",
     "/load", "/unload", "/sleep", "/wake", "/models/load", "/models/unload",
-    "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings", "/v1/engine/experts",
+    "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings", "/v1/engine/experts", "/v1/engine/profile",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
                 train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, benchmarks_api.PREFIX, alias_check_api.PREFIX)      # console's: they answer on the web listener
@@ -485,10 +486,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if api_script:                              # split ports: before any script, where the client APIs are
                     body = body.replace(b"<script", api_script + b"<script", 1)
                 return self._html(body)
-            if path in ("/v1/engine/settings", "/v1/engine/experts"):   # the Engine page's: a key is needed
+            if path in ("/v1/engine/settings", "/v1/engine/experts", "/v1/engine/profile"):   # the Engine page's: a key is needed
                 if self._authorized():
                     shown = router.shown()
-                    ask = shown.engine_settings.get if path.endswith("settings") else shown.engine_settings.experts
+                    ask = {"settings": shown.engine_settings.get, "experts": shown.engine_settings.experts, "profile": shown.engine_settings.profile}[path.rsplit("/", 1)[1]]
                     self._json(*ask(router.replicas_for(shown)))
                 return
             if lora_api.owns(path):                         # the LoRA library: a key is needed
@@ -766,6 +767,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if path == "/v1/engine/settings":
                     shown = router.shown()
                     return self._json(*shown.engine_settings.post(router.replicas_for(shown), req.get("set")))
+                if path == "/v1/engine/profile":
+                    shown = router.shown()
+                    return self._json(*shown.engine_settings.profile(router.replicas_for(shown), req.get("windows", 64)))
                 if train_api.owns(path):
                     return self._json(*train_api.post(router.shown(), path, req))
                 if knowledge_api.owns(path):

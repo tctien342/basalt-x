@@ -275,6 +275,7 @@ Result Session::decode_kept(basalt::model::ModelSession* const* sessions, const 
     const double ck_ms = std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
     rt.bt_commit += ck_ms;
     rt.pw_.commit += ck_ms;
+    rt.pw_host(WindowProfile::kUpkeep, c0);
     return {};
 }
 
@@ -432,6 +433,7 @@ Result Session::draft_batch(basalt::model::ModelSession* const* peers, const int
             const double dr_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
             rt.bt_draft += dr_ms;
             rt.pw_.draft += dr_ms;
+            rt.pw_host(WindowProfile::kDraft, d0);
         }
         if ((check || nd == 0) && !rt.commit_settle(dc, err)) return {Status::Error, err};
         if (check) {
@@ -485,6 +487,7 @@ Result Session::draft_batch(basalt::model::ModelSession* const* peers, const int
         const double dr_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
         rt.bt_draft += dr_ms;
         rt.pw_.draft += dr_ms;
+        rt.pw_host(WindowProfile::kDraft, d0);
     }
     if (!rt.commit_settle(dc, err)) return {Status::Error, err};
     return {};
@@ -1089,6 +1092,8 @@ std::vector<Session::CardExperts> Session::experts_by_card() const { return e_.c
 bool Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {
     return e_.expert_map(total, homes, routed);
 }
+
+bool Session::window_profile(int windows, std::string& json) { return e_.window_profile(windows, json); }
 
 bool Session::expert_matrix(basalt::core::ExpertMatrix& out) {
     return e_.expert_matrix(out);

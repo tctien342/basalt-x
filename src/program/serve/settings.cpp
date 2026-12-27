@@ -8,8 +8,10 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
 
+#include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 
@@ -37,6 +39,14 @@ void Runtime::experts_command() {
     std::fflush(stdout);
 }
 
+// the Engine page's Profile: between two windows, on the engine thread
+void Runtime::profile_command(const std::string& line) {
+    std::string out;
+    const int windows = line == "PROFILE" ? -1 : std::max(0, std::atoi(line.c_str() + 8));
+    std::printf("%s\n", window_profile(windows, out) ? out.c_str() : "{\"layers\":0}");
+    std::fflush(stdout);
+}
+
 // the second card's expert tier lent, taken back or asked for (tier_loan_line.hpp)
 void Runtime::peer_command(const std::string& line, bool busy) {
     std::printf("%s\n", peer_answer(*this, line, busy).c_str());
@@ -49,13 +59,14 @@ void Runtime::answer_queued_console_lines() {
     {
         std::lock_guard<std::mutex> lk(in_mu);
         for (auto it = in_lines.begin(); it != in_lines.end();) {
-            if (!is_set_line(*it) && *it != "EXPERTS" && !is_peer_line(*it)) { ++it; continue; }
+            if (!is_set_line(*it) && *it != "EXPERTS" && !is_profile_line(*it) && !is_peer_line(*it)) { ++it; continue; }
             lines.push_back(std::move(*it));
             it = in_lines.erase(it);
         }
     }
     for (const std::string& line : lines) {
         if (line == "EXPERTS") experts_command();
+        else if (is_profile_line(line)) profile_command(line);
         else if (is_peer_line(line)) peer_command(line, true);
         else set_command(line);
     }

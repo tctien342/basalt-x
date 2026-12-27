@@ -145,6 +145,8 @@ struct PleReader::Impl {
     RowCache cache;
     ReaderStats stats;
     size_t ring_pos = 0;
+    bool keep_spans = false;              // `read_spans`
+    std::vector<std::pair<double, double>> spans;
     double delay_us = 0;
     std::string error;
     // the keep-alive (`set_keepalive`), steady-clock microseconds; `keep_us` 0 = off
@@ -296,7 +298,9 @@ struct PleReader::Impl {
             free_slots.push_back(s);
             return false;
         }
-        record_latency(now_us() - j.issued_us);
+        const double done_us = now_us();
+        record_latency(done_us - j.issued_us);
+        if (keep_spans && spans.size() < LATENCY_RING) spans.emplace_back(j.issued_us, done_us);
         stats.bytes += c.bytes;
         const uint8_t* buf = slot_buf(s);
         for (const Use& u : j.uses) {
@@ -776,6 +780,13 @@ ReaderStats PleReader::snapshot() const {
     Impl& m = *impl_;
     std::lock_guard<std::mutex> lk(m.mu);
     return m.stats;
+}
+void PleReader::read_spans(bool on, std::vector<std::pair<double, double>>* out) {
+    Impl& m = *impl_;
+    std::lock_guard<std::mutex> lk(m.mu);
+    m.keep_spans = on;
+    if (out != nullptr) out->swap(m.spans);
+    m.spans.clear();
 }
 void PleReader::reset_stats() {
     Impl& m = *impl_;

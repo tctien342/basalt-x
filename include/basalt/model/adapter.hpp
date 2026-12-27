@@ -572,6 +572,12 @@ public:
         (void) out;
         return false;
     }
+    /// The Engine page's Profile: where the time of the next `windows` decode windows goes, measured from the next one on (0 ends it, -1
+    /// only asks).  `json`: one line, src/program/serve/README.md.  Asked between windows.  False without it.
+    virtual bool window_profile(int windows, std::string& json) {
+        (void) windows; (void) json;
+        return false;
+    }
     /// The second card's expert tier lent to another process and taken back (model/tier_loan.hpp), between two windows;
     /// `lend` only between requests. False: refused, `err` says why (empty: the model has none to lend).
     virtual bool tier_loan(LoanAsk ask, TierLoan& now, std::string& err) {

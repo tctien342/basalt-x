@@ -86,9 +86,10 @@ struct DecMoe {
     bool pq2 = false;   // a layer's gate/up is Q2_0: the peer kernel's Q2_0 build
     bool ptile = false; // every layer is NVFP4 on the tiles and every peer card runs them: the peers' rows are f16 and their kernel the tile build
     bool peer_live = false;                  ///< a peer window was launched and not yet waited for
-    // --exp peer_stamps=1: the peer window's stamps (DmPeerArgs::stamps_m, [2 * rings][8]) and their sums since the last
+    // --exp peer_stamps=1 (st_log) or Verifier::stamp_windows: the peer window's stamps (DmPeerArgs::stamps_m, [2 * rings][8]) and their sums since the last
     // log line: [0] idle (the last ring's end to the doorbell), [1] the rows' fetch, [2] grouping, [3] the experts (to done)
     unsigned long long* h_st = nullptr; unsigned long long* m_st = nullptr;
+    bool st_log = false;
     // --exp dm_numa=1: the buffers placed on a node (mapped_node): their lengths, 0 for a cudaHostAlloc'ed one
     size_t numa_ring = 0, numa_xq = 0, numa_w = 0, numa_rows = 0;
     double st_ns[4] = {};

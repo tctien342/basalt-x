@@ -232,6 +232,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
 // the staged window's PLE rows into h_ple_: one gather, then each row's own slot's packs over it
 bool Verifier::gather_window_ple(const uint32_t* rows, size_t n, std::string& err) {
     if (!ss_->ple.table->gather_batch(rows, n, h_ple_, err)) return false;
+    stamp_ple();
     for (size_t t = 0; ple_any_packs_ && t < n; ++t)
         if (ple_row_packs_[t] != nullptr)
             ple_row_packs_[t]->apply(*ss_->ple.table, rows + t * basalt::kernels::PLE_N_HEADS, basalt::kernels::PLE_N_HEADS,
@@ -347,6 +348,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
             sink_.ext_w = nullptr;
         } else if (pool != nullptr) pool(user, h_x_, h_ids_, R, layer_k(l), h_ymiss_, l);
         note_pool_k(l);
+        stamp_host(l, b, ring_dm != nullptr ? ring_dm->n_cpu : 1);
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();

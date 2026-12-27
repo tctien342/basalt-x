@@ -585,7 +585,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     if self.proc is proc:
                         lora_q.put(line)
                     continue
-                if line.startswith(('{"settings"', '{"layers"', "OK ", "ERR SET:", "PEER ", "ERR PEER:")):   # a SET, EXPERTS or PEER answer; never a reply line
+                if line.startswith(('{"settings"', '{"layers"', "OK ", "ERR SET:", "PEER ", "ERR PEER:")):   # a SET, EXPERTS, PROFILE or PEER answer; never a reply line
                     if self.proc is proc:
                         set_q.put(line)
                     continue
@@ -916,7 +916,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             return text[len(word) + 1:].strip()
 
     def set_command(self, command: str, timeout: float = 120.0) -> str:
-        """A `SET` or `EXPERTS` line (src/program/serve/README.md; INFO `settings=1`, `matrix=1`): it goes over stdin like
+        """A `SET`, `EXPERTS` or `PROFILE` line (src/program/serve/README.md; INFO `settings=1`, `matrix=1`, `profile=1`): it goes over stdin like
         CACHE CLEAR, the engine takes it between two windows, and the pump takes the one-line answer (`{"settings": [...]}`,
         `OK key value` or the matrix's `{"layers": ...}`). One at a time. A refusal (`ERR SET: <why>`) or a sleeping engine is a
         ValueError; TimeoutError when it did not answer in time."""

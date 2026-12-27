@@ -1,5 +1,5 @@
 """The console's Engine page: the settings that change while the server runs (`GET|POST /v1/engine/settings`, also the
-chat agent's) and the expert matrix (`GET /v1/engine/experts`).
+chat agent's), the expert matrix (`GET /v1/engine/experts`) and the way to the profile (serve/engine_profile.py).
 
 Engine settings are the engine's own table (its `SET` lines, src/program/serve/settings.hpp), the bridge's own are the
 nightly dream's schedule and the alias that decides when a decision names none, and the engine's start words are listed beside them for information (`hot: false`). Accepted
@@ -20,6 +20,7 @@ from pathlib import Path
 from serve.api.systemone import BUILT_IN      # the default of DECISION_KEY: the config's default arm
 from serve.config import secret_name
 from serve.engine.errors import EngineDied
+from serve.engine_profile import MOST_WINDOWS, EngineProfile
 from serve.knowledge import rerank
 from serve.totals import totals_path_for_model
 from serve.util.ram import meminfo_mib
@@ -155,6 +156,7 @@ class EngineSettings:
         self.refused: dict[str, str] = {}      # key -> why its stored value was not applied
         self.defaults: dict[str, float] = {}   # the config's values: of the bridge's own settings and of START_KEYS
         self.matrix_lock, self.matrix = threading.Lock(), None     # the last expert matrix: (when, it)
+        self.windows = EngineProfile()
 
     def _load(self) -> dict:
         """The overrides file: numbers only (they go into engine lines), but for DECISION_KEY. A missing or broken one is empty."""
@@ -314,6 +316,12 @@ class EngineSettings:
                 return error(404, "this model has no experts")
             self.matrix = (time.monotonic(), matrix)
             return 200, matrix
+
+    def profile(self, svcs, windows=None) -> tuple[int, dict]:
+        """`GET|POST /v1/engine/profile`; `windows`: a POST's, how many to measure (0 ends it)."""
+        if windows is not None and (type(windows) is not int or not 0 <= windows <= MOST_WINDOWS):
+            return 400, {"error": {"type": "invalid_request_error", "message": f"windows: expects a whole number, 0..{MOST_WINDOWS}"}}
+        return self.windows.answer(next((s for s in svcs if _running(s)), None), windows)
 
     def get(self, svcs) -> tuple[int, dict]:
         try:

@@ -58,8 +58,17 @@ class MockEngine:
 
     def set_command(self, command: str, timeout: float = 120.0) -> str:
         """The engine's `SET` / `SET key value` over `self.settings`, with its refusals as ProcessEngine raises them, and
-        a fixed `EXPERTS` answer."""
+        fixed `EXPERTS` and `PROFILE` answers (a measurement is whole at the second question)."""
         self.set_lines.append(command)
+        if command.startswith("PROFILE"):
+            if command != "PROFILE":
+                self.profiled = [int(command.split()[1]), 0]
+            want, asked = getattr(self, "profiled", [0, 0])
+            self.profiled = [want, asked + 1]
+            done = want if asked >= 2 else asked
+            return json.dumps({"layers": 1, "want": want, "done": done, "on": done < want, "result": None if not done else {
+                "windows": done, "ms": 20.0, "rows": 2.0, "tokens": 1.5, "drafted": 1.0,
+                "lanes": [{"id": i, "busy": 5.0, "wait": 0.0} for i in ("gpu0", "gpu1", "cpu", "ssd")], "stages": [], "layers": [], "by_rows": []}})
         if command == "EXPERTS":      # 2 layers of 2: one expert each on a card, in RAM, decoded and in the file
             return json.dumps({"layers": 2, "experts": 2, "seq": len(self.set_lines), "home": "AAIDBA==", "heat": "/wABAA==",
                                "counts": {"gpu0": 1, "gpu1": 0, "cpu": 1, "cpu_cached": 1, "disk": 1}, "window_s": 60})

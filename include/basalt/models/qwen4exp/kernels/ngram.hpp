@@ -231,6 +231,7 @@ public:
     /// Fault injection (Direct mode): every row read completes no earlier than `us` after issue.
     void set_injected_delay_us(double us);
 
+    void read_spans(bool on, std::vector<std::pair<double, double>>* out);   ///< PleReader::read_spans
     /// Starts the SSD keep-alive window again from now (see PleReader::rearm_keepalive).
     void rearm_keepalive();
 

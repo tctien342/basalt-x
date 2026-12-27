@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace basalt::ngram {
@@ -103,6 +104,8 @@ public:
     const ReaderStats& stats() const;
     ReaderStats snapshot() const;
     void reset_stats();
+    /// Each SSD read's issue and completion (`now_us`) since the last call, kept while `on`; `out` may be null.
+    void read_spans(bool on, std::vector<std::pair<double, double>>* out);
     uint64_t cache_capacity() const;
     uint64_t cache_size() const;
     /// Rows held, room for them, rows asked for and rows read from the SSD so far (no copy of the latencies).

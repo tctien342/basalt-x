@@ -302,6 +302,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
                 return false;
             }
             ms_host += ms_since(tp);
+            stamp_ple();
         }
         ar_handoff();
     } else {
@@ -318,6 +319,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         basalt::platform::store_fence();
         *(volatile uint32_t*) (h_flag_ + 8) = 1;
         ms_host += ms_since(tp);
+        stamp_ple();
     }
     fl_.ple_early = ple_early;
     }
@@ -399,6 +401,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             pool(user, h_x_, h_ids_, n, layer_k(l),
                  h_ymiss_, l);
         note_pool_k(l);
+        stamp_host(l, b, tail_on() ? dm_->h_ring[k].n_cpu : 1);
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();
@@ -426,6 +429,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             std::atomic_thread_fence(std::memory_order_seq_cst);
             basalt::platform::store_fence();
             ms_host += ms_since(tp);
+            stamp_ple();
         }
         *flag = want;
         if (tail_on() && dm_->warm != nullptr && l + 1 < le_) {   // the next layer's warm-up

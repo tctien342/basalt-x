@@ -185,6 +185,7 @@ public:
     std::vector<CardExperts> experts_by_card() const override;
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     bool expert_matrix(basalt::core::ExpertMatrix& out) override;
+    bool window_profile(int windows, std::string& json) override;
     bool tier_loan(basalt::model::LoanAsk ask, basalt::model::TierLoan& now, std::string& err) override {
         return e_.tier_loan(ask, now, err);
     }

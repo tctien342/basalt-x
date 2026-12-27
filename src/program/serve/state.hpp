@@ -265,6 +265,9 @@ public:
     /// ModelSession::expert_matrix, for `EXPERTS`
     virtual bool expert_matrix(basalt::core::ExpertMatrix&) { return false; }
     void experts_command();
+    /// ModelSession::window_profile, for `PROFILE`
+    virtual bool window_profile(int, std::string&) { return false; }
+    void profile_command(const std::string& line);
     /// ModelSession::tier_loan, for `PEER`
     virtual bool tier_loan(basalt::model::LoanAsk, basalt::model::TierLoan&, std::string&) { return false; }
     void peer_command(const std::string& line, bool busy);

@@ -733,6 +733,7 @@ bool PleTable::row_counts(uint64_t& held, uint64_t& capacity, uint64_t& asked, u
 }
 
 void PleTable::set_injected_delay_us(double us) { impl_->reader.set_injected_delay_us(us); }
+void PleTable::read_spans(bool on, std::vector<std::pair<double, double>>* out) { impl_->reader.read_spans(on, out); }
 void PleTable::rearm_keepalive() { impl_->reader.rearm_keepalive(); }
 
 std::string PleTable::io_report() const {

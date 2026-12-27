@@ -594,6 +594,20 @@ public:
         static constexpr int kPieces = 4;
         double piece_gpu[kPieces] = {};   ///< looped windows: the first-to-last stamp span (ns) of each piece's run (gp<i> on the PW line)
     };
+    /// The Engine page's Profile (serve/profile_run.cpp): stage stamps in the window graphs on or off, between windows and with nothing in
+    /// flight.  The graphs go (the stamps are part of them) and capture again on their next use.
+    bool stamp_windows(bool on, std::string& err);
+    /// One plain window's stamps: the main card's (kProfPer a layer, then the head's), the host's per layer (steady clock, us: the doorbell
+    /// seen, its experts done, how many) and for the table's rows, and the second card's (8 a layer, DmPeerArgs::stamps_m).
+    struct WindowStamps {
+        struct Host { double seen = 0, done = 0; int experts = 0; };
+        std::vector<unsigned long long> gpu, peer;
+        std::vector<Host> host;
+        double ple_end = 0;
+        bool full = false;
+    };
+    /// The last window's, once; null when none was stamped since the last call.  Valid until the next window.
+    const WindowStamps* take_stamps() { return std::exchange(stamps_.full, false) ? &stamps_ : nullptr; }
     PwStages pw_take() {
         PwStages r = pw_;
         pw_ = PwStages{};
@@ -902,6 +916,11 @@ private:
     bool record_window(int T, cudaStream_t cs, std::string& err, const LoopPiece* pc = nullptr);
     double prof_graph0_ = 0;                        // the graph's start to layer 0's first stamp (ns, summed)
     bool prof_on_ = false;
+    bool prof_base_ = false;                        ///< ... for the whole run (--profile, --exp phase_log=1)
+    bool stamping_ = false;                         ///< stamp_windows
+    WindowStamps stamps_;
+    void stamp_host(int64_t layer, std::chrono::steady_clock::time_point seen, int experts);
+    void stamp_ple();
     bool pw_on_ = false;
     PwStages pw_{};
     /// Batch windows' staged copies timed on the GPU (two stamps a layer, written around the copy when it runs inline) and the link rate they imply.
