@@ -129,6 +129,7 @@ target_link_libraries(tokenizer PRIVATE warnings)
 # bin/libbasalt_tokenizer.so: the same tokenizer for the Python server (serve/util/native_tokenizer.py), built with the engine
 if(NOT WIN32)
   add_library(basalt_tokenizer SHARED src/program/tokenizer/library.cpp src/program/tokenizer/bpe.cpp
+              src/program/tokenizer/bpe_merge.cpp
               src/program/tokenizer/unicode_flags.cpp src/program/tokenizer/pretok_qwen35.cpp
               src/program/tokenizer/pretok_glm4.cpp)
   target_include_directories(basalt_tokenizer PRIVATE include src/program/tokenizer)
