@@ -279,8 +279,8 @@ class VisionCache(BothPaths):
             holding, b_done = threading.Event(), threading.Event()
             encode_pinned = v._encode_pinned
 
-            def pausing(sources, pins, need=frozenset()):
-                encoded = encode_pinned(sources, pins, need)
+            def pausing(sources, pins, need=frozenset(), report=None):
+                encoded = encode_pinned(sources, pins, need, report)
                 if sources[0] == b"a0":                 # request A's images
                     holding.set()
                     b_done.wait(30)
@@ -443,8 +443,9 @@ class VisionCache(BothPaths):
             (v.dir / f"{key('i3')}.sve").write_bytes(b"evil")
             (v.dir / f"{key('i4')}.sve").unlink()
             combined, counts = v.encode(blobs(names))
-            self.assertEqual((combined.read_bytes(), counts), (SVE * 5, [7] * 5))
+            self.assertEqual((carried(combined), counts), ([SVE] * 5, [7] * 5))
             self.assertEqual((len(v.cache), v.cache_bytes), (5, 5 * len(SVE)))
+
     def test_a_lost_cached_answer_is_encoded_again_from_the_normalized_image(self):
         # read() skips normalize for raw bytes it knows, so the encode gets them as they came. When their cached answer
         # turns out to be gone, the encoder must be handed the normalized image again. Fail-before: `--vision dynamic`

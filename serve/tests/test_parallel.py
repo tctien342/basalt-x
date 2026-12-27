@@ -257,6 +257,7 @@ class GiveWayCancel(unittest.TestCase):
         e.slot_used = [1.0, 0.0]
         e.slot_order = [0, 1]
         e.slot_owner = {}
+        e.slot_affinity = {}
         e.slot_thread = [None, None]
         e.slot_q = [queue.Queue(), queue.Queue()]
         e.slot_live = [None, None]
@@ -267,8 +268,8 @@ class GiveWayCancel(unittest.TestCase):
         e._send = lambda line, **_kw: self.sent.append(line)
         e.alive = lambda: True
         e.eos_ids = lambda: set()
-        e._hold_prompt = lambda ids, emb, expected_gen=None: (1, len(ids), e.gen)
-        e._meet = lambda handle, born: ([0, 0], set())
+        e._hold_prompt = lambda ids, emb, mark=None, expected_gen=None: (1, len(ids), e.gen)
+        e._meet = lambda handle, born, adapter='': ([0, 0], set())
 
         def take_control(cancel, prompt_size, after_epoch=None):
             e.ctl.acquire()
@@ -285,7 +286,7 @@ class GiveWayCancel(unittest.TestCase):
 
         e._take_control = take_control
         e._control = control
-        e.pick_slot = lambda meet, size, session=None, pin_session=False, turns=None, prefer=None: picked
+        e.pick_slot = lambda meet, size, session=None, pin_session=False, turns=None, prefer=None, **_kw: picked
         return e
 
     def test_first_admission_notices_a_prompt_being_submitted(self):
