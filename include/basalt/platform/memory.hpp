@@ -55,6 +55,11 @@ uint64_t drop_pages(void* p, uint64_t bytes);
 /// Memory of base pages that another process can map too, at a multiple of 2 MiB (Linux: a memfd of fixed size; `fd` names
 /// it, for others as /proc/<pid>/fd/<fd>). It lives until the last process that maps it lets go. nullptr where the OS has none.
 void* alloc_shared(uint64_t bytes, int& fd);
+/// The same memory as the file `path` of a RAM file system, emptied first: it stays when every process has let go, until the
+/// file is removed. nullptr too when another process uses the file or its file system has no room.
+void* alloc_shared(uint64_t bytes, int& fd, const std::string& path);
+/// Such a file as an earlier process left it, whole; `bytes`: its size. nullptr when there is none or another process uses it.
+void* open_shared(const std::string& path, uint64_t& bytes, int& fd);
 /// The matching release for `alloc_shared`, with its `bytes` and `fd`.
 void free_shared(void* p, uint64_t bytes, int fd);
 /// `drop_pages` for the first `bytes` of such memory (drop_pages frees nothing there): every process that maps them reads
@@ -219,6 +224,10 @@ struct HostMemory {
 /// alone.  False when MemAvailable is missing or a visible v2 limit or its memory.stat is malformed.
 bool host_available_memory(HostMemory& m, const std::string& meminfo = "", const std::string& self_cgroup = "",
                            const std::string& cgroup_root = "");
+
+/// RAM that is taken but this process's to reuse or free: host_available_memory of the system's own files counts it as
+/// available, so a plan makes the room for it that it already has.
+void set_claimed_ram(uint64_t bytes);
 
 /// The RAM this process can get without paging, in bytes (0 when unknown): host_available_memory of the system's own
 /// files, so a container's memory limit lowers it as it does the RAM tiers' plan; the OS reading where that fails.

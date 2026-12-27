@@ -382,6 +382,14 @@ bool FileExpertSource::plan_cache_complement(
     // The copy is allocated here and given its pages by the reads that fill it; it is pinned once they have landed
     // (pin_landed_complement), so the RAM it holds grows with the pass instead of being held for the whole of it.
     RamAllocation allocation;
+    // every expert here, on base pages by node: nothing will move in this copy, so a trainer may read it and the next engine use it
+    const bool whole = pin && node_share_ > 0 && bytes > 0 && fd_ >= 0 &&
+                       std::find(offsets.begin(), offsets.end(), kNoComplement) == offsets.end();
+    platform::FileIdentity pack;
+    // (asked in any case: a copy that is not the planned one is freed)
+    from_kept_ = kept_copy_ != nullptr && platform::file_identity(fd_, pack) &&
+                 kept_copy_->take(pack, offsets, bytes,
+                                  [&](size_t i) { return blob_bytes_at((int64_t) (i / (size_t) n_expert_), (int64_t) (i % (size_t) n_expert_)); }, allocation);
     void* arena = nullptr;
     const uint8_t* host = nullptr;
     bool register_arena = false;   ///< ordinary memory registered with the driver after its reads
@@ -404,7 +412,7 @@ bool FileExpertSource::plan_cache_complement(
         if (plan_expert_bytes != nullptr ||
             std::any_of(fmt.begin(), fmt.end(), [](const basalt::kernels::cpu::NativeFmt& f) { return f.tail != 0; }))
             why = "this pack's expert blobs are not plain rows of one format a layer";
-        else (void) ram_nodes_fit(nodes, bytes, node_share_, why);
+        else if (!from_kept_) (void) ram_nodes_fit(nodes, bytes, node_share_, why);
         if (!why.empty()) {
             basalt::log::warn("basalt", "FileExpertSource: --cpu-node-share is off, the RAM copy stays where the OS puts "
                                         "it: %s", why.c_str());
@@ -420,10 +428,10 @@ bool FileExpertSource::plan_cache_complement(
             if (cma)
                 basalt::log::info("basalt", "FileExpertSource: the complement reaches into the CMA pageblocks: base "
                                             "pages, so its pin moves no huge page");
-            // every expert here, on base pages: nothing will move in this copy, so a trainer may read it too
-            const bool shared = !nodes.empty() && fd_ >= 0 &&
-                                std::find(offsets.begin(), offsets.end(), kNoComplement) == offsets.end() &&
-                                allocation.allocate_shared(bytes, SharedExperts::tail_bytes((int64_t) offsets.size()));
+            const uint64_t tail = SharedExperts::tail_bytes((int64_t) offsets.size());
+            const bool keep = kept_copy_ != nullptr && !kept_copy_->file().empty();
+            if (!from_kept_ && keep && whole && !nodes.empty()) kept_copy_->holds = allocation.allocate_shared(bytes, tail, kept_copy_->file());
+            const bool shared = from_kept_ || (whole && !nodes.empty() && ((keep && kept_copy_->holds) || allocation.allocate_shared(bytes, tail)));
             if (shared || allocation.allocate(bytes, true, huge)) arena = allocation.data();
             if (arena != nullptr) {
                 register_arena = true;
@@ -481,6 +489,10 @@ bool FileExpertSource::plan_cache_complement(
             read_bytes += it.bytes;
             load_plan.add(it);
         }
+    if (from_kept_) {
+        load_plan.there(host, bytes);
+        read_bytes = 0;
+    }
     pending_complement_ = PendingComplement{0, false, note, pin, pin_t0, alloc_s, read_bytes, lend, n_slots,
                                             lend_from_slot, additional_gpu_pairs.size(), arena != nullptr && pin,
                                             register_arena, std::move(bounds)};
@@ -511,7 +523,7 @@ bool FileExpertSource::plan_cache_complement(
             basalt::log::info("basalt", "FileExpertSource: %lld free places for the adaptive swaps (%zu blob sizes, %.0f MiB)",
                          (long long) spare_free_.size(), spare_sizes.size(), (double) (at - spare_at) / 1048576.0);
     }
-    if (!nodes.empty() && !complement_allocation_.allocation_pinned()) place_rows(nodes);
+    if (!nodes.empty() && !complement_allocation_.allocation_pinned()) place_rows(nodes, !from_kept_);
     if (!platform::kBoundHostRegistration && pending_complement_.register_arena && !row_nodes_.empty()) {
         // placed rows have their pages already: they are registered while the reads fill them, as a WAKE registers them,
         // and the cards take their experts from here, each as soon as it has landed
@@ -524,7 +536,7 @@ bool FileExpertSource::plan_cache_complement(
     return true;
 }
 
-void FileExpertSource::place_rows(const std::vector<platform::MemoryNode>& nodes) {
+void FileExpertSource::place_rows(const std::vector<platform::MemoryNode>& nodes, bool touch) {
     using basalt::kernels::cpu::ExpertPool;
     const auto t0 = std::chrono::steady_clock::now();
     const auto& fmt = basalt::kernels::cpu::expert_layout().fmt;
@@ -546,7 +558,7 @@ void FileExpertSource::place_rows(const std::vector<platform::MemoryNode>& nodes
         add_blob(offset, fmt[(size_t) (std::find(layer_blob_bytes_.begin(), layer_blob_bytes_.end(), blob) -
                                        layer_blob_bytes_.begin())]);
     uint64_t on_node[2] = {0, 0};
-    const bool placed = place_ram(nodes, spans, on_node);
+    const bool placed = touch ? place_ram(nodes, spans, on_node) : place_ram(nodes, spans, on_node, 0);
     row_nodes_.clear();
     if (placed)
         for (const auto& node : nodes) row_nodes_.push_back(node.cpus);

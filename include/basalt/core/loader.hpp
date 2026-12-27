@@ -93,6 +93,12 @@ public:
     /// Every device item copied as is whose file range a host item of this plan reads too becomes a copy of that item's
     /// destination: the file is read once for both.
     void read_once();
+    /// The bytes [p, p + bytes) are there already: read_once() drops the reads into them, and with the RAM locked beside the
+    /// reads (lock_beside) a card copies from them as soon as they are locked.
+    void there(const uint8_t* p, uint64_t bytes) { there_ = {p, bytes}; }
+    bool is_there(const uint8_t* p, uint64_t bytes) const {
+        return there_.first != nullptr && p >= there_.first && p + bytes <= there_.first + there_.second;
+    }
     /// The RAM the plan's reads fill and its cards copy from is page-locked while the pass runs: `start` begins it, on
     /// threads of its own; `wait(p, n)` returns once it is done with [p, p + n) (false: refused, the bytes are copied from
     /// ordinary memory).  Nothing is read straight into a range, and no card copies from it, before that.
@@ -121,6 +127,7 @@ private:
     std::vector<File> files_;
     std::vector<LoadItem> items_;
     std::vector<std::function<bool(std::string&)>> steps_;
+    std::pair<const uint8_t*, uint64_t> there_{nullptr, 0};
     std::function<void()> lock_start_;
     std::function<bool(const void*, uint64_t)> lock_wait_;
 };

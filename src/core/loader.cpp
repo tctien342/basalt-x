@@ -200,9 +200,11 @@ void LoadPlan::read_once() {
         const LoadItem& h = *(--at)->second;
         if (h.file == it.file && it.off + it.bytes <= h.off + h.bytes) it.from = h.host + (it.off - h.off);
     }
+    std::erase_if(items_, [&](const LoadItem& it) { return it.from == nullptr && it.host != nullptr && is_there(it.host, conv_out_bytes(it.conv, it.bytes)); });
 }
 
 void LoadPlan::append(const LoadPlan& other) {
+    if (other.there_.first != nullptr) there_ = other.there_;
     steps_.insert(steps_.end(), other.steps_.begin(), other.steps_.end());
     for (LoadItem it : other.items_) {
         if (it.from == nullptr) {
@@ -539,7 +541,8 @@ bool read_direct(const FileHandle& f, uint8_t* dst, uint64_t pos, uint64_t n, st
 class CopiesBeside {
 public:
     // moves the copies it takes from `copies` to tasks()
-    CopiesBeside(const std::vector<LoadItem>& items, const std::vector<Task>& reads, std::vector<Task>& copies) : feeds_(reads.size()) {
+    CopiesBeside(const LoadPlan& plan, const std::vector<Task>& reads, std::vector<Task>& copies) : feeds_(reads.size()) {
+        const std::vector<LoadItem>& items = plan.items();
         struct Range { const uint8_t *lo, *hi; size_t read; };
         std::vector<Range> filled;
         for (size_t i = 0; i < reads.size(); ++i) {
@@ -552,6 +555,12 @@ public:
         for (const Task& t : copies) {
             const LoadItem& it = items[t.item];
             const uint8_t *lo = it.from + t.off, *hi = lo + t.len, *at = lo;
+            if (it.dev != nullptr && it.from_device < 0 && plan.is_there(lo, t.len)) {
+                ready_.push_back(tasks_.size());
+                waits_.push_back(0);
+                tasks_.push_back(t);
+                continue;
+            }
             auto r = filled.end();
             if (it.dev != nullptr && it.from_device < 0) {
                 r = std::upper_bound(filled.begin(), filled.end(), lo, [](const uint8_t* p, const Range& x) { return p < x.lo; });
@@ -673,7 +682,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     const size_t n_reads = rounds[0].size();
     // with the RAM locked beside the reads, the copies from it join the first round, behind the reads
     std::vector<Task> no_copies;
-    CopiesBeside beside(items, lock_beside ? host_reads : no_copies, lock_beside ? rounds[1] : no_copies);
+    CopiesBeside beside(plan, lock_beside ? host_reads : no_copies, lock_beside ? rounds[1] : no_copies);
     rounds[0].insert(rounds[0].end(), beside.tasks().begin(), beside.tasks().end());
     const int n_workers = (int) std::min<size_t>((size_t) m.threads, std::max(rounds[0].size(), rounds[1].size()));
     const int n_readers = host_readers ? (int) std::min<size_t>((size_t) m.host_readers, host_reads.size()) : 0;

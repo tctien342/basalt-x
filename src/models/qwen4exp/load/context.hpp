@@ -9,6 +9,9 @@
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
 #include "basalt/models/qwen4exp/decode/shared_kv_host.hpp"
+#include "basalt/core/kept_experts.hpp"
+
+#include <future>
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -71,6 +74,8 @@ struct Context {
     basalt::core::Doorbell* db = nullptr;
     basalt::kernels::PleTable* ple_table = nullptr;
     basalt::vision::CudaEncoder* vis_enc = nullptr;
+    std::future<bool>* vis_staged = nullptr;   ///< the encoder is being staged on the tier card: waited for before a cache is sized
+    basalt::core::KeptExperts* kept = nullptr;   ///< --resident-keep
     const int* vis_card = nullptr;   ///< the card the encoder runs on (0: CUDA0, borrowing its expert cache; else the tier card)
     float ** d_parts = nullptr;
     std::vector<std::unique_ptr<GpuStage>>* stages = nullptr;

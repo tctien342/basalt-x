@@ -37,6 +37,8 @@ int vision(Context& context) {
             return 1;
         }
     }
+    basalt::core::KeptExperts kept;   // (added up beside all that comes before the experts)
+    if (o.serve && o.resident_cpu_experts && !o.resident_keep.empty()) kept.open(o.resident_keep, g.n_layers * g.n_expert);
     basalt::kernels::PleTable ple_table;
     std::vector<float> ple_emb_host((size_t) basalt::kernels::ple_n_embd());
     float* ple_emb_dev = nullptr;
@@ -155,48 +157,54 @@ int vision(Context& context) {
     basalt::vision::CudaEncoder vis_enc;
     const int vis_max_tokens = vision_geometry().max_tokens;
     int vis_card = 0;
+    std::future<bool> vis_staged;   // (after what its thread uses)
     if (o.vision_in_engine && o.serve) {
         vis_card = serve::vision_card(o.peer_device, o.resident_cpu_experts, o.peer_exclusive,
                                       basalt::core::exp_flag("vision_main") != 0);
-        const basalt::core::OnDevice on_card(vis_card);
-        const auto t0 = Clock::now();
-        std::string verr;
-        basalt::vision::Mmproj mp;
-        if (context.srcs->vision.empty()) verr = o.model + " has no vision/mmproj section";
-        if (!verr.empty() || !mp.open(context.srcs->vision, verr) || !vis_enc.stage(mp, true, verr) || !vis_enc.create(verr)) {
-            basalt::log::error("basalt generate", "the image encoder: %s", verr.c_str());
-            return 1;
-        }
-        mp.release();
-        void* tmp = nullptr;
-        const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
-        if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
-            basalt::log::error("basalt generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
-            return 1;
-        }
-        const basalt::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
-        const basalt::vision::Geometry geo = vision_geometry();
-        const basalt::vision::Size sz = basalt::vision::fit_size(gray.w, gray.h, geo);
-        std::vector<float> planar, patches, out;
-        basalt::vision::normalize_planar(basalt::vision::to_canvas(gray, sz), planar);
-        basalt::vision::patchify(planar, sz, geo, patches);
-        const bool warm = vis_enc.encode(patches, sz, out);
-        vis_enc.detach();
-        cudaFree(tmp);
-        if (!warm) {
-            basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
-            return 1;
-        }
-        if (vis_card == 0)
-            basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
-                                 "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
-                         (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
-                         std::chrono::duration<double>(Clock::now() - t0).count());
-        else
-            basalt::log::info("basalt serve", "image encoder staged on CUDA%d: %.0f MiB of weights in pinned memory, an image "
-                                 "borrows up to %.2f GiB of CUDA%d's expert-tier slots while it is read (%.1f s)",
-                         vis_card, (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0, vis_card,
-                         std::chrono::duration<double>(Clock::now() - t0).count());
+        const auto stage = [&, vis_card]() -> bool {
+            const basalt::core::OnDevice on_card(vis_card);
+            const auto t0 = Clock::now();
+            std::string verr;
+            basalt::vision::Mmproj mp;
+            if (context.srcs->vision.empty()) verr = o.model + " has no vision/mmproj section";
+            if (!verr.empty() || !mp.open(context.srcs->vision, verr) || !vis_enc.stage(mp, true, verr) || !vis_enc.create(verr)) {
+                basalt::log::error("basalt generate", "the image encoder: %s", verr.c_str());
+                return false;
+            }
+            mp.release();
+            void* tmp = nullptr;
+            const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
+            if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
+                basalt::log::error("basalt generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
+                return false;
+            }
+            const basalt::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
+            const basalt::vision::Geometry geo = vision_geometry();
+            const basalt::vision::Size sz = basalt::vision::fit_size(gray.w, gray.h, geo);
+            std::vector<float> planar, patches, out;
+            basalt::vision::normalize_planar(basalt::vision::to_canvas(gray, sz), planar);
+            basalt::vision::patchify(planar, sz, geo, patches);
+            const bool warm = vis_enc.encode(patches, sz, out);
+            vis_enc.detach();
+            cudaFree(tmp);
+            if (!warm) {
+                basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
+                return false;
+            }
+            if (vis_card == 0)
+                basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
+                                     "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
+                             (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
+                             std::chrono::duration<double>(Clock::now() - t0).count());
+            else
+                basalt::log::info("basalt serve", "image encoder staged on CUDA%d: %.0f MiB of weights in pinned memory, an image "
+                                     "borrows up to %.2f GiB of CUDA%d's expert-tier slots while it is read (%.1f s)",
+                             vis_card, (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0, vis_card,
+                             std::chrono::duration<double>(Clock::now() - t0).count());
+            return true;
+        };
+        if (vis_card != 0) vis_staged = std::async(std::launch::async, stage);   // its card is not the sessions': beside them
+        else if (!stage()) return 1;
     }
 
     float* d_parts = nullptr;
@@ -211,6 +219,8 @@ int vision(Context& context) {
     context.ple_table = &ple_table;
     context.vis_enc = &vis_enc;
     context.vis_card = &vis_card;
+    context.vis_staged = &vis_staged;
+    context.kept = &kept;
     context.d_parts = &d_parts;
     return sessions(context, context.host_kv_pages);
 }

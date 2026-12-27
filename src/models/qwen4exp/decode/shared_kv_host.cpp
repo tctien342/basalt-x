@@ -42,6 +42,7 @@ void touch(uint8_t* p, uint64_t bytes) {
 const HostPin kMappedPin = {lock_mapped, unlock_mapped};
 
 SharedKvHost::~SharedKvHost() {
+    for (std::thread& t : making_) t.join();
     for (Block& b : blocks_) {
         if (b.locked) pin_.unpin(b.base);
         platform::free_aligned(b.base);
@@ -53,14 +54,28 @@ uint8_t* SharedKvHost::add(uint32_t pages, std::vector<uint64_t> page_bytes, std
     b.bytes = pages * std::accumulate(page_bytes.begin(), page_bytes.end(), uint64_t{0});
     b.page_bytes = std::move(page_bytes);
     b.base = alloc_ram(b.bytes, /*huge=*/!pin_reaches_cma(b.bytes));
-    if (b.base != nullptr) {
-        touch(b.base, b.bytes);
-        b.locked = pin_.pin(b.base, (size_t) b.bytes);
-        if (b.locked) return blocks_.emplace_back(std::move(b)).base;
-        platform::free_aligned(b.base);
+    if (b.base == nullptr) {
+        err = "no memory";
+        return nullptr;
     }
-    err = b.base == nullptr ? "no memory" : "the driver did not page-lock it at its address";
-    return nullptr;
+    int device = 0;
+    if (cudaGetDevice(&device) != cudaSuccess) (void) cudaGetLastError();
+    making_.emplace_back([device, p = b.base, bytes = b.bytes, &pin = pin_, locked = b.made.get()] {
+        if (cudaSetDevice(device) != cudaSuccess) (void) cudaGetLastError();
+        touch(p, bytes);
+        *locked = pin.pin(p, (size_t) bytes);
+    });
+    return blocks_.emplace_back(std::move(b)).base;
+}
+
+bool SharedKvHost::finish(std::string& err) {
+    if (making_.empty()) return true;
+    for (std::thread& t : making_) t.join();
+    making_.clear();
+    bool all = true;
+    for (Block& b : blocks_) all = (b.locked = *b.made) && all;
+    if (!all) err = "the driver did not page-lock it at its address";
+    return all;
 }
 
 uint64_t SharedKvHost::release(const SharedKvPages& pages) {

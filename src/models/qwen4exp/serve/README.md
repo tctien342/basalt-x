@@ -66,6 +66,8 @@ Prompt loans over the shared host KV pool (q4n-speed 12-19; flags default off un
 
 ## Settings that change while the engine runs
 
+A start reads internal prompts of up to 1024 tokens before READY (`warm_prompt_path`); `--exp warm_long=1` adds the prompt chunk's own widths (13 s), whose kernels otherwise load with the first long prompt.
+
 `settings.cpp` (`Session::live_settings`) gives this model's rows of the `SET` table (`src/program/serve/README.md`): the light experts' CPU weight, the adaptive rounds' interval, decay and swaps, the MTP draft cap (downward only: the chain graphs are those of the start), the wide thinking (on or off; its width and last layers are built into the graphs), the CPU share of a prompt read, the decode share beside it, the RAM for the 2-bit copies of missed experts (`q2-cache-gib`, there with `--q2-experts` also at 0; `Q2Experts::resize`, applied in the background), and the idle time after which a LoRA is unloaded. A row is there only when the start made its feature (no adaptive rows without an expert profile).
 
 The expert matrix (`Engine::expert_matrix`, `commands.cpp`): a GPU home is the console's card number, the card's place in PCI bus order (nvidia-smi's), not CUDA's or the plan's: on the production host GPU0 is `04:00.0` and GPU1 `83:00.0`, whichever is the main card. A third card's experts show as GPU1. An expert a card holds is that card's even while RAM has it too.

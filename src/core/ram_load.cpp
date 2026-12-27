@@ -455,9 +455,26 @@ bool RamAllocation::allocate(uint64_t bytes, bool pin, bool huge) {
     return true;
 }
 
-bool RamAllocation::allocate_shared(uint64_t bytes, uint64_t tail) {
+bool RamAllocation::open_shared(const std::string& file, uint64_t tail) {
     reset();
-    data_ = (uint8_t*) platform::alloc_shared(ram_padded(bytes) + tail, shared_fd_);
+    uint64_t all = 0;
+    data_ = (uint8_t*) platform::open_shared(file, all, shared_fd_);
+    if (data_ == nullptr) return false;
+    if (all <= tail) {
+        platform::free_shared(data_, all, shared_fd_);
+        data_ = nullptr;
+        shared_fd_ = -1;
+        return false;
+    }
+    bytes_ = capacity_ = all - tail;
+    tail_bytes_ = tail;
+    return true;
+}
+
+bool RamAllocation::allocate_shared(uint64_t bytes, uint64_t tail, const std::string& file) {
+    reset();
+    data_ = (uint8_t*) (file.empty() ? platform::alloc_shared(ram_padded(bytes) + tail, shared_fd_)
+                                     : platform::alloc_shared(ram_padded(bytes) + tail, shared_fd_, file));
     if (data_ == nullptr) return false;
     bytes_ = bytes;
     capacity_ = ram_padded(bytes);

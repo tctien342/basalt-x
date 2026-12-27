@@ -245,13 +245,19 @@ void Engine::warm_prompt_path(Session& s) {
     };
     const int64_t cap = o.max_context - 2;   // (the slot's cells end there)
     const int64_t n1 = std::min<int64_t>(o.prefill_chunk + 1, cap), n2 = std::min<int64_t>(o.prefill_chunk / 2 + 257, cap);
-    bool all = pass(n1);
-    all = pass(n2) && all;
+    // a streamed start reads the widths most prompts have; --exp warm_long=1 the chunk's own too (13 s: its tile kernels then
+    // load with the first long prompt)
+    const bool wide = kv_floor > 0 || basalt::core::exp_flag("warm_long", 0) != 0;
+    bool all = true;
+    if (wide) {
+        all = pass(n1);
+        all = pass(n2) && all;
+    }
     if (kv_floor <= 0) {
         // The streamed start has no elastic cells to leave room, so what the first reads load (tile kernels per width, graphs)
         // must be loaded now, while the card still has it: a read of any common size then finds its tile kernels in place.
         for (const int64_t n : {128, 320, 1024, 4096})
-            if (n < n2) all = pass(std::min<int64_t>(n, cap)) && all;
+            if (n < n2 && (wide || n <= 1024)) all = pass(std::min<int64_t>(n, cap)) && all;
     }
     drive.d.usage = usage;
     cudaDeviceSynchronize();

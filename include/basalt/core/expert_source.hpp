@@ -15,6 +15,7 @@
 //      apply the weight twice, which is invisible in a single layer and compounds over the model.
 #pragma once
 
+#include "basalt/core/kept_experts.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/hit_hook.hpp"
 #include "basalt/core/model_file.hpp"
@@ -404,6 +405,10 @@ public:
     /// lie on NUMA node 0, the rest on node 1, so the pool's threads can read their own node's rows
     /// (ExpertPool::split_by_groups). The bytes and their addresses stay as without it. 0: off.
     void set_node_share(double share) { node_share_ = share; }
+    /// --resident-keep (before plan_cache_complement): the copy an earlier engine left, used when it is the one planned, and the
+    /// file a copy that may be shared is made in.
+    void set_kept(KeptExperts* kept) { kept_copy_ = kept; }
+    KeptExperts* kept() const { return kept_copy_; }
     /// The processors of the two nodes the rows lie on; empty when the copy is not laid out over them.
     const std::vector<std::vector<int>>& row_nodes() const { return row_nodes_; }
     int64_t spares_free() const { return (int64_t) spare_free_.size(); }
@@ -588,9 +593,12 @@ private:
     int64_t exchanges_ = 0;
     int64_t spares_want_ = 0;
     double node_share_ = 0;
+    KeptExperts* kept_copy_ = nullptr;
+    bool from_kept_ = false;                  ///< the copy is the one an earlier engine left, its table too
     std::vector<std::vector<int>> row_nodes_;
     /// Lays the copy's rows out over the NUMA nodes, before its reads: its experts and its free places.
-    void place_rows(const std::vector<platform::MemoryNode>& nodes);
+    /// Without `touch` its pages are there and are only looked up.
+    void place_rows(const std::vector<platform::MemoryNode>& nodes, bool touch = true);
     std::vector<std::pair<uint64_t, uint64_t>> spare_free_;   // (offset, capacity bytes) of free places
     std::unordered_map<uint64_t, uint64_t> spare_cap_;        // offset -> true slot capacity while taken or landed
     std::atomic<int64_t> file_reads_{0};

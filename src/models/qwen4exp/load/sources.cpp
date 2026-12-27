@@ -60,6 +60,7 @@ int sources(Context& context) {
             return fatal_start_error(err);
         }
         basalt::log::info("basalt generate", "experts via mmap (--mmap-experts)");
+        src.set_kept(context.kept);
         srcp = &src;
     } else {
         if (!arena_src.open(expert_files, g.n_layers, g.n_expert, /*threads=*/6, err, o.shared_expert_arena)) {

@@ -257,7 +257,7 @@ int main() {
         basalt::core::SharedKvHost host(pin);
         const std::vector<uint64_t> unit = {2048, 2048, 64, 64};
         uint8_t* const at = host.add(pages, unit, err);
-        check(at != nullptr && locks == 1, "a block locked once");
+        check(at != nullptr && host.finish(err) && locks == 1, "a block locked once");
         const uint64_t bytes = pages * uint64_t{4224};
         for (uint64_t i = 0; i < bytes; ++i) at[i] = (uint8_t) (i % 251 + 1);
         const uint64_t back = host.release(kv);
@@ -275,6 +275,8 @@ int main() {
         (void) host.release(kv);
         refuse = true;
         check(!host.restore(err) && !err.empty(), "a refused lock fails the wake");
+        basalt::core::SharedKvHost none(pin);
+        check(none.add(pages, unit, err) != nullptr && !none.finish(err), "a refused lock fails the start");
     }
     return fails != 0;
 }
