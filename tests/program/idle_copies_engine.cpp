@@ -55,7 +55,7 @@ struct CopiesRuntime final : Runtime {
         std::fflush(stdout);
         return Flow::next;
     }
-    bool park_current(size_t, int64_t) override { return false; }
+    bool park_current(size_t, int64_t, bool) override { return false; }
     bool copy_from_slot(int, const ConvCheckpoint*, std::string&) override { return false; }
     int64_t slot_context(int) const override { return 4096; }
     bool copy_to_slot(int, const std::vector<int32_t>&, std::string&) override { return false; }

@@ -227,8 +227,10 @@ bool SessionRuntime::write_streamed(const std::vector<int32_t>& ids, const std::
 }
 
 // The outgoing conversation leaves the session for the RAM tier, or the disk tier when there is no RAM tier or
-// no room in it.  One written from the session has the batch slots decode beside it (write_beside).
-bool SessionRuntime::park_current(size_t held, int64_t kept) {
+// no room in it.  One written from the session has the batch slots decode beside it (write_beside).  `leaves`: the
+// request goes on from nothing this session holds, so its checkpoints move into the image; copying them (some hundred
+// MiB) would hold the request and the other slots' windows.
+bool SessionRuntime::park_current(size_t held, int64_t kept, bool leaves) {
     ckd_finish();   // a turn checkpoint's state may still be on its way to the host
     if (!live_ok || live.empty()) return true;
     if (o.conversation_cache_min_tokens > 0 && (int64_t) live.size() < o.conversation_cache_min_tokens) return true;
@@ -381,7 +383,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     if (!admit_parking(need, to_disk ? guard : floor, "parking", live.size(), estimate, /*shed=*/!to_disk)) return true;
     basalt::core::SavedConversation image;
     const std::vector<ConvCheckpoint> none;
-    if (!capture(image, live, live_imgs, handoff ? none : checks, cvec_cached, wtag_cached, err, nullptr, true)) {
+    if (!capture(image, live, live_imgs, handoff || leaves ? none : checks, cvec_cached, wtag_cached, err, nullptr, true)) {
         if (!state_refused) return false;
         // not a failure of the request: the conversation is read again if it comes back
         note_state_refused("parking a conversation", err);
@@ -389,10 +391,11 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
         return true;
     }
     if (to_disk) {
+        if (leaves) handoff_checkpoints(checks, image.checkpoints);
         (void) disk.put(std::move(image), disk_queue_cap());
     } else {
         size_t bytes = 0;
-        if (put_ram_image(*conversations, std::move(image), held, handoff ? &checks : nullptr, bytes))
+        if (put_ram_image(*conversations, std::move(image), held, handoff || leaves ? &checks : nullptr, bytes))
             basalt::log::info("basalt serve", "conversation cache: the outgoing conversation of %zu tokens went to RAM (%.0f MiB) in %.0f ms",
                               live.size(), (double) bytes / 1048576.0,
                               std::chrono::duration<double, std::milli>(Clock::now() - t0).count());

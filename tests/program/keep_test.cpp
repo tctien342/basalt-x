@@ -83,7 +83,7 @@ basalt::core::SavedConversation conversation(std::vector<int32_t> ids) {
 
 // a request takes the session: restore() asks outgoing_parks, then park_current
 void take(SessionRuntime& rt, bool goes_on, bool request_keep) {
-    if (outgoing_parks(rt.live_keep, goes_on, request_keep)) CHECK(rt.park_current(0, 0));
+    if (outgoing_parks(rt.live_keep, goes_on, request_keep)) CHECK(rt.park_current(0, 0, false));
 }
 
 void test_a_request_takes_the_session() {

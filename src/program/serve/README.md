@@ -44,6 +44,7 @@ What a 1-token request still spends after its prompt is read: the prompt's last 
 - At its end nothing moves: the slot keeps what was read, with its checkpoints (root, `mark`), so the next call with the same start goes on from there, or another slot forks it.
 - When a request takes the slot, when its room is needed (`pool_idle` offers these slots before any chat's), at a `SLEEP` and at the exit it is dropped, never captured: no copy to RAM (about 200 ms and 230 MiB for a decision of 300 tokens), nothing evicted, nothing on disk. `PMATCH` reports such a slot as holding 0 tokens, so a new conversation takes it before a slot whose chat would have to be parked.
 - A `keep=0` request takes no kept conversation along: one it goes on from is parked first (`outgoing_parks`), one found in RAM goes back there (`incoming_lent`).
+- The outgoing conversation's checkpoints move into its parked image when the request goes on from nothing the session holds (`park_current`, `leaves`: a restore from RAM or disk, or a read from the start); a request that rewinds this conversation, or forks from a slot, gets a copy parked instead.
 - A prompt read that gave way (`BYIELD`) is no exception: if another request takes its slot meanwhile, it is read again.
 A dropped `mark` costs the next decision of that system text one more prompt part (about 90 ms), less than the capture and the restore did (about 200 and 50 ms); decisions of one arm, one after another, find it in their slot.
 

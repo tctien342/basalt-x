@@ -42,7 +42,7 @@ struct TestRuntime final : Runtime {
     bool vram_command(const std::string&, std::string&, bool, std::string*) override { return false; }
     void sleep_command(bool, std::string&, std::string&) override {}
     Flow run_request() override { return Flow::quit; }
-    bool park_current(size_t, int64_t) override { return true; }
+    bool park_current(size_t, int64_t, bool) override { return true; }
     int64_t slot_ctx = 4096;
     std::function<bool(int, const ConvCheckpoint*, std::string&)> on_copy;
     bool copy_from_slot(int s, const ConvCheckpoint* ck, std::string& e) override { return on_copy ? on_copy(s, ck, e) : false; }

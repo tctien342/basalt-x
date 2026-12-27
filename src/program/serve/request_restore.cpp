@@ -517,7 +517,8 @@ Flow Request::restore() {
         basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
     // slot_ck stays valid: the ckd_finish at the read's start drained every save, none starts before here, a failed one leaves every chain
     if (!skip_untiered && outgoing_parks(runtime_.live_keep, from_live && !incoming && slot_source < 0, req_keep != 0) &&
-        !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 || req_keep == 0 ? 0 : resume)) {
+        !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 || req_keep == 0 ? 0 : resume,
+                               incoming || (slot_source < 0 && resume == 0))) {
         emit_err("%s", runtime_.err.c_str());
         return Flow::error;
     }
