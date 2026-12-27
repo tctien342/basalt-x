@@ -1,5 +1,6 @@
 #pragma once
 
+#include "basalt/core/diag.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 
 #include <algorithm>
@@ -69,15 +70,40 @@ inline std::vector<float> light_layer_weights(const basalt::kernels::cpu::Expert
     return light_layer_weights(cost, bytes, f);
 }
 
+// The first `pairs` of a ranking (hottest first; what the main card and the peer hold together) in an order whose every
+// prefix takes the same part of each layer's pairs: pair j of a layer's c sorts as (j + 0.5) / c.  The main card fills
+// from the front and the peer takes the rest, so each layer's routed experts are shared by both cards.  The set of the
+// first `pairs`, each layer's order in it and the ranks after it stay.
+inline void even_ranking(std::vector<std::pair<int32_t, int32_t>>& ranked, size_t pairs) {
+    pairs = std::min(pairs, ranked.size());
+    std::vector<int32_t> count, seen;
+    for (size_t r = 0; r < pairs; ++r) {
+        if ((size_t) ranked[r].first >= count.size()) count.resize((size_t) ranked[r].first + 1, 0);
+        ++count[(size_t) ranked[r].first];
+    }
+    seen.assign(count.size(), 0);
+    std::vector<std::pair<double, std::pair<int32_t, int32_t>>> keyed;
+    keyed.reserve(pairs);
+    for (size_t r = 0; r < pairs; ++r) {
+        const size_t l = (size_t) ranked[r].first;
+        keyed.push_back({(seen[l]++ + 0.5) / count[l], ranked[r]});
+    }
+    std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (size_t r = 0; r < pairs; ++r) ranked[r] = keyed[r].second;
+}
+
 // The start's ranking (hottest first) under the layer weights.  A profile holds no counts, so demand is taken to fall as
 // 1 / rank: the pair at position r sorts as (r + 1) / w.  Stable; empty weights leave it as it is.
-inline void weigh_ranking(std::vector<std::pair<int32_t, int32_t>>& ranked, std::span<const float> w) {
-    if (w.empty()) return;
+// --exp tier_even=N: then even_ranking over the first N pairs (0: off).
+inline void weigh_ranking(std::vector<std::pair<int32_t, int32_t>>& ranked, std::span<const float> w,
+                          size_t even = (size_t) std::max(basalt::core::exp_flag("tier_even"), 0.0)) {
+    if (w.empty()) return even_ranking(ranked, even);
     std::vector<std::pair<double, std::pair<int32_t, int32_t>>> keyed;
     keyed.reserve(ranked.size());
     for (size_t r = 0; r < ranked.size(); ++r) keyed.push_back({(double) (r + 1) / w[(size_t) ranked[r].first], ranked[r]});
     std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (size_t r = 0; r < ranked.size(); ++r) ranked[r] = keyed[r].second;
+    even_ranking(ranked, even);
 }
 
 // The routing counts [layer * experts + e] under the layer weights: `usage` itself without weights, else `out`.
