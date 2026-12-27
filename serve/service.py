@@ -961,7 +961,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 # (With private batches the prompt holds their results too: the calls stay in it.)
                                 grown = (ids + raw_ids[:call_start] if rewrite and call_start is not None and not batches else prompt + seg) + extra
                                 limit = self._limit_in_context(max_new, n, len(grown))      # the note, like results, takes the context's room
-                                if min(room_left, limit - n) >= TOOL_RETRY_MIN_ROOM:
+                                if min(room_left - (len(extra) if rewrite else 0), limit - n) >= TOOL_RETRY_MIN_ROOM:
                                     # Send the progress now. Keep the rejected tail as text until the retry replaces it.
                                     if rewrite:
                                         fallback, rejected = rejected, []

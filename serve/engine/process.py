@@ -231,7 +231,9 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.starting = self.loading = False
         self.waiting = 0                            # requests waiting for ctl
         self.admitting = 0
-        self.wait_lens: list[list] = []             # their [tokens left to read, whether it is a decision of the pipeline, whether it gave way]
+        # their [tokens left to read, whether it gave way, who asked, prompt length, whether it is a decision of the pipeline, rider]
+        self.wait_lens: list[list] = []
+        self.backgrounds: list = []                 # the server's own calls here (serve/background.py), the oldest first
         self.ctl_epoch = 0                          # times ctl was taken
         self.ctl = threading.Lock()                 # one admission or solo request at a time
         self.pipe: list[dict] = []                  # decisions whose BGEN line is written and block unread, in the order written
@@ -417,7 +419,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.slot_q = [queue.Queue() for _ in range(self.batch)]
         self.slot_busy = [False] * self.batch
         self.can_hold = bool(self.batch) and self.info.get("hold") == 1
-        self.backgrounds: list = []                     # the server's own calls here (serve/background.py), the oldest first
+        self.backgrounds = []
         # tokens each slot holds (the engine's count, kept up to date as requests end), when it was last used, and a
         # count of its changes: what a prompt's held prefix said of the slot is stale once the slot changed
         self.slot_held: list[int] = [0] * self.batch

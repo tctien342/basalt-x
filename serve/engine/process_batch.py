@@ -795,7 +795,8 @@ class EngineBatch:
                     raise EngineDied("the engine restarted during the request")
                 target = run.proc, run.wlock
                 clock = ProgressDeadline(self.silence_s)
-                pump = ProgressPump(run.slot_q[slot], clock, lambda: run.batch_progress)
+                q = run.slot_q[slot]
+                pump = ProgressPump(q, clock, lambda: run.batch_progress)
                 beat = time.monotonic()
                 still = False
 
@@ -805,7 +806,7 @@ class EngineBatch:
                         if background.turn is turn and not stop_sent and not background.cancel.is_set() and background.waits() != still:
                             still = not still
                             background.held = slot if still else None
-                            self._send(f"{'BHOLD' if still else 'BGO'} {slot}")
+                            self._send(f"{'BHOLD' if still else 'BGO'} {slot}", target=target)
                     q.put(_WAKE)
                 if background is not None:
                     background.turn, background.held = turn, None
@@ -813,7 +814,7 @@ class EngineBatch:
                     if background is not None:
                         if background.cancel.is_set() and not stop_sent:
                             cancel.set()
-                            self._send(f"BSTOP {slot}")     # at once: the owner may wait for the slot
+                            self._send(f"BSTOP {slot}", target=target)     # at once: the owner may wait for the slot
                             stop_sent = True
                         elif background.waits() != still:
                             turn()

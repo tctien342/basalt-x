@@ -22,6 +22,7 @@ class PrefixRestart(unittest.TestCase):
         engine.slot_held, engine.slot_epoch = [0, 0], [0, 0]
         engine.slot_used, engine.slot_thread = [0.0, 0.0], [None, None]
         engine.slot_cancelled, engine.slot_owner = [False, False], {}
+        engine.slot_affinity = {}
         engine.slot_q = [queue.Queue(), queue.Queue()]
         engine.slot_ends, engine._yielded, engine._ctl_erred = 0, None, False
         prompt = [11] * 8193
