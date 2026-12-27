@@ -738,7 +738,10 @@ class PythonConfig(unittest.TestCase):
             built.clear()
             with mock.patch.dict(sys.modules, {"serve.sandbox": module}), contextlib.redirect_stdout(io.StringIO()) as out:
                 sandbox = server.mini_sandbox_of(opts)
-            self.assertEqual(sandbox is not None, expect_sandbox)
+                for t in threading.enumerate():
+                    if t.name == "sandbox-check":
+                        t.join(5)
+            self.assertEqual(not getattr(sandbox, "unusable", False), expect_sandbox)
             self.assertEqual(built, [{"venv": "/v", "cpu_s": 10, "wall_s": 15, "mem_mib": 1024, "concurrency": 4}])
             self.assertEqual(("python items are off: bwrap not found" in out.getvalue()), not expect_sandbox)
         for argv in ([], ["--mini-tools-helper"], ["--mini-tools-python", '{"venv": "/v"}']):
