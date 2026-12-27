@@ -116,6 +116,18 @@ int main() {
               "in-flight xq hot expert ranks ahead of colder resident experts");
     }
 
+    {   // back to the shipped profile (Engine::reset_profile): what a save writes right after it, and the counts that move the experts
+        namespace qs = basalt::models::qwen4exp::serve;
+        const std::vector<double> none((size_t) (L * E), 0.0);
+        check(basalt::core::rank_learned_profile(L, E, {}, none, prior) == basalt::core::rank_learned_profile(L, E, {}, {}, prior) &&
+              basalt::core::rank_learned_profile(L, E, {}, none, prior)[0] == prior[0], "a save right after a reset has the shipped order, wherever the experts are");
+        const std::vector<int32_t> rank = {3, 0, 6, 1, 2, 5};   // two layers of three
+        const std::vector<float> light = {1.0f, 0.5f};
+        const auto u = qs::usage_of_rank(rank, 4, light, 3);
+        check(u[2] == 0 && u[5] == 0 && u[0] > 0, "experts past the places count nothing");
+        check(u[1] > u[3] * 0.5f && u[3] * 0.5f > u[4] * 0.5f && u[4] * 0.5f > u[0], "once weighted the others fall with their rank");
+    }
+
     {   // --exp heat_only: counts fold into the heat and restart at zero; the .heat file round-trips and a file of
         // another shape (another model) or none leaves the heat as it was
         namespace qs = basalt::models::qwen4exp::serve;

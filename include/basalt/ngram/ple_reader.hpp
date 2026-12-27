@@ -91,6 +91,9 @@ public:
     /// default; generate turns it on, see SSD_KEEPALIVE). A keep-alive read that fails turns it off.
     void set_keepalive(double period_ms, double window_s);
 
+    /// Forgets every row the cache holds and frees their RAM; rows still being read come in as they arrive. Any thread.
+    void drop_rows();
+
     /// Starts the keep-alive window again from now (no effect when it is off), so a long load that outlasted
     /// the window from `set_keepalive` still finds the SSD awake at the first request.
     void rearm_keepalive();

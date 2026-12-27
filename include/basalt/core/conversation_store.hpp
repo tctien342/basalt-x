@@ -75,6 +75,8 @@ public:
     struct Stats {
         size_t files = 0, written = 0, restored = 0, evicted = 0, dropped = 0;
         size_t expired = 0, starts = 0;   ///< left past their age; the prompt starts among `files`
+        uint64_t starts_bytes = 0;        ///< of `bytes`: what only prompt starts use
+        int64_t oldest_s = -1, oldest_start_s = -1;   ///< seconds since the conversation, and the start, unused longest was used
         size_t streamed = 0;      ///< of `written`: those write() put on disk from a source, with no image of it in RAM
         size_t kv_in_files = 0;   ///< of `restored`: those whose K/V stayed in its files for a ConversationKvRead
         size_t refused_budget = 0, refused_volume = 0, refused_queue = 0;   ///< writes refused before any was begun
@@ -167,11 +169,13 @@ public:
         size_t conversations = 0;
         uint64_t bytes = 0;
     };
-    /// Drops every conversation of this identity, the queued ones too (they never reach the disk) and the file of one the
+    /// The prompt starts (pin) are kept apart: each can be cleared without the other.
+    enum class Which { kAll, kConversations, kStarts };
+    /// Drops every conversation of this identity (or that part of them), the queued ones too (they never reach the disk) and the file of one the
     /// writer is writing (it removes it when it ends), with the block and state files nothing uses any more.  Other
     /// settings' files stay.  A read of a conversation dropped here finds its match gone and returns false, as after an
     /// eviction.  Returns at once: the files of a write in progress are removed when the writer ends it.
-    Cleared clear();
+    Cleared clear(Which which = Which::kAll);
 
     /// Whether an image with these live tokens is stored or queued.
     bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images, uint32_t cvec,

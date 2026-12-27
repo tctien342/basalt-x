@@ -3,6 +3,7 @@
 
 #include "../cli/tokens.hpp"
 #include "batch_plan.hpp"
+#include "caches.hpp"
 #include "console_stats.hpp"
 #include "decision_batch.hpp"
 #include "decode_gaps.hpp"
@@ -196,6 +197,11 @@ public:
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
     /// Answers one `CACHE conversations=N ram_mib=M disk_conversations=K disk_mib=L` line and the `CONV` figures.
     void clear_conversation_cache();
+    /// `CACHE` and `CACHE RESET key` (cache_command.cpp): every cache's figures, and emptying one.
+    void cache_command(const std::string& line);
+    virtual void caches(std::vector<basalt::model::CacheRow>& out) { (void) out; }
+    CacheTable caches_;
+    const Clock::time_point caches_from_ = Clock::now();
     /// `SET` / `SET key value`, `EXPERTS` and `PEER` (settings.cpp): between two windows.  A request that holds the serving thread
     /// answers the queued ones between its own (`answer_queued_console_lines`).
     void set_command(const std::string& line);

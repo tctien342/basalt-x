@@ -71,6 +71,8 @@ public:
     bool next_batch_window() override;
     // settings.cpp
     void live_settings(std::vector<basalt::model::LiveSetting>& out) override;
+    void caches(std::vector<basalt::model::CacheRow>& out) override;   // cache_command.cpp
+    void drop_idle_slots();
     void set_sfx_min(int tokens);
     void set_conversation_cache(int64_t mib, int slots);
     bool swap_out(int b);

@@ -18,7 +18,7 @@ class MediaCache {
     std::list<Entry> entries_;
     size_t bytes_ = 0;
     size_t budget_;
-    uint64_t serial_ = 0;
+    uint64_t serial_ = 0, hits_ = 0, asked_ = 0;
     std::string epoch_;
 public:
     explicit MediaCache(size_t budget = 256ull << 20) : budget_(budget) {}
@@ -40,10 +40,20 @@ public:
         return id;
     }
 
+    size_t size() const { return entries_.size(); }
+    size_t bytes() const { return bytes_; }
+    size_t budget() const { return budget_; }
+    uint64_t hits() const { return hits_; }
+    uint64_t asked() const { return asked_; }
+    /// A request that holds a block keeps it; its handle is unknown from here, as after an eviction.
+    void clear() { entries_.clear(); bytes_ = 0; }
+
     bool get(const std::string& id, Block& block) {
+        ++asked_;
         for (auto it = entries_.begin(); it != entries_.end(); ++it) {
             if (it->id != id) continue;
             block = it->block;
+            ++hits_;
             entries_.splice(entries_.begin(), entries_, it);
             return true;
         }

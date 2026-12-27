@@ -77,6 +77,7 @@ struct Options : CommonOptions {
     /// then the routing counted since the start; the format of data/profiles); on QUIT and every
     /// `expert_profile_save_min` minutes between requests.  Empty (the default): nothing is counted or written.
     std::string expert_profile_save;
+    std::string expert_profile_shipped;   ///< --expert-profile as given; expert_profile is the learned one when the start placed from that
     double expert_profile_save_min = model::flag_default::expert_profile_save_every;
     /// --light-expert-cpu F: the factor on the demand of the layers whose experts the CPU computes cheaply per VRAM byte,
     /// in the start's placement and the adaptive rounds (serve/tier_rank.hpp).  0 (the default): off.

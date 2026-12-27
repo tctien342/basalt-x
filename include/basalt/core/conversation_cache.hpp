@@ -900,19 +900,25 @@ public:
         while (slot_count_ > keep && (slot_count_ > slots_ || slot_bytes_ > budget_) && evict_oldest(true)) {}
     }
 
-    // Drop the parked (and the spilled, not yet taken) conversations whose profile has a bit of `profile_mask` (a retired LoRA adapter's
-    // K/V is not the next adapter's); the rest stay parked.  Returns how many, and their bytes in `freed`.
-    size_t drop_profile(uint32_t profile_mask, size_t& freed) {
+    /// Drops the parked conversations `gone` picks; they go to no other tier.  Returns how many, and their bytes in `freed`.
+    size_t drop_if(const std::function<bool(const SavedConversation&)>& gone, size_t& freed) {
         size_t n = 0;
         freed = 0;
         for (size_t i = entries_.size(); i-- > 0;) {
-            if ((entries_[i].cvec & profile_mask) == 0) continue;
-            SavedConversation gone = std::move(entries_[i]);
+            if (!gone(entries_[i])) continue;
+            SavedConversation e = std::move(entries_[i]);
             entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
-            forget(gone);
-            freed += gone.bytes();
+            forget(e);
+            freed += e.bytes();
             ++n;
         }
+        return n;
+    }
+
+    // Drop the parked (and the spilled, not yet taken) conversations whose profile has a bit of `profile_mask` (a retired LoRA adapter's
+    // K/V is not the next adapter's); the rest stay parked.  Returns how many, and their bytes in `freed`.
+    size_t drop_profile(uint32_t profile_mask, size_t& freed) {
+        const size_t n = drop_if([&](const SavedConversation& e) { return (e.cvec & profile_mask) != 0; }, freed);
         const size_t before = spilled_.size();
         spilled_.erase(std::remove_if(spilled_.begin(), spilled_.end(),
                                       [&](const SavedConversation& e) { return (e.cvec & profile_mask) != 0; }), spilled_.end());
@@ -922,17 +928,14 @@ public:
     /// Drops the parked conversations no request took for `idle_ns` unless `keep` says so; they go to no other tier.
     size_t drop_idle(uint64_t idle_ns, const std::function<bool(const SavedConversation&)>& keep) {
         const uint64_t now = conversation_monotonic_ns();
-        size_t n = 0;
-        for (size_t i = entries_.size(); i-- > 0;) {
-            const SavedConversation& e = entries_[i];
-            if (e.from_slot || e.last_hit == 0 || now - e.last_hit < idle_ns || keep(e)) continue;
-            SavedConversation gone = std::move(entries_[i]);
-            entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
-            forget(gone);
-            ++n;
-        }
-        return n;
+        size_t freed = 0;
+        return drop_if([&](const SavedConversation& e) {
+            return !e.from_slot && e.last_hit != 0 && now - e.last_hit >= idle_ns && !keep(e);
+        }, freed);
     }
+
+    /// The parked conversations, the oldest parked first.
+    void each(const std::function<void(const SavedConversation&)>& f) const { for (const auto& e : entries_) f(e); }
 
     bool put(SavedConversation&& image, size_t held = 0) {
         const size_t n = image.bytes();

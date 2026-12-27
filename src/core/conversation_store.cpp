@@ -523,18 +523,19 @@ void ConversationStore::evict_locked() {
     }
 }
 
-ConversationStore::Cleared ConversationStore::clear() {
+ConversationStore::Cleared ConversationStore::clear(Which which) {
     Cleared out;
     if (!open_) return out;
     std::lock_guard<std::mutex> lk(mu_);
     const uint64_t before = counted_bytes_locked();
     for (size_t i = entries_.size(); i-- > 0;) {
-        if (!entries_[i]->mine) continue;
+        if (!entries_[i]->mine || (which != Which::kAll && entries_[i]->start != (which == Which::kStarts))) continue;
         drop_locked(i);
         ++out.conversations;
     }
     gc_locked(0);
     unlink_unread_locked();
+    save_starts_locked();
     const uint64_t after = counted_bytes_locked();
     out.bytes = before > after ? before - after : 0;
     return out;
@@ -555,9 +556,21 @@ ConversationStore::Stats ConversationStore::stats() const {
     Stats s = stats_;
     s.files = 0;
     s.bytes = 0;
-    for (const auto& e : entries_)
-        if (e->mine) { ++s.files; s.starts += e->start; s.bytes += e->bytes; }
-    for (const auto& [n, p] : parts_) s.bytes += p.bytes;
+    const int64_t now = basalt::platform::file_time_now();
+    std::map<std::string, int> of_starts;   // the block and state files the starts use, and how many of them do
+    for (const auto& e : entries_) {
+        if (!e->mine) continue;
+        ++s.files; s.starts += e->start; s.bytes += e->bytes;
+        int64_t& oldest = e->start ? s.oldest_start_s : s.oldest_s;
+        oldest = std::max(oldest, now - e->seen);
+        if (!e->start) continue;
+        s.starts_bytes += e->bytes;
+        for (const std::string& r : e->refs) ++of_starts[r];
+    }
+    for (const auto& [n, p] : parts_) {
+        s.bytes += p.bytes;
+        if (const auto it = of_starts.find(n); it != of_starts.end() && it->second >= p.refs) s.starts_bytes += p.bytes;
+    }
     s.counted = counted_bytes_locked();
     s.budget = budget_;
     s.refused_budget = refused_budget_.load();

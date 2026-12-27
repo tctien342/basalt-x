@@ -831,12 +831,7 @@ int Engine::init_tiers() {
 
     // the profile's rank of each pair: of equally routed experts the better-ranked one comes in and the worse-ranked
     // one leaves first
-    prof_rank = std::vector<int32_t>((size_t) (g.n_layers * g.n_expert), (int32_t) profile.size());
-    for (size_t i = 0; i < profile.size(); ++i) {
-        const int64_t pl = profile[i].first, pe = profile[i].second;
-        if (pl >= 0 && pl < g.n_layers && pe >= 0 && pe < g.n_expert && prof_rank[(size_t) (pl * g.n_expert + pe)] == (int32_t) profile.size())
-            prof_rank[(size_t) (pl * g.n_expert + pe)] = (int32_t) i;
-    }
+    set_profile_rank(profile);
 
     // The resident RAM mode on one GPU, with or without the peer: a round's swaps move in three steps at window
     // boundaries, with no host copy and no blocking copy on the decode path.  (1) The evicted experts' slots are

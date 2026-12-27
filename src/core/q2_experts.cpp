@@ -403,6 +403,35 @@ std::string Q2Experts::resize(double gib) {
     return {};
 }
 
+std::string Q2Experts::forget() {
+    std::unique_lock<std::mutex> l(use_);
+    if (!on()) return "the copies are off since a read failed; a restart brings them back";
+    if (freeze_) return "the copies stay as they started (--exp q2_freeze)";
+    if (computing_ || reads_ > 0) return "a request computes from the copies";
+    first_.clear();   // (what the start still had to read: the loader brings no more than its round)
+    while (state_.load(std::memory_order_acquire) == kBusy) {
+        l.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        l.lock();
+        if (computing_ || reads_ > 0) return "a request computes from the copies";
+    }
+    (void) take_in();
+    if (!on()) return "the copies are off since a read failed; a restart brings them back";
+    std::fill(map_.begin(), map_.end(), -1);
+    std::fill(owner_.begin(), owner_.end(), -1);
+    free_.clear();
+    for (int64_t s = n_slots_; s-- > 0;) free_.push_back((int32_t) s);
+    held_ = 0;
+    std::fill(heat_.begin(), heat_.end(), 0.0);
+    unit_ = 1;
+    handed_.clear();
+    asked_ = false;
+    if (!heat_path_.empty()) std::remove(heat_path_.c_str());
+    l.unlock();
+    nudge();   // (a resize may have waited for the round)
+    return {};
+}
+
 void Q2Experts::rest() {
     { std::lock_guard<std::mutex> l(use_); computing_ = false; }
     nudge();

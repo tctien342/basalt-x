@@ -24,7 +24,7 @@ void Engine::save_profile(const char* why) {
     q2_.save();
     if (heat.empty()) return;
     if (!drive.d.heat_counts.empty()) fold_heat_counts(heat, drive.d.heat_counts);   // --exp heat_only
-    const std::vector<uint8_t> resident =
+    const std::vector<uint8_t> resident = profile_reset ? std::vector<uint8_t>{} :
         profile_residency(g.n_expert, host_res, pending, xq_stage, xq, xq_copy_ok,
                           loan_return_.state.entries, loan_return_.state.published);
     std::string e;

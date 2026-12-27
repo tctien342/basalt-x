@@ -227,6 +227,7 @@ public:
     /// The row cache's figures for the console (Direct mode): rows held, room for them, rows asked for and read from the SSD
     /// so far. False without a row cache.
     bool row_counts(uint64_t& held, uint64_t& capacity, uint64_t& asked, uint64_t& ssd) const;
+    void drop_rows();   ///< PleReader::drop_rows
 
     /// Fault injection (Direct mode): every row read completes no earlier than `us` after issue.
     void set_injected_delay_us(double us);

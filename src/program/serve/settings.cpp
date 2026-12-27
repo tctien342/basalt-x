@@ -59,13 +59,14 @@ void Runtime::answer_queued_console_lines() {
     {
         std::lock_guard<std::mutex> lk(in_mu);
         for (auto it = in_lines.begin(); it != in_lines.end();) {
-            if (!is_set_line(*it) && *it != "EXPERTS" && !is_profile_line(*it) && !is_peer_line(*it)) { ++it; continue; }
+            if (!is_set_line(*it) && *it != "EXPERTS" && !is_profile_line(*it) && !is_peer_line(*it) && *it != "CACHE") { ++it; continue; }
             lines.push_back(std::move(*it));
             it = in_lines.erase(it);
         }
     }
     for (const std::string& line : lines) {
         if (line == "EXPERTS") experts_command();
+        else if (line == "CACHE") cache_command(line);
         else if (is_profile_line(line)) profile_command(line);
         else if (is_peer_line(line)) peer_command(line, true);
         else set_command(line);

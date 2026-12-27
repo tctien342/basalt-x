@@ -41,6 +41,7 @@ public:
         return e_.pd_share >= 0 ? e_.pd_share : p;
     }
     void live_settings(std::vector<basalt::model::LiveSetting>& out) override;   // settings.cpp
+    void caches(std::vector<basalt::model::CacheRow>& out) override;             // caches.cpp
     int prefill_alone_rows() const override { return 0; }
     // `--exp ovl_beside=1` (q4n-overlap): a slice of at least one chunk reads on read_beside's worker while the windows run
     // (Session::prefill_beside), when the prompt path keeps buffers of its own (no loans), with no layer split and not for a
