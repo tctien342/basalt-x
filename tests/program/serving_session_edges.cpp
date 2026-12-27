@@ -213,7 +213,7 @@ void serving_session_edges() {
         check(fixture.counts.full_reads == 0 && store.stats().restored == 6,
               "disk restores leave their immutable file available to every receiver");
         check(fixture.runtime->conversations->bytes() == 0, "disk restores add no unbudgeted RAM entry");
-        const auto match = store.best(prompt.data(), prompt.size(), {}, 0);
+        const auto match = store.best(prompt.data(), prompt.size(), {}, 1);
         for (const bool refuse : {true, false}) {
             basalt::core::SavedConversation image;
             std::unique_ptr<basalt::core::ConversationKvRead> reader;
