@@ -41,6 +41,9 @@ class _FakeRun:
 
 
 class _DummySolo(EngineSolo):
+    mark_value = staticmethod(lambda sampling: None)
+    _note_dispatch = _forget_dispatch = staticmethod(lambda *a: None)
+
     def __init__(self, lines, max_context=CTX):
         self._run = _FakeRun(lines)
         self.max_context = max_context
@@ -376,6 +379,17 @@ class TestSseBurstDrain(unittest.TestCase):
                 self.monitor = type("M", (), {"capture": staticmethod(lambda g, k: g)})()
 
             chat_tools = Service.chat_tools
+
+            def thinking_template(self, req):
+                return None
+
+            def takes_knowledge(self, *a):
+                return None
+
+            takes_notes = takes_knowledge
+
+            def mini_tools_on(self, *a, **kw):
+                return False
 
             def require_grammar(self, fmt):
                 pass

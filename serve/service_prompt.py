@@ -121,7 +121,7 @@ class ServicePrompt:
             except ValueError:
                 rejected.append(tier)
             if rendered is not None and kwargs.get("enable_thinking") is not False:
-                eff = kwargs.get("reasoning_effort")
+                eff = self.own_effort(kwargs.get("reasoning_effort"))
                 native = self.dialect.effort_level(eff) if eff not in (None, "") else tier
                 label = native if isinstance(native, str) and native in EFFORT_TIERS else tier
                 levels.setdefault(rendered, label)

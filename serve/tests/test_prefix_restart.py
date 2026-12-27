@@ -86,7 +86,8 @@ class PrefixRestart(unittest.TestCase):
             self.assertTrue(blocked.wait(5), "both requests reached the old engine's slot queue")
             with engine.slot_cv:
                 self.assertFalse(engine.ctl.locked())
-                self.assertEqual(len(engine.admission), 0 if room_wait else 2)
+                # (while one waits for room, one later request may ask in its place)
+                self.assertEqual(len(engine.admission), 1 if room_wait else 2)
                 self.assertEqual(len(engine.admission.room), 3 if room_wait else 0)
                 engine.gen = 2
                 engine.slot_busy = [False, False]

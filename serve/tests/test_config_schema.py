@@ -104,6 +104,9 @@ class ConfigSchema(unittest.TestCase):
                 continue
             optional = flag_table.facts(entry).get("form") == "optional"
             switch = not flag_table.takes_value(entry)
+            if flag_table.facts(entry).get("form") == "two":
+                yield key, ["engine", "entry"], [[1, 2]]
+                continue
             values = flag_table.facts(entry).get("choices") or [v for v in VALUES if optional or isinstance(v, bool) == switch]
             yield key, ["entry"] if key == "adapter" else ["engine", "entry"], values
 

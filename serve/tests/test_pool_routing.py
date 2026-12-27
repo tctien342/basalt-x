@@ -73,8 +73,8 @@ class PoolRouting(Base):
             replica.engine.slot_view = lambda: None
         self.router.current = primary
         snap = self.router.metrics(primary, include_slots=True)
-        self.assertEqual(snap["live"]["slots"], {"total": 4, "active": 0, "queue_depth": 0})
-        self.assertEqual([r["slots"] for r in snap["replicas"]], [{"total": 2, "active": 0, "queue_depth": 0}] * 2)
+        self.assertEqual(snap["live"]["slots"], {"total": 4, "active": 0, "queue_depth": 0, "system": 0})
+        self.assertEqual([r["slots"] for r in snap["replicas"]], [{"total": 2, "active": 0, "queue_depth": 0, "system": 0, "aside": 0}] * 2)
         self.assertEqual([r["id"] for r in snap["slots"]], [0, 1, 2, 3])
         self.assertEqual(self.get("/slots")[1], snap["slots"])
         self.assertEqual(self.get("/props?model=A")[1]["total_slots"], 4)
@@ -101,7 +101,7 @@ class PoolRouting(Base):
         status, metrics, _ = self.get("/metrics?model=A")
         self.assertEqual(status, 200)
         self.assertEqual([r["gpu"] for r in metrics["replicas"]], [0, 1])
-        self.assertEqual(metrics["live"]["slots"], {"total": 2, "active": 2, "queue_depth": 0})
+        self.assertEqual(metrics["live"]["slots"], {"total": 2, "active": 2, "queue_depth": 0, "system": 0})
         self.assertEqual([r["slots"]["active"] for r in metrics["replicas"]], [1, 1])
         other = self.chat_later("B", replies, "other")
         self.wait_until(lambda: self.queued() == ["B"])

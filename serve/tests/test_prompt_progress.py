@@ -206,7 +206,7 @@ class EngineLines(unittest.TestCase):
                 eng._note_live("PL 1 4 10 100.0")
                 seen = []
 
-                def hold(ids, embeddings, expected_gen=None):
+                def hold(ids, embeddings, mark=None, expected_gen=None):
                     self.assertEqual(expected_gen, eng.gen)
                     seen.append(("hold", eng.progress, eng.prefill_tok_s_mean))
                     eng._note_live("PL 2 4 20 100.0")  # the previous reader advances before admission
@@ -244,7 +244,7 @@ class EngineLines(unittest.TestCase):
         svc = Service(eng, ByteTokenizer(), ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
         held = []
 
-        def hold(ids, embeddings, expected_gen=None):
+        def hold(ids, embeddings, mark=None, expected_gen=None):
             self.assertEqual(expected_gen, eng.gen)
             row = svc.slot_table()[0][0]
             held.append((row["state"], row["prompt_tokens"], row["prefill_done"], svc._prefill_tok_s_mean()))
@@ -288,7 +288,7 @@ class EngineLines(unittest.TestCase):
         seen_expected = []
         real_hold = eng._hold_prompt
 
-        def hold(ids, embeddings, expected_gen=None):
+        def hold(ids, embeddings, mark=None, expected_gen=None):
             seen_expected.append(expected_gen)
             return real_hold(ids, embeddings, expected_gen=expected_gen)
 

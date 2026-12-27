@@ -60,7 +60,7 @@ class TestServicePromptPrefixRouting(unittest.TestCase):
 
     def test_image_requests_use_prefix_cache_for_exact_hit_and_append(self):
         svc, tok = self._make_service(Mistral5(), Mistral5Template())
-        svc._encode_media = lambda media, images, videos, image_access: ([12] * len(images), 0.1)
+        svc._encode_media = lambda media, images, videos, image_access, **kw: ([12] * len(images), 0.1)
 
         turn1 = [
             {"role": "system", "content": "You are helpful."},
@@ -109,7 +109,7 @@ class TestServicePromptPrefixRouting(unittest.TestCase):
         svc, _tok = self._make_service(Qwen4(), Qwen4Template())
         svc._check_videos = lambda videos: None
         svc._video_state_check = lambda: None
-        svc._encode_media = lambda media, images, videos, image_access: (
+        svc._encode_media = lambda media, images, videos, image_access, **kw: (
             [SimpleNamespace(times=[0.0], rows=4)] * len(videos),
             0.1,
         )
