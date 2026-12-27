@@ -29,7 +29,7 @@ from serve.engine.flags import flag_value
 
 # What a model's port lacks of what the console offers, by architecture, in the page's words; an architecture not named lacks nothing.
 _NOT_PORTED = ("Changing LoRAs while it runs", "Knowledge packs", "Search by meaning in notes and knowledge", "Thinking templates",
-               "Training", "Profile view", "Looped model")
+               "Training", "Profile view", "Looped model", "Context milestones")
 LACKS = {"mistral5": (*_NOT_PORTED, "Expert lists", "Quality modes", "2-bit copies of experts", "Fast restart", "Thinking off", "Video"),
          "museglimmer": (*_NOT_PORTED, "Thinking off")}
 CURRENT = None          # this process's ModelChoice, for `run`
