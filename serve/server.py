@@ -13,6 +13,7 @@ context are rejected with a 400, never truncated.
 from __future__ import annotations
 
 import faulthandler
+import functools
 import json
 import math
 import os
@@ -368,9 +369,16 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
 
 def model_geometry(a):
     """The model's geometry for the adapter and loop conversions: its pack's meta."""
+    file = os.stat(a.model)
+    return geometry_of(a.model, file.st_size, file.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=8)
+def geometry_of(path: str, size: int, mtime_ns: int):
+    """The geometry in the pack `path` as it is now: a start asks several times, and the meta is megabytes of JSON."""
     from serve.engine import lora
     from serve.engine.modelfile import ModelFile
-    return lora.Geometry.from_meta(json.loads(ModelFile(a.model).read("meta")))
+    return lora.Geometry.from_meta(json.loads(ModelFile(path).read("meta")))
 
 
 def loop_words(a, cfg: dict) -> None:
@@ -1121,7 +1129,7 @@ def main() -> int:
         is named and left out; the others serve."""
         refused = (lambda path, group: flag_refused(engine_bin, path, group)) if engine_bin else None
         try:
-            checked = model_settings(ap, sys.argv[1:], refused, lambda path, words: flags_taken(engine_bin, path, words))
+            checked = model_settings(ap, sys.argv[1:], refused, lambda path, words: True)
         except ValueError as e:
             return give_up(f"--config: {e}")
         try:
@@ -1129,6 +1137,10 @@ def main() -> int:
         except ValueError as e:
             return give_up(str(e))
         plans = parallel_map(lambda m: plan_of(m[0], m[2], m[3]), checked)
+        if engine_bin and any(p is None or isinstance(p, ValueError) for p in plans):
+            # a plan says that its model has every flag; without one, ask which flags a model does not have
+            checked = model_settings(ap, sys.argv[1:], refused, lambda path, words: flags_taken(engine_bin, path, words))
+            plans = parallel_map(lambda m: plan_of(m[0], m[2], m[3]), checked)
         cfgs: list[dict | None] = []
         for i, ((m, used, file_engine, cli_engine), plan) in enumerate(zip(checked, plans)):
             try:
