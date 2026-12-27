@@ -22,6 +22,19 @@ inline bool prompt_peer_resident(int64_t gpu_slots, int64_t experts, int peer_ho
            (int64_t) peer_homes * 100 >= (int64_t) layer_experts * kPromptPeerMinHomesPercent;
 }
 
+/// Beside a peer that holds fewer the windows go as far where a chunk's copies in take at least this long, about what
+/// kPromptChunkFromPeer rows take as windows (two cards on PCIe 3.0 x8: 6.2 s a chunk, 2.7 s for 770 rows as windows).
+inline constexpr double kPromptSlowSweepMs = 3500;
+inline bool prompt_sweep_slow(uint64_t ram_bytes, double ram_gbps, uint64_t peer_bytes, double peer_gbps) {
+    return ram_gbps > 0 && peer_gbps > 0 && ((double) ram_bytes / ram_gbps + (double) peer_bytes / peer_gbps) / 1e6 >= kPromptSlowSweepMs;
+}
+
+/// Whether a peer's experts are copied card to card: not where that is slower than through page-locked host memory, as between
+/// cards on two CPU sockets. A tenth is noise; a speed that was not measured (0) decides nothing.
+inline bool peer_direct_pays(double direct_gbps, double host_gbps) {
+    return direct_gbps <= 0 || host_gbps <= 0 || direct_gbps >= 0.9 * host_gbps;
+}
+
 /// `tensor_resident`: a tensor pair with every expert on its cards, which reads in chunks from two windows on.
 inline int prompt_chunk_from(bool tensor_resident, bool peer_windows, int window_rows) {
     if (tensor_resident) return 2 * window_rows;
