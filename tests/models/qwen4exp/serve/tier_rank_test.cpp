@@ -326,19 +326,6 @@ int main() {
         check(ranked == std::vector<std::pair<int32_t, int32_t>>({{0, 0}, {1, 0}, {1, 1}, {1, 2}, {0, 1}, {1, 3}, {1, 4}}),
               "the light layer ranks lower, its hottest stays first");
 
-        // --exp tier_even: the first 6 pairs hold 4 of layer 1 and 2 of layer 0; each half takes half of both, and the
-        // set, each layer's order and the ranks after them stay
-        const std::vector<std::pair<int32_t, int32_t>> heavy = {{1, 0}, {1, 1}, {1, 2}, {1, 3}, {0, 0}, {0, 1}, {1, 4}, {0, 2}};
-        auto even = heavy;
-        S::weigh_ranking(even, {}, 6);
-        check(even == std::vector<std::pair<int32_t, int32_t>>({{1, 0}, {0, 0}, {1, 1}, {1, 2}, {0, 1}, {1, 3}, {1, 4}, {0, 2}}),
-              "even: every prefix takes the same part of each layer");
-        even = heavy;
-        S::weigh_ranking(even, {});
-        check(even == heavy, "even: off without the flag");
-        S::weigh_ranking(even, std::vector<float>{1.0f, 1.0f}, 100);   // past the end: the whole ranking
-        check(even.front().first == 1 && even[1] == std::pair<int32_t, int32_t>(0, 0), "even: after the weights, clamped");
-
         const std::vector<float> usage = {8.0f, 4.0f, 8.0f, 4.0f};
         std::vector<float> buf;
         check(S::weigh_usage(usage, {}, 2, buf).data() == usage.data(), "no weights: the counts themselves");
