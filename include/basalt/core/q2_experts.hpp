@@ -32,9 +32,8 @@ class ExpertSource;
 
 class Q2Experts {
 public:
-    static constexpr int kRoundWindows = 64;      ///< windows between two rounds of the loader once the places are full
-    static constexpr int kRoundLoads = 256;       ///< the most copies such a round replaces: at 32 a new subject's experts took minutes to come
-    static constexpr int kFillLoads = 256;        ///< ... and the most a round brings into free places
+    static constexpr int kRoundWindows = 4;       ///< the least windows between two rounds of the loader; one waits for the round before it
+    static constexpr int kRoundLoads = 256;       ///< the most copies a round brings: the cards swap about a hundred experts a window, and what leaves them is missed next (up to 2 GB/s from the file)
     static constexpr double kMargin = 1.2;        ///< a copy leaves for one that is worth this much more
     static constexpr double kHalfWindows = 4096;  ///< the windows with a want after which one counts half: those of replies that take no copies do not age it
     static constexpr int64_t kPart = 64;          ///< the places whose memory comes, goes and is page-locked at once: whole pages for any place of a multiple of 64 bytes, so no copy lies in two parts

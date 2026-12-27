@@ -184,7 +184,7 @@ void ranking(Pack& pack, const std::string& file) {
     check(r.until([&] { return r.held() == 64; }, true) && held(1) == 64, "copies that save three times the time stand before ones wanted twice as often");
     for (int i = 0; i < 5 * (int) Q2Experts::kHalfWindows; ++i) r.window();
     want(2, 5);
-    for (int i = 0; i < 40 * Q2Experts::kRoundWindows; ++i) { r.window(); if (i % 16 == 0) std::this_thread::sleep_for(std::chrono::microseconds(300)); }
+    for (int i = 0; i < 2560; ++i) { r.window(); if (i % 16 == 0) std::this_thread::sleep_for(std::chrono::microseconds(300)); }
     check(held(1) == 64 && r.right(*r.q) == 64, "windows that ask for no copy do not age the wants");
     want(2, 10);
     check(r.until([&] { return held(2) == 64; }, true) && r.right(*r.q) == 64, "what is worth more takes their places");

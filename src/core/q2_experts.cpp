@@ -318,7 +318,7 @@ void Q2Experts::move_down() {
         if (s < target_) out.push_back({k < 0 ? -1.0 : worth(k), (int32_t) s});
         else if (k >= 0) in.push_back({worth(k), (int32_t) s});
     }
-    const size_t n = std::min({(size_t) kFillLoads, in.size(), out.size()});
+    const size_t n = std::min({(size_t) kRoundLoads, in.size(), out.size()});
     std::partial_sort(in.begin(), in.begin() + (std::ptrdiff_t) n, in.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     std::partial_sort(out.begin(), out.begin() + (std::ptrdiff_t) n, out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<Load> moves;
@@ -353,7 +353,7 @@ bool Q2Experts::settle() {
     room_.store((uint64_t) n_slots_, std::memory_order_relaxed);
     if (free_.empty()) first_.clear();
     std::vector<Load> loads;
-    while (!first_.empty() && !free_.empty() && loads.size() < (size_t) kFillLoads) {
+    while (!first_.empty() && !free_.empty() && loads.size() < (size_t) kRoundLoads) {
         const int32_t k = first_.back();
         first_.pop_back();
         if (map_[(size_t) k] >= 0) continue;
@@ -519,8 +519,8 @@ void Q2Experts::window(const std::function<bool(int64_t, int64_t)>& on_card) {
     if (std::exchange(asked_, false) || !handed.empty()) unit_ *= std::exp2(1.0 / kHalfWindows);
     if (unit_ > 1e9) { for (double& h : heat_) h /= unit_; unit_ = 1; }
     ++windows_;
-    if (n_slots_ == 0 || state_.load(std::memory_order_relaxed) != kIdle || windows_ % (free_.empty() ? kRoundWindows : kRoundWindows / 8) != 0) return;
-    const size_t most = free_.empty() ? kRoundLoads : std::min<size_t>(kFillLoads, free_.size());
+    if (n_slots_ == 0 || state_.load(std::memory_order_relaxed) != kIdle || windows_ % kRoundWindows != 0) return;
+    const size_t most = free_.empty() ? (size_t) kRoundLoads : std::min<size_t>(kRoundLoads, free_.size());
     std::vector<std::pair<double, int32_t>> in;
     for (size_t k = 0; k < heat_.size(); ++k)
         if (heat_[k] > 0 && map_[k] < 0 && !on_card((int64_t) k / n_expert_, (int64_t) k % n_expert_)) in.push_back({worth((int32_t) k), (int32_t) k});
