@@ -456,10 +456,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             ++d.multi_entries;
         }
     const auto c3 = std::chrono::steady_clock::now();
-    // The pool takes at most kMaxSplitMulti jobs a batch.  A decode window's rows laid out over two nodes
+    // The pool takes at most kMaxSplitMulti jobs a batch.  A window's rows (a reply's, a short prompt's) laid out over two nodes
     // (--cpu-node-share) run as a start/finish pair: only the pair has a task list per node, from which a thread takes
     // the rows of its own node first; run_split_multi_native hands any row to any thread.
-    const bool by_node = !d.prompt && d.pool->groups() > 0;
+    const bool by_node = d.pool->groups() > 0;
     ExpertPool::AfterDown adapt;
     if (d.row_adapter != nullptr)
         adapt = [&](const ExpertJobMulti& job, int t, const float* h) {
