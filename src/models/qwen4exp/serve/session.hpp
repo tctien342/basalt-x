@@ -245,6 +245,8 @@ private:
     void set_experts_kept(const ExpertsKept& kept) override;
     bool can_choose_experts(const ExpertsKept& kept) const override;
     bool experts_step(int64_t pos, ExpertsNow& now) override;
+    /// Lets the cards' swaps begin with the experts this reply is expected to pick; -> how many of `table` (empty: of all) no card holds now.
+    int64_t expect_experts(const std::vector<uint8_t>& table, const std::vector<float>& share, float picks);
     bool can_adapt_k(int ceiling) const override;
     void set_adapt_k(int ceiling) override;
     bool has_q2_misses() const override { return e_.q2_.started(); }

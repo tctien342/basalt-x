@@ -126,6 +126,11 @@ std::vector<uint8_t> ExpertKeep::choose(int keep, int k, std::vector<float>* sco
     return out;
 }
 
+void expect_usage(std::vector<float>& usage, const std::vector<uint8_t>& table, const std::vector<float>& share, float picks) {
+    if (usage.size() != share.size() || (!table.empty() && table.size() != share.size())) return;
+    for (size_t i = 0; i < usage.size(); ++i) usage[i] = table.empty() || table[i] ? std::max(usage[i], picks * share[i]) : 0.0f;
+}
+
 void ExpertList::begin(std::vector<uint8_t> table, std::vector<float> score, int64_t layers, int64_t experts, int least, int most) {
     layers_ = layers; experts_ = experts; least_ = least; most_ = (int) std::min<int64_t>(most, experts);
     table_ = std::move(table);

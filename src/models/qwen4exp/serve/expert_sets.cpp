@@ -129,10 +129,12 @@ bool Session::experts_step(int64_t pos, ExpertsNow& now) {
     }
     if (pos - looked_ < ExpertList::kLook) return false;
     if (list_.on()) {
-        if (!basalt::kernels::expert_set_counts(place, &asked_, err) || (list_.look(asked_, (float) (pos - looked_)) &&
-             !basalt::kernels::expert_set_put(place, list_.table().data(), e_.g.n_layers, e_.g.n_expert, err))) {
+        const bool counted = basalt::kernels::expert_set_counts(place, &asked_, err), moved = counted && list_.look(asked_, (float) (pos - looked_));
+        if (!counted || (moved && !basalt::kernels::expert_set_put(place, list_.table().data(), e_.g.n_layers, e_.g.n_expert, err))) {
             basalt::log::warn("basalt serve", "slot %d: its list of experts stays as it is: %s", b_, err.c_str());
             list_.end();
+        } else if (moved && e_.preload_list_ > 0) {   // (what the last tokens asked for, sums to 1 a token and layer)
+            (void) expect_experts(list_.table(), asked_, (float) (e_.preload_list_ * e_.g.n_expert_used) / (float) (pos - looked_));
         }
     }
     looked_ = pos;
@@ -140,6 +142,15 @@ bool Session::experts_step(int64_t pos, ExpertsNow& now) {
     if (trims) basalt::kernels::route_trim_counts(b_, picks, rows);
     now.k = rows > 0 ? (float) ((double) picks / (double) rows) : 0.0f;
     return true;
+}
+
+int64_t Session::expect_experts(const std::vector<uint8_t>& table, const std::vector<float>& share, float picks) {
+    if (e_.slots_running_ > 1 || e_.drive.d.usage.empty() || e_.host_res.size() != share.size()) return -1;
+    int64_t away = 0;
+    for (size_t i = 0; i < share.size(); ++i)
+        away += (table.empty() || table[i]) && e_.host_res[i] < 0 && !(e_.peer.valid() && e_.peer.has((int64_t) i / e_.g.n_expert, (int64_t) i % e_.g.n_expert));
+    expect_usage(e_.drive.d.usage, table, share, picks);
+    return away;
 }
 
 void Session::count_prompt_windows(bool begin, int64_t rows) {
@@ -190,7 +201,15 @@ void Session::choose_experts(const int32_t* ids, int64_t n, int64_t turn) {
     turn_hist_.clear();
     turn_hist_tokens_ = 0;
     const int keep = kept_ask_.keep;
-    if (keep == 0) return;
+    if (keep == 0) {
+        if (e_.preload_all_ > 0 && e_.slots_running_ <= 1 && e_.keep_.enough(n)) {
+            std::vector<float> share;
+            (void) e_.keep_.choose((int) e_.g.n_expert, (int) e_.g.n_expert_used, &share);
+            const int64_t away = expect_experts({}, share, (float) (e_.preload_all_ * e_.g.n_expert_used));
+            basalt::log::info("basalt serve", "slot %d: its experts are fetched ahead, %lld are on no card (%.1f ms)", b_, (long long) away, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        return;
+    }
     reply_kept_ = (float) e_.g.n_expert;
     looked_ = -1;
     if (!e_.keep_.enough(n)) {   // a list from nothing is the prior's, one from the template's end is that end's: neither suits the prompt
@@ -200,7 +219,7 @@ void Session::choose_experts(const int32_t* ids, int64_t n, int64_t turn) {
         return;
     }
     std::vector<float> scores;
-    std::vector<uint8_t> table = e_.keep_.choose(keep, (int) e_.g.n_expert_used, kept_ask_.moves() ? &scores : nullptr);
+    std::vector<uint8_t> table = e_.keep_.choose(keep, (int) e_.g.n_expert_used, &scores);
     const int place = basalt::kernels::kExpertSets + 1 + b_;
     std::string err;
     if (!basalt::kernels::expert_set_put(place, table.data(), e_.g.n_layers, e_.g.n_expert, err)) {
@@ -209,10 +228,11 @@ void Session::choose_experts(const int32_t* ids, int64_t n, int64_t turn) {
     }
     use_expert_place(place);
     reply_kept_ = (float) keep;
+    const int64_t away = e_.preload_list_ > 0 ? expect_experts(table, scores, (float) (e_.preload_list_ * e_.g.n_expert_used)) : -1;
     if (kept_ask_.moves()) list_.begin(std::move(table), std::move(scores), e_.g.n_layers, e_.g.n_expert, kept_ask_.least, kept_ask_.most);
-    basalt::log::info("basalt serve", "slot %d: %d experts a layer chosen from %lld prompt tokens (%lld in the last user turn) in %.1f ms", b_, keep, (long long) e_.keep_.tokens(),
+    basalt::log::info("basalt serve", "slot %d: %d experts a layer chosen from %lld prompt tokens (%lld in the last user turn) in %.1f ms, %lld of them on no card and fetched ahead (-1: not counted)", b_, keep, (long long) e_.keep_.tokens(),
                       (long long) e_.keep_.turn_tokens(),
-                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), (long long) away);
 }
 
 bool Session::has_expert_set(uint64_t digest) const { return e_.expert_sets_.find(digest) >= 0; }

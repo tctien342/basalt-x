@@ -52,6 +52,11 @@ private:
     std::deque<Note> notes_;         // the newest first
 };
 
+/// The usage counts that the cards' swaps follow, set ahead of a reply: `share`: of a layer's picks, the part each expert is expected to get;
+/// `picks`: how many picks of a layer to count ahead. An expert the reply cannot pick (`table` 0; empty: it picks among all) counts nothing
+/// and gives its place first. Never lowers what an expert that stays was used.
+void expect_usage(std::vector<float>& usage, const std::vector<uint8_t>& table, const std::vector<float>& share, float picks);
+
 /// A reply's experts while it writes (tools/keep/adaptive_shrink.py): each layer looks at what the last tokens would have picked among all experts.
 /// Under kLimit of their weight in the list: kStep more, first those asked for and missed, then by the prompt's score. Else the kStep used least
 /// lately go, if the rest still covers kLimit + kSlack of what was used lately.

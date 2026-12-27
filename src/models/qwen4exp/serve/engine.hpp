@@ -1054,6 +1054,7 @@ private:
     void pw_run_done();
     void pw_emit(Clock::time_point now, const PwSnap& s1);
     struct DispSnap { double wait = 0, pool = 0, host = 0, plan = 0, actq = 0, jobs = 0, run = 0; int64_t misses = 0, entries = 0, hits = 0, pcie = 0, peer = 0; } bt_ds{};   ///< the dispatch counters at the last window report
+    int preload_list_ = 64, preload_all_ = 0;   ///< tokens of expected use that bring a lone reply's experts to the cards ahead: with a chosen list, with all experts
     int slots_running_ = 1;            ///< the slots of the last round
 
     // ---- the knowledge packs (ple_packs.cpp); engine thread

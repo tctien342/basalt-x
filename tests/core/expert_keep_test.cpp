@@ -172,6 +172,17 @@ int main() {
         check(l.mean() == 192, "never over the most");
         check(!l.look(std::vector<float>(256), 16), "nothing counted changes nothing");
     }
+    {   // the counts ahead of a reply
+        using basalt::models::qwen4exp::serve::expect_usage;
+        std::vector<float> u{5, 1, 9, 0};
+        expect_usage(u, {1, 1, 0, 1}, {0.01f, 0.2f, 0.5f, 0.29f}, 100);
+        check(u[0] == 5 && std::abs(u[1] - 20) < 1e-4f && u[2] == 0 && std::abs(u[3] - 29) < 1e-4f, "a list's experts count as expected, the others nothing");
+        u = {5, 1, 9, 0};
+        expect_usage(u, {}, {0.01f, 0.2f, 0.5f, 0.29f}, 10);
+        check(u[0] == 5 && u[2] == 9 && std::abs(u[3] - 2.9f) < 1e-4f, "without a list none is put back");
+        expect_usage(u, {1}, {0.1f, 0.2f, 0.3f, 0.4f}, 10);
+        check(u[0] == 5, "a table of another size changes nothing");
+    }
     std::printf("expert_keep_test: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 }
