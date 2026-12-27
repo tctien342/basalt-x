@@ -45,6 +45,7 @@ class EngineSolo:
 
     def _generate_once(self, ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session, stamps=None, *,
                        ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False, background=None):
+        run = self._run
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
         if ucen and (not self.ucen_artifact or self.info.get("ucen") != 1):
@@ -85,7 +86,8 @@ class EngineSolo:
         else:
             head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
             payload = f"{head} {','.join(str(int(t)) for t in ids)}\n"
-        proc, wlock = self.proc, self._wlock()
+        # A generator can be resumed or closed after restart. Keep both directions on its original child.
+        proc, wlock, lines = run.proc, run.wlock, run.lines
         try:
             with wlock:
                 proc.stdin.write(payload)
@@ -100,10 +102,13 @@ class EngineSolo:
         soft_sent = False
         lp = None                                         # the P line of the next T line (logprobs)
         self._note_dispatch("GEN", None)                  # GEN, GENI and GENT are all unnumbered
-        detach_cancel = _attach_wake(cancel, self.lines)
-        detach_stop = _attach_wake(stop_soon, self.lines)
+        detach_cancel = _attach_wake(cancel, lines)
+        detach_stop = _attach_wake(stop_soon, lines)
         try:
             while True:
+                if self._run is not run:
+                    done = True
+                    raise EngineDied("the engine restarted during the request")
                 if not soft_sent and stop_soon is not None and stop_soon.is_set():
                     if not self.can_stop:
                         return                            # an engine that cannot stop early: STOP and drain below
@@ -123,9 +128,9 @@ class EngineSolo:
                         done = True                       # nothing is listening: no STOP, no drain
                         raise self._silent(f"the engine said nothing for "
                                            f"{time.monotonic() - clock.progress_at:.0f} s during "
-                                           "the request")
+                                           "the request", run)
                 try:
-                    line = self.lines.get(timeout=min(wait, 0.5))     # polls plain Event; WakeEvent wakes at once
+                    line = lines.get(timeout=min(wait, 0.5))     # polls plain Event; WakeEvent wakes at once
                 except queue.Empty:
                     if cancel.is_set():
                         return
@@ -191,7 +196,7 @@ class EngineSolo:
             self._forget_dispatch()
             detach_cancel()
             detach_stop()
-            if not done:                                  # consumer left early: STOP and drain to DONE
+            if not done and self._run is run:             # consumer left early: STOP and drain to DONE
                 if self.can_stop:
                     try:
                         with wlock:
@@ -208,10 +213,10 @@ class EngineSolo:
                     try:
                         if left is not None and left <= 0:
                             raise queue.Empty
-                        line = self.lines.get(timeout=left)
+                        line = lines.get(timeout=left)
                     except queue.Empty:
                         raise self._silent("the engine did not finish the request after it was stopped (STOP) "
-                                           f"within {drain_allow:.0f} s") from None
+                                           f"within {drain_allow:.0f} s", run) from None
                     if line is _WAKE:
                         continue
                     if line is None or line.startswith("ERR"):

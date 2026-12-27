@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -362,7 +363,11 @@ std::string module_path() {
 }
 
 std::string temp_dir() {
-    return "/tmp";
+    // $TMPDIR when it names an absolute path, as GetTempPathW follows TMP and TEMP on Windows; else /tmp
+    const char* env = std::getenv("TMPDIR");
+    std::string dir = env != nullptr && env[0] == '/' ? env : "/tmp";
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    return dir;
 }
 
 int64_t pread(int fd, void* dst, size_t n, uint64_t off) {

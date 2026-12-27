@@ -54,4 +54,5 @@ void device(const TestFile& f);
 void copies_beside(const TestFile& f);
 void cards_first(const TestFile& f);
 void pinned_fallback(const TestFile& f);
+void preallocated_staging(const TestFile& f);
 }  // namespace loader_test

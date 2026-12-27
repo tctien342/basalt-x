@@ -107,7 +107,7 @@ class RestartRaces(unittest.TestCase):
         # force first pick_slot to wait once (releasing ctl -> holding=False), then pick slot 0 on gen 1
         picks = [None, 0, 1]
 
-        def fake_pick(meet, size, session=None, pin_session=False, turns=(), affinity=None):
+        def fake_pick(meet, size, session=None, pin_session=False, turns=(), prefer=None, affinity=None):
             if picks:
                 val = picks.pop(0)
                 if val is None:

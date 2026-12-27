@@ -69,15 +69,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         logprobs also gets ("logprobs", (channel, entry, index)) for each generated token ahead of the events of its
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
         (serve/api/logprobs.py). A reply that a thinking template leads also gets ("steer", mark) (ThinkingSteer.events), a mark with text
-        ahead of the reasoning event that is that text.
-        # A request that runs its thinking at its own temperature needs the tag that ends it: the engine reads the
-        # reply's picks, so the serve sends the token id, or the ordinary tokens that spell it.
-        if sampling is not None and sampling.get("thinking_temperature") is not None:
-            sampling = dict(sampling)
-            sampling.setdefault("think_close", self.think_close_id())
-            seq = self.think_close_seq()
-            if 1 < len(seq) <= 4:
-                sampling.setdefault("think_close_seq", ",".join(str(i) for i in seq))"""
+        ahead of the reasoning event that is that text."""
         if live is not None:
             live.thinking = bool(thinking)
         spec = (sampling or {}).get(GRAMMAR_KEY)
@@ -125,6 +117,17 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         if sampling and any(k in sampling for k in ("_loop_guard_wire", "_think_wide", "_think_hold", "_quality_call")):
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide", "_think_hold", "_quality_call")}
         sampling = expert_modes.with_digest(sampling)
+        # A request that runs its thinking at its own temperature needs the tag that ends it: the engine reads the
+        # reply's picks, so the serve sends the token id, or the ordinary tokens that spell it. Apply the model and
+        # launch defaults first so they get the same IDs as an explicit request.
+        if thinking and sampling is not None and sampling.get("thinking_temperature") is not None:
+            sampling = dict(sampling)
+            if sampling.get("think_close") is None:
+                sampling["think_close"] = self.think_close_id()
+            if sampling.get("think_close_seq") is None:
+                seq = self.think_close_seq()
+                if 1 < len(seq) <= 4:
+                    sampling["think_close_seq"] = ",".join(str(i) for i in seq)
         prepared["expert_mode"] = (sampling or {}).get("expert_mode")
         prepared["adaptive_k"] = (sampling or {}).get("adaptive_k") or None
         hold_ids = None             # the engine ends a pass at a paragraph's end until one of these tokens comes
@@ -135,7 +138,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         call_close = self.tok.encode("</tool_call>", parse_special=True)
         # a faster mode leaves nothing out inside a tool call: the engine is told the tokens around one
         quality_call = (call_open[0], call_close[0]) if prepared["quality_mode"] not in (None, "quality") and len(call_open) == len(call_close) == 1 else None
-        parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
+        parser = self.dialect.parser_for_prompt(ids, self.tok, thinking, tools, stream_tools=stream_tools, grammar=spec)
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
         note_store = self.note_store() if prepared.get("mini_notes") else None
@@ -341,7 +344,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             budget = min(budget, max(thought + 1, share))
                         cap = max_new - n
                         may_think = parser.state == "reasoning" or (
-                            self.dialect.thinks_in_blocks and parser.state == "between" and thought == 0 and not answered)
+                            thinking and parser.state == "between" and thought == 0 and not answered)
                         capped = bool(budget) and may_think and budget - thought < cap
                         if capped:
                             cap = max(1, budget - thought)
@@ -355,9 +358,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             more = {**more, "stamps": stamps}
                         if background is not None and background.holdable():
                             more = {**more, "background": background}
-                        in_thinking = parser.state == "reasoning" or (
-                            self.dialect.thinks_in_blocks and parser.state == "between" and thought == 0 and not answered)
-                        pass_sampling, phase_thinking = phase_sampling(sampling, thinking, in_thinking)
+                        pass_sampling, phase_thinking = phase_sampling(sampling, thinking, may_think)
                         phase_stopped = False
                         if isinstance(ids, PromptText) and ids.clip and not isinstance(prompt, PromptText):
                             pass_sampling = {**(pass_sampling or {}), CLIP_KEY: True}

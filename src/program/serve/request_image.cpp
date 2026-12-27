@@ -29,6 +29,7 @@ Flow Request::begin_quality_gate(const std::string& base, const std::string& out
 }
 
 Flow Request::prepare_prompt() {
+    runtime_.admit_backed = 0;   // zero first: a missed record refuses every respell instead of trusting the last request's
     if (const Flow flow = prepare_image(); flow != Flow::proceed) return flow;
     // the request's own context: max_context capped by ITS rope profile. A slot's slot_context() follows the profile of the
     // conversation the slot last ran (the request's is set only later, in restore), so it must not decide admission.

@@ -21,7 +21,7 @@ TEMPLATE = ROOT / "serve/chat_template.jinja"
 # The notes page's own routes (serve/notes_api.py, /notes/dream) are the web UI's, kept out of the document like /api/monitor.
 COVERED = (set(POST_ONLY_PATHS) - notes_api.POST - {"/notes/dream"}) | {
     "/v1/models", "/v1/models/{model}", "/health", "/metrics", "/props", "/slots", "/status", "/v1/status",
-    "/v1/load", "/v1/unload", "/sleep", "/wake", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/answer_now",
+    "/v1/load", "/v1/unload", "/sleep", "/wake", "/pause", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/answer_now",
     "/apply-template", "/v1/systemone", "/v1beta/decisions",
     "/v1/thinking/templates", "/v1/thinking/pick", "/v1/thinking/templates/{name}", "/v1/knowledge/search", "/v1/knowledge/passage", "/v1/tools", "/v1/tools/{name}", "/v1/tools/{name}/history", "/v1/tools/{name}/restore", "/v1/tools/{name}/state", "/v1/tools/try", "/v1/tools/runs",
 }

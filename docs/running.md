@@ -64,8 +64,8 @@ park the same conversation again. On displacement the RAM cache can reuse an ima
 images and checkpoints. It becomes the newest park; restoring it uses the older capture's running state, which need
 not be bitwise identical to the outgoing state.
 
-The engine tokenizes every prompt and matches it against what each slot holds. A reply the client sends back unchanged continues the
-slot's own tokens even when the model wrote it in other pieces than the tokenizer cuts the same bytes into (not with images).
+The engine tokenizes every prompt and matches it against what each slot holds, its checkpoints and the parked conversations. A reply
+the client sends back unchanged continues them even when the model wrote it in other pieces than the tokenizer cuts (not with images).
 
 ### Session affinity
 
@@ -130,7 +130,11 @@ The engine's own `basalt ...` lines go to `~/.cache/basalt/<id>/engine.log`, one
 taken from the file); `[server] engine log: PATH` names it at start. A log of 10 MiB or more moves to `engine.log.1` at the
 next start. Each line starts with the local time the server received it, `MM-DD HH:MM:SS`. When RAM admission closes, the engine says so once
 at warn level with the free RAM, the amount it needed and which tier closed, and again when it opens, with the count of refusals; the
-stats page and `/metrics` (`basalt_conversation_parking_refused_total`) carry the count since startup. An engine that dies of a fault or an unhandled exception writes a `basalt crash: error: ...` line (the fault, the stage
+stats page and `/metrics` (`basalt_conversation_parking_refused_total`) carry the count since startup, and
+`basalt_conversation_parking_decisions_total{decision=...}` names which gate turned each park away, in the words the
+engine's own `CONV` line prints. `/metrics` also carries the page-lock: `basalt_conversation_cache_locked_bytes` what
+the tier holds locked now, and `basalt_conversation_cache_lock_skipped_bytes_total` what the cap or the OS left
+unlocked since startup - a park whose lock was refused still parked, only slower to bring back. An engine that dies of a fault or an unhandled exception writes a `basalt crash: error: ...` line (the fault, the stage
 it was in) and the server's warning quotes it with the exit status. The folder also holds the conversation
 cache. Nothing is unpacked from the model file: the server reads the tokenizer from its sections, and the engine and `basalt-vision`
 read the vision projector inside it.
@@ -421,12 +425,13 @@ then go through the split prompt path.
 With a peer tier (`gpu-mode peer`, experts kept in RAM, not `--peer-exclusive`) Qwen3.8-Flash-Next's in-engine encoder runs on the tier card instead and borrows the tier's last slots (`--exp vision_main=1`: on the main GPU as above).
 Hy4-flash reads images with `dynamic` only: its main-card expert slots go back for the request's pictures and fill again as after a
 prompt. Gemma 4
-reads images with `dynamic` only, from the room it keeps free beside its caches. Which
+reads images with `dynamic` only, from the room it keeps free beside its caches. Mistral 5 Nano reads images with `dynamic` only, from
+the expert copies it lends while a picture is encoded. Which
 images a request may name: [image sources](configuration/image-sources.md). An image may not sit in a system prompt.
 
 ## Video
 
-With image input on, Qwen4-35B-A3B, Qwen3.8-Flash-Next and Qwen3.8-27B read video (DeepSeek, Hy4-flash, Inkling 2 Mini, ERNIE-5.5-Flash and Gemma 4 do not). A user message names a video as it names an image, from
+With image input on, Qwen4-35B-A3B, Qwen3.8-Flash-Next and Qwen3.8-27B read video (DeepSeek, Hy4-flash, Inkling 2 Mini, ERNIE-5.5-Flash, Gemma 4 and Mistral 5 Nano do not). A user message names a video as it names an image, from
 the same [sources](configuration/image-sources.md):
 
 | API | Part |

@@ -89,7 +89,10 @@ model::KvFloorAt floor_at(const Options& o, const core::ModelGeometry& g, const 
     const bool stores = draft != nullptr && o.batch > 0;
     const auto drafter = [&o, draft, stores, want, gran](bool own, int64_t cells) -> uint64_t {
         if (draft == nullptr) return 0;
-        const auto store = [&](int64_t slot) { return core::MtpDrafter::store_floor_bytes(*draft, want, slot, o.spec, o.mtp_window, gran, cells); };
+        const auto store = [&](int64_t slot) {
+            return core::MtpDrafter::store_floor_bytes(*draft, want, slot, o.spec, o.mtp_window, gran, cells,
+                slot >= 0 && core::MtpDrafter::view_stores_possible(want, o.mtp_window, o.batch));
+        };
         if (stores) return store(want) + (own ? store(-1) : 0);
         return own ? core::MtpDrafter::working_floor_bytes(*draft, want, o.spec, o.mtp_window, gran, cells) : 0;
     };
@@ -170,7 +173,7 @@ uint64_t gdn_split_bound(const core::ModelGeometry& g, int nk0) {
 // and the mixer's as an upper bound; 0 when the geometry takes no mixer split.
 uint64_t peer_split_bound(const Options& o, const core::ModelGeometry& g, const core::NativeHead::Form& head,
                           int64_t n_vocab, int dev0, int dev1) {
-    if (dev1 < 0 || dev1 == dev0) return 0;
+    if (dev1 < 0 || dev1 == dev0 || !core::verify_detail::gdn_peer_supported(dev1)) return 0;
     const double bw0 = core::verify_detail::card_bandwidth(dev0), bw1 = core::verify_detail::card_bandwidth(dev1);
     const int nk0 = core::verify_detail::gdn_keep_heads(g, bw0, bw1);
     const int max_t = kernels::verify_window_rows(o.batch, o.spec);

@@ -8,11 +8,11 @@
 // the K/V in its files gives the same bytes through its sink as a whole read. A conversation written from its source a
 // buffer at a time (as from a session's device buffers) leaves the same files as the queued write of its image, and a
 // write that fails leaves the files and the index as they were; one the budget does not hold is refused or reported,
-// and the budget does not count what a read still holds open; one that fails before its entry is indexed leaves the
-// copy it would replace. A match reads the entry it matched or none, and one touched is evicted last. A read buffer
-// that could not be allocated is allocated again by the next read, and the conversation stays. A write asked from
-// within a write on the same thread is refused instead of waiting for itself. A conversation is met only by the ucen
-// table and adapter files it was computed with (content_cases).
+// and the budget counts what a read still holds open and what a write has queued; one that fails before its entry is
+// indexed leaves the copy it would replace. A match reads the entry it matched or none, and one touched is evicted
+// last. A read buffer that could not be allocated is allocated again by the next read, and the conversation stays. A
+// write asked from within a write on the same thread is refused instead of waiting for itself. A conversation is met
+// only by the ucen table and adapter files it was computed with (content_cases).
 #include "conversation_store_fixture.hpp"
 
 using namespace conversation_store_test;
@@ -350,6 +350,9 @@ int main() {
     written_within_budget(dir + "-budget", id);
     pinned_entries(dir + "-pinned", id);
     aged_entries(dir + "-aged", id);
+    queued_writes_count_against_budget(dir + "-queued-budget", id);
+    read_held_files_count_against_budget(dir + "-readheld-budget", id);
+    refusal_releases_after_lru_trim(dir + "-lru-trim", id);
     same_name_again(dir + "-again", id);
     interrupted_write(dir + "-interrupted", id);
     xxh64_and_parallel_hash_parity();

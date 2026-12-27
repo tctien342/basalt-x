@@ -322,6 +322,10 @@ def _schemas() -> dict:
             "name": {"type": "string", "description": "the saved tool whose state it starts with"},
             "kind": {"type": "string", "enum": ["sandbox", "system"]}, "code": {"type": "string"}, "params": {"type": "array", "items": _ref("ToolParam")},
             "args": {"type": "object"}, **_LIMITS}},
+        "PauseRequest": {"type": "object", "properties": {
+            "unload": {"type": "boolean",
+                       "description": "unload loaded models too. Retry if busy while a request runs or waits"}},
+            "additionalProperties": False},
         "Health": {"type": "object", "properties": {
             "status": {"type": "string"}, "model": {"type": "string"}, "max_context": {"type": "integer"},
             "images": {"type": "boolean"}, "api_key": {"type": "boolean"}, "loaded": {"type": "boolean"},
@@ -415,6 +419,10 @@ def _paths() -> dict:
         "/v1/unload": {"post": post("Control", "unloadModel", "unload a model", "ControlRequest")},
         "/sleep": {"post": post("Control", "sleep", "put the server or a model to sleep", "ControlRequest")},
         "/wake": {"post": post("Control", "wake", "wake the server or a model", "ControlRequest")},
+        "/pause": {"post": post("Control", "pause", "pause the server: new requests are refused with 503 and "
+                                                    "Retry-After until POST /wake", "PauseRequest",
+                                {"requestBody": {"required": False,
+                                                 "content": {"application/json": {"schema": _ref("PauseRequest")}}}})},
         "/v1/vram": {"post": post("Control", "setVramReserve", "resize the VRAM reserve", "ControlRequest")},
         "/v1/trace": {"post": post("Control", "traceDump", "write the flight recorder's dump", "ControlRequest")},
         "/v1/cache/clear": {"post": post("Control", "clearCache", "empty the conversation cache", "ControlRequest")},

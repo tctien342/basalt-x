@@ -143,13 +143,19 @@ int run(double node_share, bool whole = false) {
     // planned, the copy holds no pinned or locked page: it takes its RAM as the pass reads into it, and is pinned after
     LoadPlan reads;
     src.set_node_share(node_share);
-    require(src.plan_cache_complement(reads, cache, err, true, {}, whole ? 0 : -1, 0), err);
+    // Back one prompt-loan slot in RAM as well. Its separate file read must count even though the GPU copy is filled.
+    require(src.plan_cache_complement(reads, cache, err, true, {}, whole ? 0 : cache.slots() - 1, 0), err);
     if (node_share > 0 && src.row_nodes().empty()) {
         std::puts("the copy's rows cannot be placed on two nodes here: not run");
         return 0;
     }
     require((reads.lock_start() != nullptr) == (node_share > 0 && !src.complement_allocation_pinned()),
             "only a placed copy is registered beside its reads");
+    if (!whole) {
+        require(src.resident_lent_slots() == 1, "one prompt-loan slot is backed in RAM");
+        require(reads.counted() == (uint64_t) (layers * (experts - held) + 1) * blob,
+                "the bar counts every expert the complement reads, including the prompt-loan copy");
+    }
     if (node_share > 0) {   // a pass that fails while the copy is being registered: closing drops the registration
         FileExpertSource failed;
         require(failed.open(FileRange((dir.path / "experts.bin").string()), layers, experts, err), err);
@@ -245,8 +251,17 @@ int run(double node_share, bool whole = false) {
         const bool unpinned = src.unpin_complement(err);
         require(unpinned, "unpin: " + err);
         require(src.complement_unpinned(), "unpinned");
-        for (const auto& [l, e] : probe) require(!registered(src.blob(l, e)), "the copy is no longer registered");
+        for (const auto& [l, e] : probe) {
+            require(!registered(src.blob(l, e)) && !src.pinned(l, e) && src.device_alias(l, e) == nullptr,
+                    "the copy is no longer registered");
+            require(!src.repin_wait(src.blob(l, e), blob), "unstarted registration must not look ready");
+        }
+        require(src.pinned_bytes() == 0 && !src.pcie_layer(0), "the unpinned copy must not advertise PCIe access");
         if (cycle == 0) {   // a deep sleep that keeps the copy: locked meanwhile, the bytes as they were
+            src.repin_start(2);
+            require(src.unpin_complement(err), "unpin while registration is pending: " + err);
+            for (const auto& [l, e] : probe)
+                require(!registered(src.blob(l, e)), "the interrupted registration is released");
             require(src.keep_complement_pages() && !src.complement_released(), "the copy is kept");
             require(!src.keep_complement_pages(), "kept once");
             require(src.refill_complement(err) && src.locked_bytes() == 0, "the lock is gone: " + err);
