@@ -71,7 +71,7 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
         if (i == at.end() || *i != x.n || of[(size_t) (i - at.begin())] != x.hash) continue;
         // the last tokens of what a note knows are often read again (a conversation goes on from a stop in front of the template's end): few of them count twice then
         const int64_t twice = x.n - 1 - from;
-        if (twice <= 0 || tokens == 0 || x.before.tokens + x.in_turn.tokens >= kTwice * twice) { if (best == nullptr || x.n > best->n) best = &x; }
+        if (twice <= 0 || tokens == 0 || x.before.tokens + x.in_turn.tokens >= (x.n == n ? tokens : kTwice * twice)) { if (best == nullptr || x.n > best->n) best = &x; }
     }
     if (shared && best != nullptr && best->n != n) best = nullptr;   // (the rows behind it are in no count)
     Picks old_before, old_turn;

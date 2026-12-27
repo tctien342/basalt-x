@@ -182,6 +182,9 @@ int main() {
         const auto table = m.choose(12, K);
         m.add(ids.data(), 40, end, 10, {});
         check(m.tokens() == 39 && m.enough(40) && m.choose(12, K) == table, "the same prompt again gets the same list");
+        m.add(ids.data(), 12, Picks{counts(11), 11}, 2, {});
+        m.add(ids.data(), 12, end, 2, {});
+        check(m.tokens() == 11 && m.enough(12), "a short one too");
         m.add(ids.data(), 60, more, 45, {});
         check(m.tokens() == 39 + 26 && m.turn_tokens() == 26, "a longer one keeps what is known of its beginning");
         ids[5] = 7;
