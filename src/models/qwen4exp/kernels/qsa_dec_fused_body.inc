@@ -170,8 +170,8 @@ __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, co
 // norm weight (g) held in registers across the window's rows (it alone reads and writes that column); the stores and the
 // arithmetic are indexer_append_row's.
 template <bool TAB>
-__device__ __forceinline__ void indexer_append_reg(float incoming, int pos, float (&tl)[R - 1], float& dd, float g,
-                                                   float epsilon, float* tail, float* dead, float* pooled, int ps,
+__device__ __forceinline__ void indexer_append_reg(float incoming, int pos, float (&tl)[R - 1], uint16_t& dd, float g,
+                                                   float epsilon, float* tail, uint16_t* dead, uint16_t* pooled, int ps,
                                                    int32_t* block_pos, int max_cells, const RopeArgs& ra, float* values,
                                                    float* partials, int rope_off) {
     const int d = threadIdx.x;
@@ -193,9 +193,11 @@ __device__ __forceinline__ void indexer_append_reg(float incoming, int pos, floa
     float c = 0.0f, sn = 0.0f;
     if (d < ROT) {
         const int pair = d % (ROT / 2);
-        if (!(TAB && rope_tab_cs(ra.rt, pos == 0 ? 0 : mrope_pos(ra.mtab, rope_pos + rope_off, pair), pair, c, sn))) {
-            const float theta_extrap = (pos == 0 ? 0 : mrope_pos(ra.mtab, rope_pos + rope_off, pair)) * powf(ra.theta_scale, float(pair));
-            rope_scaled_angle(theta_extrap, ra.freq_scale, ra.corr_low, ra.corr_high, ra.ext_factor, ra.mscale, pair, c, sn);
+        int word = rope_pos + rope_off;   // the row's rotary word (its profile bit rides in the offset)
+        const RopeKernelArgs& k = ra.kp.pick(word);
+        if (!(TAB && rope_tab_cs(ra.rt, pos == 0 ? 0 : mrope_pos(ra.mtab, word, pair), pair, c, sn))) {
+            const float theta_extrap = (pos == 0 ? 0 : mrope_pos(ra.mtab, word, pair)) * powf(ra.theta_scale, float(pair));
+            rope_scaled_angle(theta_extrap, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, pair, c, sn);
         }
     }
     float mean = 0.0f;
@@ -223,10 +225,11 @@ __device__ __forceinline__ void indexer_append_reg(float incoming, int pos, floa
             const float a = values[pair], z = values[pair + ROT / 2];
             y = d < ROT / 2 ? a * c - z * sn : a * sn + z * c;
         }
-        pooled[std::size_t(b) * ps + d] = y;
+        const uint16_t yh = f16_from_f32(y);   // f16 bits, rounded once, as indexer_append_row
+        pooled[std::size_t(b) * ps + d] = yh;
         if (pos == 0) {
-            dead[d] = y;
-            dd = y;
+            dead[d] = yh;
+            dd = yh;
         } else {
             pooled[std::size_t(b + 1) * ps + d] = dd;
         }
@@ -257,7 +260,8 @@ __device__ __forceinline__ void indexer_rows_pre(const QsaDecKvPost& a, int n, i
             if (d < ID) in[t] = a.idx_raw[(size_t) t * ID + d];
         }
     }
-    float tl[R - 1] = {}, dd = 0.0f, g = 0.0f;
+    float tl[R - 1] = {}, g = 0.0f;
+    uint16_t dd = 0;   // the dead row's f16 bits
     if (d < ID) {
 #pragma unroll
         for (int j = 0; j < R - 1; ++j) tl[j] = a.tail[j * ID + d];

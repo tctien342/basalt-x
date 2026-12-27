@@ -944,14 +944,16 @@ public:
         return freed;
     }
 
-    /// The budget and the count while serving: what no longer fits is evicted now (to the spill when it is on).  Idle
-    /// slots' parks stay up to `keep` of them, as put_slot keeps them.
+    /// The budget and the count while serving: what no longer fits is evicted now (to the spill when it is on),
+    /// by put_slot's rules.
     void set_limits(size_t budget, size_t slots, size_t keep) {
         budget_ = budget;
         slots_ = slots;
-        if (budgeted_bytes() > budget_) reuse_ = {};
-        while ((entries_.size() - slot_count_ > slots_ || bytes_ - slot_bytes_ > budget_) && evict_oldest(false)) {}
-        while (slot_count_ > keep && (slot_count_ > slots_ || slot_bytes_ > budget_) && evict_oldest(true)) {}
+        while ((!enabled() || entries_.size() - slot_count_ > slots_) && evict_oldest(false)) {}
+        while (slot_count_ > (enabled() ? std::max(keep, slots_) : keep) && evict_oldest(true)) {}
+        // the idle slots' parks count toward the budget too (put_slot): the ordinary ones leave first
+        if (enabled() && accounted_bytes() > budget_) drop_reuse();
+        while (enabled() && accounted_bytes() > budget_ && (evict_oldest(false) || evict_oldest(true))) {}
     }
 
     // Drop the parked (and the spilled, not yet taken) conversations whose profile has a bit of `profile_mask` (a retired LoRA adapter's
