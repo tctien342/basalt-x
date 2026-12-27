@@ -116,7 +116,10 @@ class Caches:
         if not (getattr(self.svc.engine, "info", None) or {}).get("caches"):
             return [], "unknown"
         try:
-            return self.svc.engine.caches(timeout=ANSWER_S), "up"
+            rows = self.svc.engine.caches(timeout=ANSWER_S)
+            if not getattr(self.svc.vision, "media_cache", False):      # (--media-cache is off: the engine is given no picture to keep)
+                rows = [r for r in rows if r["key"] != "pictures" or r.get("entries")]
+            return rows, "up"
         except TimeoutError:
             return [], "busy"
         except (EngineDied, ValueError):

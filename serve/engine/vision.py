@@ -740,7 +740,7 @@ class Vision:
     def kept(self) -> tuple[int, int, int]:
         """The pictures kept as embeddings, their bytes, and the most they may take."""
         with self.lock:
-            return len(self.cache), self.cache_bytes, VISION_CACHE_BYTES
+            return len(self.cache), self.cache_bytes, getattr(self, "cache_limit", VISION_CACHE_BYTES)
 
     def forget_all(self) -> None:
         """Every kept picture goes but those a request uses now; one that comes again is encoded again."""
@@ -962,6 +962,14 @@ class AutoVision(EngineVision):
         if jobs and all(kind == "image" for kind, *_ in jobs) and self.on_cpu([data for _, data, *_ in jobs]):
             return self.cpu.encode_media(jobs, report=report)
         return super().encode_media(jobs, report=report)
+
+    def kept(self) -> tuple[int, int, int]:
+        """Both encoders keep pictures, each its own."""
+        return tuple(a + b for a, b in zip(super().kept(), self.cpu.kept()))
+
+    def forget_all(self) -> None:
+        super().forget_all()
+        self.cpu.forget_all()
 
     def unload(self):
         self.cpu.unload()

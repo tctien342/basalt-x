@@ -14,7 +14,7 @@ from serve import caches, helper
 from serve.api import documents
 from serve.engine.errors import EngineDied
 from serve.engine.process import ProcessEngine
-from serve.engine.vision import EngineVision
+from serve.engine.vision import AutoVision, EngineVision
 from serve.knowledge import center as kc
 from serve.tests.test_knowledge import Site
 from serve.tests.test_train import Base
@@ -34,9 +34,9 @@ class Routes(Base):
         self.addCleanup(patch.stop)
         os.environ.pop(caches.KERNELS, None)
 
-    def engine_with(self, reset=lambda key: 900):
+    def engine_with(self, reset=lambda key: 900, rows=ROWS):
         self.engine.info = {**(getattr(self.engine, "info", None) or {}), "caches": 1}
-        self.engine.caches = lambda timeout: [dict(r) for r in ROWS]
+        self.engine.caches = lambda timeout: [dict(r) for r in rows]
 
         def one(key):
             self.asked.append(key)
@@ -106,6 +106,27 @@ class Routes(Base):
         self.assertEqual([self.reset(k)[0] for k in ("documents", "picture-files")], [200, 200])
         self.assertEqual((documents.kept(), list(see.cache), see.cache_bytes), ((0, 0), [held], 3))
         self.assertEqual(self.asked, [])
+
+    def test_with_vision_auto_the_pictures_of_both_encoders_count_and_go(self):
+        see = AutoVision({"vision_bin": "basalt-vision", "model": "test"}, start=False)
+        self.addCleanup(see.close)
+        see.attach(SimpleNamespace(encode_images=lambda jobs: [out.write_bytes(b"sve") and "OK 7 2 2 5" for _, out in jobs]))
+        see.cpu._enc = lambda img, out: out.write_bytes(b"small") and "OK 7 2 2 5"
+        see.cpu.alive = lambda: True
+        for small in (True, False):
+            with mock.patch.object(see, "on_cpu", lambda images, small=small: small):
+                see.encode([b"one"])
+        self.svc.vision = see
+        row = self.rows()[1]["picture-files"]
+        self.assertEqual((row["entries"], row["bytes"]), (2, 8))
+        self.assertEqual(self.reset("picture-files"), (200, {"key": "picture-files", "freed": 8}))
+        self.assertEqual((see.cache, see.cpu.cache), ({}, {}))
+
+    def test_the_engines_picture_cache_is_listed_only_where_it_can_hold_one(self):
+        self.engine_with(rows=[{"key": "pictures", "place": "ram", "bytes": 0, "room": 9, "entries": 0, "reset": True}])
+        self.assertNotIn("pictures", self.rows()[1])
+        self.svc.vision = SimpleNamespace(media_cache=True)
+        self.assertIn("pictures", self.rows()[1])
 
     def test_the_search_vectors_are_made_again_from_the_kept_text(self):
         know = kc.KnowledgeCenter(os.path.join(self.tmp, "knowledge"), web=Site().web, train=self.center, helper=helper.Helper())
