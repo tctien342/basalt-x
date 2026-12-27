@@ -1149,6 +1149,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.asked.end()
                 self.asked = None
             if getattr(self, "svc", None) is not None:
+                self.svc.drop_embeddings()
                 self.svc.monitor.finish()
                 self.svc.request_ctx.__dict__.pop("model", None)
                 self.svc.request_ctx.__dict__.pop("prepared", None)

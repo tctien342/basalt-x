@@ -246,6 +246,8 @@ private:
     void save_starts_locked();
     void drop_locked(size_t index, bool keep_file = false);
     void drop_read(const std::string& name, uint64_t entry_id, const std::string& part, std::string& error);
+    bool load_checked(const Match& m, SavedConversation& out, std::string& error,
+                      std::unique_ptr<ConversationKvRead>* kv_read);
     void unlink_unread_locked();             ///< removes the dropped files no read holds open any more
     void release_locked(const std::vector<std::string>& refs);
     void gc_locked(int64_t min_age);         ///< removes unused block and state files at least `min_age` s old

@@ -70,6 +70,13 @@ Everything here is built for, and measured on, one container:
 
 You need Linux, an NVIDIA Blackwell card (RTX 50 series) with driver R580 or newer, the CUDA 13 toolkit, CMake 3.30+, Ninja and GCC 13+.
 
+Use a **v0.8.0 or newer** prebuilt archive for the commands below. Replace `X.Y.Z` and the platform with the
+folder name you unpacked. Run `uv sync` in the folder containing `pyproject.toml`, `uv.lock` and `serve/`.
+If uv cannot find `pyproject.toml`, check whether you are inside `bin/` or one level above the extracted folder.
+
+The v0.7.3 archive ships `requirements.txt`. Follow the [v0.7.3 instructions](https://github.com/jesdga95/basalt/blob/v0.7.3/README.md#quick-start)
+for that release or extract the newer archive into a fresh folder. Copying individual files from main mixes versions.
+
 ```sh
 git clone https://github.com/tctien342/basalt-x
 cd basalt-x

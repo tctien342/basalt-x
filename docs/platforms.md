@@ -41,8 +41,10 @@ They hold no CUDA libraries and no Python environment. Needs:
   the programs still start; `bin/basalt doctor` and `bin/basalt serve` say that it is missing and how to install it.
   On a Windows-on-Arm machine the x64 archive cannot load the Arm64 cuBLAS (an x64 process cannot load Arm64 DLLs)
   and refuses the sm_121 GPU: use `windows-arm64` there.
-- On Windows, the [Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
-  for the archive's architecture. The executables need it at startup, before `doctor` can run.
+- For v0.9.0 Windows archives and builds using the dynamic MSVC runtime, install the
+  [Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+  for the archive's architecture. Those executables need it before `doctor` can run. Current source builds
+  link the MSVC runtime statically by default.
 - glibc 2.38 and a libstdc++ that provides `GLIBCXX_3.4.32` (GCC 13's), on the Linux archives. Both are built on
   Ubuntu 24.04, so they will not start on Ubuntu 22.04 (glibc 2.35) and fail with
   `version 'GLIBC_2.38' not found` and `version 'GLIBCXX_3.4.32' not found`. Build from source on such a host, or use a
@@ -131,11 +133,13 @@ export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_
 
 - WSL2 reports every disk as rotational (`lsblk -d -o NAME,ROTA` shows 1 for SSDs too), so the start-up warning that the n-gram
   table is on a rotational disk appears there whatever the drive is.
-- WSL2 [limits page-locked host memory](https://docs.nvidia.com/cuda/wsl-user-guide/index.html#known-limitations-for-linux-cuda-applications).
-  CUDA can fail to pin memory even with free RAM in the guest. If Qwen4 reports `cannot pin the encoder weights` with
-  dynamic vision, try `--vision cpu`. The CPU encoder is slower but does not need to pin the weights.
-  If `verify: mapped staging allocation failed` follows a failed `cudaHostRegister`, try reducing `--checkpoint-pool-mib`
-  to leave more page-locked memory for staging. The pool must still fit at least two checkpoints.
+- WSL2 [limits page-locked host memory](https://docs.nvidia.com/cuda/wsl-user-guide/index.html#known-limitations-for-linux-cuda-applications)
+  (`cudaHostAlloc` and `cudaHostRegister` refusals, with `hv_vmbus: Failed to establish GPADL` in the kernel log), far below
+  the guest's RAM. Basalt falls back to pageable host memory for resident experts and the image encoder's weights; if the GPU
+  sidecar or the default pools hit mapped or pinned allocation errors (such as `verify: mapped staging allocation failed`
+  after a failed `cudaHostRegister`), lower `--conversation-cache-mib` / `--checkpoint-pool-mib` (keeping room for at least
+  two checkpoints) or try `--vision cpu` (slower, no weight pinning). Under systemd, make sure `/usr/lib/wsl/lib` is on
+  `PATH` so `nvidia-smi` is found.
 
 ## Windows limitations
 

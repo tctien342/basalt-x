@@ -9,6 +9,7 @@ int run_decision_batch_test();
 int run_decision_batch_test();
 int run_decision_batch_test();
 int run_decision_batch_test();
+int run_park_route_test();
 
 int main(int argc, char** argv) {
     return basalt::test::run_suite("program_header", {
@@ -21,5 +22,6 @@ int main(int argc, char** argv) {
         {"decision_batch", run_decision_batch_test},
         {"decision_batch", run_decision_batch_test},
         {"decision_batch", run_decision_batch_test},
+        {"park_route", run_park_route_test},
     }, argc, argv);
 }

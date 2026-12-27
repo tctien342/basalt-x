@@ -31,7 +31,7 @@ class ChatRoutes:
     """The Handler methods behind /v1/chat/completions, /v1/responses and /v1/messages."""
 
     def _openai(self, req):
-        messages, tools, kw = openai_to_messages(req)
+        messages, tools, kw = openai_to_messages(req, self.svc.dialect.late_system)
         template = self.svc.thinking_template(req)        # an unknown one is a 400 before streaming
         self.svc.takes_knowledge(req)
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # a bad choice is a 400 before streaming
@@ -49,7 +49,8 @@ class ChatRoutes:
         mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, req.get("response_format"), own_grammar,
                                       raw_tools=req.get("tools"))
         req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
-            tools, req.get("tool_choice"), req.get("tools"), req.get("response_format"), mini), tools)
+            tools, req.get("tool_choice"), req.get("tools"), req.get("response_format"), mini,
+            req.get("parallel_tool_calls") is not False), tools)
         self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
         stop_strings(req)                                 # likewise a bad stop
         self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req)
@@ -194,7 +195,7 @@ class ChatRoutes:
 
     def _responses_prepare(self, req):
         responses_api.check_request(req)
-        messages = responses_api.input_messages(req)
+        messages = responses_api.input_messages(req, self.svc.dialect.late_system)
         items = req.get("input")
         if (not getattr(self.svc, "foreign_compaction_noted", False) and isinstance(items, list)
                 and any(item.get("type") in responses_api.COMPACTION_ITEMS for item in items)):
@@ -233,7 +234,8 @@ class ChatRoutes:
             raise ResponsesError(str(e), "tools") from None
         try:
             req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
-                tools, choice, req.get("tools"), responses_api.text_format(req), mini), tools)
+                tools, choice, req.get("tools"), responses_api.text_format(req), mini,
+                req.get("parallel_tool_calls") is not False), tools)
         except ValueError as e:
             raise ResponsesError(str(e), "grammar") from None
         noted = self.svc.__dict__.setdefault("hosted_tools_noted", set())   # once per tool (bounded)
@@ -281,7 +283,7 @@ class ChatRoutes:
         return ids, thinking, tools, max_new, asm, req, force
 
     def _anthropic(self, req):
-        messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked)
+        messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked, self.svc.dialect.late_system)
         template = self.svc.thinking_template(req)        # an unknown one is a 400 before streaming
         self.svc.takes_knowledge(req)
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # "any" / {"type": "tool", "name": N}

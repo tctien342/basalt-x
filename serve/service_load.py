@@ -319,16 +319,16 @@ class ServiceLoad:
             raise ValueError("response_format json_schema and json_object (structured output) need grammar enabled "
                              "on this server; start it without --no-grammar, or send strict: true")
 
-    def grammar_for(self, tools, tool_choice, raw_tools, response_format, mini: bool = False) -> dict | None:
+    def grammar_for(self, tools, tool_choice, raw_tools, response_format, mini: bool = False, parallel: bool = True) -> dict | None:
         """The engine request's `grammar` value (api.grammar.grammar_spec); None when the engine cannot take it.
         `mini` (mini_tools_on, True or "python"): a grammar over the client's calls lets the private call through as
-        well; a request without one keeps none."""
+        well; a request without one keeps none. `parallel` False: one call a reply."""
         if not self.grammar_engine:
             return None
-        spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
+        spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format, parallel)
         if mini and isinstance(spec, dict) and spec.get("tools"):
             batch = self.batch_tool(mini == "python")
-            spec = grammar_spec(self.grammar, [*tools, *([batch[1]] if batch else [])], tool_choice, raw_tools, response_format)
+            spec = grammar_spec(self.grammar, [*tools, *([batch[1]] if batch else [])], tool_choice, raw_tools, response_format, parallel)
         return spec
 
     EMBED_ROWS = 256     # the most token rows of one EMB call for notes and questions: a chat waits for no more

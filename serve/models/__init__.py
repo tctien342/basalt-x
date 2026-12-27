@@ -40,6 +40,7 @@ class Dialect:
     effort_turn = ""                        # a trailing turn that states the reasoning effort ("{}" for its text)
     marked_controls: tuple[str, ...] = ()   # control tokens the reply parser reads by id, as the Detokenizer's marks
     thinks_in_blocks = False                # its thinking is a block of its reply: the grammar is told when it is off
+    closes_message_for_call = False         # a reply of messages: a forced call after an open text message first closes it
     grammar_bans_thinking = False           # thinking off: a request's grammar is told, so its think tag never opens
     minimal_effort = False                  # the template has a `minimal` level (else minimal is thinking off)
     none_effort = False                     # the template has a `none` level that still opens a short thinking block
@@ -48,6 +49,7 @@ class Dialect:
     mini_turns = None                       # serve.mini_batch.Turns: the text around a tool result; None: no private helper tools
     loop_guard = False                      # the engine watches a reply for repeats: the thinking closes with one token, a call opens with <tool_call>
     max_thinking = False                    # max effort thinks with the engine's wide expert count (`think_wide`) and keeps answer room
+    late_system = False                     # a system message after the first keeps its role (else it is sent as the user's)
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it
     caps = {"supports_tool_calls": False, "supports_parallel_tool_calls": False, "supports_reasoning_effort": False,
             "supports_system_role": False, "supports_preserve_reasoning": False}

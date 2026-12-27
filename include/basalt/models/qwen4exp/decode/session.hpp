@@ -64,6 +64,7 @@ struct SessionState {
     uint8_t rope_prof = 0;
     SharedKvPages::Lease* host_lease = nullptr;
     int32_t* host_pages = nullptr;   ///< fixed CUDA table, -1 until publication; not the VRAM staging map
+    basalt::kernels::KvDiskBacking* kv_disk = nullptr;   ///< shared disk backing for all QSA layers (--kv-disk)
     /// Elastic arenas of state that grows with the sequence but is not a QSA layer of this session (the MTP draft
     /// layer's K/V): `session_kv_*` below map and give back theirs with the layers'.  Not owned.
     std::vector<KvArena*> kv_extra;

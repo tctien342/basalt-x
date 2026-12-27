@@ -48,6 +48,10 @@
 #include <vector>
 #include "basalt/log.hpp"
 
+namespace basalt::kernels {
+class KvDiskBacking;
+}
+
 namespace basalt::core {
 
 class KvArena;
@@ -280,6 +284,8 @@ struct QsaState {
     int32_t* host_step = nullptr;    ///< (kStepCount,) pinned
     int32_t* host_pos = nullptr;     ///< (n_head,) pinned
     void* host_pinned = nullptr;     ///< owned private backing; null for borrowed pools
+    basalt::kernels::KvDiskBacking* kv_disk = nullptr;   ///< non-owning; shared per SessionState when --kv-disk is active
+    int kv_disk_layer = -1;
 };
 
 /// The state's K/V format as the `kv_mode` codes of the attention kernels (`kernels/qsa_dec_attn_body_verify.inc`'s
@@ -303,6 +309,10 @@ uint64_t qsa_state_host_bytes(const ModelGeometry& g, int64_t max_cells, int64_t
 /// the default). Set before sizing and initializing the session; a context that fits in `cells` is not streamed.
 /// An explicit `ring_cells` to qsa_state_bytes/init instead takes precedence (-1 forces a fully resident state).
 void qsa_set_kv_resident(int64_t cells);
+int64_t qsa_kv_resident();
+/// Disk-backed INT8 KV streaming directory (empty: disabled).
+void qsa_set_kv_disk_dir(const std::string& dir);
+const std::string& qsa_kv_disk_dir();
 /// The fewest resident cells a streamed layer may have: one verify window's selections (8 queries x 2,051 cells
 /// in whole blocks) must fit at once, with room to spare.
 int64_t qsa_kv_resident_min();
@@ -379,7 +389,8 @@ inline int qsa_kv_format(const QsaState& st) {
 }
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
                         const QsaState* share_rope = nullptr, int64_t ring_cells = 0,
-                        const basalt::kernels::KvHostPools* host_binding = nullptr);
+                        const basalt::kernels::KvHostPools* host_binding = nullptr,
+                        basalt::kernels::KvDiskBacking* kv_disk = nullptr, int kv_disk_layer = -1);
 /// KV streaming: the pools a reader sees (the VRAM slots) and, when streamed, make the selection's blocks resident.
 basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
 void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,

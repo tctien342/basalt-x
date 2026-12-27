@@ -263,9 +263,10 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
         if (!q.lent.empty()) { e = "a prompt's loan is still out (transient; the next read returns it)"; return false; }
     if (!p.lent.empty()) { e = "a prompt's loan is still out (transient; the next read returns it)"; return false; }   // (vis_lender's own part is not in pf_parts)
     const uint64_t need = vis_enc.arena_bytes(tokens);
-    // The room: the main card's cache tail down to the first slot whose expert has no RAM copy to refill it from.  A
-    // layer split keeps only its own layers in this cache (the others' host_res values are another cache's slot
-    // numbers), so the floor is read over this card's rows alone.
+    // The room: prefer the main card's cache tail down to the first slot whose expert has no RAM copy (or the prompt
+    // path's loan), and fall back to the mapped experts file when the live cache holds the encode. A layer split keeps
+    // only its own layers in this cache (the others' host_res values are another cache's slot numbers), so the floor
+    // is read over this card's rows alone.
     std::vector<uint8_t> in_ram;
     if (srcp == &src && src.complement_ready()) {
         in_ram.resize(host_res.size());
@@ -278,13 +279,17 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
     const size_t row1 = (size_t) std::max<int64_t>(0, p.le) * (size_t) g.n_expert;
     // The prompt path may hold no loan at all (a split's main card often keeps its own buffers), so `first` is -1 and
     // the whole tail down to the floor is lendable.
-    auto lendable = [&]() {
+    const bool file_refill = srcp == &src;
+    auto lendable = [&](bool allow_file) {
         const int64_t floor = basalt::program::image_lend_floor_rows(host_res, in_ram, p.cache->slots(), row0, row1);
-        const int64_t lend_first = p.first >= 0 ? p.first : p.cache->slots();
-        return p.cache->slots() - std::min<int64_t>(floor, lend_first);
+        return basalt::program::image_lend_room(p.cache->slots(), floor, p.first, allow_file);
     };
-    int64_t k = serve_loans::cache_slots_for(*p.cache, need), room = lendable();
-    if (k > room && kv_floor > 0 && p.cache->segmented() && need <= (uint64_t) p.cache->full_bytes()) {
+    auto need_kv_giveback = [&](int64_t need_slots, int64_t ram_room) {
+        return basalt::program::image_kv_giveback_needed(need_slots, p.cache->slots(), ram_room, host_res, in_ram,
+                                                         row0, row1, file_refill);
+    };
+    int64_t k = serve_loans::cache_slots_for(*p.cache, need), room = lendable(false);
+    if (need_kv_giveback(k, room) && kv_floor > 0 && p.cache->segmented() && need <= (uint64_t) p.cache->full_bytes()) {
         // The encoder is on CUDA0. Return only the backing beyond its sessions' live cells, then regrow
         // the cache after each trim so there is no need to touch a different card's KV or evict a conversation.
         std::vector<basalt::program::KvHold> holds;
@@ -303,14 +308,15 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
             given += holds[(size_t) b].backed - basalt::core::session_kv_cells(s);
             // Per-expert slot sizes can vary, so both room and the required slot count depend on the live tail.
             k = serve_loans::cache_slots_for(*p.cache, need);
-            room = lendable();
-            if (k <= room) break;
+            room = lendable(false);
+            if (!need_kv_giveback(k, room)) break;
         }
         if (given > 0)
             basalt::log::info("basalt serve", "image encoder: %lld spare KV cells given back for the encode", (long long) given);
     }
-    if (k <= 0 || k > room) {
-        e = image_lend_refusal(k, room, need, p.cache->slots(), p.cache->bytes());
+    const int64_t usable = file_refill ? lendable(true) : room;
+    if (k <= 0 || k > usable) {
+        e = image_lend_refusal(k, usable, need, p.cache->slots(), p.cache->bytes());
         return false;
     }
     const int32_t first = (int32_t) (p.cache->slots() - k);
