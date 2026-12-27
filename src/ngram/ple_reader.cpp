@@ -768,6 +768,9 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
     }
     // Planned reads go to the worker in batches while the rest are planned, so the drive starts at once.
     constexpr size_t kBatch = 1024;
+    // A decode window's rows go before what a long prompt still has queued: they wait for the reads that are out, not for
+    // the tens of thousands behind them.
+    const bool window = !ahead && pages <= kBatch;
     bool first_batch = true;
     const uint64_t dedup = parts.size() - pages;
     auto enqueue_range = [&](size_t p0, size_t p1, bool last) {
@@ -787,7 +790,7 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
         } else {
             for (size_t p = p0; p < p1; ++p) {
                 const uint32_t a = start[order[p]], b = start[order[p] + 1];
-                Job& j = m.queue.emplace_back();
+                Job& j = window ? m.queue.emplace_front() : m.queue.emplace_back();
                 j.ticket = id;
                 j.offset = parts[a].page;
                 j.uses.reserve(b - a);

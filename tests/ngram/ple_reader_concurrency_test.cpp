@@ -139,9 +139,31 @@ uint64_t hammer(ng::PleReader& rd, uint32_t rb, int threads, double secs, std::s
     return collected.load();
 }
 
+// A window's rows, asked for while a prompt's are still queued, are there long before the prompt's.
+void window_first_test(const std::filesystem::path& path, uint32_t rb) {
+    ng::PleReader rd;
+    std::string err;
+    if (!rd.open(path.string(), kHeader, kRows, 8, 0, err, rb)) { CHECK(false, "window first: open: %s", err.c_str()); return; }
+    rd.set_injected_delay_us(2000);   // eight reads every 2 ms: the prompt's take hundreds of ms
+    std::mt19937_64 rng(5);
+    Pending prompt, window;
+    prompt.rows = window_rows(rng, 256);
+    prompt.out.assign(prompt.rows.size() * rb, 0);
+    prompt.t = rd.issue(prompt.rows.data(), prompt.rows.size(), prompt.out.data());
+    window.rows = window_rows(rng, 1);
+    window.out.assign(window.rows.size() * rb, 0);
+    window.t = rd.issue(window.rows.data(), window.rows.size(), window.out.data());
+    CHECK(rd.collect(window.t, err), "window first: %s", err.c_str());
+    CHECK(!rd.ready(prompt.t), "window first: the window waited for the whole prompt");
+    rows_match(window.rows, window.out.data(), rb, "window first");
+    CHECK(rd.collect(prompt.t, err), "window first, prompt: %s", err.c_str());
+    rows_match(prompt.rows, prompt.out.data(), rb, "window first, prompt");
+}
+
 int run(const std::filesystem::path& dir, uint32_t rb) {
     const std::filesystem::path path = dir / ("table_" + std::to_string(rb) + ".bin");
     if (!make_table(path, kRows, rb)) { std::fprintf(stderr, "cannot write %s\n", path.string().c_str()); return 2; }
+    window_first_test(path, rb);
     std::mt19937_64 rng(7);
 
     // One set. Touch the oldest row, then insert a ninth. Round-robin would evict the row we touched.
@@ -263,7 +285,6 @@ int run(const std::filesystem::path& dir, uint32_t rb) {
                 g_fail ? "FAILED" : "OK");
     return g_fail ? 1 : 0;
 }
-
 }  // namespace
 
 int main() {
