@@ -745,8 +745,8 @@ int run_prompt_parts_test() {
     {
         // another slot's start of a prompt: a decoding slot's turn checkpoint, the cells below it unchanged
         struct FakeSlot {
-            bool active = false, cached = false, cvec = true;
-            uint32_t wtag = 0;
+            bool active = false, cached = false;
+            uint32_t cvec = 1, wtag = 0;
             std::vector<int32_t> ids, imgs;
             std::vector<FakeCk> checks;
         };
@@ -764,6 +764,10 @@ int run_prompt_parts_test() {
               "a decoding slot's turn checkpoint starts a request in another slot; another branch's does not");
         check(basalt::program::serve::slot_start(slots, 0, true, 0, false, eligible).slot == -1, "the request's own slot is no source");
         check(basalt::program::serve::slot_start(slots, 1, false, 0, false, eligible).slot == -1, "another control vector setting: none");
+        check(basalt::program::serve::slot_start(slots, 1, 5, 0, false, eligible).slot == -1, "an adapter's conversation does not go on from a base slot");
+        slots[0].cvec = 5;
+        check(basalt::program::serve::slot_start(slots, 1, 5, 0, false, eligible).slot == 0, "nor passes over a slot of its own profile");
+        slots[0].cvec = 1;
         check(basalt::program::serve::slot_start(slots, 1, true, 6, false, eligible).slot == -1, "nothing longer than the start already held");
         check(basalt::program::serve::slot_start(slots, 1, true, 0, true, eligible).at == &slots[0].checks[1],
               "a decoding slot's live end is never a source");
