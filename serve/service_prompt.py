@@ -13,7 +13,8 @@ from pathlib import Path
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve import mini_batch, thinking_pick, thinking_templates, tool_prompt
 from serve import skills as skills_mod
-from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
+from serve.frontend import (EFFORT_TIERS, ToolsWithDeferred, effort_kwargs, images_of, mark_think_literals, media_of,
+                            unmark_think_literals)
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
 from serve.engine.image_source import POLICY, USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, AutoVision, _unlink_quietly
@@ -142,6 +143,8 @@ class ServicePrompt:
         its start as the model's own reply would be: the model goes on writing it."""
         messages, lead = continued_reply(messages, self.thinking_on(kwargs))
         own = bool(messages) and messages[0].get("own_part") is True       # the server's own part (`_own_part`)
+        if isinstance(tools, ToolsWithDeferred):
+            tools = tools.eager
         segmented = getattr(self.template, "render_spans", None)
         if segmented is not None:
             prompt, plain, cuts = segmented(messages, tools=tools, **self.template_args(kwargs))
@@ -901,20 +904,22 @@ class ServicePrompt:
     def live_line(self, now: float) -> str | None:
         """One line for every request that is generating; None when none is."""
         with self.status_lock:
-            reqs = [st for st, _ in self.live_reqs.values()] or ([self.status] if self.status.get("busy") else [])
+            reqs = list(self.live_reqs.values()) or ([(self.status, list(self.rate))] if self.status.get("busy") else [])
             rows = []
-            for st in sorted(reqs, key=lambda x: x.get("started") or 0):
+            for st, rate in sorted(reqs, key=lambda x: x[0].get("started") or 0):
                 if not st.get("busy") or st.get("first_token") is None:
                     continue
                 slot = self._slot_of(st)
-                rows.append((-1 if slot is None else slot, dict(st)))
+                rows.append((-1 if slot is None else slot, dict(st), list(rate)))
         if not rows:
             return None
         parts = []
         total: float | None = 0.0
-        for slot, st in sorted(rows, key=lambda r: r[0]):
+        for slot, st, rate in sorted(rows, key=lambda r: r[0]):
             seen = now - st["first_token"]
-            rate = st["generated"] / seen if seen >= LIVE_MIN_S else None   # too soon after the first token for a rate
+            # the same last-RATE_WINDOW_S definition as the header's live.tok_s, not the mean since the
+            # first token: too soon after the first token for a rate, until LIVE_MIN_S has passed
+            rate = self._rate_of(st, rate, now) if seen >= LIVE_MIN_S else None
             # A partial sum would understate throughput while another slot warms up.
             total = total + rate if total is not None and rate is not None else None
             parts.append(f"{slot_tag(None if slot < 0 else slot)} tg={st['generated']}/{st.get('max_tokens')}"
@@ -1000,6 +1005,14 @@ class ServicePrompt:
         encode took. A refusal is raised for the caller to log."""
         if self.gpu_tenant is not None:
             self.gpu_tenant.whole_engine()              # the encoder's card may be lent to a training job
+        from serve import service
+        if service.DEBUG and images:
+            from serve.engine.vision_debug import reporting
+            with reporting(len(images)):
+                return self._encode_items(media, images, videos, image_access, report)
+        return self._encode_items(media, images, videos, image_access, report)
+
+    def _encode_items(self, media, images, videos, image_access, report=None):
         # before the fifo: a slow source must not hold the turn
         read = iter(self.vision.read(images, image_access)) if images else iter(())
         datas, video_bytes = [], 0

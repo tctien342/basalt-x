@@ -310,9 +310,11 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
             return false;
         }
         const basalt::kernels::KvHostPools* const stage = staged ? &m.stage : nullptr;
-        if (staged)
-            basalt::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table), st.host, core::qsa_kv_format(st),
-                                                (pi + s.page_size - 1) / s.page_size, s, m.cs);
+        if (staged && !basalt::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table), st.host, core::qsa_kv_format(st),
+                                                           (pi + s.page_size - 1) / s.page_size, s, m.cs)) {
+            err = "prefill: staging KV history";
+            return false;
+        }
         if (bf) {
             norm_rope(m.Kb + r * 512, 512, 256, m.Kb + r * 512, 512, 256, (const float*) wkn->data, Ti, 2, 256, EPS, pi,
                       rs, m.cs);

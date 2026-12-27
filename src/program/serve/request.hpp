@@ -92,6 +92,7 @@ protected:
     std::string pe{};
     bool ids_ok{};
     bool from_text{};
+    uint64_t held_handle{};   ///< the held prompt the ids start with (`#<handle>`; 0: none)
     int64_t n{};
     std::unique_ptr<basalt::program::grammar::Guard> gguard{};
     basalt::program::ScriptGuard script_guard{};
@@ -182,18 +183,25 @@ protected:
     /// not continue the conversation it found token for token (it resumed from a checkpoint, or read from the start).
     bool turn_anchor{};
     int64_t root_at{};
+    int64_t document_at{-1};
     int64_t media_at{};
     int64_t ask_at{-1};    ///< with expkeep=: where the last user turn begins, -1 for not known
     int64_t mark_at{-1};   ///< mark=: the client's shared-prefix stop (req_mark when it is a stop of this read), -1 for none
     /// near-tail stops of a long read (tail_stops), -1 for none
     int64_t tail_at[2]{-1, -1};
     int64_t media_prefix_at{};
-    /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, a near-tail
-    /// stop, the client's mark, the turn.
+    /// Whether the read stops at `to` to save a conversation checkpoint: the root, either edge of the last picture, a
+    /// near-tail stop, the client's mark, the turn, a repeated document's end, a stride.
     bool part_checkpoint(int64_t to) const {
-        return to == turn_at || to == root_at || to == media_at || to == media_prefix_at || to == tail_at[0] || to == tail_at[1] ||
-               to == mark_at;
+        return to == turn_at || to == root_at || to == document_at || to == media_at || to == media_prefix_at ||
+               to == tail_at[0] || to == tail_at[1] || to == mark_at || stride_checkpoint(to);
     }
+    /// The read's stops inside its long text parts (stride_stops), ascending.
+    std::vector<int64_t> stride_at{};
+    /// The part being read, between two stops that are no strides.
+    int64_t part_from{};
+    int64_t part_end{};
+    bool stride_checkpoint(int64_t to) const { return std::binary_search(stride_at.begin(), stride_at.end(), to); }
     int64_t at{};
     int64_t fold_p0{};
     /// A batch admission's short prompt part that its slot reads in the batch windows (BSlot::pend): its first position,
@@ -253,6 +261,8 @@ protected:
     virtual Flow prompt_end() { return Flow::proceed; }
     /// A template whose turn token opens the user's turn: the turn's checkpoint sits before the prompt's last token.
     virtual bool turn_checkpoint_at_last_token() const { return false; }
+    /// The spacing of the checkpoints inside a long prompt part (ModelSession::prompt_checkpoint_rows); 0: none.
+    virtual int64_t prompt_checkpoint_rows() const { return 0; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
     /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent); the profile mask
     /// of a request's conversation (bit 0 the ucen projection, the K/V-changing adapters, loop, rope profile).

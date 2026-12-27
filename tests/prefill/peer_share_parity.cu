@@ -496,7 +496,7 @@ int main() {
                         ck(cudaStreamWaitEvent(st_cpu, ev_ready, 0), "st_cpu wait");
                         ck(cudaMemcpyAsync(h_cpu_in, dx, (size_t) kCpuSample * N * 4, cudaMemcpyDeviceToHost, st_cpu), "cpu D2H");
                         basalt::prefill::PeerShare::Reduce red_deep{dw, (int64_t) T * K, dacc, false};
-                        if (!deep.run(Lz, dx, T, ex, ddst, st, err, &red_deep, ev_ready)) throw std::runtime_error(err);
+                        if (!deep.run(Lz, dx, T, ex, ddst, st, err, &red_deep, nullptr, ev_ready)) throw std::runtime_error(err);
                         if (!deep.join(st, err)) throw std::runtime_error(err);
                         ck(cudaStreamSynchronize(st_cpu), "st_cpu sync");
                         if (std::memcmp(h_cpu_in, x.data(), (size_t) kCpuSample * N * 4) != 0) cpu_copy_same = false;

@@ -13,6 +13,7 @@ from serve.config import more_samplers_on
 from serve import mini_batch
 from serve.frontend import tool_choice_of
 from serve.service_core import Outcome, RamShort
+from serve.util.lazy import Lazy
 
 
 class ServiceLoad:
@@ -59,7 +60,15 @@ class ServiceLoad:
                 self.loading = False
         self.load_kind, self.loading = "weights", True      # from the first poll, not from when the thread gets the fifo
         threading.Thread(target=run, daemon=True).start()
-        threading.Thread(target=lambda: self.tok, daemon=True).start()      # built beside the load, not in the first request
+        # The registration thread can build these while the single engine loads.
+        # Leave each wrapper in place so a concurrent request uses the same lock.
+        for obj in (self._tok, self._template):
+            if isinstance(obj, Lazy):
+                try:
+                    obj.get()
+                except Exception:
+                    # A failed factory stays available for the normal request error path.
+                    break
 
     def ensure_loaded(self):
         """Start the engine if it is not running, after the before_load hook and VRAM check. Caller holds fifo."""

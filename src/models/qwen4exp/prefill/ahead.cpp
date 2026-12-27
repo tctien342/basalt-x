@@ -18,17 +18,17 @@ using namespace detail;
 // combine (the CPU's and the peer's rows cross the same link): the link then works through this layer's end and
 // the next one's attention half, when it would idle.  The next layer reads the ones its routing picked in place;
 // what was copied ahead never changes what is computed or in which order.
-void Prefill::Run::Chunk::copy_ahead(int64_t L) {
-    if (ahead_n <= 0 || L >= LE || m.guess_layer != L) return;
+bool Prefill::Run::Chunk::copy_ahead(int64_t L) {
+    if (ahead_n <= 0 || L >= LE || m.guess_layer != L) return true;
     // a layer whose K/V streams from the host uploads it on the compute stream: no copies ahead of it
     if (core::is_qsa_layer(g, L)) {
         int64_t qi = 0;
         for (int64_t i = 0; i < L; ++i) qi += core::is_qsa_layer(g, i) ? 1 : 0;
-        if (ss.qsa_states[(size_t) qi].kv_mode == 1) return;
+        if (ss.qsa_states[(size_t) qi].kv_mode == 1) return true;
     }
     if (m.ahead_ev == nullptr && cudaEventCreateWithFlags(&m.ahead_ev, cudaEventDisableTiming) != cudaSuccess) {
         m.ahead_ev = nullptr;
-        return;
+        return true;
     }
     std::vector<std::pair<int32_t, int32_t>> want;   // (-rows, expert)
     for (int32_t e = 0; e < (int32_t) m.g->n_expert; ++e) {
@@ -46,8 +46,10 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
     m.ahead_copy[b].assign(slot_of.size(), 0);
     const bool copies = takes_copies(L);
     m.ahead_layer[b] = L;
-    cudaEventRecord(m.ahead_ev, m.cs);
-    cudaStreamWaitEvent(m.copy, m.ahead_ev, 0);
+    if (cudaEventRecord(m.ahead_ev, m.cs) != cudaSuccess || cudaStreamWaitEvent(m.copy, m.ahead_ev, 0) != cudaSuccess) {
+        err = "prefill: cannot order expert copies ahead";
+        return false;
+    }
     int k = 0;
     for (size_t i = 0; i < want.size() && k < ahead_n; ++i) {
         const int32_t e = want[i].second;
@@ -55,16 +57,18 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
         const uint8_t* bl = cp != nullptr ? cp : m.src->blob(L, e);
         if (bl == nullptr) continue;
         const int sl = STAGE + b * ahead_n + k++;
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        if (cp != nullptr) stage_copy(L, sl, cp);
-        else cudaMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_size(L, e), cudaMemcpyHostToDevice, m.copy);
+        if (cp != nullptr) {   // the Q2_0 copy: the same slot order as stage()
+            if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+            stage_copy(L, sl, cp);
+            cudaEventRecord(m.copied[sl], m.copy);
+            m.stage_live[sl] = true;
+        } else if (!stage(sl, {(int32_t) L, e, bl, -1, nullptr}, (size_t) lay0.blob_size(L, e), false, err)) return false;
         m.ahead_copy[b][(size_t) e] = cp != nullptr;
-        cudaEventRecord(m.copied[sl], m.copy);
-        m.stage_live[sl] = true;
         slot_of[(size_t) e] = sl;
         ++owner.stats_.experts_streamed;
         ++owner.stats_.experts_dma;
     }
+    return true;
 }
 
 }  // namespace basalt::prefill

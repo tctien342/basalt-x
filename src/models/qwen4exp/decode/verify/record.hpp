@@ -68,7 +68,7 @@ struct Verifier::WindowRecorder {
     const int64_t HS = (int64_t) kernels::NG_HIST * kernels::ple_hc_dim();
     const int64_t TS = (s.idx_block - 1) * ID;
     const bool ple_on = ss.ple.ready() && v_.ple_stage() && a_ <= 1 && 1 < b_;
-    const bool dm = v_.tail_on() && (!v_.batch_rec_ || (v_.batch_dm_ && T <= v_.dm_rows_));   // the device-planned tail (one group; a batch window of more rows than it holds plans on the host)
+    const bool dm = v_.tail_on() && T <= v_.dm_rows_ && (!v_.batch_rec_ || v_.batch_dm_);   // the device-planned tail (one group; a window wider than the tail holds plans on the host)
     // max thinking: a layer past the wide boundary routes every row with the wide stride (a row that does not think
     // keeps the model's picks and pads the rest); only the device-planned all-resident path takes it
     // (a stage that serves experts from host RAM: a wide window, every row thinking, through the device-planned tail)

@@ -61,7 +61,8 @@ void report(const char* what, size_t d) {
 
 // one layer's indexer state
 struct State {
-    float *tail, *dead, *pooled, *snap;
+    float *tail, *snap;
+    uint16_t *dead, *pooled;   // f16 bits
     int32_t* bpos;
 };
 
@@ -92,7 +93,7 @@ void run_shape(int shape, int iters) {
     up(iknorm, hik); up(iqnorm, hiq);
     State st[3]{};   // old, new, new one row at a time
     for (State& x : st) {
-        x.tail = dalloc<float>(TS); x.dead = dalloc<float>(ID); x.pooled = dalloc<float>(pooled_n);
+        x.tail = dalloc<float>(TS); x.dead = dalloc<uint16_t>(ID); x.pooled = dalloc<uint16_t>(pooled_n);
         x.snap = dalloc<float>(TS); x.bpos = dalloc<int32_t>(1);
     }
     float* mixed = dalloc<float>((size_t) MT * N);
@@ -223,7 +224,12 @@ void run_shape(int shape, int iters) {
     // CPU double: the pooled keys of every complete block and the dead row, their unrotated columns
     double key_err = 0;
     {
-        const auto pooled = down(st[0].pooled, pooled_n), dead = down(st[0].dead, ID);
+        const auto floats = [](const std::vector<uint16_t>& v) {
+            std::vector<float> f(v.size());
+            for (size_t i = 0; i < v.size(); ++i) f[i] = k::f32_from_f16(v[i]);
+            return f;
+        };
+        const auto pooled = floats(down(st[0].pooled, pooled_n)), dead = floats(down(st[0].dead, ID));
         auto check = [&](const float* gpu, const double* mean) {
             double ms = 0, mx = 0;
             for (int d = 0; d < ID; ++d) ms += mean[d] * mean[d];
@@ -243,7 +249,7 @@ void run_shape(int shape, int iters) {
             check(pooled.data() + (size_t) b * ID, mean.data());
         }
     }
-    const bool cpu_ok = proj_err < 1e-5 && qn_err < 1e-4 && key_err < 1e-4;
+    const bool cpu_ok = proj_err < 1e-5 && qn_err < 1e-4 && key_err < 1e-3;   // the keys are stored as f16
     g_fail += !cpu_ok;
     std::printf("N %d, indexer width %d: %d windows, %lld cells: %s | CPU double: projections %.2g of |w.x|, "
                 "queries %.2g, keys %.2g (%s)\n",

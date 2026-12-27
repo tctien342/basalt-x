@@ -47,6 +47,7 @@ struct TestRuntime final : Runtime {
     size_t spill_to_disk(bool, size_t) override { return 0; }
     bool park_idle_engine(std::string&) override { return false; }
     int64_t disk_min_tokens() const override { return 0; }
+    void pin_to_disk(uint64_t, int) override {}
     basalt::model::ModelSession& slot_session(int) override { return sess; }
 };
 

@@ -178,7 +178,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     if (!d.usage.empty())
         for (int64_t i = 0; i < n_tok * k; ++i) {
             const int32_t e = ids[i] < -1 ? basalt::kernels::route_left_out(ids[i]) : ids[i];   // one a lossy row left out counts too
-            if (e >= 0 && e < d.n_expert) d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] += 1.0f;
+            if (e >= 0 && e < d.n_expert) d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] += d.usage_weight;
         }
     if (!d.heat_counts.empty())   // --exp heat_only
         for (int64_t i = 0; i < n_tok * k; ++i)

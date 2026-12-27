@@ -1,4 +1,4 @@
-// src/models/qwen4exp/serve/vision.cpp - pictures on Flash-Next's slots: the encoder on the expert cache's lent tail, the
+// src/models/qwen4exp/serve/vision.cpp - pictures on Flash-Next's slots: the encoder on free VRAM or lent cache slots, the
 // pictures' rows through the prompt path, and every slot's own rows of the image position table.
 //
 // The rope kernels read a cell's (t, h, w) from one table (basalt/kernels/mrope.hpp).  It holds an identity range, which
@@ -18,6 +18,7 @@
 #include "slot_read.hpp"
 #include "vision_card.hpp"
 
+#include <cmath>
 #include <cstring>
 #include <optional>
 
@@ -43,6 +44,8 @@ bool Engine::vis_set(int b, std::vector<VisImg> imgs, bool rows, std::string& e)
         sv.uploaded_to = 0;
         sv.needs_sync = false;
         ver.set_slot_rope_offset(b, sv.off);
+        if (pipe_batch_on) ver_b.set_slot_rope_offset(b, sv.off);
+        if (tp.active) tp.ver.set_slot_rope_offset(b, sv.off);
         if (mtp_on) mtp.set_rope_offset(b, sv.off);
         return true;
     }
@@ -79,6 +82,8 @@ bool Engine::vis_set(int b, std::vector<VisImg> imgs, bool rows, std::string& e)
     sv.range = range;
     sv.off = (int32_t) (range * cells);
     ver.set_slot_rope_offset(b, sv.off);
+    if (pipe_batch_on) ver_b.set_slot_rope_offset(b, sv.off);
+    if (tp.active) tp.ver.set_slot_rope_offset(b, sv.off);
     if (mtp_on) mtp.set_rope_offset(b, sv.off);
     return true;
 }
@@ -131,18 +136,33 @@ bool Engine::vis_ensure(int b, int64_t need_end, bool sync_upload, std::string& 
             e = std::string("image positions: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
+        if (tp.active && tp.mrope != nullptr) {
+            const basalt::core::OnDevice on1(tp.dev);
+            if (cudaDeviceSynchronize() != cudaSuccess) {
+                e = std::string("image positions: ") + cudaGetErrorString(cudaGetLastError());
+                return false;
+            }
+        }
         sv.needs_sync = false;
     }
 
     const size_t off = ((size_t) sv.range * (size_t) cells + (size_t) from) * 3;
     const size_t bytes = (size_t) (target - from) * 3 * sizeof(int32_t);
-    const bool ok = for_each_mrope_table(d_mrope, main_stream, stages, pstages, [&](int dev, int32_t* table, cudaStream_t stream) {
+    bool ok = for_each_mrope_table(d_mrope, main_stream, stages, pstages, [&](int dev, int32_t* table, cudaStream_t stream) {
         const basalt::core::OnDevice on(dev);
         return (sync_upload
                     ? basalt::core::device_copy(table + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice)
                     : cudaMemcpyAsync(table + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice, stream)) ==
                cudaSuccess;
     });
+    if (tp.active && tp.mrope != nullptr) {
+        const basalt::core::OnDevice on1(tp.dev);
+        ok = ok &&
+             (sync_upload
+                  ? basalt::core::device_copy(tp.mrope + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice)
+                  : cudaMemcpyAsync(tp.mrope + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice, tp.stream)) ==
+                 cudaSuccess;
+    }
     if (!ok) { e = "the image position upload failed"; return false; }
     sv.dirty_from = target;
     sv.uploaded_to = target;
@@ -159,6 +179,10 @@ void Engine::vis_table_shift(int32_t off) {
         basalt::kernels::mrope_table_set(table + shift);
         return true;
     });
+    if (tp.active && tp.mrope != nullptr) {
+        const basalt::core::OnDevice on1(tp.dev);
+        basalt::kernels::mrope_table_set(tp.mrope + shift);
+    }
 }
 
 void Engine::vis_select(int b) {
@@ -223,6 +247,33 @@ Result Engine::slot_embeddings(int b, const float* rows, int n_rows, int64_t pos
 
 // ---- the encoder
 
+// Tensor mode keeps both halves of every expert resident. Sample the second card after the last startup allocation.
+void Engine::state_tp_vision_room() const {
+    if (!tp.active || !o.vision_in_engine) return;
+    const basalt::core::OnDevice on_vis(tp.dev);
+    size_t free_b = 0, total_b = 0;
+    if (const cudaError_t status = basalt::core::gpu_mem_info(&free_b, &total_b); status != cudaSuccess) {
+        (void) cudaGetLastError();
+        basalt::log::warn("basalt serve", "TP=2 dynamic vision: CUDA%d free VRAM query failed (%s)", tp.dev,
+                          cudaGetErrorString(status));
+        return;
+    }
+    const auto geo = vision_geometry();
+    const auto bytes = [&](int tokens) { return vis_enc.arena_bytes(tokens); };
+    const int fit = tensor_image_tokens(free_b, geo.min_tokens, geo.max_tokens, bytes);
+    if (fit == geo.max_tokens) return;
+    if (!fit) {
+        basalt::log::warn("basalt serve", "TP=2 dynamic vision: CUDA%d has %zu MiB free at startup, even a %d-token "
+                          "image needs %zu MiB. Lower --max-running or --max-context",
+                          tp.dev, free_b >> 20, geo.min_tokens, bytes(geo.min_tokens) >> 20);
+        return;
+    }
+    const int side = (int) std::sqrt((double) fit) * geo.patch * geo.merge;
+    basalt::log::warn("basalt serve", "TP=2 dynamic vision: CUDA%d has %zu MiB free at startup, %zu MiB needed for "
+                      "%d image tokens. Estimated limit %d tokens (%dx%d square). Lower --max-running or --max-context",
+                      tp.dev, free_b >> 20, bytes(geo.max_tokens) >> 20, geo.max_tokens, fit, side, side);
+}
+
 // The encoder works in the last slots of the expert cache, as a prompt read's buffers do: the experts there are marked
 // missing meanwhile, and vis_detach gives each its expert back from RAM.  With a tier card (vis_card != 0) it runs on
 // that card and works in the last slots of the tier instead (vis_attach_tier), through the same PeerExperts::lend /
@@ -238,6 +289,35 @@ Engine::PfPart* Engine::vis_lender() {
 
 bool Engine::vis_attach(int64_t tokens, std::string& e) {
     if (!o.vision_in_engine) { e = "this engine was started without --vision"; return false; }
+    if (tp.active) {
+        if (vis_attached_tokens >= tokens) return true;
+        if (vis_attached_tokens > 0) vis_detach();
+        ba_join();
+        if (!commit_settle(e) || !ver.wait_commit(e)) return false;
+        const basalt::core::OnDevice on_vis(tp.dev);
+        if (cudaDeviceSynchronize() != cudaSuccess) {
+            e = std::string("device: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        const size_t bytes = vis_enc.arena_bytes((int) tokens);
+        void* buf = nullptr;
+        if (cudaMalloc(&buf, bytes) != cudaSuccess) {
+            (void) cudaGetLastError();
+            e = "TP=2 dynamic vision: could not allocate " + std::to_string(bytes >> 20) + " MiB on CUDA" +
+                std::to_string(tp.dev) + ". Lower --max-running or --max-context";
+            if (tokens > vision_geometry().min_tokens) e += " or use a smaller image";
+            return false;
+        }
+        std::string eerr;
+        if (!vis_enc.attach(buf, bytes, (int) tokens, eerr)) {
+            cudaFree(buf);
+            e = eerr.empty() ? "the encoder could not be placed" : eerr;
+            return false;
+        }
+        vis_tp_buf = buf;
+        vis_attached_tokens = tokens;
+        return true;
+    }
     PfPart* lender = vis_card != 0 ? nullptr : vis_lender();
     if (vis_card == 0 && lender == nullptr) { e = "the in-engine image encoder needs an expert cache"; return false; }
     if (vis_card != 0 && !peer.valid()) { e = "the image encoder's tier card is not open"; return false; }
@@ -391,6 +471,16 @@ void Engine::vis_detach_tier() {
 
 // the lent slots get their experts back from RAM, in the same slots, then the table goes up again
 void Engine::vis_detach() {
+    if (tp.active) {
+        const basalt::core::OnDevice on_vis(tp.dev);
+        if (vis_attached_tokens > 0) vis_enc.detach();
+        if (vis_tp_buf != nullptr) {
+            cudaFree(vis_tp_buf);
+            vis_tp_buf = nullptr;
+        }
+        vis_attached_tokens = 0;
+        return;
+    }
     if (vis_card != 0) { vis_detach_tier(); return; }
     PfPart* lender = vis_lender();
     if (lender == nullptr) return;
@@ -421,6 +511,7 @@ void Engine::vis_detach() {
 
 bool Engine::vis_encode(const std::vector<float>& patches, basalt::vision::Size sz, std::vector<float>& rows, std::string& e) {
     if (!vis_attach(std::max<int64_t>((int64_t) (sz.w / 16) * (sz.h / 16) / 4, 1), e)) return false;
+    const basalt::core::OnDevice on_vis(tp.active ? tp.dev : 0);
     if (!vis_enc.encode(patches, sz, rows)) {
         e = "the vision encoder failed: " + vis_enc.last_error();
         return false;
@@ -444,7 +535,7 @@ Result Session::encode_image(const uint8_t* data, size_t bytes, std::vector<floa
     basalt::vision::patchify(planar, sz, geo, patches);
     if (Result r = encode_patches(patches, sz.w, sz.h, rows); !r.ok()) return r;
     n_rows = (int) (rows.size() / (size_t) e_.g.n_embd);
-    grid = {sz.w / (geo.patch * geo.merge), sz.h / (geo.patch * geo.merge)};
+    grid = {sz.w / (geo.patch * geo.merge), sz.h / (geo.patch * geo.merge), sz.w, sz.h};
     return {};
 }
 

@@ -4,9 +4,11 @@ from __future__ import annotations
 import queue
 import time
 
+from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied, EngineError
 from serve.engine.lora import check_mask
+from serve.engine.media_file import MEDIA_NEEDED, MediaFile
 from serve.prompt import PromptText
 from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
 from serve.engine.process_lines import mark_tokens, request_err
@@ -26,6 +28,10 @@ class EngineSolo:
         self.net_read = None
         fallback = getattr(embeddings, "legacy_path", None)
         extra = {k: v for k, v in dict(ucen=ucen, lora=lora, lweights=tuple(lweights), packs=packs, loop=loop, rope=rope, background=background).items() if v}     # only what was asked
+        if isinstance(embeddings, MediaFile):
+            yield from self._generate_media(ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session,
+                                            stamps, **extra)
+            return
         if fallback is None:
             yield from self._generate_once(ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session,
                                            stamps, **extra)
@@ -42,6 +48,39 @@ class EngineSolo:
             if not cancel.is_set():
                 yield from self._generate_once(ids, max_new, sampling, cancel, fallback(), session, stop_soon,
                                                pin_session, stamps, **extra)
+
+    def _generate_media(self, ids, max_new, sampling, cancel, media: MediaFile, session, stop_soon, pin_session, stamps, **extra):
+        """A request with pictures or videos. Those the engine has read before go by name; when it has to read one again
+        (its conversation is gone) it says so, and the request is sent again with their rows. That can happen after the
+        first token, when the request moved from the solo run to a slot: it goes on after the tokens it has."""
+        if isinstance(ids, PromptText):
+            ids, max_new = ids.resolve(int(max_new), self.max_context)
+        started = False
+        while True:
+            out = []
+            try:
+                for token in self._generate_once(ids, max_new, sampling, cancel, media, session, stop_soon, pin_session,
+                                                 stamps, **extra):
+                    if token is not None:
+                        out.append(token)
+                        if not started:
+                            started = True
+                            media.read()
+                    yield token
+                return
+            except EngineError as e:
+                if not str(e).startswith(MEDIA_NEEDED):
+                    raise
+                if cancel.is_set():
+                    return
+                if not media.supply(str(e)):
+                    raise
+            if out:
+                if sampling and sampling.get(GRAMMAR_KEY) and not sampling.get(GPROMPT_KEY):
+                    sampling = {**sampling, GPROMPT_KEY: len(ids)}     # where the prompt ends and the reply starts
+                ids, max_new = [*ids, *out], int(max_new) - len(out)
+                if max_new < 1:
+                    return
 
     def _generate_once(self, ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session, stamps=None, *,
                        ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False, background=None):

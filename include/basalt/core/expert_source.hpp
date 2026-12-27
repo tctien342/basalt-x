@@ -19,6 +19,7 @@
 #include "basalt/core/hit_hook.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/ram_load.hpp"
+#include "basalt/core/shared_ram.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/platform/mapped_file.hpp"
 
@@ -407,6 +408,8 @@ public:
     /// The processors of the two nodes the rows lie on; empty when the copy is not laid out over them.
     const std::vector<std::vector<int>>& row_nodes() const { return row_nodes_; }
     int64_t spares_free() const { return (int64_t) spare_free_.size(); }
+    bool complement_shared() const { return complement_shared_.valid(); }
+    bool complement_shared_attached() const { return complement_shared_.valid() && !complement_shared_.is_owner(); }
     /// A free place for `layer`'s blob (or `expert`'s exact v8 size when `expert >= 0`), or nullptr.
     uint8_t* spare_take(int64_t layer, uint64_t& off, int64_t expert = -1);
     /// `out` (held by no place) is read from the place at `off` from now on.
@@ -509,6 +512,7 @@ private:
     void* complement_arena_ = nullptr;
     const uint8_t* complement_host_ = nullptr;
     RamAllocation complement_allocation_;
+    SharedRamRegion complement_shared_;
     const uint8_t* complement_device_ = nullptr;
     std::vector<uint64_t> complement_slice_at_;
     std::vector<const uint8_t*> complement_slice_dev_;

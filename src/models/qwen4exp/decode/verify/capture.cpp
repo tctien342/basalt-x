@@ -2,6 +2,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
+#include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include <algorithm>
@@ -15,6 +16,7 @@ using namespace verify_detail;
 // now (the host table is the one the device copy was uploaded from).  A stage with a device-planned tail changes its
 // commit's form with its graphs, so the last commit is settled in the old form first.
 bool Verifier::refresh_ar(std::string& err) {
+    if (tp_sync_ != nullptr) return true;
     if (!all_resident_ || ar_forced_ || hits_.h_res == nullptr || g_ == nullptr) return true;
     const int64_t ne = g_->n_expert;
     const int32_t* r = hits_.h_res + lb_ * ne;
@@ -44,6 +46,7 @@ void Verifier::pick_ple_dev() {
 }
 
 bool Verifier::capture(int T, std::string& err) {
+    const OnDevice on_device(device_);
     pick_ple_dev();
     cudaGraphExec_t& exec_t = solo_exec(T);
     bool& stale_t = solo_stale(T);
@@ -129,7 +132,7 @@ bool Verifier::evict_lw_graph(int keep_cls, int keep_ar, int keep_t) {
     uint64_t at = UINT64_MAX;
     for (int c = 1; c < kLwClasses; ++c)   // (the wide windows', the quality modes' and the expert sets' own are base graphs)
         for (int a = 0; a < 2; ++a)
-            for (int t = 0; t < 9; ++t) {
+            for (int t = 0; t <= basalt::kernels::kVerifySegMaxT; ++t) {
                 if (!lw_adapter(c) || exec_lw_[c][a][t] == nullptr || (c == keep_cls && a == keep_ar && t == keep_t) || lw_used_[c][a][t] >= at) continue;
                 at = lw_used_[c][a][t];
                 vc = c; va = a; vt = t;

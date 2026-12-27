@@ -17,14 +17,23 @@ bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::We
         !lora16(lora::kShUp, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sup))
         return false;
     if (!g.native_dense && !lora_on(lora::kShDown)) {
-        // the SwiGLU straight into the down product's int8 activations
-        swiglu_pair_i8(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs);
-        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
-            return false;
+        // the SwiGLU straight into the down product's int8 activations; under TP scaled by the full row's amax (both
+        // ranks' halves of the hidden width), the down product's FP32 partial left for the combine
+        if (m.tp_sync != nullptr) {
+            swiglu_pair_i8_tp(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs, SFF, m.tp_amax, m.tp_sync->rank, tp_amax_exchange,
+                              (void*) m.tp_sync);
+            if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.tp_bo32}}, err, i8::Epilogue::Store))
+                return false;
+        } else {
+            swiglu_pair_i8(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs, SFF);
+            if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
+                return false;
+        }
     } else {   // native GGUF blocks, or an adapter on the down projection (it reads the rows): the SwiGLU's FP16 rows (over the gate's)
         swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
-        if (!dense_proj(m.gemm, g.native_dense, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err,
-                        i8::Epilogue::StoreBF16))
+        if (!dense_proj(m.gemm, g.native_dense, v, m.sgate, T,
+                        {{"ffn_down_shexp.weight", wsd, m.tp_sync != nullptr ? (void*) m.tp_bo32 : (void*) m.shared}}, err,
+                        m.tp_sync != nullptr ? i8::Epilogue::Store : i8::Epilogue::StoreBF16))
             return false;
         if (!lora16(lora::kShDown, m.sgate, nullptr, basalt::kernels::kLoraInF16, m.shared)) return false;
     }

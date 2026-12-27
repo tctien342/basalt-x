@@ -89,6 +89,7 @@ struct Context {
     int vis_card;   ///< the card the encoder runs on: 0 borrows CUDA0's expert cache, else the tier card's tail (vision_card.hpp)
     std::vector<std::unique_ptr<engine_local::GpuStage>>& stages;
     engine_local::GpuStage* const& last_st;
+    engine_local::TpPeer& tp;
     std::function<int(int64_t)> stage_of;
     std::vector<std::pair<int32_t, int32_t>>& profile_all;
     const int64_t& kv_floor;

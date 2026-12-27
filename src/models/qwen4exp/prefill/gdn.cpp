@@ -75,26 +75,37 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
     // the recurrence over the chunk's rows, its state copied out at each tap
-    const auto recur = [&](uint16_t* yn, int8_t* plane, float* scales) {
+    const auto recur = [&](uint16_t* yh, int8_t* plane, float* scales) {
         return by_taps([&](int64_t r, int64_t k, const Prefill::StateTap* tap) {
             gdn_recurrence_bf16(state, conv, m.qkv + r * C, (const float*) wc->data, m.gate + r * HV, m.beta + r * HV, m.z + r * ZV,
                                 (const float*) wnm->data, EPS, m.gdn_work, m.y + r * ZV, k, m.cs, act, nullptr, nullptr,
-                                yn != nullptr ? yn + r * ZV : nullptr, nullptr, (int) HV, plane != nullptr ? plane + r * K : nullptr,
-                                scales != nullptr ? scales + r : nullptr);
+                                nullptr, nullptr, (int) HV, plane != nullptr ? plane + r * K : nullptr,
+                                scales != nullptr ? scales + r : nullptr,
+                                yh != nullptr ? yh + r * ZV : nullptr);
             return tap == nullptr || tap_out(tap->gdn + (size_t) gdn_index * gdn_floats * 4, state, (size_t) gdn_floats * 4);
         });
     };
     if (!g.native_dense && !lora_on(lora::kGdnOut)) {
-        // the norm writes ssm_out's int8 activations into the bound plane
+        // the norm writes ssm_out's int8 activations into the bound plane; under TP each token's scale is the full
+        // row's (both ranks' heads), and the product's FP32 partial goes to the all-reduce
         void* plane = m.gemm.i8_plane();
-        if (!recur(nullptr, (int8_t*) plane, i8::plane_scales(plane, T, K))) return false;
-        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
+        basalt::kernels::GdnRowAmaxHook hook;
+        if (m.tp_sync != nullptr) {
+            hook.buf = m.tp_amax;
+            hook.rank = m.tp_sync->rank;
+            hook.user = (void*) m.tp_sync;
+            hook.exchange = tp_amax_exchange;
+            basalt::kernels::gdn_row_amax_hook(&hook);
+        }
+        const bool ran = recur(nullptr, (int8_t*) plane, i8::plane_scales(plane, T, K));
+        if (m.tp_sync != nullptr) basalt::kernels::gdn_row_amax_hook(nullptr);
+        if (!ran) return false;
+        if (!defer_output(wo) && !dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
             return false;
     } else {
-        // native GGUF blocks, or an adapter on ssm_out (it reads the rows): the norm's BF16 rows as the FP16 rows of the product
+        // native GGUF blocks, or an adapter on ssm_out (it reads the rows): the norm writes the FP16 rows of the product
         if (!recur(m.yn, nullptr, nullptr)) return false;
-        bf16_to_f16(m.yn, m.yn, T * K, m.cs);
-        if (!dense_proj(m.gemm, g.native_dense, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
+        if (!dense_proj(m.gemm, g.native_dense, v, m.yn, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
             return false;
         if (!lora16(lora::kGdnOut, m.yn, nullptr, basalt::kernels::kLoraInF16, m.bo)) return false;
     }

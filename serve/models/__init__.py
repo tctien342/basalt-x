@@ -25,6 +25,10 @@ class Dialect:
     reasoning_wrap_up = ""                  # closes thinking that reached its budget: a short wrap-up, then the close
     answer_lead = ""                        # opens the next block after reasoning_close when no tool call is forced
     gen_prompt = ""                         # what a prompt with thinking on ends with: the context milestone line goes after it ("": none)
+
+    def answer_lead_for(self, tools) -> str:
+        """What opens the answer after a forced thinking close (`answer_lead` by default; may vary with `tools`)."""
+        return self.answer_lead
     reasoning_ban = ""                      # token text banned via logit_bias after a forced close so thinking cannot reopen
     forced_call_ends_reply = False          # a named tool_choice ends the reply after its one call
     nothink_lead = ""                       # text between a no-thinking prompt and a forced call's opening
@@ -50,9 +54,18 @@ class Dialect:
     loop_guard = False                      # the engine watches a reply for repeats: the thinking closes with one token, a call opens with <tool_call>
     max_thinking = False                    # max effort thinks with the engine's wide expert count (`think_wide`) and keeps answer room
     late_system = False                     # a system message after the first keeps its role (else it is sent as the user's)
+    capped_finish = False                   # the parser's finish() takes `capped`: the token cap ended the output
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it
     caps = {"supports_tool_calls": False, "supports_parallel_tool_calls": False, "supports_reasoning_effort": False,
             "supports_system_role": False, "supports_preserve_reasoning": False}
+
+    def control_mark(self, tag: str) -> str:
+        """The mark the Detokenizer writes for `tag`, one of `marked_controls`."""
+        return frontend.LITERAL_TAGS[tag]
+
+    def openai_to_messages(self, req: dict) -> tuple[list[dict], list[dict] | None, dict]:
+        """Parse Chat Completions input for both generation and /apply-template."""
+        return frontend.openai_to_messages(req, self.late_system)
 
     def template_kwargs(self, kwargs: dict) -> dict:
         """The frontend's template kwargs as this model's template names them: `preserve_reasoning` (keep earlier

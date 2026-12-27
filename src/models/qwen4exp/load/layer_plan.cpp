@@ -65,7 +65,9 @@ int layer_plan(Context& context) {
     const bool pf_loans = basalt::core::exp_flag("pf_loans", 1.0) != 0.0;
     if (shared_host && o.peer_device >= 1 && pf_loans)
         basalt::log::info("basalt generate", "shared host KV: prefill loans on (pf_loans): the prompt path borrows cache slots");
-    const bool pf_borrow = !o.expert_profile.empty() && !(shared_host && o.peer_device >= 1 && !pf_loans && experts_in_vram());
+    const bool tp_on = context.tp != nullptr && context.tp->active;
+    const bool pf_borrow = !o.expert_profile.empty() && !tp_on &&   // (TP=2 does not borrow cache slots)
+        !(shared_host && o.peer_device >= 1 && !pf_loans && experts_in_vram());
     // From 1024-token chunks the prompt path also holds a ring of whole expert blobs, which a split without borrowing
     // books here (without it the cards would fill and the draft head no longer fit).
     const int64_t split_ring_mib =

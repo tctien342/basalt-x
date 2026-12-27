@@ -352,7 +352,9 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
         const Mapped table = mapped_of(l, i);
         const Mapped* mapped = table.pages ? &table : nullptr;
         if (!dst[i]->visit(keep, sizes[i] - keep, [&](uint8_t* p, size_t n, size_t at) {
-                return paged_transfer(false, src[i], page, stride, p, n, at, error, mapped, true);
+                if (!paged_transfer(false, src[i], page, stride, p, n, at, error, mapped, true)) return false;
+                progress_beat();   // a long conversation can take longer than the watchdog interval to park
+                return true;
             })) return false;
         if (reused_bytes) *reused_bytes += keep;
     }
@@ -468,7 +470,9 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
         const Mapped table = mapped_of(l, i);
         const Mapped* mapped = table.pages ? &table : nullptr;
         if (!src[i]->visit(0, src[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
-                return paged_transfer(true, dst[i], page, stride, const_cast<uint8_t*>(p), n, at, error, mapped);
+                if (!paged_transfer(true, dst[i], page, stride, const_cast<uint8_t*>(p), n, at, error, mapped)) return false;
+                progress_beat();
+                return true;
             })) return false;
     }
     return settle_resident(st, g, upto, error);
