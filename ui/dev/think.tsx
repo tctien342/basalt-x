@@ -6,6 +6,7 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import { world } from "./engine"
+import { closenessServer } from "./closeness-server"
 import { reply, thinkServer } from "./think-server"
 import "../src/index.css"
 
@@ -14,8 +15,9 @@ document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 const server = thinkServer(query.has("empty") ? [] : undefined)
 const alias = (name: string, defaults: Record<string, unknown> = {}, over: object = {}) => ({ name, adapters: [], weights: {}, display: "", purpose: "", about: "", instructions: "", skills: [], status: "live", looped: false, routing_mode: "explicit", served: true, protected: null, defaults, ...over })
-const ALIASES = [alias("m-base", {}, { protected: "the model's base alias" }), alias("m-coder", { thinking_template: "fix-bug", temperature: 0.6 }), alias("m-agent", { thinking_template: "agent-step" }), alias("m-reviewer", { thinking_template: "agent-step" }), alias("m-writer"), alias("m-all", { thinking_template: ["fix-bug", "agent-step", "chat"] })]
+const ALIASES = [alias("m-base", {}, { protected: "the model's base alias" }), alias("m-coder", { thinking_template: "fix-bug", temperature: 0.6 }), alias("m-agent", { thinking_template: "agent-step" }), alias("m-reviewer", { thinking_template: "agent-step" }), alias("m-writer"), alias("m-fast", { missed_q2: "all", prompt_mode: "performance", adaptive_k: 12 }), alias("m-all", { thinking_template: ["fix-bug", "agent-step", "chat"] })]
 for (const a of ALIASES) server.use(a.name, a.defaults.thinking_template)
+const closeness = closenessServer()
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 /** What the log keeps of a reply: r1 led by its alias's template, r2 by one that was picked, r3 by none. */
 const logged = (id = "r1") => {
@@ -42,8 +44,9 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json(got.body, got.status)
   }
   if (path === "/v1/lora/aliases/validate") return json({ errors: [], warnings: [] })
-  if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true })
+  if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true, missed_q2: true, expert_modes: [{ id: "auto-128-512", name: "Moving", about: "Follows the reply.", source: "", kept: 128, of: 512, fewest: 128, most: 512 }] })
   if (path === "/v1/lora") return json({ adapters: [], operation: null, engine_up: true, checked_at: null })
+  if (path.startsWith("/v1/alias-check")) return json(closeness.answer(method, path, body))
   if (path === "/v1/skills") return json({ skills: [] })
   if (path.startsWith("/v1/lora/aliases/") && method === "POST") { const a = ALIASES.find((x) => x.name === decodeURIComponent(path.split("/").pop()!))!; Object.assign(a, body); server.use(a.name, a.defaults.thinking_template); return json({ alias: a }) }
   if (path === "/v1/models") return json({ data: ["m-base", "m-coder", "m-agent", "m-writer"].map((id) => ({ id, reasoning: { supported_efforts: ["max", "medium", "low", "none"], default_effort: "max" } })) })

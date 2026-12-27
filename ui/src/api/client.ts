@@ -202,6 +202,12 @@ export interface Api {
     setAlias(alias: string, packs: { id: string; on: boolean; strength?: number }[]): Promise<unknown>
   }
 
+  /** The closeness test of an alias's speed settings; 404 from an older server. */
+  aliasCheck: {
+    state(): Promise<unknown>
+    start(alias: string, settings: Record<string, unknown>): Promise<unknown>
+    cancel(): Promise<unknown>
+  }
   /** Past runs of the benchmark; 404 from an older server. */
   benchmarks: {
     list(): Promise<unknown>
@@ -563,6 +569,12 @@ export function createApi(options: ApiClientOptions = {}): Api {
       save: (body) => post(url.helper(), body),
       look: (body) => post(url.helper("look"), body),
       try: (body) => post(url.helper("try"), body),
+    },
+
+    aliasCheck: {
+      state: () => get(url.aliasCheck()),
+      start: (alias, settings) => post(url.aliasCheck(), { alias, settings }),
+      cancel: () => post(url.aliasCheck("cancel"), {}),
     },
 
     benchmarks: {

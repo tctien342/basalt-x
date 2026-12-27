@@ -61,7 +61,7 @@ export function AdaptiveK({ value, onChange }: { value: number; onChange(k: numb
 /** Q2 for missed experts: which tokens may use the 2-bit copy of one that no card holds. `there`: the engine has the copies. */
 export function MissedExperts({ value, there, onChange }: { value: MissedQ2; there: boolean; onChange(v: MissedQ2): void }) {
   return (
-    <Field label="2-bit copies of missed experts" hint={there ? "For requests that do not say." : "The engine was started without 2-bit copies, so every expert is computed in full."}>
+    <Field label="2-bit copies while writing" hint={there ? "For requests that do not say." : "The engine was started without 2-bit copies, so every expert is computed in full."}>
       {(c) => <Select {...c} className="w-full" disabled={!there} value={value} onChange={(v) => onChange(v as MissedQ2)} options={[
         { value: "off", title: "Off", about: "Every expert is computed as the model pack stores it." },
         { value: "drafts", title: "Drafted tokens only", about: "Tokens the drafter guessed may use the 2-bit copy of an expert that weighs little. The token that is certain never does." },
@@ -74,10 +74,10 @@ export function MissedExperts({ value, there, onChange }: { value: MissedQ2; the
 /** How new prompt parts under about 6,000 tokens are read. `there`: the engine has the 2-bit copies. */
 export function PromptMode({ performance, there, onChange }: { performance: boolean; there: boolean; onChange(performance: boolean): void }) {
   return (
-    <Field label="Reading short prompts" hint={there ? "For requests that do not say. How the reply is written has its own settings." : "The engine was started without 2-bit copies, so every prompt is read in full quality."}>
+    <Field label="2-bit copies while reading a prompt" hint={there ? "For requests that do not say." : "The engine was started without 2-bit copies, so every prompt is read in full quality."}>
       {(c) => <Select {...c} className="w-full" disabled={!there} value={performance ? "performance" : "quality"} onChange={(v) => onChange(v === "performance")} options={[
-        { value: "quality", title: "Quality", about: "Every expert is computed as the model pack stores it." },
-        { value: "performance", title: "Performance", about: "A faster start for new parts under about 6,000 tokens. Longer ones are read as in Quality." },
+        { value: "quality", title: "Off (quality)", about: "Every expert is computed as the model pack stores it." },
+        { value: "performance", title: "On (performance)", about: "A faster start for new parts under about 6,000 tokens. Longer ones are read without copies." },
       ]} />}
     </Field>
   )

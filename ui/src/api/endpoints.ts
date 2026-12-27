@@ -198,6 +198,9 @@ export const url = {
     remove: (id: string) => `/v1/chats/${encodeURIComponent(id)}/delete`,
   },
 
+  /** The closeness test of an alias's speed settings (serve/alias_check.py). */
+  aliasCheck: (verb?: "cancel") => (verb ? `/v1/alias-check/${verb}` : "/v1/alias-check"),
+
   /** Past runs of the benchmark (serve/benchmarks.py). */
   benchmarks: (id?: number) => (id === undefined ? "/v1/benchmarks" : `/v1/benchmarks/${id}/delete`),
 

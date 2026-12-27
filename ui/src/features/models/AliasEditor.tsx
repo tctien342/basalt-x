@@ -24,6 +24,7 @@ import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./
 import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
+import { Closeness } from "./Closeness"
 import {
   changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
@@ -290,7 +291,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               {data.expert_modes?.length ? (
                 <div className="grid gap-3">
                   <Explained art={<MissedArt use={data.missed_q2 ? missed : "off"} />}>
-                    The CPU computes the experts that no graphics card holds. From a thin 2-bit copy that is faster and slightly less exact.
+                    The CPU computes the experts that no graphics card holds. From a thin 2-bit copy that is faster and slightly less exact. The copies have two switches, for writing here and for reading a prompt below: only with both off does the alias use none.
                   </Explained>
                   <MissedExperts value={missed} there={!!data.missed_q2} onChange={(v) => {
                     const { missed_q2: _, ...rest } = draft.defaults
@@ -301,7 +302,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               {data.expert_modes?.length ? (
                 <div className="grid gap-3">
                   <Explained art={<MissedArt use={data.missed_q2 && draft.defaults.prompt_mode === "performance" ? "all" : "off"} />}>
-                    In Performance, the experts that no graphics card holds are computed from their 2-bit copies while a short prompt is read. What is read less exactly stays in that conversation.
+                    The second switch of the 2-bit copies: they also serve while a short prompt is read. What is read less exactly stays in that conversation and moves every word after it.
                   </Explained>
                   <PromptMode performance={draft.defaults.prompt_mode === "performance"} there={!!data.missed_q2} onChange={(on) => {
                     const { prompt_mode: _, ...rest } = draft.defaults
@@ -332,6 +333,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 </Field>
                 </div>
               ) : null}
+              <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
               <div className="grid gap-3">
                 <Explained art={<LoopArt on={draft.status === "live" && draft.looped} />}>The looped form sends each word through the layers again before it answers: slower, for harder questions.</Explained>
               <label className="flex items-start gap-3">

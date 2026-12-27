@@ -55,7 +55,7 @@ test("adaptive K starts at 16 and shows its limit only when on", () => {
 test("missed experts: three choices, and none on an engine without the copies", () => {
   const set = mock()
   const { rerender } = render(<MissedExperts value="off" there onChange={set} />)
-  const control = () => screen.getByLabelText("2-bit copies of missed experts") as HTMLButtonElement
+  const control = () => screen.getByLabelText("2-bit copies while writing") as HTMLButtonElement
   fireEvent.click(control())
   expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-option"))).toEqual(["off", "drafts", "all"])
   fireEvent.click(screen.getByRole("option", { name: /Drafted tokens only/ }))
@@ -68,10 +68,10 @@ test("missed experts: three choices, and none on an engine without the copies", 
 test("reading short prompts: quality or performance, and quality only on an engine without the copies", () => {
   const set = mock()
   const { rerender } = render(<PromptMode performance={false} there onChange={set} />)
-  const control = () => screen.getByLabelText("Reading short prompts") as HTMLButtonElement
+  const control = () => screen.getByLabelText("2-bit copies while reading a prompt") as HTMLButtonElement
   fireEvent.click(control())
   expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-option"))).toEqual(["quality", "performance"])
-  fireEvent.click(screen.getByRole("option", { name: /Performance/ }))
+  fireEvent.click(screen.getByRole("option", { name: /performance/ }))
   expect(set).toHaveBeenCalledWith(true)
   rerender(<PromptMode performance={false} there={false} onChange={set} />)
   expect(control().disabled).toBe(true)
