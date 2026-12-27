@@ -33,7 +33,7 @@ test("only the speed settings are asked for", () => {
 test("tests the form's settings, shows how far it is and can be cancelled", async () => {
   server.now = state()
   const { unmount } = render(<Closeness name="fast" defaults={{ temperature: 0.6, missed_q2: "all" }} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Test these settings" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Full test" }))
   expect(server.start).toHaveBeenCalledWith("fast", { missed_q2: "all" })
   unmount()
   server.now = state({ running: { alias: "fast", pass: "alias", done: 384, of: 1536, held: false } })
@@ -61,6 +61,17 @@ test("no verdict without proof, and a refusal is said", async () => {
   render(<Closeness name="fast" defaults={{ missed_q2: "all" }} />)
   expect((await screen.findAllByText("No verdict")).length).toBe(3)
   expect(screen.getByText(/^No 2-bit copy was used/)).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "Test again" }))
+  fireEvent.click(screen.getByRole("button", { name: "Full test" }))
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("not loaded"))
+})
+
+test("a quick test shows both together alone and says what it stands on", async () => {
+  server.now = state({ results: { fast: result({ quick: true, original_at: Date.now() / 1000 - 7200, paths: { alias: path({ tokens: 120 }) } }) } })
+  render(<Closeness name="fast" defaults={{ missed_q2: "all" }} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Quick test" }))
+  expect(server.start).toHaveBeenCalledWith("fast", { missed_q2: "all" }, true)
+  await waitFor(() => expect(document.body.textContent).toContain("120 tokens of 12 texts"))
+  expect(screen.queryByText("Reading alone")).toBeNull()
+  expect(screen.queryByText(/nothing is switched on here/)).toBeNull()
+  expect(document.body.textContent).toContain("against itself, measured 2")
 })

@@ -144,8 +144,8 @@ class Test(unittest.TestCase):
         r = c.getresponse()
         return r.status, json.loads(r.read())
 
-    def run_it(self, settings=FAST):
-        status, said = self.request("POST", ac.PATH, {"alias": "q-fast", "settings": settings})
+    def run_it(self, settings=FAST, **more):
+        status, said = self.request("POST", ac.PATH, {"alias": "q-fast", "settings": settings, **more})
         self.assertEqual(status, 200, said)
         return until(lambda: (s := self.check.state())["running"] is None and s, "the test")
 
@@ -194,6 +194,30 @@ class Test(unittest.TestCase):
         self.assertEqual(paths["reading"]["copies"]["read_used"], texts)        # once a text: the later requests of it read nothing
         wires = [ProcessEngine.sampling_keys(s) for *_, s, _, _ in self.engine.asked]
         self.assertEqual([sum((" pmode=1" in w) == r and (" q2miss=2" in w) == q for w in wires) for r, q in ((True, False), (False, True), (True, True), (False, False))], [texts * ac.SCORED * n for n in (1, 1, 1, 3)])
+
+    def test_a_quick_test_stands_on_the_kept_original(self):
+        both, texts = {"missed_q2": "all", "prompt_mode": "performance"}, ac.PER_KIND * len(ac.KINDS)
+        first = self.run_it(both, quick=True)["results"]["q-fast"]              # nothing kept yet: the original is measured first
+        self.assertEqual(len(self.engine.asked), texts * (3 * ac.SCORED + ac.QUICK))
+        self.assertEqual((first["quick"], list(first["paths"]), first["paths"]["alias"]["tokens"], first["paths"]["alias"]["why"]), (True, ["alias"], texts * ac.QUICK, None))
+        self.svc.alias_check = self.check = self.made()                         # after a restart too
+        self.engine.asked.clear()
+        again = self.run_it(both, quick=True)["results"]["q-fast"]
+        self.assertEqual(len(self.engine.asked), texts * ac.QUICK)
+        self.assertTrue(all(s["missed_q2"] == "all" for _, _, _, s, *_ in self.engine.asked))
+        self.assertEqual((again["paths"], again["original_at"]), (first["paths"], first["original_at"]))
+        whole = self.run_it(both)["results"]["q-fast"]                          # the engine's answers do not change here, so both tests say the same
+        self.assertEqual((whole["quick"], len(whole["paths"])), (False, 3))
+        self.assertAlmostEqual(whole["paths"]["alias"]["kld"]["mean"], again["paths"]["alias"]["kld"]["mean"])
+        self.engine.asked.clear()
+        self.engine.info["commit"] = "another"                                  # another engine: its original is not this one's
+        self.run_it(both, quick=True)
+        self.assertEqual(len(self.engine.asked), texts * (3 * ac.SCORED + ac.QUICK))
+        self.check.kept.write_text("{")
+        self.engine.asked.clear()
+        self.run_it(both, quick=True)
+        self.assertEqual(len(self.engine.asked), texts * (3 * ac.SCORED + ac.QUICK))
+        self.assertEqual(self.request("POST", ac.PATH, {"alias": "q-fast", "settings": both, "quick": 1})[0], 400)
 
     def test_no_verdict_without_copies_or_beside_others(self):
         self.engine.copies = False

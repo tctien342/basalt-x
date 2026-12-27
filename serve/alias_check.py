@@ -16,6 +16,10 @@ and a test took over 10 minutes). A path in which it happened all the same, for 
 The passes over all texts: `scout` (original: names the 20 likeliest tokens of each place, and brings the texts' experts onto the cards), `original`, the paths that are not
 the original, `again` (original). They stand between two originals because the noise grows with time; original against original is the noise, measured in the same run.
 
+The quick test runs `alias` alone over the first QUICK scored tokens of every text, against the original as it was measured before (`references`: scout, original and again, kept by
+engine, pack, adapters and texts; a whole test leaves them too, and without them the quick test measures them first). Its noise is that of then, and no pass has brought the texts'
+experts onto the cards for it, so more of them may come from 2-bit copies than in a whole test. It tells a clear fault, not two close settings apart.
+
 What is computed. KL(original || path) over the named tokens and all others as one. Joining tokens can only make it smaller, so it is a lower bound;
 `covered` says how much of the original's probability the named tokens hold.
 
@@ -34,6 +38,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -59,6 +64,8 @@ PATHS = ("reading", "writing", "alias")
 COUNTED = {"writing": ("missed_q2", "off", "used"), "reading": ("prompt_mode", "quality", "read_used")}      # what a path's copies hang on, and the engine's count of them
 LEAST = 6                       # texts, for a spread over them
 PER_KIND, SKIP, SCORED = 4, 16, 20          # texts of a kind; tokens of the answer read before the first scored one; scored tokens a text (on 2026-12-27 a step took 0.03 to 0.05 s in the engine, a first request 0.6 s)
+QUICK = 10                      # scored tokens a text in the quick test: the spread is between the texts, not within them
+REFERENCES = 8                  # originals kept, the newest
 MAX_PROMPT = 320                # tokens: longer prompts take the time and add no scored token
 COUNTS = ("missed", "used", "read_missed", "read_used")
 COUNT_S = 3.0                   # the engine's counters follow a request's end by up to half a second
@@ -164,6 +171,7 @@ class AliasCheck:
     def __init__(self, svc, path: str, guards: str, clock=time.time):
         self.svc, self.path, self.guards, self.clock = svc, Path(path), Path(guards), clock
         self.lock, self.job, self.failed = threading.Lock(), None, None
+        self.kept = self.path.with_name(self.path.stem + "-originals.json")
         try:
             # (one without `reread` is of 2026-12-27, when most texts were read again before each token: its figures are not what the settings do)
             self.results = {name: r for name, r in json.loads(self.path.read_text()).items() if "reread" in r["paths"]["alias"]}
@@ -177,15 +185,17 @@ class AliasCheck:
     def state(self) -> dict:
         with self.lock:
             job, failed, results = self.job, self.failed, dict(self.results)
-        running = job and {"alias": job["alias"], "asked": job["asked"], "pass": job["pass"], "done": job["done"], "of": job["of"], "since": job["since"], "held": self.svc.background.busy()}
+        running = job and {"alias": job["alias"], "asked": job["asked"], "pass": job["pass"], "done": job["done"], "of": job["of"], "since": job["since"], "quick": job["quick"], "held": self.svc.background.busy()}
         known = self.svc.variants()
         return {"available": True, "running": running or None, "failed": failed,
                 "results": {name: {**r, "outdated": self._outdated(name, r)} for name, r in results.items() if name in known}}
 
-    def start(self, alias, settings) -> dict:
+    def start(self, alias, settings, quick=False) -> dict:
         """ValueError for what cannot be measured, Conflict while another one runs, EngineDied without an engine."""
         if not isinstance(alias, str) or alias not in self.svc.variants():
             raise ValueError(f"alias: no alias {alias!r} on this server; save it first")
+        if type(quick) is not bool:
+            raise ValueError("quick: true or false")
         if self.svc.variants()[alias].loop:
             raise ValueError("alias: the looped form cannot be tested, its plain one can")
         now = effective(self.svc, settings)
@@ -195,7 +205,7 @@ class AliasCheck:
             raise EngineDied("the engine is not loaded; send a message first")
         if int(getattr(self.svc.engine, "batch", 0) or 0) < 2:
             raise ValueError("the test needs an engine with more than one slot, so that one stays free")
-        job = {"alias": alias, "asked": {k: v for k, v in settings.items() if v is not None}, "settings": now, "pass": "scout", "done": 0, "of": 0, "since": self.clock(),
+        job = {"alias": alias, "asked": {k: v for k, v in settings.items() if v is not None}, "settings": now, "quick": quick, "pass": "scout", "done": 0, "of": 0, "since": self.clock(),
                "stop": threading.Event(), "calls": []}
         with self.lock:
             if self.job is not None:
@@ -241,19 +251,33 @@ class AliasCheck:
         texts = self.texts()
         if len(texts) < LEAST:
             raise RuntimeError(f"the test needs {LEAST} texts, {self.guards} has {len(texts)} that fit")
-        paths = paths_of(job["settings"])
-        passes = {"scout": ORIGINAL, "original": ORIGINAL, **paths, "again": ORIGINAL}
-        job["of"] = len(texts) * SCORED * len(passes)
+        quick, key = job["quick"], self._original_key(job["alias"], texts)
+        paths = {"alias": job["settings"]} if quick else paths_of(job["settings"])
+        original = self._originals().get(key) if quick else None
+        whole = {} if original else {"scout": ORIGINAL, "original": ORIGINAL, "again": ORIGINAL}
+        passes = {**whole, **paths} if quick else {"scout": ORIGINAL, "original": ORIGINAL, **paths, "again": ORIGINAL}
+        job["of"] = len(texts) * (SCORED * len(whole) + (QUICK if quick else SCORED) * len(paths))
+        if original:
+            for t, rows in zip(texts, original["texts"]):
+                t.update(rows)
         began, proof = time.monotonic(), {}
         for name, settings in passes.items():
             job["pass"] = name
             if settings["missed_q2"] == "drafts":
                 settings = {**settings, "missed_q2": "all"}
             before, since = self._copies() if name in paths else None, self.svc.background.clock()
-            reread = self._pass(job, name, settings, texts)
+            reread = self._pass(job, name, settings, texts, QUICK if quick and name in paths else SCORED)
             if name in paths:
                 shared, after = self._others(job, since), self._copies()
                 proof[name] = ({k: after[k] - before[k] for k in COUNTS} if before and after else None, shared, reread)
+        at = self.clock()
+        if original:
+            at = original["at"]
+        else:
+            self._keep_original(key, texts, at)
+        if quick:
+            for t in texts:
+                t["target"] = t["target"][:QUICK]
         done = {}
         for name, (used, shared, reread) in proof.items():
             figures, why = compare(texts, name), unproven(paths[name], used, shared, reread)
@@ -261,9 +285,35 @@ class AliasCheck:
         if "alias" not in done:                 # one path is all the alias does
             done["alias"] = next(r for name, r in done.items() if paths[name] == job["settings"])
         return {"paths": {k: done[k] for k in PATHS if k in done}, "asked": job["asked"], "settings": job["settings"], "stack": self._stack(job["alias"]), "at": self.clock(),
-                "seconds": time.monotonic() - began, "upper": job["settings"]["missed_q2"] == "drafts"}
+                "seconds": time.monotonic() - began, "upper": job["settings"]["missed_q2"] == "drafts", "quick": quick, "original_at": at}
 
-    def _pass(self, job: dict, name: str, settings: dict, texts: list[dict]) -> int:
+    # -- the originals that quick tests stand on --
+    def _original_key(self, alias: str, texts: list[dict]) -> str:
+        """What the original's figures hang on: the engine's build, the pack, the adapters and knowledge packs, and the texts."""
+        info = getattr(self.svc.engine, "info", None) or {}
+        what = [info.get("commit"), info.get("kv"), *self._stack(alias)[:-1], [[t["first"], t["ids"]] for t in texts], SCORED]
+        return hashlib.sha256(json.dumps(what).encode()).hexdigest()
+
+    def _originals(self) -> dict:
+        """{key: {at, texts: [{named, original, again}]}}, the oldest first; {} when there are none that can be read."""
+        rows = lambda got: [(int(pick), {int(i): float(v) for i, v in lp.items()}) for pick, lp in got]                 # noqa: E731
+        try:
+            return {key: {"at": o["at"], "texts": [{"named": t["named"], "original": rows(t["original"]), "again": rows(t["again"])} for t in o["texts"]]} for key, o in json.loads(self.kept.read_text()).items()}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"[server] warning: closeness tests: the kept originals were not read: {exc}", flush=True)
+            return {}
+
+    def _keep_original(self, key: str, texts: list[dict], at: float) -> None:
+        kept = self._originals()
+        kept.pop(key, None)
+        kept[key] = {"at": at, "texts": [{k: t[k] for k in ("named", "original", "again")} for t in texts]}
+        new = self.kept.with_suffix(".new")
+        new.write_text(json.dumps(dict(list(kept.items())[-REFERENCES:])))
+        os.replace(new, self.kept)
+
+    def _pass(self, job: dict, name: str, settings: dict, texts: list[dict], scored: int = SCORED) -> int:
         """Every text once under `settings`, one after the other; -> how many requests after a text's first had to read it again."""
         svc, mine, reread = self.svc, threading.Event(), 0
         svc.request_ctx.path, svc.request_ctx.model, svc.request_ctx.arrived = PATH, job["alias"], time.time()      # this thread's own
@@ -273,7 +323,7 @@ class AliasCheck:
             call.svc = svc
             for t in texts:
                 rows = []
-                for k in range(SCORED):
+                for k in range(scored):
                     if job["stop"].is_set():
                         raise Cancelled
                     ask, ids = {REQUEST_KEY: MAX_TOP} if name == "scout" else {LPIDS_KEY: t["named"][k]}, t["ids"][:t["first"] + k]

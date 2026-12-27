@@ -205,7 +205,8 @@ export interface Api {
   /** The closeness test of an alias's speed settings; 404 from an older server. */
   aliasCheck: {
     state(): Promise<unknown>
-    start(alias: string, settings: Record<string, unknown>): Promise<unknown>
+    /** `quick`: both paths together only, against the original kept from an earlier test. */
+    start(alias: string, settings: Record<string, unknown>, quick?: boolean): Promise<unknown>
     cancel(): Promise<unknown>
   }
   /** Past runs of the benchmark; 404 from an older server. */
@@ -573,7 +574,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
 
     aliasCheck: {
       state: () => get(url.aliasCheck()),
-      start: (alias, settings) => post(url.aliasCheck(), { alias, settings }),
+      start: (alias, settings, quick = false) => post(url.aliasCheck(), { alias, settings, ...(quick ? { quick } : {}) }),
       cancel: () => post(url.aliasCheck("cancel"), {}),
     },
 
