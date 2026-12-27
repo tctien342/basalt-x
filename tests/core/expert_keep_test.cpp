@@ -172,6 +172,22 @@ int main() {
         check(l.mean() == 192, "never over the most");
         check(!l.look(std::vector<float>(256), 16), "nothing counted changes nothing");
     }
+    {   // a prompt sent again, and a conversation that goes on, read the last tokens of the note again
+        ExpertKeep m;
+        write(L, 0); check(m.load(path, L, E, err), "loads again"); std::remove(path.c_str());
+        std::vector<int32_t> ids(60);
+        for (int i = 0; i < 60; ++i) ids[(size_t) i] = 100 + i;
+        const Picks first{counts(39), 39}, end{counts(6), 6}, more{counts(26), 26};
+        m.add(ids.data(), 40, first, 10, {});
+        const auto table = m.choose(12, K);
+        m.add(ids.data(), 40, end, 10, {});
+        check(m.tokens() == 39 && m.enough(40) && m.choose(12, K) == table, "the same prompt again gets the same list");
+        m.add(ids.data(), 60, more, 45, {});
+        check(m.tokens() == 39 + 26 && m.turn_tokens() == 26, "a longer one keeps what is known of its beginning");
+        ids[5] = 7;
+        m.add(ids.data(), 60, end, 45, {});
+        check(m.tokens() == 6 && !m.enough(60), "another beginning knows nothing of it");
+    }
     {   // the counts ahead of a reply
         using basalt::models::qwen4exp::serve::expect_usage;
         std::vector<float> u{5, 1, 9, 0};

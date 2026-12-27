@@ -272,8 +272,9 @@ class AliasCheck:
         quick, key = job["quick"], self._original_key(job["alias"], texts)
         paths = {"alias": job["settings"]} if quick else paths_of(job["settings"])
         original = self._originals().get(key) if quick else None
-        whole = {} if original else {"scout": ORIGINAL, "original": ORIGINAL, "again": ORIGINAL}
-        passes = {**whole, **paths} if quick else {"scout": ORIGINAL, "original": ORIGINAL, **paths, "again": ORIGINAL}
+        # (the paths stand between the two originals: one right after the other they agree to the last digit, and the noise reads 0)
+        passes = paths if original else {"scout": ORIGINAL, "original": ORIGINAL, **paths, "again": ORIGINAL}
+        whole = [name for name in passes if name not in paths]
         job["of"] = len(texts) * (SCORED * len(whole) + (QUICK if quick else SCORED) * len(paths))
         if original:
             for t, rows in zip(texts, original["texts"]):

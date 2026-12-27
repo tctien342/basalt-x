@@ -210,6 +210,7 @@ class Test(unittest.TestCase):
         both, texts = {"missed_q2": "all", "prompt_mode": "performance"}, ac.PER_KIND * len(ac.KINDS)
         first = self.run_it(both, quick=True)["results"]["q-fast"]              # nothing kept yet: the original is measured first
         self.assertEqual(len(self.engine.asked), texts * (3 * ac.SCORED + ac.QUICK))
+        self.assertEqual({s["missed_q2"] for _, _, _, s, *_ in self.engine.asked[-texts * ac.SCORED:]}, {"off"})        # the second original comes last
         self.assertEqual((first["quick"], list(first["paths"]), first["paths"]["alias"]["tokens"], first["paths"]["alias"]["why"]), (True, ["alias"], texts * ac.QUICK, None))
         self.svc.alias_check = self.check = self.made()                         # after a restart too
         self.engine.asked.clear()

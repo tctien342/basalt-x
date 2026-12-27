@@ -55,7 +55,7 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
                            .get = [&e] { return (double) e.o.peer_adapt_swaps; },
                            .set = [&e](double v) { e.o.peer_adapt_swaps = (int) v; return std::string(); }});
     }
-    if (!e.drive.d.usage.empty() && e.keep_.loaded()) {
+    if (!e.drive.d.usage.empty() && e.ver.has_modes()) {   // (the predictor's file comes after the start)
         out.push_back({.key = "expert-preload", .group = "cpu", .label = "Fetch an automatic list ahead",
                        .help = "When a reply runs with an automatic list of experts, those it will likely use move to the GPUs as it begins, and those outside "
                                "the list give their places first. The number is how many tokens of expected use count. 0 waits until an expert is used. "

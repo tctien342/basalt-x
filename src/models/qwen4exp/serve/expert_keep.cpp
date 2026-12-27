@@ -11,6 +11,7 @@ namespace basalt::models::qwen4exp::serve {
 namespace {
 
 constexpr size_t kNotes = 64;   // conversations whose counts are kept, 197 KB each
+constexpr int64_t kTwice = 4;   // a note serves although tokens of it are read again if it knows so many times more than those
 constexpr double kTurn = 32;    // tokens at which the last user turn counts half at least (tools/keep/turns.py: 32 to 64 is flat)
 
 void unit(float* x, int64_t n) {
@@ -68,7 +69,9 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
     for (const Note& x : notes_) {
         const auto i = std::lower_bound(at.begin(), at.end(), x.n);
         if (i == at.end() || *i != x.n || of[(size_t) (i - at.begin())] != x.hash) continue;
-        if (x.n - 1 <= from || tokens == 0) { if (best == nullptr || x.n > best->n) best = &x; }
+        // the last tokens of what a note knows are often read again (a conversation goes on from a stop in front of the template's end): few of them count twice then
+        const int64_t twice = x.n - 1 - from;
+        if (twice <= 0 || tokens == 0 || x.before.tokens + x.in_turn.tokens >= kTwice * twice) { if (best == nullptr || x.n > best->n) best = &x; }
     }
     if (shared && best != nullptr && best->n != n) best = nullptr;   // (the rows behind it are in no count)
     Picks old_before, old_turn;
@@ -79,7 +82,7 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
     }
     before_ = std::move(old_before);
     turn_ = std::move(old_turn);
-    if (tokens > 0 && (int64_t) read.n.size() == layers_ * experts_) {
+    if (tokens > 0 && (best == nullptr || best->n != n) && (int64_t) read.n.size() == layers_ * experts_) {
         const bool cut = turn >= 0 && before.tokens > 0 && before.tokens <= tokens && before.n.size() == read.n.size();
         Picks rest = read;
         if (cut) {
