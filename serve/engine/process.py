@@ -106,7 +106,7 @@ from pathlib import Path
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_key, gprompt_key
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
 from serve.api.logprobs import KEEP_KEY, LPIDS_KEY, MARK_KEY, REQUEST_KEY as LOGPROBS_KEY, TURN_KEY, WREAD_KEY, engine_key as logprobs_key, lpids_key
-from serve.engine import lifeline, suspend
+from serve.engine import early_start, lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines  # noqa: F401
 from serve.engine.process_run import EngineRun, FATAL_PREFIXES, NOT_KNOWN  # noqa: F401
 from serve.engine.flags import flag_int, flag_value, quality_key
@@ -117,7 +117,7 @@ from serve.util.loglevel import unstamp
 from serve.util.text import valid_think_close, valid_think_close_seq
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
 from serve.engine.process_lines import (conversation_config, engine_line, frame_pipes,
-                                        info_facts, info_kv_floors, info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags,
+                                        info_facts, info_kv_floors, info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags, rotate_log,
                                         print_request, request_lines, stamped_writer)
 from serve.engine.process_lines import AUTO_FLAGS, PreemptClock, conversation_facts, decode_embedding, mark_tokens, request_err  # noqa: F401
 from serve.engine.process_control import slot_progress  # noqa: F401
@@ -279,7 +279,8 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.progress = None             # (read, total) prompt tokens, from PP lines
         if lazy:
             return
-        if log:
+        early = early_start.take(self.spawn)            # the same start, under way since the server's first moment
+        if log and early is None:
             Path(log).parent.mkdir(parents=True, exist_ok=True)   # open() creates the file, not its folder: a deleted cache dir must not wedge the start
             self._rotate_log(log)
         loading = threading.Event()                     # set once READY: stops the narrator
@@ -287,8 +288,8 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         kv_floors: list = []                            # INFO kv_floor words, the floor held on a card from the start
         narrator = None
         try:
-            self.log = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
-            log_start = os.path.getsize(log) if log else 0
+            self.log = early.log if early else open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
+            log_start = early.log_start if early else os.path.getsize(log) if log else 0
             self.log_start = log_start
             if log:
                 visible = (env or os.environ).get("CUDA_VISIBLE_DEVICES", "")
@@ -299,7 +300,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
                                             daemon=True)
                 narrator.start()
             self.max_context = 0
-            ready_q = self._launch(engine_bin, args, cwd, log, env)
+            ready_q = self._launch(engine_bin, args, cwd, log, env, early)
             failure = self._wait_ready(ready_q, kv_rooms, kv_floors)
         except BaseException:
             self._abort_start(kill=True)
@@ -327,22 +328,25 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
             self._abort_start(kill=True)
             raise
 
-    def _launch(self, engine_bin, args, cwd, log, env):
+    def _launch(self, engine_bin, args, cwd, log, env, early=None):
         sink = None if log else ProcessEngine.stderr_sink
         stamped = log and self.log
         try:
-            proc = lifeline.popen([engine_bin, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE if sink or stamped else self.log,
-                                  text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
+            proc = early.proc if early else lifeline.popen([engine_bin, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
+                                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE if sink or stamped else self.log,
+                                                           text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
             with self.slot_cv:
                 self.proc = proc
         except OSError as e:                            # missing or not executable: nothing started, so this is a start error
             detail = f"{e}: {_launch_error_path(engine_bin, cwd, env)!r}" if e.filename is None else str(e)
             raise EngineStartError(f"the engine could not be started: {detail}", log) from e
-        frame_pipes(proc, sink is not None or bool(stamped))
+        if early is None:
+            frame_pipes(proc, sink is not None or bool(stamped))
         if stamped:
             sink = stamped_writer(self.log)
-        if sink:
+        if early:
+            self.err_pump = self._run.start_reader(early.err_pump.join)      # its log is written since it started
+        elif sink:
             self.err_pump = self._run.start_reader(pump_lines, proc.stderr, sink)
         # the lines come from a thread up to READY, so the read can time out and the rest of the stream stays for _pump
         ready_q: queue.Queue = queue.Queue()
@@ -484,13 +488,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         0xE06D7363: "C++ exception",
     }
 
-    @staticmethod
-    def _rotate_log(path: str, max_bytes: int = 10 << 20) -> None:
-        try:
-            if os.path.getsize(path) >= max_bytes:
-                os.replace(path, path + ".1")
-        except OSError:
-            pass
+    _rotate_log = staticmethod(rotate_log)
 
     @classmethod
     def _format_exit_status(cls, rc: int | None) -> str:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -204,6 +205,15 @@ def pump_lines(stream, sink) -> None:
                 stream.close()
             except OSError:
                 pass
+
+
+def rotate_log(path: str, max_bytes: int = 10 << 20) -> None:
+    """A log past `max_bytes` becomes `<path>.1` before the next start writes to it."""
+    try:
+        if os.path.getsize(path) >= max_bytes:
+            os.replace(path, path + ".1")
+    except OSError:
+        pass
 
 
 def stamped_writer(log):

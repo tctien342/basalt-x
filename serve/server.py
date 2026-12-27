@@ -13,6 +13,7 @@ context are rejected with a 400, never truncated.
 from __future__ import annotations
 
 import faulthandler
+import functools
 import json
 import os
 import secrets
@@ -32,6 +33,9 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
+from serve.engine import early_start  # noqa: E402
+if __name__ == "__main__":
+    early_start.begin(sys.argv[1:])     # the engine of the last start, before the imports and checks below take their time
 from serve import ROOT, expert_modes, model_choice, service, thinking_templates  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
@@ -69,6 +73,7 @@ from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # no
 from serve.util.loglevel import ERR, WARN, LevelReader                     # noqa: E402
 from serve.util.console import LEGEND, tagged  # noqa: E402
 from serve.util.lazy import Lazy  # noqa: E402
+from serve.util.native_tokenizer import native_tokenizer  # noqa: E402
 from serve.util.parallel import parallel_map  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 
@@ -319,9 +324,16 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
 
 def model_geometry(a):
     """The model's geometry for the adapter and loop conversions: its pack's meta."""
+    file = os.stat(a.model)
+    return geometry_of(a.model, file.st_size, file.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=8)
+def geometry_of(path: str, size: int, mtime_ns: int):
+    """The geometry in the pack `path` as it is now: a start asks several times, and the meta is megabytes of JSON."""
     from serve.engine import lora
     from serve.engine.modelfile import ModelFile
-    return lora.Geometry.from_meta(json.loads(ModelFile(a.model).read("meta")))
+    return lora.Geometry.from_meta(json.loads(ModelFile(path).read("meta")))
 
 
 def loop_words(a, cfg: dict) -> None:
@@ -423,9 +435,14 @@ def merge_lines(raw: bytes) -> list[str]:
 
 
 def tokenizer_of(files: dict):
-    """The tokenizer the files describe: the byte one for none."""
+    """The tokenizer the files describe: the byte one for none, the engine's own where its library knows the pack's rule,
+    else the reference one."""
     if "vocab.json" not in files:
         return ByteTokenizer()
+    pre = json.loads(files["tokenizer.json"].decode("utf-8")).get("pre", "qwen35") if "tokenizer.json" in files else "qwen35"
+    native = native_tokenizer(files, pre)
+    if native is not None:
+        return native
     import tokenizer as ST
     vocab = json.loads(files["vocab.json"].decode("utf-8"))
     tokens = [None] * len(vocab)
@@ -433,7 +450,6 @@ def tokenizer_of(files: dict):
         tokens[i] = t
     merges = merge_lines(files["merges.txt"])
     types = json.loads(files["token_type.json"])
-    pre = json.loads(files["tokenizer.json"].decode("utf-8")).get("pre", "qwen35") if "tokenizer.json" in files else "qwen35"
     return ST.Tokenizer(tokens, merges, types, pre=pre)
 
 
@@ -759,7 +775,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
             print(f"[server] engine log: {cfg['log']}", flush=True)
             echo_engine_line = engine_echo(engine)
             threading.Thread(target=tail_file, args=(logs, cfg["log"], "eng"),
-                             kwargs={"on_line": echo_engine_line,
+                             kwargs={"on_line": echo_engine_line, "start": early_start.log_start(cfg["log"]),
                                      "skip": lambda line: load_progress(line) is not None}, daemon=True).start()
         else:
             ProcessEngine.stderr_sink = lambda line: logs.add("eng", line)
@@ -1056,6 +1072,8 @@ def main() -> int:
                 first_load[0] = False
                 if not a.mock_engine:
                     warn_tight_ram(engine.info.get("arena_mib"))
+                    if s.booting and not multi and not s.min_free_vram_mib and s.vision_card is None and s not in router.pools:
+                        early_start.keep(sys.argv[1:], engine.spawn, a.host, a.port)     # nothing has to come before this start
                 if getattr(engine, "batch", 0):
                     requested = None if m.max_running_cards else m.max_running
                     print(tagged("slots", slots_text(engine.batch, engine.max_context, m.kv_pool, requested) + ", others queue"),
@@ -1080,7 +1098,7 @@ def main() -> int:
         is named and left out; the others serve."""
         refused = (lambda path, group: flag_refused(engine_bin, path, group)) if engine_bin else None
         try:
-            checked = model_settings(ap, sys.argv[1:], refused, lambda path, words: flags_taken(engine_bin, path, words))
+            checked = model_settings(ap, sys.argv[1:], refused, lambda path, words: True)
         except ValueError as e:
             return give_up(f"--config: {e}")
         try:
@@ -1090,6 +1108,10 @@ def main() -> int:
         if choice is not None:
             checked = choice.pick(checked)
         plans = parallel_map(lambda m: plan_of(m[0], m[2], m[3]), checked)
+        if engine_bin and any(p is None or isinstance(p, ValueError) for p in plans):
+            # a plan says that its model has every flag; without one, ask which flags a model does not have
+            checked = model_settings(ap, sys.argv[1:], refused, lambda path, words: flags_taken(engine_bin, path, words))
+            plans = parallel_map(lambda m: plan_of(m[0], m[2], m[3]), checked)
         cfgs: list[dict | None] = []
         for i, ((m, used, file_engine, cli_engine), plan) in enumerate(zip(checked, plans)):
             try:

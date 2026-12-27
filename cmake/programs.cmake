@@ -126,6 +126,17 @@ add_library(tokenizer STATIC src/program/tokenizer/bpe.cpp src/program/tokenizer
             src/program/tokenizer/pretok_glm4.cpp src/program/tokenizer/pretok_cased.cpp)
 target_include_directories(tokenizer PUBLIC include PRIVATE src/program/tokenizer)
 target_link_libraries(tokenizer PRIVATE warnings)
+# bin/libbasalt_tokenizer.so: the same tokenizer for the Python server (serve/util/native_tokenizer.py), built with the engine
+if(NOT WIN32)
+  add_library(basalt_tokenizer SHARED src/program/tokenizer/library.cpp src/program/tokenizer/bpe.cpp
+              src/program/tokenizer/unicode_flags.cpp src/program/tokenizer/pretok_qwen35.cpp
+              src/program/tokenizer/pretok_glm4.cpp)
+  target_include_directories(basalt_tokenizer PRIVATE include src/program/tokenizer)
+  target_link_libraries(basalt_tokenizer PRIVATE warnings)
+  set_target_properties(basalt_tokenizer PROPERTIES CXX_VISIBILITY_PRESET hidden
+                        LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_SOURCE_DIR}/bin>")
+  add_dependencies(basalt basalt_tokenizer)
+endif()
 if(BUILD_TESTING)
   # built from the tokenizer sources with the standard library range checks on, so an out-of-range index aborts the test
   add_executable(tokenizer_test tests/program/tokenizer_test.cpp src/program/tokenizer/bpe.cpp src/program/tokenizer/bpe_merge.cpp
