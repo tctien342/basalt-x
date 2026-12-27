@@ -33,6 +33,9 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
+from serve.engine import early_start  # noqa: E402
+if __name__ == "__main__":
+    early_start.begin(sys.argv[1:])     # the engine of the last start, before the imports and checks below take their time
 from serve import ROOT, expert_modes, service, thinking_templates  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
@@ -793,7 +796,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
             print(f"[server] engine log: {cfg['log']}", flush=True)
             echo_engine_line = engine_echo(engine)
             threading.Thread(target=tail_file, args=(logs, cfg["log"], "eng"),
-                             kwargs={"on_line": echo_engine_line,
+                             kwargs={"on_line": echo_engine_line, "start": early_start.log_start(cfg["log"]),
                                      "skip": lambda line: load_progress(line) is not None}, daemon=True).start()
         else:
             ProcessEngine.stderr_sink = lambda line: logs.add("eng", line)
@@ -1088,6 +1091,8 @@ def main() -> int:
                 first_load[0] = False
                 if not a.mock_engine:
                     warn_tight_ram(engine.info.get("arena_mib"))
+                    if s.booting and not multi and not s.min_free_vram_mib and s.vision_card is None and s not in router.pools:
+                        early_start.keep(sys.argv[1:], engine.spawn, a.host, a.port)     # nothing has to come before this start
                 if getattr(engine, "batch", 0):
                     print(tagged("slots", slots_text(engine.batch, engine.max_context, m.kv_pool) + ", others queue"),
                           flush=True)

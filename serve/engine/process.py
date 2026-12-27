@@ -93,7 +93,7 @@ from pathlib import Path
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_key, gprompt_key
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
 from serve.api.logprobs import KEEP_KEY, LPIDS_KEY, MARK_KEY, REQUEST_KEY as LOGPROBS_KEY, TURN_KEY, WREAD_KEY, engine_key as logprobs_key, lpids_key
-from serve.engine import lifeline, suspend
+from serve.engine import early_start, lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
 from serve.engine.flags import flag_int, flag_value, quality_key
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
@@ -102,7 +102,7 @@ from serve.prompt import CLIP_KEY, REPLY_KEY
 from serve.util.loglevel import unstamp
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
 from serve.engine.process_lines import (AUTO_FLAGS, PreemptClock, conversation_facts, engine_line, frame_pipes,
-                                        info_facts, info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags,
+                                        info_facts, info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags, rotate_log,
                                         stamped_writer)
 from serve.engine.process_lines import decode_embedding, mark_tokens, request_err  # noqa: F401
 from serve.engine.process_control import EngineControl, slot_progress
@@ -313,18 +313,19 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         if lazy:
             return
         self.unloaded = False            # `ended` stays True until READY
-        if log:
+        early = early_start.take(self.spawn)            # the same start, under way since the server's first moment
+        if log and early is None:
             Path(log).parent.mkdir(parents=True, exist_ok=True)   # open() creates the file, not its folder: a deleted cache dir must not wedge the start
             self._rotate_log(log)
-        self.log = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
+        self.log = early.log if early else open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
         loading = threading.Event()                     # set once READY: stops the narrator
         kv_rooms: list = []                             # INFO kv_room words, all in before READY: the narrator's kv line
-        log_start = os.path.getsize(log) if log else 0  # where this start's log lines begin
+        log_start = early.log_start if early else os.path.getsize(log) if log else 0  # where this start's log lines begin
         self.log_start = log_start
         if log:
             visible = (env or os.environ).get("CUDA_VISIBLE_DEVICES", "")
             gpus = [int(x) for x in visible.split(",") if x.strip().isdigit()]
-            narrator = threading.Thread(target=narrate_start, args=(log, os.path.getsize(log), loading),
+            narrator = threading.Thread(target=narrate_start, args=(log, log_start, loading),
                                         kwargs={"gpus": gpus, "on_progress": self._note_load, "kv_rooms": kv_rooms},
                                         daemon=True)
             narrator.start()
@@ -332,9 +333,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         stamped = log and self.log
         self.max_context = 0                            # before the new process is visible: never its predecessor's
         try:
-            proc = lifeline.popen([engine_bin, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE if sink or stamped else self.log,
-                                  text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
+            proc = early.proc if early else lifeline.popen([engine_bin, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
+                                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE if sink or stamped else self.log,
+                                                           text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
             with self.slot_cv:
                 self.wlock = threading.Lock()            # serializes stdin writes
                 self.proc = proc
@@ -347,10 +348,13 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     pass
                 self.log = None
             raise EngineStartError(f"the engine could not be started: {e}", log) from e
-        frame_pipes(self.proc, sink is not None or bool(stamped))
+        if early is None:
+            frame_pipes(self.proc, sink is not None or bool(stamped))
         proc = self.proc
-        self.err_pump = None
-        if sink:
+        self.err_pump = early.err_pump if early else None
+        if early:
+            pass                                        # its log is written since it started
+        elif sink:
             self.err_pump = threading.Thread(target=pump_lines, args=(proc.stderr, sink), daemon=True)
             self.err_pump.start()
         elif stamped:                                   # the engine's stderr reaches its log with the time of each line
@@ -647,13 +651,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         0xE06D7363: "C++ exception",
     }
 
-    @staticmethod
-    def _rotate_log(path: str, max_bytes: int = 10 << 20) -> None:
-        try:
-            if os.path.getsize(path) >= max_bytes:
-                os.replace(path, path + ".1")
-        except OSError:
-            pass
+    _rotate_log = staticmethod(rotate_log)
 
     @classmethod
     def _format_exit_status(cls, rc: int | None) -> str:
