@@ -112,6 +112,7 @@ int model(Context& context) {
     std::vector<std::pair<int32_t, int32_t>> profile_loaded;
     double peer_hot_share = 0;   // the peer's share of the hot pairs the profile was reordered for (0: none)
     if (!o.expert_profile.empty()) {
+        o.expert_profile_shipped = o.expert_profile;
         int64_t pslots = 0;
         // --expert-profile-save's file from an earlier run of this model: the start places what that run's adaptive
         // tier learned instead of the model's profile (the same format; another model's file is refused by its shape)

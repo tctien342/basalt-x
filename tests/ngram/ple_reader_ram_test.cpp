@@ -103,6 +103,17 @@ void test_row_size(const std::filesystem::path& dir, uint32_t rb) {
     CHECK(rd.ram_bytes() == 0, "rb=%u: direct ram_bytes == 0", rb);
     std::vector<uint8_t> direct_bytes;
     check_batch(rd, probe, n_rows, rb, &direct_bytes, "direct");
+    {   // drop_rows: the cache is empty, the next rows come from the file and are kept again
+        const std::vector<uint32_t> few = {3, 4, 5};
+        check_batch(rd, few, n_rows, rb, nullptr, "before the drop");
+        const auto was = rd.counts();
+        check_batch(rd, few, n_rows, rb, nullptr, "from the cache");
+        CHECK(was.held > 0 && rd.counts().ssd == was.ssd, "rb=%u: rows held are not read again", rb);
+        rd.drop_rows();
+        CHECK(rd.counts().held == 0 && rd.counts().capacity == was.capacity, "rb=%u: dropped, the room stays", rb);
+        check_batch(rd, few, n_rows, rb, nullptr, "after the drop");
+        CHECK(rd.counts().ssd == was.ssd + few.size() && rd.counts().held == few.size(), "rb=%u: read once more and held", rb);
+    }
 
     // the table as its opener holds it in memory: the file's rows, read whole
     std::vector<uint8_t> table(expected_bytes);

@@ -361,6 +361,10 @@ Flow Runtime::dispatch() {
         clear_conversation_cache();
         return Flow::next;
     }
+    if (is_cache_line(line)) {
+        cache_command(line);
+        return Flow::next;
+    }
     if (line == "EXPERTS") {   // the Engine page's expert matrix
         experts_command();
         return Flow::next;

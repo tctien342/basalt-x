@@ -208,6 +208,32 @@ void ranking(Pack& pack, const std::string& file) {
     basalt::platform::urgent_readers = 0;
 }
 
+// forget(): no copy and no want is left, here or for the next start, whatever the loader was at; then the copies come as on a first start
+void forgetting(Pack& pack, const std::string& file) {
+    std::filesystem::remove(file + ".heat");
+    Rig r(pack, file);
+    if (!r.open(gib(200), 0)) { check(false, "it opens"); return; }
+    r.want(0, kAll);
+    r.window();
+    check(!r.q->forget().empty(), "refused between a window and its rest");
+    check(r.until([&] { return r.held() == 192; }, true) && r.right(*r.q) == 192, "192 copies");
+    r.q->save();
+    r.q->rest();
+    { Q2Read read(*r.q); check(!r.q->forget().empty() && r.right(read) == 192, "refused while a read computes from them, which keeps them all"); }
+    check(r.q->forget().empty() && r.held() == 0 && r.right(*r.q) == 0 && r.room() == 192 && !std::filesystem::exists(file + ".heat"), "forgotten, with the file of the wants; the places stay");
+    for (int i = 0; i < 40; ++i) r.window();
+    check(r.rests() && r.held() == 0, "nothing comes back by itself");
+    bool ok = true;
+    for (int i = 0; i < 12; ++i) {   // (a round may be out at any of these)
+        r.want(i * 7, i * 7 + 120);
+        for (int w = 0; w < 5 + i; ++w) r.window();
+        r.q->rest();
+        ok = ok && r.q->forget().empty() && r.held() == 0 && r.right(*r.q) == 0;
+    }
+    r.want(300, 340);
+    check(ok && r.until([&] { return r.held() == 40; }, true) && r.right(*r.q) == 40 && r.q->find(300 / kExperts, 300 % kExperts) != nullptr, "asked for again, the new wants alone bring copies");
+}
+
 // sizes at random beside windows, and reads on another thread that look at every copy
 void beside(Pack& pack, const std::string& file, double share) {
     std::filesystem::remove(file + ".heat");
@@ -262,6 +288,7 @@ int main() {
     for (const double share : {0.0, 0.5}) { sizes(pack, file, share); beside(pack, file, share); }
 
     ranking(pack, file);
+    forgetting(pack, file);
 
     // the file breaks while the engine runs
     {

@@ -9,6 +9,7 @@ import time
 from serve import expert_modes
 from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
+from serve.caches import Caches
 from serve.engine_settings import DECISION_KEY, EngineSettings
 from serve.helper import Helper
 from serve.system_tools import Tools
@@ -569,6 +570,7 @@ class ServiceCore:
         self.warm = None                                 # reads the server's own part of the prompt ahead (serve/warm.py)
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
         self.engine_settings = EngineSettings()          # the live settings; the server gives it its overrides file
+        self.caches = Caches(self)                       # the console's Cache Prune page (serve/caches.py)
         self.helper = Helper()                           # who does the small jobs (serve/helper.py); the server gives it its file
         self.system_tools.sees = lambda: self.vision is not None
         self.web_tools = WebTools(lambda: self.train.secrets if getattr(self, "train", None) else None)      # of the console's agent

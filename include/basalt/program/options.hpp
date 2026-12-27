@@ -82,6 +82,7 @@ struct CommonOptions {
     std::string expert_profile;
     /// Where to save learned expert placement between requests and at server shutdown.
     std::string expert_profile_save;
+    std::string expert_profile_shipped;   ///< --expert-profile as given; expert_profile is the learned one when the start placed from that
     double expert_profile_save_min = model::flag_default::expert_profile_save_every;
     /// --vram-reserve-mib: the VRAM the main card leaves free, read once --vram-reserve-mib is given; unset, each model
     /// takes its own default (models/vram_reserve.hpp).

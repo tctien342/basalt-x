@@ -364,6 +364,22 @@ void pinned_entries(const std::string& dir, uint64_t id) {
     CHECK(st.stats().files == ConversationStore::kPins + 1 && met(b) == 500);   // b's name is gone, its entry is not
     st.set_budget(st.stats().counted - 1);
     CHECK(met(b) == 0 && met(text(10, 300)) == 200);
+    {   // the starts and the conversations are counted and cleared apart, and a start's blocks outlive the chat that shares them
+        st.set_budget(1ull << 30);
+        const auto s0 = st.stats();
+        CHECK(s0.starts > 0 && s0.starts_bytes > 0 && s0.starts_bytes <= s0.bytes && s0.oldest_start_s >= 0);
+        const auto talk = text(30, 700);
+        put(talk, {300});
+        CHECK(st.stats().starts == s0.starts && st.stats().starts_bytes == s0.starts_bytes && met(talk) == 300);
+        const size_t chats = st.stats().files - st.stats().starts;
+        CHECK(st.clear(ConversationStore::Which::kConversations).conversations == chats && met(talk) == 0);
+        CHECK(st.stats().files == s0.starts && st.stats().starts == s0.starts && met(text(10, 300)) == 200);
+        CHECK(st.stats().oldest_s == -1);
+        put(talk, {300});
+        CHECK(st.clear(ConversationStore::Which::kStarts).conversations == s0.starts && met(text(10, 300)) == 0 && met(talk) == 300);
+        CHECK(st.stats().starts == 0 && st.stats().starts_bytes == 0 && st.stats().files == 1);
+        CHECK(st.clear().conversations == 1);
+    }
     // a prompt start as the read-ahead leaves it: checkpoints at its mark and its turn's end; a restart finds and names it again
     st.set_budget(1ull << 30);
     const auto start = text(40, 1543);

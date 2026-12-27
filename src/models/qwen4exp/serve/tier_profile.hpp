@@ -38,6 +38,18 @@ std::vector<uint8_t> profile_residency(int64_t n_expert, const std::vector<int32
     return resident;
 }
 
+/// Counts that make the swap rounds bring the experts a ranking gives the first `places` to: falling with the rank, far enough over the rounds'
+/// margins, none for the rest. `weights`: each layer's factor on the counts (light_layer_weights), taken out again here.
+inline std::vector<float> usage_of_rank(const std::vector<int32_t>& rank, int64_t places, const std::vector<float>& weights, int64_t n_expert) {
+    std::vector<float> out(rank.size(), 0.0f);
+    for (size_t i = 0; i < rank.size(); ++i) {
+        if (rank[i] < 0 || rank[i] >= places) continue;
+        const float w = weights.empty() ? 1.0f : weights[i / (size_t) n_expert];
+        out[i] = (16.0f + 64.0f * (1.0f - (float) rank[i] / (float) places)) / w;
+    }
+    return out;
+}
+
 /// --exp heat_only: the routing counts since the last save join the heat, and the counts start again at zero
 inline void fold_heat_counts(std::vector<double>& heat, std::vector<float>& counts) {
     for (size_t i = 0; i < heat.size() && i < counts.size(); ++i) heat[i] += (double) counts[i];

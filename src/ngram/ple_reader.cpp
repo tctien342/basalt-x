@@ -860,6 +860,15 @@ bool PleReader::collect(Ticket t, std::string& err, bool spin) {
     return true;
 }
 
+void PleReader::drop_rows() {
+    Impl& m = *impl_;
+    if (m.ram_mode) return;
+    RowCache empty;   // made and the old one freed without the lock, which every lookup takes
+    empty.init(m.cache.index.size(), m.row_bytes);
+    std::lock_guard<std::mutex> lk(m.mu);
+    std::swap(m.cache, empty);
+}
+
 void PleReader::set_keepalive(double period_ms, double window_s) {
     Impl& m = *impl_;
     if (m.ram_mode) return;

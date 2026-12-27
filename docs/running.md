@@ -227,7 +227,7 @@ no line when it parks (DeepSeek) shows them after its first restore, without evi
 can be published (a tunnel, `--host 0.0.0.0`) while the page stays on this PC. The page's port serves the page, `/web/*`,
 the fonts, `/api-monitor`, `/status`, the page's data (`/api/state/stream`, `/api/logs`, `/api/monitor`, the chat's docs routes) and
 the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`,
-`/v1/vram`, `/v1/trace`, `/v1/cache/clear`, `/api/pricing`, `/api/totals-reset`). `--port` serves everything else: `/v1/*`, the Anthropic
+`/v1/vram`, `/v1/trace`, `/v1/cache/clear`, `/v1/caches`, `/v1/caches/reset`, `/api/pricing`, `/api/totals-reset`). `--port` serves everything else: `/v1/*`, the Anthropic
 paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots`. Each answers 404 for the other's routes;
 `/health` and `/api/health` answer on both. `--api-key` guards both as on one port: the page loads without it, its data
 needs it. The chat, Salty and the Benchmark call `--port` at the host the browser opened the page by (or at `--host` when
@@ -376,6 +376,20 @@ next turn, and the checkpoints of the live conversation. Files of other settings
 Servers of one model may share the folder: each resumes what the others stored there.
 `409` says the model is not loaded or asleep, or has no cache; `503` that the engine cannot be asked and `504` that it did not answer in
 time (it then clears when it reaches the command).
+
+### Any one cache: `GET /v1/caches`, `POST /v1/caches/reset`
+
+The console's *Cache Prune* page shows every cache with its size, its limit and how often it helped, and can empty each alone. The same by hand:
+
+```bash
+curl http://127.0.0.1:8080/v1/caches
+curl -X POST -H 'Content-Type: application/json' -d '{"key": "expert-profile"}' http://127.0.0.1:8080/v1/caches/reset
+# {"key": "expert-profile", "freed": 0}
+```
+
+`expert-profile` is the learned list of which experts lie on the cards: a reset goes back to the list of `--expert-profile` at once and deletes the
+file of `--expert-profile-save`. It and `expert-copies` are refused with `409` while a request runs; the others wait for a gap. Notes, knowledge sources,
+chats, adapters and settings are not caches and are never touched.
 
 ## Memory floors
 

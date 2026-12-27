@@ -73,6 +73,9 @@ public:
     /// Any thread: RAM for the copies from now on.  Empty, or why it is refused (nothing changes then).  It returns at once; the loader's thread brings
     /// or frees the memory.  More RAM keeps every copy, less keeps the most wanted ones.
     std::string resize(double gib);
+    /// Between requests: no copy is held and none is wanted any more, here or in the file the next start reads; the RAM stays for the copies to
+    /// come.  Empty, or why it is refused (nothing changes then).
+    std::string forget();
     double gib() const { return gib_.load(std::memory_order_relaxed); }   ///< what was asked for (less where the machine ran short of RAM on the way)
     double most_gib() const { return (double) ((uint64_t) all_ * slot_bytes_) / 1073741824.0; }   ///< what every expert takes
     int64_t experts() const { return all_; }

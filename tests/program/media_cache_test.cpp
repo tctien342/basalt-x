@@ -35,5 +35,11 @@ int run_media_cache_test() {
     const auto fresh = restarted.put(make(1));
     check(fresh != a && !restarted.get(a, found), "restart does not resolve an old process handle");
     check(!cache.get("unknown", found), "unknown handle misses");
+    const uint64_t hits = cache.hits(), asked = cache.asked();
+    const auto last = cache.put(make(6));
+    check(cache.get(last, held) && cache.hits() == hits + 1 && cache.asked() == asked + 1, "lookups are counted");
+    cache.clear();
+    check(cache.size() == 0 && cache.bytes() == 0 && !cache.get(last, found) && held.metadata == 6, "clear forgets the handles, a held block stays");
+    check(!cache.put(make(7)).empty() && cache.size() == 1, "and it fills again");
     return failures;
 }

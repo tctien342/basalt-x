@@ -29,6 +29,7 @@ import type {
   NoteDetail,
   DreamLogResponse,
   EngineSettingsResponse,
+  CachesResponse,
   ExpertsResponse,
   NotesBatch,
   NotesBatchResult,
@@ -173,6 +174,10 @@ export interface Api {
     pricing(body: Record<string, unknown>): Promise<unknown>
     totalsReset(): Promise<unknown>
     cacheClear(): Promise<unknown>
+    /** GET /v1/caches: what each cache holds; 404 from an older server. */
+    caches(): Promise<CachesResponse>
+    /** POST {key}: empties one; 409 says why it cannot be now. */
+    cacheReset(key: string): Promise<{ key: string; freed: number }>
     trace(body?: Record<string, unknown>): Promise<unknown>
     vram(body: Record<string, unknown>): Promise<unknown>
     answerNow(body?: Record<string, unknown>): Promise<unknown>
@@ -554,6 +559,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
       pricing: (body) => post(url.control.pricing(), body),
       totalsReset: () => post(url.control.totalsReset()),
       cacheClear: () => post(url.control.cacheClear()),
+      caches: () => get<CachesResponse>(url.control.caches()),
+      cacheReset: (key) => post<{ key: string; freed: number }>(url.control.cacheReset(), { key }),
       trace: (body) => post(url.control.trace(), body),
       vram: (body) => post(url.control.vram(), body),
       answerNow: (body) => post(url.control.answerNow(), body),

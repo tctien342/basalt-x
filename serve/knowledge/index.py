@@ -282,6 +282,18 @@ class Index:
             self._made(db, ident)
         self.matrix.pop(ident, None)
 
+    def vectors_kept(self) -> tuple[int, int]:
+        """How many vectors there are, and their bytes."""
+        with closing(self._db()) as db:
+            return tuple(db.execute("SELECT count(v), coalesce(sum(length(v)), 0) FROM vectors").fetchone())
+
+    def drop_vectors(self) -> None:
+        """Every vector goes and is made again from the kept text while nothing else wants the engine; until then the words alone find passages."""
+        with self.lock, closing(self._db()) as db, db:
+            db.execute("DELETE FROM vectors")
+        self.matrix.clear()
+        self.wake.set()
+
     def states(self) -> dict[str, dict]:
         """{source: {"state", "passages", "vectors", "at", "error", "making"}} of every source. `making`: None once no passage waits for a vector, else {"left", "per_s", "waits", "next": another source goes first}."""
         with closing(self._db()) as db:

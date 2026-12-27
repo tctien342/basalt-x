@@ -641,6 +641,12 @@ private:
     bool xq_advance(bool wait);
     bool xq_drain();
     void save_profile(const char* why);
+    /// Back to --expert-profile as shipped, between requests (caches.cpp).  Empty, or why it is refused.
+    std::string reset_profile();
+    void set_profile_rank(const std::vector<std::pair<int32_t, int32_t>>& profile);
+    void place_by_rank();
+    bool swaps_land();   ///< every swap under way, the peer's too, is done
+    bool profile_reset{};   ///< the experts on the cards are not what was learned: a save ranks by the counts alone
     void make_view(basalt::core::SessionState& v, int b, size_t stage = 0);
     basalt::core::SessionState& tp_slot_state(int b);
     void make_tp_view(basalt::core::SessionState& v, int b);

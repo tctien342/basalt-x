@@ -7,6 +7,7 @@
 
 #include "basalt/core/expert_matrix.hpp"
 #include "basalt/model/tier_loan.hpp"
+#include "basalt/model/cache_row.hpp"
 #include "basalt/model/live_setting.hpp"
 #include "basalt/adapter/adapter.hpp"
 #include "basalt/core/checkpoint_regions.hpp"
@@ -854,6 +855,8 @@ public:
     virtual bool has_think_wide() const { return false; }
     /// The model's settings that `SET` changes between two windows (basalt/model/live_setting.hpp): appended to `out`.
     virtual void live_settings(std::vector<LiveSetting>& out) { (void) out; }
+    /// The model's own caches for the `CACHE` line (basalt/model/cache_row.hpp): appended to `out`.
+    virtual void caches(std::vector<CacheRow>& out) { (void) out; }
     /// Max thinking on a model that serves experts from host RAM: the most rows a window of thinking rows holds (they share
     /// windows only with each other, see batch_class), 0 when the model widens per row or has no such limit.
     virtual int wide_rows_cap() const { return 0; }

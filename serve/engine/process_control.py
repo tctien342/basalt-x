@@ -1,6 +1,7 @@
 """The engine's control channel: VRAM, sleep and wake, traces, image and video encoding, and control lines."""
 from __future__ import annotations
 
+import json
 import queue
 import subprocess
 import threading
@@ -373,13 +374,11 @@ class EngineControl:
                 if line.startswith("TRACE path="):
                     return {"path": line[len("TRACE path="):]}
 
-    def clear_cache(self, timeout: float = 300.0) -> dict:
-        """CACHE CLEAR: the engine empties the conversation cache's RAM tier and deletes the disk tier's conversations
-        (nothing is written on the way), and answers {"conversations", "ram_mib", "disk_conversations", "disk_mib"}.
-        The line goes over stdin like STOP, so neither the service FIFO nor the control lines are held: no request in
-        flight is touched, and the engine runs it once the request it is on has ended (between two batch windows when
-        slots decode). A timed-out command remains queued. A retry first waits for its reply within the same
-        timeout, without sending another command if that wait expires. A refusal raises ValueError."""
+    def _cache_line(self, command: str, answers: str, timeout: float) -> str:
+        """One of the engine's CACHE lines and its answer, the line that begins with `answers`. It goes over stdin like STOP, so
+        neither the service FIFO nor the control lines are held: no request in flight is touched. A timed-out command remains
+        queued. The next one first waits for its reply within the same timeout, and is not sent if that wait expires. A refusal
+        raises ValueError."""
         with self.cache_lock:
             run = self._run
             if run.proc is None or run.ended or run.proc.poll() is not None:
@@ -391,8 +390,8 @@ class EngineControl:
                     line = run.cache_q.get(timeout=max(0, deadline - time.monotonic()))
                 except queue.Empty:
                     if previous:
-                        raise TimeoutError("the previous CACHE CLEAR is still pending; no new clear sent") from None
-                    raise TimeoutError("the engine did not answer the CACHE CLEAR command") from None
+                        raise TimeoutError(f"an earlier CACHE command is still pending; {command} not sent") from None
+                    raise TimeoutError(f"the engine did not answer the {command} command") from None
                 run.cache_pending = False
                 if line is None:
                     raise EngineDied("the engine ended")
@@ -401,21 +400,38 @@ class EngineControl:
             if run.cache_pending:
                 reply(previous=True)                    # even an error belongs to the previous caller
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("the previous CACHE CLEAR used the timeout; no new clear sent")
+                    raise TimeoutError(f"an earlier CACHE command used the timeout; {command} not sent")
             run.cache_pending = True
             try:
-                self._send("CACHE CLEAR", target=(run.proc, run.wlock))
+                self._send(command, target=(run.proc, run.wlock))
             except EngineDied:
                 run.cache_pending = False
                 raise
-            line = reply()
-            if line.startswith("CACHE ERR"):
-                raise ValueError(line[len("CACHE ERR"):].strip() or "the engine refused to clear the cache")
-            out = {}
-            for kv in line.split()[1:]:
-                k, _, v = kv.partition("=")
-                out[k] = int(v) if v.isdigit() else v
-            return out
+            while True:
+                line = reply()
+                if line.startswith("CACHE ERR"):
+                    raise ValueError(line[len("CACHE ERR"):].strip() or "the engine refused to clear the cache")
+                if line.startswith(answers):
+                    return line
+                run.cache_pending = True                # another command's: this one's is still owed
+
+    def clear_cache(self, timeout: float = 300.0) -> dict:
+        """CACHE CLEAR: the engine empties the conversation cache's RAM tier and deletes the disk tier's conversations
+        (nothing is written on the way), and answers {"conversations", "ram_mib", "disk_conversations", "disk_mib"}.
+        The engine runs it once the request it is on has ended (between two batch windows when slots decode)."""
+        out = {}
+        for kv in self._cache_line("CACHE CLEAR", "CACHE conversations=", timeout).split()[1:]:
+            k, _, v = kv.partition("=")
+            out[k] = int(v) if v.isdigit() else v
+        return out
+
+    def caches(self, timeout: float = 30.0) -> list[dict]:
+        """CACHE (INFO caches=1): what each cache of the engine holds, also while a request runs (between two of its windows)."""
+        return json.loads(self._cache_line("CACHE", "CACHE {", timeout)[len("CACHE "):])["caches"]
+
+    def reset_cache(self, key: str, timeout: float = 120.0) -> int:
+        """CACHE RESET: empties one of them, between requests or two batch windows; the bytes it holds less."""
+        return int(self._cache_line(f"CACHE RESET {key}", f"CACHE OK {key} ", timeout).rpartition("bytes=")[2])
 
     ENC_TIMEOUT_S = 300.0
 
