@@ -78,6 +78,7 @@ struct TestRequest final : Request {
     using Request::resumed_chunk;
     int place_calls = 0;
     void place_media() override { ++place_calls; }
+    uint32_t cvec_wanted() const override { return 0; }   // the profile of everything these cases hold
     std::function<Flow()> on_admit;
     std::function<bool(const ConvCheckpoint&)> on_mount;
     int32_t restored_first = -1;
@@ -335,6 +336,7 @@ int main() {
                     h.rt.checks = {ck};
                 } else {
                     basalt::core::SavedConversation s;
+                    s.cvec = 0;
                     s.live.ids = c.held;
                     s.live.imgs = {{c.held_at, 42}};
                     s.live.state_a.resize(64, 7);
