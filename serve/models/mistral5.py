@@ -319,9 +319,7 @@ class Mistral5Parser:
         """Whether `name` is the private call's; not `whole`: whether it may still become it."""
         if not self.mini:
             return False
-        items = {mini_batch.canonical_tool(t) for t in self.mini_items}
-        names = {mini_batch.TOOL_NAME, mini_batch.OLD_TOOL_NAME, *items,
-                 *(old for old, new in mini_batch.LEGACY_TOOLS.items() if new in items)} - self.tools_offered
+        names = mini_batch.private_names(self.mini_items, self.tools_offered)
         return name in names if whole else any(n.startswith(name) for n in names)
 
     def _mini_begin(self, name: str, origin: str) -> None:

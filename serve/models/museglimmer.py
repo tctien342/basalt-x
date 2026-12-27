@@ -20,7 +20,7 @@ import json
 import re
 from datetime import date, datetime
 
-from serve import frontend
+from serve import frontend, mini_batch
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
 
@@ -235,7 +235,17 @@ class GlimmerParser:
     """The reply's messages. `state` is "header" (a message's header is arriving), "reasoning" or "content" (a text
     message's body) or "call" (a tool message's body). Fed the Detokenizer's marks for the framing tokens
     (MuseGlimmer.marked_controls): the same characters written as ordinary text are text, so a message that quotes a
-    marker keeps it."""
+    marker keeps it.
+
+    The server's private call (serve/mini_batch.py), for a request that offers it (`mini`), is a message to that tool: it is
+    never shown, state "mini", and ends in one "mini_batch" event (text: its arguments as JSON, None for one too long to
+    read) at its `</atem:function_calls>`, ahead of the message's end. After a client call it is dropped unrun."""
+
+    mini = False
+    mini_items: tuple = ()              # the helper's items this request offers, which may be called by their own names
+    mini_ok = True                      # False: a further private call is dropped
+    mini_from = "content"               # its message follows a finished one: no thinking is open around it
+    mini_over = False                   # the call is too long to read
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = True):
         self.state = "header"
@@ -261,6 +271,59 @@ class GlimmerParser:
         # A recipient was already started. Abandon the partial header so its synthetic close cannot trigger a call.
         self.buf = ""
         return MESSAGE + EOM + START + ROLE
+
+    def reopen_thinking(self) -> None:
+        """The server answered a private call and opened a new turn, up to its first message's header."""
+        self.buf, self.state, self.header_prefix, self._prev_word, self.mini_ok = "", "header", "", False, True
+        self._reset_call()
+
+    def reopen_answer(self) -> None:
+        """The same past the batch limit: another private call is dropped."""
+        self.reopen_thinking()
+        self.mini_ok = False
+
+    def _private(self, name: str) -> bool:
+        return self.mini and name in mini_batch.private_names(self.mini_items, self.tools)
+
+    def _to_mini(self) -> None:
+        self.state, self.mini_over = "mini", False
+
+    def _mini(self, out: list, final: bool = False) -> bool:
+        """The private call's message: whole at the close of its block, else at the message's or the turn's end."""
+        end, at = -1, self.buf.find(CALLS_END)
+        while at >= 0 and end < 0:      # the block's own close follows a finished invoke; one inside a value does not
+            if self.buf[:at].rstrip().endswith(INVOKE_END):
+                end = at + len(CALLS_END)
+            at = self.buf.find(CALLS_END, at + 1)
+        stop = min((i for m in (M_EOM, M_EOT, M_START) if (i := self.buf.find(m)) >= 0), default=-1)
+        if end < 0 or 0 <= stop < end:
+            end = stop
+        if end < 0:
+            if len(self.buf) > mini_batch.MAX_BODY:
+                self.mini_over = True
+                self.buf = self.buf[-2 * (len(INVOKE_END) + len(CALLS_END)):]
+            if not final:
+                return False
+            end = len(self.buf)
+        body, self.buf = _unmark(self.buf[:end]), self.buf[end:]
+        self.state = "content"          # what is left of the message is its end
+        self._prev_word = False
+        if not self.mini_ok or self._calls_emitted:
+            return True
+        args = native = None
+        if not self.mini_over:
+            batch = {n: mini_batch.TOOL for n in (mini_batch.TOOL_NAME, mini_batch.OLD_TOOL_NAME)}
+            fields = mini_batch.SEARCH_TOOLS[True, False]["parameters"]["properties"]["calls"]["items"]
+            calls = parse_calls(body, {**{n: {"parameters": fields} for n in mini_batch.private_names(self.mini_items, ())}, **batch})
+            name, value = calls[0] if calls else (self.recipient, {"calls": body.strip()})
+            if calls and name not in batch:
+                name = mini_batch.canonical_tool(name)
+                native = ToolCall(name=name, arguments={})
+                value = {"calls": [{"id": "n1", "tool": name, **value}]}
+            args = json.dumps(value)
+        self.buf = ""                   # the server ends the model's turn here
+        out.append(Event("mini_batch", args, call=native))
+        return False
 
     def _reset_call(self) -> None:
         self.sub = "between"
@@ -367,6 +430,8 @@ class GlimmerParser:
         self._prev_word = False
         if recipient == "self" or recipient == "commentary" and self.json_answer:
             self.state = "reasoning"
+        elif self._private(recipient):
+            self._to_mini()
         elif recipient in ("user", "commentary", "") or not self.tools:
             self.state = "content"
         else:
@@ -426,6 +491,12 @@ class GlimmerParser:
             self._calls_emitted += 1
 
     def _call(self, out: list) -> bool:
+        if self.mini and not self.block_called:             # a message to another name can hold the private call too
+            s = self.buf.lstrip()
+            m = _INVOKE_HEAD.match(s[len(CALLS):].lstrip() if s.startswith(CALLS) else s)
+            if m and self._private(_unattr(m.group(1))):
+                self._to_mini()
+                return True
         if not self.stream_tools or not self._can_emit_call():
             i, n = self._end()
             if i < 0:
@@ -540,7 +611,8 @@ class GlimmerParser:
             self.buf, self.sub = "", "between"
         return True
 
-    def feed(self, delta: str) -> list[Event]:
+    def feed(self, delta: str, *, final: bool = False) -> list[Event]:
+        """The events of `delta`. `final`: the turn ended here, and with it a private call."""
         self.buf += delta
         out: list[Event] = []
         while True:
@@ -548,6 +620,8 @@ class GlimmerParser:
                 more = self._header(out)
             elif self.state == "call":
                 more = self._call(out)
+            elif self.state == "mini":
+                more = self._mini(out, final)
             else:
                 more = self._text(out)
             if not more:
@@ -556,7 +630,7 @@ class GlimmerParser:
     def finish(self, capped: bool = False) -> list[Event]:
         """An uncapped empty tool message can be a bare call. An incomplete invoke stays cut off,
         with its streamed arguments left open."""
-        out: list[Event] = []
+        out: list[Event] = self.feed("", final=True) if self.state == "mini" else []
         if self.state == "call":
             if not self.block_called and not self.buf.strip():
                 if not capped:
@@ -642,6 +716,8 @@ class MuseGlimmer(Dialect):
     late_system = True                  # the template writes a system turn wherever the conversation holds one
     answer_lead = ""
     call_newlines = 0
+    call_open = call_close = ""         # no single token opens or closes a call
+    mini_turns = mini_batch.MUSEGLIMMER_TURNS
     image_pad = IMAGE_PAD
     image_start = ""
     video_pad = VIDEO_PAD
