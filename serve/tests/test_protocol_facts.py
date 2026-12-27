@@ -210,6 +210,7 @@ class RequestLines(unittest.TestCase):
         e.slot_order = [0, 1]
         e.slot_used = [0.0, 0.0]
         e.slot_owner = {}
+        e.slot_affinity = {}
         e.slot_thread = [None, None]
         e.slot_q = [queue.Queue(), queue.Queue()]
         e.slot_ends = 0

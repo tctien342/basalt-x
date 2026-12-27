@@ -17,6 +17,7 @@
 // The one-CTA references are qsa_block_topk_ref and the one-block greedy kernel (greedy_one_block).
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/sampler.hpp"
 
@@ -491,9 +492,14 @@ int run_dispatch_and_edge_tests(std::mt19937& rng, int& cases) {
         std::vector<float> h_pooled((size_t) (mb * s.idx_dim)), h_dead((size_t) s.idx_dim);
         for (float& x : h_pooled) x = nd(rng);
         for (float& x : h_dead) x = nd(rng);
-        Dev<float> d_pooled(h_pooled.size()), d_dead(h_dead.size());
-        d_pooled.put(h_pooled);
-        d_dead.put(h_dead);
+        const auto f16 = [](const std::vector<float>& v) {   // the pooled rows are FP16 here
+            std::vector<uint16_t> r(v.size());
+            for (size_t i = 0; i < v.size(); ++i) r[i] = basalt::kernels::f16_from_f32(v[i]);
+            return r;
+        };
+        Dev<uint16_t> d_pooled(h_pooled.size()), d_dead(h_dead.size());
+        d_pooled.put(f16(h_pooled));
+        d_dead.put(f16(h_dead));
         for (const int nq : {5, 24, 48}) {
             std::vector<float> h_q((size_t) (nq * s.idx_n_head * s.idx_dim));
             for (float& x : h_q) x = nd(rng);

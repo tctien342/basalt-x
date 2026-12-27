@@ -78,9 +78,10 @@ class VisionDebugTests(unittest.TestCase):
         svc.fifo, svc.images_lock, svc.images_waiting = contextlib.nullcontext(), threading.Lock(), 0
         svc.vision, svc.embeddings, svc.video_max_tokens = v, SimpleNamespace(), 100
         svc._vision_down = lambda: False
+        svc.gpu_tenant = None
         img = picture(64, 64)
         v.read_video = lambda *_: b"clip"
-        v._encode_video = lambda *_: Media("clip", "abcd", VideoRows(1, 1, [0.0]), b"video")
+        v._encode_video = lambda *_, **_kw: Media("clip", "abcd", VideoRows(1, 1, [0.0]), b"video")
 
         def encode(src, out):
             if src.read_bytes() != img:

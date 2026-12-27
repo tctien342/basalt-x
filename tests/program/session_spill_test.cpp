@@ -423,7 +423,7 @@ RunOutcome run_restart_case(const std::string& dir, const EngineCfg& base,
         basalt::core::ConversationStore reopened;
         std::string err;
         CHECK(reopened.open(dir, kIdentity, (uint64_t) cfg.disk_mib << 20, err));
-        const auto m = reopened.best(follow.data(), follow.size(), {}, /*adapter=*/0);
+        const auto m = reopened.best(follow.data(), follow.size(), {}, /*cvec=*/1);
         r.reopened_tokens = m.tokens;
         if (m.tokens > 0) {
             basalt::core::SavedConversation loaded;

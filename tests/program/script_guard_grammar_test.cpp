@@ -166,6 +166,7 @@ struct TestRuntime final : Runtime {
     bool vram_command(const std::string&, std::string&, bool, std::string*) override { return false; }
     void sleep_command(bool, std::string&, std::string&) override {}
     Flow run_request() override { return Flow::quit; }
+    void pin_to_disk(uint64_t, int) override {}
     bool park_current(size_t, int64_t) override { return false; }
     bool copy_from_slot(int, const ConvCheckpoint*, std::string&) override { return false; }
     int64_t slot_context(int) const override { return 4096; }
@@ -197,6 +198,12 @@ struct SoloTestRequest final : Request {
 
         Flow decode_begin() { return Flow::proceed; }
         void seed_tiers() {}
+        bool has_think_wide() const { return false; }
+        void set_think_wide(bool) {}
+        void set_quality_mode(int) {}
+        void set_adapt_k(int) {}
+        void set_q2_misses(int) {}
+        void experts_step(int64_t) {}
         int max_verify_window() const { return 8; }
         int max_lookup_window() const { return 8; }
         void decode_state_begin() {}

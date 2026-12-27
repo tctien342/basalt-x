@@ -16,7 +16,7 @@ class ParallelSlots(test_parallel.ParallelCase):
         deadline = time.monotonic() + 10
         while True:
             lines = self.log.read_text().splitlines() if self.log.exists() else []
-            if any(len(p) == 4 and pred(p) for p in (line.split() for line in lines)):
+            if any(len(p) in (4, 5) and pred(p) for p in (line.split() for line in lines)):
                 return
             if time.monotonic() >= deadline:
                 self.fail(f"timed out waiting for {desc}: {lines}")

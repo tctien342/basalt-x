@@ -520,7 +520,7 @@ inline int64_t tail_role_boundary(const std::vector<int64_t>& ids, int64_t turn_
 }
 
 /// The longest start of the prompt past `floor` tokens that a slot other than `own` holds with the request's
-/// `adapter`: a checkpoint of a slot that decodes or keeps its conversation (the cells below a checkpoint never
+/// profile `cvec`: a checkpoint of a slot that decodes or keeps its conversation (the cells below a checkpoint never
 /// change), or with `live_ends` an idle slot's whole conversation. `eligible(slot, ids, imgs)` checks the prompt match
 /// and whether the source can be copied. The first eligible slot wins a tie.
 template <class Slot, class Eligible>

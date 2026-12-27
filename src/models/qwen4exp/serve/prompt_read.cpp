@@ -1061,7 +1061,7 @@ int64_t PromptRead::loop_chunk(int64_t tokens) const {
     }
     int64_t cap = std::min<int64_t>(rt_.o.prefill_chunk, rt_.read_cap());
     if (const int64_t x = (int64_t) basalt::core::exp_flag("loop_chunk", 0); x > 0) cap = std::min(cap, x);
-    return std::max<int64_t>(serve_loans::one_card_chunks(tokens, cap, false, false).first, 1);
+    return std::max<int64_t>(serve_loans::one_card_chunks(tokens, cap, PromptHead::None).first, 1);
 }
 
 // a view of the solo session of `stage` carrying the slot's loop session of `pass` there: what a loop piece's prompt path

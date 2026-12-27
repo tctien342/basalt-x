@@ -187,11 +187,11 @@ int run_prefix_anchor_test() {
         using basalt::core::ConversationCache;
         using basalt::core::ConversationCheckpoint;
         using basalt::core::SavedConversation;
-        const auto parked = [](const Ids& live, uint64_t adapter) {
+        const auto parked = [](const Ids& live, uint32_t adapter) {
             SavedConversation s;
             s.live.ids = live;
             s.live.state_a.resize(64, 7);
-            s.adapter = adapter;
+            s.cvec = adapter;
             ConversationCheckpoint root;
             root.source = ConversationCheckpoint::kRoot;
             root.ids = {10, 11};
