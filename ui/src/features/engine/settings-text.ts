@@ -115,6 +115,25 @@ const WORDS: Record<string, SettingText> = {
     cost: "This much RAM. One copy of an expert of Flash-Next is about 1.3 MiB.", when: "Lower it when the machine needs the RAM for something else.",
     own: "8 GiB", unit: "GiB", zero: "0 (no copies)",
   },
+  "expert-preload": {
+    group: "speed", label: "Fetch an automatic list ahead", line: "When a reply uses an automatic list of experts, the ones it will likely need move to the cards as it begins.",
+    more: "More weight on what is expected against what was used lately.", less: "The cards follow what is used, a little later.",
+    cost: "PCIe traffic at the start of a reply. Only while one reply runs.", when: "Set it to 0 to compare the writing speed without it.", unit: "tokens", zero: "Off",
+  },
+  "expert-preload-all": {
+    group: "speed", label: "Fetch experts ahead without a list", line: "The same for replies that may use every expert. The answers stay the same.",
+    more: "More weight on what is expected against what was used lately.", less: "The cards follow what is used, a little later.",
+    cost: "PCIe traffic at the start of a reply. Only while one reply runs.", when: "Try it when single replies change topic often, and compare the writing speed.", unit: "tokens", zero: "Off",
+  },
+  "fast-start": {
+    group: "speed", label: "Fast restart", line: "Keeps the experts in RAM when the engine stops, so the next start does not read them from the SSD again.",
+    choices: {
+      "1": ["On", "The next start checks the copy in RAM and uses it."],
+      "0": ["Off", "The RAM is given back when the engine stops, and the next start reads the model file."],
+    },
+    cost: "While the engine is stopped its experts still hold their RAM, 57 GiB for Flash-Next. No extra RAM while it runs.",
+    when: "Turn it off before a long stop, when something else needs the RAM. It counts at the next stop.",
+  },
   "cpu-node-share": {
     group: "speed", label: "First processor's share of the experts", line: "On a machine with two processors, the part of every expert that lies in the first one's memory and is computed there.",
     more: "More work and memory for the first processor.", less: "More for the second one.",

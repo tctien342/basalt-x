@@ -1,5 +1,8 @@
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
+#include "expert_plan.hpp"
+#include "basalt/core/on_device.hpp"
+#include "basalt/platform/direct_file.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/gdn_head_split.hpp"
@@ -20,7 +23,7 @@ namespace basalt::core {
 using namespace verify_detail;
 
 std::string Verifier::profile_report() {
-    if (!prof_on_ || prof_windows_ == 0) return std::string();
+    if (!prof_base_ || prof_windows_ == 0) return std::string();
     static const char* names[kProfPer] = {"-", "hc-read0", "q8+qkv/q-idx gemv", "conv", "ab", "z", "rec", "q8+kv-idx",
                                           "k/v+norm-rope", "kv+idx append", "q+q-idx", "scores+topk", "kv-resolve",
                                           "attention", "gate", "", "out-proj", "hc-read1+router", "shared+quant",
@@ -245,6 +248,49 @@ std::string DecodeEvents::report() {
     return out;
 }
 
+bool Verifier::stamp_windows(bool on, std::string& err) {
+    if (g_ == nullptr || on == stamping_) return true;
+    const OnDevice on_device(device_);
+    if (dm_ != nullptr && !settle_commit(err)) return false;   // the last commit ends in the form of the graphs that ran its window
+    if (on && prof_ == nullptr) {
+        const size_t np = (size_t) g_->n_layers * kProfPer + 8;
+        if (cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) {
+            prof_ = nullptr;
+            (void) cudaGetLastError();
+            err = "no device memory for the stamps";
+            return false;
+        }
+        cudaMemset(prof_, 0, np * 8);
+        prof_h_.assign(np, 0);
+    }
+    if (on && dm_ != nullptr && dm_->pdev >= 0 && dm_->h_st == nullptr) {
+        const OnDevice on_peer(dm_->pdev);
+        if (cudaHostAlloc((void**) &dm_->h_st, (size_t) dm_->rings * 2 * 8 * sizeof(unsigned long long), cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+            cudaHostGetDevicePointer((void**) &dm_->m_st, dm_->h_st, 0) != cudaSuccess) {
+            if (dm_->h_st != nullptr) cudaFreeHost(dm_->h_st);
+            dm_->h_st = dm_->m_st = nullptr;
+            (void) cudaGetLastError();
+            err = "no page-locked memory for the second card's stamps";
+            return false;
+        }
+    }
+    stamping_ = on;
+    prof_on_ = on || prof_base_;
+    stamps_ = WindowStamps{};
+    stamps_.host.resize((size_t) g_->n_layers);
+    lora_drop_graphs();
+    return true;
+}
+
+void Verifier::stamp_host(int64_t layer, std::chrono::steady_clock::time_point seen, int experts) {
+    if (!stamping_) return;
+    stamps_.host[(size_t) layer] = {std::chrono::duration<double, std::micro>(seen.time_since_epoch()).count(), basalt::platform::now_us(), experts};
+}
+
+void Verifier::stamp_ple() {
+    if (stamping_) stamps_.ple_end = basalt::platform::now_us();
+}
+
 void Verifier::collect_profile(const LoopPiece* pc) {
     const ModelGeometry& g = *g_;
     basalt::core::device_copy(prof_h_.data(), prof_, prof_h_.size() * 8, cudaMemcpyDeviceToHost);
@@ -301,6 +347,12 @@ void Verifier::collect_profile(const LoopPiece* pc) {
         pw_.gpu += span;
         if (pc != nullptr && pc->idx < PwStages::kPieces) pw_.piece_gpu[pc->idx] += span;
         ++pw_.runs;
+    }
+    if (stamping_ && pc == nullptr) {
+        stamps_.gpu = prof_h_;
+        stamps_.peer.clear();
+        if (dm_ != nullptr && dm_->h_st != nullptr) stamps_.peer.assign(dm_->h_st, dm_->h_st + (size_t) L * 8);
+        stamps_.full = true;
     }
     DecodeGaps& dg = decode_gaps();
     if (dg.draft_end != 0 && at(l0, 0) > dg.draft_end) {

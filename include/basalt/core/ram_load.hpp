@@ -57,7 +57,10 @@ public:
     bool allocate(uint64_t bytes, bool pin = true, bool huge = true, bool all_devices = true);
     /// Ordinary memory of base pages that another process can map (platform::alloc_shared), with `tail` bytes behind its
     /// capacity for what that process must know. False where the OS has none.
-    bool allocate_shared(uint64_t bytes, uint64_t tail);
+    /// With `file` it lies in that file of a RAM file system and stays when the process ends.
+    bool allocate_shared(uint64_t bytes, uint64_t tail, const std::string& file = {});
+    /// Takes over such a file, its last `tail` bytes the tail. False: there is none.
+    bool open_shared(const std::string& file, uint64_t tail);
     void reset();
     /// Gives the pages of an ordinary allocation back to the OS (not the tail's); the addresses stay. The bytes, 0: refused.
     uint64_t drop_pages();

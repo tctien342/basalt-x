@@ -217,7 +217,7 @@ endif()
 # library is the honest shape of the dependency graph: core knows about devices and weights, kernels know
 # about arithmetic, and this one knows the ORDER the arithmetic happens in.
 # ---- tiers: the storage and transfer tier shared by the models (VRAM slots, RAM and file source, peer card) ----
-add_library(tiers STATIC src/core/expert_source.cpp src/core/expert_source_complement.cpp src/core/expert_source_homes.cpp src/core/expert_source_refill.cpp src/core/q2_experts.cpp src/core/expert_source_share.cpp src/core/arena_expert_source.cpp src/core/expert_cache.cpp src/core/peer_experts.cpp src/core/peer_experts_run.cpp src/core/conversation_store.cpp src/core/conversation_store_format.cpp src/core/conversation_store_load.cpp src/core/conversation_store_write.cpp src/core/conversation_memory.cpp)
+add_library(tiers STATIC src/core/expert_source.cpp src/core/expert_source_complement.cpp src/core/expert_source_homes.cpp src/core/expert_source_refill.cpp src/core/q2_experts.cpp src/core/expert_source_share.cpp src/core/kept_experts.cpp src/core/arena_expert_source.cpp src/core/expert_cache.cpp src/core/peer_experts.cpp src/core/peer_experts_run.cpp src/core/conversation_store.cpp src/core/conversation_store_format.cpp src/core/conversation_store_load.cpp src/core/conversation_store_write.cpp src/core/conversation_memory.cpp)
 target_include_directories(tiers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(tiers PUBLIC core kernels kernels_cpu ${_gpu_runtime_target})
 # the routed-expert tier: slots, per-layer LRU, RAM tier with CPU compute, file reads, second cards
@@ -291,6 +291,8 @@ if(BUILD_TESTING)
   # core sizing/retention tests (CPU, no GPU, no file)
   add_executable(expert_keep_test tests/core/expert_keep_test.cpp src/models/qwen4exp/serve/expert_keep.cpp)
   basalt_cpu_test(NAME expert_keep_test COMMAND expert_keep_test)
+  add_executable(window_profile_test tests/core/window_profile_test.cpp src/models/qwen4exp/serve/window_profile.cpp)
+  basalt_cpu_test(NAME window_profile_test COMMAND window_profile_test)
   add_executable(core_header_tests
     tests/core/core_header_suite_main.cpp
     tests/core/draft_cum_test.cpp

@@ -11,7 +11,7 @@
 namespace basalt::core {
 
 void FileExpertSource::share_start() {
-    if (complement_allocation_.tail() == nullptr) return;
+    if (complement_allocation_.tail() == nullptr || from_kept_) return;   // (a kept copy has its table)
     platform::FileIdentity file;
     if (!platform::file_identity(fd_, file)) return;   // the table stays empty: no reader takes it
     auto* s = new (complement_allocation_.tail()) SharedExperts{};

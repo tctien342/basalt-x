@@ -153,6 +153,8 @@ struct LoadMemorySample {
     }
 };
 
+std::atomic<uint64_t> g_claimed_ram{0}, g_planned_ram{0};
+
 bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, const std::string& self_cgroup_arg,
                                 const std::string& cgroup_root_arg, LoadMemorySample* sample = nullptr) {
     m = HostMemory{};
@@ -298,8 +300,21 @@ uint64_t sample_available_memory(LoadMemorySample* sample = nullptr) {
 
 bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const std::string& self_cgroup_arg,
                            const std::string& cgroup_root_arg) {
-    return read_host_available_memory(m, meminfo_arg, self_cgroup_arg, cgroup_root_arg);
+    if (!read_host_available_memory(m, meminfo_arg, self_cgroup_arg, cgroup_root_arg)) return false;
+    if (const uint64_t claimed = meminfo_arg.empty() ? g_claimed_ram.load() : 0; claimed > 0) {
+        m.available = std::min(m.available + claimed, m.cgroup_limit);
+        m.pinnable = std::min(m.pinnable + claimed, m.available);
+    }
+    if (const uint64_t planned = meminfo_arg.empty() ? g_planned_ram.load() : 0; planned > 0) {
+        m.available -= std::min(planned, m.available);
+        m.pinnable -= std::min(planned, m.pinnable);
+        m.free -= std::min(planned, m.free);
+    }
+    return true;
 }
+
+void set_claimed_ram(uint64_t bytes) { g_claimed_ram = bytes; }
+void set_planned_ram(uint64_t bytes) { g_planned_ram = bytes; }
 
 uint64_t available_memory() { return sample_available_memory(); }
 

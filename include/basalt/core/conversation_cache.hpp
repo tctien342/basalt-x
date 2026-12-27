@@ -197,8 +197,8 @@ struct PooledAlloc {
                 }
                 return false;
             }
+            platform::zero_pages(b, bytes);
             const bool locked = pin != nullptr && pin->pin(b, bytes);
-            std::memset(b, 0, bytes);
             got.emplace_back(b, locked);
         }
         Pool& p = pool();

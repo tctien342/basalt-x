@@ -45,6 +45,8 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/load/decode.cpp
   src/models/qwen4exp/serve/batch.cpp
   src/models/qwen4exp/serve/phase_log.cpp
+  src/models/qwen4exp/serve/window_profile.cpp
+  src/models/qwen4exp/serve/profile_run.cpp
   src/models/qwen4exp/serve/commands.cpp
   src/models/qwen4exp/serve/kv.cpp
   src/models/qwen4exp/serve/kv_pool_floor.cpp

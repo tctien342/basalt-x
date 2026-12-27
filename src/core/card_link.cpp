@@ -100,7 +100,7 @@ double probe_h2d_gbps(std::string* samples) {
         const double before = bw;
         bw = std::max(bw, round_best);
         const double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - probe_t0).count();
-        if (before > 0.0 && round_best >= before * 0.90 && round_best <= before * 1.10 && elapsed_s >= 1.0) break;   // stable for a second of rounds: the link has stopped moving
+        if (before > 0.0 && round_best >= before * 0.90 && round_best <= before * 1.10 && elapsed_s >= 0.3) break;   // stable for two rounds: the link has stopped moving
     }
     if (queued && !ok) (void) cudaStreamSynchronize(nullptr);
     for (int i = 0; i < n_ev; ++i) cudaEventDestroy(ev[i]);

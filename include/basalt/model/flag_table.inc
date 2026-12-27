@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 6ece13f94c026cfe917d0f7e445f89747412426b8264e7196637f1ac33c8aebc
+// table sha256 0de0e9e3f9757b6292368d6d37364d6311e600146cdb6b11a6fcd91b17db509f
 // models sha256 8da994fe0592292e7c7495e7cb43c620003b2486c91f23dd4f61484972a11b07
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -145,6 +145,7 @@ BASALT_FLAG(reproducible, "--reproducible", Switch, true, false, 0x0, 0x0, 0, ""
 BASALT_FLAG(resident_budget_gib, "--resident-budget-gib", Custom, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(resident_cpu_experts, "--resident-cpu-experts", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(resident_experts, "--resident-experts", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(resident_keep, "--resident-keep", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(rope_freq_base, "--rope-freq-base", F64, false, false, 0xd, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(rope_freq_scale, "--rope-freq-scale", F64, false, false, 0xd, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(rope_scale, "--rope-scale", F64, false, false, 0xd, 0x0, 0, "", "", "basalt")

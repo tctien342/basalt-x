@@ -106,7 +106,7 @@ struct Verifier::PleAsync {
     float* out = nullptr;
     volatile uint32_t* flag8 = nullptr;
     bool ok = true;
-    double elapsed_ms = 0.0;
+    double elapsed_ms = 0.0, end_us = 0.0;
     std::string err;
     std::thread thr;
 
@@ -129,11 +129,12 @@ struct Verifier::PleAsync {
                 basalt::platform::store_fence();
                 // Always raise flag8 so ple_s_ never hangs; on failure run_end sees ok==false and discards window.
                 *f8 = 1;
-                const double ms = ms_since(tp);
+                const double ms = ms_since(tp), end = basalt::platform::now_us();
                 lk.lock();
                 ok = res;
                 err = std::move(e);
                 elapsed_ms = ms;
+                end_us = end;
                 busy = false;
                 cv_done.notify_one();
             }
@@ -168,6 +169,7 @@ bool Verifier::ple_async_join(std::string& err) {
     std::unique_lock<std::mutex> lk(ple_async_->mu);
     ple_async_->cv_done.wait(lk, [&] { return !ple_async_->busy; });
     ms_host += ple_async_->elapsed_ms;
+    if (stamping_ && ple_async_->elapsed_ms > 0.0) stamps_.ple_end = ple_async_->end_us;
     ple_async_->elapsed_ms = 0.0;
     if (!ple_async_->ok) {
         if (err.empty()) err = ple_async_->err;
@@ -482,6 +484,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
                     return false;
                 }
                 ms_host += ms_since(tp);
+                stamp_ple();
             }
             ar_handoff();
         }
@@ -571,6 +574,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             pool(user, h_x_, h_ids_, n, layer_k(l),
                  h_ymiss_, l);
         note_pool_k(l);
+        stamp_host(l, b, tail_on() ? dm_->h_ring[k].n_cpu : 1);
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();
@@ -598,6 +602,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             std::atomic_thread_fence(std::memory_order_seq_cst);
             basalt::platform::store_fence();
             ms_host += ms_since(tp);
+            stamp_ple();
         }
         *flag = want;
         if (tail_on() && T <= dm_rows_ && dm_->warm != nullptr && l + 1 < le_) {   // the next layer's warm-up

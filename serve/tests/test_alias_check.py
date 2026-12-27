@@ -24,12 +24,13 @@ COUNTS = {"missed": 0, "allowed": 0, "used": 0, "read_missed": 0, "read_used": 0
 
 
 class Engine:
-    """Answers one-token requests. A slot (a session's) keeps what it read, any other slot can go on from it, and the 2-bit copies are counted."""
+    """Answers one-token requests. A slot (a session's) keeps what it read until another one reads more than a token (the engine's rule for conversations that are not to
+    be kept), and the 2-bit copies are counted. `lose`: the requests, by number, before which the slot loses its text."""
     max_context, model_path, can_hold = 4096, "/m/pack.basalt", True
 
     def __init__(self):
         self.batch, self.info, self.last_, self.lock = 6, {"missed_q2": 1, "modes": 1}, threading.local(), threading.Lock()
-        self.asked, self.held, self.counts, self.copies, self.apart, self.wait, self.console = [], {}, dict(COUNTS), True, True, None, self
+        self.asked, self.held, self.counts, self.copies, self.apart, self.wait, self.console, self.lose = [], {}, dict(COUNTS), True, True, None, self, ()
 
     last = property(lambda self: getattr(self.last_, "v", {}))
 
@@ -48,8 +49,12 @@ class Engine:
             return
         fast, performance = sampling["missed_q2"] != "off", sampling["prompt_mode"] != "quality"
         with self.lock:
+            if len(self.asked) in self.lose:
+                self.held.clear()
             reused = max((min(len(os.path.commonprefix([h, ids])), len(ids) - 1) for s, h in self.held.items() if s == session or not self.apart), default=0)
             self.asked.append((session, len(ids), reused, dict(sampling), max_new, pin_session))
+            if self.apart and reused < len(ids) - 1:
+                self.held.clear()
             self.held[session if self.apart else (session, len(self.asked))] = list(ids)
             self.counts["missed"] += 3
             self.counts["used"] += fast and self.copies
@@ -139,8 +144,8 @@ class Test(unittest.TestCase):
         r = c.getresponse()
         return r.status, json.loads(r.read())
 
-    def run_it(self, settings=FAST):
-        status, said = self.request("POST", ac.PATH, {"alias": "q-fast", "settings": settings})
+    def run_it(self, settings=FAST, **more):
+        status, said = self.request("POST", ac.PATH, {"alias": "q-fast", "settings": settings, **more})
         self.assertEqual(status, 200, said)
         return until(lambda: (s := self.check.state())["running"] is None and s, "the test")
 
@@ -157,7 +162,9 @@ class Test(unittest.TestCase):
         asked = self.engine.asked
         self.assertEqual(len(asked), texts * ac.SCORED * 4)              # writing is all it does, so it ran once
         self.assertTrue(all(new == 1 and pin and s["_keep"] == 0 and s["_turn"] == 0 and "_wread" not in s for *_, s, new, pin in asked))
-        self.assertEqual({s for s, *_ in asked}, {f"closeness-{n}" for n in range(ac.LANES)})
+        self.assertEqual({s for s, *_ in asked}, {"closeness"})
+        self.assertEqual(sum(reused < size - 1 for _, size, reused, *_ in asked), texts * 4)      # a text is read once a pass, whatever else its read drops
+        self.assertEqual(r["reread"], 0)
         fast = [ProcessEngine.sampling_keys(s) for *_, s, _, _ in asked if s["missed_q2"] != "off"]
         whole = [ProcessEngine.sampling_keys(s) for *_, s, _, _ in asked if s["missed_q2"] == "off"]
         self.assertEqual((len(fast), len(whole)), (texts * ac.SCORED, 3 * texts * ac.SCORED))
@@ -166,6 +173,11 @@ class Test(unittest.TestCase):
         self.assertEqual((self.svc.live_reqs, list(self.svc.history), self.svc.background.calls), ({}, [], {}))
         self.svc.alias_check = self.made()                      # after a restart
         self.assertEqual(self.request("GET", ac.PATH)[1]["results"]["q-fast"]["paths"], kept["paths"])
+        file = self.tmp / "alias-checks.json"
+        old = json.loads(file.read_text())
+        del old["q-fast"]["paths"]["alias"]["reread"]           # as the first version wrote it, with texts read again before most tokens
+        file.write_text(json.dumps(old))
+        self.assertEqual(self.made().results, {})
         self.svc.engine_settings.stored["q2-score"] = 0.9
         self.assertTrue(self.request("GET", ac.PATH)[1]["results"]["q-fast"]["outdated"])
 
@@ -183,6 +195,42 @@ class Test(unittest.TestCase):
         wires = [ProcessEngine.sampling_keys(s) for *_, s, _, _ in self.engine.asked]
         self.assertEqual([sum((" pmode=1" in w) == r and (" q2miss=2" in w) == q for w in wires) for r, q in ((True, False), (False, True), (True, True), (False, False))], [texts * ac.SCORED * n for n in (1, 1, 1, 3)])
 
+    def test_the_places_where_the_choice_changes(self):
+        row = lambda pick, a: (pick, {65: math.log(a), 66: math.log(0.9 - a)})                   # noqa: E731
+        t = {"kind": "en", "ids": list(b"0123456789abcdefghijKL"), "first": 20, "original": [row(65, 0.6), row(65, 0.6)], "alias": [row(65, 0.5), row(67, 0.2)]}
+        got = ac.examples([t], "alias", ByteTokenizer().decode)
+        self.assertEqual((got["changed"], got["tokens"], len(got["shown"])), (1, 2, 1))
+        e = got["shown"][0]
+        self.assertEqual((e["before"], e["original"]["text"], e["path"], e["again"]), ("456789abcdefghijK", "A", {"text": "C", "p": None}, None))
+        self.assertAlmostEqual(e["original"]["p"], 0.6)
+        t["again"] = [row(65, 0.6), row(66, 0.4)]
+        self.assertTrue(ac.examples([t], "alias", ByteTokenizer().decode)["shown"][0]["again"])     # the original changes its mind there too
+
+    def test_a_quick_test_stands_on_the_kept_original(self):
+        both, texts = {"missed_q2": "all", "prompt_mode": "performance"}, ac.PER_KIND * len(ac.KINDS)
+        first = self.run_it(both, quick=True)["results"]["q-fast"]              # nothing kept yet: the original is measured first
+        self.assertEqual(len(self.engine.asked), texts * (3 * ac.SCORED + ac.QUICK))
+        self.assertEqual({s["missed_q2"] for _, _, _, s, *_ in self.engine.asked[-texts * ac.SCORED:]}, {"off"})        # the second original comes last
+        self.assertEqual((first["quick"], list(first["paths"]), first["paths"]["alias"]["tokens"], first["paths"]["alias"]["why"]), (True, ["alias"], texts * ac.QUICK, None))
+        self.svc.alias_check = self.check = self.made()                         # after a restart too
+        self.engine.asked.clear()
+        again = self.run_it(both, quick=True)["results"]["q-fast"]
+        self.assertEqual(len(self.engine.asked), texts * ac.QUICK)
+        self.assertTrue(all(s["missed_q2"] == "all" for _, _, _, s, *_ in self.engine.asked))
+        self.assertEqual((again["paths"], again["original_at"]), (first["paths"], first["original_at"]))
+        whole = self.run_it(both)["results"]["q-fast"]                          # the engine's answers do not change here, so both tests say the same
+        self.assertEqual((whole["quick"], len(whole["paths"])), (False, 3))
+        self.assertAlmostEqual(whole["paths"]["alias"]["kld"]["mean"], again["paths"]["alias"]["kld"]["mean"])
+        self.engine.asked.clear()
+        self.engine.info["commit"] = "another"                                  # another engine: its original is not this one's
+        self.run_it(both, quick=True)
+        self.assertEqual(len(self.engine.asked), texts * (3 * ac.SCORED + ac.QUICK))
+        self.check.kept.write_text("{")
+        self.engine.asked.clear()
+        self.run_it(both, quick=True)
+        self.assertEqual(len(self.engine.asked), texts * (3 * ac.SCORED + ac.QUICK))
+        self.assertEqual(self.request("POST", ac.PATH, {"alias": "q-fast", "settings": both, "quick": 1})[0], 400)
+
     def test_no_verdict_without_copies_or_beside_others(self):
         self.engine.copies = False
         r = self.run_it()["results"]["q-fast"]["paths"]["alias"]
@@ -191,6 +239,12 @@ class Test(unittest.TestCase):
         self.svc.background.ended = 100.0                       # a request of the owner in the alias's pass
         r = self.run_it()["results"]["q-fast"]["paths"]["alias"]
         self.assertEqual((r["verdict"], "other requests" in r["why"]), (None, True))
+
+    def test_no_verdict_when_a_text_was_read_again(self):
+        a_pass = ac.PER_KIND * len(ac.KINDS) * ac.SCORED
+        self.engine.lose = (5, 2 * a_pass + 5, 2 * a_pass + 9)          # in the scout's pass, where it changes nothing, and twice in the alias's
+        r = self.run_it()["results"]["q-fast"]["paths"]["alias"]
+        self.assertEqual((r["verdict"], r["reread"], "read again before 2 of" in r["why"], r["kld"]["mean"] > 0), (None, 2, True, True))
 
     def test_passes_that_are_not_apart_end_it(self):
         self.engine.apart = False

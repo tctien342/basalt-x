@@ -71,7 +71,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
             err = "verify: expert adapter window: the peer card has no tables";
             return false;
         }
-        if (dm_->h_st != nullptr) {   // --exp peer_stamps=1
+        if (dm_->h_st != nullptr && (dm_->st_log || stamping_)) {
             std::memset(dm_->h_st, 0, (size_t) dm_->rings * 2 * 8 * sizeof(unsigned long long));
             pa.stamps_m = dm_->m_st;
         }
@@ -139,7 +139,7 @@ bool Verifier::dm_end(std::string& err) {
     if (pe != cudaSuccess) { err = std::string("verify: the peer window: ") + cudaGetErrorString(pe); return false; }
     const std::string ab = basalt::kernels::dec_moe_peer_diag(dm_->h_w + 32);
     if (!ab.empty()) { err = "verify: the peer window " + ab; return false; }
-    if (dm_->h_st != nullptr) dm_stamps();
+    if (dm_->st_log) dm_stamps();
     return true;
 }
 

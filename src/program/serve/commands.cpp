@@ -353,6 +353,10 @@ Flow Runtime::dispatch() {
         experts_command();
         return Flow::next;
     }
+    if (is_profile_line(line)) {
+        profile_command(line);
+        return Flow::next;
+    }
     if (is_peer_line(line)) {   // the second card's expert tier, lent to a training job and taken back
         peer_command(line, slots_taken());
         if (line != "PEER") stats_tick(true);   // the cards' expert slots moved

@@ -229,6 +229,7 @@ bool Verifier::dm_init(std::string& err) {
         if (basalt::core::exp_flag("peer_stamps", 0) != 0 &&
             !mapped((size_t) d->rings * 2 * 8 * sizeof(unsigned long long), (void**) &d->h_st, (void**) &d->m_st))
             d->h_st = d->m_st = nullptr;
+        d->st_log = d->h_st != nullptr;
         for (size_t i = 0; i < d->rows_words; ++i) ((volatile uint32_t*) d->h_rows)[i] = basalt::kernels::dec_moe_tag_word();
         if (!ok) { err = "verify: device-planned MoE peer buffers"; return false; }
         d->shadow1.assign((size_t) LE, INT32_MIN);

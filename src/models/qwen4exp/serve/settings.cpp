@@ -55,6 +55,27 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
                            .get = [&e] { return (double) e.o.peer_adapt_swaps; },
                            .set = [&e](double v) { e.o.peer_adapt_swaps = (int) v; return std::string(); }});
     }
+    if (!e.drive.d.usage.empty() && e.ver.has_modes()) {   // (the predictor's file comes after the start)
+        out.push_back({.key = "expert-preload", .group = "cpu", .label = "Fetch an automatic list ahead",
+                       .help = "When a reply runs with an automatic list of experts, those it will likely use move to the GPUs as it begins, and those outside "
+                               "the list give their places first. The number is how many tokens of expected use count. 0 waits until an expert is used. "
+                               "Only while one reply runs.",
+                       .unit = "tokens", .min = 0, .max = 1024,
+                       .get = [&e] { return (double) e.preload_list_; },
+                       .set = [&e](double v) { e.preload_list_ = (int) v; return std::string(); }});
+        out.push_back({.key = "expert-preload-all", .group = "cpu", .label = "Fetch experts ahead without a list",
+                       .help = "The same for replies that run with all experts. None is left out, so the answers do not change for it.",
+                       .unit = "tokens", .min = 0, .max = 1024,
+                       .get = [&e] { return (double) e.preload_all_; },
+                       .set = [&e](double v) { e.preload_all_ = (int) v; return std::string(); }});
+    }
+    if (e.src.kept() != nullptr && e.src.kept()->holds)
+        out.push_back({.key = "fast-start", .group = "cpu", .label = "Fast restart",
+                       .help = "The experts stay in RAM when the engine stops, so the next start checks them there and does not read them from the SSD. "
+                               "Their RAM stays taken while the engine is stopped. Off: it is given back at the stop, and the next start reads the model file.",
+                       .get = [&e] { return e.src.kept()->stays ? 1.0 : 0.0; },
+                       .set = [&e](double v) { e.src.kept()->stays = v != 0; return std::string(); },
+                       .choices = {0, 1}});
     if (e.q2_.started() && basalt::core::Q2Experts::kResizes)
         out.push_back({.key = "q2-cache-gib", .group = "cpu", .label = "RAM for 2-bit copies",
                        .help = "Experts that no GPU holds are computed by the CPU. This much RAM keeps small 2-bit copies of the ones missed most, "

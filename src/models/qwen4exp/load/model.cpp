@@ -104,6 +104,9 @@ int model(Context& context) {
     std::set<std::string> skip;
     if (!arena_skip(o.native_shards, context.model_file->meta(), pack_files, skip, err)) return fatal_start_error(err);
     std::vector<std::pair<int32_t, int32_t>> profile;
+    // the whole ranking as loaded, the prior of --expert-profile-save's order (a layer split keeps only CUDA0's pairs
+    // in `profile`).  Empty without --expert-profile-save.
+    std::vector<std::pair<int32_t, int32_t>> profile_loaded;
     double peer_hot_share = 0;   // the peer's share of the hot pairs the profile was reordered for (0: none)
     if (!o.expert_profile.empty()) {
         int64_t pslots = 0;
@@ -130,6 +133,7 @@ int model(Context& context) {
                                                            g.n_expert, profile, pslots, err)) {
             return fatal_start_error(err);
         }
+        if (!o.expert_profile_save.empty()) profile_loaded = profile;   // before the weights: a saved one is weighed again at its start
         // --light-expert-cpu: the light layers' pairs rank lower, for every card's share below
         basalt::models::qwen4exp::serve::weigh_ranking(
             profile, basalt::models::qwen4exp::serve::light_layer_weights(basalt::kernels::cpu::expert_layout(), o.light_expert_cpu));
@@ -150,11 +154,6 @@ int model(Context& context) {
         basalt::log::info("basalt generate", "profile %s: %zu ranked pairs, built for %lld slots",
                      o.expert_profile.c_str(), profile.size(), (long long) pslots);
     }
-    // the whole ranking as loaded, the prior of --expert-profile-save's order (a layer split keeps only CUDA0's pairs
-    // in `profile` below).  Empty without --expert-profile-save.
-    std::vector<std::pair<int32_t, int32_t>> profile_loaded;
-    if (!o.expert_profile_save.empty()) profile_loaded = profile;
-
     if (context.tp != nullptr && context.tp->active) context.tp->g_full = g;
     context.g = &g;
     context.K = &K;

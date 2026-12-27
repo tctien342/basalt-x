@@ -128,6 +128,21 @@ int main() {
         k.add(s.data(), 160, {}, 130, {});
         check(k.tokens() == 0, "nor when the same text comes again");
     }
+    {   // new chats with the same instructions: the first reads them, the others find them in the prompt cache
+        std::vector<int32_t> s = b, o;
+        s[8] ^= 1;
+        const Picks own = picks(70), first = picks(29), second = picks(19), third = picks(9);
+        k.add(s.data(), 100, plus(own, first), 70, own);
+        o = s; o[70] ^= 1;
+        k.add(o.data(), 90, second, 70, {});
+        check(k.tokens() == 89 && k.turn_tokens() == 19 && k.choose(20, K) == want(own, second, 20), "a second chat knows what its instructions picked");
+        o[70] ^= 2;
+        k.add(o.data(), 80, third, 70, {});
+        check(k.tokens() == 79 && k.choose(20, K) == want(own, third, 20), "a third too, without the second's question");
+        o[5] ^= 1;
+        k.add(o.data(), 80, third, 70, {});
+        check(k.tokens() == 9, "other instructions: not");
+    }
     {   // only the last 64 prompts are noted
         std::vector<int32_t> s = b;
         s[7] ^= 1;
@@ -140,7 +155,19 @@ int main() {
         check(k.tokens() == 99, "after 63 others it is still known");
         others(63, 127);
         k.add(s.data(), 100, {}, -1, {});
-        check(k.tokens() == 0, "after 64 others nothing is known: 0 tokens");
+        check(k.tokens() == 0 && !k.enough(100), "after 64 others nothing is known: 0 tokens");
+        k.add(s.data(), 100, picks(6), -1, {});
+        check(k.tokens() == 6 && !k.enough(100), "its last 6 tokens read again: too little to choose from");
+        k.add(s.data(), 100, {}, -1, {});
+        check(k.tokens() == 6 && !k.enough(100), "nor when it comes once more and all of it is there");
+        k.add(s.data(), 116, picks(15), 100, {});
+        check(k.tokens() == 21 && !k.enough(116), "a short next message, 21 tokens known in all: still too little");
+        k.add(s.data(), 117, {picks(1).n, 1}, 100, {});
+        check(k.tokens() == 22 && k.enough(117), "22 are enough");
+        k.add(o.data(), 10, other, -1, {});
+        check(k.tokens() == 9 && k.enough(10), "a short prompt known whole is enough");
+        k.add(o.data() + 1, 1, {}, -1, {});
+        check(k.tokens() == 0 && !k.enough(1), "a prompt of one token: nothing");
     }
     {   // a list that follows its reply: one layer of 256 experts, 128 at the start, between 96 and 192
         using basalt::models::qwen4exp::serve::ExpertList;
@@ -159,6 +186,36 @@ int main() {
         for (int i = 0; i < 9; ++i) (void) l.look(used, 16);
         check(l.mean() == 192, "never over the most");
         check(!l.look(std::vector<float>(256), 16), "nothing counted changes nothing");
+    }
+    {   // a prompt sent again, and a conversation that goes on, read the last tokens of the note again
+        ExpertKeep m;
+        write(L, 0); check(m.load(path, L, E, err), "loads again"); std::remove(path.c_str());
+        std::vector<int32_t> ids(60);
+        for (int i = 0; i < 60; ++i) ids[(size_t) i] = 100 + i;
+        const Picks first{counts(39), 39}, end{counts(6), 6}, more{counts(26), 26};
+        m.add(ids.data(), 40, first, 10, {});
+        const auto table = m.choose(12, K);
+        m.add(ids.data(), 40, end, 10, {});
+        check(m.tokens() == 39 && m.enough(40) && m.choose(12, K) == table, "the same prompt again gets the same list");
+        m.add(ids.data(), 12, Picks{counts(11), 11}, 2, {});
+        m.add(ids.data(), 12, end, 2, {});
+        check(m.tokens() == 11 && m.enough(12), "a short one too");
+        m.add(ids.data(), 60, more, 45, {});
+        check(m.tokens() == 39 + 26 && m.turn_tokens() == 26, "a longer one keeps what is known of its beginning");
+        ids[5] = 7;
+        m.add(ids.data(), 60, end, 45, {});
+        check(m.tokens() == 6 && !m.enough(60), "another beginning knows nothing of it");
+    }
+    {   // the counts ahead of a reply
+        using basalt::models::qwen4exp::serve::expect_usage;
+        std::vector<float> u{5, 1, 9, 0};
+        expect_usage(u, {1, 1, 0, 1}, {0.01f, 0.2f, 0.5f, 0.29f}, 100);
+        check(u[0] == 5 && std::abs(u[1] - 20) < 1e-4f && u[2] == 0 && std::abs(u[3] - 29) < 1e-4f, "a list's experts count as expected, the others nothing");
+        u = {5, 1, 9, 0};
+        expect_usage(u, {}, {0.01f, 0.2f, 0.5f, 0.29f}, 10);
+        check(u[0] == 5 && u[2] == 9 && std::abs(u[3] - 2.9f) < 1e-4f, "without a list none is put back");
+        expect_usage(u, {1}, {0.1f, 0.2f, 0.3f, 0.4f}, 10);
+        check(u[0] == 5, "a table of another size changes nothing");
     }
     std::printf("expert_keep_test: %d checks, %d failed\n", checks, failed);
     return failed != 0;

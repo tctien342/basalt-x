@@ -55,7 +55,7 @@ int Engine::init_slots() {
     bt_dr_acc = 0;
     // concur9_logit_hash: a hash of the head logits of every accepted row, on stderr
     logit_hash = basalt::core::exp_flag("concur9_logit_hash", 0) != 0;
-    pw_on_ = basalt::core::exp_flag("phase_log", 0) != 0;
+    pw_on_ = pw_log_ = basalt::core::exp_flag("phase_log", 0) != 0;
     pw_ = PwRec{};
     pw_up_ = 0;
     if (pw_on_ && drive.d.pool != nullptr) drive.d.pool->straggle_on = true;
@@ -261,13 +261,19 @@ void Engine::warm_prompt_path(Session& s) {
     int64_t small = basalt::model::flag_default::short_read + 2;
     const bool warmed_small = df_on && !mtp_on && !multi_gpu && ver.zero_doorbell() &&
                               o.short_read < small - 1 && small < n1 && small < n2 && pass(small);
-    bool all = pass(n1);
-    all = pass(n2) && all;
+    // a streamed start reads the widths most prompts have; --exp warm_long=1 the chunk's own too (13 s: its tile kernels then
+    // load with the first long prompt)
+    const bool wide = kv_floor > 0 || basalt::core::exp_flag("warm_long", 0) != 0;
+    bool all = true;
+    if (wide) {
+        all = pass(n1);
+        all = pass(n2) && all;
+    }
     if (kv_floor <= 0) {
         // The streamed start has no elastic cells to leave room, so what the first reads load (tile kernels per width, graphs)
         // must be loaded now, while the card still has it: a read of any common size then finds its tile kernels in place.
         for (const int64_t n : {128, 320, 1024, 4096})
-            if (n < n2) {
+            if (n < n2 && (wide || n <= 1024)) {
                 int64_t m = std::min<int64_t>(n, cap);
                 all = pass(m) && all;
             }

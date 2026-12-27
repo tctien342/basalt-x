@@ -255,6 +255,36 @@ class Matrix(unittest.TestCase):
         self.assertEqual(self.experts()[0], 503)
 
 
+class Profile(unittest.TestCase):
+    """GET|POST /v1/engine/profile: the engine's PROFILE answer, the last whole measurement kept until the next is whole."""
+
+    setUp = Route.setUp
+
+    def ask(self, windows=None):
+        body = None if windows is None else json.dumps({"windows": windows}).encode()
+        request = urllib.request.Request(self.url.replace("settings", "profile"), data=body, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_a_measurement_runs_and_stays_until_the_next_is_whole(self):
+        self.assertEqual(self.ask()[0], 404)                         # INFO has no profile=1: nothing is sent
+        self.assertEqual(self.engine.set_lines, [])
+        self.engine.info = {"profile": 1}
+        self.addCleanup(lambda: self.svc.engine_settings.windows._watch(self.svc, False))
+        self.assertEqual([self.ask(n)[0] for n in (-1, 257, True, "8")], [400] * 4)
+        status, body = self.ask(8)
+        self.assertEqual((status, body["state"], body["want"], body["result"]), (200, "waiting", 8, None))
+        self.assertEqual((self.ask()[1]["state"], self.ask()[1]["state"]), ("running", "off"))
+        body = self.ask()[1]
+        self.assertEqual((body["done"], body["result"]["ms"], body["result"]["lanes"][2]["name"]), (8, 20.0, "CPU"))
+        self.assertEqual(self.ask(4)[1]["result"], body["result"])   # a new one runs: the last whole one stays
+        self.engine.asleep = True
+        self.assertEqual(self.ask()[0], 503)
+
+
 class Command(unittest.TestCase):
     """ProcessEngine.set_command over its queue."""
 

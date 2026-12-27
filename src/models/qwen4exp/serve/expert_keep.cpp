@@ -11,6 +11,7 @@ namespace basalt::models::qwen4exp::serve {
 namespace {
 
 constexpr size_t kNotes = 64;   // conversations whose counts are kept, 197 KB each
+constexpr int64_t kTwice = 4;   // a note serves although tokens of it are read again if it knows so many times more than those
 constexpr double kTurn = 32;    // tokens at which the last user turn counts half at least (tools/keep/turns.py: 32 to 64 is flat)
 
 void unit(float* x, int64_t n) {
@@ -54,6 +55,7 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
     // the hash of every prefix that a note has, in one pass
     std::vector<int64_t> at;
     for (const Note& x : notes_) if (x.n <= n) at.push_back(x.n);
+    if (turn > 0 && turn < n) at.push_back(turn);
     std::sort(at.begin(), at.end());
     std::vector<uint64_t> of(at.size());
     uint64_t h = 14695981039346656037ull;
@@ -68,9 +70,12 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
     for (const Note& x : notes_) {
         const auto i = std::lower_bound(at.begin(), at.end(), x.n);
         if (i == at.end() || *i != x.n || of[(size_t) (i - at.begin())] != x.hash) continue;
-        if (x.n - 1 <= from || tokens == 0) { if (best == nullptr || x.n > best->n) best = &x; }
+        // the last tokens of what a note knows are often read again (a conversation goes on from a stop in front of the template's end): few of them count twice then
+        const int64_t twice = x.n - 1 - from;
+        if (twice <= 0 || tokens == 0 || x.before.tokens + x.in_turn.tokens >= (x.n == n ? tokens : kTwice * twice)) { if (best == nullptr || x.n > best->n) best = &x; }
     }
     if (shared && best != nullptr && best->n != n) best = nullptr;   // (the rows behind it are in no count)
+    bool front = best != nullptr && best->n == turn;   // what is known in front of the turn is of exactly those tokens
     Picks old_before, old_turn;
     if (best != nullptr) {
         // the turn began in what is noted already: it goes on; else all of that is before it
@@ -79,20 +84,26 @@ void ExpertKeep::add(const int32_t* ids, int64_t n, const Picks& read, int64_t t
     }
     before_ = std::move(old_before);
     turn_ = std::move(old_turn);
-    if (tokens > 0 && (int64_t) read.n.size() == layers_ * experts_) {
+    if (tokens > 0 && (best == nullptr || best->n != n) && (int64_t) read.n.size() == layers_ * experts_) {
         const bool cut = turn >= 0 && before.tokens > 0 && before.tokens <= tokens && before.n.size() == read.n.size();
         Picks rest = read;
         if (cut) {
             for (size_t i = 0; i < rest.n.size(); ++i) rest.n[i] -= std::min(rest.n[i], before.n[i]);
             rest.tokens -= before.tokens;
             put(before_, before);
+            front = true;
         }
         put(turn_, rest);
     }
     if (this->tokens() == 0 && !shared) return;
-    notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& x) { return x.n == n && x.hash == h; }), notes_.end());
-    notes_.push_front({n, h, turn, before_, turn_});
-    if (notes_.size() > kNotes) notes_.pop_back();
+    const auto note = [&](Note x) {
+        notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& y) { return y.n == x.n && y.hash == x.hash; }), notes_.end());
+        notes_.push_front(std::move(x));
+        if (notes_.size() > kNotes) notes_.pop_back();
+    };
+    // also what stands in front of the turn alone: a new chat with the same instructions finds them in the prompt cache and reads only its question
+    if (front && turn < n) note({turn, of[(size_t) (std::lower_bound(at.begin(), at.end(), turn) - at.begin())], -1, before_, {}});
+    note({n, h, turn, before_, turn_});
 }
 
 std::vector<uint8_t> ExpertKeep::choose(int keep, int k, std::vector<float>* scores) const {
@@ -124,6 +135,11 @@ std::vector<uint8_t> ExpertKeep::choose(int keep, int k, std::vector<float>* sco
         for (int64_t i = 0; i < n; ++i) out[(size_t) (l * E + order[(size_t) i])] = 1;
     }
     return out;
+}
+
+void expect_usage(std::vector<float>& usage, const std::vector<uint8_t>& table, const std::vector<float>& share, float picks) {
+    if (usage.size() != share.size() || (!table.empty() && table.size() != share.size())) return;
+    for (size_t i = 0; i < usage.size(); ++i) usage[i] = table.empty() || table[i] ? std::max(usage[i], picks * share[i]) : 0.0f;
 }
 
 void ExpertList::begin(std::vector<uint8_t> table, std::vector<float> score, int64_t layers, int64_t experts, int least, int most) {

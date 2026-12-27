@@ -33,7 +33,7 @@ test("only the speed settings are asked for", () => {
 test("tests the form's settings, shows how far it is and can be cancelled", async () => {
   server.now = state()
   const { unmount } = render(<Closeness name="fast" defaults={{ temperature: 0.6, missed_q2: "all" }} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Test these settings" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Full test" }))
   expect(server.start).toHaveBeenCalledWith("fast", { missed_q2: "all" })
   unmount()
   server.now = state({ running: { alias: "fast", pass: "alias", done: 384, of: 1536, held: false } })
@@ -61,6 +61,54 @@ test("no verdict without proof, and a refusal is said", async () => {
   render(<Closeness name="fast" defaults={{ missed_q2: "all" }} />)
   expect((await screen.findAllByText("No verdict")).length).toBe(3)
   expect(screen.getByText(/^No 2-bit copy was used/)).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "Test again" }))
+  fireEvent.click(screen.getByRole("button", { name: "Full test" }))
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("not loaded"))
+})
+
+test("a quick test shows both together alone and says what it stands on", async () => {
+  server.now = state({ results: { fast: result({ quick: true, original_at: Date.now() / 1000 - 7200, paths: { alias: path({ tokens: 120 }) } }) } })
+  render(<Closeness name="fast" defaults={{ missed_q2: "all" }} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Quick test" }))
+  expect(server.start).toHaveBeenCalledWith("fast", { missed_q2: "all" }, true)
+  await waitFor(() => expect(document.body.textContent).toContain("120 tokens of 12 texts"))
+  expect(screen.queryByText("Reading alone")).toBeNull()
+  expect(screen.queryByText(/nothing is switched on here/)).toBeNull()
+  expect(document.body.textContent).toContain("against itself, measured 2")
+})
+
+const examples = { changed: 7, tokens: 120, shown: [{ kind: "vi", before: "bầu trời có màu", original: { text: " xanh", p: 0.61 }, path: { text: " đỏ", p: null }, kld: 0.2, again: true }] }
+test("the places where the next word changes are shown while it runs and after", async () => {
+  server.now = state({ running: { alias: "fast", pass: "alias", done: 60, of: 120, held: false, examples } })
+  const { unmount } = render(<Closeness name="fast" defaults={{ missed_q2: "all" }} />)
+  await waitFor(() => expect(document.body.textContent).toContain("7 of 120 places so far, the 1 furthest apart"))
+  unmount()
+  server.now = state({ results: { fast: result({}, { examples }) } })
+  render(<Closeness name="fast" defaults={{ missed_q2: "all" }} />)
+  await waitFor(() => expect(document.body.textContent).toContain("bầu trời có màu"))
+  expect(document.body.textContent).toContain("61.0%")
+  expect(document.body.textContent).toContain("chose another word here the second time")
+})
+
+test("a prompt goes to the full model, then to the form's settings, and the differences are marked", async () => {
+  server.now = state()
+  const sent: any[] = [], stream = api.chat.stream
+  api.chat.stream = (async (body: any) => {
+    sent.push(body)
+    return { async *read() {
+      yield { data: JSON.stringify({ choices: [{ delta: { content: sent.length === 1 ? "return one" : "return two" } }] }) }
+      yield { data: JSON.stringify({ choices: [], usage: { completion_tokens: 100 }, timings: { predicted_per_second: 80 } }) }
+    } }
+  }) as any
+  try {
+    render(<Closeness name="fast" defaults={{ missed_q2: "all", temperature: 0.6 }} />)
+    const box = await screen.findByLabelText("Prompt for both")
+    fireEvent.click(screen.getByRole("button", { name: "100" }))
+    fireEvent.change(box, { target: { value: "a function" } })
+    fireEvent.keyDown(box, { key: "Enter" })
+    await waitFor(() => expect(document.querySelectorAll("mark").length).toBe(2))
+    expect([...document.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["one", "two"])
+    expect(sent.map((b) => [b.model, b.missed_q2, b.expert_mode, b.max_tokens, b.temperature, b.tool_choice])).toEqual([["fast", "off", "full", 100, 0, "none"], ["fast", "all", "full", 100, 0, "none"]])
+    expect(sent[1]).not.toHaveProperty("quality_mode")
+    expect(document.body.textContent).toContain("100 tokens, cut at the limit, 80 tok/s")
+  } finally { api.chat.stream = stream }
 })

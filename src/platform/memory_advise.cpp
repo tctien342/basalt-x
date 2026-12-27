@@ -2,6 +2,17 @@
 // This file: advice to the kernel (read-ahead, huge pages and their budget, dropping a mapped view), aligned
 // allocations, the page size.
 #include "memory_internal.hpp"
+#include <vector>
+#include <thread>
+#include <cstring>
+#include <atomic>
+#include <algorithm>
+
+#if defined(__linux__)
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+#endif
 
 namespace basalt::platform {
 
@@ -446,17 +457,12 @@ uint64_t drop_pages(void* p, uint64_t bytes) {
 #endif
 }
 
-void* alloc_shared(uint64_t bytes, int& fd) {
-    fd = -1;
 #if defined(__linux__) && defined(SYS_memfd_create)
+namespace {
+// `f`, mapped whole at a multiple of 2 MiB on base pages; closed when that fails
+void* map_shared(int f, uint64_t bytes) {
     constexpr uint64_t kAlign = 2ull << 20;
-    if (bytes == 0) return nullptr;
-    const int f = (int) syscall(SYS_memfd_create, "basalt-shared", 0x0001u | 0x0002u /* MFD_CLOEXEC | MFD_ALLOW_SEALING */);
-    if (f < 0) return nullptr;
-    void* room = MAP_FAILED;
-    // no seal against writers: it would refuse drop_shared_pages too
-    if (ftruncate(f, (off_t) bytes) == 0 && fcntl(f, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) == 0)
-        room = mmap(nullptr, (size_t) (bytes + kAlign), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void* room = mmap(nullptr, (size_t) (bytes + kAlign), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (room == MAP_FAILED) {
         ::close(f);
         return nullptr;
@@ -471,10 +477,92 @@ void* alloc_shared(uint64_t bytes, int& fd) {
     if (at > lo) (void) munmap(room, at - lo);
     if (hi > end) (void) munmap((void*) end, hi - end);
     advise_no_hugepages((void*) at, bytes);
-    fd = f;
     return (void*) at;
+}
+
+// the file `path`, this process's alone; -1: none, or another's
+int own_file(const std::string& path, int flags) {
+    const int f = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | flags, 0600);
+    if (f < 0 || flock(f, LOCK_EX | LOCK_NB) == 0) return f;
+    ::close(f);
+    return -1;
+}
+}  // namespace
+#endif
+
+void zero_pages(void* p, uint64_t bytes) {
+    constexpr uint64_t kPart = 64ull << 20;
+    std::atomic<uint64_t> next{0};
+    const auto work = [&] {
+        for (uint64_t at; (at = next.fetch_add(kPart)) < bytes;) std::memset((uint8_t*) p + at, 0, (size_t) std::min(kPart, bytes - at));
+    };
+    std::vector<std::thread> more;
+    for (uint64_t t = std::min<uint64_t>(8, (bytes + kPart - 1) / kPart); t > 1; --t) more.emplace_back(work);
+    work();
+    for (std::thread& t : more) t.join();
+}
+
+void* alloc_shared(uint64_t bytes, int& fd) {
+    fd = -1;
+#if defined(__linux__) && defined(SYS_memfd_create)
+    if (bytes == 0) return nullptr;
+    const int f = (int) syscall(SYS_memfd_create, "basalt-shared", 0x0001u | 0x0002u /* MFD_CLOEXEC | MFD_ALLOW_SEALING */);
+    if (f < 0) return nullptr;
+    // no seal against writers: it would refuse drop_shared_pages too
+    if (ftruncate(f, (off_t) bytes) != 0 || fcntl(f, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
+        ::close(f);
+        return nullptr;
+    }
+    void* const p = map_shared(f, bytes);
+    if (p != nullptr) fd = f;
+    return p;
 #else
     (void) bytes;
+    return nullptr;
+#endif
+}
+
+void* alloc_shared(uint64_t bytes, int& fd, const std::string& path) {
+    fd = -1;
+#if defined(__linux__) && defined(SYS_memfd_create)
+    if (bytes == 0) return nullptr;
+    const int f = own_file(path, O_CREAT);
+    if (f < 0) return nullptr;
+    struct statfs fs{};
+    if (ftruncate(f, 0) != 0 || fstatfs(f, &fs) != 0 || fs.f_type != 0x01021994 /* TMPFS_MAGIC */ ||
+        (uint64_t) fs.f_bavail * (uint64_t) fs.f_bsize < bytes || ftruncate(f, (off_t) bytes) != 0) {
+        ::close(f);
+        return nullptr;
+    }
+    void* const p = map_shared(f, bytes);
+    if (p != nullptr) fd = f;
+    return p;
+#else
+    (void) bytes;
+    (void) path;
+    return nullptr;
+#endif
+}
+
+void* open_shared(const std::string& path, uint64_t& bytes, int& fd) {
+    fd = -1;
+    bytes = 0;
+#if defined(__linux__) && defined(SYS_memfd_create)
+    const int f = own_file(path, 0);
+    if (f < 0) return nullptr;
+    struct stat st{};
+    if (fstat(f, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        ::close(f);
+        return nullptr;
+    }
+    void* const p = map_shared(f, (uint64_t) st.st_size);
+    if (p != nullptr) {
+        fd = f;
+        bytes = (uint64_t) st.st_size;
+    }
+    return p;
+#else
+    (void) path;
     return nullptr;
 #endif
 }

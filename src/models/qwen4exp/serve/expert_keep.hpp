@@ -34,6 +34,12 @@ public:
     std::vector<uint8_t> choose(int keep, int k, std::vector<float>* scores = nullptr) const;
     /// 0: nothing is known of the prompt, `choose` would give the prior alone.
     int64_t tokens() const { return before_.tokens + turn_.tokens; }
+    /// Whether that is enough to choose from for a prompt of `n` tokens (its last one is the first window's): all of it, however short, or
+    /// kFew of them. The last six are the template's, the same in every prompt: a list from them alone holds 65 % of what a reply needs at
+    /// 256 experts, less than the prior's 77 %; with 16 of the prompt's own it is 90 %, with all 93 % (the predictor's held-out examples).
+    /// In the engine 22 known tokens gave no bad token in 392.
+    static constexpr int64_t kFew = 22;
+    bool enough(int64_t n) const { return tokens() > 0 && (tokens() >= kFew || tokens() >= n - 1); }
     int64_t turn_tokens() const { return turn_.tokens; }
 
 private:
@@ -45,6 +51,11 @@ private:
     Picks before_, turn_;            // of the last `add`: before the last user turn, and in it
     std::deque<Note> notes_;         // the newest first
 };
+
+/// The usage counts that the cards' swaps follow, set ahead of a reply: `share`: of a layer's picks, the part each expert is expected to get;
+/// `picks`: how many picks of a layer to count ahead. An expert the reply cannot pick (`table` 0; empty: it picks among all) counts nothing
+/// and gives its place first. Never lowers what an expert that stays was used.
+void expect_usage(std::vector<float>& usage, const std::vector<uint8_t>& table, const std::vector<float>& share, float picks);
 
 /// A reply's experts while it writes (tools/keep/adaptive_shrink.py): each layer looks at what the last tokens would have picked among all experts.
 /// Under kLimit of their weight in the list: kStep more, first those asked for and missed, then by the prompt's score. Else the kStep used least

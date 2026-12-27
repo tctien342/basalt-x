@@ -862,7 +862,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             return text[len(word) + 1:].strip()
 
     def set_command(self, command: str, timeout: float = 120.0) -> str:
-        """A `SET` or `EXPERTS` line (src/program/serve/README.md; INFO `settings=1`, `matrix=1`): it goes over stdin like
+        """A `SET`, `EXPERTS` or `PROFILE` line (src/program/serve/README.md; INFO `settings=1`, `matrix=1`, `profile=1`): it goes over stdin like
         CACHE CLEAR, the engine takes it between two windows, and the pump takes the one-line answer (`{"settings": [...]}`,
         `OK key value` or the matrix's `{"layers": ...}`). One at a time. A refusal (`ERR SET: <why>`) or a sleeping engine is a
         ValueError; TimeoutError when it did not answer in time."""

@@ -112,6 +112,7 @@ export const url = {
     answerNow: () => "/v1/answer_now",
     settings: () => "/v1/engine/settings",
     experts: () => "/v1/engine/experts",
+    profile: () => "/v1/engine/profile",
     secrets: () => "/v1/engine/secrets",
     secretsCheck: () => "/v1/engine/secrets/check",
   },

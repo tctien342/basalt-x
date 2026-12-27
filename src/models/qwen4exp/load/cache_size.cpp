@@ -65,6 +65,9 @@ int cache_size(Context& context) {
     // ---- R4's slot storage.  Allocated AFTER the weights and the session, so `cudaMemGetInfo` inside `open`
     // sees the memory this process actually has left rather than the card's idle figure - and refuses with both
     // numbers if the slots do not fit, instead of handing back a cache smaller than it was asked for.
+    // what the start did beside the sessions, before a card's free memory is read
+    if (std::string why; context.kv_host != nullptr && !context.kv_host->finish(why)) return fatal_start_error("shared host KV pin/map failed: " + why);
+    if (context.vis_staged != nullptr && context.vis_staged->valid() && !context.vis_staged->get()) return 1;
     if (!basalt::core::Verifier::prepare_hc8(wt, g, *context.reads, err)) {   // before the cache sizes itself
         basalt::log::error("basalt generate", "%s", err.c_str());
         return 1;

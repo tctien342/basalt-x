@@ -1,0 +1,1 @@
+import{n as e}from"./jsx-runtime-Dv3bu-rf.js";var t=e(`filled`,`player-stop-filled`,`PlayerStopFilled`,[[`path`,{d:`M17 4h-10a3 3 0 0 0 -3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3 -3v-10a3 3 0 0 0 -3 -3z`,key:`svg-0`}]]);export{t};

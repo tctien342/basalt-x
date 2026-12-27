@@ -1,12 +1,13 @@
 # Engine page (`/engine`)
 
-Controls the engine and shows how it is set up. Four views with their own address.
+Controls the engine and shows how it is set up. Five views with their own address.
 
 | Route | File | What |
 | --- | --- | --- |
 | `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting and pauses (`activity.tsx`: a picture each, their figures in a fold; a pause is one moment with all slots that waited in it, and `app/pause-log.ts` keeps the last 60 while the page is open, because the engine tells only eight; the totals are the engine's and count each slot), scheduler, memory and cache |
 | `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the tokens for Hugging Face and GitHub, the machine (`?open=speed,notes&q=&changed=1`) |
 | `/engine/benchmark` | `benchmark.tsx` | four fixed prompts for each chosen alias, one alias after the other, a lane a prompt: one place for its figure before, during and after the run, a bar with a mark where the run before was; while they run the last minute under them; past runs as a table (all, one alias's, or the newest of each alias), with what was set for the alias then (`setup-of.ts`); best speeds since the start, share picture |
+| `/engine/profile` | `profile.tsx` | what one output token costs, drafts included, and which step on which of the two cards, the CPU and the SSD takes the time: measure 32 to 128 windows of the next reply or of a test prompt, one real window as a moving time line (`profile-timeline.tsx`), lanes and steps, a column a layer, a comparison with one of the last eight results, all as text to copy |
 | `/engine/log` | `log.tsx` | streamed server log: lines over time (a press goes there), progress lines of the same few shapes folded into one entry, from 1280 px every kind of warning and error beside it by its newest line; filter and level are in the address (`?show=warn\|err&q=`) |
 
 Logic without React: `info.ts` (frame to model rows, machine facts, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
@@ -32,6 +33,12 @@ are in `src/lib/engineSettings.ts`, which the chat tools share. A server without
 to the last group. A `Panel` inside `InPanel` (helper, tokens) brings its content without a second frame. `card.ts` draws the picture. `recent-errors.tsx` exports
 `RecentErrors` for the Overview.
 
+The Profile view reads `GET /v1/engine/profile` when it is opened, and every 500 ms only while something is measured. `profile-data.ts` has its logic: a **window** is one pass through the model
+and writes `tokens` tokens, so every figure "a token" is the window's divided by them. The steps with `path` follow one another and add up to the window; the second card, the CPU and the SSD work beside them
+and are never in that sum (in the columns by layer they hang downwards). Words for a step are in `STAGES` there; one without words is shown with its raw name. `profile-draw.ts` paints the time line: once whole, then in each frame that
+picture with what goes on now; the playhead crosses what is shown in 8 s, stands still with reduced motion, off screen and in a hidden tab. Results are kept in the browser (`basalt.profile`) without their window.
+The test prompt is always the same; its reply is let go of when the windows are measured, and when it is too short the measurement is switched off again, so that it does not go on with somebody else's reply.
+
 `helper-panel.tsx` (logic in `helper.ts`; server side `serve/helper.py`) sets up the helper model and chooses, job by job, the helper or an alias; a job
 changes at once. The token is typed there only and never comes back. `WhoDoes` names the choice on the pages of the jobs (Knowledge, Notes).
 The chat's `set_job_model` changes a job after approval; the helper itself is set up on the page only.
@@ -39,7 +46,7 @@ The chat's `set_job_model` changes a job after approval; the helper itself is se
 `search-panel.tsx` (server side `serve/web_tools.py`) sets the address and token the chat searches the web with, in the group Access; saving asks every source behind it once and shows which ones the chat can choose.
 
 Depends on the shared kit, `useEngine()`, `api` and `usePoll`. Side effects: `POST /v1/load`, `/v1/unload`, `/sleep`,
-`/wake`, `/v1/cache/clear`, `/v1/engine/settings`, `/v1/helper`, `/v1/web` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, and the benchmark's `/v1/chat/completions`. Results
+`/wake`, `/v1/cache/clear`, `/v1/engine/settings`, `/v1/helper`, `/v1/web` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, `/v1/engine/profile`, and the benchmark's and the profile's `/v1/chat/completions`. Results
 of the benchmark are kept by the server (`/v1/benchmarks`, `serve/benchmarks.py`).
 
 Tests: `__tests__/` (logic, the write controls and the Settings view against a fake `fetch`, `RecentErrors`).

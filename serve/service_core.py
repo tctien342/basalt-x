@@ -453,6 +453,16 @@ class ServiceCore:
         names += [n for n in self.variants() if n not in names]
         return names
 
+    @property
+    def mini_sandbox(self):
+        """The python runner, None without one and for one whose trial run failed (it runs beside the engine's start)."""
+        box = self._mini_sandbox
+        return None if getattr(box, "unusable", False) is True else box
+
+    @mini_sandbox.setter
+    def mini_sandbox(self, box):
+        self._mini_sandbox = box
+
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "basalt",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = False, grammar: bool = GRAMMAR_DEFAULT, grammar_engine: bool = True,

@@ -85,10 +85,11 @@ Engine::PwSnap Engine::pw_snap() const {
 // The previous window's line is written, a record for this one opens.  Called after the previous window's commit settled.
 void Engine::pw_begin(bool solo, int slots, int rows) {
     if (!pw_on_) return;
-    if (drive.d.peer != nullptr) drive.d.peer->timing_on = true;   // CUDA1's busy span (two events per launched layer)
+    if (pw_log_ && drive.d.peer != nullptr) drive.d.peer->timing_on = true;   // CUDA1's busy span (two events per launched layer)
     const Clock::time_point now = Clock::now();
     const PwSnap s1 = pw_snap();
     if (pw_.open) {
+        if (stamping_) profile_window(now);
         pw_emit(now, s1);
     } else {   // nothing to write: drop the stage times of the runs before the first window
         for (basalt::core::Verifier* v = &ver; v != nullptr; v = v->next_stage()) (void) v->pw_take();
@@ -134,6 +135,7 @@ void Engine::pw_emit(Clock::time_point now, const PwSnap& s1) {
     }
     const double cycle = ms_between(pw_.t0, now), up = pw_up_;
     pw_up_ = 0;
+    if (!pw_log_) return;
     const double between = std::max(0.0, cycle - pw_.run - pw_.commit - pw_.draft - up);
     char b[1000];
     size_t n = 0;

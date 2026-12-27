@@ -26,6 +26,8 @@ inline double ram_cache_most_mib(int64_t start_mib, uint64_t ram_bytes) {
     return std::max((double) start_mib, (double) (ram_bytes >> 20) - 40.0 * 1024);
 }
 
+/// `PROFILE` asks, `PROFILE <n>` measures the next n decode windows, `PROFILE 0` ends it.
+inline bool is_profile_line(const std::string& line) { return line == "PROFILE" || line.rfind("PROFILE ", 0) == 0; }
 inline bool is_set_line(const std::string& line) { return line == "SET" || line.rfind("SET ", 0) == 0; }
 
 inline std::string setting_number(const basalt::model::LiveSetting& s, double v) {

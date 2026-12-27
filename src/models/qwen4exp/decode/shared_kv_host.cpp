@@ -32,16 +32,12 @@ void unlock_mapped(void* p) {
     if (cudaHostUnregister(p) != cudaSuccess) (void) cudaGetLastError();
 }
 
-void touch(uint8_t* p, uint64_t bytes) {
-    const uint64_t page = platform::system_page_size();
-    for (uint64_t at = 0; at < bytes; at += page) *(volatile uint8_t*) (p + at) = 0;
-}
-
 }  // namespace
 
 const HostPin kMappedPin = {lock_mapped, unlock_mapped};
 
 SharedKvHost::~SharedKvHost() {
+    if (making_.joinable()) making_.join();
     for (Block& b : blocks_) {
         if (b.locked) pin_.unpin(b.base);
         platform::free_aligned(b.base);
@@ -53,14 +49,29 @@ uint8_t* SharedKvHost::add(uint32_t pages, std::vector<uint64_t> page_bytes, std
     b.bytes = pages * std::accumulate(page_bytes.begin(), page_bytes.end(), uint64_t{0});
     b.page_bytes = std::move(page_bytes);
     b.base = alloc_ram(b.bytes, /*huge=*/!pin_reaches_cma(b.bytes));
-    if (b.base != nullptr) {
-        touch(b.base, b.bytes);
-        b.locked = pin_.pin(b.base, (size_t) b.bytes);
-        if (b.locked) return blocks_.emplace_back(std::move(b)).base;
-        platform::free_aligned(b.base);
+    if (b.base == nullptr) {
+        err = "no memory";
+        return nullptr;
     }
-    err = b.base == nullptr ? "no memory" : "the driver did not page-lock it at its address";
-    return nullptr;
+    if (cudaGetDevice(&b.device) != cudaSuccess) (void) cudaGetLastError();
+    return blocks_.emplace_back(std::move(b)).base;
+}
+
+void SharedKvHost::start() {
+    making_ = std::thread([this] {
+        for (Block& b : blocks_) {
+            if (cudaSetDevice(b.device) != cudaSuccess) (void) cudaGetLastError();
+            platform::zero_pages(b.base, b.bytes);
+            b.locked = pin_.pin(b.base, (size_t) b.bytes);
+        }
+    });
+}
+
+bool SharedKvHost::finish(std::string& err) {
+    if (making_.joinable()) making_.join();
+    if (std::all_of(blocks_.begin(), blocks_.end(), [](const Block& b) { return b.locked; })) return true;
+    err = "the driver did not page-lock it at its address";
+    return false;
 }
 
 uint64_t SharedKvHost::release(const SharedKvPages& pages) {
@@ -95,16 +106,15 @@ uint64_t SharedKvHost::release(const SharedKvPages& pages) {
 }
 
 bool SharedKvHost::restore(std::string& err) {
-    std::vector<std::thread> work;
-    for (Block& b : blocks_)
-        if (!b.locked)
-            work.emplace_back([this, &b] {
-                if (b.node >= 0) (void) platform::prefer_memory_node(b.node);
-                for (const auto& [p, bytes] : b.dropped) touch(p, bytes);
-                b.dropped.clear();
-                b.locked = pin_.pin(b.base, (size_t) b.bytes);
-            });
-    for (std::thread& t : work) t.join();
+    std::thread([this] {   // (a thread of its own: it takes the blocks' memory node)
+        for (Block& b : blocks_) {
+            if (b.locked) continue;
+            if (b.node >= 0) (void) platform::prefer_memory_node(b.node);
+            for (const auto& [p, bytes] : b.dropped) platform::zero_pages(p, bytes);
+            b.dropped.clear();
+            b.locked = pin_.pin(b.base, (size_t) b.bytes);
+        }
+    }).join();
     if (std::all_of(blocks_.begin(), blocks_.end(), [](const Block& b) { return b.locked; })) return true;
     err = "the driver refused to page-lock the shared KV pool again";
     return false;

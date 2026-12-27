@@ -136,7 +136,7 @@ class EngineRun:
                 if line.startswith(("LORA ", "ERR LORA:", "PLEPACK ", "ERR PLEPACK:", "EXPSET ", "ERR EXPSET:", NOT_KNOWN)):   # the answer to a LORA or PLEPACK command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
                     lora_q.put(line)
                     continue
-                if line.startswith(('{"settings"', '{"layers"', "OK ", "ERR SET:", "PEER ", "ERR PEER:")):   # a SET, EXPERTS or PEER answer; never a reply line
+                if line.startswith(('{"settings"', '{"layers"', "OK ", "ERR SET:", "PEER ", "ERR PEER:")):   # a SET, EXPERTS, PROFILE or PEER answer; never a reply line
                     set_q.put(line)
                     continue
                 if line.startswith(FATAL_PREFIXES):         # before batch routing

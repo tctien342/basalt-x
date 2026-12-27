@@ -34,6 +34,7 @@ uint64_t Engine::row_hash(int c, int t) {
 // experts file) are queued from a worker thread beside the windows, so no window waits for one.
 bool Engine::round_begin(int running, std::string& e) {
     if (loan_return_.residency_pending && !finish_loan_return(true, e)) return false;
+    if (!profile_turn(e)) return false;
     if (pipe_since_upkeep_ > 0) {   // round_begin runs only on the serial path, so a count here is exactly one drain
         ++bt_drain;
         if (pipe_since_upkeep_ >= Engine::kPipeUpkeepJobs) ++bt_drain_upkeep;
@@ -156,6 +157,7 @@ bool Engine::round_begin(int running, std::string& e) {
     const double rb_ms = std::chrono::duration<double, std::milli>(Clock::now() - rb0).count();
     bt_up += rb_ms;
     if (pw_on_) pw_up_ += rb_ms;
+    pw_host(WindowProfile::kUpkeep, rb0);
     Host::mark(-1);
     return true;
 }
@@ -452,6 +454,7 @@ bool Engine::commit_settle(int c, std::string& e) {
     if (!ok && df_on) df_settle_failed_gen_ = dflash2.launch_gen();
     const double cs_ms = std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
     bt_commit += cs_ms;
+    pw_host(WindowProfile::kUpkeep, c0);
     pw_.commit += cs_ms;   // (lands in the window whose commit it is: the next window's record opens after this)
     return ok;
 }

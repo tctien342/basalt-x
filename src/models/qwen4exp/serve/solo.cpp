@@ -261,7 +261,7 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
 // drafts' kernels are launched (solo_draft), or before whatever needs it first, so the draft runs ahead of it
 Result Engine::solo_kept(int keep) {
     std::string e;
-    const PwSpan pw_span(pw_on_, pw_.commit);
+    const PwSpan pw_span(*this, pw_.commit, WindowProfile::kUpkeep);
     pw_.kept = keep;
     pw_.drafted = solo_T_ - 1;
     pw_.accepted = keep - 1;
@@ -291,7 +291,7 @@ Result Engine::solo_kept(int keep) {
 Result Engine::solo_draft(int32_t anchor, int64_t pos, int n) {
     (void) n;
     std::string e;
-    const PwSpan pw_span(pw_on_, pw_.draft);
+    const PwSpan pw_span(*this, pw_.draft, WindowProfile::kDraft);
     solo_n_ = 0;
     if (dm_on) return solo_draft_dmtp(anchor, pos);
     if (df_on) return solo_draft_block(anchor, pos);

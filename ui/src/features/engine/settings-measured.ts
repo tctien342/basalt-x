@@ -44,6 +44,9 @@ export const MEASURED: Record<string, Measured> = {
     more: `12: 131.0 tokens/s with four and 61.0 with one, 32: 132.6 and 61.2, ${SWEPT}. With Qwen4-35B, 0 (nothing is swapped) wrote 74.7 tokens/s where swapping wrote 125.5 (14 Dec).`,
   },
   "peer-adapt-swaps": NOT_MEASURED,
+  "fast-start": NOT_MEASURED,
+  "expert-preload": NOT_MEASURED,
+  "expert-preload-all": NOT_MEASURED,
   "adapt-decay": {
     result: "0.93 or 0.97 instead of 0.85 made no difference", date: "23 Dec", old: older, setup: SWEEP,
     more: `0.93: 129.4 tokens/s with four and 60.3 with one, 0.97: 131.4 and 61.1, ${SWEPT}.`,

@@ -38,6 +38,7 @@ import type {
   NotesListResponse,
   NotesOverview,
   NotesStamp,
+  ProfileResponse,
   Props,
   SettingValue,
   SkillsResponse,
@@ -182,6 +183,10 @@ export interface Api {
     setSettings(set: Record<string, SettingValue | null>): Promise<EngineSettingsResponse>
     /** GET /v1/engine/experts; 404 from an older server or a model without experts. */
     experts(): Promise<ExpertsResponse>
+    /** GET /v1/engine/profile: where the time of a window goes; 404 from an older server. */
+    profile(): Promise<ProfileResponse>
+    /** Measures the next so many windows and ends by itself; 0 stops it. 409 when it cannot now. */
+    setProfile(windows: number): Promise<unknown>
     /** GET /v1/engine/secrets: only whether each secret is set, never its value; 404 from an older server. */
     secrets(): Promise<unknown>
     /** POST {name: value}; `null` removes it. */
@@ -205,7 +210,8 @@ export interface Api {
   /** The closeness test of an alias's speed settings; 404 from an older server. */
   aliasCheck: {
     state(): Promise<unknown>
-    start(alias: string, settings: Record<string, unknown>): Promise<unknown>
+    /** `quick`: both paths together only, against the original kept from an earlier test. */
+    start(alias: string, settings: Record<string, unknown>, quick?: boolean): Promise<unknown>
     cancel(): Promise<unknown>
   }
   /** Past runs of the benchmark; 404 from an older server. */
@@ -549,6 +555,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
       settings: () => get<EngineSettingsResponse>(url.control.settings()),
       setSettings: (set) => post<EngineSettingsResponse>(url.control.settings(), { set }),
       experts: () => get<ExpertsResponse>(url.control.experts()),
+      profile: () => get<ProfileResponse>(url.control.profile()),
+      setProfile: (windows) => post(url.control.profile(), { windows }),
       secrets: () => get(url.control.secrets()),
       setSecret: (set) => post(url.control.secrets(), set),
       checkSecrets: (name) => post(url.control.secretsCheck(), { name }),
@@ -573,7 +581,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
 
     aliasCheck: {
       state: () => get(url.aliasCheck()),
-      start: (alias, settings) => post(url.aliasCheck(), { alias, settings }),
+      start: (alias, settings, quick = false) => post(url.aliasCheck(), { alias, settings, ...(quick ? { quick } : {}) }),
       cancel: () => post(url.aliasCheck("cancel"), {}),
     },
 

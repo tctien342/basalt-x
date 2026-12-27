@@ -190,6 +190,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::no_prompt_split: o.no_prompt_split = true; break;
     case Flag::peer_adapt_swaps: o.peer_adapt_swaps = (int) value.number; break;
     case Flag::expert_profile_save: o.expert_profile_save = text; break;
+    case Flag::resident_keep: o.resident_keep = text; break;
     case Flag::expert_profile_save_every: o.expert_profile_save_min = value.real; break;
     case Flag::light_expert_cpu:
         if (!(value.real >= 0.0 && value.real <= 1.0)) { basalt::log::error("basalt", "--light-expert-cpu: F must be in [0, 1]"); code = 2; return true; }

@@ -8,12 +8,14 @@ import { Empty } from "@/components/ui/panel"
 import BenchmarkView from "./benchmark"
 import ControlView from "./control"
 import LogView from "./log"
+import ProfileView from "./profile"
 import SettingsView from "./settings"
 
 const VIEWS = [
   { section: "", label: "Control", view: ControlView },
   { section: "settings", label: "Settings", view: SettingsView },
   { section: "benchmark", label: "Benchmark", view: BenchmarkView },
+  { section: "profile", label: "Profile", view: ProfileView },
   { section: "log", label: "Log", view: LogView },
 ]
 
@@ -22,7 +24,7 @@ export default function EnginePage() {
   const here = VIEWS.find((v) => v.section === section), View = here?.view
   return (
     <Page title="Engine" fill={section === "log"} note={frame && !live ? "Connection lost, showing the last readings" : undefined} actions={<Views at={section} />}>
-      {View ? <Swap id={section} order={VIEWS.indexOf(here!)} className={cn(section === "log" && "h-full min-h-0")}><View /></Swap> : <Empty title="There is no view here">Pick Control, Settings, Benchmark or Log.</Empty>}
+      {View ? <Swap id={section} order={VIEWS.indexOf(here!)} className={cn(section === "log" && "h-full min-h-0")}><View /></Swap> : <Empty title="There is no view here">Pick Control, Settings, Benchmark, Profile or Log.</Empty>}
     </Page>
   )
 }
@@ -34,7 +36,7 @@ function Views({ at }: { at: string }) {
       <Glider className="rounded-sm bg-surface shadow-[0_0_0_1px_var(--line-strong)]" />
       {VIEWS.map((v) => (
         <NavLink key={v.section} to={v.section ? `/engine/${v.section}` : "/engine"} end data-on={v.section === at ? "" : undefined}
-          className={({ isActive }) => cn("relative flex h-8 items-center justify-center rounded-sm px-3 text-sm font-medium transition-colors max-sm:flex-1", isActive ? "text-fg" : "text-fg-2 hover:text-fg")}>
+          className={({ isActive }) => cn("relative flex h-8 items-center justify-center rounded-sm px-3 text-sm font-medium transition-colors max-sm:flex-1 max-sm:px-1", isActive ? "text-fg" : "text-fg-2 hover:text-fg")}>
           {v.label}
         </NavLink>
       ))}

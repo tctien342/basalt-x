@@ -201,9 +201,11 @@ void LoadPlan::read_once() {
         const LoadItem& h = *(--at)->second;
         if (h.file == it.file && it.off + it.bytes <= h.off + h.bytes) it.from = h.host + (it.off - h.off);
     }
+    std::erase_if(items_, [&](const LoadItem& it) { return it.from == nullptr && it.host != nullptr && is_there(it.host, conv_out_bytes(it.conv, it.bytes)); });
 }
 
 void LoadPlan::append(const LoadPlan& other) {
+    if (other.there_.first != nullptr) there_ = other.there_;
     steps_.insert(steps_.end(), other.steps_.begin(), other.steps_.end());
     for (LoadItem it : other.items_) {
         if (it.from == nullptr) {
@@ -615,7 +617,8 @@ bool read_direct(const FileHandle& f, uint8_t* dst, uint64_t pos, uint64_t n, st
 class CopiesBeside {
 public:
     // moves the copies it takes from `copies` to tasks()
-    CopiesBeside(const std::vector<LoadItem>& items, const std::vector<Task>& reads, std::vector<Task>& copies) : feeds_(reads.size()) {
+    CopiesBeside(const LoadPlan& plan, const std::vector<Task>& reads, std::vector<Task>& copies) : feeds_(reads.size()) {
+        const std::vector<LoadItem>& items = plan.items();
         struct Range { const uint8_t *lo, *hi; size_t read; };
         std::vector<Range> filled;
         for (size_t i = 0; i < reads.size(); ++i) {
@@ -628,6 +631,12 @@ public:
         for (const Task& t : copies) {
             const LoadItem& it = items[t.item];
             const uint8_t *lo = it.from + t.off, *hi = lo + t.len, *at = lo;
+            if (it.dev != nullptr && it.from_device < 0 && plan.is_there(lo, t.len)) {
+                ready_.push_back(tasks_.size());
+                waits_.push_back(0);
+                tasks_.push_back(t);
+                continue;
+            }
             auto r = filled.end();
             if (it.dev != nullptr && it.from_device < 0) {
                 r = std::upper_bound(filled.begin(), filled.end(), lo, [](const uint8_t* p, const Range& x) { return p < x.lo; });
@@ -735,7 +744,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     bool card_reads = false;
     for (size_t i = 0; i < items.size(); ++i)
         if (items[i].from == nullptr && items[i].dev != nullptr) { last_card_item = i; card_reads = true; }
-    const bool lock_beside = plan.lock_start() != nullptr;
+    const bool lock_beside = plan.lock_start() != nullptr, kept_ram = plan.has_there();
     // beside card reads RAM is filled early only where its pages are taken already (locked beside the reads)
     const bool host_readers = m.host_readers > 0 && (lock_beside || !card_reads);
     const uint64_t chunk = host_readers ? kChunk / 4 : kChunk;   // more workers, smaller staging: no more RAM in all
@@ -771,7 +780,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     const size_t n_reads = rounds[0].size();
     // with the RAM locked beside the reads, the copies from it join the first round, behind the reads
     std::vector<Task> no_copies;
-    CopiesBeside beside(items, lock_beside ? host_reads : no_copies, lock_beside ? rounds[1] : no_copies);
+    CopiesBeside beside(plan, lock_beside ? host_reads : no_copies, lock_beside ? rounds[1] : no_copies);
     rounds[0].insert(rounds[0].end(), beside.tasks().begin(), beside.tasks().end());
     const int n_workers = (int) std::min<size_t>((size_t) m.threads, std::max(rounds[0].size(), rounds[1].size()));
     const int n_readers = host_readers ? (int) std::min<size_t>((size_t) m.host_readers, host_reads.size()) : 0;
@@ -872,6 +881,9 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     auto take = [&](int wi, const std::vector<Task>& tasks, std::atomic<size_t>& next) -> size_t {
         if (&tasks != &rounds[0]) return next.fetch_add(1);
         if (wi >= n_workers) return take_ram(false);   // a host reader
+        // (RAM that was there from the start is still being locked: the drive reads the cards' share meanwhile)
+        if (kept_ram)
+            if (const size_t i = next.fetch_add(1); i < device_tasks) return i;
         if (const size_t c = beside.take(false); c < beside.tasks().size()) return n_reads + c;
         if (n_readers == 0 && n_workers >= 2 * kRamFirst && wi >= n_workers - kRamFirst && next.load() < device_tasks)
             if (const size_t i = take_ram(true); i < tasks.size()) return i;
