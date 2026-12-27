@@ -117,7 +117,7 @@ void Session::caches(std::vector<basalt::model::CacheRow>& out) {
                            const auto s = e.q2_.stats();
                            const uint64_t one = e.q2_.copy_bytes();
                            return CacheUse{.bytes = s.held * one, .room = s.target * one, .entries = (int64_t) s.held, .most = (int64_t) s.target,
-                                           .hits = (int64_t) (s.used + s.read_used), .asked = (int64_t) (s.missed + s.read_missed)};
+                                           .hits = (int64_t) (s.used + s.read_used), .asked = (int64_t) (s.allowed + s.read_missed)};
                        },
                        .reset = [&e](bool busy) { return busy ? std::string("a request is running") : e.q2_.forget(); }});
     if (e.src.kept() != nullptr && e.src.kept()->holds)
