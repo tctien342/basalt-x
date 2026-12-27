@@ -744,6 +744,17 @@ class Vision:
             self.cache_bytes -= entry[2]
             self.videos.pop(key, None)
 
+    def kept(self) -> tuple[int, int, int]:
+        """The pictures kept as embeddings, their bytes, and the most they may take."""
+        with self.lock:
+            return len(self.cache), self.cache_bytes, VISION_CACHE_BYTES
+
+    def forget_all(self) -> None:
+        """Every kept picture goes but those a request uses now; one that comes again is encoded again."""
+        with self.lock:
+            for k in [k for k in self.cache if k not in self.pinned]:
+                self._forget(k)
+
     def _evict(self) -> None:
         for k in [k for k in self.cache if k not in self.pinned]:
             if self.cache_bytes <= VISION_CACHE_BYTES:

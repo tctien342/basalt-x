@@ -29,7 +29,7 @@ MAX_PAGES = 600                     # pages read from one PDF
 MIN_SCAN_PIXELS = 64 * 64           # a smaller image on a page without text is decoration, not the page
 SPARSE_TEXT = 200                   # a page with less text is read with its main image too (a stamped scan, a slide)
 MIN_PICTURE_PIXELS = 512 * 512      # the main image of a page that has some text must be this large
-_CACHE_ENTRIES = 32
+CACHE_ENTRIES = 32
 PDFTOTEXT_S = 60                    # how long pdftotext may read one PDF
 
 _cache: OrderedDict[str, tuple] = OrderedDict()
@@ -207,6 +207,22 @@ def _b64(value, what: str) -> bytes:
         raise ValueError(f"{what} is not valid base64") from None
 
 
+def kept() -> tuple[int, int]:
+    """How many read documents are kept, and the bytes of their text and pictures."""
+    def size(x) -> int:
+        if isinstance(x, (str, bytes)):
+            return len(x)
+        return sum(map(size, x.values() if isinstance(x, dict) else x)) if isinstance(x, (dict, list, tuple)) else 0
+    with _cache_lock:
+        return len(_cache), size(list(_cache.values()))
+
+
+def forget() -> None:
+    """The documents read so far are read again when they come again."""
+    with _cache_lock:
+        _cache.clear()
+
+
 # ------------------------------------------------------------------------------------------------ reading
 def _read(data: bytes, media: str, name: str, context: str | None, want=None) -> tuple:
     """A document's items; `want` (a Basalt extension: "1-5,8") names the PDF pages to read, None all of them."""
@@ -227,7 +243,7 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
                 hit = _read_pdf(data, name, want)
             with _cache_lock:
                 _cache[key] = hit
-                while len(_cache) > _CACHE_ENTRIES:
+                while len(_cache) > CACHE_ENTRIES:
                     _cache.popitem(last=False)
         pages, read, items = hit
         return _framed(name, pages, read, context, items)
