@@ -665,6 +665,9 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
     constexpr size_t kBatch = 1024;
     std::vector<Job> jobs;
     jobs.reserve(std::min(pages, kBatch));
+    // A decode window's rows go before what a long prompt still has queued: they wait for the reads that are out, not for
+    // the tens of thousands behind them.
+    const bool window = !ahead && pages <= kBatch;
     bool first_batch = true;
     const uint64_t dedup = parts.size() - pages;
     auto flush = [&](bool last) {
@@ -679,6 +682,7 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
         // after a read failed the reader takes no more work: these pages count as done (collect reports it)
         const bool failed = !m.error.empty();
         if (failed) ts.pending -= std::min<uint32_t>(ts.pending, (uint32_t) jobs.size());
+        else if (window) for (Job& j : jobs) m.queue.push_front(std::move(j));
         else for (Job& j : jobs) m.queue.push_back(std::move(j));
         if (!m.queue.empty()) m.set_urgent(true);
         const bool any = !failed && !jobs.empty();

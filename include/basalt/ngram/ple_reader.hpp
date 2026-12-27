@@ -75,6 +75,7 @@ public:
 
     /// Start fetching `n` rows; row i's raw bytes land at `out_raw + row_bytes * i`. `out_raw` must stay valid
     /// until `collect` returns. Out-of-range rows produce zero bytes (the mmap path's behaviour).
+    /// A request of at most 1024 pages (a decode window's) is read before the queued rest of a longer one (a prompt's).
     Ticket issue(const uint32_t* rows, size_t n, uint8_t* out_raw, bool ahead = false);   ///< `ahead`: only to fill the cache, not counted as asked for
 
     /// Block until every row of the ticket is in `out_raw`. Returns false on an I/O error (message in `err`).
