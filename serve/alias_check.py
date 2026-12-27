@@ -8,7 +8,10 @@ changes stays in the conversation's state, so it is measured on the tokens that 
 
 What is asked. One request of one token (`max_new` 1) for each scored token of a text: the text up to there goes on in the slot that holds it, and its last token runs as one
 row of a decode window, as in a reply. The first request of a text brings the prompt and SKIP tokens of the answer, new to the slot and far under the 6,000 tokens that
-`prompt_mode` performance is for; every later one has nothing left to read.
+`prompt_mode` performance is for; every later one has nothing left to read. That is what the figures stand on: a text read again in between would be read as the pass reads
+prompts, the scored tokens with it, and no longer hold what the pass's writing did to it. So the texts go one after the other, never side by side: the read of one takes the
+others' idle conversations out of the cards' memory, and these are kept nowhere else (three side by side on 2026-12-27: about 4 of 5 requests read their whole text again,
+and a test took over 10 minutes). A path in which it happened all the same, for a request of the owner, gets no verdict (`reread`).
 
 The passes over all texts: `scout` (original: names the 20 likeliest tokens of each place, and brings the texts' experts onto the cards), `original`, the paths that are not
 the original, `again` (original). They stand between two originals because the noise grows with time; original against original is the noise, measured in the same run.
@@ -17,7 +20,7 @@ What is computed. KL(original || path) over the named tokens and all others as o
 `covered` says how much of the original's probability the named tokens hold.
 
 What keeps it honest and out of the way:
-- A lane is a session with a slot of its own and at least two texts, so what one pass has read is gone when the next one starts the same text; a first request that
+- The test is one session with a slot of its own and several texts, so what one pass has read is gone when the next one starts the same text; a first request that
   finds more of its text already read than the head all texts share (the chat template's) ends the test.
 - The engine counts the 2-bit copies used while reading and while writing apart. A path whose switch is on and that used none, or that used the other switch's, or had other
   requests beside it, gets no verdict. `adaptive_k`, `quality_mode` and the lists have no count: the engine refuses a request whose setting it cannot follow, and that is all.
@@ -37,7 +40,6 @@ import os
 import statistics
 import threading
 import time
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from serve import expert_modes
@@ -55,8 +57,8 @@ ORIGINAL = {"quality_mode": "quality", "expert_mode": "full", "expert_reads": "f
 KINDS = {"vi": "vietnamese", "code": "code", "en": "knowledge"}         # kind of text -> its file
 PATHS = ("reading", "writing", "alias")
 COUNTED = {"writing": ("missed_q2", "off", "used"), "reading": ("prompt_mode", "quality", "read_used")}      # what a path's copies hang on, and the engine's count of them
-LANES = 3                       # side by side, as many as serve/background.py lets the server's own calls run
-PER_KIND, SKIP, SCORED = 4, 16, 20          # texts of a kind; tokens of the answer read before the first scored one; scored tokens a text (a step took 0.08 to 0.09 s, a first request 1.7 s on 2026-12-27)
+LEAST = 6                       # texts, for a spread over them
+PER_KIND, SKIP, SCORED = 4, 16, 20          # texts of a kind; tokens of the answer read before the first scored one; scored tokens a text (on 2026-12-27 a step took 0.03 to 0.05 s in the engine, a first request 0.6 s)
 MAX_PROMPT = 320                # tokens: longer prompts take the time and add no scored token
 COUNTS = ("missed", "used", "read_missed", "read_used")
 COUNT_S = 3.0                   # the engine's counters follow a request's end by up to half a second
@@ -136,8 +138,11 @@ def verdict(figures: dict) -> str:
     return "noise" if above + spread <= LARGE_KLD else "unclear"
 
 
-def unproven(settings: dict, used: dict | None, shared: bool) -> str | None:
-    """Why the 2-bit copies are not known to have been at work in a pass, and only where they are allowed; None when they were, or are not allowed at all."""
+def unproven(settings: dict, used: dict | None, shared: bool, reread: int = 0) -> str | None:
+    """Why a pass is not known to show what its settings do: its texts did not stay in their slot, or the 2-bit copies are not known to have been at work, and only where they
+    are allowed; None when it does."""
+    if reread:
+        return f"a text had to be read again before {reread} of its tokens, so the figures are not what the settings do"
     on = {path: settings[key] != off for path, (key, off, _) in COUNTED.items()}
     if not any(on.values()):
         return None
@@ -160,10 +165,11 @@ class AliasCheck:
         self.svc, self.path, self.guards, self.clock = svc, Path(path), Path(guards), clock
         self.lock, self.job, self.failed = threading.Lock(), None, None
         try:
-            self.results = json.loads(self.path.read_text())
+            # (one without `reread` is of 2026-12-27, when most texts were read again before each token: its figures are not what the settings do)
+            self.results = {name: r for name, r in json.loads(self.path.read_text()).items() if "reread" in r["paths"]["alias"]}
         except FileNotFoundError:
             self.results = {}
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             print(f"[server] warning: closeness tests: the earlier results were not read: {exc}", flush=True)
             self.results = {}
 
@@ -187,8 +193,8 @@ class AliasCheck:
             raise ValueError("settings: every speed setting is off, so the alias is the original")
         if not self.svc.loaded():
             raise EngineDied("the engine is not loaded; send a message first")
-        if int(getattr(self.svc.engine, "batch", 0) or 0) <= LANES:
-            raise ValueError(f"the test needs an engine with more than {LANES} slots, so that one stays free")
+        if int(getattr(self.svc.engine, "batch", 0) or 0) < 2:
+            raise ValueError("the test needs an engine with more than one slot, so that one stays free")
         job = {"alias": alias, "asked": {k: v for k, v in settings.items() if v is not None}, "settings": now, "pass": "scout", "done": 0, "of": 0, "since": self.clock(),
                "stop": threading.Event(), "calls": []}
         with self.lock:
@@ -233,8 +239,8 @@ class AliasCheck:
 
     def _measure(self, job: dict) -> dict:
         texts = self.texts()
-        if len(texts) < 2 * LANES:
-            raise RuntimeError(f"the test needs {2 * LANES} texts, {self.guards} has {len(texts)} that fit")
+        if len(texts) < LEAST:
+            raise RuntimeError(f"the test needs {LEAST} texts, {self.guards} has {len(texts)} that fit")
         paths = paths_of(job["settings"])
         passes = {"scout": ORIGINAL, "original": ORIGINAL, **paths, "again": ORIGINAL}
         job["of"] = len(texts) * SCORED * len(passes)
@@ -244,31 +250,22 @@ class AliasCheck:
             if settings["missed_q2"] == "drafts":
                 settings = {**settings, "missed_q2": "all"}
             before, since = self._copies() if name in paths else None, self.svc.background.clock()
-            self._pass(job, name, settings, texts)
+            reread = self._pass(job, name, settings, texts)
             if name in paths:
                 shared, after = self._others(job, since), self._copies()
-                proof[name] = ({k: after[k] - before[k] for k in COUNTS} if before and after else None, shared)
+                proof[name] = ({k: after[k] - before[k] for k in COUNTS} if before and after else None, shared, reread)
         done = {}
-        for name, (used, shared) in proof.items():
-            figures, why = compare(texts, name), unproven(paths[name], used, shared)
-            done[name] = {**figures, "settings": paths[name], "copies": used, "verdict": None if why else verdict(figures), "why": why}
+        for name, (used, shared, reread) in proof.items():
+            figures, why = compare(texts, name), unproven(paths[name], used, shared, reread)
+            done[name] = {**figures, "settings": paths[name], "copies": used, "reread": reread, "verdict": None if why else verdict(figures), "why": why}
         if "alias" not in done:                 # one path is all the alias does
             done["alias"] = next(r for name, r in done.items() if paths[name] == job["settings"])
         return {"paths": {k: done[k] for k in PATHS if k in done}, "asked": job["asked"], "settings": job["settings"], "stack": self._stack(job["alias"]), "at": self.clock(),
                 "seconds": time.monotonic() - began, "upper": job["settings"]["missed_q2"] == "drafts"}
 
-    def _pass(self, job: dict, name: str, settings: dict, texts: list[dict]) -> None:
-        with ThreadPoolExecutor(LANES, thread_name_prefix="closeness") as pool:
-            lanes = [pool.submit(self._lane, job, n, name, settings, texts[n::LANES]) for n in range(LANES)]
-            done, _ = wait(lanes, return_when=FIRST_EXCEPTION)
-            if any(f.exception() for f in done):
-                self._stop(job)
-        errors = [e for f in lanes if (e := f.exception())]
-        if errors:
-            raise next((e for e in errors if not isinstance(e, Cancelled)), errors[0])
-
-    def _lane(self, job: dict, lane: int, name: str, settings: dict, texts: list[dict]) -> None:
-        svc, mine = self.svc, threading.Event()
+    def _pass(self, job: dict, name: str, settings: dict, texts: list[dict]) -> int:
+        """Every text once under `settings`, one after the other; -> how many requests after a text's first had to read it again."""
+        svc, mine, reread = self.svc, threading.Event(), 0
         svc.request_ctx.path, svc.request_ctx.model, svc.request_ctx.arrived = PATH, job["alias"], time.time()      # this thread's own
         job["calls"].append(mine)
         sampling = expert_modes.with_digest({**settings, "temperature": 0.0, TURN_KEY: 0, KEEP_KEY: 0})
@@ -279,12 +276,13 @@ class AliasCheck:
                 for k in range(SCORED):
                     if job["stop"].is_set():
                         raise Cancelled
-                    ask = {REQUEST_KEY: MAX_TOP} if name == "scout" else {LPIDS_KEY: t["named"][k]}
-                    pick, reused = self._row(job["alias"], lane, t["ids"][:t["first"] + k], {**sampling, **ask}, mine, call)
+                    ask, ids = {REQUEST_KEY: MAX_TOP} if name == "scout" else {LPIDS_KEY: t["named"][k]}, t["ids"][:t["first"] + k]
+                    pick, reused = self._row(job["alias"], ids, {**sampling, **ask}, mine, call)
                     if pick is None:
                         raise Cancelled if job["stop"].is_set() else RuntimeError("the engine was needed for another request; start the test again")
                     if k == 0 and reused > t["head"] and name != "scout":
                         raise RuntimeError(f"{reused} tokens of a text were already read by another pass, so the passes are not apart")
+                    reread += k > 0 and reused < len(ids) - 1
                     rows.append((int(pick), dict(pick.lp[1])))
                     with self.lock:
                         job["done"] += 1
@@ -292,8 +290,9 @@ class AliasCheck:
                     t["named"] = [sorted({pick, *likely, given}) for (pick, likely), given in zip(rows, t["target"])]
                 else:
                     t[name] = rows
+        return reread
 
-    def _row(self, alias: str, lane: int, ids: list[int], sampling: dict, mine: threading.Event, call) -> tuple:
+    def _row(self, alias: str, ids: list[int], sampling: dict, mine: threading.Event, call) -> tuple:
         """(the likeliest next token with its log probabilities, how many of `ids` the slot held); (None, 0) when it was dropped. In the engine's books it is a running
         request while it runs, as a decision is (Service.decide), and nothing after."""
         svc = self.svc
@@ -311,7 +310,7 @@ class AliasCheck:
                 svc.last_request_at = time.time()
             pick = None
             try:
-                gen = svc.lora_room.generate(lambda: svc.engine.generate(ids, 1, sampling, mine, session=f"closeness-{lane}", pin_session=True, **more, **adapter), mine)
+                gen = svc.lora_room.generate(lambda: svc.engine.generate(ids, 1, sampling, mine, session="closeness", pin_session=True, **more, **adapter), mine)
                 with contextlib.closing(gen):
                     for t in gen:
                         if t is not None and pick is None:
