@@ -6,6 +6,7 @@ import { useEngine } from "@/app/engine"
 import { Empty, Skeleton } from "@/components/ui/panel"
 import { Drafting, Pauses } from "./activity"
 import { ExpertMatrix } from "./matrix-panel"
+import { ModelChoicePanel } from "./model-choice"
 import { ModelPanel } from "./model-panel"
 import { Memory, Scheduler } from "./now"
 import { Totals } from "./totals"
@@ -22,6 +23,7 @@ export default function ControlView() {
   return (
     <div className={cn("grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]", !live && "opacity-60")}>
       <div className="min-w-0 xl:col-span-2"><ModelPanel frame={frame} live={live} /></div>
+      <div className="min-w-0 empty:hidden xl:col-span-2"><ModelChoicePanel live={live} loading={!!frame.live.load} /></div>
       <div className="min-w-0 xl:col-span-2"><Totals totals={frame.totals} live={live} /></div>
       <div className="min-w-0 xl:col-span-2"><ExpertMatrix /></div>
       {rest ? <>

@@ -32,7 +32,7 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
-from serve import ROOT, expert_modes, service, thinking_templates  # noqa: E402
+from serve import ROOT, expert_modes, model_choice, service, thinking_templates  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
@@ -627,6 +627,9 @@ def warm_of(a, svc, settings: str | None):
 RANK_S = 25.0           # the second ranking of a search of the knowledge sources; then the first one stands
 
 
+TRAINED_ARCH = "qwen4exp"      # the architecture that the trainer knows (train/pack.py)
+
+
 def train_of(a, router):
     """The training pages (--train, serve/train) over the first model, None without; every loaded engine gives up the
     cards to a training job and takes them back for a request."""
@@ -659,7 +662,8 @@ def train_of(a, router):
     if a.decisions and not a.mock_engine:
         from serve.web_guard import http_answers
         svc.knowledge.answers = http_answers(host, a.port, lambda: a.api_key, seconds=RANK_S)
-    svc.train.start()
+    if getattr(svc, "arch", None) in (None, TRAINED_ARCH):    # else the jobs wait until that model is in use again
+        svc.train.start()
     svc.knowledge.start()
     print(tagged("engine", f"training jobs on ({a.train['path']}, trainer {a.train['module']})"), flush=True)
     return svc.train
@@ -815,6 +819,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
     svc.gpu_index = svc.gpu_indices[0]
     svc.vision_card = vision_card(cfg["vision"].get("mode")) if cfg.get("vision") else None   # a numbered sidecar's card
+    svc.arch = cfg.get("arch")
     svc.kv_formats = cfg.get("kv")
     # what the console's model menu shows: the cards and whether it reads video, and in its tooltip the KV type and slots;
     # the cards' nvidia-smi numbers name them for the chat's Salty
@@ -915,6 +920,9 @@ def main() -> int:
         fail(f"--config: {e}")
     if "--gpu-plan" in settings[0][3]:
         return print_gpu_plan(settings)
+    choice = model_choice.of(settings[0][0], settings)  # one model out of several, chosen on the Engine page
+    if choice is not None:
+        settings = choice.pick(settings)
     a = settings[0][0]                                  # the options every model shares read the same in each
     multi = len(settings) > 1
     if (multi or a.mock_engine) and any("--ucen-artifact" in fw + cw for _, _, fw, cw in settings):
@@ -1017,6 +1025,10 @@ def main() -> int:
     shared.config_text = ConfigText(shared.config_editor)
     router = Router([], shared=shared, registry=registry, max_loaded=a.max_loaded_models, max_queue=a.max_queue,
                     queue_timeout=a.queue_timeout, pool_spread=a.pool_spread)
+    if choice is not None:
+        choice.router, router.choice = router, choice
+    # the first entry keeps the plain names of the files beside the config, so that a second one changes nothing for it
+    own_files = multi or choice is not None and choice.index > 0
     httpd = serve(router, host=a.host, port=a.port, web_host=web_host, web_port=a.web_port, sock=listen)
     page_host, page_port = (web_host, a.web_port) if split else (a.host, a.port)
     here, page = url_host(a.host), f"http://{url_host(page_host)}:{page_port}/"
@@ -1075,6 +1087,8 @@ def main() -> int:
             known = engine_flags_of(engine_bin) if engine_bin else None
         except ValueError as e:
             return give_up(str(e))
+        if choice is not None:
+            checked = choice.pick(checked)
         plans = parallel_map(lambda m: plan_of(m[0], m[2], m[3]), checked)
         cfgs: list[dict | None] = []
         for i, ((m, used, file_engine, cli_engine), plan) in enumerate(zip(checked, plans)):
@@ -1121,7 +1135,7 @@ def main() -> int:
                 for replica in replicas[1:]:
                     replica.share_model_state(s)
                 tp = totals_path_of(a.totals_file, a.config)
-                if tp and multi:
+                if tp and own_files:
                     try:
                         tp = totals_path_for_model(tp, s.model)
                     except ValueError as e:
@@ -1144,7 +1158,7 @@ def main() -> int:
                         print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
-            s.engine_settings = EngineSettings(settings_path_of(a.config, s.model if multi else None))
+            s.engine_settings = EngineSettings(settings_path_of(a.config, s.model if own_files else None))
             s.engine_settings.attach(s)
             s.warm = warm_of(a, s, s.engine_settings.path)
             for replica in replicas:
@@ -1180,7 +1194,7 @@ def main() -> int:
         # A fast engine can finish while the registration thread prepares the tokenizer.
         if a.open:
             open_when_ready(router.front, page, now=bool(a.mock_engine or a.lazy))
-        if not a.mock_engine and not a.lazy and first is not None:
+        if not a.mock_engine and (not a.lazy or choice is not None and choice.trial) and first is not None:
             if multi or first in router.pools:
                 router.preload(first)                   # the first entry; a failed load leaves the others servable
             else:
@@ -1225,6 +1239,8 @@ def main() -> int:
         while True:
             time.sleep(1)                               # a timed wait keeps Ctrl+C deliverable
             first = registry.slots[0].svc
+            if choice is not None and choice.look(registry):
+                raise KeyboardInterrupt
             if registry.fatal is not None:              # the checks of the whole start failed
                 rc = 2
                 raise KeyboardInterrupt
@@ -1259,7 +1275,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    code = main()
+    code = model_choice.run(main)
     # a thread still busy with a late request must not keep a server that has stopped alive
     exiter = threading.Timer(10.0, os._exit, [code if isinstance(code, int) else 1])
     exiter.daemon = True
