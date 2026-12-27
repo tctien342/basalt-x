@@ -186,6 +186,9 @@ void ranking(Pack& pack, const std::string& file) {
     want(2, 5);
     for (int i = 0; i < 2560; ++i) { r.window(); if (i % 16 == 0) std::this_thread::sleep_for(std::chrono::microseconds(300)); }
     check(held(1) == 64 && r.right(*r.q) == 64, "windows that ask for no copy do not age the wants");
+    const uint64_t loaded = r.q->stats().loaded;   // a card takes 32 of the experts: their places would go to others
+    for (int i = 0; i < 2560; ++i) { r.q->window([](int64_t l, int64_t e) { return l == 1 && e < 32; }); if (i % 16 == 0) std::this_thread::sleep_for(std::chrono::microseconds(300)); }
+    check(r.q->stats().loaded == loaded && held(1) == 64, "and replace none");
     want(2, 10);
     check(r.until([&] { return held(2) == 64; }, true) && r.right(*r.q) == 64, "what is worth more takes their places");
 }

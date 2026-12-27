@@ -530,10 +530,11 @@ void Q2Experts::window(const std::function<bool(int64_t, int64_t)>& on_card) {
     const std::vector<int32_t> handed = std::exchange(handed_, {});
     if (!on() || freeze_) return;
     for (const int32_t k : handed) heat_[(size_t) k] += unit_;
-    if (std::exchange(asked_, false) || !handed.empty()) unit_ *= std::exp2(1.0 / kHalfWindows);
+    quiet_ = std::exchange(asked_, false) || !handed.empty() ? 0 : quiet_ + 1;
+    if (quiet_ == 0) unit_ *= std::exp2(1.0 / kHalfWindows);
     if (unit_ > 1e9) { for (double& h : heat_) h /= unit_; unit_ = 1; }
     ++windows_;
-    if (n_slots_ == 0 || state_.load(std::memory_order_relaxed) != kIdle || windows_ % kRoundWindows != 0) return;
+    if (n_slots_ == 0 || state_.load(std::memory_order_relaxed) != kIdle || windows_ % kRoundWindows != 0 || (free_.empty() && quiet_ > kQuietWindows)) return;
     const size_t most = free_.empty() ? (size_t) kRoundLoads : std::min<size_t>(kRoundLoads, free_.size());
     std::vector<std::pair<double, int32_t>> in;
     for (size_t k = 0; k < heat_.size(); ++k)

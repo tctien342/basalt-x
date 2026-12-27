@@ -33,6 +33,7 @@ class ExpertSource;
 class Q2Experts {
 public:
     static constexpr int kRoundWindows = 4;       ///< the least windows between two rounds of the loader; one waits for the round before it
+    static constexpr int kQuietWindows = 64;      ///< after so many windows without a want no copy is replaced: replies that take none cost no reads
     static constexpr int kRoundLoads = 256;       ///< the most copies a round brings: the cards swap about a hundred experts a window, and what leaves them is missed next (up to 2 GB/s from the file)
     static constexpr double kMargin = 1.2;        ///< a copy leaves for one that is worth this much more
     static constexpr double kHalfWindows = 4096;  ///< the windows with a want after which one counts half: those of replies that take no copies do not age it
@@ -151,7 +152,7 @@ private:
     bool computing_ = false;                                   // a window has begun and `rest` has not been said since
     std::atomic<double> gib_{0};
     double unit_ = 1;
-    int64_t windows_ = 0;
+    int64_t windows_ = 0, quiet_ = 0;                          // quiet_: windows since the last want
 
     std::thread thread_;
     std::mutex m_;
