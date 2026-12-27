@@ -95,6 +95,9 @@ no prompt in performance mode is being read. A size is refused when it would lea
 that is more); a start takes only what fits by the same rule and says so in the log. `/metrics` `expert_copies` shows the places, the copies and what they
 served ([running](../running.md)).
 
+Which experts have a copy is decided by how often a reply that takes copies missed them, times the CPU time a copy saves for their format (an IQ3_XXS
+expert saves about twice what an IQ4_XS one does). Replies that take no copies change nothing in that ranking.
+
 While such a request runs alone, `q2-draft-cost` 1 keeps a draft while the chance that it is accepted pays for the time a row was measured to add, at the
 tokens a millisecond of now, with times of their own for `drafts` and `all`; one window in 64 takes a draft more so that longer ones stay measured.
 0 keeps the usual rule, which windows shared by several requests always use. `basalt q2` in the log says every 256 windows how much was light, how

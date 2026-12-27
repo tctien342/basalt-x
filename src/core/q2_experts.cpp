@@ -24,6 +24,13 @@ namespace {
 constexpr int kQ2 = 42;   // ggml's Q2_0
 constexpr uint64_t kPage = basalt::platform::DirectFile::alignment();
 
+// The CPU time a copy saves by the pack's gate/up type, in the units of cpu_expert_cost: the pool took 20 us for a copy and 36 for an IQ4_XS expert
+// (one token).  0: that type is not measured.
+double saved_time(int gu_type) {
+    const double own = cpu_expert_cost(gu_type), copy = cpu_expert_cost(23) * 20.0 / 36.0;
+    return own > copy ? own - copy : 0;
+}
+
 struct HeatHead { char magic[8] = {'Q', '2', 'H', 'E', 'A', 'T', '0', '1'}; uint64_t size = 0, hash = 0; int64_t n = 0; };
 
 // SwiGLU rows [0, rows) of one expert for nt inputs
@@ -224,6 +231,9 @@ bool Q2Experts::open(const Options& o, ExpertSource& pack, std::string& err) {
     map_.assign((size_t) all_, -1);
     owner_.assign((size_t) all_, -1);
     heat_.assign((size_t) all_, 0.0);
+    saves_.clear();
+    for (int64_t l = 0; l < n_layers_; ++l) saves_.push_back(o.saves ? o.saves(l) : saved_time(expert_layout().fmt[(size_t) l].gu_type));
+    if (std::find(saves_.begin(), saves_.end(), 0.0) != saves_.end()) saves_.assign((size_t) n_layers_, 1.0);   // (a format without a figure: the wants alone decide)
     for (int64_t s = n_slots_; s-- > 0;) free_.push_back((int32_t) s);
     if (FILE* const f = heat_path_.empty() ? nullptr : std::fopen(heat_path_.c_str(), "rb")) {
         HeatHead h;
@@ -234,7 +244,7 @@ bool Q2Experts::open(const Options& o, ExpertSource& pack, std::string& err) {
         std::fclose(f);
     }
     std::vector<std::pair<double, int32_t>> hot;
-    for (int64_t k = 0; k < all_; ++k) if (heat_[(size_t) k] > 0) hot.push_back({heat_[(size_t) k], (int32_t) k});
+    for (int64_t k = 0; k < all_; ++k) if (heat_[(size_t) k] > 0) hot.push_back({worth((int32_t) k), (int32_t) k});
     std::sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
     if (hot.size() > free_.size()) hot.resize(free_.size());
     for (size_t i = hot.size(); i-- > 0;) first_.push_back(hot[i].second);
@@ -302,11 +312,11 @@ void Q2Experts::stop(const std::string& why) {
 
 // Fewer places are wanted: the copies in the places that go which are wanted more than what the others hold move there, some a round.
 void Q2Experts::move_down() {
-    std::vector<std::pair<double, int32_t>> in, out;   // (want, place)
+    std::vector<std::pair<double, int32_t>> in, out;   // (worth, place)
     for (int64_t s = 0; s < n_slots_; ++s) {
         const int32_t k = owner_[(size_t) s];
-        if (s < target_) out.push_back({k < 0 ? -1.0 : heat_[(size_t) k], (int32_t) s});
-        else if (k >= 0) in.push_back({heat_[(size_t) k], (int32_t) s});
+        if (s < target_) out.push_back({k < 0 ? -1.0 : worth(k), (int32_t) s});
+        else if (k >= 0) in.push_back({worth(k), (int32_t) s});
     }
     const size_t n = std::min({(size_t) kFillLoads, in.size(), out.size()});
     std::partial_sort(in.begin(), in.begin() + (std::ptrdiff_t) n, in.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -506,14 +516,14 @@ void Q2Experts::window(const std::function<bool(int64_t, int64_t)>& on_card) {
     const std::vector<int32_t> handed = std::exchange(handed_, {});
     if (!on() || freeze_) return;
     for (const int32_t k : handed) heat_[(size_t) k] += unit_;
-    unit_ *= std::exp2(1.0 / kHalfWindows);
+    if (std::exchange(asked_, false) || !handed.empty()) unit_ *= std::exp2(1.0 / kHalfWindows);
     if (unit_ > 1e9) { for (double& h : heat_) h /= unit_; unit_ = 1; }
     ++windows_;
     if (n_slots_ == 0 || state_.load(std::memory_order_relaxed) != kIdle || windows_ % (free_.empty() ? kRoundWindows : kRoundWindows / 8) != 0) return;
     const size_t most = free_.empty() ? kRoundLoads : std::min<size_t>(kFillLoads, free_.size());
     std::vector<std::pair<double, int32_t>> in;
     for (size_t k = 0; k < heat_.size(); ++k)
-        if (heat_[k] > 0 && map_[k] < 0 && !on_card((int64_t) k / n_expert_, (int64_t) k % n_expert_)) in.push_back({heat_[k], (int32_t) k});
+        if (heat_[k] > 0 && map_[k] < 0 && !on_card((int64_t) k / n_expert_, (int64_t) k % n_expert_)) in.push_back({worth((int32_t) k), (int32_t) k});
     const size_t n = std::min(most, in.size());
     std::partial_sort(in.begin(), in.begin() + (std::ptrdiff_t) n, in.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     std::vector<Load> loads;
@@ -523,7 +533,7 @@ void Q2Experts::window(const std::function<bool(int64_t, int64_t)>& on_card) {
         std::vector<std::pair<double, int32_t>> out;   // what a card took over leaves first
         for (int64_t s = 0; s < n_slots_; ++s) {
             const int32_t k = owner_[(size_t) s];
-            out.push_back({on_card(k / n_expert_, k % n_expert_) ? 0.0 : heat_[(size_t) k], (int32_t) s});
+            out.push_back({on_card(k / n_expert_, k % n_expert_) ? 0.0 : worth(k), (int32_t) s});
         }
         std::partial_sort(out.begin(), out.begin() + (std::ptrdiff_t) std::min(n, out.size()), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         for (size_t i = 0; i < std::min(n, out.size()) && in[i].first > kMargin * out[i].first; ++i) {

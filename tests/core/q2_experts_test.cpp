@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <random>
@@ -55,12 +56,13 @@ struct Rig {
     std::string file, heat;
     Locks locks;
     std::atomic<uint64_t> avail{1ull << 40};
+    std::function<double(int64_t)> saves;
     std::unique_ptr<Q2Experts> q;
     Rig(Pack& p, std::string f) : pack(p), file(std::move(f)), heat(file + ".heat") {}
     bool open(double g, double share, bool freeze = false) {
         q = std::make_unique<Q2Experts>();
         std::string err;
-        const bool ok = q->open({.path = file, .gib = g, .heat_path = heat, .node_share = share, .freeze = freeze, .available = [this] { return avail.load(); },
+        const bool ok = q->open({.path = file, .gib = g, .heat_path = heat, .node_share = share, .freeze = freeze, .saves = saves, .available = [this] { return avail.load(); },
                                  .hold = [this](void* p, uint64_t n, std::string&) { return locks.hold(p, n); }, .release = [this](void* p, uint64_t n) { locks.release(p, n); }}, pack, err);
         if (!ok) std::printf("  open: %s\n", err.c_str());
         return ok;
@@ -170,6 +172,24 @@ void sizes(Pack& pack, const std::string& file, double share) {
     check(r.open(0, share) && r.room() == 0 && r.q->resize(gib(100)).empty() && r.until([&] { return r.room() == 64; }, false), "a start without places grows");
 }
 
+// which copies stand here: by the time they save, and as wanted by the replies that take copies
+void ranking(Pack& pack, const std::string& file) {
+    std::filesystem::remove(file + ".heat");
+    Rig r(pack, file);
+    r.saves = [](int64_t layer) { return layer == 0 ? 1.0 : 3.0; };
+    if (!r.open(gib(64), 0)) { check(false, "it opens"); return; }
+    const auto want = [&](int64_t layer, int times) { for (int64_t e = 0; e < 64; ++e) for (int i = 0; i < times; ++i) r.q->want(layer, e); };
+    const auto held = [&](int64_t layer) { int n = 0; for (int64_t e = 0; e < 64; ++e) n += r.q->find(layer, e) != nullptr; return n; };
+    want(0, 20); want(1, 10);
+    check(r.until([&] { return r.held() == 64; }, true) && held(1) == 64, "copies that save three times the time stand before ones wanted twice as often");
+    for (int i = 0; i < 5 * (int) Q2Experts::kHalfWindows; ++i) r.window();
+    want(2, 5);
+    for (int i = 0; i < 40 * Q2Experts::kRoundWindows; ++i) { r.window(); if (i % 16 == 0) std::this_thread::sleep_for(std::chrono::microseconds(300)); }
+    check(held(1) == 64 && r.right(*r.q) == 64, "windows that ask for no copy do not age the wants");
+    want(2, 10);
+    check(r.until([&] { return held(2) == 64; }, true) && r.right(*r.q) == 64, "what is worth more takes their places");
+}
+
 // sizes at random beside windows, and reads on another thread that look at every copy
 void beside(Pack& pack, const std::string& file, double share) {
     std::filesystem::remove(file + ".heat");
@@ -222,6 +242,8 @@ int main() {
     Pack pack;
     write_model(file, pack);
     for (const double share : {0.0, 0.5}) { sizes(pack, file, share); beside(pack, file, share); }
+
+    ranking(pack, file);
 
     // the file breaks while the engine runs
     {

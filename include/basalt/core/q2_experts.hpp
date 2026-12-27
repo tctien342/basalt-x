@@ -1,7 +1,7 @@
 // include/basalt/core/q2_experts.hpp - Q2_0 copies of experts in RAM, for the misses that weigh little.
 //
 // An expert no card holds is computed by the CPU from the pack's own weights.  A second GGUF of the same model at Q2_0 has every expert at half
-// the bytes: a few GiB of them, the ones missed most, stand here, and the pool computes a missed expert from its copy when every row that asks
+// the bytes: a few GiB of them, the ones whose misses cost the CPU most time, stand here, and the pool computes a missed expert from its copy when every row that asks
 // for it may (expert_dispatch.cpp decides).  A copy that is not here yet is never waited for: the pack's weights serve that miss.
 // A prompt read in performance mode takes every missed expert that has a copy from it (prefill/copies.cpp), on the CPU and, once the copies are
 // page-locked, over the cards' links.
@@ -35,8 +35,8 @@ public:
     static constexpr int kRoundWindows = 64;      ///< windows between two rounds of the loader once the places are full
     static constexpr int kRoundLoads = 32;        ///< the most copies such a round replaces
     static constexpr int kFillLoads = 256;        ///< ... and the most a round brings into free places
-    static constexpr double kMargin = 1.2;        ///< a copy leaves for one that is wanted this much more
-    static constexpr double kHalfWindows = 4096;  ///< the windows after which a want counts half
+    static constexpr double kMargin = 1.2;        ///< a copy leaves for one that is worth this much more
+    static constexpr double kHalfWindows = 4096;  ///< the windows with a want after which one counts half: those of replies that take no copies do not age it
     static constexpr int64_t kPart = 64;          ///< the places whose memory comes, goes and is page-locked at once: whole pages for any place of a multiple of 64 bytes, so no copy lies in two parts
     static constexpr uint64_t kKeptFree = 8ull << 30;   ///< the available RAM the copies leave to the machine (more where --ram-reserve-mib is)
     static constexpr bool kResizes = !basalt::platform::kBoundHostRegistration;   ///< whether the OS takes a part of an allocation back (not on Windows)
@@ -48,6 +48,7 @@ public:
         double node_share = 0;   ///< the pool's groups are NUMA nodes: node 0's share of the rows (ExpertPool::split_by_groups)
         bool freeze = false;     ///< the start's copies stay as they are (a repeatable run)
         // what a test puts its own in for
+        std::function<double(int64_t layer)> saves;   ///< the CPU time a copy of this layer saves (empty: by the pack's formats)
         std::function<uint64_t()> available = basalt::platform::available_memory;
         std::function<bool(void*, uint64_t, std::string&)> hold = hold_ram;
         std::function<void(void*, uint64_t)> release = release_ram;
@@ -81,7 +82,7 @@ public:
         const int32_t s = map_[(size_t) (layer * n_expert_ + expert)];
         return s < 0 ? nullptr : base_ + (size_t) s * slot_bytes_;
     }
-    void want(int64_t layer, int64_t expert) { heat_[(size_t) (layer * n_expert_ + expert)] += unit_; }
+    void want(int64_t layer, int64_t expert) { heat_[(size_t) (layer * n_expert_ + expert)] += unit_; asked_ = true; }
     const basalt::kernels::cpu::NativeFmt& fmt(int64_t layer) const { return fmt_[(size_t) layer]; }
 
     Stats stats() const;   ///< any thread, no lock; `moving` is read first: false says the other figures are final
@@ -106,6 +107,7 @@ private:
     bool read_expert(class ExpertReader& in, int32_t key, uint8_t* slot, std::string& err) const;
     static void add(std::atomic<uint64_t>& to, uint64_t n) { to.fetch_add(n, std::memory_order_relaxed); }
     int64_t slots_for(double gib) const;
+    double worth(int32_t key) const { return heat_[(size_t) key] * saves_[(size_t) (key / n_expert_)]; }   // which copies stand here: the wants times the time each saves
     static uint64_t kept() { return std::max(kKeptFree, basalt::platform::ram_reserve()); }
     int64_t fitting(int64_t want, int64_t here, uint64_t avail) const;
 
@@ -143,6 +145,8 @@ private:
     std::vector<int32_t> map_, owner_, free_;                  // (layer, expert) -> place or -1; place -> (layer, expert) or -1; the places neither held nor in the round
     std::vector<int32_t> first_;                               // what the start still has to read, the most wanted last
     std::vector<double> heat_;
+    std::vector<double> saves_;                                // per layer
+    bool asked_ = false;                                       // a want since the last window
     int64_t n_slots_ = 0, target_ = 0;                         // the places in use, and those wanted
     int64_t backed_ = 0;                                       // the places whose memory is there: never below n_slots_
     bool computing_ = false;                                   // a window has begun and `rest` has not been said since
