@@ -362,6 +362,17 @@ def loop_words(a, cfg: dict) -> None:
     cfg["loop_depth"] = depth
 
 
+def takes_adapters(a) -> bool:
+    """Whether the model can have LoRA adapters: its pack says the sizes they are converted for. The registry of another model
+    holds aliases only."""
+    from serve.engine.lora import AdapterError
+    try:
+        model_geometry(a)
+    except AdapterError:
+        return False
+    return True
+
+
 def lora_words(a, cfg: dict, words: list[str]) -> None:
     """A model's adapters and aliases (serve.engine.lora): each lora adapter converted (cached) and given to the engine
     as --lora NAME=FILE in declared order, the ucen adapter's file as --ucen-artifact; ModelError for what cannot be."""
@@ -372,6 +383,11 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
         raise ModelError(f"aliases: the model's alias {cfg['model_name']!r} must be one of them, with no adapters")
     if Path(a.model).name in plan.aliases:
         raise ModelError(f"aliases: {Path(a.model).name!r} would shadow the model file name")
+    if a.lora_registry and not a.mock_engine and not takes_adapters(a):
+        if plan.loras or plan.ucen is not None:
+            raise ModelError("lora_registry: this model takes no adapters, its registry can hold aliases only")
+        cfg["lora_registry"], cfg["lora_plan"], cfg["lora_kv"], cfg["lora_files"] = a.lora_registry, plan, {}, {}
+        return
     ucen = plan.ucen
     if ucen is not None:
         given = flag_value(words, "--ucen-artifact")
@@ -514,19 +530,21 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
     from serve.engine import lora_audit, lora_library
     from serve.service_core import replan_lora
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
+    adapters = takes_adapters(a)        # without: aliases only, and an engine that knows no LORA command is not asked
     lib = lora_library.LoraLibrary(
-        cfg["lora_registry"], engine, replan=lambda plan, kv: replan_lora(svc, plan, kv), plan=lambda: svc.lora_plan,
+        cfg["lora_registry"], engine if adapters else None, replan=lambda plan, kv: replan_lora(svc, plan, kv), plan=lambda: svc.lora_plan,
         kv=lambda: svc.lora_kv, ask=lora_library.http_ask(host, a.port, lambda: a.api_key), geometry=lambda: model_geometry(a),
         cache=Path(cfg["log"]).parent / "lora",
         pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"),
         engine_args=cfg.get("args"), skills=skills, files=cfg.get("lora_files"))
     lib.background = svc.background
-    lib.packs = packs_of(lib, a.model)
-    if geo := model_geometry(a):
-        expert_modes_of(lib, engine, Path(cfg["log"]).parent / "expert-modes", geo)
+    if adapters:
+        lib.packs = packs_of(lib, a.model)
+        expert_modes_of(lib, engine, Path(cfg["log"]).parent / "expert-modes", model_geometry(a))
     lib.writer = lora_writer_of(a, svc, lib, host, skills)
     lib.start_checks()
-    lib.prime()
+    if adapters:
+        lib.prime()
     lib.writer.start_backfill()
     return lib
 
