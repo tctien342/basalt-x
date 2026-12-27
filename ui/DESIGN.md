@@ -14,6 +14,7 @@ the kit. Look at both before writing a page.
   Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).
 - The expert matrix (Engine page) has its own `--matrix-*` tokens and takes `gpu0` and `ram`: four places that must stay apart
   in squares of 3 px, also to colour-blind eyes. Its legend says each place in words.
+- Time on the Profile view: a lane has the colour of its place, the SSD `fg-2`. Work is a full bar, waiting is striped in `fg-3` and has no hue, idle is empty.
 - Only these tokens exist; no raw hex, no `dark:` variants. Both themes come from `index.css`. Check both.
 
 ## Type
