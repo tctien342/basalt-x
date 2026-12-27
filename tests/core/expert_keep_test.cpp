@@ -140,7 +140,19 @@ int main() {
         check(k.tokens() == 99, "after 63 others it is still known");
         others(63, 127);
         k.add(s.data(), 100, {}, -1, {});
-        check(k.tokens() == 0, "after 64 others nothing is known: 0 tokens");
+        check(k.tokens() == 0 && !k.enough(100), "after 64 others nothing is known: 0 tokens");
+        k.add(s.data(), 100, picks(6), -1, {});
+        check(k.tokens() == 6 && !k.enough(100), "its last 6 tokens read again: too little to choose from");
+        k.add(s.data(), 100, {}, -1, {});
+        check(k.tokens() == 6 && !k.enough(100), "nor when it comes once more and all of it is there");
+        k.add(s.data(), 116, picks(15), 100, {});
+        check(k.tokens() == 21 && !k.enough(116), "a short next message, 21 tokens known in all: still too little");
+        k.add(s.data(), 117, {picks(1).n, 1}, 100, {});
+        check(k.tokens() == 22 && k.enough(117), "22 are enough");
+        k.add(o.data(), 10, other, -1, {});
+        check(k.tokens() == 9 && k.enough(10), "a short prompt known whole is enough");
+        k.add(o.data() + 1, 1, {}, -1, {});
+        check(k.tokens() == 0 && !k.enough(1), "a prompt of one token: nothing");
     }
     {   // a list that follows its reply: one layer of 256 experts, 128 at the start, between 96 and 192
         using basalt::models::qwen4exp::serve::ExpertList;

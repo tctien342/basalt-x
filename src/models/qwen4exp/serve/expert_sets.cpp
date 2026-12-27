@@ -193,9 +193,10 @@ void Session::choose_experts(const int32_t* ids, int64_t n, int64_t turn) {
     if (keep == 0) return;
     reply_kept_ = (float) e_.g.n_expert;
     looked_ = -1;
-    if (e_.keep_.tokens() == 0) {   // a list from nothing is the prior's, which suits no prompt
+    if (!e_.keep_.enough(n)) {   // a list from nothing is the prior's, one from the template's end is that end's: neither suits the prompt
         use_expert_place(0);
-        basalt::log::info("basalt serve", "slot %d: the reply runs with all experts: nothing is known of what its prompt picked (%lld tokens)", b_, (long long) n);
+        basalt::log::info("basalt serve", "slot %d: the reply runs with all experts: %s is known of what its prompt picked (%lld of %lld tokens)", b_,
+                          e_.keep_.tokens() > 0 ? "too little" : "nothing", (long long) e_.keep_.tokens(), (long long) n);
         return;
     }
     std::vector<float> scores;

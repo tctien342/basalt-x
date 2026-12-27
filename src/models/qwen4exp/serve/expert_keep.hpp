@@ -34,6 +34,12 @@ public:
     std::vector<uint8_t> choose(int keep, int k, std::vector<float>* scores = nullptr) const;
     /// 0: nothing is known of the prompt, `choose` would give the prior alone.
     int64_t tokens() const { return before_.tokens + turn_.tokens; }
+    /// Whether that is enough to choose from for a prompt of `n` tokens (its last one is the first window's): all of it, however short, or
+    /// kFew of them. The last six are the template's, the same in every prompt: a list from them alone holds 65 % of what a reply needs at
+    /// 256 experts, less than the prior's 77 %; with 16 of the prompt's own it is 90 %, with all 93 % (the predictor's held-out examples).
+    /// In the engine 22 known tokens gave no bad token in 392.
+    static constexpr int64_t kFew = 22;
+    bool enough(int64_t n) const { return tokens() > 0 && (tokens() >= kFew || tokens() >= n - 1); }
     int64_t turn_tokens() const { return turn_.tokens; }
 
 private:
