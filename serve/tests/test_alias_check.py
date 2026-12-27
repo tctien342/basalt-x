@@ -195,6 +195,17 @@ class Test(unittest.TestCase):
         wires = [ProcessEngine.sampling_keys(s) for *_, s, _, _ in self.engine.asked]
         self.assertEqual([sum((" pmode=1" in w) == r and (" q2miss=2" in w) == q for w in wires) for r, q in ((True, False), (False, True), (True, True), (False, False))], [texts * ac.SCORED * n for n in (1, 1, 1, 3)])
 
+    def test_the_places_where_the_choice_changes(self):
+        row = lambda pick, a: (pick, {65: math.log(a), 66: math.log(0.9 - a)})                   # noqa: E731
+        t = {"kind": "en", "ids": list(b"0123456789abcdefghijKL"), "first": 20, "original": [row(65, 0.6), row(65, 0.6)], "alias": [row(65, 0.5), row(67, 0.2)]}
+        got = ac.examples([t], "alias", ByteTokenizer().decode)
+        self.assertEqual((got["changed"], got["tokens"], len(got["shown"])), (1, 2, 1))
+        e = got["shown"][0]
+        self.assertEqual((e["before"], e["original"]["text"], e["path"], e["again"]), ("456789abcdefghijK", "A", {"text": "C", "p": None}, None))
+        self.assertAlmostEqual(e["original"]["p"], 0.6)
+        t["again"] = [row(65, 0.6), row(66, 0.4)]
+        self.assertTrue(ac.examples([t], "alias", ByteTokenizer().decode)["shown"][0]["again"])     # the original changes its mind there too
+
     def test_a_quick_test_stands_on_the_kept_original(self):
         both, texts = {"missed_q2": "all", "prompt_mode": "performance"}, ac.PER_KIND * len(ac.KINDS)
         first = self.run_it(both, quick=True)["results"]["q-fast"]              # nothing kept yet: the original is measured first

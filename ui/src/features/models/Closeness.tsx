@@ -7,6 +7,7 @@ import { Badge, type Tone } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ago, int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
+import { SideBySide } from "./SideBySide"
 import { errorText, keepBounds, type Defaults } from "./domain"
 
 /** The settings that trade exactness for speed (serve/alias_check.py, `ORIGINAL`). */
@@ -16,13 +17,17 @@ const same = (a: Defaults, b: Defaults) => JSON.stringify(speedOf(a)) === JSON.s
 
 interface Mean { mean: number; se: number | null }
 interface Figures { texts: number; kld: Mean; noise: Mean; same: Mean; noise_same: Mean; nll: Mean; noise_nll: Mean }
+interface Said { text: string; p: number | null }
+interface Example { kind: string; before: string; original: Said; path: Said; kld: number; again: boolean | null }
+/** Places where these settings would go on with another token than the full model. */
+export interface Examples { changed: number; tokens: number; shown: Example[] }
 type PathId = "reading" | "writing" | "alias"
 /** One path of the alias against the original. `why`: what keeps it from a verdict. */
-export interface PathResult extends Figures { kinds: Record<string, Figures>; covered: number; worst: number; tokens: number; copies: { used: number; read_used: number } | null; verdict: "noise" | "small" | "large" | "unclear" | null; why: string | null }
+export interface PathResult extends Figures { kinds: Record<string, Figures>; covered: number; worst: number; tokens: number; copies: { used: number; read_used: number } | null; verdict: "noise" | "small" | "large" | "unclear" | null; why: string | null; examples?: Examples }
 /** `paths`: a path that runs as the original does is left out. */
 export interface Result { paths: { alias: PathResult } & Partial<Record<PathId, PathResult>>; asked: Defaults; settings: Defaults; at: number; seconds: number; upper: boolean; outdated: boolean; /** `alias` alone, against the original of `original_at`. */ quick?: boolean; original_at?: number }
 export interface CheckState {
-  available: boolean; running: { alias: string; pass: string; done: number; of: number; held: boolean } | null
+  available: boolean; running: { alias: string; pass: string; done: number; of: number; held: boolean; examples?: Examples | null } | null
   failed: { alias: string; message: string } | null; results: Record<string, Result>
 }
 
@@ -78,9 +83,38 @@ function Table({ paths, quick }: { paths: Result["paths"]; quick?: boolean }) {
   )
 }
 
+/** A token as it is, without the blanks around it, which are shown when it has nothing else. */
+const shown = (text: string) => (text.trim() || text.replace(/\n/g, "↵").replace(/ /g, "␣") || "–")
+const Token = ({ who, said }: { who: string; said: Said }) => (
+  <span className="flex min-w-0 items-baseline gap-2">
+    <span className="w-24 shrink-0 text-fg-3">{who}</span>
+    <code className="rounded-sm bg-raised px-1.5 font-mono whitespace-pre-wrap text-fg [overflow-wrap:anywhere]">{shown(said.text)}</code>
+    {said.p === null ? null : <span className="num text-fg-3">{pct(said.p)}</span>}
+  </span>
+)
+
+function Changes({ of, running }: { of: Examples; running?: boolean }) {
+  return (
+    <div className="grid gap-1">
+      <h4 className="font-medium">Where the next word changes</h4>
+      <p className="num text-sm text-pretty text-fg-3">{of.changed ? `${int(of.changed)} of ${int(of.tokens)} places${running ? " so far" : ""}${of.changed > of.shown.length ? `, the ${of.shown.length} furthest apart` : ""}. Both read the same text up to there; the percentage is how sure each is of its word.` : `None of ${int(of.tokens)} places${running ? " so far" : ""}.`}</p>
+      <ul className="divide-y divide-line">
+        {of.shown.map((e) => (
+          <li key={`${e.kind}${e.before}`} className="grid gap-1.5 py-2.5 text-sm">
+            <p className="whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]"><span className="mr-2 text-fg-3">{KINDS[e.kind] ?? e.kind}</span>…{e.before}<span aria-hidden="true" className="ml-0.5 border-b-2 border-fg-3 px-2" /></p>
+            <Token who="Full model" said={e.original} />
+            <Token who="These settings" said={e.path} />
+            {e.again ? <p className="text-fg-3">The full model itself chose another word here the second time.</p> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /** How far an alias's speed settings move the model from the full one, measured on the server: the form's settings, saved or not. Nothing on a server without the test. */
 export function Closeness({ name, defaults, disabled }: { /** The saved alias; "" for a new one. */ name: string; defaults: Defaults; /** Why it cannot run now. */ disabled?: string }) {
-  const busy = useRef(false), [refused, setRefused] = useState<string | null>(null)
+  const busy = useRef(false), [trying, setTrying] = useState(false), [refused, setRefused] = useState<string | null>(null)
   const feed = usePoll("alias-check", async () => {
     const got = (await api.aliasCheck.state()) as CheckState
     busy.current = got.running !== null
@@ -98,7 +132,7 @@ export function Closeness({ name, defaults, disabled }: { /** The saved alias; "
     }
     feed.refresh()
   }
-  const blocked = disabled ?? (run && !mine ? `${run.alias} is being tested.` : undefined)
+  const blocked = disabled ?? (trying ? "A prompt is being answered." : run && !mine ? `${run.alias} is being tested.` : undefined)
   return (
     <section aria-label="Compared with the full model" className="grid gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -116,6 +150,7 @@ export function Closeness({ name, defaults, disabled }: { /** The saved alias; "
         <div className="grid gap-1.5">
           <Progress value={mine.of ? mine.done / mine.of : null} label="Test of the settings" className="bg-read" />
           <p role="status" className="num text-sm text-fg-3">{mine.held ? "Waiting: a request goes first" : DOING[mine.pass] ?? "The full model"}{mine.of ? `, ${int(mine.done)} of ${int(mine.of)} tokens` : ""}</p>
+          {mine.examples?.changed ? <Changes of={mine.examples} running /> : null}
         </div>
       ) : null}
       {failed ? <p role="alert" className="text-sm text-err [overflow-wrap:anywhere]">The test did not run: {failed}</p> : null}
@@ -127,6 +162,7 @@ export function Closeness({ name, defaults, disabled }: { /** The saved alias; "
           <span className="min-w-0 flex-1 basis-64">{old ? (changed ? "Measured for other settings than the form has now." : "The adapters or the engine's settings have changed since.") : said ? said[2] : `${capital(alias.why ?? "")}. Run it again when the engine has nothing else to do.`}</span>
         </p>
         <Table paths={result.paths} quick={result.quick} />
+        {alias.examples ? <Changes of={alias.examples} /> : null}
         <p className="num text-sm text-pretty text-fg-3">
           {int(alias.tokens)} tokens of {alias.texts} texts, {ago(result.at)}, in {int(result.seconds)} s. Noise is the full model against itself{result.quick && result.original_at ? `, measured ${ago(result.original_at)}` : " in the same run"}. The divergence is a lower bound: the likeliest tokens of each place, {pct(alias.covered)} of the probability, are compared one by one and all others as one. At the worst single token it is {alias.worst.toFixed(2)}.
           {result.upper ? " Drafted tokens only was measured as All tokens, so the real distance is smaller." : ""}
@@ -134,6 +170,7 @@ export function Closeness({ name, defaults, disabled }: { /** The saved alias; "
           {alias.copies ? ` 2-bit copies used: ${int(alias.copies.read_used)} while reading, ${int(alias.copies.used)} while writing.` : ""}
         </p>
       </> : null}
+      <div className="border-t border-line pt-3"><SideBySide name={name} speed={speedOf(defaults)} disabled={disabled ?? (run ? `${run.alias} is being tested.` : undefined)} onBusy={setTrying} /></div>
     </section>
   )
 }

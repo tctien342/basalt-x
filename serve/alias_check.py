@@ -65,6 +65,7 @@ COUNTED = {"writing": ("missed_q2", "off", "used"), "reading": ("prompt_mode", "
 LEAST = 6                       # texts, for a spread over them
 PER_KIND, SKIP, SCORED = 4, 16, 20          # texts of a kind; tokens of the answer read before the first scored one; scored tokens a text (on 2026-12-27 a step took 0.03 to 0.05 s in the engine, a first request 0.6 s)
 QUICK = 10                      # scored tokens a text in the quick test: the spread is between the texts, not within them
+EXAMPLES, BEFORE = 6, 28        # places shown where the choice changed; tokens of the text before each
 REFERENCES = 8                  # originals kept, the newest
 MAX_PROMPT = 320                # tokens: longer prompts take the time and add no scored token
 COUNTS = ("missed", "used", "read_missed", "read_used")
@@ -135,6 +136,23 @@ def compare(texts: list[dict], path: str) -> dict:
             "kinds": {k: of(some) for k in KINDS if (some := [r for r in rows if r["kind"] == k])}}
 
 
+def examples(texts: list[dict], path: str, decode, most: int = EXAMPLES) -> dict:
+    """Places where `path` would go on with another token than the original, the furthest apart first: {changed: how many of `tokens` places, shown: [{kind, before: the text up
+    to there, original | path: {text, p: how likely (null: not among the named tokens)}, kld, again: whether the original itself changed its choice between its two passes
+    (null: not known yet)}]}."""
+    found, tokens = [], 0
+    for t in texts:
+        for k, (o, s) in enumerate(zip(t["original"], t[path])):
+            tokens += 1
+            if o[0] != s[0]:
+                found.append((kl(o[1], s[1]), t, k, o, s))
+    found.sort(key=lambda f: -f[0])
+    said = lambda pick, lp: {"text": decode([pick]), "p": math.exp(lp[pick]) if pick in lp else None}                     # noqa: E731
+    return {"changed": len(found), "tokens": tokens, "shown": [
+        {"kind": t["kind"], "before": decode(t["ids"][max(t["first"] - SKIP, t["first"] + k - BEFORE):t["first"] + k]), "original": said(*o), "path": said(*s), "kld": far,
+         "again": t["again"][k][0] != o[0] if "again" in t else None} for far, t, k, o, s in found[:most]]}
+
+
 def verdict(figures: dict) -> str:
     """noise | small | large | unclear (the spread reaches from noise to large)."""
     above, spread = figures["above"]["mean"], SURE * (figures["above"]["se"] or 0.0)
@@ -185,7 +203,7 @@ class AliasCheck:
     def state(self) -> dict:
         with self.lock:
             job, failed, results = self.job, self.failed, dict(self.results)
-        running = job and {"alias": job["alias"], "asked": job["asked"], "pass": job["pass"], "done": job["done"], "of": job["of"], "since": job["since"], "quick": job["quick"], "held": self.svc.background.busy()}
+        running = job and {"alias": job["alias"], "asked": job["asked"], "pass": job["pass"], "done": job["done"], "of": job["of"], "since": job["since"], "quick": job["quick"], "held": self.svc.background.busy(), "examples": job["examples"]}
         known = self.svc.variants()
         return {"available": True, "running": running or None, "failed": failed,
                 "results": {name: {**r, "outdated": self._outdated(name, r)} for name, r in results.items() if name in known}}
@@ -206,7 +224,7 @@ class AliasCheck:
         if int(getattr(self.svc.engine, "batch", 0) or 0) < 2:
             raise ValueError("the test needs an engine with more than one slot, so that one stays free")
         job = {"alias": alias, "asked": {k: v for k, v in settings.items() if v is not None}, "settings": now, "quick": quick, "pass": "scout", "done": 0, "of": 0, "since": self.clock(),
-               "stop": threading.Event(), "calls": []}
+               "stop": threading.Event(), "calls": [], "examples": None}
         with self.lock:
             if self.job is not None:
                 raise Conflict(f"{self.job['alias']} is being tested")
@@ -262,7 +280,7 @@ class AliasCheck:
                 t.update(rows)
         began, proof = time.monotonic(), {}
         for name, settings in passes.items():
-            job["pass"] = name
+            job["pass"], job["examples"] = name, None
             if settings["missed_q2"] == "drafts":
                 settings = {**settings, "missed_q2": "all"}
             before, since = self._copies() if name in paths else None, self.svc.background.clock()
@@ -281,7 +299,7 @@ class AliasCheck:
         done = {}
         for name, (used, shared, reread) in proof.items():
             figures, why = compare(texts, name), unproven(paths[name], used, shared, reread)
-            done[name] = {**figures, "settings": paths[name], "copies": used, "reread": reread, "verdict": None if why else verdict(figures), "why": why}
+            done[name] = {**figures, "settings": paths[name], "copies": used, "reread": reread, "verdict": None if why else verdict(figures), "why": why, "examples": examples(texts, name, self.svc.tok.decode)}
         if "alias" not in done:                 # one path is all the alias does
             done["alias"] = next(r for name, r in done.items() if paths[name] == job["settings"])
         return {"paths": {k: done[k] for k in PATHS if k in done}, "asked": job["asked"], "settings": job["settings"], "stack": self._stack(job["alias"]), "at": self.clock(),
@@ -340,6 +358,8 @@ class AliasCheck:
                     t["named"] = [sorted({pick, *likely, given}) for (pick, likely), given in zip(rows, t["target"])]
                 else:
                     t[name] = rows
+                    if name in PATHS:
+                        job["examples"] = examples([x for x in texts if name in x], name, self.svc.tok.decode)
         return reread
 
     def _row(self, alias: str, ids: list[int], sampling: dict, mine: threading.Event, call) -> tuple:

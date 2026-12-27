@@ -1,7 +1,8 @@
 """The closeness test of an alias over HTTP (serve/alias_check.py), guarded like /v1/benchmarks. `get` and `post` take the shown Service and return (status, JSON).
 
-    GET  /v1/alias-check           {available, running: {alias, asked, pass, done, of, since, held, quick} | null, failed: {alias, message, at} | null,
-                                    results: {alias: the last result: `paths` {reading, writing, alias; a path as the original does it is left out},
+    GET  /v1/alias-check           {available, running: {alias, asked, pass, done, of, since, held, quick, examples (of the path that runs)} | null, failed: {alias, message, at} | null,
+                                    results: {alias: the last result: `paths` {reading, writing, alias; a path as the original does it is left out}, each with its `examples`: places where
+                                    the next token would be another,
                                     `asked` (the settings it was measured for), `quick` (`alias` alone, against the original of
                                     `original_at`) and `outdated`}}
     POST /v1/alias-check           {alias, settings: {quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode; absent = not set}, quick: true for the quick test} -> the same;
