@@ -128,6 +128,21 @@ int main() {
         k.add(s.data(), 160, {}, 130, {});
         check(k.tokens() == 0, "nor when the same text comes again");
     }
+    {   // new chats with the same instructions: the first reads them, the others find them in the prompt cache
+        std::vector<int32_t> s = b, o;
+        s[8] ^= 1;
+        const Picks own = picks(70), first = picks(29), second = picks(19), third = picks(9);
+        k.add(s.data(), 100, plus(own, first), 70, own);
+        o = s; o[70] ^= 1;
+        k.add(o.data(), 90, second, 70, {});
+        check(k.tokens() == 89 && k.turn_tokens() == 19 && k.choose(20, K) == want(own, second, 20), "a second chat knows what its instructions picked");
+        o[70] ^= 2;
+        k.add(o.data(), 80, third, 70, {});
+        check(k.tokens() == 79 && k.choose(20, K) == want(own, third, 20), "a third too, without the second's question");
+        o[5] ^= 1;
+        k.add(o.data(), 80, third, 70, {});
+        check(k.tokens() == 9, "other instructions: not");
+    }
     {   // only the last 64 prompts are noted
         std::vector<int32_t> s = b;
         s[7] ^= 1;
