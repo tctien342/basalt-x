@@ -862,3 +862,29 @@ export interface ExpertsResponse {
   counts: Record<string, number>
   window_s: number
 }
+
+/** One lane of the machine in a mean window: ms at work and ms waiting for another; the rest it is idle. */
+export interface ProfileLane { id: string; name: string; busy: number; wait: number; /** SSD: reads and MiB of the n-gram table. */ reads?: number; mib?: number; /** SSD: MiB of 2-bit copies read in the background, without a span. */ copies_mib?: number }
+/** `path`: one of the steps that follow one another and add up to the window; the others run beside them. */
+export interface ProfileStage { id: string; lane: string; ms: number; path?: boolean }
+export interface ProfileLayer { mixer: number; router: number; shared: number; experts0: number; wait: number; experts1: number; cpu: number; kind: string }
+/** Lane, stage, layer (-1: none), start ms, end ms. */
+export type ProfileSpan = [lane: string, stage: string, layer: number, from: number, to: number]
+export interface ProfileSample { ms: number; rows: number; tokens: number; spans: ProfileSpan[] }
+/** Means of one window (all rows computed together); `tokens` is what it wrote: the model's own and the drafts it kept. */
+export interface ProfileResult {
+  /** Seconds, the end of the last window. */
+  at: number
+  model: string; expert_mode?: string | null; adapters?: string[]
+  windows: number; rows: number; tokens: number; ms: number
+  /** Drafts tried a window. */
+  drafted?: number
+  lanes: ProfileLane[]; stages: ProfileStage[]; layers: ProfileLayer[]
+  /** The stage `wait`, by the lane that came last. */
+  wait_for?: Record<string, number>
+  /** Windows by their number of rows (1 + drafts). */
+  by_rows?: { rows: number; windows: number; ms: number; tokens: number }[]
+  sample?: ProfileSample | null
+}
+/** GET /v1/engine/profile. */
+export interface ProfileResponse { available: boolean; why?: string; state?: "off" | "waiting" | "running"; want?: number; done?: number; result?: ProfileResult | null }

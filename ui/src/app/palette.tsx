@@ -18,7 +18,7 @@ const VIEWS = [
   ["/models/adapters", "Adapters", "Models"], ["/models/knowledge", "Knowledge", "Models"], ["/models/skills", "Skills", "Models"], ["/models/training", "Training", "Models"],
   ["/tools/runs", "Tool runs", "Tools"],
   ["/tools/shared", "Shared state of the tools", "Tools"],
-  ["/engine/settings", "Settings", "Engine"], ["/engine/benchmark", "Benchmark", "Engine"], ["/engine/log", "Log", "Engine"],
+  ["/engine/settings", "Settings", "Engine"], ["/engine/benchmark", "Benchmark", "Engine"], ["/engine/profile", "Profile", "Engine"], ["/engine/log", "Log", "Engine"],
 ] as const
 
 /** Every word typed must be in the entry; an entry whose name starts with them comes first. Letters scattered through a long name are no match. */

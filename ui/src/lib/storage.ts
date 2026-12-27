@@ -1,4 +1,4 @@
-// Typed access to the four basalt.* storage keys (DESIGN.md §11, plan Task 1).
+// Typed access to the basalt.* storage keys (DESIGN.md §11, plan Task 1).
 // The keys stay verbatim so sessions survive the rebuild; every access is
 // guarded because the LAN console runs in browsers with restricted storage
 // (the vanilla shell.js wrapped every access in try/catch too).
@@ -8,6 +8,7 @@ export const STORAGE_KEYS = {
   chat: "basalt.chat.v1",
   notesSort: "basalt.notes.sort",
   sidebar: "basalt.sidebar",
+  profile: "basalt.profile",
 } as const
 
 export type ThemeChoice = "auto" | "light" | "dark"
@@ -103,4 +104,17 @@ export function getSidebar(): boolean | null {
 }
 export function setSidebar(open: boolean): void {
   write(local(), STORAGE_KEYS.sidebar, open ? "open" : "closed")
+}
+
+/* basalt.profile: the last measurements of the Engine page's Profile view, as they were stored. */
+export function getProfiles(): unknown[] {
+  try {
+    const kept: unknown = JSON.parse(read(local(), STORAGE_KEYS.profile) ?? "[]")
+    return Array.isArray(kept) ? kept : []
+  } catch {
+    return []
+  }
+}
+export function setProfiles(list: readonly unknown[]): void {
+  write(local(), STORAGE_KEYS.profile, JSON.stringify(list))
 }
