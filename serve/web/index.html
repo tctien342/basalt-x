@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Basalt-X</title>
+    <!-- a page that a reply wrote runs in a frame (features/chat/preview.ts): such a frame cannot go to any address -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
     <script>
       // Pre-paint theme (DESIGN.md §5/§11): the stored basalt.theme wins; "auto"
       // follows the system; a first visit with nothing stored defaults to dark.
@@ -26,16 +28,20 @@
     <link rel="icon" type="image/svg+xml" href="/web/favicon.svg" />
     <link rel="preload" href="/fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
-    <script type="module" crossorigin src="/web/index-DuOzhgmC.js"></script>
-    <link rel="modulepreload" crossorigin href="/web/jsx-runtime-Dv3bu-rf.js">
-    <link rel="modulepreload" crossorigin href="/web/IconActivity-pBEWlUdo.js">
-    <link rel="modulepreload" crossorigin href="/web/IconStack2-e2RGoJjF.js">
-    <link rel="modulepreload" crossorigin href="/web/IconBulb-CxQrtf1e.js">
-    <link rel="modulepreload" crossorigin href="/web/preload-helper-BJqYt11C.js">
-    <link rel="modulepreload" crossorigin href="/web/IconNotebook-Cgxh-Fn3.js">
-    <link rel="modulepreload" crossorigin href="/web/IconTool-e8InywJa.js">
-    <link rel="modulepreload" crossorigin href="/web/routes-CLbOesqN.js">
-    <link rel="stylesheet" crossorigin href="/web/index-C6palPSg.css">
+    <script type="module" crossorigin src="/web/index-DohZ30Uj.js"></script>
+    <link rel="modulepreload" crossorigin href="/web/rolldown-runtime-Dl_DZoUm.js">
+    <link rel="modulepreload" crossorigin href="/web/jsx-runtime-BCgp_6_t.js">
+    <link rel="modulepreload" crossorigin href="/web/react-dom-CI4qD7DF.js">
+    <link rel="modulepreload" crossorigin href="/web/createReactComponent-BZgCaRb5.js">
+    <link rel="modulepreload" crossorigin href="/web/IconActivity-_IKKJ8TG.js">
+    <link rel="modulepreload" crossorigin href="/web/IconStack2-DbI79_r7.js">
+    <link rel="modulepreload" crossorigin href="/web/IconBulb-o4wuZApg.js">
+    <link rel="modulepreload" crossorigin href="/web/IconMessageCircle-Bf0mTP4k.js">
+    <link rel="modulepreload" crossorigin href="/web/IconNotebook-BvgVCXq3.js">
+    <link rel="modulepreload" crossorigin href="/web/IconTool-x4qkjIOB.js">
+    <link rel="modulepreload" crossorigin href="/web/routes-COIo5Rb7.js">
+    <link rel="modulepreload" crossorigin href="/web/preload-helper-B170L63e.js">
+    <link rel="stylesheet" crossorigin href="/web/index-DrzRh-be.css">
   </head>
   <body>
     <div id="root"></div>
