@@ -113,7 +113,7 @@ function PackSheet({ id, pack, refresh, onClose }: { id: string; pack: Pack; ref
     <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={name} description={pack.about || undefined}
       footer={<Button variant="ghost" disabled={busy || used.length > 0} title={used.length ? "Switch it off on every alias first" : undefined} onClick={() => setAsking(true)}>Remove pack</Button>}>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">{facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>)}</dl>
-      {pack.table_checked === false ? <p className="mt-3 text-sm text-warn">The file does not say which model's table it was made for.</p> : null}
+      {pack.table_checked === false ? <p className="mt-3 text-sm text-warn">This file was not made for this exact model file, or does not say which one it was made for.</p> : null}
       {pack.origin?.source ? <p className="mt-3 text-sm"><Link to={`/models/knowledge/${encodeURIComponent(pack.origin.source)}`} className="underline underline-offset-3">Its source</Link></p> : null}
       <h3 className="mt-5 mb-1 font-semibold">How to ask</h3>
       <p className="text-sm text-pretty text-fg-2">Name the thing in the question, as its documentation writes it. Without the name the pack is often not found.</p>
