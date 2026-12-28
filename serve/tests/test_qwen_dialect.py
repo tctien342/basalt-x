@@ -9,7 +9,7 @@ from pathlib import Path
 from serve import frontend
 from serve.engine.mock import MockEngine
 from serve.handler import serve
-from serve.models.qwen import Qwen
+from serve.models.qwen import BUNDLED, Qwen
 from serve.service import Service
 from serve.util.text import ByteTokenizer
 
@@ -55,6 +55,16 @@ class QwenRendererTest(unittest.TestCase):
                 prompt = self.template.render(msgs, tools=tools)
                 self.assertEqual(declared_tools(prompt), expected)
                 self.assertEqual(tools, snapshot)
+
+
+class PackTemplateTest(unittest.TestCase):
+    def test_a_pack_with_qwens_original_template_reads_the_prompts_of_the_others(self):
+        ours = BUNDLED.read_text(encoding="utf-8")
+        original = """{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}{%- for m in messages %}{%- if m.role == 'system' and not loop.first %}
+            {{- raise_exception('System message must be at the beginning.') }}{%- endif %}{{ m.content }}{%- endfor %}"""
+        self.assertEqual(Qwen().template(original).source, ours)
+        for kept in (ours, "{{ messages[0].content }}"):        # one that takes them, and that of another model
+            self.assertEqual(Qwen().template(kept).source, kept)
 
 
 class QwenHttpBoundaryTest(unittest.TestCase):
