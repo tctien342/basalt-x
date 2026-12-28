@@ -24,3 +24,5 @@ Search vectors that are made while nobody asks (`SceneData.index`, from `indexed
 
 What a slot at work shows of its experts and adapters (`Stream.keep`, `k`, `loras`): blocks it may not pick stay dark and strands that would go there end at the mouth; a light goes through the layers when the number changes;
 lightning (`arcs.ts`) that jumps between the blocks of one layer for a word that uses as many experts as it needs; a braid with LoRA adapters, one thread for the slot and one for each. The numbers are the server's (`SlotRow.experts`, `loras`); which block is meant is made up. Preview: `dev/show.html?play=experts`.
+
+The wall of the device guard: `shield.ts` (pure) turns what `lib/guard.ts` says into how firm it stands and where it flares; `scene.ts` draws it across the middle of the pipe (`SHIELD_VS`/`SHIELD_FS` in `glsl.ts`), `sketch.ts` the flat one. It is there only while the engine rests, and firmer the more it does.

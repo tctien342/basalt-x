@@ -62,6 +62,14 @@ class Guard(unittest.TestCase):
         self.go(1, ram=74), self.go(2, ram=70, share=0.05)      # never below the controller's lower mark
         self.assertEqual(self.row("ram1")["learnt"], 76)
 
+    def test_a_learnt_heat_that_was_too_high_comes_down(self):
+        self.go(3, ram=76), self.go(1, ram=78, share=0.2)
+        self.assertEqual(self.row("ram1")["learnt"], 78)
+        self.go(19, ram=77, share=0.2)                          # held where it was told to be, and still standing still
+        self.assertEqual(self.row("ram1")["learnt"], 78)
+        self.go(1, ram=77, share=0.2)
+        self.assertEqual((self.row("ram1")["learnt"], self.row("ram1")["hold"]), (77, 76))
+
     def test_a_start_in_the_middle_of_throttling_learns_nothing(self):
         self.go(5, ram=79, share=0.2)
         self.assertEqual(self.guard.learnt, {})

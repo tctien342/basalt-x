@@ -25,6 +25,7 @@ STEP = 5                        # seconds between two decisions: a module takes 
 AT_ONCE, OVER_TIME = 4.0, 0.35  # percent of rest a degree too warm: now, and more with each decision
 AGAIN = 60                      # seconds after which a rest is sent once more: the engine may have been started anew
 SEEN = 0.002                    # the part of its time a channel must stand still to count as throttled
+STAYS = 20                      # seconds of throttling below the heat learnt before, after which that was too high
 
 
 def guard_path_of(settings: str | None) -> str | None:
@@ -60,6 +61,7 @@ class DeviceGuard:
         self.rows: list[dict] = []              # the devices as last seen, with what the guard makes of them
         self.slow: dict[str, float] = {}        # device -> the part of its rest that builds up over time
         self.was: dict[str, float] = {}         # device -> its throttled share a second ago
+        self.under: dict[str, int] = {}         # device -> for how many seconds it has throttled below the heat learnt
         self.due = 0.0
         self.sent: dict[str, tuple[int, float]] = {}    # setting -> (its rest, when)
         self.refused = ""
@@ -108,12 +110,16 @@ class DeviceGuard:
         return None if alarm is None else alarm - KINDS[d["kind"]][1]
 
     def _learn(self, d: dict) -> None:
-        """RAM: the controller's marks do not say where it begins, so the first sight of it counts, but never below its lower mark."""
+        """RAM: the controller's marks do not say where it begins, so the first sight of it counts, and a lower heat at
+        which it goes on throttling; never below its lower mark."""
         began = self.was.get(d["id"], 1.0) < SEEN <= d["throttled"]
         self.was[d["id"]] = d["throttled"]
-        if d["kind"] == "ram" and began and d["temp"] is not None:
+        if d["kind"] == "ram" and d["temp"] is not None:
             at = max(d["temp"], (d.get("low") or LEAST) + 1)
-            if at < self.learnt.get(d["id"], d["alarm"] or 200):
+            lower = at < self.learnt.get(d["id"], d["alarm"] or 200)
+            self.under[d["id"]] = self.under.get(d["id"], 0) + 1 if lower and d["throttled"] >= SEEN and d["temp"] >= at else 0
+            if lower and (began or self.under[d["id"]] >= STAYS):
+                self.under[d["id"]] = 0
                 self.learnt[d["id"]] = at
                 print(f"[server] device guard: {d['id']} throttles from {at} C", flush=True)
                 self._save()
