@@ -8,8 +8,8 @@ export interface Look {
   use: boolean
   /** Show one place alone (its home byte). */
   only: number | null
-  /** Matrix indices of the experts that have just moved. */
-  lit: Set<number>
+  /** The squares (`first` + place in the grid) with an expert that has just moved, and how bright each still is, 1 to 0. */
+  lit: ReadonlyMap<number, number>
   /** The colour of each home byte, the text colour, and whether the page is dark. */
   tones: RGB[]; fg: RGB; dark: boolean
 }
@@ -20,6 +20,13 @@ const LEVEL = Uint8Array.from({ length: 256 }, (_, heat) => (heat ? 1 + Math.flo
 
 /** One pixel of an ImageData seen as 32-bit words (little-endian, as every browser here is). */
 export const pixel = ([r, g, b]: RGB, alpha: number) => ((Math.round(alpha * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0
+
+/** Between two pixels, the alpha too. */
+const between = (a: number, b: number, k: number) => {
+  let out = 0
+  for (const at of [0, 8, 16, 24]) { const from = (a >>> at) & 255; out |= Math.round(from + (((b >>> at) & 255) - from) * k) << at }
+  return out >>> 0
+}
 
 export function paint(out: Uint32Array, g: Grid, cells: Squares, look: Look): void {
   const { width, gap } = g
@@ -51,29 +58,31 @@ export function paint(out: Uint32Array, g: Grid, cells: Squares, look: Look): vo
   }
   // an enlarged layer's squares get an edge a little brighter than their face, like a block seen from the front
   const size = g.step - gap, rim = g.bar && size >= 8 ? Math.max(1, Math.round(size / 20)) : 0
-  const moving = pixel(look.fg, 1), hot: number[] = [], count = [0, 0, 0, 0, 0]
+  const lamp = pixel(look.fg, 1), hot: number[] = [], bright: [number, number][] = [], count = [0, 0, 0, 0, 0]
 
   out.fill(0)
   for (let slot = 0; slot < cells.home.length; slot++) {
     const home = cells.home[slot]
     if (home === NONE) continue
     const { x, y, w, h } = square(g, slot % g.cols, Math.floor(slot / g.cols)), key = home * LEVELS + LEVEL[cells.heat[slot]]
-    const moved = look.lit.has(cells.first + slot)
+    const light = look.lit.get(cells.first + slot) ?? 0
     count[home]++
-    if (rim && !moved) {
-      box(x, y, w, h, rims[key])
-      box(x + rim, y + rim, w - 2 * rim, h - 2 * rim, squares[key])
-    } else box(x, y, w, h, moved ? moving : squares[key])
-    if (glows[key] && !moved) hot.push(slot)
+    const lamplit = (value: number) => (light > 0 ? between(value, lamp, light) : value)
+    if (rim) box(x, y, w, h, lamplit(rims[key]))
+    box(x + rim, y + rim, w - 2 * rim, h - 2 * rim, lamplit(squares[key]))
+    if (light > 0) bright.push([slot, light])
+    else if (glows[key]) hot.push(slot)
   }
   // the glows last: they lie in the gaps only, a frame around the square
-  for (const slot of hot) {
-    const { x, y, w, h } = square(g, slot % g.cols, Math.floor(slot / g.cols)), value = glows[cells.home[slot] * LEVELS + LEVEL[cells.heat[slot]]]
+  const frame = (slot: number, value: number) => {
+    const { x, y, w, h } = square(g, slot % g.cols, Math.floor(slot / g.cols))
     box(x - gap, y - gap, w + 2 * gap, gap, value)
     box(x - gap, y + h, w + 2 * gap, gap, value)
     box(x - gap, y, gap, h, value)
     box(x + w, y, gap, h, value)
   }
+  for (const slot of hot) frame(slot, glows[cells.home[slot] * LEVELS + LEVEL[cells.heat[slot]]])
+  for (const [slot, light] of bright) frame(slot, pixel(look.fg, 0.6 * light))
   // under an enlarged layer, how its experts are shared among the places
   if (g.bar) {
     let from = 0

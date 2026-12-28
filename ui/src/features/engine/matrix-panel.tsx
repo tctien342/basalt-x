@@ -11,11 +11,13 @@ import { useTheme } from "@/lib/theme"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
-import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, squaresWith, moved, numbered, PLACES, square, summary, tally, type Matrix } from "./matrix"
+import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, squaresWith, moved, numbered, PLACES, square, summary, swept, tally, type Matrix } from "./matrix"
 import { colours, paint } from "./matrix-draw"
 
-const FLASH_MS = 700
-const NONE_MOVED = new Set<number>()
+// a new reading is drawn from left to right; a square with experts that moved lights up as the line passes, then fades. Both end before the next reading.
+// The light goes by how many moved: while the engine works, half of all squares have one, and only a quarter of a square's experts is worth all of it
+const SWEEP_MS = 1000, FADE_MS = 700, LIGHT = 0.6, ALL_LIGHT = 1 / 4
+const DARK = new Map<number, number>()
 
 export function ExpertMatrix() {
   const box = useRef<HTMLDivElement>(null)
@@ -61,7 +63,7 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
   // what the pointer or the keys are at: a layer, in an enlarged one also an expert
   const [at, setAt] = useState<{ layer: number; expert?: number } | null>(null)
   const totals = useMemo(() => tally(m), [m]), words = useMemo(() => summary(m), [m])
-  const frame = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), mark = useRef<HTMLElement>(null)
+  const frame = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), mark = useRef<HTMLElement>(null), line = useRef<HTMLElement>(null)
   const pointer = useRef("mouse"), byKey = useRef(false), image = useRef<ImageData | null>(null)
   const [room, setRoom] = useState({ width: 1024, screen: 900, dpr: 1 })
   const { resolved: theme } = useTheme()
@@ -86,31 +88,57 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
   const cells = useMemo(() => (zoom === null ? modelSquares(m, g) : layerSquares(m, zoom)), [m, g, zoom])
   const css = (v: number) => v / room.dpr
 
-  // experts that changed place light up for a moment: themselves in an enlarged layer, else the squares they are in now
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
-  const before = useRef<Matrix | null>(null)
-  const [flash, setFlash] = useState<{ of?: Matrix; experts: number[] }>({ experts: [] })
-  const lit = useMemo(() => (flash.of !== m || !flash.experts.length ? NONE_MOVED : new Set(zoom === null ? squaresWith(m, g, flash.experts) : flash.experts)), [flash, m, g, zoom])
-  useEffect(() => {
-    const was = before.current
-    before.current = m
-    const changed = was && !still ? moved(was, m) : []
-    if (!changed.length) return
-    const on = setTimeout(() => setFlash({ of: m, experts: changed })), off = setTimeout(() => setFlash({ experts: [] }), FLASH_MS)
-    return () => { clearTimeout(on); clearTimeout(off) }
-  }, [m, still])
-
+  const reading = useRef(m), sweep = useRef<{ was: Matrix; since: number } | null>(null)
   const palette = useRef<ReturnType<typeof colours> & { theme: string }>(null)
   useLayoutEffect(() => {
     // only ever written whole from memory: a canvas kept on the processor takes that fastest
-    const el = canvas.current, ctx = el?.getContext("2d", { willReadFrequently: true })
+    const el = canvas.current, ctx = el?.getContext("2d", { willReadFrequently: true }), front = line.current
     if (!el || !ctx) return
     if (el.width !== g.width || el.height !== g.height) { el.width = g.width; el.height = g.height; image.current = null }
-    image.current ??= ctx.createImageData(g.width, g.height)
+    const picture = (image.current ??= ctx.createImageData(g.width, g.height)), out = new Uint32Array(picture.data.buffer)
     if (palette.current?.theme !== theme) palette.current = { theme, ...colours() }
-    paint(new Uint32Array(image.current.data.buffer), g, cells, { use: look === "use", only, lit, ...palette.current, dark: theme === "dark" })
-    ctx.putImageData(image.current, 0, 0)
-  }, [g, cells, look, only, lit, theme])
+    const tones = palette.current
+    const draw = (squares: typeof cells, lit: ReadonlyMap<number, number>) => {
+      paint(out, g, squares, { use: look === "use", only, lit, ...tones, dark: theme === "dark" })
+      ctx.putImageData(picture, 0, 0)
+    }
+
+    const last = reading.current
+    if (last !== m) {
+      const same = last.home.length === m.home.length && last.home.every((v, i) => v === m.home[i] && last.heat[i] === m.heat[i])
+      sweep.current = still || same || last.home.length !== m.home.length ? null : { was: last, since: performance.now() }
+      reading.current = m
+    }
+    const run = sweep.current
+    if (!run || still) { draw(cells, DARK); return }
+
+    const old = zoom === null ? modelSquares(run.was, g) : layerSquares(run.was, zoom), experts = moved(run.was, m)
+    const changed = zoom === null ? squaresWith(m, g, experts) : new Map(experts.filter((e) => Math.floor(e / m.experts) === zoom).map((e) => [e, 1]))
+    const enough = zoom === null ? Math.max(1, (m.experts / cellsOf(m.experts)) * ALL_LIGHT) : 1
+    let next = 0
+    const step = () => {
+      const age = performance.now() - run.since, col = (age / SWEEP_MS) * g.cols
+      if (age >= SWEEP_MS + FADE_MS) {
+        sweep.current = null
+        draw(cells, DARK)
+        return
+      }
+      const lit = new Map<number, number>()
+      for (const [at, count] of changed) {
+        const left = 1 - (age - (((at - cells.first) % g.cols) / g.cols) * SWEEP_MS) / FADE_MS
+        if (left > 0 && left <= 1) lit.set(at, LIGHT * Math.min(1, count / enough) * left * left)
+      }
+      draw(swept(old, cells, g.cols, col), lit)
+      if (front) {
+        front.style.opacity = age < SWEEP_MS ? "1" : "0"
+        front.style.transform = `translateX(${(Math.min(1, age / SWEEP_MS) * g.width) / room.dpr}px)`
+      }
+      next = requestAnimationFrame(step)
+    }
+    step()
+    return () => { cancelAnimationFrame(next); if (front) front.style.opacity = "0" }
+  }, [m, g, cells, zoom, look, only, theme, still, room.dpr])
 
   // the outline and the tooltip: around a layer, or around an expert of the enlarged one
   const frameOf = (a: { x: number; y: number }, b: { x: number; y: number; w: number; h: number }) => ({ x: a.x, y: a.y, w: b.x + b.w - a.x, h: b.y + b.h - a.y })
@@ -206,6 +234,10 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
             return <i key={line} aria-hidden="true" className="pointer-events-none absolute bg-fg/[0.035]" style={{ left: -3, top: css(all.y) - 3, width: css(all.w) + 6, height: css(all.h) + 6 }} />
           })}
           <canvas ref={canvas} aria-hidden="true" className="draw relative block" style={{ width: css(g.width), height: css(g.height) }} />
+          <span aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+            <i ref={line} className="absolute -left-10 w-10 border-r border-fg/60 bg-linear-to-r from-transparent to-fg/15 opacity-0"
+              style={{ top: css(square(g, 0, 0).y), height: css(square(g, 0, g.rows - 1).y + square(g, 0, g.rows - 1).h - square(g, 0, 0).y) }} />
+          </span>
           {zoom !== null ? <LayerName layer={zoom} style={{ left: 0, top: 0 }} /> : numbered(m.layers).map((layer) => {
             const [first, last] = cornersOf(g, layer), a = square(g, first.col, first.row), b = square(g, last.col, last.row)
             return <LayerName key={layer} layer={layer} style={{ top: css(b.y + b.h) + 7, ...(layer === m.layers - 1 ? { right: css(g.width - b.x - b.w) } : { left: css(a.x) }) }} />

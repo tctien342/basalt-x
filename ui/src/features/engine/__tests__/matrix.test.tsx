@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, test } from "bun:test"
 
 import type { ExpertsResponse } from "@/api/types"
-import { cellsOf, cornersOf, decode, describe as say, describeLayer, divide, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, square, squaresWith, summary, tally, type Matrix } from "../matrix"
+import { cellsOf, cornersOf, decode, describe as say, describeLayer, divide, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, square, squaresWith, summary, swept, tally, type Matrix } from "../matrix"
 import { paint, pixel } from "../matrix-draw"
 import { ExpertMatrix } from "../matrix-panel"
 
@@ -30,13 +30,15 @@ test("places are counted, compared and said", () => {
 })
 
 test("the square of an expert that moved is one of its place, and with one expert a square its very own", () => {
-  const small = decode(reply)!, g = modelGrid(2, 4, 300, 1), s = modelSquares(small, g), own = [0, 1, 2, 3, 4, 5, 6, 7].map((e) => squaresWith(small, g, [e]))
+  const small = decode(reply)!, g = modelGrid(2, 4, 300, 1), s = modelSquares(small, g), own = [0, 1, 2, 3, 4, 5, 6, 7].map((e) => [...squaresWith(small, g, [e]).keys()])
   expect(own.map((at) => at.length)).toEqual(Array(8).fill(1))
   expect(new Set(own.flat()).size).toBe(8)
   expect(own.map(([at]) => [s.home[at], s.heat[at]])).toEqual([...small.home].map((h, e) => [h, small.heat[e]]))
   const n = 48 * 512, big: Matrix = { layers: 48, experts: 512, window: 60, home: Uint8Array.from({ length: n }, (_, i) => (i * 7 + (i >> 9)) % 3), heat: Uint8Array.from({ length: n }, (_, i) => (i * 31) % 256) }
   const wide = modelGrid(48, 512, 1150, 1), squares = modelSquares(big, wide)
-  for (const e of [0, 511, 512, 9000, n - 1]) expect(squares.home[squaresWith(big, wide, [e])[0]]).toBe(big.home[e])
+  for (const e of [0, 511, 512, 9000, n - 1]) expect(squares.home[[...squaresWith(big, wide, [e]).keys()][0]]).toBe(big.home[e])
+  // every expert is counted once
+  expect([...squaresWith(big, wide, big.home.subarray(0, 512).reduce<number[]>((all, _, e) => [...all, e], [])).values()].reduce((a, b) => a + b)).toBe(512)
 })
 
 test("the model's grid fills the width: one line on a desktop, two on a phone, other models too", () => {
@@ -93,7 +95,7 @@ test("a layer is filled from the bottom by place, the busiest first, each square
 test("painting: a square has its place's colour, brighter when used; a moved one is lit, a filtered one faint", () => {
   const m = decode(reply)!, g = layerGrid(4, 1024, 900, 1), out = new Uint32Array(g.width * g.height)
   const tones = [[1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0], [5, 0, 0]], fg = [9, 9, 9]
-  const draw = (only: number | null) => paint(out, g, layerSquares(m, 0), { use: true, only, lit: new Set([2]), tones, fg, dark: false })
+  const draw = (only: number | null, light = 1) => paint(out, g, layerSquares(m, 0), { use: true, only, lit: new Map([[2, light]]), tones, fg, dark: false })
   const at = (slot: number) => { const s = square(g, slot % g.cols, Math.floor(slot / g.cols)); return out[(s.y + (s.h >> 1)) * g.width + s.x + (s.w >> 1)] }
   draw(null)
   // slot 0: CPU, unused; slot 1: card 0, at the top of use; slot 2 has just moved
@@ -104,6 +106,19 @@ test("painting: a square has its place's colour, brighter when used; a moved one
   expect(out[(g.height - 1) * g.width]).toBe(pixel(tones[0], 0.8))
   draw(2)
   expect([at(0), at(1)]).toEqual([pixel(tones[2], 0.15), pixel(tones[0], 0.07)])
+  // the light fades into the square's own colour
+  draw(null, 0)
+  const own = at(2)
+  draw(null, 0.5)
+  expect([at(2) !== own, at(2) !== pixel(fg, 1), at(2) >>> 24]).toEqual([true, true, Math.round(((own >>> 24) + 255) / 2)])
+})
+
+test("a new reading comes in column by column from the left", () => {
+  const was = { home: new Uint8Array(8).fill(0), heat: new Uint8Array(8).fill(1), first: 4 }, now = { home: new Uint8Array(8).fill(2), heat: new Uint8Array(8).fill(9), first: 4 }
+  const at = (front: number) => { const s = swept(was, now, 4, front); return [[...s.home], [...s.heat], s.first] }
+  expect(at(0)).toEqual([Array(8).fill(0), Array(8).fill(1), 4])
+  expect(at(1.5)).toEqual([[2, 2, 0, 0, 2, 2, 0, 0], [9, 9, 1, 1, 9, 9, 1, 1], 4])
+  expect(swept(was, now, 4, 4)).toBe(now)
 })
 
 test("an older server is named", async () => {

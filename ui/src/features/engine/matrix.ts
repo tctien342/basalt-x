@@ -175,9 +175,9 @@ export function modelSquares(m: Matrix, g: Grid): Squares {
   return { home, heat, first: 0 }
 }
 
-/** The model's squares that some experts lie in now, each by its rank within its place: where `modelSquares` counted it. */
-export function squaresWith(m: Matrix, g: Grid, experts: readonly number[]): number[] {
-  const cells = cellsOf(m.experts), out = new Set<number>(), as = (home: number) => PLACES.findIndex((p) => p.home === home)
+/** The model's squares that some experts lie in now, each by its rank within its place, where `modelSquares` counted it; and how many of them. */
+export function squaresWith(m: Matrix, g: Grid, experts: readonly number[]): Map<number, number> {
+  const cells = cellsOf(m.experts), out = new Map<number, number>(), as = (home: number) => PLACES.findIndex((p) => p.home === home)
   const layers = new Map<number, { n: number[]; share: number[] }>()
   for (const e of experts) {
     const l = Math.floor(e / m.experts), p = as(m.home[e])
@@ -189,9 +189,18 @@ export function squaresWith(m: Matrix, g: Grid, experts: readonly number[]): num
     for (let i = l * m.experts; i < (l + 1) * m.experts; i++) if (m.home[i] === m.home[e] && (m.heat[i] > m.heat[e] || (m.heat[i] === m.heat[e] && i < e))) rank++
     const cell = of.share.slice(0, p).reduce((a, b) => a + b, 0) + Math.min(of.share[p] - 1, Math.floor((rank * of.share[p]) / of.n[p]))
     const [{ col }, { row }] = cornersOf(g, l)
-    out.add((row - Math.floor(cell / ACROSS)) * g.cols + col + (cell % ACROSS))
+    const at = (row - Math.floor(cell / ACROSS)) * g.cols + col + (cell % ACROSS)
+    out.set(at, (out.get(at) ?? 0) + 1)
   }
-  return [...out]
+  return out
+}
+
+/** Halfway through a sweep from left to right: the new squares in the columns before `front`, the old ones from there on. */
+export function swept(was: Squares, now: Squares, cols: number, front: number): Squares {
+  if (front >= cols || was.home.length !== now.home.length) return now
+  const home = now.home.slice(), heat = now.heat.slice()
+  for (let i = 0; i < home.length; i++) if (i % cols >= front) { home[i] = was.home[i]; heat[i] = was.heat[i] }
+  return { home, heat, first: now.first }
 }
 
 /** One layer's squares: its experts by number. */
