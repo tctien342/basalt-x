@@ -431,6 +431,8 @@ class TrainCenter:
                     fresh.pop("stage", None)            # `_list_begins` chose it
             if why := self.runner.stale(job):
                 raise Conflict(why)
+        elif why := self.runner.barred(job):
+            raise Conflict(why)
         if job["state"] == "paused" and job["hold"] != "user":          # the job in turn: only when it may go on changes
             self.store.update(job["id"], mode=mode, asap=mode == "now", why="")
             return

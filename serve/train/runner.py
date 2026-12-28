@@ -585,13 +585,22 @@ class Runner:
             return []
 
     # -- the schedule --
+    def barred(self, job: dict) -> str | None:
+        """Why `job` is passed over, whatever the hour: its rows are outdated before it begins, or it began on another pack than the engine runs now."""
+        if not job["run"]["started"]:
+            return self.stale(job)
+        if job["stage"] != "train":
+            return None
+        had, now = ((d.get("base") or "").rpartition("/")[2] for d in (st.read_json(self._folder(job["id"]) / "job.json", {}) or {}, self.describe(job)))
+        return f"it began on {had}: it goes on when the engine runs that model again" if had and now and had != now else None
+
     def next_job(self) -> dict | None:
         """The running job, else the one whose turn it is: "start now" ones first, the queue's inside the window."""
         pool = self.store.line()
         for job in pool:
             if job["state"] in st.ACTIVE:
                 return job
-        pool = [job for job in pool if job["run"]["started"] or not self.stale(job)]
+        pool = [job for job in pool if not self.barred(job)]
         now = next((j for j in pool if j["mode"] == "now"), None)
         return now or (pool[0] if pool and self.window_open() else None)
 
@@ -628,7 +637,7 @@ class Runner:
                         if job["state"] in ("running", "pausing") or job.get("stopping"):
                             give_back = self._ended(job, rc) or job["hold"] in ("user", "window")
             for job in self.store.line():               # one that may not begin says why, and the others go before it
-                why = self.stale(job) if job["state"] == "queued" and not job["run"]["started"] else None
+                why = self.barred(job) if job["state"] in ("queued", "paused") else None
                 if why != job.get("stale"):
                     self.store.update(job["id"], stale=why, why=why or "")
             job = self.next_job()

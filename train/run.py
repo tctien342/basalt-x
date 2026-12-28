@@ -141,7 +141,7 @@ class AdamW:
 class Trainer:
     # what a checkpoint's trainer.json holds
     STATE = ("step", "micro", "best", "bad_evals", "eval_due", "base_eval", "running", "high", "step_loss", "step_kl", "step_tokens",
-             "trained_tokens", "seconds", "fingerprint", "rate")
+             "trained_tokens", "seconds", "fingerprint", "rate", "base")
 
     def __init__(self, job: Job, model_factory=None):
         """`model_factory(job, pack, lora, split)` -> a FlashNext; default: the cards (tests give a small one)."""
@@ -149,6 +149,7 @@ class Trainer:
         job.put(phase="loading", reason="reading the data")
         self.pack = Pack(c["base"]) if model_factory is None else model_factory.pack
         chat = Chat(self.pack) if model_factory is None else model_factory.chat
+        self.base = Path(str(c.get("base") or "")).name                                   # the pack's file: its rounding is part of what is trained
         self.kl = float(c["kl"])
         self.keep = read_list(c["expert_list"], self.pack.cfg.n_layers, self.pack.cfg.n_expert) if c.get("expert_list") else None
         self._read(chat)
@@ -228,6 +229,8 @@ class Trainer:
         facts = json.loads((found[-1] / "trainer.json").read_text(encoding="utf-8"))
         if facts.pop("fingerprint") != self.fingerprint:
             raise Failed("the data or the batch, rank, targets, experts or seed changed since the last checkpoint: start a new job")
+        if facts.get("base", self.base) != self.base:
+            raise Failed(f"the job began on {facts['base']} and this is {self.base}: go on with that model, or start a new job")
         for k, v in facts.items():
             setattr(self, k, v)
         self.lora.load(load_file(str(found[-1] / "lora.safetensors")))
@@ -454,7 +457,7 @@ class Trainer:
                   "eval_loss": self.best["eval_loss"] if self.best else None, "base_eval_loss": self.base_eval, "train_loss": self.job.state["loss"],
                   "ended": why, "tokens": self.trained_tokens, "seconds": round(self.seconds), "created": round(time.time()),
                   "rows": {"train": len(self.train), "eval": len(self.eval)}, "cut": self.train.cut, "skipped": self.train.skipped,
-                  "config": {k: v for k, v in self.job.cfg.items() if k in self.job.defaults}, "pack": Path(str(self.job.cfg.get("base", ""))).name,
+                  "config": {k: v for k, v in self.job.cfg.items() if k in self.job.defaults}, "pack": self.base,
                   **self._report()}
         write_atomic(tmp / "report.json", json.dumps(report, indent=1))
         os.replace(tmp, final)

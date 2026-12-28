@@ -114,6 +114,21 @@ def test_pause_in_a_step_changes_nothing(tmp_path, models):  # noqa: F811
     assert a == b
 
 
+def test_a_checkpoint_of_another_pack_is_refused(tmp_path, models):  # noqa: F811
+    _, model, _ = models
+    d = job(tmp_path, base="/packs/one.basalt", max_steps=2)
+    start(d, Small(model)).run()
+    cfg = json.loads((d / "job.json").read_text())
+    (d / "job.json").write_text(json.dumps({**cfg, "base": "/elsewhere/one.basalt"}))
+    assert start(d, Small(model)).step == 2
+    (d / "job.json").write_text(json.dumps({**cfg, "base": "/packs/two.basalt"}))
+    with pytest.raises(R.Failed, match="began on one.basalt and this is two.basalt"):
+        start(d, Small(model))
+    c = next((d / "checkpoints").glob("step-*")) / "trainer.json"                      # one from before the packs were kept
+    c.write_text(json.dumps({k: v for k, v in json.loads(c.read_text()).items() if k != "base"}))
+    assert start(d, Small(model)).base == "two.basalt"
+
+
 def test_control_file_stops_the_run(tmp_path, models):  # noqa: F811
     _, model, _ = models
     d = job(tmp_path, max_steps=100000)
