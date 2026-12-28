@@ -1,7 +1,7 @@
 /** The shaders of the 3D picture (scene.ts). Colours leave them premultiplied: on the dark page light adds up, on the light one it covers. */
-import { SHEETS } from "./sheets"
 import { SHELL } from "./shell"
-import { BOWL, LATE, LAYERS, LENGTH, SIDE } from "./training"
+import { LATE, LAYERS, LENGTH, SIDE } from "./training"
+import { DARTS, FLIGHT } from "./vectors"
 
 export const SLOTS = 8
 const f = (v: number, digits = 3) => v.toFixed(digits)
@@ -208,63 +208,47 @@ void main() {
   o = vec4(mix(uRam, vec3(1.), crest * .35 * (1. - uLight)) * a, a * uLight);
 }`
 
-/* ---- search vectors: sheets of text that pass the first layers, and the ring of points they become (sheets.ts) ---- */
+/* ---- search vectors: rays that go straight through all layers, and the motes they become at the ring behind the last one (vectors.ts) ---- */
 
-export const SHEET_VS = `${COMMON}
-layout(location=0) in vec2 q; layout(location=1) in vec4 sheet;   // corner; age in seconds, place in the group, a chance of its own, angle in the ring
-uniform float uEnd, uShow, uTurn; out vec2 vq; out vec4 ve; flat out float vo;   // ve: how much it is a point, how far it is read, light of a layer, how visible
-vec3 way(vec3 a, vec3 va, vec3 b, vec3 vb, float t) { float s = t * t, c = s * t; return a * (2. * c - 3. * s + 1.) + va * (c - 2. * s + t) + b * (3. * s - 2. * c) + vb * (c - s); }
+export const DART_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 dart;   // side and place along it; age in seconds, height, depth, a chance of its own
+uniform float uShow, uWidth; out float vx, vp; flat out float vt, vs, vo;   // vp: the place along the way, vt: age, vs: how visible
 void main() {
-  float t = sheet.x, k = sheet.y, own = sheet.z, inside = (uEnd - ${f(SHEETS.mouth)}) / ${f(SHEETS.speed)}, sway = own * 6.283 + t * 1.1;
-  // two rows of four, one a little behind the other, so that they enter like pages that are turned
-  vec3 lane = vec3(-.16 * mod(k, 4.), (k < 3.5 ? 1. : -1.) * .98, (mod(k, 4.) - 1.5) * 1.12), mouth = vec3(${f(SHEETS.mouth)}, 0., 0.) + lane, last = vec3(uEnd, 0., 0.) + lane * vec3(.3, 1., 1.);
-  float come = clamp(t / ${f(SHEETS.come)}, 0., 1.), pass = clamp((t - ${f(SHEETS.come)}) / inside, 0., 1.), leave = clamp((t - ${f(SHEETS.come)} - inside) / ${f(SHEETS.leave)}, 0., 1.);
-  vec3 from = vec3(-9.2, 4.2, -4.6) + vec3(-1.4 * fract(own * 7.1), 1.1 * (fract(own * 3.7) - .5), 3.4 * (fract(own * 5.3) - .5));
-  float a = sheet.w + uTurn, r = (fract(own * 9.7) - .5) * ${f(SHEETS.band)};
-  vec3 seat = vec3(cos(a) * (${f(BOWL.x + SHEETS.out)} + r), ${f(SHEETS.y)}, sin(a) * (${f(BOWL.z + SHEETS.out)} + r)), w = come < 1. ? way(from, vec3(12., 6., 2.), mouth, vec3(${f(SHEETS.speed * SHEETS.come)}, 0., 0.), come) : leave <= 0. ? mix(mouth, last, pass)
-    : way(last, vec3(${f(SHEETS.speed * SHEETS.leave * 0.8)}, 0., 0.), seat, vec3(-sin(a) * 4., -1.5, cos(a) * 3.), leave);
-  w.y += sin(sway) * .1 * (1. - come);
-  // it looks at the reader first and turns into the way of the pipe
-  float turn = smoothstep(.35, .95, come), point = smoothstep(0., .22, leave);
-  vec3 x = normalize(mix(uRight + uFwd * .5 * sin(sway), vec3(0., 0., 1.), turn)), y = normalize(mix(uUp + uRight * .16 * cos(sway), vec3(0., 1., 0.), turn));
-  x = normalize(mix(x, uRight, point)); y = normalize(mix(y, uUp, point));
-  w += (x * q.x * mix(.36, .11, point) + y * q.y * mix(.46, .11, point)) * (1. - .1 * pass);
-  float near = fract((w.x + ${f(LENGTH / 2)}) / ${f(LENGTH / (LAYERS - 1))} + .5) - .5;
-  vq = q; vo = own; ve = vec4(point, pass, pass > 0. && leave <= 0. ? exp(-near * near * 22.) : 0., uShow * smoothstep(0., .22, come) * (1. - smoothstep(.93, 1., leave)));
-  vec3 v = view(w); gl_Position = v.z > 2. ? clip(screen(v), v.z) : OUT;
+  float head = min(${f(DARTS.from)} + ${f(DARTS.speed)} * dart.x, ${f(DARTS.gate)}), x = mix(${f(DARTS.from)}, head, q.y * .5 + .5); vec3 a = vec3(${f(DARTS.from)}, dart.yz), b = vec3(head, dart.yz), v = view(vec3(x, dart.yz));
+  vec2 d = screen(view(b)) - screen(view(a)); d /= max(length(d), .001);
+  vx = q.x; vp = x; vt = dart.x; vo = dart.w; vs = uShow * (.7 + .3 * fract(dart.w * 7.3));
+  gl_Position = dart.x < ${f(FLIGHT + 1)} && v.z > 2. ? clip(screen(v) + vec2(-d.y, d.x) * q.x * uWidth * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4) * 5., v.z) : OUT;
 }`
-export const SHEET_FS = `${HEAD} in vec2 vq; in vec4 ve; flat in float vo; out vec4 o; uniform float uLight; uniform vec3 uPaper;
+export const DART_FS = `${HEAD} in float vx, vp; flat in float vt, vs, vo; out vec4 o; uniform float uLight; uniform vec3 uPaper, uCard0, uCard1;
 void main() {
-  float d = dot(vq, vq), dot_ = exp(-d * 26.) + .35 * exp(-d * 5.) * (1. - d);
-  if (ve.x >= 1.) { float a = max(0., dot_) * ve.w; o = vec4(uPaper * a, a * uLight); return; }
-  // lines of text as long as chance has it; while the sheet is read they fall apart into points
-  vec2 p = vec2(vq.x * .5 + .5, .5 - vq.y * .5); float row = floor(p.y * 9.), at = fract(p.y * 9.), size = row < .5 || row > 7.5 ? 0. : row < 1.5 ? .5 : .55 + .3 * fract(sin(row * 12.7 + vo * 91.) * 437.5);
-  float aa = fwidth(p.y) * 9., line = smoothstep(.3 - aa, .3 + aa, at) * (1. - smoothstep(.62 - aa, .62 + aa, at)) * step(.12, p.x) * step(p.x, .12 + size);
-  float bead = smoothstep(.5, .1, abs(fract(p.x * 11.) - .5)); line *= mix(1., bead, smoothstep(.1, .8, ve.y));
-  vec2 e = abs(vq); float edge = max(smoothstep(1. - fwidth(e.x) * 2., 1., e.x), smoothstep(1. - fwidth(e.y) * 2., 1., e.y));
-  float a, ink = line * (.62 + .5 * ve.z) * (1. - .35 * ve.y); vec3 c;
-  if (uLight > .5) { a = min(1., .62 + .38 * edge); c = mix(vec3(1.), uPaper, min(1., ink * .85 + edge * .55)); }
-  else { a = .5 - .2 * smoothstep(0., .1, ve.y); c = uPaper * (.11 + .1 * ve.z + ink * .95 + edge * (.38 + .5 * ve.z)); }
-  float whole = (1. - ve.x) * ve.w, spot = max(0., dot_) * ve.x * ve.w;
-  o = vec4(c * (uLight > .5 ? a : 1.) * whole + uPaper * spot, a * whole + spot * uLight);
+  // the head passes and its way fades behind it: first the sleeve of light, last a thread as thin as a hair
+  float since = max(0., vt - (vp - ${f(DARTS.from)}) / ${f(DARTS.speed)}), x = vx * vx, hot = exp(-since * 26.), glow = exp(-since * 9.), thread = exp(-since * 4.2);
+  float come = smoothstep(${f(DARTS.from)}, ${f(DARTS.from + 5)}, vp), core = exp(-x * mix(260., 90., hot)), sleeve = exp(-x * 9.) * (.16 * glow + .3 * hot);
+  core *= .6 * thread + .4 * hot; float a = min(1., (core + sleeve * (1. + .6 * uLight)) * come * vs) * smoothstep(1., .8, abs(vx));
+  // white as light is on the dark page, in the colour of a card where it covers
+  vec3 card = mix(uCard0, uCard1, step(.5, vo)), c = mix(mix(uPaper, card, .6), mix(card, uPaper, .25), uLight); c = mix(c, uPaper, core / max(core + sleeve, .001) * (1. - .8 * uLight));
+  o = vec4(c * a, a * uLight);
 }`
 
-/** The ring. A place without its vector yet is dust. */
-export const RING_VS = `${COMMON}
-layout(location=0) in vec2 q; layout(location=1) in vec4 spot;   // corner; angle, how far out, a chance of its own, its turn
-uniform float uShow, uTurn, uFill, uFace, uTime; out vec2 vq; out float va; flat out float vo;
+/** The motes of a ray: thrown on by its speed, held by the air, they float at the ring and go out one by one. */
+export const MOTE_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 dart;
+uniform float uShow; out vec2 vq; out float va; flat out float vo;
 void main() {
-  float a = spot.x + uTurn, own = spot.z, there = smoothstep(-.0015, .0015, uFill - spot.w), fresh = there * exp(-(uFill - spot.w) * 60.);
-  vec3 ring = vec3(cos(a) * (${f(BOWL.x + SHEETS.out)} + spot.y), 0., sin(a) * (${f(BOWL.z + SHEETS.out)} + spot.y)), v = view(ring + vec3(0., ${f(SHEETS.y)} + (fract(own * 17.3) - .5) * .2, 0.));
-  float glint = .72 + .28 * sin(uTime * (.5 + own) + own * 40.), size = max(1.1, clamp(uFocal / max(v.z, .5) * .05, 1., 3.4) * (.55 + .75 * fract(own * 5.7)) * (there > .5 ? 1. + .5 * fresh : .6)) * 2.2;
-  vq = q; vo = own; va = uShow * mix(.13, .5 * glint + .5 * fresh + .16, there);
-  gl_Position = dot(ring, uFwd) * uFace > 0. && v.z > 2. ? clip(screen(v) + q * size, v.z) : OUT;
+  float n = float(gl_InstanceID % ${DARTS.motes}), own = fract(dart.w * 13.7 + n * .377), two = fract(own * 9.31 + .17), t = dart.x - ${f(FLIGHT)}, life = ${f(DARTS.life)} * (n < .5 ? .8 + .2 * two : .4 + .5 * two);
+  float held = 1. - exp(-t * (1.7 + own)), a = atan(dart.z, dart.y) + (own - .5) * .9 + t * (.1 + .08 * two), r = ${f(DARTS.ring)} * (n < .5 ? .9 + .16 * two : .55 + .6 * two);
+  vec3 seat = vec3(${f(DARTS.gate)} + .15 + 1.5 * two * two + t * .05, cos(a) * r, sin(a) * r);
+  seat += vec3(sin(t * .9 + own * 40.) * .1, sin(t * 1.1 + own * 60.) * .13, cos(t * .8 + own * 50.) * .13) * held;
+  vec3 v = view(mix(vec3(${f(DARTS.gate)}, dart.yz), seat, held));
+  float burst = n < .5 ? exp(-t * 11.) : 0., out_ = 1. - smoothstep(.3, 1., t / life), size = clamp(uFocal / max(v.z, .5) * .05, 1., 3.4) * ((n < .5 ? 1.35 + .5 * own : .55 + .45 * own) * (.55 + .45 * out_) + 2.6 * burst) * 4.;
+  vq = q; vo = own; va = uShow * (out_ * (n < .5 ? .95 : .7) * (.78 + .22 * sin(t * (2. + 2. * own) + own * 40.)) + burst);
+  gl_Position = t > 0. && t < life && v.z > 2. ? clip(screen(v) + q * size, v.z) : OUT;
 }`
-export const RING_FS = `${HEAD} in vec2 vq; in float va; flat in float vo; out vec4 o; uniform float uLight; uniform vec3 uPaper, uCard0, uCard1;
+export const MOTE_FS = `${HEAD} in vec2 vq; in float va; flat in float vo; out vec4 o; uniform float uLight; uniform vec3 uPaper, uCard0, uCard1;
 void main() {
-  // mostly paper, a few with a breath of the card that computed them
-  float d = dot(vq, vq), a = (exp(-d * 9.) + .22 * exp(-d * 2.5)) * max(0., 1. - d) * va * (1. + .35 * uLight); vec3 c = mix(uPaper, vo < .5 ? uCard0 : uCard1, .45 * step(.55, fract(vo * 7.9)));
-  a = min(a, 1.); o = vec4(c * a, a * uLight);
+  // mostly white, half of them with a breath of a card's colour; on the light page all have it
+  float d = dot(vq, vq), a = min(1., (exp(-d * 26.) + .34 * exp(-d * 4.5)) * max(0., 1. - d) * va * (1. + .35 * uLight)); vec3 c = mix(uPaper, vo < .5 ? uCard0 : uCard1, max(.45 * step(.5, fract(vo * 7.9)), .75 * uLight));
+  o = vec4(c * a, a * uLight);
 }`
 
 /* ---- a LoRA: two strands of glass, lit as far as the steps are made, and a ring at every layer ---- */

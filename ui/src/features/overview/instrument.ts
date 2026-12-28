@@ -57,7 +57,7 @@ export function createInstrument(canvas: HTMLCanvasElement) {
     c.globalAlpha = 0.9; hex(15 - 1.5 * train); c.stroke()
     c.globalAlpha = 0.28 + 0.5 * beat; c.shadowBlur = (6 + 10 * beat) * dpr; hex(8.5 - train + 2 * beat); c.fill(); c.shadowBlur = 0
 
-    // the scope: it runs to the left; a read is a row of pulses, indexing sheets in groups of eight, writing a wave as high as it is fast, a training a wave and its higher echo, at rest a heart that beats now and then
+    // the scope: it runs to the left; a read is a row of pulses, indexing passages in groups of eight, writing a wave as high as it is fast, a training a wave and its higher echo, at rest a heart that beats now and then
     const left = x + R + 12, wide = w - left, mid = y, tall = 30
     if (wide < 30) { c.globalAlpha = 1; return }
     c.lineWidth = 1; c.strokeStyle = ink["line-strong"]

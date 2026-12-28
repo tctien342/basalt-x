@@ -36,3 +36,8 @@ test("copies: memory, use and hits of now", () => {
   expect(figures(frame({ expert_copies: c }), "copies")).toMatchObject({ Copies: "50 of 200 experts", "Used a second": "0", "Hits since the start": "50%" })
   expect(figures(frame({ expert_copies: c, copies_lately: { seconds: 5, missed: 100, allowed: 100, used: 90, read_missed: 0, read_used: 0 } }), "copies")).toMatchObject({ "Used a second": "18", "Hits now": "90%" })
 })
+test("vectors that are made say how far, and those that wait say why", () => {
+  const f = (waits: string | null) => frame({ live: { state: "idle", slots: { total: 4 }, indexing: { source: "a", name: "Docs", done: 45, total: 100, per_s: 12, waits, layers: [16, 48] } } })
+  expect([part(f(null), "vectors").rests, figures(f(null), "vectors")]).toEqual([undefined, { Docs: "45 of 100", Speed: "12 a second", "Layers used": "16 of 48" }])
+  expect([part(f("a request is running"), "vectors").on, part(f("a request is running"), "vectors").rests]).toEqual([false, "They wait until nobody asks"])
+})

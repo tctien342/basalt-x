@@ -4,9 +4,9 @@ import { copiesASecond } from "@/lib/copies"
 import { indexing } from "@/lib/indexing"
 import { computes, type JobDetail, type Overview, type Runner, type Summary } from "@/features/train/domain"
 import type { SceneData, Stream } from "./scene"
-import { SHEETS, type Indexed } from "./sheets"
 import { copyLayers, type Copies } from "./shell"
 import type { Training, TrainingMode } from "./training"
+import { DARTS, type Indexed } from "./vectors"
 
 /** How often each sampled expert was used lately, 0..1, on a scale that keeps the quiet ones visible. */
 export function heat(recent: readonly number[] | undefined, count: number): number[] {
@@ -106,7 +106,7 @@ export function tableRows(f: Frame): { filled: number; ssd: number } | null {
 /** The search vectors that are made this moment, for the picture. Until the pace is known a group comes every two seconds; an engine that does not say how deep it computes is taken to use all layers. */
 export function indexed(f: Frame): Indexed | null {
   const x = indexing(f)
-  return x && { done: Math.min(1, x.done / x.total), pace: (x.per_s ?? SHEETS.each / 2) / SHEETS.each, depth: x.layers && x.layers[1] > 0 ? x.layers[0] / x.layers[1] : 1 }
+  return x && { done: Math.min(1, x.done / x.total), pace: (x.per_s ?? DARTS.each / 2) / DARTS.each, depth: x.layers && x.layers[1] > 0 ? x.layers[0] / x.layers[1] : 1 }
 }
 
 /**

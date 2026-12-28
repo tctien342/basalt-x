@@ -25,7 +25,7 @@ export function createArt(canvas: HTMLCanvasElement, part: Part) {
 
     // the camera of the large picture: from the left and a little above, swaying
     const yaw = -0.62 + Math.sin(time * 0.4) * 0.12, cy = Math.cos(yaw), sy = Math.sin(yaw), ct = Math.cos(0.36), st = Math.sin(0.36), size = w / 7.4
-    const low = part === "table" || part === "vectors" || (part === "training" && d.training?.kind === "pack") ? 0.9 : 0
+    const low = part === "table" || (part === "training" && d.training?.kind === "pack") ? 0.9 : 0
     const at = (x: number, y: number, z: number): P => { const a = x * cy - z * sy, b = x * sy + z * cy; return [w / 2 + a * size, h / 2 - ((y + low) * ct - b * st) * size] }
     const near = (x: number, z: number) => x * sy + z * cy
     const line = (points: P[], colour: string, alpha: number, wide: number) => { c.globalAlpha = alpha; c.strokeStyle = colour; c.lineWidth = wide; c.beginPath(); points.forEach((p, i) => (i ? c.lineTo(...p) : c.moveTo(...p))); c.stroke() }
@@ -117,13 +117,18 @@ export function createArt(canvas: HTMLCanvasElement, part: Part) {
         for (let n = 0; n < 7; n++) line([top, at(X(l), 0.85 - 0.85 * (n % 3), (Math.floor(n / 3) - 1) * 0.85)], n < 5 ? ink[slotKey(s?.slot ?? 0)] : ink.fg, Math.sin(p * Math.PI) * 0.8, 1)
       }
     } else if (part === "vectors") {
-      const done = on && d.index ? d.index.done : 0.45, depth = on && d.index ? d.index.depth : 0.6, p = (time * 0.32) % 1, x = -3.6 + 7 * p * depth
-      slabs((_, l) => (l / SLABS < depth ? [ink[l < 2 ? "gpu0" : "gpu1"], 0.18 + 0.6 * Math.exp(-((X(l) - x) ** 2) * 2)] : [ink["fg-3"], 0.12]))
-      for (let i = 0; i < 48; i++) { const a = (i / 48) * TAU + time * 0.1; dot(at(Math.cos(a) * 3.1, -2, Math.sin(a) * 2.3), 1, ink.fg, i / 48 < done ? 0.85 : 0.18) }
-      for (let i = 0; i < 4; i++) {
-        const y = ((i % 2) - 0.5) * 1.1, z = (Math.floor(i / 2) - 0.5) * 1.3, a = Math.sin(p * Math.PI), corner = [[-0.34, -0.42], [0.34, -0.42], [0.34, 0.42], [-0.34, 0.42]].map(([u, v]) => at(x + u, y + v, z))
-        c.globalAlpha = a * 0.85; c.fillStyle = ink.fg; c.beginPath(); corner.forEach((q, n) => (n ? c.lineTo(...q) : c.moveTo(...q))); c.closePath(); c.fill()
-        for (let n = 0; n < 3; n++) line([at(x - 0.22, y + 0.2 - n * 0.2, z), at(x + (n === 2 ? 0 : 0.22), y + 0.2 - n * 0.2, z)], ink["fg-3"], a, 0.8)
+      const depth = on && d.index ? d.index.depth : 0.6, beat = 2.2, volley = Math.floor(time / beat), age = still ? 0.4 : time % beat, x = (k: number) => -4.6 + (age - any(k) * 0.35) * 16
+      const lanes = Array.from({ length: 5 }, (_, i) => { const k = volley * 9 + i, a = ((i + any(k + 5)) / 5) * TAU, r = 1.15 * Math.sqrt(any(k + 7)); return { k, y: Math.cos(a) * r, z: Math.sin(a) * r } })
+      slabs((_, l) => { const g = Math.max(...lanes.map((n) => (x(n.k) > X(l) ? Math.exp(-(x(n.k) - X(l)) * 0.35) : 0))); return l / SLABS < depth ? [ink[l < 2 ? "gpu0" : "gpu1"], 0.18 + 0.7 * g] : [ink["fg-3"], 0.14] })
+      line(ellipse(3, 1.7), ink["fg-3"], 0.6, 1.2)
+      for (const n of lanes) {
+        const head = Math.min(3, x(n.k)), tail = Math.max(-4.6, x(n.k) - 6)
+        if (head > tail) { line([at(tail, n.y, n.z), at(head, n.y, n.z)], ink.fg, 0.3, 2.4); line([at((tail + head) / 2, n.y, n.z), at(head, n.y, n.z)], ink.fg, 0.95, 1) }
+      }
+      // the motes of this volley and of the one before
+      for (const [v, since] of [[volley, age - 0.65], [volley - 1, age - 0.65 + beat]] as const) for (let i = 0; i < 9 && since > 0; i++) {
+        const k = v * 9 + i + 100, a = any(k) * TAU + since * 0.2, r = 1.7 * (0.6 + 0.45 * any(k + 3)) * (1 - 0.6 * Math.exp(-since * 3))
+        dot(at(3.1 + any(k + 1) * 0.5, Math.cos(a) * r, Math.sin(a) * r), 0.7 + 0.7 * any(k + 2), ink.fg, Math.max(0, 1 - since / (beat * (0.9 + any(k + 4)))) * 0.95)
       }
     } else {
       const t = on ? d.training : null, part = t?.done ?? 0.6, p = (time * 0.45) % 2, wave = p < 1 ? p : 2 - p

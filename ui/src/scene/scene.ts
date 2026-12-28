@@ -13,8 +13,8 @@
  * Around the blocks turns a thin shell of small tiles, the 2-bit copies of experts: as much of it stands as their memory is part of all experts, and what holds a copy has the
  * colour of RAM. While copies are used, waves leave it: a ripple runs over the skin, a soft front crosses the gap and lights the blocks of its layer. How much is used is
  * measured; the layers are derived (`copyLayers`), and the place on the ring is made up. Without use it only turns.
- * While search vectors are made and nobody asks (`sheets.ts`), sheets of text come in from the side in groups of eight, pass the layers that are computed for a vector and no others, and leave as points for a
- * slowly turning ring around the bowl, which is filled as far as the passages have theirs. The layers behind it rest. A request ends it at once.
+ * While search vectors are made and nobody asks (`vectors.ts`), rays of light shoot through all layers in volleys of eight. The blocks they go through light up in the layers that are computed for a vector. At the ring behind
+ * the last layer a ray bursts into motes, which float there and go out. A request ends it at once.
  * A slot that may pick a part of the experts only lights that part of the blocks, and what no slot at work may pick draws back into the dark.
  * With `auto` it reads with all of them; then a light goes through the layers and chooses, and again whenever their number changes. Where a
  * token uses as many experts as it needs, it is a fan of so many rays from above into one layer; those past ten are white and in the last layers only.
@@ -29,9 +29,9 @@
  *   which ripples. A learnt name flashes and its plate stays lit; one that opens again goes out. A finished round is a high ripple.
  *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
-import { BLUR_FS, COIL_FS, COIL_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, RING_FS, RING_VS, SHEET_FS, SHEET_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
+import { BLUR_FS, COIL_FS, COIL_VS, DART_FS, DART_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, MOTE_FS, MOTE_VS, RAY_FS, RAY_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
 import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, spread, waves, type Training, type V3 } from "./training"
-import { createSheets, POINTS, ringPoints, SHEET, type Indexed } from "./sheets"
+import { createDarts, DART, DARTS, type Indexed } from "./vectors"
 import { createShell, FRONT, TILES, type Copies } from "./shell"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey, threadKey } from "@/lib/slots"
 
@@ -128,7 +128,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     stage = bad ? "broken" : "built"
     return !bad
   }
-  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS), page = program(SHEET_VS, SHEET_FS), ringed = program(RING_VS, RING_FS)
+  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS), dart = program(DART_VS, DART_FS), mote = program(MOTE_VS, MOTE_FS)
   const ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS), veil = program(FULL_VS, VEIL_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
@@ -175,9 +175,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   })
   const frontVao = vao(() => { attr(ribbon, 0, 2, 0); attr(frontAt, 1, 4, 1) })
 
-  // the search vectors: the sheets under way, and the ring of points
-  const pages = createSheets(random, still), square = buffer(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])), sheetAt = buffer(), spotAt = buffer(ringPoints(random))
-  const sheetVao = vao(() => { attr(square, 0, 2, 0); attr(sheetAt, 1, 4, 1) }), ringVao = vao(() => { attr(square, 0, 2, 0); attr(spotAt, 1, 4, 1) })
+  // the search vectors: the rays under way, and their motes
+  const darts = createDarts(random, still), square = buffer(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])), dartAt = buffer()
+  const dartVao = vao(() => { attr(square, 0, 2, 0); attr(dartAt, 1, 4, 1) }), moteVao = vao(() => { attr(square, 0, 2, 0); attr(dartAt, 1, 4, DARTS.motes) })
 
   // the haze: what shines is drawn small, blurred twice and laid over the picture. Two sheets of a quarter, two of an eighth
   const sheets = Array.from({ length: 4 }, () => ({ tex: gl.createTexture(), to: gl.createFramebuffer(), w: 0, h: 0 }))
@@ -309,11 +309,11 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       for (let n = 0; n < 3; n++) glowing[k + n] += (colours.ram[n] - glowing[k + n]) * much
       glowing[k + 3] += (1.25 - glowing[k + 3]) * much
     })
-    // the sheets light a block in the colour of its own card
-    pages.light(at, side * side, (b, much) => {
+    // the rays light a block in the colour of its own card, for a moment nearly white where they go through
+    darts.light(at, side * side, (b, much) => {
       const k = (count - 1 - b) * 4
-      for (let n = 0; n < 3; n++) glowing[k + n] += (1 - glowing[k + n]) * much * (light ? 0 : 0.04)
-      glowing[k + 3] += Math.max(0, (light ? 1.1 : 0.62) - glowing[k + 3]) * much
+      for (let n = 0; n < 3; n++) glowing[k + n] += (1 - glowing[k + n]) * much ** 2 * (light ? 0 : 0.3)
+      glowing[k + 3] += Math.max(0, (light ? 1.2 : 1.15) - glowing[k + 3]) * much
     })
     return glowing
   }
@@ -427,13 +427,13 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     for (let i = 0; i < count; i++) {
       const k = (count - 1 - i) * 4, c = tiers[data.tier[i]] ?? colours["fg-3"], fresh = state[k] < 0
       for (let n = 0; n < 3; n++) state[k + n] = fresh ? c[n] : state[k + n] + (c[n] - state[k + n]) * slow
-      state[k + 3] = Math.max(0, state[k + 3]) + ((data.heat[i] ?? 0) * (pages.show ? pages.rests(at[i][0]) : 1) - Math.max(0, state[k + 3])) * slow
+      state[k + 3] = Math.max(0, state[k + 3]) + ((data.heat[i] ?? 0) - Math.max(0, state[k + 3])) * slow
     }
     choose(dt)
     look(dt, p)
     fan(dt)
     const asks = data.streams.some((s) => s.mode !== "off")
-    pages.step(dt, data.live && !data.asleep && !asks && !shown ? data.index : null, asks, toward)
+    darts.step(dt, data.live && !data.asleep && !asks && !shown ? data.index : null, asks, toward)
     shell.step(dt, data.copies, data.live && !data.asleep, dim, toward)
     gl.bindBuffer(gl.ARRAY_BUFFER, blockState); gl.bufferData(gl.ARRAY_BUFFER, lit(), gl.DYNAMIC_DRAW)
     gl.bindBuffer(gl.ARRAY_BUFFER, nameAt); gl.bufferData(gl.ARRAY_BUFFER, names, gl.DYNAMIC_DRAW)
@@ -515,20 +515,19 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.bindVertexArray(rayVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, names.length / 5)
     }
 
-    /** The half of the ring of vectors behind the bowl (1) or before it (-1), and with that the sheets. */
-    const drawPages = (face: number) => {
-      if (pages.show < 0.01) return
-      const all = (g: Program) => { bind(g); gl.uniform1f(g.u("uEnd"), pages.end); gl.uniform1f(g.u("uShow"), pages.show * live); gl.uniform1f(g.u("uTurn"), pages.turn); gl.uniform3fv(g.u("uPaper"), colours.fg) }
-      all(ringed)
-      gl.uniform1f(ringed.u("uFill"), pages.fill); gl.uniform1f(ringed.u("uFace"), face); gl.uniform1f(ringed.u("uTime"), still ? 0 : time); gl.uniform3fv(ringed.u("uCard0"), colours.gpu0); gl.uniform3fv(ringed.u("uCard1"), colours.gpu1)
-      gl.bindVertexArray(ringVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, POINTS)
-      const sheets = pages.sheets()
-      if (face > 0 || !sheets.length) return
-      all(page); cover()
-      gl.bindBuffer(gl.ARRAY_BUFFER, sheetAt); gl.bufferData(gl.ARRAY_BUFFER, sheets, gl.DYNAMIC_DRAW)
-      gl.bindVertexArray(sheetVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, sheets.length / SHEET)
-      glow()
+    /** The rays of the search vectors, and the motes they leave at the ring where answers come out. */
+    const drawDarts = (what: "rays" | "motes") => {
+      const all = darts.show < 0.01 ? null : darts.darts()
+      if (!all?.length) return
+      const g = what === "rays" ? dart : mote
+      bind(g); gl.uniform1f(g.u("uShow"), darts.show * live); gl.uniform3fv(g.u("uPaper"), colours.fg)
+      gl.uniform3fv(g.u("uCard0"), colours.gpu0); gl.uniform3fv(g.u("uCard1"), colours.gpu1)
+      if (what === "rays") gl.uniform1f(g.u("uWidth"), 1.9)
+      gl.bindBuffer(gl.ARRAY_BUFFER, dartAt); gl.bufferData(gl.ARRAY_BUFFER, all, gl.DYNAMIC_DRAW)
+      gl.bindVertexArray(what === "rays" ? dartVao : moteVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, (all.length / DART) * (what === "rays" ? 1 : DARTS.motes))
     }
+    // the ring's end of the pipe is behind the blocks, or before them once the picture is turned
+    const beyond = fwd[0] > 0
 
     gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND)
     if (shown > 0.01) {
@@ -547,10 +546,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)   // also at rest: a resize leaves the last sheet bound
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1); gl.clear(gl.COLOR_BUFFER_BIT)
-    glow(); drawPages(1); cover(); if (coiled < 0.8) drawBlocks(true)
-    glow(); drawRays(); drawShell(false)
+    cover(); if (coiled < 0.8) drawBlocks(true)
+    glow(); drawRays(); drawShell(false); if (beyond) drawDarts("motes")
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
-    glow(); drawShell(true); drawPages(-1)
+    glow(); drawShell(true); drawDarts("rays"); if (!beyond) drawDarts("motes")
     const drawBolts = (only?: typeof bolts) => { for (const [rays, to, from] of [[bolts, boltAt, boltVao], [fans, fanAt, fanVao]] as const) {
       if (only && rays !== only) continue
       let many = 0
@@ -572,7 +571,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindVertexArray(lineVao); gl.drawArrays(gl.LINES, 0, lineData.rings)
     const ring = (lineData.data.length / 4 - lineData.rings) / 2, base = colours["fg-3"].map((c, n) => c + (learnt[n] - c) * coiled)
     const drawRings = () => { bind(line); gl.bindVertexArray(lineVao); for (const [i, hue] of [colours.read, colours.ember].entries()) {
-      gl.uniform3fv(line.u("uColor"), base.map((c, n) => c + (hue[n] - c) * Math.min(1, mouth[i] * 1.2)))
+      gl.uniform3fv(line.u("uColor"), base.map((c, n) => c + (hue[n] - c) * Math.min(1, mouth[i] * 1.2) + (i ? (colours.fg[n] - c) * darts.show * 0.6 : 0)))
       gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) + mouth[i] * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
       gl.drawArrays(gl.LINES, lineData.rings + i * ring, ring)
     } }
@@ -601,7 +600,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     if (spot === "table" || (spot === "training" && pack)) drawBlocks(true)
     glow()
     if (spot === "copies") { drawShell(false); drawShell(true) }
-    if (spot === "vectors") { drawPages(1); drawPages(-1) }
+    if (spot === "vectors") { drawDarts("rays"); drawDarts("motes") }
     if (spot === "training") { drawRays(); drawCoil(0) }
     if (spot === "table") drawBolts(bolts)
     if (spot === "picks") drawBolts(fans)

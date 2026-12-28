@@ -68,8 +68,8 @@ export function explained(f: Frame, show: Show | null): Explained[] {
       figures: picks,
     },
     {
-      id: "vectors", name: "Sheets of text: search vectors", on: !!x, rests: l.indexing ? "They wait until nobody asks" : "Nothing is being indexed",
-      means: "While nobody asks, the engine reads your knowledge sources for the search. Eight passages fly in together, pass the layers that are needed, and settle as points in a ring around the bowl.",
+      id: "vectors", name: "Rays of light: search vectors", on: !!x, rests: x ? undefined : l.indexing ? "They wait until nobody asks" : "Nothing is being indexed",
+      means: "While nobody asks, the engine reads your knowledge sources for the search. Each ray is a passage, eight in a volley. It shoots through all layers, lights the blocks that are needed for a vector, and becomes motes that float at the right ring and go out.",
       figures: x ? [{ label: x.name, value: doneText(x) }, { label: "Speed", value: paceText(x.per_s) || "Not known yet" }, ...(x.layers ? [{ label: "Layers used", value: `${int(x.layers[0])} of ${int(x.layers[1])}` }] : [])] : [],
     },
     {

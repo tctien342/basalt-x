@@ -256,7 +256,7 @@ function Experts({ frame }: { frame: Frame }) {
       <Meter className="h-2" total={Math.max(all, r.total)} label={`Room for ${int(r.card0)} experts on ${cardName(frame, 0)} and ${int(r.card1)} on ${cardName(frame, 1)}, of ${int(r.total)}`} parts={parts} />
       <div className="mt-2.5"><Legend items={[...parts.map((x) => ({ ...x, value: int(x.value) })), ...(map?.tier?.includes(2) ? [{ label: "Used from RAM", className: "bg-ram" }] : [])]} /></div>
       {copies && copies.room > 0 ? <p className="num mt-1.5 flex flex-wrap items-baseline justify-between gap-x-3 text-sm"><span className="text-fg-2" title="Of the experts that no card held and that a 2-bit copy in RAM was allowed to serve, the part that it did serve">From 2-bit copies</span><span>{copiesNote(copies, frame.copies_lately)}</span></p> : null}
-      {map?.tier?.length ? <p className="lg:[@media(max-height:64rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.{part ? " Dark ones stand for the experts that no running slot may pick: how many, not which." : ""} The plates under them stand for the n-gram table (PLE), lit at the pace of its lookups.{copies?.room ? " The sheets in their middle are the 2-bit copies in RAM: some fly up while copies are used." : ""}</p> : null}
+      {map?.tier?.length ? <p className="lg:[@media(max-height:64rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.{part ? " Dark ones stand for the experts that no running slot may pick: how many, not which." : ""} The rest of it is explained under What you see.</p> : null}
     </Panel>
   )
 }
