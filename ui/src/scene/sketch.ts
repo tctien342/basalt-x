@@ -1,8 +1,9 @@
 /**
  * The 3D picture (scene.ts) drawn small and flat on a 2D canvas, for beside a text that is read: the pipe seen from its side, a column a layer.
- * It shows the same data (`SceneData`) and every part of it: blocks, strands, the two rings, the bowl, the shell of copies, picks (dark blocks, fans, braids),
+ * It shows the same data (`SceneData`) and every part of it: blocks, strands, the two rings, the bowl, the shell of copies, picks (dark blocks, lightning, braids),
  * search vectors, a training, and how the model is loaded or wakes. What is worked out without WebGL for the 3D picture is used here too. No React.
  */
+import { arcs, glare, GLOW, JUMP, SHAPES, zigzag } from "./arcs"
 import type { SceneData } from "./scene"
 import { copyWaves } from "./shell"
 import { LAYERS, layerX, LENGTH, lookups, pass, SIDE, spread, waves } from "./training"
@@ -42,7 +43,7 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
   const shown: number[] = [], shade = new Array<number>(CELLS).fill(1), struck = Array.from({ length: CELLS }, () => ({ much: 0, hue: "" })), hot = Array.from({ length: PLATES }, () => ({ much: 0, hue: "" }))
   const tiles = spread(TILES, TILES).map((order, i) => ({ order, x: Math.floor(i / 4) + (i % 2 ? 0.25 : -0.25), up: i % 4 < 2, much: 0 }))
   const darts = createDarts(Math.random, still), mouth = [0, 0]
-  let bolts: Going[] = [], sparks: Going[] = [], rays: Going[] = []
+  let bolts: Going[] = [], sparks: Going[] = [], zaps: Going[] = []   // of `zaps` the age in seconds, below 0 while it waits
   let room = 0, stored = 0, copying = 0, asked = 0, beat = 0, depth = 1, wound = 0, done = 0, clock = 0, trained = 0, full = -1, ready = -1
   const theme = () => {
     const css = getComputedStyle(canvas); light = document.documentElement.dataset.theme === "light"
@@ -96,13 +97,15 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
         const ssd = data.table !== null && (!inRam || Math.random() < data.table.ssd), p = !data.table ? any(PLATES) : ssd ? inRam + any(PLATES - inRam) : any(inRam), cell = any(CELLS), by = ssd ? ink.fg : hue(i)
         hot[p] = { much: 1, hue: by }; bolts.push({ from: bowl(PLACES[p]), to: [col(Math.floor(cell / ROWS)), line(cell % ROWS)], at: still ? 0.7 : 0, hue: by, cell })
       }
-      // a token that uses as many experts as it needs: that many rays from over its layer
-      const f = awake && s?.mode === "write" ? s.fan : undefined
+      // a token that uses as many experts as it needs: lightning between that many places of its layer
+      const f = awake && s?.mode === "write" ? s.k : undefined
       burst[i] = !f ? 0 : still ? 1 : burst[i] + dt * (0.8 + s.rate)
       for (; f && burst[i] >= 1; burst[i]--) {
         const l = any(LAYERS), top = l / LAYERS >= 2 / 3 ? f.most : Math.min(f.most, OWN_K), many = Math.round(Math.max(f.least, Math.min(top, f.mean ? f.mean + (Math.random() - 0.5) * 4 : f.least + Math.random() * (top - f.least))))
-        const mine = Array.from({ length: ROWS }, (_, r) => l * ROWS + r).filter((b) => picks(b, i, keep[i]))
-        for (let n = 0; n < many && mine.length; n++) { const cell = mine[n % mine.length], by = n < OWN_K ? hue(i) : ink.fg; rays.push({ from: [col(l), 3], to: [col(l) + ((n + 0.5) / many - 0.5) * step * 2.4, line(cell % ROWS)], at: still ? 0.6 : 0, hue: by, cell }) }
+        const mine = Array.from({ length: ROWS }, (_, r) => l * ROWS + r).filter((b) => picks(b, i, keep[i])); if (!mine.length) continue
+        const used = Array.from({ length: many }, (_, n) => { const cell = mine[n % mine.length]; return { cell, at: [col(l) + (Math.random() - 0.5) * step * 1.5, line(cell % ROWS) + (Math.random() - 0.5) * row * 0.6] as [number, number] } })
+        strike(used[0].cell, hue(i))
+        arcs(used.map((u) => u.at)).forEach(({ from, to, wait }, n) => zaps.push({ from: used[from].at, to: used[to].at, at: still ? 0.1 : -wait * JUMP - 1e-4, hue: n + 1 < OWN_K ? hue(i) : ink.fg, cell: used[to].cell }))
       }
     }
     // the 2-bit copies: how many are there, and how many are used
@@ -213,7 +216,7 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       if (b > a) stroke([[fx + (to[0] - fx) * a, fy + (to[1] - fy) * a], [fx + (to[0] - fx) * b, fy + (to[1] - fy) * b]], learn, trained * p.strength, 1.4)
     }
 
-    // the lights on their way: lookups from the bowl, copies from the shell, rays of the fans
+    // the lights on their way: lookups from the bowl, copies from the shell
     const go = (all: Going[], speed: number, tail: number, thick: number, bend: boolean) => all.filter((g) => {
       const at = (u: number): [number, number] => { const v = bend ? u * u * (3 - 2 * u) : u; return [g.from[0] + (g.to[0] - g.from[0]) * v, g.from[1] + (g.to[1] - g.from[1]) * u] }, head = Math.min(1, g.at), end = Math.min(1, Math.max(0, g.at - tail)), steps = bend ? 6 : 1
       stroke(Array.from({ length: steps + 1 }, (_, n) => at(end + (head - end) * n / steps)), g.hue, 0.9 * Math.min(1, (1 + tail - g.at) * 2.5), thick)
@@ -221,7 +224,15 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       g.at += dt * speed
       return !still && g.at < 1 + tail
     })
-    bolts = go(bolts, 1.6, 0.45, 1.3, true); sparks = go(sparks, 2.6, 0.6, 1.5, false); rays = go(rays, 2.4, 0.9, 0.9, false)
+    bolts = go(bolts, 1.6, 0.45, 1.3, true); sparks = go(sparks, 2.6, 0.6, 1.5, false)
+    // the lightning, last of what is in the blocks
+    zaps = zaps.filter((z) => {
+      if (z.at < 0 && z.at + dt >= 0) strike(z.cell, z.hue)
+      z.at += dt
+      const much = glare(z.at), points = much ? zigzag(z.from, z.to, z.to[0] + z.to[1] * 7 + Math.floor(z.at * SHAPES)) : []
+      stroke(points, z.hue, 0.45 * much, 3.2); stroke(points, light ? z.hue : ink.fg, much, 1.1)
+      return !still && z.at < GLOW
+    })
     coil(true)
 
     // the search vectors: rays through all layers, and the motes they become at the ring (as `DART_VS` and `MOTE_VS`)

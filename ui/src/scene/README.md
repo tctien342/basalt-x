@@ -22,5 +22,5 @@ Search vectors that are made while nobody asks (`SceneData.index`, from `indexed
 - Made up: the lane of a ray, and where its three motes float at the ring.
 - A request takes it away in under half a second, and without it nothing is drawn or worked out. With reduced motion it is one picture that stands. Preview: `dev/show.html?play=idle&index=45`.
 
-What a slot at work shows of its experts and adapters (`Stream.keep`, `fan`, `loras`): blocks it may not pick stay dark and strands that would go there end at the mouth; a light goes through the layers when the number changes;
-a fan from above for a word that uses as many experts as it needs; a braid with LoRA adapters, one thread for the slot and one for each. The numbers are the server's (`SlotRow.experts`, `loras`); which block is meant is made up. Preview: `dev/show.html?play=experts`.
+What a slot at work shows of its experts and adapters (`Stream.keep`, `k`, `loras`): blocks it may not pick stay dark and strands that would go there end at the mouth; a light goes through the layers when the number changes;
+lightning (`arcs.ts`) that jumps between the blocks of one layer for a word that uses as many experts as it needs; a braid with LoRA adapters, one thread for the slot and one for each. The numbers are the server's (`SlotRow.experts`, `loras`); which block is meant is made up. Preview: `dev/show.html?play=experts`.

@@ -1,4 +1,5 @@
 /** The shaders of the 3D picture (scene.ts). Colours leave them premultiplied: on the dark page light adds up, on the light one it covers. */
+import { GLOW, JUMP, SHAPES } from "./arcs"
 import { SHELL } from "./shell"
 import { LATE, LAYERS, LENGTH, SIDE } from "./training"
 import { DARTS, FLIGHT } from "./vectors"
@@ -184,6 +185,30 @@ void main() {
   // a white core as thin as a hair in a sleeve of light, wider where it strikes and where it leaves
   float x = vx * vx, ends = exp(-(1. - vu) * 22.) + .5 * exp(-vu * 30.), core = exp(-x * mix(90., 22., min(1., ends))), a = (core + exp(-x * 7.) * (.38 + .5 * ends)) * va;
   o = vec4(mix(vc, vec3(1.), core * .75 * (1. - uLight)) * a, a * uLight);
+}`
+
+/** Lightning from expert to expert inside a layer (arcs.ts), as thin as a hair: a line that breaks off to its sides and takes another way a few times while it fades. */
+export const ZAP_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 from; layout(location=2) in vec3 to; layout(location=3) in vec3 hue;   // from: where it sets off, and for how many seconds it has been there
+uniform float uWidth; out float vx, va; out vec3 vc;
+float chance(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
+float off(float u, float k, float seed) { float x = u * k, i = floor(x); return mix(chance(i + seed), chance(i + 1. + seed), x - i) - .5; }
+vec3 way(float u, float seed) {
+  // the longer the jump, the more breaks it has; each goes about as far to the side
+  vec3 d = to - from.xyz; float far = length(d), breaks = clamp(floor(far * 2.6 + 1.5), 3., 8.), held = min(1., breaks * min(u, 1. - u)) * min(.5, .2 + .12 * far);
+  return from.xyz + d * u + normalize(vec3(0., -d.z, d.y) + vec3(0., 1e-4, 0.)) * held * (off(u, breaks, seed) + .3 * off(u, breaks * 3., seed + 31.)) + vec3(held * .6 * off(u, breaks, seed + 67.), 0., 0.);
+}
+void main() {
+  float age = from.w, seed = dot(to, vec3(7.1, 3.7, 9.2)) + floor(age * ${f(SHAPES)}) * 5.3, u = q.y * min(1., age / ${f(JUMP)}), left = max(0., 1. - age / ${f(GLOW)});
+  vec3 v = view(way(u, seed)); vec2 d = screen(view(way(u + .02, seed))) - screen(view(way(u - .02, seed))); d /= max(length(d), .001);
+  vx = q.x; va = pow(left, 1.4) * (.72 + .28 * chance(seed)); vc = hue;
+  gl_Position = age > 0. && left > 0. && v.z > 2. ? clip(screen(v) + vec2(-d.y, d.x) * q.x * uWidth * clamp(uFocal / v.z / 34., .7, 2.4) * (.6 + .4 * left) * 5., v.z) : OUT;
+}`
+export const ZAP_FS = `${HEAD} in float vx, va; in vec3 vc; out vec4 o; uniform float uLight; uniform vec3 uPage;
+void main() {
+  // it covers on both pages, in a sleeve of the slot's colour (on the light page: of the page's), since among so many bright blocks light alone would not be seen
+  float x = vx * vx, core = exp(-x * 90.), a = min(1., (core * 1.3 + exp(-x * 16.) * .45) * va), rim = exp(-x * 5.) * (1. - x) * mix(.78, .6, uLight) * min(1., va * 1.4) * (1. - a);
+  o = vec4(mix(vc, vec3(1.), min(1., core * 1.1) * (1. - uLight)) * a + mix(vc, uPage, uLight) * rim, a + rim);
 }`
 
 /* ---- the 2-bit copies: the tiles of the shell around the blocks, and the waves between them ---- */

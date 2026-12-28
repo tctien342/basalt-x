@@ -41,3 +41,8 @@ test("vectors that are made say how far, and those that wait say why", () => {
   expect([part(f(null), "vectors").rests, figures(f(null), "vectors")]).toEqual([undefined, { Docs: "45 of 100", Speed: "12 a second", "Layers used": "16 of 48" }])
   expect([part(f("a request is running"), "vectors").on, part(f("a request is running"), "vectors").rests]).toEqual([false, "They wait until nobody asks"])
 })
+test("a part that can be seen now does not say that it rests", () => {
+  const slot = { id: 0, n_ctx: 1000, is_processing: true, state: "decoding", tok_s: 40, experts: { kept: 512, of: 512, k: { least: 7, most: 16, mean: 9 } } }, f = frame({ live: { state: "generating", tok_s: 40, slots: { total: 4 } }, slots: [slot] })
+  for (const id of ["wind", "rings", "picks"]) expect([id, part(f, id).on, part(f, id).rests]).toEqual([id, true, undefined])
+  for (const id of ["wind", "rings", "picks", "training"]) expect([part(frame({}), id).on, !!part(frame({}), id).rests]).toEqual([false, true])
+})

@@ -30,7 +30,7 @@ export function streams(f: Frame): Stream[] {
   return (f.slots ?? []).map((s): Stream => {
     const x = s.experts, writes = s.state === "decoding"
     // chosen from the prompt: that is read with all of them
-    const own = x && x.of > 0 ? { ...(x.kept < x.of ? { keep: x.auto && !writes ? 1 : x.kept / x.of } : {}), ...(x.k && writes ? { fan: x.k } : {}) } : {}
+    const own = x && x.of > 0 ? { ...(x.kept < x.of ? { keep: x.auto && !writes ? 1 : x.kept / x.of } : {}), ...(x.k && writes ? { k: x.k } : {}) } : {}
     const more = { ...own, ...(s.loras?.length ? { loras: s.loras.length } : {}) }
     if (s.held) return { mode: "hold", rate: 0 }
     if (s.system) return { mode: s.is_processing ? "read" : "off", rate: s.is_processing ? 1 : 0, system: true }

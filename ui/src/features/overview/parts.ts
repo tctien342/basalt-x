@@ -43,12 +43,12 @@ export function explained(f: Frame, show: Show | null): Explained[] {
       ],
     },
     {
-      id: "wind", name: "Strands: the requests", on: at.length > 0, rests: up ? "Only a stray strand while nobody asks" : undefined,
+      id: "wind", name: "Strands: the requests", on: at.length > 0, rests: at.length ? undefined : up ? "Only a stray strand while nobody asks" : undefined,
       means: "Each slot at work sends strands through the blocks in its own colour: broad and fast while it reads a prompt, fine while it writes. Work that waits for you stands still in the air.",
       figures: at.length ? at.map(({ s, i }) => ({ label: `${slotName(i, s.system)}, ${s.system ? "the engine's own" : slotAlias(s, f)}`, value: [slotState(s).word, slotRate(s)].filter(Boolean).join(" "), color: slotColor(i, s.system) })) : [{ label: "Slots at work", value: `0 of ${int((l.slots?.total ?? 0) - (l.slots?.system ?? 0))}` }],
     },
     {
-      id: "rings", name: "The two rings", on: reads + writes > 0, rests: "Both are grey while nobody asks",
+      id: "rings", name: "The two rings", on: reads + writes > 0, rests: reads + writes ? undefined : "Both are grey while nobody asks",
       means: "The left ring lights up while prompts go in, the right one while answers come out. The faster it goes, the brighter they are.",
       figures: [{ label: "Reading", value: reads && readSpeed(f) ? `${int(readSpeed(f))} tok/s` : "0 tok/s", color: "var(--read)" }, { label: "Writing", value: writes && isNum(l.tok_s) ? `${fixed(l.tok_s, 0)} tok/s` : "0 tok/s", color: "var(--ember)" }],
     },
@@ -63,8 +63,8 @@ export function explained(f: Frame, show: Show | null): Explained[] {
       figures: c ? [{ label: "Copies", value: `${int(c.held)} of ${int(c.experts)} experts`, color: "var(--ram)" }, { label: "Memory", value: `${bytes(c.held * c.bytes)} of ${bytes(c.room * c.bytes)}` }, { label: "Used a second", value: int(copiesASecond(f.copies_lately)) }, ...(hits !== null ? [{ label: f.copies_lately && copyHits(f.copies_lately).all.rate !== null ? "Hits now" : "Hits since the start", value: percent(hits, 1) }] : [])] : [],
     },
     {
-      id: "picks", name: "Dark blocks, fans and braids", on: picks.length > 0, rests: "No slot at work has such a setting",
-      means: "With an expert list a slot picks among some experts only, and the others go dark. A fan of rays from above is a word that takes as many experts as it needs. A strand wound from several threads runs with LoRA adapters. How many is measured, which blocks is not.",
+      id: "picks", name: "Dark blocks, lightning and braids", on: picks.length > 0, rests: picks.length ? undefined : "No slot at work has such a setting",
+      means: "With an expert list a slot picks among some experts only, and the others go dark. Lightning in a slab is a word that takes as many experts as it needs: it jumps from one to the next. A strand wound from several threads runs with LoRA adapters. How many is measured, which blocks is not.",
       figures: picks,
     },
     {
@@ -73,7 +73,7 @@ export function explained(f: Frame, show: Show | null): Explained[] {
       figures: x ? [{ label: x.name, value: doneText(x) }, { label: "Speed", value: paceText(x.per_s) || "Not known yet" }, ...(x.layers ? [{ label: "Layers used", value: `${int(x.layers[0])} of ${int(x.layers[1])}` }] : [])] : [],
     },
     {
-      id: "training", name: "Green light: a training", on: !!train, rests: "No training runs",
+      id: "training", name: "Green light: a training", on: !!train, rests: train ? undefined : "No training runs",
       means: "A LoRA is a coil around the blocks, lit as far as its steps are made; its light runs forward and back as in a training step. A knowledge pack uses the bowl: a plate is a name it learns, and it stays lit once the name is learnt.",
       figures: train ? [{ label: train.name, value: train.word, color: "var(--ok)" }, ...(isNum(train.part) ? [{ label: show!.job.pack ? "Names learnt" : "Steps made", value: percent(train.part, 1) }] : []), ...(train.pace ? [{ label: "Speed", value: train.pace }] : [])] : [],
     },

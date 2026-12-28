@@ -1,5 +1,6 @@
 /** One part of the 3D picture, drawn small and alone on a 2D canvas for its explanation. It moves as the part does in the picture, from the same data; what does not go on now is shown as it would be. No React. */
 import type { Part, SceneData } from "@/scene/scene"
+import { arcs, glare, JUMP, SHAPES, zigzag } from "@/scene/arcs"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey } from "@/lib/slots"
 
 const TAU = Math.PI * 2, SLABS = 5, SIDE = 3, INK = [...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "read", "ember", "ok", "fg", "fg-3", "line-strong"]
@@ -109,12 +110,16 @@ export function createArt(canvas: HTMLCanvasElement, part: Part) {
       if (use) { const x = (any(Math.floor(time * (0.35 + 0.4 * use))) - 0.5) * 4; line(ellipse(x, 1.9 - 1.1 * beat), ink.ram, Math.sin(beat * Math.PI) * (0.4 + 0.5 * use), 1.4) }
       skin(true)
     } else if (part === "picks") {
-      const own = works.filter((s) => s.keep !== undefined || s.fan || s.loras), s = on ? own[0] : undefined, keep = on ? Math.min(1, ...own.map((x) => x.keep ?? 1)) : 0.4, fan = !on || own.some((x) => x.fan), braid = !on || own.some((x) => x.loras)
+      const own = works.filter((s) => s.keep !== undefined || s.k || s.loras), s = on ? own[0] : undefined, keep = on ? Math.min(1, ...own.map((x) => x.keep ?? 1)) : 0.4, sparks = !on || own.some((x) => x.k), braid = !on || own.some((x) => x.loras)
       slabs((i) => [tier(i), any(i + 40) < keep ? 0.8 : 0.1])
       if (braid) wind([{ mode: "read", rate: 0.6, slot: s?.slot ?? 0 }].slice(0, 1), true)
-      if (fan) {
-        const turn = Math.floor(time * 0.9), p = still ? 0.6 : (time * 0.9) % 1, l = Math.floor(any(turn) * SLABS), top = at(X(l), 2.5, 0)
-        for (let n = 0; n < 7; n++) line([top, at(X(l), 0.85 - 0.85 * (n % 3), (Math.floor(n / 3) - 1) * 0.85)], n < 5 ? ink[slotKey(s?.slot ?? 0)] : ink.fg, Math.sin(p * Math.PI) * 0.8, 1)
+      if (sparks) {
+        const beat = 1.3, turn = Math.floor(time / beat), age = still ? 0.2 : time % beat, l = Math.floor(any(turn) * SLABS)
+        const used = Array.from({ length: SIDE * SIDE }, (_, i) => i).sort((p, q) => any(turn * 9 + p) - any(turn * 9 + q)).slice(0, 7).map((i) => at(X(l) - 0.1, 0.85 - 0.85 * Math.floor(i / 3), ((i % 3) - 1) * 0.85))
+        arcs(used).forEach(({ from, to, wait }, n) => {
+          const since = still ? age : age - wait * JUMP * 1.6, much = glare(since * 0.6), way = zigzag(used[from], used[to], turn * 7 + n * 3 + Math.floor(since * SHAPES * 0.6))
+          if (much) { line(way, ink[slotKey(s?.slot ?? 0)], much * 0.5, 3); line(way, ink.fg, much, 1) }
+        })
       }
     } else if (part === "vectors") {
       const depth = on && d.index ? d.index.depth : 0.6, beat = 2.2, volley = Math.floor(time / beat), age = still ? 0.4 : time % beat, x = (k: number) => -4.6 + (age - any(k) * 0.35) * 16

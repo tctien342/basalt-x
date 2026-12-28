@@ -24,7 +24,7 @@ test("a slot that may pick a part of the experts sends that along; one that choo
   expect([at("prefill", { kept: 256, of: 512, auto: true }).keep, at("decoding", { kept: 256, of: 512, auto: true }).keep]).toEqual([1, 0.5])
   expect(streams({ live: {}, slots: [{ state: "decoding", tok_s: 50, loras: ["a", "b"] }] } as unknown as Frame)[0]).toEqual({ mode: "write", rate: 0.5, loras: 2 })
   const k = { least: 7, most: 16, mean: 9 }
-  expect(at("decoding", { kept: 512, of: 512, k })).toEqual({ mode: "write", rate: 0.5, fan: k })
+  expect(at("decoding", { kept: 512, of: 512, k })).toEqual({ mode: "write", rate: 0.5, k })
   expect(at("prefill", { kept: 512, of: 512, k })).toEqual({ mode: "read", rate: 0 })
 })
 test("a share of the experts is the same share of the blocks in every layer", () => {

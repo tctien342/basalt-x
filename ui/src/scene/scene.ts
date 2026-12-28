@@ -17,7 +17,7 @@
  * the last layer a ray bursts into motes, which float there and go out. A request ends it at once.
  * A slot that may pick a part of the experts only lights that part of the blocks, and what no slot at work may pick draws back into the dark.
  * With `auto` it reads with all of them; then a light goes through the layers and chooses, and again whenever their number changes. Where a
- * token uses as many experts as it needs, it is a fan of so many rays from above into one layer; those past ten are white and in the last layers only.
+ * token uses as many experts as it needs, lightning (`arcs.ts`) jumps between so many blocks of one layer; the jumps past ten are white and in the last layers only.
  * The wind tells it too: strands the slot may not pick end at the mouth, a word that uses more is a swelling in its strand, and with LoRA
  * adapters a strand is a braid: a thread in the slot's colour and one for each adapter. How many it is comes from the engine, which blocks they are does not.
  *
@@ -29,13 +29,14 @@
  *   which ripples. A learnt name flashes and its plate stays lit; one that opens again goes out. A finished round is a high ripple.
  *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
-import { BLUR_FS, COIL_FS, COIL_VS, DART_FS, DART_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, MOTE_FS, MOTE_VS, RAY_FS, RAY_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
+import { BLUR_FS, COIL_FS, COIL_VS, DART_FS, DART_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, MOTE_FS, MOTE_VS, RAY_FS, RAY_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, ZAP_FS, ZAP_VS, blockFs, blockVs } from "./glsl"
 import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, spread, waves, type Training, type V3 } from "./training"
+import { arcs, GLOW, JUMP } from "./arcs"
 import { createDarts, DART, DARTS, type Indexed } from "./vectors"
 import { createShell, FRONT, TILES, type Copies } from "./shell"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey, threadKey } from "@/lib/slots"
 
-export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number; /** The slot of the engine's own decisions: its colour, and a beat through the bowl while it decides. */ system?: boolean; /** 0..1, the share of the experts it may pick. */ keep?: number; /** A token uses between `least` and `most` experts, `mean` lately. */ fan?: { least: number; most: number; mean?: number | null }; /** How many LoRA adapters it runs with. */ loras?: number }
+export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number; /** The slot of the engine's own decisions: its colour, and a beat through the bowl while it decides. */ system?: boolean; /** 0..1, the share of the experts it may pick. */ keep?: number; /** A token uses between `least` and `most` experts, `mean` lately. */ k?: { least: number; most: number; mean?: number | null }; /** How many LoRA adapters it runs with. */ loras?: number }
 export interface SceneData {
   tier: readonly number[]; heat: readonly number[]; streams: readonly Stream[]; live: boolean; training: Training | null
   /** The engine sleeps, also for a training: its blocks are dark glass. */
@@ -62,7 +63,7 @@ const STRANDS = 110, BENDS = 24, THICK = 0.36
 const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
 /** Milliseconds between two frames (a little less than they are, so that none is missed), and how long the picture stands while a page opens. */
 const EVERY = { full: 15, calm: 30, dim: 48, off: 200 } as const, YIELD = 160
-const RAYS = 96, OWN_K = 10, WIDE_FROM = 2 / 3   // rays of the fans; how many experts the model itself uses; the share of the layers in front of those that may use more
+const ZAPS = 192, OWN_K = 10, WIDE_FROM = 2 / 3   // jumps of the lightning; how many experts the model itself uses; the share of the layers in front of those that may use more
 const BOLTS = 64, BOLT = 10, PLATES = plates().length
 const COIL = 240, FLOOR = -SIDE / 2 - 1.9   // pieces of a coil; the height of the floor
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
@@ -128,7 +129,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     stage = bad ? "broken" : "built"
     return !bad
   }
-  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS), dart = program(DART_VS, DART_FS), mote = program(MOTE_VS, MOTE_FS)
+  const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), zap = program(ZAP_VS, ZAP_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS), dart = program(DART_VS, DART_FS), mote = program(MOTE_VS, MOTE_FS)
   const ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS), veil = program(FULL_VS, VEIL_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
@@ -162,10 +163,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const bolts = new Float32Array(BOLTS * BOLT), boltFrom = new Int16Array(BOLTS), boltAt = buffer(), asks = new Float32Array(SLOTS), rings: { r: number; speed: number; strong: number; hue: number[] }[] = [], QUIET = new Float32Array(SLOTS * 2)
   const boltVao = vao(() => { attr(ribbon, 0, 2, 0); attr(boltAt, 1, 4, 1, 40); attr(boltAt, 2, 3, 1, 40, 16); attr(boltAt, 3, 3, 1, 40, 28) })
   let nextBolt = 0, sinceWave = 0, waveSlot = 0
-  const fans = new Float32Array(RAYS * BOLT), fanAt = buffer(), burst = new Float32Array(SLOTS), keep = new Float32Array(SLOTS * 3).fill(1), air = new Float32Array(SLOTS * 3).map((_, i) => (i % 3 ? 0 : 1.1))
-  const fanVao = vao(() => { attr(ribbon, 0, 2, 0); attr(fanAt, 1, 4, 1, 40); attr(fanAt, 2, 3, 1, 40, 16); attr(fanAt, 3, 3, 1, 40, 28) })
-  const sent = new Float32Array(Math.max(BOLTS, RAYS) * BOLT)   // the bolts or rays that are there, as they go to the card
-  let nextRay = 0, own: number[] = []   // each block's turn among those a slot keeps
+  const zaps = new Float32Array(ZAPS * BOLT), zapTo = new Int32Array(ZAPS), zapAt = buffer(), burst = new Float32Array(SLOTS), keep = new Float32Array(SLOTS * 3).fill(1), air = new Float32Array(SLOTS * 3).map((_, i) => (i % 3 ? 0 : 1.1))
+  const zapVao = vao(() => { attr(ribbon, 0, 2, 0); attr(zapAt, 1, 4, 1, 40); attr(zapAt, 2, 3, 1, 40, 16); attr(zapAt, 3, 3, 1, 40, 28) })
+  const sent = new Float32Array(Math.max(BOLTS, ZAPS) * BOLT)   // the beams or jumps that are there, as they go to the card
+  let nextZap = 0, own: number[] = []   // each block's turn among those a slot keeps
 
   // the 2-bit copies: the tiles that stand, two triangles each, and the fronts of the waves
   const shell = createShell(random, still), tileAt = buffer(), frontAt = buffer()
@@ -327,16 +328,22 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       if (still || pulse[i * 2 + 1] < 0.02) { keep[k] = keep[k + 1] = to; keep[k + 2] = 2 }   // nobody sees it: it is simply so
       else if (Math.abs(to - keep[k + 1]) > 0.004 && keep[k + 2] > 1.15) { keep[k] = keep[k + 1]; keep[k + 1] = to; keep[k + 2] = -0.1 }
       // a slot that has ended keeps the look of its last strands
-      if (s && s.mode !== "off") [keep[k + 1] > 0.999 ? 1.1 : keep[k + 1], s.fan ? 1 : 0, Math.min(3, s.loras ?? 0)].forEach((v, n) => { air[k + n] += (v - air[k + n]) * soon })
+      if (s && s.mode !== "off") [keep[k + 1] > 0.999 ? 1.1 : keep[k + 1], s.k ? 1 : 0, Math.min(3, s.loras ?? 0)].forEach((v, n) => { air[k + n] += (v - air[k + n]) * soon })
     }
   }
-  /** Tokens that use as many experts as they need, one at a time: a fan of rays from a point over a layer into its blocks. */
-  function fan(dt: number) {
-    if (still) { fans.fill(0); nextRay = 0 }
-    for (let i = 0; i < RAYS; i++) { const k = i * BOLT + 3; if (fans[k]) { fans[k] += dt * 1.2; if (fans[k] >= 1) fans[k] = 0 } }
+  /** Tokens that use as many experts as they need, one at a time: lightning that jumps from one to the next inside a layer. */
+  function storm(dt: number) {
+    const shine = (b: number, c: ArrayLike<number>) => state.set([...Array.from(c, (v) => v + (1 - v) * 0.12), 1.15], (count - 1 - b) * 4)
+    if (still) { zaps.fill(0); nextZap = 0 }
+    for (let i = 0; i < ZAPS; i++) {
+      const k = i * BOLT, was = zaps[k + 3], age = was + dt
+      if (!was) continue
+      if (was < 0 && age >= 0 && zapTo[i] < count) shine(zapTo[i], zaps.subarray(k + 7, k + 10))
+      zaps[k + 3] = age >= GLOW ? 0 : age || 1e-4
+    }
     const each = side * side, layers = Math.floor(count / each)
     for (let i = 0; i < SLOTS; i++) {
-      const s = data.streams[i], f = data.live && s?.mode === "write" ? s.fan : undefined
+      const s = data.streams[i], f = data.live && s?.mode === "write" ? s.k : undefined
       if (!f || !layers) { burst[i] = 0; continue }
       burst[i] = still ? 1 : burst[i] + dt * (1 + 1.6 * s!.rate)
       for (; burst[i] >= 1; burst[i]--) {
@@ -344,12 +351,14 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
         // around the mean it tells, or anywhere between the bounds when it tells none
         const many = Math.round(Math.max(f.least, Math.min(top, f.mean ? f.mean + (random() + random() - 1) * 3 + (wide ? 1.5 : -0.5) : f.least + random() * (top - f.least))))
         const mine = Array.from({ length: each }, (_, n) => layer * each + n).filter((b) => (own[b] + i * 0.618) % 1 < keep[i * 3 + 1]), hue = hues.slice(i * 3, i * 3 + 3)
-        for (let n = 0; n < many && mine.length; n++) {
-          const b = mine.splice(Math.floor(random() * mine.length), 1)[0], c = n < OWN_K ? hue : colours.fg
-          fans.set([at[b][0], SIDE / 2 + 1.5, 0, still ? 0.25 : 0.001, ...at[b], ...c], nextRay * BOLT)
-          nextRay = (nextRay + 1) % RAYS
-          state.set([...c.map((v) => v + (1 - v) * 0.35), 1.5], (count - 1 - b) * 4)
-        }
+        const used = Array.from({ length: Math.min(many, mine.length) }, () => mine.splice(Math.floor(random() * mine.length), 1)[0])
+        if (used.length) shine(used[0], hue)
+        arcs(used.map((b) => at[b])).forEach(({ from, to, wait }, n) => {
+          const c = n + 1 < OWN_K ? hue : colours.fg
+          zaps.set([...at[used[from]], still ? 0.1 : -wait * JUMP - 1e-4, ...at[used[to]], ...c], nextZap * BOLT); zapTo[nextZap] = used[to]
+          if (still) shine(used[to], c)
+          nextZap = (nextZap + 1) % ZAPS
+        })
       }
     }
   }
@@ -431,7 +440,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     }
     choose(dt)
     look(dt, p)
-    fan(dt)
+    storm(dt)
     const asks = data.streams.some((s) => s.mode !== "off")
     darts.step(dt, data.live && !data.asleep && !asks && !shown ? data.index : null, asks, toward)
     shell.step(dt, data.copies, data.live && !data.asleep, dim, toward)
@@ -550,15 +559,17 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     glow(); drawRays(); drawShell(false); if (beyond) drawDarts("motes")
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
     glow(); drawShell(true); drawDarts("rays"); if (!beyond) drawDarts("motes")
-    const drawBolts = (only?: typeof bolts) => { for (const [rays, to, from] of [[bolts, boltAt, boltVao], [fans, fanAt, fanVao]] as const) {
-      if (only && rays !== only) continue
+    /** The beams of the lookups, and the lightning between experts. */
+    const drawBolts = (only?: typeof bolts) => { for (const [lights, g, to, from, wide] of [[bolts, bolt, boltAt, boltVao, light ? 1.8 : 2.2], [zaps, zap, zapAt, zapVao, light ? 1.7 : 2]] as const) {
+      if (only && lights !== only) continue
       let many = 0
-      for (let k = 0; k < rays.length && coiled < 0.5; k += BOLT) if (rays[k + 3] > 0) sent.set(rays.subarray(k, k + BOLT), many++ * BOLT)
+      for (let k = 0; k < lights.length && coiled < 0.5; k += BOLT) if (lights[k + 3] > 0) sent.set(lights.subarray(k, k + BOLT), many++ * BOLT)
       if (!many) continue
-      bind(bolt)
-      gl.uniform1f(bolt.u("uWidth"), light ? 1.8 : 2.2)
+      bind(g)
+      gl.uniform1f(g.u("uWidth"), wide)
+      if (g === zap) { cover(); gl.uniform3fv(g.u("uPage"), colours.bg) }
       gl.bindBuffer(gl.ARRAY_BUFFER, to); gl.bufferData(gl.ARRAY_BUFFER, sent.subarray(0, many * BOLT), gl.DYNAMIC_DRAW)
-      gl.bindVertexArray(from); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
+      gl.bindVertexArray(from); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many); glow()
     } }
     drawBolts()
     if (shown > 0.01) {
@@ -603,7 +614,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     if (spot === "vectors") { drawDarts("rays"); drawDarts("motes") }
     if (spot === "training") { drawRays(); drawCoil(0) }
     if (spot === "table") drawBolts(bolts)
-    if (spot === "picks") drawBolts(fans)
+    if (spot === "picks") drawBolts(zaps)
     if (spot === "rings") drawRings()
     if (spot === "wind" || spot === "picks") drawWind()
   }

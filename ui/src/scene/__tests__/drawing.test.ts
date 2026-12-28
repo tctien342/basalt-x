@@ -55,16 +55,16 @@ test("nothing is drawn before the programs are ready, and a broken one leaves th
   try { expect(show(null, { getProgramParameter: () => false }).after).toEqual([]) } finally { console.error = said }
   expect(errors).toBe(1)
 })
-test("the fans of a slot whose words use what they need are drawn on top, and only while it writes", () => {
+test("the lightning of a slot whose words use what they need is drawn on top, and only while it writes", () => {
   const { gl, drawn } = fakeGl(), canvas = document.createElement("canvas"), make = document.createElement
   Object.defineProperties(canvas, { clientWidth: { value: 1200 }, clientHeight: { value: 800 }, getContext: { value: () => gl } })
   document.createElement = (() => ({ getContext: () => ({ canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }) })) as never
   try {
     const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }), true)!
     const count = (stream: SceneData["streams"][number]) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [stream], live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null }); return drawn.length }
-    const plain = count({ mode: "write", rate: 1 }), fan = { least: 7, most: 16 }
-    expect(count({ mode: "write", rate: 1, keep: 0.25, fan })).toBe(plain + 1)
-    expect(count({ mode: "read", rate: 1, fan })).toBeLessThanOrEqual(plain)
+    const plain = count({ mode: "write", rate: 1 }), k = { least: 7, most: 16 }
+    expect(count({ mode: "write", rate: 1, keep: 0.25, k })).toBe(plain + 1)
+    expect(count({ mode: "read", rate: 1, k })).toBeLessThanOrEqual(plain)
   } finally { document.createElement = make }
 })
 test("the shell of 2-bit copies is drawn once behind the blocks and once before them; with reduced motion use sends no waves", () => {
