@@ -136,6 +136,8 @@ class ModelEntry:
     vision_exe: str | None = None
     lora_registry: str | None = None    # its "lora_registry": the registry file its adapters and aliases come from (serve.engine.lora_library)
     skills_root: str | None = None      # its "skills_root": the skills library root (serve/skills.py)
+    name: str | None = None     # its "name": what the choice of a model calls it, where two entries have one alias (serve/model_choice.py)
+    source: dict | None = None  # its "source": where its file can be fetched from (serve/model_fetch.py)
     index: int = 0                              # its place in the file's "models"
     adapters: list[adapters.AdapterEntry] = field(default_factory=list)    # the entries that name it as their base
     adapter_files: list[str] = field(default_factory=list)                 # its own "adapter"
@@ -482,7 +484,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
             entry = {**entry, "model": "?"}
         entry_model: dict[str, list[str]] = {}
         entry_engine: dict[str, list[str]] = {}
-        plan = loop = decisions = registry = skills_root = None
+        plan = loop = decisions = registry = skills_root = own_name = source = None
         depth = shared_depth
         reg_key = next((k for k in entry if config_name(k) == "lora-registry"), None)
         if reg_key is not None or "adapters" in entry or "aliases" in entry:
@@ -512,6 +514,15 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
                     if not isinstance(value, str) or not value.strip():
                         raise ValueError(f"{where}.{key}: the skills library root folder")
                     skills_root = str(here / os.path.expanduser(value))
+                    continue
+                if name == "name":
+                    if not isinstance(value, str) or not value.strip():
+                        raise ValueError(f"{where}.{key}: what the choice of a model calls this entry")
+                    own_name = value.strip()
+                    continue
+                if name == "source":
+                    from serve.model_fetch import parse_source
+                    source = parse_source(f"{where}.{key}", value)
                     continue
                 if name == "loop":
                     if not isinstance(value, str) or not value.strip():
@@ -545,7 +556,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
         if vision_exe is not None and not isinstance(vision_exe, str):
             refuse(ValueError(f'{where}.vision-exe: expected a string path'))
         models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, plan, loop, depth,
-                                 decisions, vision_exe, registry, skills_root, index=i, adapter_files=adapter_files))
+                                 decisions, vision_exe, registry, skills_root, own_name, source, index=i, adapter_files=adapter_files))
     for a in adapted:
         base = next(m for m in models if m.index == a.base)
         base.adapters.append(a)
@@ -623,6 +634,7 @@ def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None, ta
         settings[0].skipped = skipped
         settings[0].lora_plan, settings[0].lora_registry = entry.lora, entry.lora_registry
         settings[0].skills_root = entry.skills_root
+        settings[0].entry_name, settings[0].source = entry.name, entry.source
         settings[0].loop_dir, settings[0].loop_depth = entry.loop, entry.loop_depth
         settings[0].decisions = entry.decisions
         settings[0].adapter_files = entry.adapter_files
@@ -642,6 +654,7 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
     a.skipped = []
     a.lora_plan = a.lora_registry = None                   # a config entry's adapters and aliases, and its registry file (model_settings)
     a.skills_root = None                                   # a config entry's skills library root (model_settings)
+    a.entry_name = a.source = None                         # a config entry's own name and where its file comes from (model_settings)
     a.loop_dir = a.loop_depth = None                       # a config entry's loop folder and depth (model_settings)
     a.decisions = None                                     # a config entry's decisions block (model_settings)
     a.adapters, a.adapter_files = [], []        # a config file's (model_settings)

@@ -1,4 +1,5 @@
 """The results of the console's benchmark (ui/src/features/engine/bench.ts), one row each in an SQLite file, so that aliases and releases can be compared later and from any browser.
+Each row names the model and the pack it was measured with, which the server knows; the list has the rows of the model in use, of all its packs.
 The page measures; the server only checks the form and keeps them, the newest KEPT. Stdlib only."""
 from __future__ import annotations
 
@@ -28,8 +29,10 @@ def _row(r) -> bool:
 
 
 class Benchmarks:
-    def __init__(self, path: str, clock=time.time):
+    def __init__(self, path: str, clock=time.time, base: str = "", pack: str = "", first: bool = True):
+        """`base`: the model in use, `pack` its file; `first`: rows from before 2026-12-28, which name neither, are this model's."""
         self.path, self.clock, self.lock = Path(path), clock, threading.Lock()
+        self.base, self.pack, self.first = base, pack, first
 
     def _db(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -40,7 +43,8 @@ class Benchmarks:
     def list(self) -> dict:
         with self.lock, self._db() as db:
             rows = db.execute("SELECT id, at, doc FROM runs ORDER BY id DESC").fetchall()
-        return {"available": True, "runs": [{**json.loads(doc), "id": i, "at": at} for i, at, doc in rows]}
+        runs = [{**json.loads(doc), "id": i, "at": at} for i, at, doc in rows]
+        return {"available": True, "runs": [r for r in runs if (r["base"] == self.base if "base" in r else self.first)]}
 
     def save(self, spec: dict) -> dict:
         """{"model", "gpu", "cpu", "build", "setup": [text], "rows": {conv, struct, prose, prefill}, "shared": other requests ran too} -> the kept run."""
@@ -58,7 +62,7 @@ class Benchmarks:
             errors["body"] = "model, gpu, cpu, build, setup, rows, shared"
         if errors:
             raise Invalid(errors)
-        at, doc = self.clock(), {**{k: spec[k] for k in TEXTS}, "setup": setup, "rows": rows, "shared": spec.get("shared", False)}
+        at, doc = self.clock(), {**{k: spec[k] for k in TEXTS}, "setup": setup, "rows": rows, "shared": spec.get("shared", False), "base": self.base, "pack": self.pack}
         with self.lock, self._db() as db, db:
             i = db.execute("INSERT INTO runs (at, doc) VALUES (?, ?)", (at, json.dumps(doc, ensure_ascii=False))).lastrowid
             db.execute("DELETE FROM runs WHERE id <= ?", (i - KEPT,))

@@ -675,6 +675,7 @@ def train_of(a, router):
     from serve.request_log import RequestLog
     from serve.knowledge.center import KnowledgeCenter
     from serve.prepare import jail
+    from serve.totals import totals_path_for_model
     from serve.train.manager import TrainCenter
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     svc = router.services[0]
@@ -682,8 +683,11 @@ def train_of(a, router):
         svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper,
                                 sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
-        svc.benchmarks = Benchmarks(os.path.join(a.train["path"], "benchmarks.sqlite"))
-        svc.alias_check = AliasCheck(svc, os.path.join(a.train["path"], "alias-checks.json"), os.path.join(a.train["path"], "guards"))
+        # what was measured is a pack's own (serve/model_choice.py); the first entry keeps the plain file
+        choice = router.choice
+        svc.benchmarks = Benchmarks(os.path.join(a.train["path"], "benchmarks.sqlite"), base=svc.model, pack=os.path.basename(a.model or ""), first=choice is None or choice.plain)
+        checks = os.path.join(a.train["path"], "alias-checks.json")
+        svc.alias_check = AliasCheck(svc, checks if choice is None or choice.index == 0 else totals_path_for_model(checks, choice.name), os.path.join(a.train["path"], "guards"))
         svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
         svc.knowledge = svc.system_tools.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
@@ -955,7 +959,10 @@ def main() -> int:
         fail(f"--config: {e}")
     if "--gpu-plan" in settings[0][3]:
         return print_gpu_plan(settings)
-    choice = model_choice.of(settings[0][0], settings)  # one model out of several, chosen on the Engine page
+    try:
+        choice = model_choice.of(settings[0][0], settings)  # one model out of several, chosen on the Engine page
+    except ValueError as e:
+        fail(f"--config: {e}")
     if choice is not None:
         settings = choice.pick(settings)
     a = settings[0][0]                                  # the options every model shares read the same in each
@@ -1062,8 +1069,10 @@ def main() -> int:
                     queue_timeout=a.queue_timeout, pool_spread=a.pool_spread)
     if choice is not None:
         choice.router, router.choice = router, choice
+        choice.fetch.resume()
     # the first entry keeps the plain names of the files beside the config, so that a second one changes nothing for it
     own_files = multi or choice is not None and choice.index > 0
+    own_settings = own_files and not (choice is not None and choice.plain)      # another pack of the first entry's model goes on with its settings
     httpd = serve(router, host=a.host, port=a.port, web_host=web_host, web_port=a.web_port, sock=listen)
     page_host, page_port = (web_host, a.web_port) if split else (a.host, a.port)
     here, page = url_host(a.host), f"http://{url_host(page_host)}:{page_port}/"
@@ -1101,6 +1110,9 @@ def main() -> int:
                                     f"images={'on' if s.vision else 'off'}"), flush=True)
             if s.notes is not None:
                 print(tagged(*notes_engine_line(engine)), flush=True)
+                if not s.notes_current and getattr(engine, "embed_info", lambda: None)():
+                    s.notes_current = True              # the vectors another pack left are made anew: a few dozen notes, seconds
+                    threading.Thread(target=lambda: [store.reembed_all() for store in s.note_spaces.all()], name="notes-vectors", daemon=True).start()
             # with image input on, whether video works too: the encoder's own word (FFmpeg found or not), once
             video = s.vision.video_state() if s.vision is not None and hasattr(s.vision, "video_state") else None
             if video and not said_video[0]:
@@ -1180,7 +1192,7 @@ def main() -> int:
                 tp = totals_path_of(a.totals_file, a.config)
                 if tp and own_files:
                     try:
-                        tp = totals_path_for_model(tp, s.model)
+                        tp = totals_path_for_model(tp, choice.name if choice is not None else s.model)
                     except ValueError as e:
                         raise ModelError(str(e)) from None
                     if tp in totals_owner:
@@ -1201,7 +1213,7 @@ def main() -> int:
                         print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
-            s.engine_settings = EngineSettings(settings_path_of(a.config, s.model if own_files else None))
+            s.engine_settings = EngineSettings(settings_path_of(a.config, s.model if own_settings else None))
             s.engine_settings.attach(s)
             s.warm = warm_of(a, s, s.engine_settings.path)
             for replica in replicas:

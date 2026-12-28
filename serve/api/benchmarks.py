@@ -1,6 +1,6 @@
 """The benchmark's past runs over HTTP (serve/benchmarks.py), guarded like /v1/chats. `get` and `post` take the shown Service and return (status, JSON).
 
-    GET  /v1/benchmarks                {available, runs: [{id, at, model, gpu, cpu, build, setup, rows, shared}]}, the newest first
+    GET  /v1/benchmarks                {available, runs: [{id, at, model, gpu, cpu, build, setup, rows, shared, base?, pack?}]} of the model in use, the newest first
     POST /v1/benchmarks                {model, gpu, cpu, build, setup, rows, shared?} -> the kept run
     POST /v1/benchmarks/<id>/delete"""
 from __future__ import annotations

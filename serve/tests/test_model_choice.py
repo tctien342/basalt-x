@@ -1,4 +1,5 @@
 """One chosen model out of several (serve/model_choice.py): the kept choice, the trial of a new one, and the change in a real server process."""
+import hashlib
 import json
 import os
 import signal
@@ -39,7 +40,7 @@ class Kept(unittest.TestCase):
         self.state = self.dir / "c.model.json"
 
     def choice(self, keep=("a",)):
-        settings = [(SimpleNamespace(alias=n.upper(), model=str(self.dir / f"{n}.basalt")), [],
+        settings = [(SimpleNamespace(alias=n.upper(), model=str(self.dir / f"{n}.basalt"), entry_name=None, source=None, lora_plan=None), [],
                      ["--resident-keep", str(self.keep)] if n in keep else [], []) for n in "ab"]
         return model_choice.ModelChoice(str(self.dir / "c.json"), settings)
 
@@ -137,9 +138,48 @@ class Kept(unittest.TestCase):
         self.assertEqual(c.begin("B")[0], 409)
 
 
-# the server, but the model "Broken" does not pass its checks
-BREAKS = """import sys
-from serve import model_choice, server
+class Names(unittest.TestCase):
+    """Three models as the live server has them, and a second pack of the first."""
+
+    def choice(self, state=None, **more):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        if state:
+            (Path(tmp.name) / "c.model.json").write_text(json.dumps({"model": state}))
+        plan = lambda *names: SimpleNamespace(aliases=dict.fromkeys(names))         # noqa: E731
+        fn = plan("flash", "flash-uncen", "coder")
+        rows = [("flash", None, "iq4.basalt", fn), ("glimmer", None, "g.basalt", plan("glimmer", "poet")), ("nemo", None, "n.basalt", plan("nemo", "coder")),
+                ("flash", "flash NVFP4", "dq8.basalt", fn)]
+        flags = more.get("flags", {})
+        return model_choice.ModelChoice(tmp.name + "/c.json", [(SimpleNamespace(alias=a, entry_name=n, model="/x/" + f, source=None, lora_plan=p), [], flags.get(f, []), []) for a, n, f, p in rows])
+
+    def test_whose_name_it_is(self):
+        first = self.choice()
+        self.assertEqual({n: first.owner_of(n) for n in ("flash", "coder", "flash-uncen:looped", "poet", "poet:looped", "nemo", "n.basalt", "gpt-9", "", None, "dq8.basalt")},
+                         {"flash": None, "coder": None, "flash-uncen:looped": None, "poet": "glimmer", "poet:looped": "glimmer", "nemo": "nemo", "n.basalt": "nemo", "gpt-9": None, "": None, None: None, "dq8.basalt": None})
+        for state in ("glimmer", "nemo"):
+            c = self.choice(state)
+            self.assertEqual((c.owner_of(state), c.owner_of("flash"), c.owner_of("flash-uncen")), (None, "flash", "flash"))
+        self.assertEqual((self.choice("glimmer").owner_of("coder"), self.choice("nemo").owner_of("coder")), ("flash", None))
+        other = self.choice("flash NVFP4")
+        self.assertEqual((other.owner_of("flash"), other.owner_of("coder"), other.owner_of("poet")), (None, None, "glimmer"))
+
+    def test_two_packs_of_one_model_share_its_settings_and_no_file_they_write(self):
+        self.assertEqual([(c.alias, c.plain) for c in map(self.choice, (None, "flash NVFP4", "nemo"))], [("flash", True), ("flash", True), ("nemo", False)])
+        with self.assertRaisesRegex(ValueError, "same expert-profile-save"):
+            self.choice(flags={f: ["--expert-profile-save", "/s/prof"] for f in ("iq4.basalt", "dq8.basalt")})
+        settings = [(SimpleNamespace(alias="flash", entry_name=None, model=f, source=None), [], [], []) for f in "ab"]
+        with self.assertRaisesRegex(ValueError, "names two models"):
+            model_choice.check(settings)
+
+
+# the server, but the model "Broken" does not pass its checks, and what is fetched comes from a file beside the config
+BREAKS = """import sys, urllib.request
+from pathlib import Path
+from serve import hf, model_choice, model_fetch, server
+model_fetch.url_of = lambda source: (Path(__file__).parent / source["file"]).as_uri()
+model_fetch.hf.urlopen = lambda url, **k: urllib.request.urlopen(url)
+model_fetch.RESERVE = 0
 real = server.build_model
 def build(a, *rest):
     if a.alias == "Broken":
@@ -165,7 +205,11 @@ class InAProcess(unittest.TestCase):
         conf = d / "c.json"
         conf.write_text(json.dumps({"version": 2, "server": {"model-choice": True}, "models": [
             {"model": "a.basalt", "alias": "A", "resident-keep": str(self.keep)}, {"model": "b.basalt", "alias": "B"},
-            {"model": "broken.basalt", "alias": "Broken"}]}))
+            {"model": "broken.basalt", "alias": "Broken"},
+            {"model": "new/a2.basalt", "alias": "A", "name": "A, small", "source": {"repo": "o/r", "revision": "0" * 40, "file": "hub.bin", "bytes": 5,
+                                                                                    "sha256": hashlib.sha256(b"small").hexdigest(), "arch": "mistral5"}}]}))
+        (d / "hub.bin").write_bytes(b"small")
+        self.dir = d
         run = d / "run.py"
         run.write_text(BREAKS)
         self.port = free_port()
@@ -196,11 +240,11 @@ class InAProcess(unittest.TestCase):
             time.sleep(0.1)
         self.fail("".join(self.log)[-3000:])
 
-    def change(self, name):
+    def change(self, name, **more):
         end = time.time() + 20
         while True:
             try:
-                return self.ask("/v1/model-choice", {"model": name})
+                return self.ask("/v1/model-choice", {"model": name, **more})
             except urllib.error.HTTPError as e:         # 409: the start's checks are not over
                 if e.code != 409 or time.time() > end:
                     raise
@@ -208,20 +252,42 @@ class InAProcess(unittest.TestCase):
 
     def test_there_and_back_and_a_model_that_does_not_start(self):
         first = self.until(lambda g: g["model"] == "A" and not g["trial"])
-        self.assertEqual([m["name"] for m in first["models"]], ["A", "B", "Broken"])
+        self.assertEqual([m["name"] for m in first["models"]], ["A", "B", "Broken", "A, small"])
         chat = {"model": "A", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}
         self.assertEqual(self.ask("/v1/chat/completions", chat)["model"], "A")
         self.change("B")
         self.until(lambda g: g["model"] == "B" and not g["trial"])
         self.assertFalse(self.keep.exists())
         self.assertEqual([m["id"] for m in self.ask("/v1/models")["data"]], ["B"])
-        self.assertEqual(self.ask("/v1/chat/completions", chat)["model"], "B")      # no request changes the model
+        self.assertEqual(self.ask("/v1/chat/completions", {**chat, "model": "whoever"})["model"], "B")      # no request changes the model
+        for path in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/completions"):
+            code, said = self.refused(path, {**chat, "input": "hi", "prompt": "hi"})
+            self.assertEqual((code, "'A' belongs to A, which is not in use" in said), (404, True), said)
+        self.assertEqual(self.refused("/v1/models/A")[0], 404)
         self.change("Broken")
         back = self.until(lambda g: g["model"] == "B" and g["failed"])
         self.assertEqual((back["failed"]["model"], back["failed"]["why"]), ("Broken", "a broken model"))
         self.assertIsNone(self.p.poll())
         self.p.send_signal(signal.SIGTERM)
         self.assertEqual(self.p.wait(20), 0)
+
+    def refused(self, path, body=None):
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.ask(path, body)
+        with e.exception as r:
+            return r.code, r.read().decode()
+
+    def test_another_pack_of_the_model_is_fetched_and_goes_on_under_its_name(self):
+        first = self.until(lambda g: g["model"] == "A" and not g["trial"])
+        row = first["models"][3]
+        self.assertEqual((row["alias"], row["bytes"], row["source"]["repo"], row["source"]["missing"], "Training" in row["lacks"]), ("A", None, "o/r", 5, True))
+        self.until(lambda g: "is not on the disk" in self.refused("/v1/model-choice", {"model": "A, small"})[1])
+        self.assertFalse((self.dir / "new").exists())
+        self.change("A, small", fetch=True)
+        got = self.until(lambda g: g["model"] == "A, small" and not g["trial"])
+        self.assertEqual((got["fetch"], got["models"][3]["source"], (self.dir / "new/a2.basalt").read_bytes()), (None, None, b"small"))
+        chat = {"model": "A", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}
+        self.assertEqual((self.ask("/v1/chat/completions", chat)["model"], [m["id"] for m in self.ask("/v1/models")["data"]]), ("A", ["A"]))
 
 
 if __name__ == "__main__":
