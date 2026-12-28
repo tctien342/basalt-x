@@ -59,7 +59,7 @@ the kit. Look at both before writing a page.
   bursts and stays lit; the slots stay, dim, with what a message does. **Beside a running engine** the blocks of the lent card stand on a deck of their own over the table;
   the wind stays with the pipe. While the engine sleeps its blocks are dark glass. An end shows for 12 seconds how it ended. What the server does not send is left out.
 - Light has a haze (a small blurred copy); white is only for what happens this moment: the passing light, the place reached, a burst.
-- WebGL without a library, at most 60 frames a second, 20 behind a page. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
+- WebGL without a library, at most 60 frames a second, 20 behind a page and there less sharp; half of that while nobody asks and nothing goes on. On the Chat page it is not drawn at all. The small 2D drawings run at 30, at rest at 15, on the same beats (`paced`), and only while they can be seen. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
 
 ## Words
 - Name things as the operator does: "Prompt from cache", not "prefix hit rate". Units always shown. Missing is "–" (`lib/format`).

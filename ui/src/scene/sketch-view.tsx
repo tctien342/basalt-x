@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react"
 
 import { useEngine } from "@/app/engine"
-import { run, stop } from "@/components/motion/clock"
+import { PACE, paced } from "@/components/motion/clock"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { places, sceneData } from "./feed"
 import { useShow } from "./show"
@@ -12,12 +12,14 @@ export function Sketch({ className }: { className?: string }) {
   const { frame, live } = useEngine(), show = useShow(), box = useRef<HTMLCanvasElement>(null), sketch = useRef<ReturnType<typeof createSketch> | null>(null), tiers = useRef<number[]>([])
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
   useEffect(() => {
-    const s = sketch.current = createSketch(box.current!, still), key = {}
-    let last = 0
-    if (!still) run(key, (t) => { if (t - last > 30) { last = t; s.draw(t) } return true })
+    const s = sketch.current = createSketch(box.current!, still)
+    // only while it can be seen, and at half the frames while nothing goes on
+    let end: (() => void) | null = null
+    const look = new IntersectionObserver((list) => { const seen = list.at(-1)!.isIntersecting; if (!seen) { end?.(); end = null } else if (!still) end ??= paced(() => (s.busy ? PACE.work : PACE.rest), (t) => s.draw(t)) })
+    look.observe(box.current!)
     const themes = new MutationObserver(() => { s.theme(); if (still) s.draw(performance.now()) })
     themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
-    return () => { stop(key); themes.disconnect(); sketch.current = null }
+    return () => { end?.(); look.disconnect(); themes.disconnect(); sketch.current = null }
   }, [still])
   useEffect(() => {
     if (!frame) return

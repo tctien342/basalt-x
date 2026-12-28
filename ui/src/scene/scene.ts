@@ -34,6 +34,7 @@ import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, 
 import { arcs, GLOW, JUMP } from "./arcs"
 import { createDarts, DART, DARTS, type Indexed } from "./vectors"
 import { createShell, FRONT, TILES, type Copies } from "./shell"
+import { toBeat } from "@/components/motion/clock"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey, threadKey } from "@/lib/slots"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number; /** The slot of the engine's own decisions: its colour, and a beat through the bowl while it decides. */ system?: boolean; /** 0..1, the share of the experts it may pick. */ keep?: number; /** A token uses between `least` and `most` experts, `mean` lately. */ k?: { least: number; most: number; mean?: number | null }; /** How many LoRA adapters it runs with. */ loras?: number }
@@ -61,8 +62,8 @@ export interface Scene { update(d: SceneData): void; theme(): void; /** Another 
 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
 const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
-/** Milliseconds between two frames (a little less than they are, so that none is missed), and how long the picture stands while a page opens. */
-const EVERY = { full: 15, calm: 30, dim: 48, off: 200 } as const, YIELD = 160
+/** Milliseconds between two frames (a little less than they are, so that none is missed), how long the picture stands while a page opens, and how sharp it is behind a page. */
+const EVERY = { full: 15, calm: 100 / 3, dim: 50, quiet: 100, off: 500 } as const, YIELD = 160, SOFT = 0.6
 const ZAPS = 192, OWN_K = 10, WIDE_FROM = 2 / 3   // jumps of the lightning; how many experts the model itself uses; the share of the layers in front of those that may use more
 const BOLTS = 64, BOLT = 10, PLATES = plates().length
 const COIL = 240, FLOOR = -SIDE / 2 - 1.9   // pieces of a coil; the height of the floor
@@ -194,7 +195,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
   let full = -1, sweep: V3 = [0, 0, 26], ready = -1   // how much is in place, the light that goes along, since when it is up
-  let place: Layout | null = null, calmSince = 0, every: number = EVERY.full, off = false, held = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
+  let place: Layout | null = null, calmSince = 0, workedAt = 0, every: number = EVERY.full, off = false, held = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
   let live = still ? 1 : 0, turn = 0, raf = 0, timer: ReturnType<typeof setTimeout> | undefined, last = 0, time = 40
   // training: how visible it is, the coil, the names in the bowl; how far wound up; how far done; the time in its pass; its last flash
   let spot: Part | null = null, veiled = 0
@@ -370,13 +371,16 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     if (off) return
     if (!to.calm && !to.dim) calmSince = 0
     else calmSince ||= now
-    every = still || !calmSince ? EVERY.full : to.dim && now - calmSince > 800 ? EVERY.dim : EVERY.calm   // it is dim once it has faded
-    const w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(PIXELS / (w * h || 1)))
+    // while nobody asks and nothing goes on it hardly moves: half the frames do
+    if (from || data.streams.some((s) => s.mode !== "off") || data.index || data.training || data.waking || data.live && Math.abs(full - data.filled) > 0.001) workedAt = now
+    const rests = now - workedAt > 2500, behind = !still && to.dim && calmSince > 0 && now - calmSince > 800   // it is dim once it has faded
+    every = still ? EVERY.full : behind ? (rests ? EVERY.quiet : EVERY.dim) : calmSince || rests ? EVERY.calm : EVERY.full
+    const w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(PIXELS / (w * h || 1))) * (behind ? SOFT : 1)
     if (!w || !h || !gl) return
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); resize(canvas.width, canvas.height) }
     const toward = (speed: number) => (still ? 1 : 1 - Math.exp(-dt * speed)), slow = toward(1.3), quick = toward(6)
-    const from: Layout = !place || to.snap || still ? to : place
-    place = { ...to, x: from.x + (to.x - from.x) * quick, y: from.y + (to.y - from.y) * quick, w: from.w + (to.w - from.w) * quick, h: from.h + (to.h - from.h) * quick }
+    const was: Layout = !place || to.snap || still ? to : place
+    place = { ...to, x: was.x + (to.x - was.x) * quick, y: was.y + (to.y - was.y) * quick, w: was.w + (to.w - was.w) * quick, h: was.h + (to.h - was.h) * quick }
     time += dt
     live += ((data.live ? 1 : 0) - live) * slow
     yaw += (toYaw - yaw) * toward(3.5); pitch += (toPitch - pitch) * toward(3.5)
@@ -633,14 +637,15 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const loop = (now: number) => {
     // a slow card must not get a queue of frames which the page would have to wait for. A card tells late that it is done, so some may be under way
     while (sending.length && (gl.getSyncParameter(sending[0].fence, gl.SYNC_STATUS) !== gl.UNSIGNALED || now - sending[0].at > 1000)) gl.deleteSync(sending.shift()!.fence)
-    if (sending.length < (every === EVERY.dim ? 1 : 3) && now >= held && now - last > (off ? EVERY.off : every)) {
+    const due = () => (off ? EVERY.off : every), now60 = due() === EVERY.full
+    if (sending.length < (every >= EVERY.dim ? 1 : 3) && now >= held && now - last > due() * (now60 ? 1 : 0.7)) {
       draw(now)
       const fence = off ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
       if (fence) sending.push({ fence, at: now })
     }
-    // between two frames of a slower picture the browser has nothing to do at all
-    const wait = Math.max(held, last + (off ? EVERY.off : every)) - now
-    if (wait > 20) timer = setTimeout(() => { raf = requestAnimationFrame(loop) }, wait - 8)
+    // between two frames of a slower picture the browser has nothing to do at all; those keep the beat of the page's other drawings
+    const wait = Math.max(held - now, due() > EVERY.full ? toBeat(performance.now(), due()) : last + due() - now - 8)
+    if (wait > 12 || due() > EVERY.full) timer = setTimeout(() => { raf = requestAnimationFrame(loop) }, wait)
     else raf = requestAnimationFrame(loop)
   }
   if (!still) raf = requestAnimationFrame(loop)

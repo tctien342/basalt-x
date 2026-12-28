@@ -55,3 +55,15 @@ export function run(key: object, step: (t: number) => boolean): void {
   if (!frame) frame = requestAnimationFrame(tick)
 }
 export const stop = (key: object): void => { running.delete(key) }
+
+/** Milliseconds between two frames of a small drawing: at work, and while it hardly moves. */
+export const PACE = { work: 100 / 3, rest: 200 / 3 } as const
+/** Milliseconds to the next beat. All drawings of the page keep the same beats, so that they share a frame of the browser and not each asks for one of its own. */
+export const toBeat = (now: number, every: number): number => every - (now % every)
+/** Calls `step` once every so many milliseconds, before a frame. In between the browser has nothing to do. Gives back what ends it. */
+export function paced(every: () => number, step: (t: number) => void): () => void {
+  let raf = 0, timer: ReturnType<typeof setTimeout> | undefined
+  const loop = (t: number) => { step(t); timer = setTimeout(() => { raf = requestAnimationFrame(loop) }, toBeat(performance.now(), every())) }
+  raf = requestAnimationFrame(loop)
+  return () => { cancelAnimationFrame(raf); clearTimeout(timer) }
+}

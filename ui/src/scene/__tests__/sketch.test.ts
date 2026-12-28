@@ -59,7 +59,7 @@ function look(data: Partial<SceneData>, still = false, then?: Partial<SceneData>
     const run = (d: Partial<SceneData>, seconds: number) => { s.update({ ...quiet, ...d }); for (let i = 0; i < (still ? 1 : seconds * 30); i++) { drawn.length = 0; s.draw(now += 33) } }
     run(data, 6); if (then) run(then, after)
     for (const d of drawn) { expect(Number.isFinite(d.alpha) && d.alpha >= 0 && d.alpha <= 1 && d.hue.startsWith("--")).toBe(true); out.set(d.hue, Math.max(out.get(d.hue) ?? 0, d.alpha)) }
-    return { much: (hue: string) => out.get(`--${hue}`) ?? 0, drawn: [...drawn] }
+    return { much: (hue: string) => out.get(`--${hue}`) ?? 0, drawn: [...drawn], busy: s.busy }
   } finally { Object.assign(globalThis, { getComputedStyle: old[0], document: old[1], devicePixelRatio: old[2] }) }
 }
 test("a slot at work, a ring and the lookups have their colours, and none of them at rest", () => {
@@ -100,4 +100,9 @@ test("a slot picks its share of each layer, and the last plates stay the SSD's",
   expect(picks(5, 3, 1)).toBe(true)
   expect([held(0), held(1) < PLACES.length]).toEqual([0, true])
   expect(PLACES.at(-1)!.r).toBeGreaterThan(0.9)
+})
+test("it says when it hardly moves, so that it can be drawn less often", () => {
+  expect(look({}).busy).toBe(false); expect(look({ asleep: true }).busy).toBe(false)
+  for (const d of [{ streams: [{ mode: "write", rate: 1 }] }, { index: { done: 0, pace: 1, depth: 1 } }, { waking: true }, { filled: 0.5 }] as Partial<SceneData>[]) expect(look(d).busy).toBe(true)
+  expect(look({ streams: [{ mode: "write", rate: 1 }] }, false, {}, 4).busy).toBe(false)
 })

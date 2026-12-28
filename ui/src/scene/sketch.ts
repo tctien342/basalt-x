@@ -44,7 +44,7 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
   const tiles = spread(TILES, TILES).map((order, i) => ({ order, x: Math.floor(i / 4) + (i % 2 ? 0.25 : -0.25), up: i % 4 < 2, much: 0 }))
   const darts = createDarts(Math.random, still), mouth = [0, 0]
   let bolts: Going[] = [], sparks: Going[] = [], zaps: Going[] = []   // of `zaps` the age in seconds, below 0 while it waits
-  let room = 0, stored = 0, copying = 0, asked = 0, beat = 0, depth = 1, wound = 0, done = 0, clock = 0, trained = 0, full = -1, ready = -1
+  let room = 0, stored = 0, copying = 0, asked = 0, beat = 0, depth = 1, wound = 0, done = 0, clock = 0, trained = 0, full = -1, ready = -1, busy = true
   const theme = () => {
     const css = getComputedStyle(canvas); light = document.documentElement.dataset.theme === "light"
     ink = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)]))
@@ -130,6 +130,8 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
     const shots = darts.darts(), flying: number[] = []
     for (let i = 0; i < shots.length; i += DART) if (shots[i] < FLIGHT + 1) flying.push(i)
     for (const [i, mode] of (["read", "write"] as const).entries()) mouth[i] += (Math.max(0, ...data.streams.map((s) => (s.mode === mode ? 0.55 + 0.45 * s.rate : 0))) - mouth[i]) * toward(2)
+
+    busy = asks || !!data.index || !!t || data.waking || loads || ready >= 0 || trained > 0.02 || darts.show > 0.01 || bolts.length + sparks.length + zaps.length > 0
 
     // ---- from back to front ----
     const gate = (side: number, half: number) => {
@@ -254,5 +256,5 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
     gate(-1, 1); gate(1, 1)
     c.globalAlpha = 1
   }
-  return { draw, theme, update(d: SceneData) { data = d; cells = squares(d.tier, d.heat) } }
+  return { draw, theme, /** Something goes on; else only a stray strand moves. */ get busy() { return busy }, update(d: SceneData) { data = d; cells = squares(d.tier, d.heat) } }
 }

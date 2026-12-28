@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { nextPlace, shape, shifted, write } from "../clock"
+import { nextPlace, PACE, shape, shifted, toBeat, write } from "../clock"
 
 describe("numbers that roll", () => {
   test("a formatted number is taken apart and written back the same", () => {
@@ -32,4 +32,11 @@ describe("a live line", () => {
 test("things that come in together get places in a row, later ones begin anew", () => {
   expect([nextPlace(1e6), nextPlace(1e6 + 5), nextPlace(1e6 + 90)]).toEqual([0, 1, 2])
   expect(nextPlace(1e6 + 900)).toBe(0)
+})
+test("the drawings of a page share their beats: every beat of a slow one is a beat of a fast one too", () => {
+  for (const now of [0, 5, 12345.6, 99999]) {
+    const slow = now + toBeat(now, PACE.rest)
+    expect(toBeat(now, PACE.work)).toBeGreaterThan(0); expect(toBeat(now, PACE.work)).toBeLessThanOrEqual(PACE.work)
+    expect(Math.abs(slow / PACE.work - Math.round(slow / PACE.work))).toBeLessThan(1e-6)
+  }
 })

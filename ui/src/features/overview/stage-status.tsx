@@ -5,7 +5,7 @@ import { cn } from "cn"
 
 import { useCameUp, type Frame } from "@/app/engine"
 import { Outcome, Roll } from "@/components/motion"
-import { run, stop } from "@/components/motion/clock"
+import { PACE, paced } from "@/components/motion/clock"
 import { Status, type Tone } from "@/components/ui/badge"
 import { Panel } from "@/components/ui/panel"
 import { LoadButton } from "@/features/engine/model-panel"
@@ -19,17 +19,15 @@ const TEXT: Record<Tone, string> = { neutral: "text-fg-2", ok: "text-ok", warn: 
 const EDGE: Record<Tone, string> = { neutral: "var(--fg-3)", ok: "var(--ok)", warn: "var(--warn)", err: "var(--err)", ember: "var(--ember)", read: "var(--read)", index: "var(--fg)" }
 
 export function StatusPanel({ frame, show, night, className }: { frame: Frame; show?: Show | null; night?: NightWindow; className?: string }) {
-  const train = show ? trainingNow(show, frame, night) : null, now = train?.alone ? [train] : acts(frame), box = useRef<HTMLCanvasElement>(null), instrument = useRef<ReturnType<typeof createInstrument> | null>(null)
+  const train = show ? trainingNow(show, frame, night) : null, now = train?.alone ? [train] : acts(frame), box = useRef<HTMLCanvasElement>(null), instrument = useRef<ReturnType<typeof createInstrument> | null>(null), busy = useRef(true)
   const still = useMediaQuery("(prefers-reduced-motion: reduce)"), colours = now.map((a) => EDGE[a.tone])
   useEffect(() => {
-    const s = instrument.current = createInstrument(box.current!), key = {}
-    let last = 0
-    if (!still) run(key, (t) => { if (t - last > 30) { last = t; s.draw(t) } return true })
+    const s = instrument.current = createInstrument(box.current!), end = still ? null : paced(() => (busy.current ? PACE.work : PACE.rest), (t) => s.draw(t))
     const themes = new MutationObserver(() => { s.theme(); if (still) s.draw(performance.now(), true) })
     themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
-    return () => { stop(key); themes.disconnect(); instrument.current = null }
+    return () => { end?.(); themes.disconnect(); instrument.current = null }
   }, [still])
-  useEffect(() => { instrument.current?.update(train?.alone ? [] : acts(frame), train); if (still) instrument.current?.draw(performance.now(), true) })   // each reading is a new frame
+  useEffect(() => { busy.current = !!train || now.some((a) => a.tone === "read" || a.tone === "ember" || a.tone === "index"); instrument.current?.update(train?.alone ? [] : acts(frame), train); if (still) instrument.current?.draw(performance.now(), true) })   // each reading is a new frame
   return (
     <Panel title="Now" className={cn("relative", className)} light={colours[0]} signal={[...now, ...(train ? [train] : [])].map((a) => a.word).join()}>
       {/* the light of what goes on comes from above, two colours when it does two things */}

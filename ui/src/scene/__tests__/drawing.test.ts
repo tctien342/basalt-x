@@ -79,7 +79,7 @@ test("the shell of 2-bit copies is drawn once behind the blocks and once before 
     expect(count({ room: 0.9, held: 0.4, used: 3000, layers }, false)).toBeLessThanOrEqual(none + 2)
   } finally { document.createElement = make }
 })
-test("behind a page it is drawn a third as often, unseen not at all, a page that opens is drawn before it goes on, and frames never queue up", () => {
+test("behind a page it is drawn a third as often, at rest half as often, unseen not at all, a page that opens is drawn before it goes on, and frames never queue up", () => {
   let done = "SIGNALED"
   const { gl, drawn } = fakeGl({ getSyncParameter: () => done }), canvas = document.createElement("canvas"), make = document.createElement, was = { raf: globalThis.requestAnimationFrame, stop: globalThis.cancelAnimationFrame, set: globalThis.setTimeout, clear: globalThis.clearTimeout, now: performance.now }
   Object.defineProperties(canvas, { clientWidth: { value: 1200 }, clientHeight: { value: 800 }, getContext: { value: () => gl } })
@@ -92,11 +92,16 @@ test("behind a page it is drawn a third as often, unseen not at all, a page that
   const pass = (ms: number) => { const end = now + ms; let frames = 0; for (;;) { const next = due.filter((d) => d.at <= end).sort((a, b) => a.at - b.at)[0]; if (!next) break; drop(next.id); now = next.at; drawn.length = 0; next.run(); if (drawn.length) frames++ } now = end; return frames }
   try {
     const at = { x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }, scene = createScene(canvas, () => ({ ...at }), false)!
-    scene.update({ tier: Array(576).fill(0), heat: [], streams: [], live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null })
+    const show = (streams: SceneData["streams"]) => scene.update({ tier: Array(576).fill(0), heat: [], streams, live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null })
+    show([{ mode: "write", rate: 1 }])
     expect(pass(1000)).toBeGreaterThan(55)
     at.dim = true
     pass(1000)                                                       // the change itself is drawn in full
     const dim = pass(1000); expect(dim).toBeGreaterThan(16); expect(dim).toBeLessThan(22)
+    show([]); pass(3000)                                             // nobody asks any more
+    const rest = pass(1000); expect(rest).toBeGreaterThan(7); expect(rest).toBeLessThan(12)
+    at.dim = false; pass(200); const calm = pass(1000); expect(calm).toBeGreaterThan(26); expect(calm).toBeLessThan(32)
+    show([{ mode: "write", rate: 1 }]); pass(100); expect(pass(500)).toBeGreaterThan(26)   // and at once in full again
     at.dim = false; at.off = true; pass(300); expect(pass(1000)).toBe(0)
     at.off = false; scene.yield(); expect(pass(150)).toBe(0); expect(pass(200)).toBeGreaterThan(8)
     done = "UNSIGNALED"; pass(100); expect(pass(500)).toBe(0)        // a card that is not done with the last one gets no more

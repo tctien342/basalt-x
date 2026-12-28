@@ -5,7 +5,7 @@ import { cn } from "cn"
 import { Popover } from "radix-ui"
 
 import type { Frame } from "@/app/engine"
-import { run, stop } from "@/components/motion/clock"
+import { PACE, paced } from "@/components/motion/clock"
 import { Button, IconButton } from "@/components/ui/button"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { places, sceneData, type Show } from "@/scene/feed"
@@ -48,15 +48,14 @@ function Parts({ frame, show, live }: { frame: Frame; show: Show | null; live: b
     if (still) for (const [id, a] of arts.current) a.art.draw(performance.now(), now.current.data, !!now.current.on.get(id), true)
   }, [frame, show, live, still])
   useEffect(() => {
-    const all = arts.current, seen = new Set<Element>(), key = {}
+    const all = arts.current, seen = new Set<Element>()
     // only those that are scrolled into view, thirty times a second
     const look = new IntersectionObserver((list) => list.forEach((e) => (e.isIntersecting ? seen.add(e.target) : seen.delete(e.target))))
     for (const a of all.values()) look.observe(a.box)
-    let last = 0
-    if (!still) run(key, (t) => { if (t - last > 30 && now.current) { last = t; for (const [id, a] of all) if (seen.has(a.box)) a.art.draw(t, now.current.data, !!now.current.on.get(id)) } return true })
+    const end = still ? null : paced(() => PACE.work, (t) => { if (now.current) for (const [id, a] of all) if (seen.has(a.box)) a.art.draw(t, now.current.data, !!now.current.on.get(id)) })
     const themes = new MutationObserver(() => { for (const [id, a] of all) { a.art.theme(); if (still && now.current) a.art.draw(performance.now(), now.current.data, !!now.current.on.get(id), true) } })
     themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
-    return () => { stop(key); look.disconnect(); themes.disconnect() }
+    return () => { end?.(); look.disconnect(); themes.disconnect() }
   }, [still])
   return (
     <ul className="stagger min-h-0 flex-1 overflow-y-auto overscroll-contain" onPointerLeave={() => point(null)}>
