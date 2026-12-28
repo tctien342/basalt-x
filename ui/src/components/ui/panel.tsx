@@ -62,7 +62,7 @@ export function ErrorNote({ children, action }: { children: ReactNode; action?: 
   return (
     <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md bg-err/10 px-3 py-2 text-sm text-err">
       <Outcome ok={false} />
-      <span className="min-w-0 flex-1">{children}</span>
+      <span className="min-w-0 flex-1 basis-48">{children}</span>
       {action}
     </div>
   )

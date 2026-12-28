@@ -212,7 +212,7 @@ def page_routes(router, shared):
                 return False
             if router.held:
                 raise ServerStarting(router.held)
-            self._unknown_model(path, name, f"The model '{name}' belongs to {owner}, which is not in use on this server now; {choice.name} is")
+            self._unknown_model(path, name, f"The model '{name}' {'' if name == owner else f'belongs to {owner}, which '}is not in use on this server now; {choice.name} is")
             return True
 
         def _unknown_model(self, path, name, text=None):

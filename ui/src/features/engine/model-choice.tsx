@@ -49,7 +49,7 @@ export function ModelChoicePanel({ live, loading }: { live: boolean; loading: bo
           <li key={m.name} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3 first:pt-1 last:pb-0">
             <div className="min-w-0 flex-1 basis-64">
               <p className="text-lg font-medium break-all">{m.name}</p>
-              <p className="text-sm break-all text-fg-3">{m.file}{m.bytes !== null ? `, ${bytes(m.bytes)}` : m.source ? `, not on the disk, ${bytes(m.source.bytes)} to fetch` : ", the file is not there"}</p>
+              <p className="text-sm break-all text-fg-3">{m.file}, <span className="break-normal">{m.bytes !== null ? bytes(m.bytes) : m.source ? `not on the disk, ${bytes(m.source.bytes)} to fetch` : "the file is not there"}</span></p>
               {m.alias && m.alias !== m.name ? <p className="text-sm break-all text-fg-3">Requests call it {m.alias}</p> : null}
               {m.lacks.length ? <p className="mt-1 text-sm text-fg-2">Not available with it: {m.lacks.join(", ")}</p> : null}
             </div>

@@ -262,7 +262,7 @@ class InAProcess(unittest.TestCase):
         self.assertEqual(self.ask("/v1/chat/completions", {**chat, "model": "whoever"})["model"], "B")      # no request changes the model
         for path in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/completions"):
             code, said = self.refused(path, {**chat, "input": "hi", "prompt": "hi"})
-            self.assertEqual((code, "'A' belongs to A, which is not in use" in said), (404, True), said)
+            self.assertEqual((code, "'A' is not in use on this server now; B is" in said), (404, True), said)
         self.assertEqual(self.refused("/v1/models/A")[0], 404)
         self.change("Broken")
         back = self.until(lambda g: g["model"] == "B" and g["failed"])

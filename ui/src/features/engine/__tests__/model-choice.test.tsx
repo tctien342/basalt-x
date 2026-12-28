@@ -53,8 +53,8 @@ const gone = { name: "Nano", alias: "nano", file: "n.basalt", bytes: null, lacks
 test("a model that is not on the disk is fetched only after a yes that names size and room", async () => {
   state = { ...two, models: [...two.models, gone, { ...gone, name: "Lost", source: null }] }
   await show()
-  expect(screen.getByText("n.basalt, not on the disk, 55.0 GiB to fetch")).toBeTruthy()
-  expect(screen.getByText("n.basalt, the file is not there")).toBeTruthy()
+  expect(screen.getByText("not on the disk, 55.0 GiB to fetch")).toBeTruthy()
+  expect(screen.getByText("the file is not there")).toBeTruthy()
   expect((screen.getAllByRole("button", { name: "Use this model" })[1] as HTMLButtonElement).disabled).toBe(true)
   await click(screen.getByRole("button", { name: "Fetch and use" }))
   expect(sent).toEqual([])
