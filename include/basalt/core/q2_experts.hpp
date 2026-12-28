@@ -96,6 +96,9 @@ public:
     /// may be open.
     void unlink();
     void save() const;
+    /// Any thread: the loader waits this much of the time each of its reads took (percent), so that the SSD runs cooler.
+    void set_rest(int percent) { rest_percent_.store(percent, std::memory_order_relaxed); }
+    int rest_percent() const { return rest_percent_.load(std::memory_order_relaxed); }
 
     /// A row may take a copy of the pick whose better-ranked picks weigh more than this together (the row's picks weigh 1).
     double score = 0.6;
@@ -158,6 +161,7 @@ private:
     double unit_ = 1;
     int64_t windows_ = 0, quiet_ = 0;                          // quiet_: windows since the last want
 
+    std::atomic<int> rest_percent_{0};
     std::thread thread_;
     std::mutex m_;
     std::condition_variable cv_;

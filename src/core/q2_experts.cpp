@@ -627,10 +627,13 @@ void Q2Experts::run(const std::string& path) {
         }
         for (size_t i = 0, n; ok && i < loads.size(); i += n) {   // (a round reads, or it moves copies)
             if (loads[i].from < 0 && !give_way()) return;
+            const auto t0 = std::chrono::steady_clock::now();
             n = loads[i].from >= 0 ? 1 : std::min<size_t>(ExpertReader::kExperts, loads.size() - i);
             if (loads[i].from >= 0) std::memcpy(base_ + (size_t) loads[i].slot * slot_bytes_, base_ + (size_t) loads[i].from * slot_bytes_, slot_bytes_);
             else if ((ok = read_experts(in, &loads[i], (int) n, base_, err))) loading_.fetch_sub(n, std::memory_order_relaxed);
-            if (std::lock_guard<std::mutex> q(m_); quit_) return;
+            std::unique_lock<std::mutex> q(m_);
+            if (const int rest = rest_percent(); rest > 0 && loads[i].from < 0) cv_.wait_for(q, (std::chrono::steady_clock::now() - t0) * rest / 100, [&] { return quit_; });
+            if (quit_) return;
         }
         if (!ok) { fail_ = "reading " + path + ": " + err; state_.store(kFailed, std::memory_order_release); settle_at_rest(); std::lock_guard<std::mutex> l(m_); ended_ = true; moving_ = false; return; }
         state_.store(kDone, std::memory_order_release);

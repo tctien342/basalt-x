@@ -24,6 +24,7 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/platform/cpu.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <memory>
@@ -208,6 +209,15 @@ public:
     void warm_expert(const NativeFmt& f, const uint8_t* blob);
     void warm_start();
     void warm_stop() { idle_stop(); }
+    /// Rest (the setting `cpu-rest`): each batch waits this much of the time the ones before it took, so that the RAM and the
+    /// processors run cooler, and less is read ahead: nothing at all from kWarmEnds on. Outputs do not depend on it. Any thread.
+    static constexpr int kWarmEnds = 25;
+    void set_rest(int percent) { rest_.store((std::max)(0, percent), std::memory_order_relaxed); }
+    int rest() const { return rest_.load(std::memory_order_relaxed); }
+    /// How many of `most` experts may be read ahead at this rest.
+    int warm_most(int most) const { return (most * (kWarmEnds - (std::min)(kWarmEnds, rest())) + kWarmEnds - 1) / kWarmEnds; }
+    /// The time spent resting so far, ms (the thread that runs the batches).
+    double rested_ms() const { return rested_ms_; }
     /// Rows [lo, hi) of `rows` that group g of `groups` takes.
     static void group_rows(int g, int groups, int rows, int& lo, int& hi) {
         lo = (int) ((int64_t) rows * g / groups);
@@ -341,6 +351,11 @@ private:
     std::binary_semaphore batch_gate_{1};
     std::atomic<bool> batch_held_{false};   // a start/finish pair holds the gate
     void run_split_multi_native_locked(const NativeFmt& f, ExpertJobMulti* jobs, int n, const AfterDown* after = nullptr);   // the caller holds the gate
+    /// Before a batch, gate held: the rest due, once it is long enough for a sleep.
+    void take_rest();
+    void owe_rest(double ms) { rest_due_ms_ += ms * rest() / 100.0; }
+    std::atomic<int> rest_{0};
+    double rest_due_ms_ = 0, rested_ms_ = 0;   // under the gate
     int n_ = 0;
     /// Workers with id < active_ take work, the others block in `active_.wait`; written only while every worker is
     /// parked, before the next publish, and notified.

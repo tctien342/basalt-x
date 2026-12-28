@@ -235,8 +235,9 @@ bool Runtime::batch_round() {
         gap_between_ms += std::chrono::duration<double, std::milli>(Clock::now() - round_end_).count();
     struct RoundOut {
         Runtime& rt;
-        ~RoundOut() { rt.round_end_ = Clock::now(); }   // the round ends on the way out, at any return point
-    } const round_out{*this};
+        CardRest rest{rt};
+        ~RoundOut() { rest.step(); rt.round_end_ = Clock::now(); }   // the round ends on the way out, at any return point
+    } round_out{*this};
     const auto failed = [&](const std::string& m) {
         emit_err("%s", m.c_str());
         return false;
