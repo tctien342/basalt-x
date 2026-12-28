@@ -17,25 +17,30 @@ for p in (str(ROOT / "tools"), str(ROOT)):
         sys.path.insert(0, p)
 import ggufq                                                                        # noqa: E402
 from model_file import ModelFile, ModelWriter                                                  # noqa: E402
+from train.dequant import dequantize                                                # noqa: E402
 from train.experts import LIBRARY, Experts                                          # noqa: E402
 
 N, FF, EXPERTS, K = 512, 128, 24, 4
-IQ3_XXS, IQ4_NL, IQ3_S, IQ2_S, IQ4_XS, Q2_0, Q5_0 = 18, 20, 21, 22, 23, 42, 6
-BLOCK = {IQ3_XXS: (256, 98), IQ3_S: (256, 110), IQ2_S: (256, 82), IQ4_XS: (256, 136), IQ4_NL: (32, 18), Q2_0: (64, 18), Q5_0: (32, 22)}
+IQ3_XXS, IQ4_NL, IQ3_S, IQ2_S, IQ4_XS, Q2_0, Q5_0, NVFP4 = 18, 20, 21, 22, 23, 42, 6, 40
+BLOCK = {IQ3_XXS: (256, 98), IQ3_S: (256, 110), IQ2_S: (256, 82), IQ4_XS: (256, 136), IQ4_NL: (32, 18), Q2_0: (64, 18), Q5_0: (32, 22), NVFP4: (64, 36)}
 LAYERS = [(IQ2_S, Q2_0), (IQ2_S, IQ4_NL), (IQ3_XXS, Q2_0), (IQ3_XXS, IQ4_NL), (IQ3_S, Q2_0), (IQ3_S, IQ4_NL), (IQ4_XS, IQ4_NL),
-          (IQ3_XXS, Q5_0), (IQ4_XS, Q5_0)]
+          (IQ3_XXS, Q5_0), (IQ4_XS, Q5_0), (NVFP4, NVFP4)]
 CARDS = [int(c) for c in os.environ.get("BASALT_TRAIN_CARDS", "").split(",") if c]
 
 
 def random_rows(rng, qtype: int, rows: int, cols: int) -> np.ndarray:
     per, size = BLOCK[qtype]
     b = rng.integers(0, 256, (rows, cols // per, size), dtype=np.uint8)
+    if qtype == NVFP4:
+        return b.reshape(rows, -1)
     scale = {IQ3_S: 2e-4, IQ4_XS: 2e-5, IQ4_NL: 4e-4, Q2_0: 3e-2}.get(qtype, 8e-4)   # weights of a few hundredths
     b[..., :2] = (rng.uniform(0.5, 1.5, (rows, cols // per)) * scale).astype("<f2")[..., None].view(np.uint8)
     return b.reshape(rows, -1)
 
 
-def dequantized(qtype: int, blocks: np.ndarray, cols: int) -> np.ndarray:
+def dequantized(qtype: int, blocks: np.ndarray, cols: int, factor=np.float32(1)) -> np.ndarray:
+    if qtype == NVFP4:                                                               # test_dequant.py holds it to the format's description
+        return (dequantize(torch.from_numpy(blocks).reshape(-1), NVFP4, (blocks.size // 36 * 64 // cols, cols)).numpy() * factor).astype(np.float64)
     if qtype != Q2_0:
         return ggufq.dequantize(blocks, ggufq.GGMLQuantizationType(qtype)).reshape(-1, cols).astype(np.float64)
     b = blocks.reshape(-1, 18)
@@ -50,9 +55,11 @@ def write_pack(path: str, rng) -> list:
         rows, size = [], 0
         for _ in range(EXPERTS):
             a, b = random_rows(rng, gu, 2 * FF, N), random_rows(rng, dn, N, FF)
-            rows.append((dequantized(gu, a, N), dequantized(dn, b, FF)))
-            blobs += [a.tobytes(), b.tobytes()]
-            size = a.size + b.size
+            f = (rng.uniform(1, 3, 4) * 1e-5).astype("<f4") if gu == NVFP4 else np.empty(0, "<f4")       # the factors of gate, up, down
+            gate_up = [dequantized(gu, m, N, *f[i:i + 1]) for i, m in enumerate(np.split(a, 2))]
+            rows.append((np.concatenate(gate_up), dequantized(dn, b, FF, *f[2:3])))
+            blobs += [a.tobytes(), b.tobytes(), f.tobytes()]
+            size = a.size + b.size + f.nbytes
         lines.append(f"{layer} {gu} {dn} {off} {size}")
         weights.append(rows)
         off += EXPERTS * size
@@ -128,7 +135,21 @@ class ExpertsTest(unittest.TestCase):
         for layer, experts in enumerate(self.weights):
             for expert in (0, EXPERTS - 1):
                 for got, want in zip(e.weights(layer, expert), experts[expert]):
-                    np.testing.assert_allclose(got, want, rtol=3e-7, atol=0)
+                    np.testing.assert_allclose(got, want, rtol=0 if LAYERS[layer][0] == NVFP4 else 3e-7, atol=0)
+
+    def test_nvfp4_beside_another_type_or_without_its_factors_is_refused(self):
+        size = 3 * N * FF // 64 * 36
+        for line, why in ((f"0 {NVFP4} {Q2_0} 0 {size}", "types 40 / 42 are not supported"), (f"0 {Q2_0} {NVFP4} 0 {size}", "types 42 / 40 are not supported"),
+                          (f"0 {NVFP4} {NVFP4} 0 {size}", "size does not match")):
+            path = str(Path(self.dir.name) / "bad.basalt")
+            w = ModelWriter(path)
+            w.add_bytes("experts", bytes(EXPERTS * size))
+            w.add_bytes("experts.layout", f"# experts v6: x\n{line}\n".encode())
+            kv = {"general.architecture": "toy", "toy.expert_count": EXPERTS, "toy.embedding_length": N, "toy.expert_feed_forward_length": FF}
+            w.add_bytes("meta", json.dumps({"format": "basalt", "version": 3, "gguf_kv": kv, "tensors": {}}).encode())
+            w.close()
+            with self.subTest(line), self.assertRaisesRegex(RuntimeError, why):
+                Experts(path, threads=1)
 
     def test_reference_gradients_are_the_finite_differences(self):
         ids, w, x, g = self.call(3)
@@ -270,7 +291,8 @@ class ExpertsTest(unittest.TestCase):
     def test_placement(self):
         e = Experts(self.path, threads=1)
         order = np.array([(layer, x) for x in range(EXPERTS) for layer in range(e.n_layers)])
-        budgets = [10 * e.layers[0][2], 5 * e.layers[0][2]]
+        whole = sum(layer[2] for layer in e.layers)            # one expert of every layer
+        budgets = [whole, whole // 2]
         home = e.place(budgets, order)
         for card, budget in enumerate(budgets):
             used = sum(e.layers[layer][2] * int((home[layer] == card).sum()) for layer in range(e.n_layers))

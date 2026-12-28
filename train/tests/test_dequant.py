@@ -20,6 +20,21 @@ def test_format(name):
     np.testing.assert_allclose(got, want, rtol=3e-7, atol=0)
 
 
+def test_nvfp4():
+    """Against the format's description: E2M1 codes, a UE4M3 scale for each 16; the top bit of a scale is ignored and NaN is 0, as in ggml."""
+    raw = np.random.default_rng(3).integers(0, 256, (300, 36), dtype=np.uint8)
+    raw[:64, :4] = np.arange(256).reshape(64, 4)                      # every scale code
+    e2m1 = [(m / 2 if e == 0 else 2.0 ** (e - 1) * (1 + m / 2)) * (-1) ** s for s in (0, 1) for e in range(4) for m in (0, 1)]
+    want = np.empty((300, 64), np.float32)
+    for i, b in enumerate(raw):
+        for j in range(64):
+            x, byte = int(b[j // 16]) & 0x7F, int(b[4 + j // 16 * 8 + j % 8])
+            e, m = x >> 3, x & 7
+            scale = 0.0 if x == 0x7F else m * 2.0 ** -9 if e == 0 else 2.0 ** (e - 7) * (1 + m / 8)
+            want[i, j] = scale * e2m1[byte >> 4 if j % 16 >= 8 else byte & 15]
+    np.testing.assert_array_equal(D.dequantize(torch.from_numpy(raw).reshape(-1), D.NVFP4, want.shape).numpy(), want)
+
+
 def test_q2_0():
     import sys
     sys.path.insert(0, str(ROOT / "tools" / "convert"))

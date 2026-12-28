@@ -41,15 +41,16 @@ void ck(cublasStatus_t s, const char* what) {
 }
 
 // ---------------------------------------------------------------- kernels
-// superblock i (256 values) of expert q: the gate/up matrix, then the down matrix
+// superblock i (256 values) of expert q: the gate/up matrix, then the down matrix; tail_off: of the blob's FP32 factors {gate, up, down}, 0: none
 __global__ void __launch_bounds__(128) dequant_kernel(const uint8_t* const* __restrict__ blob, int gu_type, int d_type, int64_t down_off,
-                                                      int64_t n_gu, int64_t n_down, int experts, __half* __restrict__ out) {
+                                                      int64_t tail_off, int64_t n_gu, int64_t n_down, int experts, __half* __restrict__ out) {
     const int64_t i = (int64_t) blockIdx.x * 4 + (threadIdx.x >> 5);
     const int64_t per = n_gu + n_down, q = i / per, s = i % per;
     if (q >= experts) return;
     __half* o = out + (q * per + s) * 256;
-    if (s < n_gu) kernels::dq_dispatch<__half>(gu_type, blob[q], s, o, threadIdx.x & 31);
-    else kernels::dq_dispatch<__half>(d_type, blob[q] + down_off, s - n_gu, o, threadIdx.x & 31);
+    const float f = tail_off != 0 ? ((const float*) (blob[q] + tail_off))[s < n_gu / 2 ? 0 : s < n_gu ? 1 : 2] : 1.0f;
+    if (s < n_gu) kernels::dq_dispatch<__half>(gu_type, blob[q], s, o, threadIdx.x & 31, f);
+    else kernels::dq_dispatch<__half>(d_type, blob[q] + down_off, s - n_gu, o, threadIdx.x & 31, f);
 }
 
 __device__ __forceinline__ float block_max(float v, float* shared) {
@@ -699,7 +700,7 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts, const std:
             const float* w = (const float*) (m.meta + o_w + b.row0);
             const int64_t n_gu = 2 * F * N / 256, n_down = F * N / 256, experts_n = (int64_t) b.pieces.size();
             dequant_kernel<<<(unsigned) ((experts_n * (n_gu + n_down) + 3) / 4), 128, 0, m.cs>>>(
-                (const uint8_t* const*) (m.meta + o_ptr + 2 * bi * kGroup), f.gu_type, f.d_type, (int64_t) f.down_off, n_gu, n_down,
+                (const uint8_t* const*) (m.meta + o_ptr + 2 * bi * kGroup), f.gu_type, f.d_type, (int64_t) f.down_off, (int64_t) f.tail_off, n_gu, n_down,
                 (int) experts_n, m.w);
             gather_kernel<<<(unsigned) b.rows, 128, 0, m.cs>>>((const uint4*) m.in[X], tok, (int) (N / 8), (uint4*) m.rx);
             if (c.backward) gather_kernel<<<(unsigned) b.rows, 128, 0, m.cs>>>((const uint4*) m.in[G], tok, (int) (N / 8), (uint4*) m.rg);

@@ -1,7 +1,23 @@
 """Reading a part of a file ahead into the page cache. No pack, no GPU."""
 import os
+from types import SimpleNamespace
+
+import pytest
 
 from train import pack
+
+
+def test_the_expert_layout():
+    def read(*lines):
+        file = SimpleNamespace(read=lambda name: "\n".join(lines).encode())
+        return pack.Pack._expert_layout(SimpleNamespace(file=file, cfg=SimpleNamespace(n_ff=64, n_embd=256)))
+    size = 3 * 64 * 256 // 64 * 36
+    assert read("# experts v6: x", f"0 40 40 0 {size + 16}") == {0: (40, 40, 0, size + 16)}
+    assert read("# experts v5: x", "0 42 42 0 13824") == {0: (42, 42, 0, 13824)}
+    for bad, why in ((("# experts v6: x", f"0 40 40 0 {size}"), "its types make"), (("# experts v6: x", "0 40 42 0 13840"), "NVFP4 beside"),
+                     (("# experts v7: x", f"0 40 40 0 {size + 16} 40"), "versions 5 and 6")):
+        with pytest.raises(ValueError, match=why):
+            read(*bad)
 
 
 def test_warm_reads_the_part_and_leaves_ram(tmp_path, monkeypatch):

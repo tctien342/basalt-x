@@ -16,7 +16,7 @@ import torch
 import model_file
 from serve.engine.lora import Geometry, gdn_index
 from serve.engine.ple_pack_file import table_identity
-from train.dequant import dequantize, row_bytes
+from train.dequant import NVFP4, dequantize, row_bytes
 
 
 @dataclass(frozen=True)
@@ -89,6 +89,7 @@ _REORDERED = {"attn_qkv.weight": (0, True, True), "attn_gate.weight": (0, False,
               "ssm_a": (0, False, False), "ssm_dt.bias": (0, False, False)}
 
 
+EXPERT_TAIL = 16                            # an NVFP4 expert ends in FP32 {gate, up, down, 0}: the factors of its matrices
 PLE_READERS = 32                            # threads that read n-gram rows: each is a page of its own on the disk
 
 
@@ -182,20 +183,22 @@ class Pack:
     def _expert_layout(self) -> dict[int, tuple[int, int, int, int]]:
         """layer -> (gate/up type, down type, offset in the `experts` section, bytes of one expert)."""
         lines = self.file.read("experts.layout").decode().splitlines()
-        if not lines[0].startswith("# experts v5:"):
-            raise ValueError(f"experts.layout: {lines[0][:40]!r}: the trainer reads version 5 (one type for gate and up)")
+        if not lines[0].startswith(("# experts v5:", "# experts v6:")):
+            raise ValueError(f"experts.layout: {lines[0][:40]!r}: the trainer reads versions 5 and 6 (one type for gate and up)")
         out = {}
         for line in lines[1:]:
             layer, gu, down, off, size = (int(x) for x in line.split())
             c = self.cfg
-            want = 2 * c.n_ff * row_bytes(gu, c.n_embd) + c.n_embd * row_bytes(down, c.n_ff)
+            if (gu == NVFP4) != (down == NVFP4):
+                raise ValueError(f"experts.layout: layer {layer}: NVFP4 beside type {down if gu == NVFP4 else gu} is not supported")
+            want = 2 * c.n_ff * row_bytes(gu, c.n_embd) + c.n_embd * row_bytes(down, c.n_ff) + (EXPERT_TAIL if gu == NVFP4 else 0)
             if size != want:
                 raise ValueError(f"experts.layout: layer {layer}: {size} bytes an expert, its types make {want}")
             out[layer] = (gu, down, off, size)
         return out
 
     def expert_blobs(self, layer: int) -> np.ndarray:
-        """[experts, bytes]: a layer's experts as stored, each gate rows | up rows | down rows (a view of the mmap)."""
+        """[experts, bytes]: a layer's experts as stored, each gate rows | up rows | down rows, NVFP4 with the factors behind them (a view of the mmap)."""
         _, _, off, size = self.expert_layout[layer]
         return self.section("experts")[off:off + size * self.cfg.n_expert].reshape(self.cfg.n_expert, size)
 

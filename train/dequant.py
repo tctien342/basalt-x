@@ -12,8 +12,8 @@ import torch
 import ggufq
 
 QTYPE = ggufq.GGMLQuantizationType
-Q2_0 = 42                                   # Basalt's own id (tools/gguf_reader.py): not in ggufq
-BLOCK = {**{int(k): v for k, v in ggufq.GGML_QUANT_SIZES.items()}, Q2_0: (64, 18)}   # type id: (values, bytes) of a block
+Q2_0, NVFP4 = 42, 40                        # Basalt's own ids (tools/gguf_reader.py): not in ggufq
+BLOCK = {**{int(k): v for k, v in ggufq.GGML_QUANT_SIZES.items()}, Q2_0: (64, 18), NVFP4: (64, 36)}   # type id: (values, bytes) of a block
 
 
 @functools.lru_cache(maxsize=None)
@@ -95,6 +95,23 @@ def _q2_0(b):
     return _half(b[:, :2]) * (q.reshape(-1, 64).float() - 1)
 
 
+@functools.lru_cache(maxsize=None)
+def _fp4(device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """The values of the 16 E2M1 codes, and of the 256 scale codes: UE4M3, the top bit ignored and NaN as 0 (ggml's reading)."""
+    code = torch.tensor([0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6])
+    x = torch.arange(128)
+    scale = torch.ldexp(torch.where(x < 8, x, 8 + x % 8).float(), (x // 8).clamp_min(1) - 10)
+    scale[127] = 0
+    return code.to(device), scale.repeat(2).to(device)
+
+
+def _nvfp4(b):
+    """Without the matrix's FP32 factor, which lies behind an expert (`Pack.expert_layout`)."""
+    code, scale = _fp4(b.device)
+    q = _nibbles(b[:, 4:].view(-1, 4, 8)).transpose(2, 3).reshape(-1, 4, 16)
+    return scale[b[:, :4].int()][..., None] * code[q.int()]
+
+
 def _iq4_nl(b):
     return _half(b[:, :2]) * _nl(b.device)[_nibbles(b[:, 2:]).transpose(1, 2).reshape(-1, 32).int()]
 
@@ -133,7 +150,7 @@ def _iq3_s(b):
     return sc[..., None] * (v * _signs(b.device)[b[:, 74:106].int()].view(n, 8, 32))
 
 
-_OF = {int(QTYPE.Q4_K): _q4_k, int(QTYPE.Q5_K): _q5_k, int(QTYPE.Q6_K): _q6_k, int(QTYPE.Q8_0): _q8_0, int(QTYPE.Q5_0): _q5_0, Q2_0: _q2_0,
+_OF = {int(QTYPE.Q4_K): _q4_k, int(QTYPE.Q5_K): _q5_k, int(QTYPE.Q6_K): _q6_k, int(QTYPE.Q8_0): _q8_0, int(QTYPE.Q5_0): _q5_0, Q2_0: _q2_0, NVFP4: _nvfp4,
        int(QTYPE.IQ4_NL): _iq4_nl, int(QTYPE.IQ4_XS): _iq4_xs, int(QTYPE.IQ2_S): _iq2_s,
        int(QTYPE.IQ3_XXS): _iq3_xxs, int(QTYPE.IQ3_S): _iq3_s}
 CHUNK = 1 << 17                             # blocks per step: a step's temporaries stay small beside its result

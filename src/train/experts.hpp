@@ -6,6 +6,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -15,11 +16,19 @@
 
 namespace basalt::train {
 
-/// One layer's experts: [gate rows | up rows | down rows] as GGUF blocks, `bytes` apart from `offset` of the file.
+/// One layer's experts: [gate rows | up rows | down rows] as GGUF blocks, `bytes` apart from `offset` of the file. An NVFP4 expert ends in
+/// FP32 {gate, up, down, 0}: what each matrix's blocks are to be multiplied by.
 struct LayerFormat {
     int gu_type = 0, d_type = 0;
     uint64_t offset = 0, bytes = 0;
     size_t gu_row = 0, d_row = 0, down_off = 0;
+    size_t tail_off = 0;                 ///< of those factors in the blob, 0: the format has none
+    /// The factor of matrix m (0 gate, 1 up, 2 down) of an expert.
+    float scale(const uint8_t* blob, int m) const {
+        float s = 1.0f;
+        if (tail_off != 0) std::memcpy(&s, blob + tail_off + 4 * m, 4);
+        return s;
+    }
 };
 
 class ThreadPool;
@@ -114,8 +123,8 @@ void rows_by_token(const int32_t* token, int64_t rows, int64_t T, std::vector<in
 
 // ---- experts_cpu.cpp
 bool cpu_supported(int gu_type, int d_type);
-/// w rows [r0, r0 + rows) x columns [c0, c0 + cols) of a matrix of GGUF rows, as FP32 (c0 and cols multiples of the block size).
-void dequant_tile(int type, const uint8_t* w, size_t row_bytes, int64_t r0, int64_t rows, int64_t c0, int64_t cols, float* out);
+/// w rows [r0, r0 + rows) x columns [c0, c0 + cols) of a matrix of GGUF rows, times `scale`, as FP32 (c0 and cols multiples of the block size).
+void dequant_tile(int type, const uint8_t* w, size_t row_bytes, int64_t r0, int64_t rows, int64_t c0, int64_t cols, float scale, float* out);
 /// Runs `experts` of the call.  Forward: adds the weighted outputs to out [T][n_embd].  Backward: adds the gradients to out, writes c.g_w.
 /// The bits do not depend on the number of threads.
 void cpu_run(const Pack& pack, const Call& c, const std::vector<ExpertRows>& experts, const RowView& x, const RowView& g_y, float* out,

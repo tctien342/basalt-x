@@ -17,8 +17,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from train.dequant import dequantize, row_bytes
-from train.pack import Pack
+from train.dequant import NVFP4, dequantize, row_bytes
+from train.pack import EXPERT_TAIL, Pack
 
 
 def together(call, *lists) -> list[tuple]:
@@ -86,9 +86,13 @@ class TorchExperts:
             blobs = torch.from_numpy(self.pack.expert_blobs(layer)[[es[i] for i in away]])
             raw[torch.tensor(away, device=device)] = blobs.to(device)
         n = c.n_ff * row_bytes(gu, c.n_embd)
-        gate = dequantize(raw[:, :2 * n].contiguous().view(-1), gu, (len(es), 2, c.n_ff, c.n_embd), self.dtype)
-        dn = dequantize(raw[:, 2 * n:].contiguous().view(-1), down, (len(es), c.n_embd, c.n_ff), self.dtype)
-        return gate[:, 0], gate[:, 1], dn
+        end = size - (EXPERT_TAIL if gu == NVFP4 else 0)
+        gate = dequantize(raw[:, :2 * n].contiguous().view(-1), gu, (len(es), 2, c.n_ff, c.n_embd))
+        dn = dequantize(raw[:, 2 * n:end].contiguous().view(-1), down, (len(es), c.n_embd, c.n_ff))
+        if end < size:
+            f = raw[:, end:].contiguous().view(torch.float32)
+            gate, dn = gate.mul_(f[:, :2, None, None]), dn.mul_(f[:, 2, None, None])
+        return gate[:, 0].to(self.dtype), gate[:, 1].to(self.dtype), dn.to(self.dtype)
 
     def _groups(self, ids: torch.Tensor):
         """Runs of experts with about as many rows each: (experts, positions [m, most rows] in the flat ids, mask of real ones)."""

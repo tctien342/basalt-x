@@ -30,7 +30,9 @@ The cards take the streamed experts in turns, whatever their speeds: a deal by m
 tip some tokens' choice of experts, so two runs of one job had gradients 0.25 to 0.5 apart. The resident experts still count: with others
 (`attach`'s `home`, chosen by the free card memory) the last bits differ.
 
-Supported: packs with one gate/up type and one down type a layer (`experts.layout` v5 to v7), IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, Q5_0, Q2_0.
+Supported: packs with one gate/up type and one down type a layer (`experts.layout` v5 to v7), IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, Q5_0, Q2_0, and
+NVFP4 for all three matrices. An NVFP4 expert ends in FP32 `{gate, up, down, 0}`: each matrix is its blocks times its factor, one multiplication after
+the blocks' own values, which are exact in FP32 (`LayerFormat::scale`). A layer with NVFP4 beside another type is refused.
 
 Build: `-DBASALT_TRAIN=ON`, target `basalt_train`, output `bin/libbasalt_train.so`. Test: `python -m unittest train.tests.test_experts` and `pytest train/tests/test_streams.py` in the
 trainer's venv; `BASALT_TRAIN_CARDS=0,1` adds the cards (never beside a running engine).
