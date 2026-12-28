@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
-import { IconArrowLeft, IconKeyboard } from "@tabler/icons-react"
+import { IconArrowLeft, IconBulb, IconKeyboard } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Popover } from "radix-ui"
 
@@ -18,13 +18,12 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { FirstRequest, neverAsked } from "@/features/overview/first"
-import { ledSays } from "@/features/thinking/domain"
 import { aliasName, duration, fixed, int, isNum, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { Spans } from "./Journey"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, lossyMode, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
+import { copyable, copyText, counts, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, lossyMode, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 
 /** Rows asked for at first, and more at each "Show older"; the server sends 1,000 at most. */
@@ -224,7 +223,7 @@ const Item = memo(function Item({ on, search, wide, ...row }: RowProps & { on: b
 function Row({ r, base, slot, ended, started, now }: RowProps) {
   const state = rowState(r, slot, ended), c = counts(r), live = isLive(r)
   const out = live ? slot?.generated : c.out, rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
-  const name = aliasName(r.model, base), title = r.background ? r.task || "The engine's own work" : r.asked
+  const led = ledOf(r, slot, ended), name = aliasName(r.model, base), title = r.background ? r.task || "The engine's own work" : r.asked
   const facts = [
     title ? name : "",
     duration(took(r, now)),
@@ -232,7 +231,6 @@ function Row({ r, base, slot, ended, started, now }: RowProps) {
     out ? `${int(out)} tokens` : "",
     isNum(rate) ? `${fixed(rate, 0)} tok/s` : "",
     lossyMode(slot, ended),
-    r.thinking_template?.phases ? ledSays(r.thinking_template) : "",
     r.state === "error" && r.http_status ? `HTTP ${r.http_status}` : "",
   ].filter(Boolean)
   return (
@@ -244,6 +242,7 @@ function Row({ r, base, slot, ended, started, now }: RowProps) {
       <span className="num flex flex-wrap items-center gap-x-3 text-sm text-fg-3">
         <State {...state} />
         <KindBadge kind={kindOf(r)} />
+        {led ? <span className="inline-flex min-w-0 items-center gap-1 text-fg-2"><IconBulb aria-hidden="true" className="size-3.5 shrink-0" /><span className="sr-only">Thinking template: </span><span className="truncate">{ledShort(led)}</span></span> : null}
         {facts.map((f) => <span key={f}>{f}</span>)}
       </span>
       {live && r.tail ? <span className="block truncate text-sm text-fg-2 [direction:rtl]"><bdi>{r.tail}</bdi></span> : null}

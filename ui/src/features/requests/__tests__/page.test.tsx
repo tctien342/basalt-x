@@ -123,12 +123,13 @@ it("with a log on the server: its counts, its filters, older ones on demand, and
 
 it("says which template led the thinking, with the tokens of each phase", async () => {
   const kept = records, led = { name: "fix-bug", phases: [{ text: "Symptom:", budget: 70, tokens: 83 }, { text: "The fix:", budget: 300, tokens: 210 }], inserts: 1, defers: 2, self: 0, capped: false, thinking_tokens: 293, answer_tokens: 40 }
-  records = [rec("t1", { reasoning: "so it is", thinking_template: led })]
+  records = [rec("t1", { reasoning: "so it is", engine: { thinking_template: led } })]
   const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/t1"] })
   render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
   await settle(); await settle()
-  expect(await screen.findByText("led by fix-bug", undefined, { timeout: 4000 })).toBeTruthy()
-  expect((await screen.findByRole("link", { name: "fix-bug" })).getAttribute("href")).toBe("/thinking/fix-bug")
+  // in the list, in the summary and over the thinking
+  await waitFor(() => expect(screen.getAllByText("fix-bug")).toHaveLength(3), { timeout: 4000 })
+  expect(screen.getAllByRole("link", { name: "fix-bug" }).map((a) => a.getAttribute("href"))).toEqual(["/thinking/fix-bug", "/thinking/fix-bug"])
   expect(screen.getByText("1 heading put in, put off twice")).toBeTruthy()
   expect(screen.getByText("83").parentElement!.textContent).toBe("83 of 70")
   records = kept
@@ -137,23 +138,41 @@ it("says which template led the thinking, with the tokens of each phase", async 
 it("says which template was picked by itself and how sure that was, or why none was", async () => {
   const kept = records, led = { phases: [{ text: "Symptom:", budget: 70, tokens: 83 }], inserts: 0, defers: 0, self: 0, capped: false, thinking_tokens: 83, answer_tokens: 40 }
   const picked = { from: ["fix-bug", "chat"], name: "fix-bug", p: 0.873, probabilities: { "fix-bug": 0.873, chat: 0.1, free: 0.027 }, ms: 481.4, model: "base", why: null }
-  records = [rec("p1", { reasoning: "so it is", thinking_template: { ...led, name: "fix-bug", picked } }),
-    rec("p2", { reasoning: "so it is", thinking_template: { ...led, name: null, phases: [], picked: { ...picked, name: null, p: 0.5, why: "unsure" } } })]
+  records = [rec("p1", { reasoning: "so it is", engine: { thinking_template: { ...led, name: "fix-bug", picked } } }),
+    rec("p2", { reasoning: "so it is", engine: { thinking_template: { ...led, name: null, phases: [], picked: { ...picked, name: null, p: 0.5, why: "unsure" } } } })]
   const at = async (id: string) => {
     const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: [`/requests/${id}`] })
     render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
     await settle(); await settle()
   }
   await at("p1")
-  expect(await screen.findByText("picked fix-bug by itself (0.87)", undefined, { timeout: 4000 })).toBeTruthy()
-  expect(screen.getByText("picked none")).toBeTruthy()
-  expect((await screen.findByRole("link", { name: "fix-bug" })).parentElement!.textContent).toBe("Picked by itself: the template fix-bug")
+  expect(await screen.findByText("picked by itself, 87% sure", undefined, { timeout: 4000 })).toBeTruthy()
+  expect(screen.getByText("no template picked")).toBeTruthy()
+  expect(screen.getAllByRole("link", { name: "fix-bug" })[1]!.parentElement!.textContent).toBe("Picked by itself: the template fix-bug")
   expect(screen.getByText("the decision took 481 ms, by base")).toBeTruthy()
   cleanup()
   await at("p2")
   expect(await screen.findByText("Picked none: not sure enough, the likeliest had 0.50", undefined, { timeout: 4000 })).toBeTruthy()
   expect(screen.getByText("No template").parentElement!.textContent).toBe("No template0.03")
   cleanup(); records = kept
+})
+
+it("says of a running request which template leads it and the phase it is in, from its slot", async () => {
+  const kept = records, started = Date.now() / 1000 - 5
+  const led = { name: "dev-build", phases: [{ text: "Goal:", budget: 70, tokens: 83 }, { text: "Plan:", budget: 300, tokens: 21 }], inserts: 1, defers: 0, self: 0, capped: false, thinking_tokens: 104, answer_tokens: 0, pending: false, phase: 1 }
+  const run = (id: string) => rec(id, { state: "generating", wallclock_s: null, started_at: started, output: "", reasoning: "so it is" })
+  const slot = (id: string, thinking_template: unknown) => ({ id: 0, state: "decoding", is_processing: true, model: `model-${id}`, path: "/v1/chat/completions", started, generated: 104, thinking_template })
+  records = [run("a"), run("b"), run("c")]
+  frame = { engine: { model: "base" }, live: {}, requests: [], totals: { requests: 3 }, slots: [slot("a", led), slot("b", { ...led, name: null, phases: [], pending: true, phase: null }), slot("c", null)] }
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/a"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  expect(await screen.findByText("dev-build, 2 of 2", undefined, { timeout: 4000 })).toBeTruthy()
+  expect(screen.getByText("picking a template")).toBeTruthy()
+  // rows of the list before may still be on their way out
+  await waitFor(() => expect(screen.getAllByText("Thinking template:", { exact: false })).toHaveLength(2))
+  expect(await screen.findByText("phase 2 of 2, Plan")).toBeTruthy()
+  expect(screen.getAllByRole("link", { name: "dev-build" })).toHaveLength(2)
+  cleanup(); records = kept; frame = null
 })
 
 it("shows what the model looked up in its knowledge as questions and passages, not as text of its thinking", async () => {

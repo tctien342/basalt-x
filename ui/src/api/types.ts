@@ -299,6 +299,8 @@ export interface SlotRow {
   experts?: SlotExperts | null
   /** The LoRA adapters it runs with. */
   loras?: string[] | null
+  /** What leads the thinking of the request that runs in it (`Led` in features/thinking/domain.ts). Absent from older servers. */
+  thinking_template?: unknown
   id?: number
   n_ctx?: number
   is_processing?: boolean

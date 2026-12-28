@@ -7,7 +7,7 @@ export interface Stats { replies: number; inserts: number; defers: number; cappe
 export interface Row extends Template { updated: number; used_by: string[]; stats?: Stats }
 export interface ThinkData { templates: Row[]; broken?: { file: string; why: string }[]; /** The sentence before thinking is closed at the limit. */ handover?: string; supported?: boolean }
 /** What the server says of a reply that a template led: at its end, and in the Requests log. */
-export interface Led { name?: string | null; /** Only when the engine was to pick one of several. */ picked?: Picked; phases: { text: string; budget: number; tokens: number }[]; inserts: number; defers: number; self: number; capped: boolean; thinking_tokens: number; answer_tokens: number }
+export interface Led { /** Of a reply under way: it is still being picked, and the phase it is in. */ pending?: boolean; phase?: number | null; name?: string | null; /** Only when the engine was to pick one of several. */ picked?: Picked; phases: { text: string; budget: number; tokens: number }[]; inserts: number; defers: number; self: number; capped: boolean; thinking_tokens: number; answer_tokens: number }
 
 /** What the decision model chose; `name` null: none, and `why`. In `probabilities` the option "no template" is "free". */
 export interface Picked { from?: string[]; name: string | null; p?: number | null; probabilities?: Record<string, number>; ms?: number | null; model?: string | null; why?: string | null; /** What the likeliest one must reach. */ sure?: number }
@@ -138,7 +138,6 @@ export const times = (n: number): string => (n === 1 ? "once" : n === 2 ? "twice
 /** What a reply in the Requests log was led by. */
 export const ledName = (l: Led): string => (l.name && l.name !== "draft" ? l.name : "an unsaved draft")
 const p2 = (p?: number | null) => (isNum(p) ? p.toFixed(2) : "")
-export const ledSays = (l: Led): string => (!l.picked ? `led by ${ledName(l)}` : l.name ? `picked ${l.name} by itself${isNum(l.picked.p) ? ` (${p2(l.picked.p)})` : ""}` : "picked none")
 /** Why none was picked, as the end of a sentence. */
 export function whyNone(p: Picked): string {
   switch (p.why) {

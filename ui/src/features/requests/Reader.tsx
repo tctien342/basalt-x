@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link } from "react-router"
-import { IconArrowDown, IconChevronRight, IconCopy } from "@tabler/icons-react"
+import { IconArrowDown, IconBulb, IconChevronRight, IconCopy } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import type { MetricsRequest, SlotRow } from "@/api/types"
@@ -17,7 +17,7 @@ import { Odds } from "@/features/thinking/Odds"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { Journey } from "./Journey"
-import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ran, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
+import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ledOf, ran, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
@@ -49,7 +49,7 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
         {!roomy && actions ? <div className="flex px-2 pt-2">{actions}</div> : null}
         {/* the end of the text must not lie under the round chat button */}
         <Swap id={view} order={VIEWS.indexOf(view)} className="px-4 pt-3 pb-20">
-          {view === "conversation" && kindOf(d) === "decision" ? <Decision d={d} /> : view === "conversation" ? <Transcript d={d} writing={slot?.state === "decoding"} /> : view === "tools" ? <Tools d={d} /> : <Raw d={d} view={view} />}
+          {view === "conversation" && kindOf(d) === "decision" ? <Decision d={d} /> : view === "conversation" ? <Transcript d={d} led={ledOf(d, slot, ended)} writing={slot?.state === "decoding"} /> : view === "tools" ? <Tools d={d} /> : <Raw d={d} view={view} />}
         </Swap>
       </Follow>
     </article>
@@ -86,7 +86,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
   const cached = c.prompt !== null ? c.cached : slot?.reused ?? null
   const rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
   const written = live ? (slot?.generated || null) : c.out
-  const first = d.first_token_s ?? null, decides = kindOf(d) === "decision"
+  const led = ledOf(d, slot, ended), first = d.first_token_s ?? null, decides = kindOf(d) === "decision"
   return (
     <div className="@container px-4 pt-3 pb-3.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -115,6 +115,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
             </>}
             <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} note={first !== null ? `first token after ${duration(first)}` : undefined} />
           </dl>
+          {led ? <LedLine led={led} /> : null}
           {ran(ended).length ? <p className="num mt-2.5 flex flex-wrap gap-x-4 text-sm text-fg-3">{ran(ended).map((f) => <span key={f}>{f}</span>)}</p> : null}
         </>
       )}
@@ -191,13 +192,28 @@ function Thinking({ text, note }: { text: string; note: string }) {
   )
 }
 
+const TemplateLink = ({ led }: { led: Led }) => (led.name && led.name !== "draft" ? <Link to={`/thinking/${encodeURIComponent(led.name)}`} className="rounded-sm underline underline-offset-3">{led.name}</Link> : <>{ledName(led)}</>)
+
+/** Which template leads the thinking, where it is seen at once; the conversation has its phases. */
+function LedLine({ led }: { led: Led }) {
+  const { picked, phase } = led, none = !!picked && !led.name
+  const facts = [picked && !none ? `picked by itself${isNum(picked.p) ? `, ${percent(picked.p, 1)} sure` : ""}` : "", none ? whyNone(picked) : "", isNum(phase) ? `phase ${phase + 1} of ${led.phases.length}, ${led.phases[phase]?.text.replace(/[:.]$/, "")}` : ""].filter(Boolean)
+  return (
+    <p className="mt-2.5 flex flex-wrap items-center gap-x-1.5 text-sm">
+      <IconBulb aria-hidden="true" className="size-4 text-fg-3" /><span className="text-fg-3">Thinking template</span>
+      <span className="font-medium">{led.pending ? "is being picked" : none ? "none picked" : <TemplateLink led={led} />}</span>
+      {facts.length && !led.pending ? <span className="num text-fg-3">{facts.join(", ")}</span> : null}
+    </p>
+  )
+}
+
 /** The template that led the thinking, and what each phase took of its budget. */
 function LedBy({ led }: { led: Led }) {
   const facts = [`${int(led.inserts)} ${led.inserts === 1 ? "heading" : "headings"} put in`, led.self ? `${int(led.self)} the model wrote itself` : "", led.defers ? `put off ${times(led.defers)}` : "", led.capped ? "ended at the limit" : ""].filter(Boolean)
   if (led.picked && !led.name) return <div className="mb-3 max-w-120"><p className="mb-2.5">Picked none: {whyNone(led.picked)}</p><Odds picked={led.picked} /></div>
   return (
     <div className="mb-3 max-w-120">
-      <p>{led.picked ? "Picked by itself:" : "Led by"} {led.name && led.name !== "draft" ? <>the template <Link to={`/thinking/${encodeURIComponent(led.name)}`} className="rounded-sm underline underline-offset-3">{led.name}</Link></> : ledName(led)}</p>
+      <p>{led.picked ? "Picked by itself:" : "Led by"} {led.name && led.name !== "draft" ? "the template " : null}<TemplateLink led={led} /></p>
       <p className="num mt-0.5 mb-2.5 text-sm text-fg-3">{facts.join(", ")}</p>
       <PhaseUse over phases={led.phases.map((p) => ({ text: p.text, budget: p.budget, used: { tokens: p.tokens, about: false } }))} />
       {led.picked ? <div className="mt-4"><Odds picked={led.picked} /></div> : null}
@@ -237,7 +253,7 @@ function Note({ children }: { children: ReactNode }) {
 
 const Caret = () => <i aria-hidden="true" className="pulse-dot mt-1 block h-3.5 w-1.5 rounded-xs bg-ember" />
 
-function Transcript({ d, writing }: { d: Rec; writing: boolean }) {
+function Transcript({ d, led, writing }: { d: Rec; led: Led | null; writing: boolean }) {
   const [all, setAll] = useState(false)
   const conv = useMemo(() => conversation(d.input ?? "", d.input_truncated), [d.input, d.input_truncated])
   const turns = conv?.turns ?? []
@@ -268,8 +284,8 @@ function Transcript({ d, writing }: { d: Rec; writing: boolean }) {
         {d.reasoning ? (
           <Row id={at("thinking")} who="Thinking" tone={generating && !d.output ? "text-ember" : undefined}>
             {generating && !d.output
-              ? <div className="border-l-2 border-ember/50 pl-3 text-fg-2"><p className="break-words whitespace-pre-wrap">{d.reasoning.length > 1500 ? "…" : ""}{d.reasoning.slice(-1500)}</p><Caret /></div>
-              : <>{d.thinking_template?.phases ? <LedBy led={d.thinking_template} /> : null}<Thought text={d.reasoning} note={c.thinking ? `${int(c.thinking)} tokens` : size(d.reasoning.length)} /></>}
+              ? <>{led && !led.pending ? <LedBy led={led} /> : null}<div className="border-l-2 border-ember/50 pl-3 text-fg-2"><p className="break-words whitespace-pre-wrap">{d.reasoning.length > 1500 ? "…" : ""}{d.reasoning.slice(-1500)}</p><Caret /></div></>
+              : <>{led ? <LedBy led={led} /> : null}<Thought text={d.reasoning} note={c.thinking ? `${int(c.thinking)} tokens` : size(d.reasoning.length)} /></>}
           </Row>
         ) : null}
         {answer ? (

@@ -4,7 +4,7 @@
  */
 import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
-import type { Led } from "@/features/thinking/domain"
+import { ledName, type Led } from "@/features/thinking/domain"
 import { aliasName, duration, int, isNum, percent } from "@/lib/format"
 
 /** One record of /api/monitor; the text fields come with the detail only. */
@@ -25,8 +25,6 @@ export type Rec = MonitorRequestRecord & {
   /** Seconds until the answer itself began, after the thinking; and the engine's own account, once it is over. */
   wrote_s?: number | null
   engine?: MetricsRequest | null
-  /** Set when a template led its thinking. */
-  thinking_template?: Led | null
   stream?: boolean
   response_format?: string | null
   error?: { message?: string } | null
@@ -448,6 +446,14 @@ export function conversation(input: string, truncated = false): Conversation | n
 }
 
 /** The mode a request ran in, when it is one that leaves something out. */
+/** What leads the thinking, or was to: the slot says it while the request runs, the engine's account of it afterwards. */
+export function ledOf(r: Rec, slot?: SlotRow, ended?: MetricsRequest): Led | null {
+  const led = (isLive(r) ? slot?.thinking_template : (r.engine ?? ended)?.thinking_template) as Led | null | undefined
+  return led?.phases ? led : null
+}
+/** That in a few words, for the list. */
+export const ledShort = (l: Led): string => (l.pending ? "picking a template" : l.picked && !l.name ? "no template picked" : `${ledName(l)}${isNum(l.phase) ? `, ${l.phase + 1} of ${l.phases.length}` : ""}`)
+
 export const lossyMode = (slot?: SlotRow, ended?: MetricsRequest): string => {
   const mode = slot?.quality_mode ?? ended?.quality_mode
   return mode && mode !== "quality" ? `${mode} mode` : ""
