@@ -90,7 +90,7 @@ class Http(unittest.TestCase):
         self.assertEqual((m["live"]["state"], m["live"]["queued"]), ("idle", 0))
         self.assertEqual(m["requests"], [])
         self.assertEqual(set(m["hardware"]), {"gpus", "cpu", "ram_used", "ram_total", "disk_read_mb", "disk_hist", "cpu_ccd",
-                                              "ram_parts"})
+                                              "ram_parts", "thermals"})
         self.assertIsInstance(m["hardware"]["gpus"], list)
         self.assertEqual(set(m["hardware_static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "cuda"})
         self.assertEqual(set(m["history"]), {"tok_s", "prefill_tok_s_mean", "slot_tok_s", "gpus"})
@@ -142,7 +142,7 @@ class Http(unittest.TestCase):
         self.assertEqual(set(rows[0]), {"id", "path", "slot", "time", "duration_s", "finish", "prompt_tokens", "reused",
                                         "output_tokens", "decode_tok_s", "prompt_ms", "hit_rate",
                                         "pcie_share", "ssd_share", "drafts_offered", "drafts_accepted", "ttft_s", "draft_len",
-                                        "model", "quality_mode", "expert_mode", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "n_ctx", "reasoning_effort", "vision_route", "vision_encode_ms"})
+                                        "model", "quality_mode", "expert_mode", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_mode", "n_ctx", "reasoning_effort", "vision_route", "vision_encode_ms"})
         self.assertEqual((rows[0]["reused"], rows[0]["hit_rate"], rows[0]["drafts_accepted"]), (3, 0.9, 2))
         self.assertEqual(rows[0]["slot"], 0)
         self.assertGreaterEqual(rows[0]["ttft_s"], 0)
@@ -482,7 +482,7 @@ class PerGpu(unittest.TestCase):
         self.assertEqual(set(snap["static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "cuda"})
         self.assertEqual(set(snap["history"]), {"tok_s", "prefill_tok_s_mean", "slot_tok_s", "gpus"})
         self.assertEqual(set(snap["now"]), {"gpus", "cpu", "cpu_cores", "ram_used", "ram_total", "ram_cached", "disk_read_mb",
-                                            "disk_hist"})
+                                            "disk_hist", "thermals"})
 
     def test_history_keeps_the_speeds_slots_and_cards(self):
         tel = self.sampler(extra=lambda: {"tok_s": 12.3456, "prefill_tok_s_mean": None, "tok_s_mean": 9,

@@ -4,6 +4,7 @@
  * search vectors, a training, and how the model is loaded or wakes. What is worked out without WebGL for the 3D picture is used here too. No React.
  */
 import { arcs, glare, GLOW, JUMP, SHAPES, zigzag } from "./arcs"
+import { coal, createEmbers, levels } from "./embers"
 import type { SceneData } from "./scene"
 import { copyWaves } from "./shell"
 import { LAYERS, layerX, LENGTH, lookups, pass, SIDE, spread, waves } from "./training"
@@ -42,7 +43,7 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
   const on = zero(), way = zero(), due = zero(), burst = zero(), keep = zero().map(() => 1), lone = zero()
   const shown: number[] = [], shade = new Array<number>(CELLS).fill(1), struck = Array.from({ length: CELLS }, () => ({ much: 0, hue: "" })), hot = Array.from({ length: PLATES }, () => ({ much: 0, hue: "" }))
   const tiles = spread(TILES, TILES).map((order, i) => ({ order, x: Math.floor(i / 4) + (i % 2 ? 0.25 : -0.25), up: i % 4 < 2, much: 0 }))
-  const darts = createDarts(Math.random, still), mouth = [0, 0]
+  const darts = createDarts(Math.random, still), mouth = [0, 0], embers = createEmbers(Math.random, still), fever = [0, 0, 0, 0]
   let bolts: Going[] = [], sparks: Going[] = [], zaps: Going[] = []   // of `zaps` the age in seconds, below 0 while it waits
   let room = 0, stored = 0, copying = 0, asked = 0, beat = 0, depth = 1, wound = 0, done = 0, clock = 0, trained = 0, full = -1, ready = -1, busy = true
   const theme = () => {
@@ -131,7 +132,11 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
     for (let i = 0; i < shots.length; i += DART) if (shots[i] < FLIGHT + 1) flying.push(i)
     for (const [i, mode] of (["read", "write"] as const).entries()) mouth[i] += (Math.max(0, ...data.streams.map((s) => (s.mode === mode ? 0.55 + 0.45 * s.rate : 0))) - mouth[i]) * toward(2)
 
-    busy = asks || !!data.index || !!t || data.waking || loads || ready >= 0 || trained > 0.02 || darts.show > 0.01 || bolts.length + sparks.length + zaps.length > 0
+    const burning = awake ? data.hot : null
+    for (const [n, to] of [...levels(burning), burning?.table ?? 0].entries()) fever[n] += (to - fever[n]) * toward(1.3)
+    embers.step(dt, cells.map((x) => x.tier), fever.slice(0, 3))
+
+    busy = !!burning || asks || !!data.index || !!t || data.waking || loads || ready >= 0 || trained > 0.02 || darts.show > 0.01 || bolts.length + sparks.length + zaps.length > 0
 
     // ---- from back to front ----
     const gate = (side: number, half: number) => {
@@ -195,7 +200,9 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       let flash = 0
       if (layerX(l) <= endX(depth) + 0.05) for (const n of flying) flash = Math.max(flash, afterglow(shots[n], layerX(l)) * Math.exp(-((Y(shots[n + 1]) - y) ** 2) / (row * row)))
       flash *= darts.show
-      block(x, y, size * (1 + 0.2 * flash), size * (1 + 0.2 * flash), own, shown[i] * shade[i] + flash * 0.7)
+      const burns = cell.tier < 3 ? fever[cell.tier] ?? 0 : 0   // what is throttled glows like coal instead
+      block(x, y, size * (1 + 0.2 * flash), size * (1 + 0.2 * flash), own, shown[i] * shade[i] * (1 - Math.min(1, burns * 1.3)) + flash * 0.7)
+      if (burns > 0.02) block(x, y, size, size, ink.err, burns * (0.4 + coal(still ? 0 : time, TURN[i])))
       if (much > 0.05) block(x, y, size, size, by, much * 0.85)
     }
 
@@ -210,6 +217,7 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       const high = place.front ? 3.5 : 2.5, rest = data.asleep && !pack ? 0.14 : ram ? 0.42 : 0.26
       block(x, y, size, high, ram ? ink.ram : ink["fg-3"], (rest + 0.7 * ring) * (pack ? 1 - 0.6 * trained : 1))
       if (of) block(x, y, size, high, learn, trained * (0.12 + 0.85 * learnt / of))
+      if (fever[3] > 0.02) block(x, y, size, high, ink.err, 0.8 * fever[3] * coal(still ? 0 : time, (n * 0.618) % 1))
       if (hot[n].much > 0.02) { block(x, y, size, high, hot[n].hue, hot[n].much); hot[n].much *= 1 - toward(2) }
     }
     // the light of a pack: rays from the bowl to the blocks, and back
@@ -236,6 +244,10 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       return !still && z.at < GLOW
     })
     coil(true)
+    for (const e of embers.all) {
+      const x = col(Math.floor(e.block / ROWS)) + (e.own - 0.5) * step + Math.sin(e.life * 7 + e.own * 40) * 3 * e.life, y = line(e.block % ROWS) - e.life * tall * (0.3 + 0.35 * e.own)
+      block(x, y, 1.8, 1.8, e.life < 0.4 ? ink.ember : ink.err, Math.min(1, e.life * 16) * (1 - e.life))
+    }
 
     // the search vectors: rays through all layers, and the motes they become at the ring (as `DART_VS` and `MOTE_VS`)
     for (let i = 0; i < shots.length && darts.show > 0.01; i += DART) {

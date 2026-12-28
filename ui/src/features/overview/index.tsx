@@ -14,6 +14,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { shortCpu, shortGpu } from "@/features/engine/info"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { copiesNote } from "@/lib/copies"
+import { slowed } from "@/lib/heat"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { clientRequests, noneListed } from "@/lib/requests"
 import { useMediaQuery } from "@/lib/useMediaQuery"
@@ -27,6 +28,7 @@ import { FloatLog } from "./float-log"
 import { SlotExperts } from "./slot-experts"
 import { cardName, last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
 import { StageLine, StatusPanel } from "./stage-status"
+import { RamHeat, Slow, SlowLines } from "./throttle"
 import { LossPanel, NamesPanel } from "./training"
 
 export default function OverviewPage() {
@@ -55,7 +57,7 @@ export default function OverviewPage() {
           {lost}
           <Readings now={now} />
           <StatusPanel frame={frame} show={show} night={night} />
-          <div data-stage className="relative h-88">{line}<Explain frame={frame} show={show} live={live} className="absolute right-0 bottom-0" /></div>
+          <div data-stage className="relative h-88">{line}{live ? <SlowLines frame={frame} className="absolute bottom-0 left-0" /> : null}<Explain frame={frame} show={show} live={live} className="absolute right-0 bottom-0" /></div>
           {lora ? <LossPanel job={show!.job} detail={detail} height={200} /> : null}
           {pack ? <NamesPanel names={names} count={show!.job.progress?.names} className="max-h-96" /> : null}
           {lora ? null : <Slots frame={frame} rest={asleep ? messageNow(night, pack) : undefined} />}
@@ -85,7 +87,7 @@ export default function OverviewPage() {
         <div data-stage className={cn("relative cursor-grab active:cursor-grabbing", lora && "col-span-2")}>
           {line}
           <FloatLog className="absolute top-2 right-0 max-h-48 w-3/4 max-w-120" />
-          <Explain frame={frame} show={show} live={live} className="absolute right-0 bottom-0" />
+          {live ? <SlowLines frame={frame} className="absolute bottom-0 left-0" /> : null}<Explain frame={frame} show={show} live={live} className="absolute right-0 bottom-0" />
         </div>
         {lora ? <LossPanel job={show!.job} detail={detail} height={124} className="col-span-2" /> : (
           <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
@@ -203,6 +205,7 @@ const GPU_COLOR = ["var(--gpu0)", "var(--gpu1)"], GPU_BG = ["bg-gpu0", "bg-gpu1"
 function Devices({ frame }: { frame: Frame }) {
   const { cpu } = useEngine(), hw = frame.hardware, fixed = frame.hardware_static, gpus = hw?.gpus ?? []
   const ram = hw?.ram_used ?? 0, experts = (hw?.ram_parts as { experts?: number } | null | undefined)?.experts ?? 0
+  const heat = hw?.thermals, slow = slowed(hw)
   return (
     <Panel title="Processing devices" className="shrink-0">
       <TimeChart height={56} top={100} area={false} label="Load of each card and the processor over the last minute" format={(v) => `${int(v)}%`}
@@ -214,7 +217,7 @@ function Devices({ frame }: { frame: Frame }) {
         {gpus.map((g, i) => {
           const p = g.vram_parts ?? {}, used = g.mem_used ?? 0, known = (p.experts ?? 0) + (p.kv ?? 0)
           return (
-            <Device key={g.index ?? i} name={`Card ${g.index ?? i}`} model={shortGpu(fixed?.gpus?.[i]?.name)} color={GPU_BG[i % 2]} load={g.util} used={used} total={g.mem_total ?? 0} memory="memory"
+            <Device key={g.index ?? i} name={`Card ${g.index ?? i}`} model={shortGpu(fixed?.gpus?.[i]?.name)} color={GPU_BG[i % 2]} load={g.util} state={<Slow all={slow} place={i ? "gpu1" : "gpu0"} />} used={used} total={g.mem_total ?? 0} memory="memory"
               parts={[
                 { label: "Experts", value: known ? p.experts ?? 0 : used, className: GPU_BG[i % 2] },
                 { label: "Conversations", value: p.kv ?? 0, className: "bg-ember" },
@@ -224,21 +227,24 @@ function Devices({ frame }: { frame: Frame }) {
             </Device>
           )
         })}
-        <Device name="CPU" model={shortCpu(fixed?.cpu_name).replace(/^(Intel|AMD) /, "")} color="bg-ram" load={hw?.cpu} used={ram} total={hw?.ram_total ?? 0} memory="RAM"
+        <Device name="CPU" model={shortCpu(fixed?.cpu_name).replace(/^(Intel|AMD) /, "")} color="bg-ram" load={hw?.cpu} state={<Slow all={slow} place="cpu" />} used={ram} total={hw?.ram_total ?? 0} memory="RAM"
           parts={[{ label: "Experts", value: experts, className: "bg-ram" }, { label: "Other", value: Math.max(0, ram - experts), className: "bg-fg-3" }]}>
           {isNum(fixed?.threads) ? <span>{int(fixed.threads)} threads</span> : null}
+          {heat?.cpu.some((c) => c.temp !== null) ? <span>{heat.cpu.flatMap((c) => (c.temp === null ? [] : [int(c.temp)])).join(", ")} °C</span> : null}
         </Device>
+        {heat ? <RamHeat thermals={heat} all={slow} /> : null}
+        {heat?.ssd.length ? <p className="num flex items-baseline justify-between gap-2 text-sm"><span className="text-fg-2">SSD</span><span className="flex items-center gap-2 text-fg-3"><Slow all={slow} place="ssd" />{heat.ssd.map((s) => int(s.temp)).join(", ")} °C</span></p> : null}
       </div>
     </Panel>
   )
 }
 
-function Device({ name, model, color, load, used, total, memory, parts, children }: {
-  name: string; model: string; color: string; load?: number | null; used: number; total: number; memory: string; parts: { label: string; value: number; className: string }[]; children: ReactNode
+function Device({ name, model, color, load, state, used, total, memory, parts, children }: {
+  name: string; model: string; color: string; load?: number | null; state?: ReactNode; used: number; total: number; memory: string; parts: { label: string; value: number; className: string }[]; children: ReactNode
 }) {
   return (
     <div>
-      <p className="flex items-baseline gap-2"><i aria-hidden="true" className={cn("size-2 shrink-0 self-center rounded-xs", color)} /><span className="shrink-0 font-medium">{name}</span><span className="min-w-0 truncate text-sm text-fg-3" title={model}>{model}</span><span className="num ml-auto shrink-0">{int(load)}% load</span></p>
+      <p className="flex items-baseline gap-2"><i aria-hidden="true" className={cn("size-2 shrink-0 self-center rounded-xs", color)} /><span className="shrink-0 font-medium">{name}</span><span className="min-w-0 truncate text-sm text-fg-3" title={model}>{model}</span><span className="num ml-auto flex shrink-0 items-center gap-2">{state}{int(load)}% load</span></p>
       <Meter className="my-2" total={total} label={`${gib(used)} of ${gib(total)} GiB ${memory} used`} parts={parts} />
       <p className="num flex flex-wrap justify-between gap-x-3 text-sm text-fg-3"><span><span className="text-fg-2">{gib(used, total > 100 * 1024 ** 3 ? 0 : 1)}</span> of {gib(total, total > 100 * 1024 ** 3 ? 0 : 1)} GiB{memory === "RAM" ? " RAM" : ""}</span>{children}</p>
     </div>

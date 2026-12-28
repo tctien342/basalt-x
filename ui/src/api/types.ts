@@ -120,6 +120,8 @@ export interface GpuReading {
   power?: number | null
   power_limit?: number | null
   temp?: number | null
+  /** What holds the clocks down, in words; empty for nothing. */
+  throttle?: string | null
   pcie_gen?: number | null
   pcie_width?: number | null
   /** Expert slots resident on this card (the Memory Detail's per-GPU box). */
@@ -127,7 +129,16 @@ export interface GpuReading {
   [key: string]: unknown
 }
 
+/** What is hot or slowed by it, beside the cards. `throttled`: the part of the last 30 s; null when it cannot be counted. */
+export interface Thermals {
+  ram: { cpu: number; channel: number; temp: number | null; throttled: number | null }[]
+  cpu: { cpu: number; temp: number | null; throttled: number | null }[]
+  ssd: { temp: number; limit: number | null }[]
+  ram_errors: number | null
+}
+
 export interface MetricsHardware {
+  thermals?: Thermals | null
   gpus?: GpuReading[] | null
   cpu?: number | null
   ram_used?: number | null

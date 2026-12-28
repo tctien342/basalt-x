@@ -1,6 +1,7 @@
 /** What the 3D picture shows, worked out from one engine frame. */
 import { readSpeed, type Frame } from "@/app/engine"
 import { copiesASecond } from "@/lib/copies"
+import { hot, slowed } from "@/lib/heat"
 import { indexing } from "@/lib/indexing"
 import { computes, type JobDetail, type Overview, type Runner, type Summary } from "@/features/train/domain"
 import type { SceneData, Stream } from "./scene"
@@ -121,5 +122,5 @@ export function copies(f: Frame, tier: readonly number[]): Copies | null {
 /** All that the picture shows, from one frame. `tier`: from `places`. */
 export function sceneData(f: Frame, show: Show | null, trainer: JobDetail["trainer"] | undefined, live: boolean, tier: number[]): SceneData {
   const asleep = rests(show) || f.live.state === "asleep"
-  return { tier, heat: heat(asleep ? [] : f.experts_map?.recent, tier.length), streams: asleep ? [] : streams(f), live, training: training(show, trainer), asleep, filled: filled(f), waking: f.live.state === "loading" && f.live.load?.kind === "wake", table: tableRows(f), copies: copies(f, tier), index: indexed(f) }
+  return { tier, heat: heat(asleep ? [] : f.experts_map?.recent, tier.length), streams: asleep ? [] : streams(f), live, training: training(show, trainer), asleep, filled: filled(f), waking: f.live.state === "loading" && f.live.load?.kind === "wake", table: tableRows(f), copies: copies(f, tier), index: indexed(f), hot: hot(slowed(f.hardware)) }
 }

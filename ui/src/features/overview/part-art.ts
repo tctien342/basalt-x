@@ -1,6 +1,7 @@
 /** One part of the 3D picture, drawn small and alone on a 2D canvas for its explanation. It moves as the part does in the picture, from the same data; what does not go on now is shown as it would be. No React. */
 import type { Part, SceneData } from "@/scene/scene"
 import { arcs, glare, JUMP, SHAPES, zigzag } from "@/scene/arcs"
+import { coal } from "@/scene/embers"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey } from "@/lib/slots"
 
 const TAU = Math.PI * 2, SLABS = 5, SIDE = 3, INK = [...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "read", "ember", "ok", "fg", "fg-3", "line-strong"]
@@ -85,6 +86,15 @@ export function createArt(canvas: HTMLCanvasElement, part: Part) {
     if (part === "blocks") {
       const sweep = (time * 0.5) % 1.6
       slabs((i, l) => { const wave = on && works.length ? Math.exp(-(((l / SLABS - sweep) * 5) ** 2)) : 0; return [tier(i), on ? Math.min(1, 0.3 + 0.7 * heat(i) + 0.35 * wave) : 0.35, 1 + 0.12 * wave] })
+    } else if (part === "heat") {
+      // the places that are red now; as an example those in RAM
+      const h = on && d.hot ? [d.hot.gpu0, d.hot.gpu1, d.hot.ram] : [0, 0, 1], place = (i: number) => (d.tier.length ? d.tier[Math.floor((i / (SLABS * SIDE * SIDE)) * d.tier.length)] : Math.floor(any(i) * 3)), burns = (i: number) => h[place(i)] ?? 0
+      slabs((i) => (burns(i) ? [ink.err, 0.35 + 0.6 * burns(i) * coal(time, any(i))] : [tier(i), 0.22]))
+      const from = Array.from({ length: SLABS * SIDE * SIDE }, (_, i) => i).filter(burns)
+      for (let n = 0; n < 12 && from.length; n++) {
+        const turn = time * 0.45 + n / 12, p = turn % 1, k = Math.floor(turn) * 12 + n, i = from[Math.floor(any(k) * from.length)]
+        dot(at(X(Math.floor(i / 9)) + Math.sin(p * 7 + k) * 0.12, (1 - (Math.floor(i / 3) % 3)) * 0.85 + 0.3 + p * 1.5, ((i % 3) - 1) * 0.85), 1.3 * (1 - 0.5 * p), p < 0.4 ? ink.ember : ink.err, Math.min(1, p * 12) * (1 - p))
+      }
     } else if (part === "wind") { ghost(); wind(shown) } else if (part === "rings") {
       ghost(0.1)
       const read = on ? works.filter((s) => s.mode === "read" && !s.system) : shown, write = on ? works.filter((s) => s.mode === "write") : shown

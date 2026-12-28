@@ -2,6 +2,7 @@
 import { readSpeed, slotAlias, slotRate, slotState, type Frame } from "@/app/engine"
 import { copiesASecond, copyHits } from "@/lib/copies"
 import { bytes, fixed, int, isNum, percent, tokens } from "@/lib/format"
+import { slowed, slowText } from "@/lib/heat"
 import { doneText, indexing, paceText } from "@/lib/indexing"
 import { slotColor, slotName } from "@/lib/slots"
 import type { Show } from "@/scene/feed"
@@ -31,7 +32,7 @@ export function explained(f: Frame, show: Show | null): Explained[] {
     const text = expertsText(s), name = slotName(i, s.system), color = slotColor(i, s.system)
     return [...(text?.set ? [{ label: `${name} may use`, value: text.set, color }] : []), ...(text?.k ? [{ label: `${name}, experts a word`, value: text.k, color }] : []), ...(s.is_processing && s.loras?.length ? [{ label: `${name}, LoRA`, value: s.loras.join(", "), color }] : [])]
   })
-  const train = show ? trainingNow(show, f) : null
+  const train = show ? trainingNow(show, f) : null, slow = slowed(f.hardware), burns = slow.some((s) => !s.capped)
   return [
     {
       id: "blocks", name: "Blocks: the experts", on: n > 0 && l.state !== "unloaded",
@@ -41,6 +42,11 @@ export function explained(f: Frame, show: Show | null): Explained[] {
         ...(r ? [{ label: `On ${place(0)}`, value: int(r.card0), color: COLORS[0] }, { label: `On ${place(1)}`, value: int(r.card1), color: COLORS[1] }, { label: "Only in RAM", value: int(Math.max(0, r.total - r.card0 - r.card1)), color: COLORS[2] }] : []),
         ...(used ? [{ label: "Used now", value: used.map((u) => `${place(u.place)} ${percent(u.share, 1)}`).join(", ") }] : []),
       ],
+    },
+    {
+      id: "heat", name: "Red blocks and embers: throttled", on: burns, rests: burns ? undefined : "Nothing is throttled",
+      means: "A part of the machine is too hot and slows itself down. The blocks it holds up glow red: those of a card, or those in RAM when the memory or the processor is slow. With a hot SSD the bowl is red. Which part it is and for how long is measured.",
+      figures: slow.map((s) => ({ label: s.place === "gpu0" || s.place === "gpu1" ? place(s.place === "gpu0" ? 0 : 1) : { ram: "RAM", cpu: "Processor", ssd: "SSD" }[s.place], value: `${slowText(s)}${s.temp === null ? "" : `, ${int(s.temp)} °C`}`, color: s.capped ? undefined : "var(--err)" })),
     },
     {
       id: "wind", name: "Strands: the requests", on: at.length > 0, rests: at.length ? undefined : up ? "Only a stray strand while nobody asks" : undefined,

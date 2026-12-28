@@ -211,6 +211,9 @@ The engine's own figures, which the server asks for with `STATS` once the engine
   leave it out); `cpu_ccd` (the load of each group of cores that share an L3 cache), `ram_parts` (Linux only) and `disk_hist`
   (the read rate's last 60 s). In `ram_parts`, `experts` (the expert weights held in RAM) and `other` add up to `ram_used`.
   The separate `page_cache` reading can include memory the OS counts as available.
+- `/metrics` `hardware.thermals` (Linux): what is hot or slowed by it, beside the cards. `ram[]`, a row a memory channel (Xeon E5/E7 v3 and v4 only):
+  `cpu`, `channel`, `temp` (°C) and `throttled`, the part of the last 30 s it stood still, null where the process may not count that. `cpu[]`: the same for
+  each processor. `ssd[]`: `temp` and `limit`, where the drive begins to slow down. `ram_errors`: memory errors corrected since the machine started.
 - A Flash-Next peer card's `hardware.gpus[].peer_slots` reports allocated, mapped, in-flight and loaned expert slots at the
   last request boundary. An eviction can still be mapped, and a refill can own a slot before its mapping is published.
   `unaccounted` subtracts the union of mapped and transferring slots and the loaned slots from the allocation. The cumulative

@@ -75,6 +75,18 @@ export function world(play: Play, at: At, t: number) {
   return { overview, detail, frame }
 }
 
+/** Heat on the development page: `warm` is close to it, the others name what is throttled. */
+export function heated(kind: string) {
+  const on = (k: string) => kind === k || kind === "all", held = 0.11
+  return {
+    throttle: [on("card") ? "thermal" : kind === "cap" ? "power cap" : "", ""],
+    thermals: {
+      ram: [55, 54, 46, 48, 76, on("ram") ? 78 : kind === "cool" ? 61 : 75, 62, 65].map((temp, i) => ({ cpu: Math.floor(i / 4), channel: i % 4, temp: kind === "cool" ? Math.min(temp, 61) : temp, throttled: i === 5 && on("ram") ? held : 0 })),
+      cpu: [49, on("cpu") ? 92 : 56].map((temp, cpu) => ({ cpu, temp, throttled: cpu && on("cpu") ? held : 0 })), ssd: [{ temp: on("ssd") ? 85 : 53, limit: 85 }, { temp: 47, limit: 85 }], ram_errors: 1,
+    },
+  }
+}
+
 /** What the 2-bit copies do on the development page: used while a slot writes, there but never used, on their way to another size, or not there at all. */
 export type Copies = "busy" | "still" | "unused" | "grow" | "shrink" | "empty" | "off"
 export const COPY = { bytes: 1_363_149, experts: 24_576, places: (gib: number) => Math.floor((gib * GIB) / 1_363_149) }

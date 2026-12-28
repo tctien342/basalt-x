@@ -31,6 +31,11 @@ test("expert lists, words that take more, and adapters are named by slot", () =>
   const f = frame({ slots: [{ state: "decoding", is_processing: true, loras: ["swift"], experts: { name: "coder", kept: 256, of: 512, k: { least: 10, most: 16, mean: 11.5 } } }] })
   expect(figures(f, "picks")).toEqual({ "Slot 1 may use": "256 of 512", "Slot 1, experts a word": "11.5", "Slot 1, LoRA": "swift" })
 })
+test("what is throttled is a part of its own, and a power limit is only told", () => {
+  const f = (throttle: string, throttled: number) => frame({ hardware: { gpus: [{ throttle, temp: 60 }], thermals: { ram: [{ cpu: 0, channel: 0, temp: 78, throttled }], cpu: [], ssd: [], ram_errors: null } } })
+  expect([part(f("", 0), "heat").on, part(f("power cap", 0), "heat").on, part(f("", 0.2), "heat").on]).toEqual([false, false, true])
+  expect(figures(f("", 0.2), "heat")).toEqual({ RAM: "Throttled 20%, 78 °C" })
+})
 test("copies: memory, use and hits of now", () => {
   const c = { held: 50, room: 100, target: 100, experts: 200, bytes: 1048576, linked: 0, loading: 0, loaded: 0, missed: 10, allowed: 10, used: 5, read_missed: 0, read_used: 0 }
   expect(figures(frame({ expert_copies: c }), "copies")).toMatchObject({ Copies: "50 of 200 experts", "Used a second": "0", "Hits since the start": "50%" })

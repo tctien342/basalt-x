@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 
+from .thermals import Thermals
+
 HISTORY = 60
 
 
@@ -300,7 +302,7 @@ class Telemetry:
         self.mem_peak: dict[int, int] = {}              # each card's most memory used since the sampler started
         self.lock = threading.Lock()
         self.now: dict = {"gpus": [], "cpu": None, "cpu_cores": None, "ram_used": None, "ram_total": None, "ram_cached": None,
-                          "disk_read_mb": None}       # a sample's keys, before the first sample
+                          "disk_read_mb": None, "thermals": None}       # a sample's keys, before the first sample
         self.hist = {k: collections.deque(maxlen=HISTORY) for k in SERIES}
         self.slot_hist = collections.deque(maxlen=HISTORY)     # per sample: each slot's tok/s
         self.gpus = [(i, g) for i, g in ((i, gpu_factory(i)) for i in dict.fromkeys(gpu_indices or [0])) if g.ok()]
@@ -311,6 +313,7 @@ class Telemetry:
         except ImportError:
             self.ps = None
         self.fallback = _CpuRamFallback()
+        self.thermals = Thermals()
         first = self.gpus[0][1] if self.gpus else None
         self.static = {
             "gpus": [{"index": i, "name": g.name(), "bus": g.bus_id() if hasattr(g, "bus_id") else None}
@@ -371,6 +374,10 @@ class Telemetry:
             s["cpu"] = self.fallback.cpu()
             s["ram_used"], s["ram_total"] = self.fallback.ram()
         s["disk_read_mb"] = self._disk()
+        try:
+            s["thermals"] = self.thermals.read(time.monotonic())
+        except Exception:  # noqa: BLE001 - telemetry must never take the server down
+            s["thermals"] = None
         if self.extra:
             try:
                 s.update(self.extra())

@@ -276,6 +276,27 @@ void main() {
   o = vec4(c * a, a * uLight);
 }`
 
+/* ---- heat: embers that rise from the blocks of what is throttled ---- */
+
+export const EMBER_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 at; layout(location=2) in float life;   // at: the block it leaves, its chance
+out vec2 vq; out float va; flat out float vl;
+void main() {
+  float own = at.w, two = fract(own * 9.31 + .17), t = life;
+  vec3 p = at.xyz + vec3((own - .5) * .5, .15, (two - .5) * .6);   // anywhere on the top of its block, then up, drifting
+  p += vec3(sin(t * 7. + own * 40.) * .22 * t, t * (1.5 + 1.9 * two), cos(t * 6. + two * 50.) * .22 * t);
+  vec3 v = view(p); float size = clamp(uFocal / max(v.z, .5) * .05, 1., 3.2) * (.7 + .9 * fract(own * 7.3)) * (1. - .55 * t) * 3.6;
+  vq = q; vl = t; va = smoothstep(0., .06, t) * (1. - smoothstep(.5, 1., t)) * (.7 + .3 * sin(t * 40. + own * 60.));
+  gl_Position = v.z > 2. ? clip(screen(v) + q * size, v.z) : OUT;
+}`
+export const EMBER_FS = `${HEAD} in vec2 vq; in float va; flat in float vl; out vec4 o; uniform float uLight; uniform vec3 uCore, uRed;
+void main() {
+  // hot in the middle while it is young, red as it cools
+  float d = dot(vq, vq), core = exp(-d * 22.), a = min(1., (core + .38 * exp(-d * 4.)) * max(0., 1. - d) * va * (1. + .4 * uLight));
+  vec3 c = mix(uRed, uCore, (1. - vl) * (.35 + .65 * core)); c = mix(c, vec3(1.), core * (1. - vl) * .45 * (1. - uLight));
+  o = vec4(c * a, a * uLight);
+}`
+
 /* ---- a LoRA: two strands of glass, lit as far as the steps are made, and a ring at every layer ---- */
 
 const TURN = LENGTH + 1.8, ROUND = SIDE * 0.75
