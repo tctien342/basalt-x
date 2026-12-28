@@ -252,10 +252,15 @@ def load_linalg(devices) -> None:
 
 # ---- the model ----
 
+# Small matrices whose products choose experts or steer the recurrence and the streams: in f32 also where the pack has them in BF16, as the
+# checkpoint does. A bf16 product would round the router's logits, and ties would tip the choice.
+FULL = ("ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight", "_inject.weight", "ssm_alpha.weight", "ssm_beta.weight")
+
+
 class FlashNext:
     """`devices`: each holds all frozen matrices and computes its share of a micro-batch's rows, beside the others; the routed experts are
     called once for all rows. A device named twice takes two shares (tests). The embedding stays in RAM. `dtype`: the frozen matrices and
-    their products (bf16 on the cards, f32 as the reference), but f32 for those the pack stores so (a pack may the router); norms, the residual streams, the GDN recurrence and every LoRA are f32.
+    their products (bf16 on the cards, f32 as the reference), but f32 for those the pack stores so and for `FULL`; norms, the residual streams, the GDN recurrence and every LoRA are f32.
     Trained is `lora` or `table`, rows of the n-gram table (ple.PleRows)."""
 
     def __init__(self, pack: Pack, experts, devices: list, dtype=torch.bfloat16, lora: Lora | None = None, table=None, piece: int | None = None):
@@ -270,7 +275,7 @@ class FlashNext:
             if name in ("per_layer_token_embd.weight", "token_embd.weight") or name.endswith("_exps.weight"):
                 continue
             first, *more = self.w
-            self.w[first][name] = pack.dense(name, torch.float32 if t["type"] in ("F32", "F16") else dtype, first)
+            self.w[first][name] = pack.dense(name, torch.float32 if t["type"] in ("F32", "F16") or name.endswith(FULL) else dtype, first)
             for d in more:
                 self.w[d][name] = self.w[first][name].to(d)
         self.embed = pack.dense("token_embd.weight", torch.bfloat16)                  # 1.3 GB of RAM
