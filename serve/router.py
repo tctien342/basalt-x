@@ -106,6 +106,7 @@ class Router(RouterQueue, RouterStatus):
         self.errors: dict[int, str] = {}                # id(service) -> its last load's failure, until one succeeds
         self.stopping = False
         self.held = None                                # why no request is taken: the server changes its model
+        self.changing = False                           # the pack of the one model is being changed (`hold_back`)
         self.choice = None                              # serve/model_choice.py, with `model-choice`
         self.worker = None
         self.live = LiveRequests()                      # the running requests, for answer now
@@ -315,8 +316,9 @@ class Router(RouterQueue, RouterStatus):
         return out
 
     def join(self, svc, *, generation: bool = False, session: str | None = None, prefix: str = "",
-             forced: bool = False) -> Turn:
-        """Take a turn for a model. Select the generation replica when the turn is granted."""
+             forced: bool = False, inside: bool = False, own: bool = False) -> Turn:
+        """Take a turn for a model. Select the generation replica when the turn is granted. While the pack changes (`hold_back`) a request waits, but
+        for one that a running request waits for (`inside`), which goes at once, and the server's own work (`own`), which is refused and comes again."""
         svc = base_of(svc)
         key = hashlib.blake2b(session.encode("utf-8", "surrogatepass"), digest_size=16).digest() if (
             session and svc in self.pools) else None
@@ -330,6 +332,10 @@ class Router(RouterQueue, RouterStatus):
                 turn.state, turn.error = FAILED, ServerStarting(self.held)
             elif self.slept or self._sleep_control:
                 turn.state, turn.error = FAILED, GpuBusy("GPU control is held; POST /wake before using the model")
+            elif self.changing and own:
+                turn.state, turn.error = FAILED, ServerStarting("the server is changing the model's pack; try again shortly")
+            elif self.changing and inside and self.running:
+                self._grant(turn)
             elif not self._held_back(svc) and not any(t.svc is svc for t in self.queue) and self._has_slot(turn):
                 self._grant(turn)
             elif self.max_queue and sum(t.holds for t in self.queue) >= self.max_queue:
@@ -405,6 +411,25 @@ class Router(RouterQueue, RouterStatus):
             self.held = why
         if why and self.services:
             self.services[0].background.drop_all()
+
+    def hold_back(self, svc) -> str | None:
+        """Let new requests for the one model wait in the queue until `let_go`, while the running ones end; the reason when that cannot be now."""
+        with self.cv:
+            if self.stopping or self.paused or self.slept or self._sleep_control or self.swap or self._unloading:
+                return "the server is paused, asleep or busy with the engine; try again when it is up"
+            self._unloading, self.changing = svc, True
+        svc.background.drop_all()
+        return None
+
+    def ended(self, timeout: float) -> bool:
+        """Whether no request runs, after up to `timeout` seconds; others may wait."""
+        with self.cv:
+            return self.cv.wait_for(lambda: not self.running, timeout)
+
+    def let_go(self) -> None:
+        with self.cv:
+            self._unloading, self.changing = None, False
+            self.cv.notify_all()
 
     def idle(self, timeout: float) -> bool:
         """Whether no request runs or waits, after up to `timeout` seconds."""
@@ -548,7 +573,7 @@ class Router(RouterQueue, RouterStatus):
         if primary in self.pools:
             return self._unload_pool(primary, svc, idle_for)
         if not self.multi:
-            return svc.unload(idle_for=idle_for)
+            return "busy" if self.changing else svc.unload(idle_for=idle_for)
         if not hasattr(svc.engine, "unload"):
             return "unsupported"
         claimed = False

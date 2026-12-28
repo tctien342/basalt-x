@@ -58,6 +58,18 @@ With `model-choice` the server runs one entry, the first until another is chosen
 - What only one model takes belongs in its entry: an engine flag of the command line goes to whichever model runs, so give
   the `ucen` adapter its `path` in the entry instead of `--ucen-artifact`.
 - Training jobs wait while a model runs that the trainer does not know.
+- A request that names an alias or the file of a model that is not in use gets a 404 that says whose it is.
+- `name` is what the page calls an entry, in place of its alias. Two packs of one model have one `alias` and a `name` each: requests, adapters and
+  settings go on under the same names after a change. Give each its own `conversation-cache-dir` and `expert-profile-save`; sharing one stops the start.
+- Between two packs of one model the server goes on: the other file is checked first, the running requests end, new ones wait until the other pack has
+  loaded and are answered then. A reverse proxy or client with a time limit of its own may give up before that; the load reads the experts from the
+  disk, because the experts of two packs do not fit in RAM together. This needs entries that differ only in the file and in engine flags; others
+  restart the server as above.
+- `about` is a line of words shown beside the name, at most 200 characters.
+- `source` says where the file comes from when it is not on the disk: `{"repo": "owner/name", "revision": "<40 hex digits>", "file": "x.basalt",
+  "bytes": 123, "sha256": "<64 hex digits>"}` on huggingface.co, and `"arch"` (such as `mistral5`) so that the page can say beforehand what the model
+  lacks. Choosing it on the page asks first, then fetches at 120 MB/s at most while the present model serves, checks size and sha256, and changes. It
+  goes on after a restart, and 20 GiB of the disk stay free. Nothing is fetched before that.
 
 ## LoRA adapters and aliases
 
@@ -98,8 +110,8 @@ Each entry is checked before anything loads, by the engine's own rules:
 | Value the model refuses (`max-context` past its maximum) | stops the start | stops the start |
 | Unknown name | stops the start | stops the start |
 
-`kv` takes each model's own values (`fp8` or `fp16` for DeepSeek); another value stops the start with the model's accepted values named. Two aliases that are the same, or two entries sharing a cache
-directory, stop the start too.
+`kv` takes each model's own values (`fp8` or `fp16` for DeepSeek); another value stops the start with the model's accepted values named. Two aliases that are the same (without `model-choice`), or two
+entries sharing a cache directory, stop the start too.
 
 What the settings alone can say (a malformed file, a missing model file, a taken port) is checked first and exits at once. The server then
 listens, and the checks that ask the engine run in the background, all models at once. Until a model is checked, `/v1/models` lists it
@@ -111,7 +123,8 @@ reason, and the others serve. The server exits with status 2 only when no model 
 ## Requests and turns
 
 A request's `model` is the alias or the file's name on every API. Any other name is a 404, and so is no name at all while several
-models are configured. With one model configured, a request may leave `model` out or send it as null and that model answers.
+models are configured. With one model configured, or one chosen, any name that is not another configured model's is answered by that model, and the
+reply names it; a request may also leave `model` out or send it as null where the API allows that.
 `/v1/models` shows `loaded`, `loading`, `unloaded` or `failed`. A checked model's row also names its context as `context_length`
 (beside `meta.n_ctx`) and the reasoning effort tiers its template takes as `reasoning.supported_efforts`, the two fields following
 OpenRouter's /models shape: the tiers run highest first and `none` (thinking off) last, so a client already parsing OpenRouter's

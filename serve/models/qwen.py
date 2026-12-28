@@ -2,9 +2,13 @@
 `<tool_call><function=...>` calls."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from serve import frontend, mini_batch
 from serve.models import Dialect
 from serve.util.text import IM_END
+
+BUNDLED = Path(__file__).resolve().parents[1] / "chat_template.jinja"
 
 
 class _Renderer(frontend.ChatTemplate):
@@ -40,7 +44,17 @@ class Qwen(Dialect):
             "supports_system_role": True, "supports_preserve_reasoning": True}
 
     def template(self, source):
-        return _Renderer(source)
+        """The pack's own template. Packs of Qwen3.8 differ in it: Qwen's original refuses a second system message, which this server sends (the notes, a
+        client's own), and has no effort `high`. For such a one the template shipped here stands in, so that every pack of the model reads the same prompts."""
+        made = _Renderer(source)
+        if "resolved_reasoning_effort" in source:
+            two = [{"role": "system", "content": "a"}, {"role": "system", "content": "b"}, {"role": "user", "content": "c"}]
+            try:
+                made.render(two, reasoning_effort="high")
+            except Exception:                           # noqa: BLE001 - whatever it stumbles over
+                print("[server] the pack's chat template takes one system message only: the server's own is used", flush=True)
+                return _Renderer(BUNDLED.read_text(encoding="utf-8"))
+        return made
 
     def parser(self, thinking, tools, stream_tools=True):
         return frontend.OutputParser(thinking=thinking, tools=tools, stream_tools=stream_tools)

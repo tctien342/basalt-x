@@ -213,15 +213,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
 
     def __init__(self, engine_bin: str, args: list[str], cwd: str | None = None, log: str | None = None,
                  env: dict | None = None, lazy: bool = False):
-        self.spawn = (engine_bin, list(args), cwd, log, env)   # to start it again
-        self.model_path = flag_value(args, "--model") or ""
-        self._ucen_artifact = flag_value(args, "--ucen-artifact")
-        depth = flag_value(args, "--loop-depth")
-        exps = [a for a in args if isinstance(a, str) and a.startswith("rope_context_profiles=")]
-        self.rope_given = bool(exps) and exps[-1] == "rope_context_profiles=1"      # started with the RoPE context profiles
-        self._loop_depth = int(depth) if depth and depth.isdigit() and int(depth) >= 2 else 0   # the loop it was started with
-        self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
-        self.log_path = log
+        self._take_command(engine_bin, args, cwd, log, env)
 
         # Waiters and their locks belong to the server, including across failed launch attempts.
         self.slot_cv = threading.Condition()
@@ -248,6 +240,22 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.set_lock = threading.Lock()            # one SET line at a time, across a restart
 
         self._start(lazy=lazy)
+
+    def _take_command(self, engine_bin, args, cwd, log, env) -> None:
+        self.spawn = (engine_bin, list(args), cwd, log, env)   # to start it again
+        self.model_path = flag_value(args, "--model") or ""
+        self._ucen_artifact = flag_value(args, "--ucen-artifact")
+        depth = flag_value(args, "--loop-depth")
+        exps = [a for a in args if isinstance(a, str) and a.startswith("rope_context_profiles=")]
+        self.rope_given = bool(exps) and exps[-1] == "rope_context_profiles=1"      # started with the RoPE context profiles
+        self._loop_depth = int(depth) if depth and depth.isdigit() and int(depth) >= 2 else 0   # the loop it was started with
+        self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
+        self.log_path = log
+
+    def other_command(self, args: list[str], log: str | None, env: dict | None) -> None:
+        """While it is unloaded: what the next start runs (another pack of the model). Nothing that the engine before said of itself stays."""
+        self._take_command(self.spawn[0], args, self.spawn[2], log, env)
+        self.info = {}
 
     @property
     def expected_slots(self) -> int:

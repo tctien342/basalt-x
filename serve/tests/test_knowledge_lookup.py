@@ -262,6 +262,38 @@ class Vectors(Sources):
         self.fill()
         self.assertEqual((self.index.model, self.state()["vectors"]), ("m3", self.state()["passages"]))
 
+    def test_each_pack_keeps_its_own(self):
+        self.addCleanup(MODEL.__setitem__, 0, "m1")
+        MODEL[0], self.index.space = "p1:mean:16", lambda: MODEL[0]
+        self.fill()
+        made = self.state()["vectors"]
+        MODEL[0] = "p2:mean:16"
+        self.assertEqual(self.know.search({"query": "seats"})["how"], "words")
+        self.fill()
+        self.assertEqual((self.state()["vectors"], self.index.vectors_kept()[0] % 2), (made, 0))
+        self.asked.clear()
+        MODEL[0] = "p1:mean:16"                                  # back: nothing is made again, and the first question finds by meaning
+        self.assertEqual((self.know.search({"query": "seats"})["how"], self.asked), ("words+meaning", [["seats"]]))
+        self.fill()
+        self.assertEqual(self.asked, [["seats"]])
+        MODEL[0] = "p1:mean:24"                                  # another layer: what was made for the old one is nobody's
+        self.fill()
+        with self.index._db() as db:
+            self.assertEqual({r[0] for r in db.execute("SELECT model FROM vectors")}, {"p1:mean:24"})
+
+    def test_a_file_of_before_gives_its_vectors_to_the_new_table(self):
+        self.fill()
+        with self.index._db() as db:
+            db.executescript("ALTER TABLE vectors RENAME TO v2; CREATE TABLE vectors (key TEXT PRIMARY KEY, model TEXT NOT NULL, v BLOB); INSERT INTO vectors SELECT * FROM v2; DROP TABLE v2;")
+            had = db.execute("SELECT key, model, v FROM vectors ORDER BY key").fetchall()
+        again = kc.Index(self.know.store, embed=self.index.embed)
+        with again._db() as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT key, model, v FROM vectors ORDER BY key")], [tuple(r) for r in had])
+            self.assertEqual([r["name"] for r in db.execute("PRAGMA table_info(vectors)") if r["pk"]], ["key", "model"])
+        self.asked.clear()
+        self.assertFalse(again.vectorize())
+        self.assertEqual(self.asked, [])
+
     def test_one_text_that_cannot_does_not_keep_the_others(self):
         good = self.index.embed
 

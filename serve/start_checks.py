@@ -95,6 +95,10 @@ def check_start(settings: list[tuple]) -> None:
     for m, _, file_engine, cli_engine in settings:
         check_settings(m, file_engine, cli_engine)
     aliases = [m[0].alias for m in settings if m[0].alias]
+    if settings[0][0].model_choice:                     # one of them runs: two packs of a model may have one alias
+        from serve.model_choice import check
+        check(settings)
+        aliases = []
     for alias in aliases:
         if aliases.count(alias) > 1:
             raise ValueError(f"--config: {alias!r} names two models: give each its own alias")

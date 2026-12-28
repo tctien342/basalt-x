@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from serve.api.systemone import BUILT_IN
+from serve.background import HEADER, INSIDE
 
 PIECE, OVERLAP, AROUND = 2500, 200, 350     # characters: of one piece, shared by two, and on each side of a passage that is judged
 CUT, HELD = 0.25, 0.8                       # a passage's score from which it is cut out, and from which the text is surely hostile
@@ -46,7 +47,7 @@ def http_answers(host: str, port: int, key=lambda: None, seconds: float = 30.0):
         conn = http.client.HTTPConnection(host, port, timeout=seconds)
         try:
             conn.request("POST", "/v1/systemone", json.dumps({"state": state, "questions": questions, "decider": BUILT_IN, **more}),
-                         {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})})
+                         {"Content-Type": "application/json", HEADER: INSIDE, **({"Authorization": f"Bearer {key()}"} if key() else {})})
             reply = conn.getresponse()
             data = reply.read()
         except http.client.HTTPException as exc:

@@ -5,7 +5,7 @@ import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from serve.api.responses import error_body as responses_error_body
-from serve.engine.errors import EngineDied, EngineStuck, GpuBusy
+from serve.engine.errors import EngineDied, EngineStuck, GpuBusy, ServerStarting
 from serve.config_edit import Conflict
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
 from serve.service_core import LOG_FIRST_LINES, LOG_MAX_LINES
@@ -203,11 +203,25 @@ def page_routes(router, shared):
             self._cors()
             self.end_headers()
 
-        def _unknown_model(self, path, name):
+        def _not_in_use(self, path, name) -> bool:
+            """Whether `name` belongs to a model of the choice that is not in use (serve/model_choice.py): then the 404 that says so is sent, or a 503
+            while the model is being changed."""
+            choice = router.choice
+            owner = choice.owner_of(name) if choice is not None else None
+            if owner is None:
+                return False
+            if router.held:
+                raise ServerStarting(router.held)
+            self._unknown_model(path, name, f"The model '{name}' {'' if name == owner else f'belongs to {owner}, which '}is not in use on this server now; {choice.name} is")
+            return True
+
+        def _unknown_model(self, path, name, text=None):
             """404 for a name that serves nothing, or no name where several models are configured, in the shape of the
-            API called. A request naming no model reaches here only through `Router.service_for`."""
+            API called. A request naming no model reaches here only through `Router.service_for`. `text`: what is said in place of that it does not exist."""
             anthropic = path.startswith("/v1/messages")
-            if name is None:
+            if text is not None:
+                pass
+            elif name is None:
                 text = "model: required" if anthropic else "model is required"
             else:
                 text = f"model: {name}" if anthropic else f"The model '{name}' does not exist"
@@ -227,6 +241,8 @@ def page_routes(router, shared):
             """OpenAI's model retrieve (GET /v1/models/{id}): the row the list has for this id, else OpenAI's 404."""
             name = unquote(name).strip("/")
             row = next((m for m in router.api_models() if m.get("id") == name), None)
+            if row is None and self._not_in_use("/v1/models", name):
+                return
             if row is None:
                 return self._json(404, {"error": {"type": "invalid_request_error", "param": None,
                                                   "message": f"The model '{name}' does not exist",

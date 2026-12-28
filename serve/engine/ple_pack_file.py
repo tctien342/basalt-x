@@ -105,7 +105,8 @@ def _read_pleo(path) -> tuple[np.ndarray, np.ndarray]:
 
 def convert(path, table: dict, stock=None) -> tuple[dict, np.ndarray, np.ndarray, dict]:
     """Audit `path` (.plepatch or .pleo) for the model's `table` (the engine's identity of it): (manifest, ids ascending, Q8_0 rows,
-    facts {table_checked, dropped}). `stock(ids)` gives the table's own rows: those the file does not change are dropped. Nothing in
+    facts {table_checked, dropped}). A table that differs only in its sampled bytes is another quantization of the model: the row ids
+    mean the same and a pack brings whole rows, so it is taken, with table_checked false. `stock(ids)` gives the table's own rows: those the file does not change are dropped. Nothing in
     the file is executed; its manifest is data."""
     if table.get("type") != "Q8_0":
         raise PackError(f"this model's table is {table.get('type')}; packs are for Q8_0 tables")
@@ -127,7 +128,7 @@ def convert(path, table: dict, stock=None) -> tuple[dict, np.ndarray, np.ndarray
     if theirs is not None:
         if not isinstance(theirs, dict):
             raise PackError("its manifest's table is not an object")
-        differs = [k for k in ("rows", "width", "type", "multipliers", "head_sizes", "sample_sha256") if theirs.get(k) != table.get(k)]
+        differs = [k for k in ("rows", "width", "type", "multipliers", "head_sizes") if theirs.get(k) != table.get(k)]
         if differs:
             raise PackError(f"made for another table: {', '.join(differs)} differ from this model's")
     if head == MAGIC:
@@ -153,7 +154,7 @@ def convert(path, table: dict, stock=None) -> tuple[dict, np.ndarray, np.ndarray
         dropped, ids, raw = int(same.sum()), ids[~same], raw[~same]
         if not len(ids):
             raise PackError("every row is the model's own: the pack would change nothing")
-    return manifest, ids, np.ascontiguousarray(raw), {"table_checked": theirs is not None, "dropped": dropped}
+    return manifest, ids, np.ascontiguousarray(raw), {"table_checked": theirs is not None and theirs.get("sample_sha256") == table.get("sample_sha256"), "dropped": dropped}
 
 
 def write_pack(path, manifest: dict, table: dict, ids: np.ndarray, rows: np.ndarray) -> None:

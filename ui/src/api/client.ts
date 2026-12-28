@@ -222,8 +222,10 @@ export interface Api {
   /** The model in use and the others; 404 from an older server. */
   modelChoice: {
     state(): Promise<unknown>
-    /** Changes the model; the one in use takes a waiting change back. */
-    set(model: string): Promise<unknown>
+    /** Changes the model; the one in use takes a waiting change back. `fetch`: its file is fetched first when it is not on the disk. */
+    set(model: string, fetch?: boolean): Promise<unknown>
+    /** Ends the fetch and deletes what there is of the file. */
+    discard(): Promise<unknown>
   }
   /** Past runs of the benchmark; 404 from an older server. */
   benchmarks: {
@@ -600,7 +602,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
 
     modelChoice: {
       state: () => get(url.modelChoice()),
-      set: (model) => post(url.modelChoice(), { model }),
+      set: (model, fetch) => post(url.modelChoice(), { model, ...(fetch ? { fetch } : {}) }),
+      discard: () => post(url.modelChoice(), { discard: true }),
     },
 
     benchmarks: {

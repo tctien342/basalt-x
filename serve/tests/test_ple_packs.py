@@ -141,8 +141,9 @@ class Files(unittest.TestCase):
             p.write_bytes(raw[:at] + value + raw[at + len(value):])
             self.refused(p, why)
         other = Model(self.tmp, seed=1)
-        with self.assertRaisesRegex(pf.PackError, "sample_sha256 differ"):
-            pf.convert(good, pf.table_identity(other))
+        self.assertIs(pf.convert(good, pf.table_identity(other))[3]["table_checked"], False)      # another quantization of the table
+        with self.assertRaisesRegex(pf.PackError, "another table: multipliers differ"):
+            pf.convert(good, {**self.table, "multipliers": [1, 2, 3]})
 
 
 class Library(unittest.TestCase):

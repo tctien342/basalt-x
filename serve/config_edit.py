@@ -289,11 +289,11 @@ def checked_changes(block: str, changes) -> dict:
 
 
 def entry_name(entry: dict) -> str:
-    return str(entry.get("alias") or re.split(r"[/\\]", str(entry.get("model", "")))[-1])
+    return str(entry.get("name") or entry.get("alias") or re.split(r"[/\\]", str(entry.get("model", "")))[-1])
 
 
 def find_target(target, models: list[dict], served: list[tuple[str, str]]) -> str | int:
-    """The block a proposal names: "engine", "server", NEW, or a model entry's index, by its alias, its file, the name the
+    """The block a proposal names: "engine", "server", NEW, or a model entry's index, by its name, its alias, its file, the name the
     server lists it under (`served`: (name, file name) of each entry at start) or its place, models[N]."""
     if target in (*BLOCKS, NEW):
         return target
@@ -305,7 +305,7 @@ def find_target(target, models: list[dict], served: list[tuple[str, str]]) -> st
         return int(place[1])
     base = [re.split(r"[/\\]", str(m.get("model", "")))[-1] for m in models]
     listed = [n if len(served) == len(models) and f == b else None for (n, f), b in zip(served, base)] or [None] * len(models)
-    for names in ([m.get("alias") for m in models], [m.get("model") for m in models], listed, base,
+    for names in ([m.get("name") for m in models], [m.get("alias") for m in models], [m.get("model") for m in models], listed, base,
                   [b.rsplit(".", 1)[0] for b in base]):
         found = [i for i, n in enumerate(names) if isinstance(n, str) and n.lower() == want.lower()]
         if len(found) == 1:

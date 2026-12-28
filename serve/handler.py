@@ -309,7 +309,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             break
                     prefix = "".join(chunks)
             self.turn = router.join(self.svc, generation=live is not None, session=live.session if live else None,
-                                    prefix=prefix, forced=forced)
+                                    prefix=prefix, forced=forced, inside=self.headers.get(background.HEADER) in (background.ONCE, background.INSIDE),
+                                    own=getattr(self.svc.request_ctx, "background", None) is not None)
             if not router.wait(self.turn, 0):
                 cancel, beat = self._client_cancel(), time.monotonic()
                 while not router.wait(self.turn, router.poll_s(self.turn, TURN_POLL_S)):
@@ -945,6 +946,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return
                 if path in systemone.PATHS:                  # without a "decisions" block these are unknown URLs, as before
                     served = [svc for svc in router.services if getattr(svc, "decisions", None) is not None]
+                    if served and self._not_in_use(path, req.get("model")):
+                        return
                     if served:
                         return self._decisions(path, req, served)
                 requested = req.get("model")
@@ -960,6 +963,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
                     # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
+                    # A name of another model of this server's choice is no unknown one: it gets no answer of this model.
+                    if self._not_in_use(path, requested):
+                        return
                     self.svc = router.shown()
                 if self.svc is None:
                     if isinstance(requested, str) and requested.endswith(":looped"):   # never another model's plain run
