@@ -831,6 +831,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     svc.lora_library = lora_library_of(a, cfg, svc, engine, svc.skills)
     if svc.lora_library is not None:
         svc.lora_library.system_tools = svc.system_tools
+        svc.lora_library.thinking_switch = svc.switches_thinking()
     svc.loop_depth = cfg.get("loop_depth") or 0
     svc.decisions = a.decisions
     svc.engine.own_slot = bool(a.decisions and a.decisions.own_slot)

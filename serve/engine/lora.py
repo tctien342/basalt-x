@@ -109,8 +109,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode and thinking_template")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template and thinking_switch")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -129,6 +129,9 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k == "prompt_mode":
             if v not in PROMPT_MODES:
                 raise AdapterError(f"aliases.{name}.defaults.prompt_mode: one of {', '.join(PROMPT_MODES)}")
+        elif k == "thinking_switch":
+            if v not in ("on", "off"):
+                raise AdapterError(f"aliases.{name}.defaults.thinking_switch: on or off")
         elif k == "thinking_template":
             try:
                 thinking_templates.alias_value(v)

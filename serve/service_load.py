@@ -385,7 +385,8 @@ class ServiceLoad:
 
     def mini_tools_on(self, tool_choice, tools, kwargs, response_format=None, own_grammar: bool = False, raw_tools=None):
         """Whether the request gets the private internal_mini_batch helper (serve/mini_batch.py; old engine_mini_batch
-        accepted too): the server runs with --mini-tools-helper and the reply thinks, with tool choice auto, no
+        accepted too): the server runs with --mini-tools-helper and the reply thinks, or may in a later turn
+        (`switches_thinking`: the prompt keeps the helper), with tool choice auto, no
         structured output and no grammar of the request's own. A client tool whose name starts with internal_ is kept
         untouched and logs a warning; if it takes the helper's own name the helper is off for this request, and so it is for
         an alias that has none of the tools (`batch_tool`). The answer is False, True or "python" (also internal_python, for an
@@ -393,7 +394,7 @@ class ServiceLoad:
         none that runs code)."""
         if not self.mini_tools_helper or not self.takes_notes(tool_choice, response_format, own_grammar):
             return False
-        if not self.thinking_on(self.minimal_off(self.thinking_kwargs(kwargs))):
+        if not self.thinking_on(self.minimal_off(self.thinking_kwargs(kwargs))) and not self.switches_thinking():
             return False
         internal = sorted({t.get("name") for t in tools or ()
                            if isinstance(t, dict) and isinstance(t.get("name"), str)

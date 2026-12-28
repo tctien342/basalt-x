@@ -665,7 +665,7 @@ class ServiceCore:
     def with_defaults(self, sampling):
         """The request's sampling with the server's defaults in the fields it leaves out. A greedy request
         (temperature 0) takes no default penalty: its own penalties stay, a preset's would still move its argmax."""
-        alias = {k: v for k, v in self.alias_defaults().items() if k != "reasoning_effort"}
+        alias = {k: v for k, v in self.alias_defaults().items() if k not in ("reasoning_effort", "thinking_switch")}
         defaults = {**self.sampling_defaults, **alias}
         if not defaults:
             return sampling

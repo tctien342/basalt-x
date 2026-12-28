@@ -146,7 +146,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         # a faster mode leaves nothing out inside a tool call: the engine is told the tokens around one
         quality_call = (call_open[0], call_close[0]) if prepared["quality_mode"] not in (None, "quality") and len(call_open) == len(call_close) == 1 else None
         parser = self.dialect.parser_for_prompt(ids, self.tok, thinking, tools, stream_tools=stream_tools, grammar=spec)
-        mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
+        mini_input = prepared.get("mini")                # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
         note_store = self.note_store() if prepared.get("mini_notes") else None
         mini_notes = note_store.bound(self.request_model, session, bool(prepared.get("mini_search"))) if note_store else None
@@ -875,7 +875,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                   f"tokens, called in the {'thinking' if reasoning else 'answer'}", flush=True)
                             if live is not None:
                                 live.state = "answering" if final else "thinking"
-                            yield "event", Event("reasoning", mini_batch.notice(results, left))
+                            if thinking:                # a client that asked for no thinking is shown none
+                                yield "event", Event("reasoning", mini_batch.notice(results, left))
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0

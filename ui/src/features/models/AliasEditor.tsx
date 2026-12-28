@@ -21,7 +21,7 @@ import { withEdits, type PackEdits, type PacksData } from "@/features/knowledge/
 import { isByKnowledge, isOn, type Tool } from "@/features/tools/domain"
 import { AliasKnowledge } from "./AliasKnowledge"
 import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
-import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SkillsArt, ToolsArt } from "./Art"
+import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SwitchArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
 import { Closeness } from "./Closeness"
@@ -314,6 +314,20 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 const { thinking_template: _, ...rest } = draft.defaults, value = valueOf(names)
                 set({ defaults: value ? { ...rest, thinking_template: value } : rest })
               }} />
+              {data.thinking_switch ? (
+                <div className="grid gap-3">
+                  <Explained art={<SwitchArt on={draft.defaults.thinking_switch !== "off"} />}>
+                    {draft.defaults.thinking_switch !== "off" ? "A chat that changes its thinking level, or turns thinking off or on, is told so at its last message. What was read before stays read." : "The level stands at the top of the prompt, so a change makes the engine read the whole chat again."}
+                  </Explained>
+                  <label className="flex items-start gap-3">
+                    <Switch label="Change thinking without reading again" checked={draft.defaults.thinking_switch !== "off"} onCheckedChange={(on) => {
+                      const { thinking_switch: _, ...rest } = draft.defaults
+                      set({ defaults: on ? rest : { ...rest, thinking_switch: "off" } })
+                    }} />
+                    <span>Change thinking without reading again<span className="block text-sm text-fg-3">Replies without thinking then have the server's tools in their prompt too.</span></span>
+                  </label>
+                </div>
+              ) : null}
               {data.modes ? (
                 <div className="grid gap-3">
                   <Explained art={<QualityArt performance={draft.defaults.quality_mode === "performance"} />}>

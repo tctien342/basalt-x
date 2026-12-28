@@ -39,7 +39,7 @@ export interface AliasRow {
   /** Why it cannot be changed, or null. */
   protected: string | null
 }
-export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[] }
+export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** A chat can change its thinking level without being read again (an alias's `thinking_switch`). */ thinking_switch?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[] }
 /** The bounds of `auto-<least>-<most>`, whose number of experts follows the reply (serve/expert_modes.py); null for any other mode. */
 export function keepBounds(mode: string): [number, number] | null {
   const m = /^auto-(\d{3})-(\d{3})$/.exec(mode)
@@ -52,7 +52,7 @@ export type MissedQ2 = "off" | "drafts" | "all"
 /** What an alias sets for the requests that say nothing; only `thinking_template` may be a list. */
 export type Defaults = Record<string, number | string | string[]>
 /** An alias's defaults that the Model tab has a control for. */
-export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template"]
+export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch"]
 export interface ExpertModeRow { id: string; name: string; about: string; source: string; kept: number; of: number; fewest: number; most: number }
 
 export interface Adapter {
@@ -238,7 +238,7 @@ export type Section = "basics" | "model" | "adapters" | "instructions" | "skills
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
   if (/^(name|display|purpose|about|status)\b/.test(message)) return "basics"
-  if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template)\b/.test(message)) return "model"
+  if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template|thinking_switch)\b/.test(message)) return "model"
   if (/^(notes|note_space)\b/.test(message)) return "notes"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"

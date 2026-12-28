@@ -128,6 +128,22 @@ export function PickArt({ among }: { among: number[][] }) {
   )
 }
 
+/** A chat as a row of messages with a change of level at the last one: only that is read, or all of them again. */
+export function SwitchArt({ on }: { on: boolean }) {
+  return (
+    <Frame>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <g key={i}>
+          <rect x={10 + i * 32} y="36" width="26" height="20" rx="3" className="fill-raised stroke-line-strong" />
+          {!on || i === 4 ? <rect x={10 + i * 32} y="36" width="26" height="20" rx="3" className="art-pulse fill-ember stroke-ember" fillOpacity="0.25" style={at(on ? 0 : i)} /> : null}
+        </g>
+      ))}
+      <path d={on ? "M151 14v14m-5-5 5 5 5-5" : "M23 14v14m-5-5 5 5 5-5"} className="stroke-ember" />
+      <path d="M10 70h154" strokeDasharray="3 3" className="stroke-line-strong" />
+    </Frame>
+  )
+}
+
 /** A word goes up through the layers; looped, it goes round once more. */
 export function LoopArt({ on }: { on: boolean }) {
   return (

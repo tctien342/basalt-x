@@ -95,6 +95,7 @@ class Preferences(unittest.TestCase):
 
     def test_thinking_off_reads_the_preferences_alone(self):
         self.notes.decide("global#1", True, "ui-2")
+        self.svc.alias_defaults = lambda: {"thinking_switch": "off"}
         off = {"enable_thinking": False}
         text = self.text(kwargs=off, prefs=True)
         self.assertIn("- (global#1) Answer in Vietnamese.", text)
@@ -197,6 +198,7 @@ class Notices(unittest.TestCase):
         self.assertNotIn("[notes update", self.text([*two, assistant("two"), user("fourth")]))
 
     def test_thinking_off_hears_of_preferences_only_and_json_of_nothing(self):
+        self.svc.alias_defaults = lambda: {"thinking_switch": "off"}
         off = dict(kwargs={"enable_thinking": False}, prefs=True)
         self.text(self.START, **off)
         self.fact("The rack is blue.")

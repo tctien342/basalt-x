@@ -34,6 +34,14 @@ ALIAS_FIRST = ("The alias instructions below come from the owner of this server.
 # stands inside one is foreign text that a model does not follow. Drawn anew by each process, so no page or file can hold it.
 _NOTICE = tuple(f"{edge}{secrets.token_hex(8)}{edge}" for edge in "\ue0f0\ue0f1")
 _IN_RESULT = re.compile(rf"\n{_NOTICE[0]}(.*?){_NOTICE[1]}(\n</tool_response>)", re.S)
+# What a running conversation is told when its thinking level changes (`_thinking_switch`), by the level as the template has it: the
+# template's own sentence, so that it works as at the top. A row in the note store holds the place in this order.
+THINKING_TOLD = {
+    "off": "Thinking is switched off from here on. Answer directly. Tools whose names start with `internal_` are for replies with thinking: do not call them.",
+    "low": EFFORT_TEXT["low"], "medium": EFFORT_TEXT["medium"],
+    "xhigh": "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, "
+             "and prioritize correctness, consistency, and clarity in the final answer."}
+THINKING_LEVELS = tuple(THINKING_TOLD)
 # what an earlier picture or video that cannot be read becomes in the prompt
 OMITTED_IMAGE = "[image omitted: it could not be read]"
 OMITTED_VIDEO = "[video omitted: it could not be read]"
@@ -158,7 +166,18 @@ class ServicePrompt:
 
     def render_prompt(self, messages, tools, kwargs) -> str:
         """Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer
-        (same prefix, cache kept) and follows as a short system turn right before it."""
+        (same prefix, cache kept) and follows as a short system turn right before it. With `top_effort` in `kwargs`
+        (`_thinking_switch`) the prompt has that effort at its top, and the request's own switch only opens the reply."""
+        if "top_effort" in kwargs:
+            asked = {k: v for k, v in kwargs.items() if k != "top_effort"}
+            top = {k: v for k, v in asked.items() if k not in ("reasoning_effort", "enable_thinking")}
+            top = self.template_args({**top, **({"reasoning_effort": kwargs["top_effort"]} if kwargs["top_effort"] else {})})
+            if self.thinking_on(asked):
+                return self.template.render(messages, tools=tools, **top)
+            asked = self.template_args(asked)
+            opening = self.template.render(messages, tools=tools, add_generation_prompt=True, **asked)
+            mine = self.template.render(messages, tools=tools, add_generation_prompt=False, **asked)
+            return self.template.render(messages, tools=tools, add_generation_prompt=False, **top) + opening[len(mine):]
         kwargs = self.template_args(kwargs)
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
@@ -365,10 +384,54 @@ class ServicePrompt:
         for i, key in enumerate(keys):
             text = told.get(mark[key], (0, ""))[1]
             if text:
-                was = out[i].get("content")
-                text = f"\n{_NOTICE[0]}{text}{_NOTICE[1]}" if out[i].get("role") == "tool" else "\n\n" + text
-                out[i] = {**out[i], "content": [*was, {"type": "text", "text": text}] if isinstance(was, list) else f"{was or ''}{text}"}
+                out[i] = self._told(out[i], text)
         return out
+
+    @staticmethod
+    def _told(message: dict, text: str) -> dict:
+        """The message with a notice of the server at its end; behind a tool's result, not in it (`_NOTICE`)."""
+        was = message.get("content")
+        text = f"\n{_NOTICE[0]}{text}{_NOTICE[1]}" if message.get("role") == "tool" else "\n\n" + text
+        return {**message, "content": [*was, {"type": "text", "text": text}] if isinstance(was, list) else f"{was or ''}{text}"}
+
+    def switches_thinking(self) -> bool:
+        """Whether a conversation of this request's alias keeps the top of its prompt when its thinking level changes: on unless the
+        alias turned it off (`defaults.thinking_switch`), for a model with a sentence for its levels and the own part in front."""
+        return self.notes is not None and bool(self.dialect.effort_turn and self.dialect.own_part_before) \
+            and self.alias_defaults().get("thinking_switch") != "off"
+
+    def _thinking_level(self, kwargs) -> str:
+        return self.dialect.effort_level(self.own_effort(kwargs.get("reasoning_effort") or "high")) if self.thinking_on(kwargs) else "off"
+
+    def _thinking_switch(self, messages, kwargs) -> tuple[str, dict[int, str]] | None:
+        """(the effort at the top of the conversation's prompt, {place in `messages`: what is told there}). The top stays as the
+        conversation began, a chat that began without thinking has its alias's effort there, and each change of the level is told once,
+        at the end of the message that was the last then; the same bytes stand there in every later request, so all before is
+        found again. The same messages asked again at another level are told that one instead. A begun reply is told nothing. Rows of the
+        shared note store, by alias. None: no such level, or the store failed; the prompt is then made as asked."""
+        level = self._thinking_level(kwargs)
+        if level not in THINKING_TOLD or not messages:
+            return None
+        now, keys = THINKING_LEVELS.index(level), conversation_keys(messages)
+        top_at, told_at = ([f"thinking-{kind}:{self.request_model}:{k}" for k in keys] for kind in ("top", "told"))
+        try:
+            rows = self.notes.notices([*top_at, *told_at])
+            top = next((rows[k] for k in top_at if k in rows), None)
+            if top is None:
+                own = kwargs if now else self.thinking_kwargs({})
+                own = own if self.thinking_on(own) else {}
+                top = (THINKING_LEVELS.index(self._thinking_level(own)), str(own.get("reasoning_effort") or ""))
+                self.notes.notice_put(top_at[-1], *top)
+            if messages[-1].get("role") != "assistant":
+                was = next((rows[k][0] for k in reversed(told_at[:-1]) if k in rows), top[0])
+                text = "" if now == was else ("Thinking is on again. " if was == 0 else "") + THINKING_TOLD[level]
+                if rows.get(told_at[-1], (was, "")) != (now, text):
+                    self.notes.notice_put(told_at[-1], now, text)
+                rows[told_at[-1]] = (now, text)
+        except sqlite3.Error as exc:
+            print(f"[server] thinking level: store error: {str(exc)[:160]}", flush=True)
+            return None
+        return top[1], {i: rows[k][1] for i, k in enumerate(told_at) if k in rows and rows[k][1]}
 
     def _context_echo(self, messages, keys, prepared):
         """The milestone line (`_context_line`) a turn's thinking started with is part of the reasoning of that reply: a
@@ -712,7 +775,9 @@ class ServicePrompt:
         effective = self.minimal_off(kwargs)
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
         prepared, client = {"reasoning_effort": effort}, None
-        batch = self.batch_tool(mini == "python", self.request_context()) if mini and self.thinking_on(effective) else None
+        switch = self._thinking_switch(messages, effective) if (mini or prefs) and not warm and self.switches_thinking() else None
+        # with it the own part stays in the prompt of a reply that does not think, for the replies that do
+        batch = self.batch_tool(mini == "python", self.request_context()) if mini and (switch or self.thinking_on(effective)) else None
         if batch:
             instructions, tool, offers = batch
             prepared.update(mini=mini_batch.user_text(messages), **offers)
@@ -731,7 +796,7 @@ class ServicePrompt:
                 messages = [{"role": "system", "content": own, "own_part": True}, *messages]
                 tools = [tool, *(tools or ())]
                 if self.warm is not None and not warm:
-                    client = self.warm.used(self.request_model, effective.get("reasoning_effort"), mini == "python", asked, asked_tools)
+                    client = self.warm.used(self.request_model, (switch[0] or None) if switch else effective.get("reasoning_effort"), mini == "python", asked, asked_tools)
             else:
                 # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
                 messages = [{"role": "system", "content": instructions}, *self._with_alias(messages, alias)]
@@ -741,6 +806,10 @@ class ServicePrompt:
             if prefs and self.dialect.own_part_before and not self.thinking_on(effective) and self.uses_notes():
                 messages, preferences = self._with_notes(messages, prepared, data=False)
             messages = self._with_alias(messages, "\n\n".join(filter(None, (self._alias_block(prepared), preferences))))
+        if switch:
+            kwargs, front, messages = {**effective, "top_effort": switch[0]}, len(messages) - len(sent), list(messages)
+            for i, text in switch[1].items():
+                messages[front + i] = self._told(messages[front + i], text)
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
