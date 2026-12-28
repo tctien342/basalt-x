@@ -106,7 +106,7 @@ const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", h
 /** Every kept run, or the newest of each alias side by side. A press shows a run in the lanes above. */
 function Past({ state, base, shown, onShow }: { state: State; base?: string | null; shown?: Result; onShow(r: Result): void }) {
   const [view, setView] = useState<"all" | "aliases">("all"), [alias, setAlias] = useState(""), [most, setMost] = useState(PAGE), [gone, setGone] = useState<Result | null>(null)
-  const runs = state.runs ?? [], names = [...new Set(runs.map((r) => r.model))], only = names.includes(alias) ? alias : ""
+  const runs = state.runs ?? [], packs = new Set(runs.map((r) => r.pack)).size, names = [...new Set(runs.map((r) => r.model))], only = names.includes(alias) ? alias : ""
   const found = view === "aliases" ? newest(runs) : only ? runs.filter((r) => r.model === only) : runs, rows = found.slice(0, most), top = highest(found)
   return (
     <Panel title="Past runs" note={runs.some((r) => r.id !== undefined) ? `${int(runs.filter((r) => r.id !== undefined).length)} kept on the server` : undefined} signal={runs[0]?.at ?? 0}
@@ -130,6 +130,7 @@ function Past({ state, base, shown, onShow }: { state: State; base?: string | nu
                   <th scope="row" className="py-2 pr-4 pl-2 font-normal">
                     <button type="button" aria-pressed={r === shown} disabled={state.running} title="Show this run above" onClick={() => onShow(r)} className="text-left font-medium [overflow-wrap:anywhere] enabled:hover:underline">{aliasName(r.model, base)}</button>
                     <span className="num block text-fg-3">{DAY.format(r.at * 1000)}{r.build ? `, ${r.build}` : ""}</span>
+                    {packs > 1 && r.pack ? <span className="block break-all text-fg-3">{r.pack}</span> : null}
                     {r.setup?.length ? <span className="block max-w-120 text-pretty text-fg-3">{r.setup.join(", ")}</span> : null}
                     {r.shared ? <Status tone="warn">Busy engine</Status> : null}
                   </th>

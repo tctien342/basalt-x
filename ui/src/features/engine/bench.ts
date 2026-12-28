@@ -98,6 +98,8 @@ export interface Result extends Rig {
   rows: Record<Fixture, Row>
   /** Seconds, as the server tells time. */
   at: number
+  /** The model file, which the server adds; absent in runs from before 2026-12-28. */
+  pack?: string
   /** Other requests ran at the same time: not to be compared with a quiet run. */
   shared?: boolean
 }
@@ -120,12 +122,13 @@ export interface BenchState {
 const waiting = () => Object.fromEntries(ORDER.map((id) => [id, { state: "waiting" }])) as Record<Fixture, Step>
 const complete = (r: Result) => ORDER.every((id) => isNum(r.rows?.[id]?.tps))
 
-/** The run of the same alias before this one. */
-export const before = (runs: readonly Result[], r: Result): Result | undefined => runs.slice(runs.indexOf(r) + 1).find((x) => x.model === r.model)
-/** The newest run of each alias, the fastest conversation first. */
+/** The run of the same alias on the same pack before this one. */
+export const before = (runs: readonly Result[], r: Result): Result | undefined => runs.slice(runs.indexOf(r) + 1).find((x) => x.model === r.model && x.pack === r.pack)
+/** The newest run of each alias on each pack, the fastest conversation first. */
 export function newest(runs: readonly Result[]): Result[] {
   const seen = new Set<string>()
-  return runs.filter((r) => !seen.has(r.model) && seen.add(r.model)).sort((a, b) => b.rows.conv.tps - a.rows.conv.tps)
+  const key = (r: Result) => `${r.model} ${r.pack ?? ""}`
+  return runs.filter((r) => !seen.has(key(r)) && seen.add(key(r))).sort((a, b) => b.rows.conv.tps - a.rows.conv.tps)
 }
 /** The highest figure of each prompt: the full length of its bars. */
 export const highest = (runs: readonly Result[]) => Object.fromEntries(ORDER.map((id) => [id, Math.max(1, ...runs.map((r) => r.rows[id].tps))])) as Record<Fixture, number>
