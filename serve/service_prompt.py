@@ -174,7 +174,7 @@ class ServicePrompt:
 
     def reasoning_entry(self, alias: str | None = None) -> dict:
         """The `reasoning` object of this model's row in /v1/models: `levels`, all that a thinking mode of an alias can be (lowest first). With an `alias`
-        that has modes `supported_efforts` are those, highest first and `auto` before them, and its default is the default."""
+        that has modes (`own_modes`) `supported_efforts` are those, highest first and `auto` before them, and its default is the default."""
         supported, default = self.effort_tiers()
         v = self.variants().get(self.model if alias is None else alias)
         defaults = dict(v.defaults) if v is not None else {}
@@ -185,7 +185,7 @@ class ServicePrompt:
         elif own := defaults.get("reasoning_effort"):
             level = self.level_name(effort_kwargs(own))
             default = "none" if level == "off" else level if level in supported else default
-        return {"supported_efforts": supported, "default_effort": default, "levels": self.thinking_levels()}
+        return {"supported_efforts": supported, "default_effort": default, "levels": self.thinking_levels(), **({"own_modes": True} if modes is not None else {})}
 
     def thinking_levels(self) -> list[str]:
         """What this model can run a reply in, lowest first, each once: `off`, the levels its template tells apart and `max` where it is the server's own."""

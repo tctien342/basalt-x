@@ -340,7 +340,9 @@ def _schemas() -> dict:
             "parent": {"type": "string", "description": "an adapter entry: the id of the model whose engine it runs on"},
             "reasoning": {"type": "object", "properties": {
                 "supported_efforts": {"type": "array", "items": {"type": "string"}},
-                "default_effort": {"type": ["string", "null"], "description": "the level a request naming no effort gets, one of supported_efforts; null for a model with no effort levels"}}}}},
+                "default_effort": {"type": ["string", "null"], "description": "the level a request naming no effort gets, one of supported_efforts; null for a model with no effort levels"},
+                "levels": {"type": "array", "items": {"type": "string"}, "description": "what an alias's thinking_modes can name on this model, lowest first"},
+                "own_modes": {"type": "boolean", "description": "true for an alias with thinking_modes: supported_efforts are all it runs in, `auto` included when it has it"}}}}},
         "ModelList": {"type": "object", "properties": {
             "object": {"const": "list"}, "data": {"type": "array", "items": _ref("Model")},
             "models": {"type": "array", "items": _ref("Model")}}},

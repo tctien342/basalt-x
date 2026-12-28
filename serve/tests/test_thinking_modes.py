@@ -90,7 +90,8 @@ class Settings(unittest.TestCase):
     def test_the_models_list_gives_each_alias_its_own(self):
         svc, _ = service(THREE, plain={}, own={"reasoning_effort": "low"}, picks=DECIDED)
         rows = {r["id"]: r["reasoning"] for r in Router([svc]).api_models()}
-        self.assertEqual(rows["m"], {"supported_efforts": ["medium", "low", "none"], "default_effort": "low", "levels": ["off", "low", "medium", "xhigh", "max"]})
+        self.assertEqual(rows["m"], {"supported_efforts": ["medium", "low", "none"], "default_effort": "low", "levels": ["off", "low", "medium", "xhigh", "max"], "own_modes": True})
+        self.assertNotIn("own_modes", rows["plain"])
         self.assertEqual(rows["plain"]["supported_efforts"], ["xhigh", "medium", "low", "none"])
         self.assertEqual((rows["plain"]["default_effort"], rows["own"]["default_effort"]), ("xhigh", "low"))
         self.assertEqual((rows["picks"]["supported_efforts"], rows["picks"]["default_effort"]), (["auto", "xhigh", "medium", "low", "none"], "auto"))

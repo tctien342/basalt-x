@@ -17,7 +17,7 @@ import { parse, toolLine } from "./words"
 import { step, type Way } from "./way"
 
 /** Highest first. `max` is the engine's own level over the model's `xhigh`: it also lets more experts answer. */
-export const EFFORTS = ["max", "xhigh", "high", "medium", "low", "none"]
+export const EFFORTS = ["auto", "max", "xhigh", "high", "medium", "low", "none"]
 export const MODES = ["quality", "performance"]
 export const MODE_ABOUT: Record<string, string> = { quality: "Waits for every expert that a word picks.", performance: "Faster: leaves out light experts that no card holds." }
 export const DEFAULT_TEMP = 0.7
@@ -52,7 +52,11 @@ export type Meta = { thought?: number; tokens?: number; speed?: number; partial?
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta; /** What goes with a question. */ files?: Attachment[] }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; tool?: ToolCall; nth?: number; of?: number }
-export type Model = { id: string; efforts?: string[] }
+export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string }
+/** What the composer offers for a model. Without modes of its own `max` is there too, which the model's list does not name: it is the server's. */
+export const effortsOf = (m: Model | undefined, now: string): string[] => EFFORTS.filter((e) => (m?.own ? m.efforts?.includes(e) : e !== "auto" && (!m?.efforts?.length || m.efforts.includes(e) || e === "max" || e === now)))
+/** The effort a question goes out with: the chosen one, or the alias's default when it does not have that. */
+export const effortFor = (m: Model | undefined, chosen: string): string => (effortsOf(m, chosen).includes(chosen) ? chosen : m?.usual ?? "max")
 export type Notice = { text: string; failed: boolean }
 
 /** A change on its way: `id` of its call; `doubt`: why Auto asks after all. */
@@ -166,7 +170,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
       const rows = (r.data ?? r.models ?? []).filter((m) => typeof m?.id === "string")
       if (!rows.length) return
       listed = true
-      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts }))
+      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined }))
       // the first row is the served model's own alias: used when none is chosen or this one is gone
       const kept = models.some((m) => m.id === state.model)
       set({ models, model: kept ? state.model : models[0].id })
@@ -283,7 +287,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     }
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     const stream = await api.chat.stream({
-      ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : { tool_choice: "none" }), temperature: state.temp, reasoning_effort: state.effort, ...(state.mode ? { quality_mode: state.mode } : {}),
+      ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : { tool_choice: "none" }), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}),
       messages: [{ role: "system", content: state.work ? SYSTEM + PERMIT_NOTES[state.permit] : SHOWS }, ...state.messages.map(sent)],
     }, signal)
     try {
@@ -505,7 +509,8 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
       return before
     },
     restore(messages: Message[]) { reset(messages) },
-    setModel(model: string) { set({ model }); save() },
+    /** An alias with thinking modes of its own is asked in its default at first. */
+    setModel(model: string) { const m = state.models.find((x) => x.id === model); set({ model, ...(m?.own && m.usual ? { effort: m.usual } : {}) }); save() },
     setEffort(effort: string) { if (EFFORTS.includes(effort)) { set({ effort }); save() } },
     setMode(mode: string) { if (!mode || MODES.includes(mode)) { set({ mode }); save() } },
     setWork(work: boolean) { set({ work }); save() },

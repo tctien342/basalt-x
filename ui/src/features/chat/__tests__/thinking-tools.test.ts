@@ -149,3 +149,9 @@ test("the list of aliases shortens long instructions, so that no alias is cut of
   expect((await run("list_aliases", { name: "none" })).result.error).toContain("no alias none")
   globalThis.fetch = fetched
 })
+
+test("gives an alias its thinking modes and auto, with its other defaults", async () => {
+  await run("update_alias", { name: "m-a", thinking_modes: ["low", "xhigh"], default_mode: "auto", auto_thinking: "model", auto_start: "low" })
+  await run("update_alias", { name: "m-a", auto_thinking: "none", thinking_modes: [], default_mode: "" })
+  expect(writes().map((r) => r.body)).toEqual([{ defaults: { temperature: 0.6, thinking_template: "fix-bug", thinking_modes: ["low", "xhigh"], auto_thinking: { by: "model", start: "low" }, reasoning_effort: "auto" } }, { defaults: { temperature: 0.6, thinking_template: "fix-bug" } }])
+})

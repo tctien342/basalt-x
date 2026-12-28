@@ -23,6 +23,7 @@ What the engine was asked and what it answered: the list of recent requests and 
   time of each stage (`wrote_s`: when the answer began) are kept with it. Files in a request are not kept, only a note such as "[image/png, 120 KB]". "Clear list" deletes them all.
 - While it runs the server shows 131,072 characters of a request; the conversation is shown up to the cut and says so.
 - What the model looked up in its knowledge stands in the thinking; it is taken out of the text and shown under it as questions and passages (`features/knowledge/LookedUp.tsx`).
+- The thinking mode (`ranInOf`: `thinking_mode` of the slot, then of `engine`), only when it was chosen here or is not the one asked for: "auto: xhigh" with how sure, "auto: medium, then xhigh" with after how many tokens, "low" with what was asked for.
 - Which template leads the thinking (`ledOf`: the slot's `thinking_template` while the request runs, `engine.thinking_template` afterwards): the row has its name behind a bulb, while it runs with the phase ("dev-build, 2 of 3"),
   "picking a template" or "no template picked". The summary says the same with a link to the template, how sure the pick was or why there is none. Nothing stands there for a request without one, nor for a running one on a server whose slots do not say it. The conversation has the odds and the time of the decision, and shows the tokens of each phase against its budget, and how many headings were put in or put off.
 - Tests: `__tests__/`, run with `bash scripts/test-ram.sh 512 45 <file>`.

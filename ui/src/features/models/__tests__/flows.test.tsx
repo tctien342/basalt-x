@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { EngineProvider } from "@/app/engine"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { pickOption } from "@/test-select"
 import ModelsPage from "../index"
 import { streamReply } from "../stream"
 
@@ -19,6 +20,7 @@ const ADAPTERS = {
     engine: { state: "no seat", vram_bytes: 0, table_bytes: 1024, pinned: false, last_used: null }, aliases: ["m-mix"], update: { available: true, latest: "b".repeat(40), error: null } }],
 }
 
+const MODELS = { data: [{ id: "m-base", reasoning: { supported_efforts: ["xhigh", "medium", "low", "none"], default_effort: "xhigh", levels: ["off", "low", "medium", "xhigh", "max"] } }] }
 let writes: { path: string; body: any }[] = [], skills: object[] = [], refusal: object | null = null
 const realFetch = globalThis.fetch
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } })
@@ -34,7 +36,7 @@ beforeEach(() => {
       if (path === "/v1/skills") return json(body.pick ? { added: body.pick.map((id: string) => ({ id })) } : { choices: [{ name: "one", path: "one" }, { name: "two", path: "two" }] })
       return json({ alias: row(body?.name ?? "m-mix", body), operation: null })
     }
-    return json(path === "/v1/lora/aliases" ? ALIASES : path === "/v1/lora" ? ADAPTERS : { skills })
+    return json(path === "/v1/models" ? MODELS : path === "/v1/lora/aliases" ? ALIASES : path === "/v1/lora" ? ADAPTERS : { skills })
   }) as typeof fetch
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
@@ -49,6 +51,34 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 /** Opens a part of the alias form. */
 const part = async (name: string) => click(await screen.findByRole("tab", { name: new RegExp(`^${name}`) }))
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
+
+describe("thinking modes", () => {
+  const row0 = ALIASES.aliases[1]
+  afterEach(() => { ALIASES.aliases[1] = row0; delete (ALIASES as { thinking_switch?: boolean }).thinking_switch })
+  const openWith = async (defaults: object) => {
+    Object.assign(ALIASES, { thinking_switch: true }); ALIASES.aliases[1] = row("m-mix", { defaults })
+    open("/models/aliases/m-mix"); await part("Model"); await screen.findByLabelText("Auto")
+  }
+
+  it("turns on the switch that auto needs only after a yes", async () => {
+    await openWith({ thinking_switch: "off", top_k: 5 })
+    await pickOption(screen.getByLabelText("Auto"), "model")
+    expect(screen.getByText("Turn on “Change thinking without reading again” too?")).toBeTruthy()
+    await click(button("Cancel"))
+    expect(button("Save alias").disabled).toBe(true)
+    await pickOption(screen.getByLabelText("Auto"), "model")
+    await click(button("Turn both on"))
+    await click(button("Save alias"))
+    expect(writes[0].body.defaults).toEqual({ top_k: 5, thinking_modes: ["off", "low", "medium", "xhigh"], auto_thinking: { by: "model", start: "xhigh" }, reasoning_effort: "auto" })
+  })
+  it("turning that switch off asks to turn auto off too", async () => {
+    await openWith({ thinking_modes: ["off", "low"], auto_thinking: { by: "decision", start: "low" }, reasoning_effort: "auto" })
+    await click(screen.getByRole("switch", { name: "Change thinking without reading again" }))
+    await click(button("Turn both off"))
+    await click(button("Save alias"))
+    expect(writes[0].body.defaults).toEqual({ thinking_modes: ["off", "low"], reasoning_effort: "low", thinking_switch: "off" })
+  })
+})
 
 describe("alias page", () => {
   it("saves the changed fields, with a weight only where it differs from the adapter's default", async () => {

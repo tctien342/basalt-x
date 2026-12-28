@@ -157,6 +157,16 @@ it("says which template was picked by itself and how sure that was, or why none 
   cleanup(); records = kept
 })
 
+it("says which thinking mode ran when it was chosen here", async () => {
+  const kept = records
+  records = [rec("m1", { engine: { thinking_mode: { mode: "xhigh", asked: null, auto: "model", why: null, steps: [{ mode: "medium", at: 0 }, { mode: "xhigh", at: 148 }] } } }), rec("m2", { engine: { thinking_mode: { mode: "xhigh", asked: null, auto: "decision", why: null, p: 0.82 } } })]
+  render(<TooltipProvider><EngineProvider><RouterProvider router={createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/m1"] })} /></EngineProvider></TooltipProvider>)
+  await waitFor(() => expect(screen.getAllByText("auto: medium, then xhigh")).toHaveLength(2), { timeout: 4000 })
+  expect(screen.getByText("the model changed it after 148 tokens")).toBeTruthy()
+  expect(screen.getByText("auto: xhigh")).toBeTruthy()
+  cleanup(); records = kept
+})
+
 it("says of a running request which template leads it and the phase it is in, from its slot", async () => {
   const kept = records, started = Date.now() / 1000 - 5
   const led = { name: "dev-build", phases: [{ text: "Goal:", budget: 70, tokens: 83 }, { text: "Plan:", budget: 300, tokens: 21 }], inserts: 1, defers: 0, self: 0, capped: false, thinking_tokens: 104, answer_tokens: 0, pending: false, phase: 1 }

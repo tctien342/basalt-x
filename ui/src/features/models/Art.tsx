@@ -128,6 +128,25 @@ export function PickArt({ among }: { among: number[][] }) {
   )
 }
 
+/** The modes as bars, each longer than the one before: those the alias has are filled, the one it begins with is marked. */
+export function ModesArt({ levels, on, start, by }: { levels: readonly string[]; on: readonly string[]; start: string; by?: "decision" | "model" }) {
+  const wide = 158 / Math.max(1, levels.length), x = (i: number) => 9 + i * wide, at0 = Math.max(0, levels.indexOf(start))
+  return (
+    <Frame>
+      {levels.map((m, i) => {
+        const h = 6 + (i / Math.max(1, levels.length - 1)) * 48, has = on.includes(m), bar = { x: x(i), y: 80 - h, width: wide - 6, height: h, rx: 2 }
+        return (
+          <g key={m}>
+            <rect {...bar} className={has ? "fill-ember stroke-ember" : "fill-raised stroke-line-strong"} fillOpacity={!has ? undefined : m === start ? 0.6 : 0.2} />
+            {has && by ? <rect {...bar} className="art-pulse fill-ember" fillOpacity="0.3" style={at(i)} /> : null}
+          </g>
+        )
+      })}
+      {by ? <path d={`M${x(at0) + 4} 14h${Math.max(12, 158 - at0 * wide - 20)}m-5-5 5 5-5 5${by === "model" ? `M${x(at0) + 9} 9l-5 5 5 5` : ""}`} className="stroke-ember" /> : null}
+    </Frame>
+  )
+}
+
 /** A chat as a row of messages with a change of level at the last one: only that is read, or all of them again. */
 export function SwitchArt({ on }: { on: boolean }) {
   return (

@@ -2,6 +2,7 @@
 import { ApiError } from "@/api/client"
 import type { Limit } from "@/components/ui/failure"
 import { familyStem, isNum } from "@/lib/format"
+import type { Auto } from "@/features/thinking/modes"
 import type { AliasTools } from "@/features/tools/domain"
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -49,10 +50,10 @@ export function keepBounds(mode: string): [number, number] | null {
 export const modeRow = (modes: ExpertModeRow[] | undefined, mode: string) => modes?.find((m) => m.id === mode || (keepBounds(mode) && keepBounds(m.id)))
 /** Which tokens may use the 2-bit copy of an expert that no card holds and that weighs little. */
 export type MissedQ2 = "off" | "drafts" | "all"
-/** What an alias sets for the requests that say nothing; only `thinking_template` may be a list. */
-export type Defaults = Record<string, number | string | string[]>
+/** What an alias sets for the requests that say nothing; `thinking_template` may be a list, `thinking_modes` is one, `auto_thinking` an object. */
+export type Defaults = Record<string, number | string | string[] | Auto>
 /** An alias's defaults that the Model tab has a control for. */
-export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch"]
+export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "reasoning_effort"]
 export interface ExpertModeRow { id: string; name: string; about: string; source: string; kept: number; of: number; fewest: number; most: number }
 
 export interface Adapter {
@@ -238,7 +239,7 @@ export type Section = "basics" | "model" | "adapters" | "instructions" | "skills
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
   if (/^(name|display|purpose|about|status)\b/.test(message)) return "basics"
-  if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template|thinking_switch)\b/.test(message)) return "model"
+  if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template|thinking_switch|thinking_modes|auto_thinking|reasoning_effort)\b/.test(message)) return "model"
   if (/^(notes|note_space)\b/.test(message)) return "notes"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"

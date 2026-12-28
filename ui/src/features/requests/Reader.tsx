@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link } from "react-router"
-import { IconArrowDown, IconBulb, IconChevronRight, IconCopy } from "@tabler/icons-react"
+import { IconArrowDown, IconBulb, IconChevronRight, IconCopy, IconGauge } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import type { MetricsRequest, SlotRow } from "@/api/types"
@@ -13,11 +13,12 @@ import { Segmented } from "@/components/ui/segmented"
 import { LookedUpList, useLookedUp } from "@/features/knowledge/LookedUp"
 import { PhaseUse } from "@/features/thinking/Bar"
 import { ledName, times, whyNone, type Led } from "@/features/thinking/domain"
+import { ranFacts, ranShort, type RanIn } from "@/features/thinking/modes"
 import { Odds } from "@/features/thinking/Odds"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { Journey } from "./Journey"
-import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ledOf, ran, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
+import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ledOf, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
@@ -86,7 +87,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
   const cached = c.prompt !== null ? c.cached : slot?.reused ?? null
   const rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
   const written = live ? (slot?.generated || null) : c.out
-  const led = ledOf(d, slot, ended), first = d.first_token_s ?? null, decides = kindOf(d) === "decision"
+  const led = ledOf(d, slot, ended), ranIn = ranInOf(d, slot, ended), first = d.first_token_s ?? null, decides = kindOf(d) === "decision"
   return (
     <div className="@container px-4 pt-3 pb-3.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -115,6 +116,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
             </>}
             <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} note={first !== null ? `first token after ${duration(first)}` : undefined} />
           </dl>
+          {ranIn ? <ModeLine ran={ranIn} /> : null}
           {led ? <LedLine led={led} /> : null}
           {ran(ended).length ? <p className="num mt-2.5 flex flex-wrap gap-x-4 text-sm text-fg-3">{ran(ended).map((f) => <span key={f}>{f}</span>)}</p> : null}
         </>
@@ -203,6 +205,18 @@ function LedLine({ led }: { led: Led }) {
       <IconBulb aria-hidden="true" className="size-4 text-fg-3" /><span className="text-fg-3">Thinking template</span>
       <span className="font-medium">{led.pending ? "is being picked" : none ? "none picked" : <TemplateLink led={led} />}</span>
       {facts.length && !led.pending ? <span className="num text-fg-3">{facts.join(", ")}</span> : null}
+    </p>
+  )
+}
+
+/** The mode the thinking ran in, when it was chosen here or is not the one asked for. */
+function ModeLine({ ran }: { ran: RanIn }) {
+  const facts = ranFacts(ran)
+  return (
+    <p className="mt-2.5 flex flex-wrap items-center gap-x-1.5 text-sm">
+      <IconGauge aria-hidden="true" className="size-4 text-fg-3" /><span className="text-fg-3">Thinking mode</span>
+      <span className="font-medium">{ranShort(ran)}</span>
+      {facts.length ? <span className="num text-fg-3">{facts.join(", ")}</span> : null}
     </p>
   )
 }
