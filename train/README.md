@@ -17,7 +17,7 @@ The server never imports this package; it starts `python -m train.run --job DIR`
   pass, and the job then takes rows with `"neutral": true`, which have such positions only.
 - `prune.py`: `python -m train.prune --job DIR`, a job of its own that trains nothing: a list of experts from texts, see below.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
-- `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. The experts (50 GB) come out of
+- `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch (an NVFP4 expert: with the FP32 factors at its end). The experts (50 GB) come out of
   the engine's own RAM copy where job.json names it (`experts_ram`; checked first, the log says how it went). Else they all go into the page
   cache at the start of a job when 12 GiB of RAM stay available beside them, or come from the disk as needed.
 - `streams.py`: a block's input read from the residual streams, forward and backward, as native passes (`src/train/streams.cu`).
@@ -32,6 +32,8 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 `expert_profile` (optional) the release's profile, which says which experts the cards should hold.
 `expert_list` (optional): an expert mode's list (`serve/expert_modes.py`): the router picks among those experts only, so the LoRA learns with the experts that will run; the cards hold these first.
 
+- **Another pack**: a job goes on with the pack it began on only (`base` in a checkpoint, by file name). Packs of one model have the same shape, but what is trained
+  makes up for the rounding of one of them too. The server passes such a job over until the engine runs its pack again.
 - **pause** ends the process (exit code 0) after a checkpoint of that very point, gradients gathered so far included; starting it again with `run` in
   `control` goes on. At most the running micro-batch is lost. SIGTERM is a pause. While loading, a pause ends the process at once.
 - **stop** ends it for good and exports the best version so far. `done`: all steps, early stop, or `early_stop.target` reached.

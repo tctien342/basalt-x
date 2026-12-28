@@ -6,6 +6,7 @@
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/ggml/ggml.h"
+#include "basalt/kernels/cpu/native_expert.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -63,7 +64,12 @@ void Pack::open(const std::string& p) {
         f.gu_row = ggml_row_size((ggml_type) f.gu_type, n_embd);
         f.d_row = ggml_row_size((ggml_type) f.d_type, n_ff);
         f.down_off = 2 * (size_t) n_ff * f.gu_row;
-        if (f.down_off + (size_t) n_embd * f.d_row != f.bytes) throw std::runtime_error(p + ": an expert's size does not match its types");
+        size_t end = f.down_off + (size_t) n_embd * f.d_row;
+        if (const size_t tail = kernels::cpu::native_scale_bytes(f.gu_type, f.d_type)) {
+            f.tail_off = end;
+            end += tail;
+        }
+        if (end != f.bytes) throw std::runtime_error(p + ": an expert's size does not match its types");
         if (f.offset + (uint64_t) n_expert * f.bytes > ex->bytes) throw std::runtime_error(p + ": the experts section is too short");
         f.offset += ex->offset;
         layers.push_back(f);
@@ -422,8 +428,10 @@ int bt_weights(bt_engine* e, int64_t layer, int64_t expert, float* gate_up, floa
         const Pack& p = e->pack;
         if (layer < 0 || layer >= p.n_layers || expert < 0 || expert >= p.n_expert) throw std::runtime_error("no such expert");
         const LayerFormat& f = p.layers[(size_t) layer];
-        dequant_tile(f.gu_type, p.blob(layer, expert), f.gu_row, 0, 2 * p.n_ff, 0, p.n_embd, gate_up);
-        dequant_tile(f.d_type, p.blob(layer, expert) + f.down_off, f.d_row, 0, p.n_embd, 0, p.n_ff, down);
+        const uint8_t* blob = p.blob(layer, expert);
+        for (int m = 0; m < 2; ++m)
+            dequant_tile(f.gu_type, blob, f.gu_row, m * p.n_ff, p.n_ff, 0, p.n_embd, f.scale(blob, m), gate_up + m * p.n_ff * p.n_embd);
+        dequant_tile(f.d_type, blob + f.down_off, f.d_row, 0, p.n_embd, 0, p.n_ff, f.scale(blob, 2), down);
     });
 }
 

@@ -15,6 +15,7 @@
 #include <sched.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -80,6 +81,13 @@ void row_q5_0(const uint8_t* row, int64_t c0, int64_t cols, float* out) {
     }
 }
 
+// Half of each UE4M3 code's value, as ggml decodes an NVFP4 scale (ggml_ue4m3_to_fp32): 0x7F, a NaN, is 0 and the top bit is ignored.
+const std::array<float, 128> kUe4m3Half = [] {
+    std::array<float, 128> v{};
+    for (int x = 1; x < 0x7F; ++x) v[(size_t) x] = std::ldexp(x < 8 ? (float) x : (float) (8 + x % 8), std::max(x / 8, 1) - 11);
+    return v;
+}();
+
 void row_q2_0(const uint8_t* row, int64_t c0, int64_t cols, float* out) {
     // 8 codes of 2 bits a vector: value = code - 1
     const __m256i shift = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14), m2 = _mm256_set1_epi32(3), one = _mm256_set1_epi32(1);
@@ -89,6 +97,21 @@ void row_q2_0(const uint8_t* row, int64_t c0, int64_t cols, float* out) {
         for (int i = 0; i < 8; ++i) {
             const __m256i code = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(u16(b + 2 + 2 * i)), shift), m2);
             _mm256_storeu_ps(out + c + 8 * i, _mm256_mul_ps(d, _mm256_cvtepi32_ps(_mm256_sub_epi32(code, one))));
+        }
+    }
+}
+
+void row_nvfp4(const uint8_t* row, int64_t c0, int64_t cols, float* out) {
+    // sub-block s of a block: values 0..7 are the low nibbles of its 8 bytes, 8..15 the high ones; without the matrix's own FP32 factor
+    const __m128i values = _mm_loadu_si128((const __m128i*) kvalues_fp4), m4 = _mm_set1_epi8(15);
+    for (int64_t c = 0; c < cols; c += QK_NVFP4) {
+        const block_nvfp4* b = (const block_nvfp4*) row + (c0 + c) / QK_NVFP4;
+        for (int s = 0; s < QK_NVFP4 / QK_NVFP4_SUB; s += 2) {
+            const __m128i q = _mm_loadu_si128((const __m128i*) (b->qs + 8 * s));
+            const __m128i lo = _mm_shuffle_epi8(values, _mm_and_si128(q, m4));
+            const __m128i hi = _mm_shuffle_epi8(values, _mm_and_si128(_mm_srli_epi16(q, 4), m4));
+            store32(_mm256_set_m128i(_mm_unpackhi_epi64(lo, hi), _mm_unpacklo_epi64(lo, hi)), _mm256_set1_ps(kUe4m3Half[b->d[s] & 0x7F]),
+                    _mm256_set1_ps(kUe4m3Half[b->d[s + 1] & 0x7F]), out + c + QK_NVFP4_SUB * s);
         }
     }
 }
@@ -103,6 +126,7 @@ RowFn row_fn(int type) {
         case GGML_TYPE_IQ4_NL: return row_iq4_nl;
         case GGML_TYPE_Q5_0: return row_q5_0;
         case GGML_TYPE_Q2_0: return row_q2_0;
+        case GGML_TYPE_NVFP4: return row_nvfp4;
         default: return nullptr;
     }
 }
@@ -210,7 +234,7 @@ void run_chunk(const Pack& p, const Call& c, const Chunk& ch, const RowView& x, 
     for (int64_t c0 = 0; c0 < N; c0 += cols) {
         for (int64_t r = 0; r < R; ++r) load(x, N, tok[r], c0, cols, s.x.data() + r * cols);
         for (int64_t r0 = 0; r0 < 2 * F; r0 += rows) {
-            dequant_tile(f.gu_type, blob, f.gu_row, r0, rows, c0, cols, s.w.data());
+            dequant_tile(f.gu_type, blob, f.gu_row, r0, rows, c0, cols, f.scale(blob, r0 < F ? 0 : 1), s.w.data());
             mul_wt(s.x.data(), cols, R, s.w.data(), rows, cols, s.gu.data() + r0, 2 * F);
         }
     }
@@ -223,7 +247,7 @@ void run_chunk(const Pack& p, const Call& c, const Chunk& ch, const RowView& x, 
             for (int64_t i = 0; i < F; ++i) h[i] = weight[r] * (gu[i] / (1.0f + std::exp(-gu[i])) * gu[F + i]);
         }
         for (int64_t r0 = 0; r0 < N; r0 += kDownRows) {
-            dequant_tile(f.d_type, down, f.d_row, r0, kDownRows, 0, F, s.w.data());
+            dequant_tile(f.d_type, down, f.d_row, r0, kDownRows, 0, F, f.scale(blob, 2), s.w.data());
             mul_wt(s.gu.data(), F, R, s.w.data(), kDownRows, F, out + r0, N);
         }
         return;
@@ -233,7 +257,7 @@ void run_chunk(const Pack& p, const Call& c, const Chunk& ch, const RowView& x, 
     gy.resize((size_t) (R * std::max(N, 2 * F)));
     for (int64_t r = 0; r < R; ++r) load(g_y, N, tok[r], 0, N, gy.data() + r * N);
     for (int64_t r0 = 0; r0 < N; r0 += kDownRows) {
-        dequant_tile(f.d_type, down, f.d_row, r0, kDownRows, 0, F, s.w.data());
+        dequant_tile(f.d_type, down, f.d_row, r0, kDownRows, 0, F, f.scale(blob, 2), s.w.data());
         mul_w(gy.data() + r0, N, R, s.w.data(), kDownRows, F, s.v.data(), F);
     }
     for (int64_t r = 0; r < R; ++r) {
@@ -251,23 +275,29 @@ void run_chunk(const Pack& p, const Call& c, const Chunk& ch, const RowView& x, 
     }
     for (int64_t c0 = 0; c0 < N; c0 += cols)
         for (int64_t r0 = 0; r0 < 2 * F; r0 += rows) {
-            dequant_tile(f.gu_type, blob, f.gu_row, r0, rows, c0, cols, s.w.data());
+            dequant_tile(f.gu_type, blob, f.gu_row, r0, rows, c0, cols, f.scale(blob, r0 < F ? 0 : 1), s.w.data());
             mul_w(s.in.data() + r0, 2 * F, R, s.w.data(), rows, cols, out + c0, N);
         }
 }
 
 }  // namespace
 
-bool cpu_supported(int gu_type, int d_type) { return row_fn(gu_type) != nullptr && row_fn(d_type) != nullptr; }
+bool cpu_supported(int gu_type, int d_type) {
+    if ((gu_type == GGML_TYPE_NVFP4) != (d_type == GGML_TYPE_NVFP4)) return false;   // no pack mixes it, and the factors behind it are for all three
+    return row_fn(gu_type) != nullptr && row_fn(d_type) != nullptr;
+}
 
-void dequant_tile(int type, const uint8_t* w, size_t row_bytes, int64_t r0, int64_t rows, int64_t c0, int64_t cols, float* out) {
+void dequant_tile(int type, const uint8_t* w, size_t row_bytes, int64_t r0, int64_t rows, int64_t c0, int64_t cols, float scale, float* out) {
     const RowFn fn = row_fn(type);
     const size_t skip = ggml_row_size((ggml_type) type, c0), len = ggml_row_size((ggml_type) type, cols);
     for (int64_t r = 0; r < rows; ++r) {
         const uint8_t* row = w + (size_t) (r0 + r) * row_bytes;
         if (len < row_bytes)   // a strided walk: ask for the same columns a few rows ahead (a prefetch past the blob does nothing)
             for (size_t b = 0; b < len; b += 64) _mm_prefetch((const char*) (row + 6 * row_bytes + skip + b), _MM_HINT_T0);
-        fn(row, c0, cols, out + r * cols);
+        float* o = out + r * cols;
+        fn(row, c0, cols, o);
+        if (scale != 1.0f)
+            for (int64_t c = 0; c < cols; ++c) o[c] *= scale;
     }
 }
 

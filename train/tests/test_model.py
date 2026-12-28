@@ -10,7 +10,7 @@ import torch
 from serve.engine.ple_pack_file import q8_0_encode
 from train.experts_torch import TorchExperts
 from train.lora import Lora, stem
-from train.model import PARK_CHUNK, Batch, FlashNext, Parking, gated_delta, ngram_rows
+from train.model import FULL, PARK_CHUNK, Batch, FlashNext, Parking, gated_delta, ngram_rows
 from train.pack import Config
 
 hf = pytest.importorskip("transformers.models.qwen4_exp.modeling_qwen4_exp")
@@ -319,21 +319,22 @@ def test_which_way_the_kl_goes(models):
 
 
 def test_matrices_of_two_dtypes(models):
-    """bf16 matrices beside f32 ones, as a pack stores them: the loss of the f32 model but for the rounding, and
+    """bf16 matrices beside f32 ones, as a pack stores them, and the shared expert's gate as a matrix of one row: the loss of the f32 model but for the rounding, and
     a gradient everywhere. (How near the gradients are says nothing: rounding tips some tokens' experts, with bf16 alone just as far.)"""
     _, mine, lora = models
-    whole = ("_inject.weight", "ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight", "ssm_alpha.weight", "ssm_beta.weight")
 
     class Mixed:
         def __getattr__(self, name):
             return getattr(mine.pack, name)
 
-        tensors = {k: {"type": "F32" if t.dim() == 1 or "conv1d" in k or k.endswith(whole) else "BF16"} for k, t in mine.pack.t.items()}
+        tensors = {k: {"type": "F32" if t.dim() == 1 and not k.endswith(FULL) or "conv1d" in k else "BF16"} for k, t in mine.pack.t.items()}
 
         def dense(self, name, dtype=torch.float32, device="cpu"):
-            return mine.pack.t[name].to(device, torch.float32 if name == "token_embd.weight" else dtype)
+            t = mine.pack.t[name].to(device, torch.float32 if name == "token_embd.weight" else dtype)
+            return t[None] if name.endswith("ffn_gate_inp_shexp.weight") else t
     mixed = FlashNext(Mixed(), mine.experts, ["cpu", "cpu"], torch.bfloat16, lora)
-    assert {t.dtype for t in mixed.w[torch.device("cpu")].values()} == {torch.float32, torch.bfloat16}
+    w = mixed.w[torch.device("cpu")]
+    assert {t.dtype for t in w.values()} == {torch.float32, torch.bfloat16} and all(t.dtype == torch.float32 for k, t in w.items() if k.endswith(FULL))
     b, got = batch([torch.arange(40) % 300, torch.arange(50, 75)]), []
     for model in (mine, mixed):
         for t in lora.parameters():

@@ -256,6 +256,26 @@ class Run(Base):
         job = self.wait_state(ident, "stopped")
         self.assertEqual([v["v"] for v in job["versions"]], [1])     # the stopped run's weights are kept
 
+    def test_a_job_does_not_go_on_with_another_pack(self):
+        self.fake = {"step_s": 0.3}
+        ident, other = self.job(max_steps=40), self.job()
+        self.engine.model_path = "/packs/one.basalt"
+        self.center.act(ident, "start")
+        self.wait_step(ident)
+        self.center.act(ident, "pause")
+        self.wait_state(ident, "paused")
+        self.engine.model_path = "/packs/two.basalt"
+        with self.assertRaisesRegex(Conflict, "it began on one.basalt"):
+            self.center.act(ident, "resume")
+        self.center.store.update(ident, hold="engine")              # as after a request or a restart: it would go on by itself
+        until(lambda: "it began on one.basalt" in self.get(ident)["why"], "the reason")
+        self.center.act(other, "start")                             # the others pass it
+        self.wait_state(other, "done")
+        self.assertEqual(self.get(ident)["state"], "paused")
+        self.engine.model_path = "/moved/one.basalt"
+        self.wait_state(ident, "running")
+        self.assertEqual(self.get(ident)["why"], "")
+
 
 class Requests(Base):
     fake = {"step_s": 0.3}

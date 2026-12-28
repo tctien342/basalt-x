@@ -109,7 +109,7 @@ def load_facts(path: Path, chat, max_len: int, names: list[str] | None = None) -
 class PackTrainer(Trainer):
     """A step is a round over the names that are not learnt. A checkpoint holds, for each name, its change, its Adam moments, its passes and whether
     it is learnt (`names`; `stale`: moved since its loss was taken); the rows themselves follow from that (`PleRows`), on the CPU."""
-    STATE = ("step", "micro", "eval_due", "base_eval", "step_tokens", "trained_tokens", "seconds", "fingerprint", "rate", "rates", "names", "round")
+    STATE = ("step", "micro", "eval_due", "base_eval", "step_tokens", "trained_tokens", "seconds", "fingerprint", "rate", "rates", "names", "round", "base")
 
     # ---- the data ----
     def _read(self, chat) -> None:
