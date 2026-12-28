@@ -61,6 +61,11 @@ With `model-choice` the server runs one entry, the first until another is chosen
 - A request that names an alias or the file of a model that is not in use gets a 404 that says whose it is.
 - `name` is what the page calls an entry, in place of its alias. Two packs of one model have one `alias` and a `name` each: requests, adapters and
   settings go on under the same names after a change. Give each its own `conversation-cache-dir` and `expert-profile-save`; sharing one stops the start.
+- Between two packs of one model the server goes on: the other file is checked first, the running requests end, new ones wait until the other pack has
+  loaded and are answered then. A reverse proxy or client with a time limit of its own may give up before that; the load reads the experts from the
+  disk, because the experts of two packs do not fit in RAM together. This needs entries that differ only in the file and in engine flags; others
+  restart the server as above.
+- `about` is a line of words shown beside the name, at most 200 characters.
 - `source` says where the file comes from when it is not on the disk: `{"repo": "owner/name", "revision": "<40 hex digits>", "file": "x.basalt",
   "bytes": 123, "sha256": "<64 hex digits>"}` on huggingface.co, and `"arch"` (such as `mistral5`) so that the page can say beforehand what the model
   lacks. Choosing it on the page asks first, then fetches at 120 MB/s at most while the present model serves, checks size and sha256, and changes. It

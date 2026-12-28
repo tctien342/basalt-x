@@ -566,6 +566,12 @@ class LoraLibrary(Edits, Trained):
         self.packs = None      # serve.engine.ple_packs.PackLibrary: the knowledge packs of the same aliases
         self.writer = None     # serve.engine.lora_writer.Writer: the base model's descriptions and generated aliases
 
+    def other_pack(self, *, geometry, cache, pack, engine_args, files) -> None:
+        """Another pack of the same model is in the engine from its next start on: what the constructor took from the pack before."""
+        self._geometry, self.cache, self._pack = geometry, cache, pack
+        self._engine_args = list(engine_args)
+        self.files |= files or {}                 # those of an adapter that came meanwhile stay: they are made for the model's sizes, not for a pack
+
     # -- reading --
     def registry(self) -> dict:
         return load_registry(self.path)
