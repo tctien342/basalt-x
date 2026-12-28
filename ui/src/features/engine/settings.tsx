@@ -26,6 +26,7 @@ import { HelperPanel } from "./helper-panel"
 import { machineFacts } from "./info"
 import { FixedRow, Fold, labelOf, LiveRow, say, type Draft } from "./settings-fields"
 import { GROUP_OF, GROUPS, SETTING_TEXT, type GroupId } from "./settings-text"
+import { ModelChoicePanel } from "./model-choice"
 import { MachineFacts } from "./setup"
 import { WebSearch } from "./search-panel"
 import { Tokens, tokensText, useTokens } from "./token"
@@ -39,7 +40,12 @@ const haystack = (s: EngineSetting) => { const { read: _r, ...t } = SETTING_TEXT
 
 export default function SettingsView() {
   const { frame, live } = useEngine()
-  return <Settings frame={frame} live={live} />
+  return (
+    <div className="grid gap-4">
+      <div className="min-w-0 empty:hidden"><ModelChoicePanel live={live} loading={!!frame?.live.load} /></div>
+      <Settings frame={frame} live={live} />
+    </div>
+  )
 }
 
 export function Settings({ frame, live }: { frame: Frame | null; live: boolean }) {

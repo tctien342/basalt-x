@@ -37,6 +37,29 @@ test("a change that waits can be taken back", async () => {
   await click(screen.getByRole("button", { name: "Keep Flash" }))
   expect(sent).toEqual([{ model: "Flash" }])
 })
+test("another pack of the model says that requests wait, and names a time only once it was measured", async () => {
+  const pack = { name: "Flash NVFP4", alias: "Flash", about: "Closer to the original", file: "d.basalt", bytes: 63 * 2 ** 30, lacks: [], waits: true, took: null }
+  state = { ...two, models: [two.models[0], pack] }
+  await show()
+  expect(screen.getByText("Closer to the original")).toBeTruthy()
+  await click(screen.getByRole("button", { name: "Use this model" }))
+  const said = () => screen.getByRole("dialog").textContent ?? ""
+  expect(said()).toContain("New requests wait and are answered by Flash NVFP4: nothing is answered while the engine stops and loads the other file from the disk.")
+  cleanup(); state = { ...two, models: [two.models[0], { ...pack, took: 95 }] }
+  await show()
+  await click(screen.getByRole("button", { name: "Use this model" }))
+  expect(said()).toContain("from the disk (1 min 35 s the last time)")
+})
+test("a change between packs can be taken back until the engine stops", async () => {
+  state = { ...two, switching: { model: "Glimmer", phase: "checking", requests: 1 } }
+  await show()
+  expect(screen.getByRole("status").textContent).toContain("Checking Glimmer. Flash still answers.")
+  expect(screen.getByRole("button", { name: "Keep Flash" })).toBeTruthy()
+  cleanup(); state = { ...two, switching: { model: "Glimmer", phase: "changing", requests: 0 } }
+  await show()
+  expect(screen.getByRole("status").textContent).toContain("Glimmer is loading. New requests wait for it.")
+  expect(screen.queryByRole("button", { name: "Keep Flash" })).toBeNull()
+})
 test("a model that did not start is named with the reason", async () => {
   state = { ...two, failed: { model: "Glimmer", why: "no memory", at: 1 } }
   await show()

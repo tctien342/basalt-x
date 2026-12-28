@@ -27,7 +27,7 @@ export function ModelChoicePanel({ live, loading }: { live: boolean; loading: bo
       {says ? (
         <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <p className="min-w-0 text-base text-fg">{says}</p>
-          {c.switching && !c.switching.stopping ? <Button size="sm" onClick={() => choose(c.model)}>Keep {c.model}</Button> : null}
+          {c.switching && !["stopping", "changing"].includes(c.switching.phase) ? <Button size="sm" onClick={() => choose(c.model)}>Keep {c.model}</Button> : null}
         </div>
       ) : null}
       {f && under ? (
@@ -48,7 +48,8 @@ export function ModelChoicePanel({ live, loading }: { live: boolean; loading: bo
         {c.models.map((m) => (
           <li key={m.name} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3 first:pt-1 last:pb-0">
             <div className="min-w-0 flex-1 basis-64">
-              <p className="text-lg font-medium break-all">{m.name}</p>
+              <p className="text-lg font-medium break-words">{m.name}</p>
+              {m.about ? <p className="text-base text-pretty text-fg-2">{m.about}</p> : null}
               <p className="text-sm break-all text-fg-3">{m.file}, <span className="break-normal">{m.bytes !== null ? bytes(m.bytes) : m.source ? `not on the disk, ${bytes(m.source.bytes)} to fetch` : "the file is not there"}</span></p>
               {m.alias && m.alias !== m.name ? <p className="text-sm break-all text-fg-3">Requests call it {m.alias}</p> : null}
               {m.lacks.length ? <p className="mt-1 text-sm text-fg-2">Not available with it: {m.lacks.join(", ")}</p> : null}
@@ -58,7 +59,7 @@ export function ModelChoicePanel({ live, loading }: { live: boolean; loading: bo
         ))}
       </ul>
       <Confirm open={!!ask} onOpenChange={(o) => { if (!o) setAsk(null) }} title={ask?.source ? `Fetch ${ask.name}, ${bytes(ask.source.missing)}?` : `Change to ${ask?.name}?`} danger={false} action={ask?.source ? "Fetch and change" : "Change model"}
-        description={<>{ask?.source ? asksFetch(c.model, ask.source) : asks(c.model)}{ask?.lacks.length ? <span className="mt-2 block">Not available with {ask.name}: {ask.lacks.join(", ")}</span> : null}</>}
+        description={<>{ask?.source ? asksFetch(c.model, ask.source) : asks(c.model, ask)}{ask?.lacks.length ? <span className="mt-2 block">Not available with {ask.name}: {ask.lacks.join(", ")}</span> : null}</>}
         onConfirm={() => { if (ask) choose(ask.name, !!ask.source) }} />
     </Panel>
   )
