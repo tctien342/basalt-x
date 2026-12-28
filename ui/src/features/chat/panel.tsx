@@ -5,6 +5,7 @@ import { cn } from "cn"
 import { Button, IconButton } from "@/components/ui/button"
 import { Composer } from "./composer"
 import { Conversation } from "./conversation"
+import { DropHere } from "./files"
 import { Orb } from "./orb"
 import { ORB_WORDS } from "./status"
 import { ThreadsButton } from "./thread-list"
@@ -28,6 +29,7 @@ export default function QuickPanel({ beside = false, onClose }: { beside?: boole
       </header>
       <Conversation key={current} compact />
       <div className="border-t border-line p-2 has-[textarea:focus-visible]:border-ember"><Composer key={current} bare /></div>
+      <DropHere />
     </section>
   )
 }

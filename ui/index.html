@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Basalt-X</title>
+    <!-- a page that a reply wrote runs in a frame (features/chat/preview.ts): such a frame cannot go to any address -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
     <script>
       // Pre-paint theme (DESIGN.md §5/§11): the stored basalt.theme wins; "auto"
       // follows the system; a first visit with nothing stored defaults to dark.

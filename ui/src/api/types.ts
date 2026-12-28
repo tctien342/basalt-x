@@ -53,6 +53,8 @@ export interface ExpertsMap {
   /** Home tier per sampled expert (0 Local VRAM, 1 Other GPU VRAM, 2 Host RAM, 3 SSD). */
   tier?: number[]
   total?: number
+  /** Lookups of each sampled expert in the last second. */
+  routed?: number[]
   /** Recent lookup weight per sampled expert (drives cell brightness). */
   recent?: number[]
 }

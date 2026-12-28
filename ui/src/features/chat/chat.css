@@ -18,10 +18,9 @@
 .md blockquote > * + * { margin-top: 0.5em; }
 .md hr { border-top: 1px solid var(--line); }
 .md .md-ic { border-radius: 5px; background: var(--raised); padding: 0.1em 0.35em; font-family: var(--font-mono); font-size: 0.875em; }
-.md .md-code { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-.md .md-code-hd { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding: 1px 3px 1px 12px; color: var(--fg-3); font-size: 0.75rem; }
-.md .md-copy { min-height: 28px; border-radius: 7px; padding: 0 9px; color: var(--fg-2); }
-.md .md-copy:hover { background: var(--raised); color: var(--fg); }
+.md .md-code { overflow: clip; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+/* its head stays in sight while a long block passes */
+.md .md-code-hd { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; min-height: 36px; border-bottom: 1px solid var(--line); background: var(--surface); padding: 2px 4px 2px 12px; color: var(--fg-3); font-size: 0.75rem; line-height: 1.125rem; }
 .md pre { overflow-x: auto; padding: 10px 12px; font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.25rem; white-space: pre; overflow-wrap: normal; }
 .md .md-table { overflow-x: auto; }
 .md table { border-collapse: collapse; font-size: 0.8125rem; line-height: 1.25rem; font-variant-numeric: tabular-nums; }
@@ -32,8 +31,35 @@
 
 .md[data-writing] { position: relative; }
 /* the place the text is written at; it takes no room, so that no word moves for it */
-.md[data-writing] > :is(p, h1, h2, h3, h4):last-child::after, .md[data-writing] > :is(ul, ol):last-child > li:last-child > :last-child:not(ul, ol)::after, .md[data-writing] > .md-code:last-child code::after, .md[data-writing] > blockquote:last-child > :last-child::after {
+.md[data-writing] > :is(p, h1, h2, h3, h4):last-child::after, .md[data-writing] > :is(ul, ol):last-child > li:last-child > :last-child:not(ul, ol)::after, .md[data-writing] > .md-own:last-child code::after, .md[data-writing] > blockquote:last-child > :last-child::after {
   content: ""; position: absolute; width: 0.42em; height: 1.05em; margin: 0.12em 0 0 0.2em; border-radius: 1px; background: var(--ember);
+}
+/* lists of a drawn block are its own, not the text's */
+.md .md-own ul { list-style: none; padding-left: 0; }
+.md .md-own li + li { margin-top: 0; }
+/* the whole screen for one block */
+.md-code:fullscreen { display: flex; flex-direction: column; overflow: auto; border: 0; background: var(--bg); }
+.md-code:fullscreen > pre { flex: 1; }
+/* code in colour: the words of highlight.js */
+.md-code { --k: var(--code-key); --s: var(--code-text); --n: var(--code-number); --f: var(--code-name); --t: var(--code-type); }
+.hljs-comment, .hljs-quote, .hljs-meta { color: var(--fg-3); }
+.hljs-keyword, .hljs-doctag, .hljs-selector-tag, .hljs-section, .hljs-tag .hljs-name, .hljs-name, .hljs-template-tag, .hljs-variable.language_ { color: var(--k); }
+.hljs-string, .hljs-regexp, .hljs-char, .hljs-addition, .hljs-link, .hljs-code, .hljs-attribute + .hljs-string { color: var(--s); }
+.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-variable.constant_ { color: var(--n); }
+.hljs-title, .hljs-title.function_, .hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-id, .hljs-selector-class { color: var(--f); }
+.hljs-type, .hljs-title.class_, .hljs-built_in, .hljs-selector-pseudo, .hljs-selector-attr, .hljs-template-variable, .hljs-variable { color: var(--t); }
+.hljs-subst { color: var(--fg); }
+.hljs-deletion { color: var(--err); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong, .hljs-section { font-weight: 600; }
+/* a diagram takes the colours of the page */
+.md-diagram svg { display: block; margin: 0 auto; height: auto; }
+.md-code:fullscreen .md-diagram svg { max-width: none !important; width: 100%; max-height: calc(100dvh - 90px); }
+.md-diagram {
+  --mermaid-background: var(--surface); --mermaid-mainBkg: var(--raised); --mermaid-primaryColor: var(--raised); --mermaid-primaryTextColor: var(--fg); --mermaid-primaryBorderColor: var(--fg-3);
+  --mermaid-secondaryColor: var(--hover); --mermaid-tertiaryColor: var(--surface); --mermaid-lineColor: var(--fg-3); --mermaid-textColor: var(--fg); --mermaid-titleColor: var(--fg);
+  --mermaid-noteBkgColor: color-mix(in oklab, var(--ram) 18%, var(--surface)); --mermaid-noteTextColor: var(--fg); --mermaid-noteBorderColor: color-mix(in oklab, var(--ram) 55%, var(--surface));
+  --mermaid-edgeLabelBackground: var(--surface); --mermaid-clusterBkg: var(--hover); --mermaid-clusterBorder: var(--line-strong);
 }
 /* what was thought and done one after the other hangs on one line */
 .chat-step { position: relative; }

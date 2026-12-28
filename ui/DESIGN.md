@@ -10,6 +10,8 @@ the kit. Look at both before writing a page.
   links, headings or borders.
 - `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `s0`-`s3` = which slot. `ok`, `warn`, `err` = state.
   `p0`-`p5` = the phases of a thinking template by their place, always with the phase's number or heading beside the colour.
+  In a chart that a reply draws they are its series, in this order, with a legend and a table: six at most, checked for colour-blind eyes on both themes.
+  Code in a reply has the `--code-*` tokens and nothing else has them.
   Search vectors that are made (`index`) are paper, `fg`: the only work without a hue, as nobody asked for it.
   Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).
 - The expert matrix (Engine page) has its own `--matrix-*` tokens and takes `gpu0` and `ram`: four places that must stay apart
@@ -48,6 +50,8 @@ the kit. Look at both before writing a page.
   Behind the last one the sheets are points, which settle in a slowly turning ring around the bowl; its lit part is how many passages have their vector. It is calm: less light than a prompt, no colour of its own. A request ends it at once.
   The newest log lines float at the top right and fade downwards; the state is the first panel at the right (`Now`): an instrument with a ring for reading, one for writing and a scope of both, over a line for each with its word and figure.
   The Chat page has no 3D behind its text: a flat drawing of the same picture stands in its Engine panel.
+  "What you see" at its lower right explains it: `explain.tsx` has a row for each part with its meaning (`parts.ts`), its figures of now and a small moving drawing from the same data (`part-art.ts`). A new part of the picture gets its row there.
+  It opens over the right column, never over the picture; the part one points at stands out in it (`scene/spot.ts`), the rest draws back. What does not go on now is drawn as an example and says so.
   Changes glide. Every fact in it is also written beside it: `doing` in `readings.ts` says the state in one or two words, with one line of detail.
 - Training is a show of its own, in `ok`, one idea a state; the page's readings change with it (`trainingReadings`):
   a **LoRA** has a coil around the pipe, lit as far as the steps are made, its light running forward and back; the slots and their speed make room
@@ -77,5 +81,5 @@ the kit. Look at both before writing a page.
 - `src/app` shell, routes, engine stream. `src/lib` pure helpers. `src/api` typed client. `src/features/<page>` one folder a page.
 - Live engine data comes from `useEngine()`. Other feeds use `usePoll`; no component makes its own interval. What an answer leaves unchanged stays the same object (`lib/same.ts`), so a row in `memo` is drawn again only when its own data changed; an answer that says nothing new draws nothing, but for a beat every 10 s for words like "3 min ago".
 - Logic that can be tested without React lives in its own `.ts` with tests beside it. Test behaviour that could break; not markup.
-- No new dependency, no state library, no wrapper for one use.
+- No new dependency, no state library, no wrapper for one use. The one exception: mermaid, lowlight and highlight.js for what a reply shows in the chat (owner, 2026-12-28), loaded when needed.
 - The build is flat files under `/web/` with hash routes, because the bridge serves only that (`serve/handler.py`).

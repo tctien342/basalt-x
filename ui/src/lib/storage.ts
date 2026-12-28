@@ -32,6 +32,8 @@ export interface ChatV1 {
   /** The conversation that was open last, when the server keeps them. */
   thread?: string
   temp?: number
+  /** false: plain chat, without the engine's tools. */
+  work?: boolean
   messages: ChatV1Message[]
 }
 

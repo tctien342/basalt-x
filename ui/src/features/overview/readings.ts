@@ -163,6 +163,9 @@ export function range(values: readonly (number | null)[]): [number, number] {
 export interface Room { card0: number; card1: number; total: number }
 
 /** How many experts each card has room for, and how many there are. (The map's own marks are not a count: see `places`.) */
+/** What a card of the picture is called: the engine counts them in its own order, the panels by their number in the machine. */
+export const cardName = (f: Frame, i: number): string => `Card ${f.hardware?.gpus?.[i]?.index ?? i}`
+
 export function room({ engine: e }: Frame): Room | null {
   if (!isNum(e.expert_slots) || !isNum(e.expert_total) || !e.expert_total) return null
   const card0 = isNum(e.expert_slots_primary) ? Math.min(e.expert_slots_primary, e.expert_slots) : e.expert_slots

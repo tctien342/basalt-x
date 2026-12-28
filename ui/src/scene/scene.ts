@@ -29,7 +29,7 @@
  *   which ripples. A learnt name flashes and its plate stays lit; one that opens again goes out. A finished round is a high ripple.
  *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
-import { BLUR_FS, COIL_FS, COIL_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, RING_FS, RING_VS, SHEET_FS, SHEET_VS, SHELL_FS, SHELL_VS, SLOTS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
+import { BLUR_FS, COIL_FS, COIL_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, RAY_FS, RAY_VS, RING_FS, RING_VS, SHEET_FS, SHEET_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, blockFs, blockVs } from "./glsl"
 import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, spread, waves, type Training, type V3 } from "./training"
 import { createSheets, POINTS, ringPoints, SHEET, type Indexed } from "./sheets"
 import { createShell, FRONT, TILES, type Copies } from "./shell"
@@ -53,7 +53,9 @@ export interface SceneData {
 }
 /** The free area of the canvas to centre the picture in, in pixels. `calm`: at half the frames. `dim`: only shines through behind a page that is read, at a third of the frames.
  * `off`: nobody sees it, and nothing is drawn. `snap`: follow at once. */
-export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; dim: boolean; off: boolean; snap: boolean }
+export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; dim: boolean; off: boolean; snap: boolean; /** The one part that stands out, while the rest draws back. */ spot?: Part | null }
+/** What the picture is made of, as `features/overview/explain.tsx` names it. */
+export type Part = "blocks" | "wind" | "rings" | "table" | "copies" | "picks" | "vectors" | "training"
 export interface Scene { update(d: SceneData): void; theme(): void; /** Another page opens: the picture stands for a moment, so that the page is drawn first. */ yield(): void; destroy(): void }
 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
@@ -127,7 +129,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     return !bad
   }
   const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS), page = program(SHEET_VS, SHEET_FS), ringed = program(RING_VS, RING_FS)
-  const ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS)
+  const ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS), veil = program(FULL_VS, VEIL_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
   const vao = (fill: () => void) => { const v = gl.createVertexArray(); gl.bindVertexArray(v); fill(); return v }
@@ -194,6 +196,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   let place: Layout | null = null, calmSince = 0, every: number = EVERY.full, off = false, held = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
   let live = still ? 1 : 0, turn = 0, raf = 0, timer: ReturnType<typeof setTimeout> | undefined, last = 0, time = 40
   // training: how visible it is, the coil, the names in the bowl; how far wound up; how far done; the time in its pass; its last flash
+  let spot: Part | null = null, veiled = 0
   let shown = 0, dim = 0, coiled = 0, tabled = 0, wound = 0, done = 0, clock = 0, strength = 0, flash = 0, hold = 0, learn: V3 | null = null, kept: Training | null = null
   let names = new Float32Array(0), nameKey = "", seat: number[] = [], before = 0   // five numbers a name: its plate (3), how learnt, its own; which plate; the height of the light a frame ago
   const nameOf = new Int16Array(PLATES).fill(-1)   // the name of each plate
@@ -548,7 +551,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     glow(); drawRays(); drawShell(false)
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
     glow(); drawShell(true); drawPages(-1)
-    for (const [rays, to, from] of [[bolts, boltAt, boltVao], [fans, fanAt, fanVao]] as const) {
+    const drawBolts = (only?: typeof bolts) => { for (const [rays, to, from] of [[bolts, boltAt, boltVao], [fans, fanAt, fanVao]] as const) {
+      if (only && rays !== only) continue
       let many = 0
       for (let k = 0; k < rays.length && coiled < 0.5; k += BOLT) if (rays[k + 3] > 0) sent.set(rays.subarray(k, k + BOLT), many++ * BOLT)
       if (!many) continue
@@ -556,7 +560,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.uniform1f(bolt.u("uWidth"), light ? 1.8 : 2.2)
       gl.bindBuffer(gl.ARRAY_BUFFER, to); gl.bufferData(gl.ARRAY_BUFFER, sent.subarray(0, many * BOLT), gl.DYNAMIC_DRAW)
       gl.bindVertexArray(from); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
-    }
+    } }
+    drawBolts()
     if (shown > 0.01) {
       gl.useProgram(haze.p); gl.uniform1f(haze.u("uLight"), light ? 1 : 0); gl.uniform1i(haze.u("uFrom"), 0); gl.uniform1i(haze.u("uWide"), 1)
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, sheets[3].tex); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sheets[0].tex)
@@ -566,22 +571,42 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.uniform3fv(line.u("uColor"), colours["fg-3"]); gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4)); gl.uniform1f(line.u("uSpin"), turn)
     gl.bindVertexArray(lineVao); gl.drawArrays(gl.LINES, 0, lineData.rings)
     const ring = (lineData.data.length / 4 - lineData.rings) / 2, base = colours["fg-3"].map((c, n) => c + (learnt[n] - c) * coiled)
-    for (const [i, hue] of [colours.read, colours.ember].entries()) {
+    const drawRings = () => { bind(line); gl.bindVertexArray(lineVao); for (const [i, hue] of [colours.read, colours.ember].entries()) {
       gl.uniform3fv(line.u("uColor"), base.map((c, n) => c + (hue[n] - c) * Math.min(1, mouth[i] * 1.2)))
       gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) + mouth[i] * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
       gl.drawArrays(gl.LINES, lineData.rings + i * ring, ring)
-    }
+    } }
+    drawRings()
     let many = 0
     for (let k = 0; k < SLOTS * STRANDS; k++) {
       if (!(fly[k * 3 + 1] > 0)) continue
       going.set(seeds.subarray(k * 4, k * 4 + 4), many * 7); going.set(fly.subarray(k * 3, k * 3 + 3), many++ * 7 + 4)
     }
+    const drawWind = () => {
     if (!many) return
     bind(wind)
     gl.uniform1f(wind.u("uWidth"), light ? 1.8 : 2.2); gl.uniform1f(wind.u("uTime"), time); gl.uniform3fv(wind.u("uAir"), air); gl.uniform3fv(wind.u("uThread"), threads)
     gl.uniform3fv(wind.u("uGust"), ["s0", "s1", "s2", "s3", "gpu0", "gpu1"].flatMap((n) => colours[n]))
     gl.bindBuffer(gl.ARRAY_BUFFER, flyAt); gl.bufferData(gl.ARRAY_BUFFER, going.subarray(0, many * 7), gl.DYNAMIC_DRAW)
     gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
+    }
+    drawWind()
+
+    // one part stands out: the page's colour comes over all, and that part is drawn once more on it
+    if (to.spot) spot = to.spot
+    veiled += ((to.spot ? 0.86 : 0) - veiled) * toward(7)
+    if (!spot || veiled < 0.01) { spot = null; return }
+    cover(); gl.useProgram(veil.p); gl.uniform4f(veil.u("uVeil"), ...colours.bg, veiled); gl.bindVertexArray(emptyVao); gl.drawArrays(gl.TRIANGLES, 0, 3)
+    if (spot === "blocks" || spot === "picks") drawBlocks()
+    if (spot === "table" || (spot === "training" && pack)) drawBlocks(true)
+    glow()
+    if (spot === "copies") { drawShell(false); drawShell(true) }
+    if (spot === "vectors") { drawPages(1); drawPages(-1) }
+    if (spot === "training") { drawRays(); drawCoil(0) }
+    if (spot === "table") drawBolts(bolts)
+    if (spot === "picks") drawBolts(fans)
+    if (spot === "rings") drawRings()
+    if (spot === "wind" || spot === "picks") drawWind()
   }
 
   // turn it by dragging the free area; it swings back when let go. Not where a page took the picture away: a press there belongs to the page's text and fields

@@ -220,3 +220,20 @@ test("the id of a training job is a link to its page, in this tab", () => {
   expect(tags(links[0], "code")[0].textContent).toBe("t-20261224-9d62")
   expect(tags(html("[t-20261224-9d62](https://x.example/)"), "a").map((a) => a.getAttribute("href"))).toEqual(["https://x.example/"])
 })
+
+test("a place of one's own for a code block is kept while the reply grows, and told when it is whole", () => {
+  const box = document.createElement("div"), calls: string[] = []
+  let made = 0
+  const view = createView(box, document, (b, settled) => {
+    const el = document.createElement("section")
+    made++; calls.push(`${b.text.length} ${settled}`)
+    return { el, update: (now, whole) => { calls.push(`${now.text.length} ${whole}`) } }
+  })
+  view.update("Hi\n```js\na")
+  const first = box.querySelector("section")
+  view.update("Hi\n```js\nabc")
+  view.update("Hi\n```js\nabc\n```\nthen")
+  expect([made, box.querySelector("section") === first, calls.at(0), calls.at(-1)]).toEqual([1, true, "1 false", "3 true"])
+  view.update("Hi\n```js\nabc\n```\nthen", true)
+  expect(box.querySelector("section")).toBe(first)
+})

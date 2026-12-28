@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react"
-import { IconAdjustmentsHorizontal, IconArrowUp, IconShieldCheck, IconShieldOff, IconShieldQuestion, IconCheck, IconChevronDown, IconPlayerStopFilled } from "@tabler/icons-react"
+import { IconAdjustmentsHorizontal, IconArrowUp, IconEngine, IconShieldCheck, IconShieldOff, IconShieldQuestion, IconCheck, IconChevronDown, IconPlayerStopFilled } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Command } from "cmdk"
 import { Popover } from "radix-ui"
@@ -9,6 +9,8 @@ import { Field, Input } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
 import { Segmented } from "@/components/ui/segmented"
 import { aliasName } from "@/lib/format"
+import { Tip } from "@/components/ui/tooltip"
+import { Attach, Files } from "./files"
 import { PERMITS, PERMIT_WORDS } from "./permit"
 import { EFFORTS, MODE_ABOUT, MODES } from "./store"
 import { chat, useChat } from "./threads"
@@ -16,6 +18,7 @@ import { chat, useChat } from "./threads"
 /** `bare`: inside the quick chat, which is its own frame. */
 export function Composer({ bare = false }: { bare?: boolean }) {
   const [text, setText] = useState(chat().draft), busy = useChat((s) => s.busy)
+  const work = useChat((s) => s.work), files = useChat((s) => s.files), reading = useChat((s) => s.reading), empty = !text.trim() && !files.length
   const box = useRef<HTMLTextAreaElement>(null)
   // as high as its text, up to the class's limit; a scrollbar only past it, as some browsers draw one for a rounding
   const fit = () => {
@@ -37,7 +40,7 @@ export function Composer({ bare = false }: { bare?: boolean }) {
   const write = (v: string) => { chat().draft = v; setText(v) }
   const submit = (e?: FormEvent) => {
     e?.preventDefault()
-    if (busy || !text.trim()) return
+    if (busy || reading || empty) return
     write("")
     void chat().send(text)
   }
@@ -50,16 +53,20 @@ export function Composer({ bare = false }: { bare?: boolean }) {
   }
   return (
     <form onSubmit={submit} onMouseDown={press} className={cn("cursor-text", !bare && "hud hud-solid transition-colors has-[textarea:focus-visible]:border-ember")}>
-      <textarea ref={box} aria-label="Message" placeholder="Ask about the engine" rows={bare ? 1 : 2} value={text} onChange={(e) => write(e.target.value)}
+      <Files files={files} reading={reading} onRemove={(i) => chat().detach(i)} className={cn("px-3.5 pt-3.5", bare && "px-2 pt-2")} />
+      <textarea ref={box} aria-label="Message" placeholder={work ? "Ask about the engine" : "Message the model"}
+        onPaste={(e) => { const got = [...e.clipboardData.files]; if (got.length && !e.clipboardData.types.includes("text/plain")) { e.preventDefault(); void chat().attach(got) } }} rows={bare ? 1 : 2} value={text} onChange={(e) => write(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
         className={cn("block max-h-[30dvh] w-full resize-none overflow-hidden bg-transparent px-3.5 [overflow-wrap:anywhere] pt-3 pb-1.5 text-lg outline-none placeholder:text-fg-3", bare && "px-2 pt-1 text-base")} />
       <div className={cn("flex items-center gap-1 px-2 pb-2", bare && "px-0 pb-0")}>
+        <Attach />
         <ModelPicker />
-        <Settings />
-        <Permission short={bare} />
+        <Settings short={bare} />
+        <Work short={bare} />
+        {work ? <Permission short={bare} /> : null}
         {busy
           ? <Button size="sm" className="ml-auto" onClick={() => chat().stop()}><IconPlayerStopFilled />Stop</Button>
-          : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={!text.trim()}><IconArrowUp />Send</Button>}
+          : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={empty || reading > 0} aria-label="Send"><IconArrowUp /><span className="max-sm:hidden">Send</span></Button>}
       </div>
     </form>
   )
@@ -106,7 +113,19 @@ function ModelPicker() {
   )
 }
 
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+const cap = (s: string) => (s === "xhigh" ? "XHigh" : s.charAt(0).toUpperCase() + s.slice(1))
+
+/** Whether the engine's tools go with the questions. */
+function Work({ short }: { short: boolean }) {
+  const work = useChat((s) => s.work), busy = useChat((s) => s.busy), begun = useChat((s) => s.messages.length > 0)
+  return (
+    <Tip label={`${work ? "Engine work is on: the model can read this engine and change it with your yes." : "Engine work is off: a plain chat with the model, without the engine's tools and notes."}${begun ? "\nChanging it makes the engine read this chat again." : ""}`}>
+      <Button size="sm" variant="ghost" aria-label="Engine work" aria-pressed={work} disabled={busy} onClick={() => chat().setWork(!work)} className={cn(work ? "bg-raised text-fg" : "text-fg-3")}>
+        <IconEngine /><span className={cn("max-md:hidden", short && "hidden")}>Engine work</span>
+      </Button>
+    </Tip>
+  )
+}
 
 const SHIELD = { ask: IconShieldQuestion, auto: IconShieldCheck, full: IconShieldOff }
 
@@ -134,14 +153,14 @@ function Permission({ short }: { short: boolean }) {
   )
 }
 
-function Settings() {
+function Settings({ short }: { short: boolean }) {
   const effort = useChat((s) => s.effort), mode = useChat((s) => s.mode), temp = useChat((s) => s.temp)
   const supported = useChat((s) => s.models.find((m) => m.id === s.model)?.efforts)
-  const efforts = EFFORTS.filter((e) => !supported?.length || supported.includes(e) || e === effort)
+  const efforts = EFFORTS.filter((e) => !supported?.length || supported.includes(e) || e === "max" || e === effort)   // max is the engine's own level: the model's list does not name it
   const commit = (v: string) => chat().setTemp(v.trim() ? Number(v) : NaN)
   return (
-    <Pop className="grid w-80 gap-4 p-3.5"
-      trigger={<Button size="sm" variant="ghost" aria-label={`Thinking effort ${effort}, ${mode ? `${mode} mode, ` : ""}temperature ${temp}`}><IconAdjustmentsHorizontal />{effort === "none" ? "No thinking" : `${cap(effort)} thinking`}{mode ? `, ${mode}` : ""}</Button>}>
+    <Pop className="grid w-88 gap-4 p-3.5"
+      trigger={<Button size="sm" variant="ghost" aria-label={`Thinking effort ${effort}, ${mode ? `${mode} mode, ` : ""}temperature ${temp}`}><IconAdjustmentsHorizontal className="max-sm:hidden" /><span>{effort === "none" ? "No thinking" : <>{cap(effort)}<span className={cn("max-sm:hidden", short && "hidden")}> thinking</span></>}</span>{mode ? `, ${mode}` : ""}</Button>}>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Thinking effort</p>
         <Segmented label="Thinking effort" value={effort} onChange={chat().setEffort} options={efforts.map((value) => ({ value, label: cap(value) }))} />

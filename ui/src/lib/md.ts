@@ -508,6 +508,14 @@ function parseList(lines: string[], i: number, out: Block[]): number {
 
 /* ---- DOM ---- */
 
+export type CodeBlock = Extract<Block, { t: "code" }>
+/** The place of a fenced block that somebody else draws. It stays the same while the block grows. `settled`: nothing more comes. */
+export interface FenceView { el: HTMLElement; update(b: CodeBlock, settled: boolean): void }
+export type Fence = (b: CodeBlock, settled: boolean) => FenceView
+interface Own { view: FenceView; b: CodeBlock }
+/** `old`: places of the same part as it was, taken again in their order; `now`: those it has. */
+interface Fences { make: Fence; old: Own[]; now: Own[]; settled(b: CodeBlock): boolean }
+
 const mk = (doc: MdDoc, tag: string, cls?: string, text?: string): HTMLElement => {
   const e = doc.createElement(tag)
   if (cls) e.className = cls
@@ -592,7 +600,15 @@ function codeDom(doc: MdDoc, b: Extract<Block, { t: "code" }>): HTMLElement {
   return wrap
 }
 
-function blockDom(doc: MdDoc, b: Block): HTMLElement {
+function fenceDom(b: CodeBlock, f: Fences): HTMLElement {
+  const kept = f.old.shift()?.view
+  kept?.update(b, f.settled(b))
+  const view = kept ?? f.make(b, f.settled(b))
+  f.now.push({ view, b })
+  return view.el
+}
+
+function blockDom(doc: MdDoc, b: Block, f?: Fences): HTMLElement {
   switch (b.t) {
     case "p":
       return inlineDom(doc, b.c, mk(doc, "p"))
@@ -601,10 +617,10 @@ function blockDom(doc: MdDoc, b: Block): HTMLElement {
     case "hr":
       return mk(doc, "hr")
     case "code":
-      return codeDom(doc, b)
+      return f ? fenceDom(b, f) : codeDom(doc, b)
     case "quote": {
       const q = mk(doc, "blockquote")
-      for (const x of b.c) q.append(blockDom(doc, x))
+      for (const x of b.c) q.append(blockDom(doc, x, f))
       return q
     }
     case "ul":
@@ -613,7 +629,7 @@ function blockDom(doc: MdDoc, b: Block): HTMLElement {
       if (b.start != null) l.setAttribute("start", String(b.start))
       for (const it of b.items) {
         const li = mk(doc, "li")
-        for (const x of it) li.append(blockDom(doc, x))
+        for (const x of it) li.append(blockDom(doc, x, f))
         l.append(li)
       }
       return l
@@ -645,22 +661,28 @@ function blockDom(doc: MdDoc, b: Block): HTMLElement {
 }
 
 /** A view keeps the blocks that did not change between two updates (a growing
- *  reply re-renders only its tail). */
-export function createView(container: HTMLElement, doc?: MdDoc): { update(text: string): void } {
+ *  reply re-renders only its tail). With `fence` the fenced blocks are drawn by
+ *  the caller; one inside a list or a quote settles only when the text is `done`,
+ *  as the part around it is drawn anew until then. */
+export function createView(container: HTMLElement, doc?: MdDoc, fence?: Fence): { update(text: string, done?: boolean): void } {
   const d = doc ?? defaultDoc()
-  let prev: { key: string; el: HTMLElement }[] = []
+  let prev: { key: string; el: HTMLElement; own: Own[] }[] = [], over = false
   return {
-    update(text: string): void {
+    update(text: string, done = false): void {
       const blocks = parse(text)
       const keys = blocks.map((b) => JSON.stringify(b))
       let k = 0
       while (k < prev.length && k < keys.length && prev[k].key === keys[k]) k++
-      for (let j = prev.length - 1; j >= k; j--) prev[j].el.remove()
-      prev.length = k
+      if (done && !over && fence) for (const p of prev.slice(0, k)) for (const o of p.own) o.view.update(o.b, true)
+      over = done
+      for (const p of prev.splice(blocks.length)) p.el.remove()
       for (let j = k; j < blocks.length; j++) {
-        const el = blockDom(d, blocks[j])
-        container.append(el)
-        prev.push({ key: keys[j], el })
+        const b = blocks[j], was = prev[j] as (typeof prev)[number] | undefined
+        const f: Fences | undefined = fence && { make: fence, old: was?.own ?? [], now: [], settled: (c) => done || (c === b && !c.open) }
+        const el = blockDom(d, b, f)
+        if (!was) container.append(el)
+        else if (was.el !== el) { container.insertBefore(el, was.el); was.el.remove() }
+        prev[j] = { key: keys[j], el, own: f?.now ?? [] }
       }
     },
   }

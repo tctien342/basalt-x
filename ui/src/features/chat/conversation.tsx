@@ -4,7 +4,7 @@ import "./chat.css"
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import {
   IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconCheck,
-  IconChevronRight, IconCopy, IconCpu, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconStack2, IconTool, IconWorld,
+  IconChartBar, IconChevronRight, IconCode, IconCopy, IconCpu, IconFileText, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconSitemap, IconStack2, IconTool, IconWorld,
 } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -23,10 +23,13 @@ import { plain, unheaded } from "@/features/knowledge/lookUp"
 import { useShow } from "@/scene/show"
 import { Orb } from "./orb"
 import { Approval, Code, Questions } from "./cards"
+import type { Attachment } from "./attach"
+import { copy } from "./copy"
+import { Files } from "./files"
+import { Markdown } from "./markdown"
 import { PERMIT_WORDS } from "./permit"
 import { lastUser, type Message, type ToolCall } from "./store"
 import { chat, threads, useChat } from "./threads"
-import { createStream } from "./stream"
 import { INVERSE, isObj, type Obj } from "./tools"
 import { running, waiting } from "./waiting"
 import { SKILLS } from "./skills"
@@ -37,6 +40,14 @@ const QUESTIONS: [typeof IconActivity, string][] = [
   [IconCpu, "How is the graphics card memory used?"],
   [IconNotebook, "What did the agents note most recently?"],
   [IconStack2, "Which model aliases are there, and what does each add?"],
+]
+
+/** Without the engine's tools. */
+const PLAIN: [typeof IconActivity, string][] = [
+  [IconSitemap, "Draw how a web request travels from the browser to a database, as a diagram."],
+  [IconChartBar, "Show the ten most populous countries in a chart, with your best figures."],
+  [IconCode, "Write a small clock as one HTML page, with a dark design."],
+  [IconFileText, "What can you do with a file that I attach?"],
 ]
 
 export function Conversation({ compact = false }: { compact?: boolean }) {
@@ -85,7 +96,7 @@ function useFollow(on: boolean) {
 }
 
 function Start({ compact }: { compact: boolean }) {
-  const permit = useChat((s) => s.permit)
+  const permit = useChat((s) => s.permit), work = useChat((s) => s.work)
   return (
     <div className={cn("text-base", !compact && "flex min-h-full flex-1 flex-col justify-center py-4")}>
       {/* a wide window has it in the panel at the right */}
@@ -94,12 +105,12 @@ function Start({ compact }: { compact: boolean }) {
         <div className={cn("flex items-center gap-x-5", compact && "flex-col")}>
           <span className={cn("shrink-0", !compact && "max-sm:hidden")}><Orb state="listening" size={compact ? 56 : 72} /></span>
           <div>
-            <h2 className={cn("text-xl font-semibold tracking-tight", compact && "mt-3 text-center")}>Ask about this engine</h2>
-            <p className={cn("mt-1 text-sm text-pretty text-fg-2", compact && "text-center")}>It reads the engine's state, notes, aliases and skills, and can change them. {PERMIT_WORDS[permit]}</p>
+            <h2 className={cn("text-xl font-semibold tracking-tight", compact && "mt-3 text-center")}>{work ? "Ask about this engine" : "Chat with the model"}</h2>
+            <p className={cn("mt-1 text-sm text-pretty text-fg-2", compact && "text-center")}>{work ? `It reads the engine's state, notes, aliases and skills, and can change them. ${PERMIT_WORDS[permit]}` : "Engine work is off: the model gets only what you write and attach, without tools and notes."}</p>
           </div>
         </div>
         <ul className={cn("mt-6 grid gap-2", !compact && "sm:grid-cols-2")}>
-          {QUESTIONS.map(([Icon, q]) => (
+          {(work ? QUESTIONS : PLAIN).map(([Icon, q]) => (
             <li key={q}>
               <button type="button" onClick={() => void chat().send(q)} className="flex h-full min-h-12 w-full items-center gap-3 rounded-md border border-line bg-surface/70 px-3.5 py-2.5 text-left text-fg-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-fg [&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-fg-3">
                 <Icon aria-hidden="true" /><span className="flex-1 text-pretty">{q}</span>
@@ -133,7 +144,7 @@ function Rows() {
     <>
       {[
         ...rows.map(({ m, i, call }) =>
-          m.role === "user" ? <Question key={i} text={m.content} fresh={i >= first} again={i === at && !busy ? again : undefined} />
+          m.role === "user" ? <Question key={i} text={m.content} files={m.files} fresh={i >= first} again={i === at && !busy ? again : undefined} />
           : m.role === "tool" ? (m.meta?.skills ? <LoadedRow key={i} skills={m.meta.skills} /> : call ? <ToolRow key={i} message={m} call={call} fresh={i >= first} /> : null)
           : <Reply key={i} message={m} last={i === answer && !busy} again={i === answer && !busy ? again : undefined} />),
         live === "tool" ? <ToolRow key={messages.length} fresh /> : live ? <Reply key={messages.length} last={false} /> : null,
@@ -147,51 +158,37 @@ function Rows() {
 type Again = (run: () => void) => void
 const quiet = "opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
 
-/** Copies on plain http too, where the clipboard API does not exist. */
-async function copy(text: string) {
-  try {
-    if (navigator.clipboard) await navigator.clipboard.writeText(text)
-    else {
-      const area = Object.assign(document.createElement("textarea"), { value: text })
-      document.body.append(area)
-      area.select()
-      const ok = document.execCommand("copy")
-      area.remove()
-      if (!ok) throw new Error("refused")
-    }
-    toast("Copied")
-  } catch {
-    toast("The browser did not allow copying. Select the text and copy it by hand.", { tone: "err" })
-  }
-}
-
 /** The last question can be edited and sent again. */
-const Question = memo(function Question({ text, fresh, again }: { text: string; fresh: boolean; again?: Again }) {
+const Question = memo(function Question({ text, files, fresh, again }: { text: string; files?: Attachment[]; fresh: boolean; again?: Again }) {
   const [edit, setEdit] = useState<string | null>(null)
   if (edit !== null && again) {
     const submit = (e?: FormEvent) => {
       e?.preventDefault()
-      if (!edit.trim()) return
+      if (!edit.trim() && !files) return
       again(() => { setEdit(null); void chat().editLast(edit) })
     }
     return (
       <form onSubmit={submit} className="flex flex-col gap-2">
+        {files ? <Files files={files} /> : null}
         <Textarea aria-label="Edit your question" autoFocus rows={3} value={edit} onChange={(e) => setEdit(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.preventDefault(); setEdit(null) }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() }
           }} />
-        <div className="flex justify-end gap-2"><Button size="sm" onClick={() => setEdit(null)}>Cancel</Button><Button size="sm" type="submit" variant="primary" disabled={!edit.trim()}>Send</Button></div>
+        <div className="flex justify-end gap-2"><Button size="sm" onClick={() => setEdit(null)}>Cancel</Button><Button size="sm" type="submit" variant="primary" disabled={!edit.trim() && !files}>Send</Button></div>
       </form>
     )
   }
   return (
     <div className={cn("group flex items-start justify-end gap-1 py-1.5", fresh && "arrive")}>
       <div className={cn("flex shrink-0 pt-1.5", quiet)}>
-        <IconButton label="Copy question" size="sm" onClick={() => void copy(text)}><IconCopy /></IconButton>
+        {text ? <IconButton label="Copy question" size="sm" onClick={() => void copy(text)}><IconCopy /></IconButton> : null}
         {again ? <IconButton label="Edit question" size="sm" onClick={() => setEdit(text)}><IconPencil /></IconButton> : null}
       </div>
-      <p className="min-w-0 max-w-[80%] rounded-lg bg-raised px-3.5 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
+      <div className="flex max-w-[80%] min-w-0 flex-col items-end gap-2">
+        {files ? <Files files={files} className="justify-end" /> : null}
+        {text ? <p className="max-w-full rounded-lg bg-raised px-3.5 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p> : null}
+      </div>
     </div>
   )
 })
@@ -231,13 +228,6 @@ function Waiting() {
     </div>
   )
 }
-
-/** Model text is untrusted: lib/md only ever builds DOM nodes. A growing text is drawn on from where it was. */
-const Markdown = memo(function Markdown({ text, writing = false }: { text: string; writing?: boolean }) {
-  const box = useRef<HTMLDivElement>(null), stream = useRef<ReturnType<typeof createStream>>(null)
-  useLayoutEffect(() => { (stream.current ??= createStream(box.current!)).update(text) }, [text])
-  return <div ref={box} data-writing={writing || undefined} className="md" />
-})
 
 const fold = "flex min-h-7 max-w-full items-center gap-2 rounded-sm text-left text-sm text-fg-3 transition-colors hover:text-fg [&>svg]:size-4 [&>svg]:shrink-0"
 
@@ -280,7 +270,7 @@ function Thinking({ text, seconds, running = false }: { text: string; seconds?: 
         <IconChevronRight aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
       </button>
       <Fold open={open} className="pl-6">
-        <div ref={box} className={cn("mt-1 border-l border-line pl-4 text-base text-fg-2", running && "max-h-40 overflow-y-auto")}><Markdown text={rest} writing={running} /></div>
+        <div ref={box} className={cn("mt-1 border-l border-line pl-4 text-base text-fg-2", running && "max-h-40 overflow-y-auto")}><Markdown text={rest} writing={running} drawn={false} /></div>
       </Fold>
       <LookedUpList calls={calls} className="mt-1 mb-2 pl-6" />
     </div>

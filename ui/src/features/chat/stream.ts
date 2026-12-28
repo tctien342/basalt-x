@@ -1,5 +1,5 @@
 // A growing Markdown text. What stands before the last safe place is drawn once and never read again, so a long answer costs no more than a short one.
-import { createView, parse } from "@/lib/md"
+import { createView, parse, type Fence } from "@/lib/md"
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 /** The first line of something new: after an empty line, not indented, and not (or not yet) an item that could go on with the list above. */
@@ -25,22 +25,22 @@ const TAIL = 1500
 const keys = (text: string) => parse(text).map((b) => JSON.stringify(b)).join("\n")
 
 /** Same result as drawing the whole text anew: a part is only left behind when the parser reads both sides alike with and without the cut. */
-export function createStream(box: HTMLElement): { update(text: string): void } {
-  let view = createView(box), kept = "", tried = 0
+export function createStream(box: HTMLElement, fence?: Fence): { update(text: string, done?: boolean): void } {
+  let view = createView(box, undefined, fence), kept = "", tried = 0
   return {
-    update(text) {
-      if (!text.startsWith(kept)) { box.replaceChildren(); view = createView(box); kept = ""; tried = 0 }
+    update(text, done = false) {
+      if (!text.startsWith(kept)) { box.replaceChildren(); view = createView(box, undefined, fence); kept = ""; tried = 0 }
       const from = kept.length, cut = text.length - from > TAIL ? lastBreak(text, from) : from
       if (cut > from && cut !== tried) {
         tried = cut
         const before = text.slice(from, cut), after = text.slice(cut)
         if (`${keys(before)}\n${keys(after)}` === keys(before + after)) {
-          view.update(before)
-          view = createView(box)
+          view.update(before, true)
+          view = createView(box, undefined, fence)
           kept = text.slice(0, cut)
         }
       }
-      view.update(text.slice(kept.length))
+      view.update(text.slice(kept.length), done)
     },
   }
 }

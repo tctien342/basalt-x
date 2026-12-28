@@ -333,5 +333,7 @@ void main() {
   o += (texture(uFrom, vt + uStep * 1.385) + texture(uFrom, vt - uStep * 1.385)) * .316;
   o += (texture(uFrom, vt + uStep * 3.231) + texture(uFrom, vt - uStep * 3.231)) * .0703;
 }`
+/** The page's own colour over all that is drawn: what is drawn after it stands out. */
+export const VEIL_FS = `${HEAD} in vec2 vt; out vec4 o; uniform vec4 uVeil; void main() { o = vec4(uVeil.rgb * uVeil.a, uVeil.a); }`
 export const HAZE_FS = `${HEAD} in vec2 vt; out vec4 o; uniform sampler2D uFrom, uWide; uniform float uLight;
 void main() { o = (texture(uFrom, vt) * .55 + texture(uWide, vt) * .9) * (1. - .45 * uLight); }`

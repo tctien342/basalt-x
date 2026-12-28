@@ -22,7 +22,7 @@ const newId = () => `c-${Array.from(crypto.getRandomValues(new Uint8Array(8)), (
 const now = () => Date.now() / 1000
 
 export function titleOf(messages: State["messages"]): string {
-  const first = messages.find((m) => m.role === "user")?.content.replace(/\s+/g, " ").trim() ?? ""
+  const asked = messages.find((m) => m.role === "user"), first = asked?.content.replace(/\s+/g, " ").trim() || asked?.files?.[0]?.name || ""
   return first.length > TITLE ? `${first.slice(0, TITLE).replace(/\s\S*$/, "")}…` : first || "New chat"
 }
 
@@ -63,7 +63,8 @@ export function createThreads() {
   }
 
   /** What the browser itself keeps: which one was open and how it was set, and all of it while no server does or answers. */
-  const local = () => { const t = here(); setChat({ ...t.last, thread: t.id, messages: state.kept && !state.unsaved ? [] : (t.last.messages as unknown as ChatV1["messages"]) }) }
+  // files are left out there: a browser keeps 5 MB
+  const local = () => { const t = here(); setChat({ ...t.last, thread: t.id, messages: state.kept && !state.unsaved ? [] : (t.last.messages.map((m) => (m.files ? { ...m, files: m.files.map((a) => ({ ...a, url: "" })) } : m)) as unknown as ChatV1["messages"]) }) }
   function store(t: Thread) {
     if (t.id === state.current) local()
     if (!t.last.messages.length && !t.rev) return
@@ -169,7 +170,8 @@ export function createThreads() {
   async function ask(text: string): Promise<{ said: string; failed: string }> {
     choose()
     const mine = here()
-    await mine.chat.send(text)
+    if (!mine.chat.get().work) mine.chat.setWork(true)       // it asks for work on the page
+    await mine.chat.send(text, [])
     const { messages, notice } = mine.chat.get(), last = messages.at(-1)
     seen(mine)
     report()
