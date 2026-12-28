@@ -45,6 +45,7 @@ BEAT_S = 10.0               # while items run, a client's stream hears from the 
 JOIN_MARGIN_S = 5.0         # how long past that deadline a python thread is waited for (the sandbox ends its own run)
 SYNTAX_ERROR_CHARS = 400    # a syntax error row also carries the offending line and a caret
 TOOL_NAME = "internal_mini_batch"
+THINKING_TOOL = "internal_set_thinking"             # serve/thinking_modes.py, through serve/system_tools.py
 KNOWLEDGE_TOOL = "internal_search_knowledge"        # serve/knowledge/index.py, through serve/system_tools.py
 OLD_TOOL_NAME = "engine_mini_batch"     # accepted from conversations cached with the old name
 CORE_TOOLS = ("internal_calculate", "internal_datetime", "internal_regex", "internal_context")
@@ -890,6 +891,10 @@ class Turns(NamedTuple):
     close: str
     answer: str
 
+    def told(self, text: str) -> "Turns":
+        """With a sentence of the server behind the result, not in it, where ServicePrompt._told puts one. For a template of `<tool_response>` blocks."""
+        return self._replace(close=self.close.replace("</tool_response>", f"</tool_response>\n{text}", 1)) if text else self
+
 
 # Qwen4's encoder (serve/models/qwen4_encoding.py): an assistant turn ends `<|im_end|>\n`, a tool turn is
 # `<|im_start|>tool\n` + content + `\n<|im_end|>\n`, and the next reply opens `<|im_start|>assistant\n<think>`.
@@ -1021,6 +1026,11 @@ def _knowledge_block(row, count="") -> str:
         lines.append(f"{n}. " + " · ".join([f"[{name}]({link})" if link else name, _told(p["source_name"], 80), *([p["date"]] if p.get("date") else [])]))
         lines.append("   > " + _told(re.sub(r"(?m)^#{1,6}\s+.*$", " ", p["text"]).strip() or p["text"], 160))
     return "\n".join(lines)
+
+
+def shown(results) -> list:
+    """The rows a client sees something of: not a change of the thinking mode, which the reply and the log report."""
+    return [row for row in results if row.get("expr") != THINKING_TOOL]
 
 
 def notice(results, left=None) -> str:

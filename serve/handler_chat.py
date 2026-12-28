@@ -291,7 +291,7 @@ class ChatRoutes:
         return ids, thinking, tools, max_new, asm, req, force, session, commit
 
     def _anthropic(self, req):
-        messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked, self.svc.dialect.late_system)
+        messages, tools, kw = anthropic_to_messages(req, self.svc.thinks_unasked(), self.svc.dialect.late_system)
         template = self.svc.thinking_template(req)        # an unknown one is a 400 before streaming
         self.svc.takes_knowledge(req)
         session = self._session_id(req)

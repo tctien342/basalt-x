@@ -146,6 +146,7 @@ class ServiceFinish:
             "model": st.get("model"), "n_ctx": self.engine.max_context,
             "reasoning_effort": st.get("reasoning_effort"), "quality_mode": st.get("quality_mode"), "expert_mode": st.get("expert_mode"), "adaptive_k": st.get("adaptive_k"),
             "missed_q2": st.get("missed_q2"), "prompt_mode": st.get("prompt_mode"), "thinking_template": st.get("thinking_template"),
+            "thinking_mode": ran.row() if (ran := st.get("ran")) is not None else None,
             "vision_route": st.get("vision_route"), "vision_encode_ms": st.get("vision_encode_ms"),
             "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
             "prompt_ms": last.get("prompt_ms"),

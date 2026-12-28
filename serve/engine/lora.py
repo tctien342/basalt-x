@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from serve.engine.errors import AdapterNoRoom
-from serve import expert_modes, thinking_templates
+from serve import expert_modes, thinking_modes, thinking_templates
 from serve.engine.flags import MISSED_Q2, PROMPT_MODES, QUALITY_MODES
 
 FORMAT_VERSION = 1
@@ -44,7 +44,7 @@ MAX_ADAPTERS = 32
 MAX_RANK = 256                  # the engine's kMaxRank (qwen4exp lora_file.hpp)
 # what an alias's "defaults" may set: sampling fields (numbers) and the thinking level; a request's own fields win
 ALIAS_SAMPLING = ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty")
-ALIAS_EFFORT = ("none", "off", "minimal", "low", "medium", "high", "xhigh", "max")
+ALIAS_EFFORT = ("none", "off", "minimal", "low", "medium", "high", "xhigh", "max", thinking_modes.AUTO)
 NAME = re.compile(r"[A-Za-z0-9._-]+")
 HEADER_MAX = 64 << 20           # a safetensors header larger than this is refused unread
 
@@ -109,8 +109,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template and thinking_switch")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, thinking_switch, thinking_modes and auto_thinking")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -132,6 +132,8 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k == "thinking_switch":
             if v not in ("on", "off"):
                 raise AdapterError(f"aliases.{name}.defaults.thinking_switch: on or off")
+        elif k in ("thinking_modes", "auto_thinking"):
+            pass                                        # with the other fields, below
         elif k == "thinking_template":
             try:
                 thinking_templates.alias_value(v)
@@ -142,6 +144,10 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
                 raise AdapterError(f"aliases.{name}.defaults.expert_mode: the name of a list (serve/expert_modes.py)")
         elif isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             raise AdapterError(f"aliases.{name}.defaults.{k}: a number")
+    try:
+        thinking_modes.check(spec)
+    except ValueError as e:
+        raise AdapterError(f"aliases.{name}.defaults.{e}") from None
     return tuple(sorted(spec.items()))
 
 

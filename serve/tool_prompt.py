@@ -6,7 +6,7 @@ from __future__ import annotations
 import copy
 from typing import NamedTuple
 
-from serve import mini_batch
+from serve import mini_batch, thinking_modes
 
 ADVISOR = "internal_ask_advisor"
 ADVISOR_CALLS = 2           # a reply
@@ -86,9 +86,13 @@ def helper(tools: ToolSet, python: bool, notes: bool, ctx: int | None = None, sk
         tool["description"] = tool["description"].split(";")[0] + "."
         if python:
             fields["code"]["description"] = "Python 3; print() results."
-    builtin = (*EXTRA, KNOWLEDGE)
+    builtin = (*EXTRA, KNOWLEDGE, thinking_modes.TOOL)
     own, extra = [t for t in tools.own if t["name"] not in builtin], {t["name"]: t for t in tools.own if t["name"] in builtin}
     more, text_ = "", {"type": "string"}
+    if thinking_modes.TOOL in extra:            # an alias whose model chooses how much it thinks (serve/thinking_modes.py)
+        modes = extra[thinking_modes.TOOL]
+        more += thinking_modes.guide(modes["levels"], modes["start"])
+        fields["level"] = {"type": "string", "enum": list(modes["levels"])}
     if ADVISOR in extra:
         more += _ADVISOR
         fields.update(question=text_, context=text_)

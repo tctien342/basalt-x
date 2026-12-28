@@ -186,7 +186,7 @@ def _schemas() -> dict:
                 "type": {"type": "string", "enum": ["text", "json_object", "json_schema"]},
                 "json_schema": {"type": "object"}},
                 "description": "`json_object` and `json_schema` are held to their schema by the engine's grammar"},
-            "reasoning_effort": {"type": "string", "description": "the model's effort tiers, highest first in `/v1/models`' `reasoning.supported_efforts`; `none` or `minimal` leaves thinking off"},
+            "reasoning_effort": {"type": "string", "description": "the model's effort tiers, highest first in `/v1/models`' `reasoning.supported_efforts`; `none` or `minimal` leaves thinking off. For an alias with modes of its own (`defaults.thinking_modes`) one it has not runs in its default; `auto`: chosen for each message, by an alias that has it, else the default. What ran is in the reply's `thinking_mode` when it is not what was asked or was chosen"},
             "expert_mode": {"type": "string", "description": "Basalt's own: a list of `/v1/expert-modes` (the router picks among its experts only), or `full`; the alias's when a request names none"},
             "expert_reads": {"type": "string", "enum": ["list", "full"], "description": "Basalt's own: with a list as `expert_mode`, what the prompt is read with: the list too, or all experts, so that only the reply is held to the list; the alias's when absent, else `list`"},
             "adaptive_k": {"type": "integer", "enum": [0, *range(10, 17)], "description": "Basalt's own: each token uses as many experts as it needs, 7 to 10, and in the last third of the layers up to this many; 0: the model's own number"},

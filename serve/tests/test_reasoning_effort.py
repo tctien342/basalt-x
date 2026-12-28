@@ -222,7 +222,7 @@ class EffortTiers(unittest.TestCase):
         svc = tier_service(Gemma4(), fixture("gemma4_chat_template.jinja"))
         self.assertEqual(svc.supported_efforts(), ["none"])
         self.assertIsNone(svc.default_effort())
-        self.assertEqual(svc.model_entry()["reasoning"], {"supported_efforts": ["none"], "default_effort": None})
+        self.assertEqual(svc.model_entry()["reasoning"], {"supported_efforts": ["none"], "default_effort": None, "levels": ["off"]})
         self.assertEqual(svc.effort_caps(), {"reasoning_effort_levels": [], "reasoning_effort_rejected": []})
 
     def test_derived_values_by_dialect(self):
@@ -260,7 +260,7 @@ class EffortTiers(unittest.TestCase):
     def test_the_reasoning_row_follows_the_server_setting(self):
         svc = tier_service(Qwen4())
         self.assertEqual(svc.model_entry()["reasoning"],
-                         {"supported_efforts": ["xhigh", "high", "low", "none"], "default_effort": "high"})
+                         {"supported_efforts": ["xhigh", "high", "low", "none"], "default_effort": "high", "levels": ["off", "low", "high", "xhigh", "max"]})
         svc.reasoning_effort = "low"
         self.assertEqual(svc.model_entry()["reasoning"]["default_effort"], "low")
 

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve import image_view, mini_batch
+from serve import image_view, mini_batch, thinking_modes
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
 from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet
@@ -554,9 +554,15 @@ class Session:
         self.asked, self.known, self.pictures = collections.Counter(), set(), []       # calls of each tool; addresses the web itself gave; the conversation's pictures
         self.own = {t["name"]: t for t in chosen.own}
         self.names = tuple(self.own)
+        self.thinking = None                    # the reply's thinking_modes.Switcher
 
     def start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
         """(the work, until when it is waited for, what to say when it fails, and when it is late). ValueError: the call is not right."""
+        if tool == thinking_modes.TOOL:
+            if self.thinking is None:
+                raise ValueError("not in this reply: go on as you are")
+            row = self.thinking.change(args)
+            return lambda: row, deadline, "", ""
         if tool == ADVISOR:
             question, context = self._question(args)
             self._count(tool, 1, ADVISOR_CALLS, f"the advisor was asked {ADVISOR_CALLS} times in this reply already; go on without it")
