@@ -93,6 +93,14 @@ class Picked(Pick):
         rows = {r["name"]: r["stats"]["replies"] for r in tt.LIBRARY.rows({})[0]}
         self.assertEqual((rows["two"], rows["blue"]), (6, 0))
 
+    def test_the_slot_says_that_it_is_being_picked_and_then_which(self):
+        svc, engine = self.service(at=35)
+        seen = []
+        ids, thinking, cap = svc.prepare(USER, None, {}, 4096, mini=False, template=svc.thinking_template(LIST))
+        for _ in svc.run(ids, thinking, None, cap, {}, threading.Event()):
+            seen += [(t["name"], t["pending"], t["phase"]) for r in svc.slot_table()[0] if (t := r.get("thinking_template"))]
+        self.assertEqual(list(dict.fromkeys(seen)), [(None, True, None), ("two", False, 0), ("two", False, 1), ("two", False, None)])
+
     def test_what_it_reads(self):
         svc, engine = self.service(at=2)
         self.run_one(svc, LIST)

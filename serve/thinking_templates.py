@@ -462,6 +462,10 @@ class ThinkingSteer:
     def _open(self) -> int:
         return self.text.count("```") % 2 | (2 if self.text.endswith("\n") else 0)
 
+    def now(self) -> dict:
+        """`report` of a reply under way, with `pending`: it is still being picked, and `phase`: the one the thinking is in, None before and after."""
+        return {**self.report(), "pending": self.pending, "phase": None if self.done or self.template is None else self.i}
+
     def report(self) -> dict:
         """The reply's account, for its last chunk and the request log. `picked`: only when it was picked from a list."""
         return {"name": self.template.name if self.template is not None else None, **({"picked": self.picked} if self.picked else {}), "phases": [{"text": t, "budget": round(b), "tokens": n} for t, b, n in zip(self.texts, self.budgets, self.spent)],

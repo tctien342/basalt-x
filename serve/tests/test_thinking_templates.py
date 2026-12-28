@@ -189,6 +189,21 @@ class Led(Base):
         self.assertEqual(seen[0], seen[1])
         self.assertNotIn("_think_hold", seen[0][1][0][1])
 
+    def test_the_slot_says_what_leads_the_thinking_while_it_goes_on(self):
+        svc, engine = self.service()
+        engine.batch, seen = 1, []
+        ids, thinking, cap = svc.prepare(USER, None, {}, 4096, mini=False, template=svc.thinking_template({"thinking_template": "two"}))
+        for _ in svc.run(ids, thinking, None, cap, {}, threading.Event()):
+            seen += [row["thinking_template"] for row in svc.slot_table()[0] if row["is_processing"]]
+        self.assertEqual({(t["name"], t["pending"]) for t in seen}, {("two", False)})
+        phases = [t["phase"] for t in seen]
+        self.assertEqual([p for i, p in enumerate(phases) if i == 0 or p != phases[i - 1]], [0, 1, None])
+        json.dumps(seen)
+        svc, engine = self.service()
+        engine.batch = 1
+        ids, thinking, cap = svc.prepare(USER, None, {}, 4096, mini=False, template=None)
+        self.assertEqual({row["thinking_template"] for _ in svc.run(ids, thinking, None, cap, {}, threading.Event()) for row in svc.slot_table()[0] if row["is_processing"]}, {None})
+
     def test_the_heading_goes_in_and_both_engines_give_the_same_reply(self):                # T6 on fakes
         first, second = THOUGHT.split("fails.\n\n")
         for hold in (True, False):

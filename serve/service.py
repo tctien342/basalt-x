@@ -293,6 +293,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     self.monitor.watch_tool(turn, lambda limit: None if cancel.is_set() else parser.pending_tool_call(limit))
                 try:
                     self._start_request(st, rate, par, wait_key, path, ids, max_new, prepared)
+                    st["steer"] = steer                # the slot's row says what leads the thinking while it goes on
                     # restart a dead or unloaded engine; parallel requests serialize this start on the fifo
                     try:
                         with (self.fifo if par else contextlib.nullcontext()):
