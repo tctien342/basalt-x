@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, test } from "bun:test"
 
 import type { ExpertsResponse } from "@/api/types"
-import { cellsOf, cornersOf, decode, describe as say, describeLayer, divide, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, square, squaresWith, summary, swept, tally, type Matrix } from "../matrix"
+import { cellsOf, cornersOf, decode, describe as say, describeLayer, divide, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, PLACES, square, squaresWith, summary, swept, tally, tokenOf, type Matrix } from "../matrix"
 import { paint, pixel } from "../matrix-draw"
 import { ExpertMatrix } from "../matrix-panel"
 
@@ -168,4 +168,9 @@ test("a place nobody is in has no legend entry", async () => {
   await tick()
   await tick()
   expect(screen.queryByRole("button", { name: /In the file/ })).toBeNull()
+})
+
+test("the main card has the same colour here as on the other pages, whatever its number", () => {
+  const token = (home: number, main: number) => tokenOf(PLACES.find((p) => p.home === home)!, main)
+  expect([token(0, 0), token(1, 0), token(0, 1), token(1, 1), token(2, 1)]).toEqual(["--gpu0", "--matrix-gpu1", "--matrix-gpu1", "--gpu0", "--ram"])
 })

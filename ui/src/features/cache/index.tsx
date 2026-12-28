@@ -6,6 +6,7 @@ import { cn } from "cn"
 
 import { api, ApiError } from "@/api/client"
 import type { CacheRow, CachesResponse } from "@/api/types"
+import { useEngine } from "@/app/engine"
 import { Page } from "@/app/page"
 import { Button } from "@/components/ui/button"
 import { Meter } from "@/components/ui/meter"
@@ -29,6 +30,9 @@ const show = (key: string) => {
   row?.scrollIntoView({ block: "center", behavior: "smooth" })
   row?.focus({ preventScroll: true })
 }
+
+/** The experts as the learned profile has placed them. */
+const Learned = () => <ExpertMatrix main={useEngine().frame?.hardware?.gpus?.[0]?.index} />
 
 export default function CachePage() {
   const feed = usePoll<CachesResponse>("caches", () => api.control.caches(), { intervalMs: 4000 }), [ask, setAsk] = useState<CacheRow | null>(null), [open, setOpen] = useState(false)
@@ -54,7 +58,7 @@ export default function CachePage() {
             {grouped(d.caches).map((g) => (
               <div key={g.title} className="flex min-w-0 flex-col gap-4">
                 <Panel title={g.title} note={g.note}><ul className="divide-y divide-line">{g.rows.map((r) => <Row key={r.key} r={r} onReset={(row) => { setAsk(row); setOpen(true) }} />)}</ul></Panel>
-                {g.rows.some((r) => r.key === "expert-profile") ? <ExpertMatrix /> : null}
+                {g.rows.some((r) => r.key === "expert-profile") ? <Learned /> : null}
               </div>
             ))}
           </div>

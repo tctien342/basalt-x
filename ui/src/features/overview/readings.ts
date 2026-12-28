@@ -166,8 +166,10 @@ export interface Room { card0: number; card1: number; total: number }
 /** What a card of the picture is called: the engine counts them in its own order, the panels by their number in the machine. */
 export const cardName = (f: Frame, i: number): string => `Card ${f.hardware?.gpus?.[i]?.index ?? i}`
 
-export function room({ engine: e }: Frame): Room | null {
+export function room({ engine: e, hardware }: Frame): Room | null {
   if (!isNum(e.expert_slots) || !isNum(e.expert_total) || !e.expert_total) return null
+  const held = hardware?.gpus?.map((g) => g.expert_slots)      // now: the cards lend places to conversations
+  if (held?.length === 2 && isNum(held[0]) && isNum(held[1])) return { card0: held[0], card1: held[1], total: e.expert_total }
   const card0 = isNum(e.expert_slots_primary) ? Math.min(e.expert_slots_primary, e.expert_slots) : e.expert_slots
   return { card0, card1: e.expert_slots - card0, total: e.expert_total }
 }

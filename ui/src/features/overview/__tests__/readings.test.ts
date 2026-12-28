@@ -44,6 +44,7 @@ test("the words to the picture: what the engine does, and what stands still for 
 test("no reading yet is a dash", () => { expect(readings(frame({}))[0].value).toBe("–") })
 test("room for experts is what each card holds, not the marks of the map", () => {
   expect(room(frame({ engine: { expert_slots: 10703, expert_slots_primary: 4676, expert_total: 10240 } }))).toEqual({ card0: 4676, card1: 6027, total: 10240 })
+  expect(room(frame({ engine: { expert_slots: 9446, expert_slots_primary: 3573, expert_total: 24576 }, hardware: { gpus: [{ index: 1, expert_slots: 3180 }, { index: 0, expert_slots: 6266 }] } }))).toEqual({ card0: 3180, card1: 6266, total: 24576 })
   expect(room(frame({}))).toBeNull()
 })
 test("history keeps the newest reading at the right", () => { const v = last60([1, 2]); expect([v.length, v[57], v[59]]).toEqual([60, null, 2]) })

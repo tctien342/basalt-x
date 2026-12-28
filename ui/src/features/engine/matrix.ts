@@ -2,13 +2,15 @@
 import type { ExpertsResponse } from "@/api/types"
 import { int } from "@/lib/format"
 
-/** The `home` bytes in the order the console lists them; `token` is the colour. */
+/** The `home` bytes in the order the console lists them; `token` is the colour. A card's byte is its number in the machine. */
 export const PLACES = [
   { home: 0, label: "Card 0", token: "--gpu0" },
   { home: 1, label: "Card 1", token: "--matrix-gpu1" },
   { home: 2, label: "CPU", token: "--ram" },
   { home: 4, label: "In the file", token: "--matrix-file" },
 ]
+/** Its colour. The main card, whichever number it has, is `--gpu0` here as on every other page. */
+export const tokenOf = (p: { home: number; token: string }, main: number): string => (p.home > 1 ? p.token : PLACES[p.home === main ? 0 : 1].token)
 const placeOf = (home: number) => PLACES.find((p) => p.home === home)
 
 export interface Matrix { layers: number; experts: number; home: Uint8Array; heat: Uint8Array; window: number }

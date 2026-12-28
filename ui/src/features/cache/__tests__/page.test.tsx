@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { MemoryRouter } from "react-router"
 
+import { EngineProvider } from "@/app/engine"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import CachePage from ".."
 
@@ -25,7 +26,7 @@ beforeEach(() => {
   }) as unknown as typeof fetch
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
-const open = async () => { await act(async () => { render(<MemoryRouter><TooltipProvider><CachePage /></TooltipProvider></MemoryRouter>) }) }
+const open = async () => { await act(async () => { render(<MemoryRouter><TooltipProvider><EngineProvider><CachePage /></EngineProvider></TooltipProvider></MemoryRouter>) }) }
 const click = async (el: HTMLElement) => { await act(async () => { fireEvent.click(el) }) }
 
 test("a reset asks once, says what is lost and sends that cache alone", async () => {

@@ -25,7 +25,7 @@ export default function ControlView() {
       <div className="min-w-0 xl:col-span-2"><ModelPanel frame={frame} live={live} /></div>
       <div className="min-w-0 empty:hidden xl:col-span-2"><ModelChoicePanel live={live} loading={!!frame.live.load} /></div>
       <div className="min-w-0 xl:col-span-2"><Totals totals={frame.totals} live={live} /></div>
-      <div className="min-w-0 xl:col-span-2"><ExpertMatrix /></div>
+      <div className="min-w-0 xl:col-span-2"><ExpertMatrix main={frame?.hardware?.gpus?.[0]?.index} /></div>
       {rest ? <>
         <div className="flex min-w-0 flex-col gap-4">
           <Drafting frame={frame} />

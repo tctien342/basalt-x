@@ -1,5 +1,5 @@
 // Paints the expert grid straight into the canvas's pixels: far faster than a drawing call for each square.
-import { NONE, PLACES, square, type Grid, type Squares } from "./matrix"
+import { NONE, PLACES, square, tokenOf, type Grid, type Squares } from "./matrix"
 
 export type RGB = readonly number[]
 
@@ -94,7 +94,7 @@ export function paint(out: Uint32Array, g: Grid, cells: Squares, look: Look): vo
 }
 
 /** The tokens' colours as sRGB bytes, read off a canvas because it understands every way CSS writes a colour. */
-export function colours(): { tones: RGB[]; ember: RGB } {
+export function colours(main: number): { tones: RGB[]; ember: RGB } {
   const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })
   const style = getComputedStyle(document.documentElement)
   const read = (token: string): RGB => {
@@ -105,6 +105,6 @@ export function colours(): { tones: RGB[]; ember: RGB } {
     return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)]
   }
   const tones: RGB[] = []
-  for (const p of PLACES) tones[p.home] = read(p.token)
+  for (const p of PLACES) tones[p.home] = read(tokenOf(p, main))
   return { tones, ember: read("--ember") }
 }

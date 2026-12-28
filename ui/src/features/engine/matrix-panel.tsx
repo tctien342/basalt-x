@@ -11,7 +11,7 @@ import { useTheme } from "@/lib/theme"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
-import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, squaresWith, moved, numbered, PLACES, square, summary, swept, tally, type Matrix } from "./matrix"
+import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, squaresWith, moved, numbered, PLACES, square, summary, swept, tally, tokenOf, type Matrix } from "./matrix"
 import { colours, paint } from "./matrix-draw"
 
 // a new reading is drawn from left to right; a square with experts that moved glows like an ember as the line passes, and cools down. Both end before the next reading.
@@ -19,7 +19,8 @@ import { colours, paint } from "./matrix-draw"
 const SWEEP_MS = 1000, FADE_MS = 700, ALL_LIGHT = 1 / 4
 const DARK = new Map<number, number>()
 
-export function ExpertMatrix() {
+/** `main`: the number of the main card. */
+export function ExpertMatrix({ main = 0 }: { main?: number }) {
   const box = useRef<HTMLDivElement>(null)
   const [seen, setSeen] = useState(true)
   const gone = useRef(false)        // an older server is asked once a minute, not every 2 s
@@ -46,7 +47,7 @@ export function ExpertMatrix() {
     <div ref={box}>
       {missing ? (
         <Panel title="Experts"><Empty title="No picture of the experts">This engine server is an older one, or the model has no routed experts.</Empty></Panel>
-      ) : matrix ? <Picture m={matrix} stale={feed.stale} /> : (
+      ) : matrix ? <Picture m={matrix} main={main} stale={feed.stale} /> : (
         <Panel title="Experts">
           {feed.error || feed.data ? (
             <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>The experts could not be read{feed.error ? `: ${message(feed.error)}` : ": the answer does not fit its own shape."}</ErrorNote>
@@ -57,7 +58,7 @@ export function ExpertMatrix() {
   )
 }
 
-function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
+function Picture({ m, main, stale }: { m: Matrix; main: number; stale: boolean }) {
   const [look, setLook] = useState<"place" | "use">("use"), [only, setOnly] = useState<number | null>(null)
   const [open, setOpen] = useState<number | null>(null), zoom = open !== null && open < m.layers ? open : null
   // what the pointer or the keys are at: a layer, in an enlarged one also an expert
@@ -90,14 +91,14 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
 
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
   const reading = useRef(m), sweep = useRef<{ was: Matrix; since: number } | null>(null)
-  const palette = useRef<ReturnType<typeof colours> & { theme: string }>(null)
+  const palette = useRef<ReturnType<typeof colours> & { theme: string; main: number }>(null)
   useLayoutEffect(() => {
     // only ever written whole from memory: a canvas kept on the processor takes that fastest
     const el = canvas.current, ctx = el?.getContext("2d", { willReadFrequently: true }), front = line.current
     if (!el || !ctx) return
     if (el.width !== g.width || el.height !== g.height) { el.width = g.width; el.height = g.height; image.current = null }
     const picture = (image.current ??= ctx.createImageData(g.width, g.height)), out = new Uint32Array(picture.data.buffer)
-    if (palette.current?.theme !== theme) palette.current = { theme, ...colours() }
+    if (palette.current?.theme !== theme || palette.current.main !== main) palette.current = { theme, main, ...colours(main) }
     const tones = palette.current
     const draw = (squares: typeof cells, lit: ReadonlyMap<number, number>) => {
       paint(out, g, squares, { use: look === "use", only, lit, ...tones, dark: theme === "dark" })
@@ -138,7 +139,7 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
     }
     step()
     return () => { cancelAnimationFrame(next); if (front) front.style.opacity = "0" }
-  }, [m, g, cells, zoom, look, only, theme, still, room.dpr])
+  }, [m, g, cells, zoom, look, only, theme, main, still, room.dpr])
 
   // the outline and the tooltip: around a layer, or around an expert of the enlarged one
   const frameOf = (a: { x: number; y: number }, b: { x: number; y: number; w: number; h: number }) => ({ x: a.x, y: a.y, w: b.x + b.w - a.x, h: b.y + b.h - a.y })
@@ -214,7 +215,7 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
           {PLACES.filter((p) => totals[p.home] || only === p.home).map((p) => (
             <button key={p.home} type="button" aria-pressed={only === p.home} onClick={() => setOnly(only === p.home ? null : p.home)}
               className={cn("flex min-h-7 items-center gap-1.5 rounded-md px-2 text-sm hover:bg-raised", only === p.home && "bg-raised shadow-[0_0_0_1px_var(--line-strong)]")}>
-              <i aria-hidden="true" className="size-2.5 shrink-0" style={{ background: `var(${p.token})` }} />
+              <i aria-hidden="true" className="size-2.5 shrink-0" style={{ background: `var(${tokenOf(p, main)})` }} />
               {p.label}
               <span className="num font-medium">{int(totals[p.home])}</span>
               <span className="num text-fg-3">{percent(totals[p.home], m.home.length)}</span>
@@ -251,13 +252,13 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
                   <>
                     <p className="font-medium">L{at!.layer}</p>
                     {PLACES.filter((p) => count[p.home]).map((p) => (
-                      <p key={p.home} className="flex items-center gap-1.5"><i className="size-2 shrink-0" style={{ background: `var(${p.token})` }} />{p.label}<span className="ml-auto pl-3">{int(count[p.home])}</span></p>
+                      <p key={p.home} className="flex items-center gap-1.5"><i className="size-2 shrink-0" style={{ background: `var(${tokenOf(p, main)})` }} />{p.label}<span className="ml-auto pl-3">{int(count[p.home])}</span></p>
                     ))}
                   </>
                 ) : (
                   <>
                     <p className="font-medium">L{at!.layer} · expert {at!.expert}</p>
-                    <p className="flex items-center gap-1.5"><i className="size-2 shrink-0" style={{ background: `var(${place?.token})` }} />{place?.label}</p>
+                    <p className="flex items-center gap-1.5"><i className="size-2 shrink-0" style={{ background: `var(${place && tokenOf(place, main)})` }} />{place?.label}</p>
                     <p className="text-fg-3">{heat ? `Use level ${Math.max(1, Math.round((heat / 255) * 100))} of 100` : "Not used"}, last {int(m.window)} s</p>
                   </>
                 )}
