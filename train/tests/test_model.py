@@ -319,7 +319,7 @@ def test_which_way_the_kl_goes(models):
 
 
 def test_matrices_of_two_dtypes(models):
-    """bf16 matrices beside f32 ones, as a pack stores them: the loss of the f32 model but for the rounding, and
+    """bf16 matrices beside f32 ones, as a pack stores them, and the shared expert's gate as a matrix of one row: the loss of the f32 model but for the rounding, and
     a gradient everywhere. (How near the gradients are says nothing: rounding tips some tokens' experts, with bf16 alone just as far.)"""
     _, mine, lora = models
 
@@ -330,7 +330,8 @@ def test_matrices_of_two_dtypes(models):
         tensors = {k: {"type": "F32" if t.dim() == 1 and not k.endswith(FULL) or "conv1d" in k else "BF16"} for k, t in mine.pack.t.items()}
 
         def dense(self, name, dtype=torch.float32, device="cpu"):
-            return mine.pack.t[name].to(device, torch.float32 if name == "token_embd.weight" else dtype)
+            t = mine.pack.t[name].to(device, torch.float32 if name == "token_embd.weight" else dtype)
+            return t[None] if name.endswith("ffn_gate_inp_shexp.weight") else t
     mixed = FlashNext(Mixed(), mine.experts, ["cpu", "cpu"], torch.bfloat16, lora)
     w = mixed.w[torch.device("cpu")]
     assert {t.dtype for t in w.values()} == {torch.float32, torch.bfloat16} and all(t.dtype == torch.float32 for k, t in w.items() if k.endswith(FULL))

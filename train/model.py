@@ -441,7 +441,7 @@ class FlashNext:
         c, p = self.cfg, f"blk.{layer}."
         x, back = self._hc(p + "hc_ffn", h)
         flat = x.flatten(0, 1)[part.real]
-        w = self.w[h.device][p + "ffn_gate_inp_shexp.weight"][None]
+        w = self.w[h.device][p + "ffn_gate_inp_shexp.weight"].view(1, -1)        # one row, which some packs store as a vector
         gate = F.linear(flat.to(w.dtype), w).float()
         mid = F.silu(self._mm(p + "ffn_gate_shexp.weight", flat, "gate_proj", layer)) * self._mm(p + "ffn_up_shexp.weight", flat, "up_proj", layer)
         shared = self._mm(p + "ffn_down_shexp.weight", mid, "down_proj", layer) * torch.sigmoid(gate)
