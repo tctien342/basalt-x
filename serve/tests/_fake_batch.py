@@ -1,5 +1,7 @@
 """Fake batching engine script shared by parallel serving tests."""
 
+SPECIALS_OF = ["<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|vision_start|>", "<|image_pad|>", "<|vision_end|>", "<|video_pad|>"]      # its control tokens, ids 256 on
+
 FAKE_BATCH = r'''import os, queue, sys, threading, time
 _out_lock = threading.Lock()
 def print(*a, end="\n", sep=" ", flush=False, file=None):

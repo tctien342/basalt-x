@@ -25,19 +25,24 @@ __global__ void quantize_kernel(const float* __restrict__ x, Q81Fm* __restrict__
     q8_1_store_fm(x[(w / nb) * H + (w % nb) * 32 + lane], y + w, 0, lane);
 }
 
-__device__ __forceinline__ const uint8_t* slice_of(const Slices& g, int64_t row) {
+__device__ __forceinline__ int expert_of(const Slices& g, int64_t row) {
     int q = 0;
     while (q + 1 < g.n && row >= g.rel[q + 1]) ++q;
-    return g.slice[q];
+    return q;
 }
 
 __global__ void gu_kernel(Slices g, const block_q8_1* __restrict__ xq, const int32_t* __restrict__ src, float* __restrict__ gu, float s,
                           int H, int I, int rank) {
     extern __shared__ float z[];
     const int64_t row = blockIdx.x;
-    const uint8_t* sl = slice_of(g, row);
-    if (sl == nullptr) return;   // (the whole block)
+    const int q = expert_of(g, row);
+    const uint8_t* sl = g.slice[q];
     float* gate = gu + row * 2 * I;
+    if (g.scales != nullptr) {   // before the delta, as the decode tiers' products do
+        const float sg = g.scales[4 * q], su = g.scales[4 * q + 1];
+        for (int i = threadIdx.x; i < 2 * I; i += blockDim.x) gate[i] = __fmul_rn(gate[i], i < I ? sg : su);
+    }
+    if (sl == nullptr) return;   // (the whole block)
     xl_gu_entry(sl, xq + (size_t) src[row] * (H / 32), gate, gate + I, s, H, I, rank, z);
 }
 
@@ -46,9 +51,11 @@ __global__ void dn_kernel(Slices g, const float* __restrict__ h, float* __restri
     float* z = sm;
     float* dy = sm + rank;
     const int64_t row = blockIdx.x;
-    const uint8_t* sl = slice_of(g, row);
-    if (sl == nullptr) return;
-    xl_dy_entry(sl, h + row * I, dy, s, H, I, rank, z);
+    const int q = expert_of(g, row);
+    const uint8_t* sl = g.slice[q];
+    const float folded = g.scales != nullptr ? g.scales[4 * q + 2] : 1.0f;
+    if (sl == nullptr || folded == 0.0f) return;   // (a scale of 0 leaves no h to take it out of, as adapter_experts.cu)
+    xl_dy_entry(sl, h + row * I, dy, s / folded, H, I, rank, z);
     for (int o = threadIdx.x; o < H; o += blockDim.x) dm[row * H + o] += dy[o];
 }
 

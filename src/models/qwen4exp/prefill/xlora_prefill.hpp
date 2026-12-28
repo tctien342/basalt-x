@@ -19,6 +19,9 @@ struct Slices {
     int n = 0;
     int rel[kGroup + 1] = {};
     const uint8_t* slice[kGroup] = {};
+    /// NVFP4 experts: expert q's {s_gate, s_up, s_down, 0} at 4 q (device), or null. `gu` takes rows without s_gate / s_up and leaves them
+    /// with both, whether the expert has a slice or not; `dn` takes h with s_down folded in.
+    const float* scales = nullptr;
 };
 /// y[t] = the q8_1 blocks (block_q8_1, H / 32 per row) of the f32 row x[t] (T rows of H); the arithmetic of the decode tiers' quantizer.
 bool quantize_tokens(const float* x, void* xq, int T, int H, void* stream);

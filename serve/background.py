@@ -20,6 +20,7 @@ from serve.engine.errors import EngineDied
 
 HEADER = "x-basalt-background"
 ONCE = "once"           # the header of a call of the server's own that a request of the owner waits for: it is held by nobody
+INSIDE = "inside"       # the header of a decision that a running request waits for: a request like the owner's in all but that a change of the pack does not hold it
 AT_ONCE = 3             # calls side by side: the engine has four places, one stays the owner's
 GO_ON_S = 1.0           # after the owner's last request: a tool call later an agent's next one is there
 HELD_S = 1800.0

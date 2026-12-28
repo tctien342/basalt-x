@@ -29,6 +29,26 @@ class Svc:
         self.background, self.booting, self.loading, self.model = mock.Mock(), False, loading, "A"
 
 
+class Pack(Svc):
+    """A service whose engine is one of two packs: which loads, and what is done to it, in order."""
+    def __init__(self, broken=()):
+        super().__init__()
+        self.broken, self.pack, self.did = broken, "P", []
+
+    def kept(self):
+        return self.keep.read_text() if self.keep.exists() else ""
+
+    def unload(self):
+        self.did.append(f"unload {self.pack}, kept {self.kept()}")
+        return "unloaded"
+
+    def load(self):
+        self.did.append(f"load {self.pack}, kept {self.kept()}")
+        self.keep.write_text(self.pack)                 # as the engine: it fills the file while it loads, also when it fails later
+        if self.pack in self.broken:
+            raise RuntimeError("no memory")
+
+
 class Kept(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -136,6 +156,134 @@ class Kept(unittest.TestCase):
         svc.loading = False
         (self.dir / "b.basalt").unlink()
         self.assertEqual(c.begin("B")[0], 409)
+
+
+class Beside(unittest.TestCase):
+    """Two packs of one model: the router and the choice over a stand-in service."""
+
+    def start(self, broken=(), cold=False, **more):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = d = Path(tmp.name)
+        for n in "pq":
+            (d / n).write_bytes(b"x")
+        self.keep = d / "experts"
+        self.keep.write_text("P")
+        options = {"P": {}, "Q": more}
+        settings = [(SimpleNamespace(**{"alias": "m", "model": str(d / n.lower()), "entry_name": n, "source": None, "lora_plan": None, "about": n + "!", "vision": "auto", **o}), [], ["--resident-keep", str(self.keep)], [])
+                    for n, o in options.items()]
+        self.svc = svc = Pack(broken)
+        svc.keep = self.keep
+        self.c = c = model_choice.ModelChoice(str(d / "c.json"), settings)
+        c.router = self.router = Router([svc])
+        c.packs = (lambda name: None if cold else name, lambda pack: setattr(svc, "pack", pack))
+        return c
+
+    def settle(self):
+        end = time.time() + 5
+        while (self.c.to or self.router.changing) and time.time() < end:
+            time.sleep(0.01)
+        self.assertIsNone(self.c.to)
+
+    def kept(self):
+        return json.loads((self.dir / "c.model.json").read_text())
+
+    def until(self, what):
+        end = time.time() + 5
+        while not what() and time.time() < end:
+            time.sleep(0.01)
+        self.assertTrue(what())
+
+    def test_a_request_waits_through_the_change_and_the_server_goes_on(self):
+        c, router, svc = self.start(), self.router, self.svc
+        self.assertEqual([(m["name"], m["about"], m["waits"], m["took"]) for m in c.get()["models"]], [("P", "P!", False, None), ("Q", "Q!", True, None)])
+        running = router.join(svc)
+        self.assertEqual(c.begin("Q")[0], 200)
+        self.until(lambda: router.changing)
+        waits = router.join(svc)
+        self.assertFalse(router.wait(waits, 0.05))
+        self.assertTrue(router.wait(router.join(svc, inside=True), 0))      # what a running answer waits for goes at once
+        router.leave(running)
+        with self.assertRaises(ServerStarting):
+            router.wait(router.join(svc, own=True), 0)
+        self.assertEqual(svc.did, [])                                       # (the inner one still runs)
+        self.assertEqual(router.unload(svc), "busy")
+        router.running = 0
+        with router.cv:
+            router.cv.notify_all()
+        self.assertTrue(router.wait(waits, 5))
+        self.settle()
+        self.assertEqual((svc.did, c.name, c.index, c.trial, self.keep.exists()), (["unload P, kept P", "load Q, kept "], "Q", 1, False, True))
+        self.assertEqual((self.kept()["model"], list(self.kept()["took"]), c.leaving.is_set()), ("Q", ["Q"], False))
+        self.assertIsInstance(c.get()["models"][1]["took"], float)
+
+    def test_a_pack_that_does_not_load_goes_back_by_itself(self):
+        c = self.start(broken=("Q",))
+        c.begin("Q")
+        self.settle()
+        self.assertEqual((self.svc.did, c.name), (["unload P, kept P", "load Q, kept ", "unload Q, kept Q", "load P, kept "], "P"))
+        self.assertEqual((self.kept()["model"], c.get()["failed"]["why"], "before" in self.kept()), ("P", "no memory", False))
+        self.assertTrue(self.router.wait(self.router.join(self.svc), 1))
+
+    def test_a_change_taken_back_touches_nothing(self):
+        c, router = self.start(), self.router
+        turn = router.join(self.svc)
+        c.begin("Q")
+        self.until(lambda: router.changing)
+        waits = router.join(self.svc)
+        self.assertIsNone(c.begin("P")[1]["switching"])
+        self.assertTrue(router.wait(waits, 5))
+        self.settle()
+        self.assertEqual((self.svc.did, c.name), ([], "P"))
+        router.leave(turn)
+
+    def test_a_pack_that_fails_its_checks_leaves_the_engine_alone(self):
+        c = self.start()
+        c.packs = (mock.Mock(side_effect=ValueError("not a model file")), None)
+        c.begin("Q")
+        self.settle()
+        self.assertEqual((self.svc.did, c.name, c.get()["failed"]["why"]), ([], "P", "not a model file"))
+
+    def test_an_adapter_changed_while_it_waits_is_in_the_start_line(self):
+        c, router, asked = self.start(), self.router, []
+        registry = self.dir / "registry.json"
+        registry.write_text("1")
+        self.svc.lora_library = SimpleNamespace(path=str(registry))
+        prepare, put = c.packs
+        c.packs = (lambda name: asked.append(registry.read_text()) or prepare(name), put)
+        turn = router.join(self.svc)
+        c.begin("Q")
+        self.until(lambda: router.changing)
+        registry.write_text("2")
+        router.leave(turn)
+        self.settle()
+        self.assertEqual((asked, c.name), (["1", "1", "2", "2"], "Q"))
+
+    def test_what_needs_a_new_start_gets_one(self):
+        for more in ({"vision": "off"}, {"gpu_mode": "pool"}):
+            self.assertFalse(self.start(**more).get()["models"][1]["waits"])
+        c = self.start(cold=True)                       # only the check of the file says so
+        c.begin("Q")
+        self.assertTrue(c.leaving.wait(5))
+        self.assertEqual((self.svc.did, self.kept()["before"], c.get()["switching"]["phase"]), ([], "P", "stopping"))
+
+    def test_a_stop_in_the_middle_is_no_verdict_and_a_kill_goes_back(self):
+        c = self.start()
+        c.packs = (c.packs[0], lambda pack: setattr(self.router, "stopping", True))
+        c.begin("Q")
+        self.settle()
+        self.assertEqual(self.kept(), {"model": "Q", "before": "P"})
+        (self.dir / "c.model.json").write_text('{"model": "Q", "before": "P", "started": true}')
+        settings = [(SimpleNamespace(alias="m", model=str(self.dir / n), entry_name=n.upper(), source=None, lora_plan=None), [], ["--resident-keep", str(self.keep)], []) for n in "pq"]
+        self.assertEqual(model_choice.ModelChoice(str(self.dir / "c.json"), settings).name, "P")
+        self.assertFalse(self.keep.exists())
+
+    def test_a_release_that_ships_with_a_trial_drops_what_the_one_before_kept(self):
+        c = self.start()
+        (self.dir / "c.model.json").write_text('{"model": "Q", "before": "P"}')
+        settings = [(SimpleNamespace(alias="m", model=e["file"], entry_name=e["name"], source=None, lora_plan=None), [], ["--resident-keep", str(self.keep)], []) for e in c.entries]
+        self.assertTrue(model_choice.ModelChoice(str(self.dir / "c.json"), settings).trial)
+        self.assertFalse(self.keep.exists())
 
 
 class Names(unittest.TestCase):

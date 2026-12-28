@@ -145,11 +145,15 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
         if (in_place) gu.w_ptrs = ptrs + mmq::kGatherGroupMax;
     }
     m.mmq_ctx->run(gu, m.cs);
-    if (xl_l && !xl_gu(j0, ngx, r0, nr)) return false;   // the routed-expert adapter's gate/up delta, before the SwiGLU
     const bool scaled = lay.native && f.tail != 0;
-    mmq::swiglu(m.GU + r0 * 2 * FF, m.H + r0 * FF, nr, FF, !lay.native, m.cs,
-                scaled ? grp_scales(m.grp_d) : nullptr,
-                m.bounds_dev + n + 1 + g * (MMQ_GROUP + 1), ngx, experts.scale_form());
+    const float* const scales = scaled ? grp_scales(m.grp_d) : nullptr;
+    mmq::SwigluForm form = experts.scale_form();
+    if (xl_l) {   // the routed-expert adapter's gate/up delta, before the SwiGLU, onto rows it gives their scales first
+        if (!xl_gu(j0, ngx, r0, nr, scales)) return false;
+        form.scale_gu = false;
+    }
+    mmq::swiglu(m.GU + r0 * 2 * FF, m.H + r0 * FF, nr, FF, !lay.native, m.cs, scales,
+                m.bounds_dev + n + 1 + g * (MMQ_GROUP + 1), ngx, form);
     mmq::quantize(m.H + r0 * FF, nullptr, m.Hq, mmq_dt, FF, FF, nr, m.cs);
     mmq::Product dn;
     dn.w = m.grp_d; dn.type = mmq_dt; dn.w_rows = N; dn.w_cols = FF; dn.expert_bytes = mmq_db;
@@ -162,8 +166,8 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     if (xl_l && !xl_dn(r0, nr)) return false;   // and its down delta onto the rows
     if (experts.chunk.expert_steps) {
         const float* scale[MMQ_GROUP] = {};
-        if (scaled && experts.scale_form().scale_down)
-            for (int i = 0; i < ngx; ++i) scale[i] = grp_scales(m.grp_d) + 4 * i + 2;   // s_down, which the SwiGLU folded into H
+        if (scaled && form.scale_down)
+            for (int i = 0; i < ngx; ++i) scale[i] = scales + 4 * i + 2;   // s_down, which the SwiGLU folded into H
         experts.chunk.adapt_experts(l, order.data() + j0, ngx, nr, dn.bounds, m.H + r0 * FF, basalt::adapter::Num::F32, 0, m.Dm + r0 * N,
                                     basalt::adapter::Num::F32, scale);
     }

@@ -225,6 +225,12 @@ class EngineSettings:
                 else:
                     self._refuse(key, "the notes dream is off")
 
+    def other_start(self) -> None:
+        """The engine's next start has another start line: its values are the config's from then on."""
+        with self.lock:
+            for key in START_KEYS:
+                self.defaults.pop(key, None)
+
     def into_start(self, engine) -> None:
         """Before a start of the engine: the stored START_KEYS replace the config's values in its start line. A value out of
         the limits stays out (`apply_stored` then says why), and so does one for a cache that the config switches off."""

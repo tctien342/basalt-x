@@ -234,6 +234,12 @@ class Vision:
         else:
             self.stopped = True
 
+    def other_model(self, model: str) -> None:
+        """While it is unloaded: the file the next start reads the projector from. What is encoded stays, so its projector must be the same."""
+        args, log, env = self.spawn
+        at = args.index("--model") + 1
+        self.spawn = ([*args[:at], model, *args[at + 1:]], log, env)
+
     def _init_workdir(self, exe) -> None:
         self._workdir_lock = threading.Lock()
         self._workdir_exe = exe
@@ -826,6 +832,9 @@ class EngineVision(Vision):
     def unload(self):
         """The engine unloads itself; encoded images stay cached on disk."""
 
+    def other_model(self, model: str) -> None:
+        """The engine reads its own file."""
+
     def restart(self):
         pass
 
@@ -973,6 +982,9 @@ class AutoVision(EngineVision):
 
     def unload(self):
         self.cpu.unload()
+
+    def other_model(self, model: str) -> None:
+        self.cpu.other_model(model)
 
     def restart(self):
         if not self.cpu.alive():

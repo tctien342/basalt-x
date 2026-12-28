@@ -585,6 +585,13 @@ class ServiceCore:
     def loaded(self) -> bool:
         return not hasattr(self.engine, "alive") or self.engine.alive()
 
+    def forget_totals(self) -> None:
+        """Count from nothing: another pack's file is read next."""
+        with self.status_lock:
+            self._save_totals()
+            self.totals = {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
+            self.requests_done, self.totals_since, self.totals_path = 0, time.time(), None
+
     _totals_broken = False
     _totals_warned = False
 

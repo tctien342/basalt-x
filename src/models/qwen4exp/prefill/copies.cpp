@@ -18,7 +18,7 @@ bool Prefill::Run::Chunk::takes_copies(int64_t L) const {
     const auto& own = lay0.fmt[(size_t) L];
     const MmqPlan& plan = mmq_plan();
     const size_t gu = mmq::gu_slot_bytes(f.gu_type, f.up_type, FF, N);
-    const bool ok = lay0.native && plan.any && plan.layer[(size_t) L] && !(plan.mx8_any && plan.mx8[(size_t) L]) && own.tail == 0 && f.tail == 0 &&
+    const bool ok = lay0.native && plan.any && plan.layer[(size_t) L] && !(plan.mx8_any && plan.mx8[(size_t) L]) && f.tail == 0 &&
                     !lay0.has_per_expert(L) && m.cache != nullptr && f.up_off == mmq::matrix_bytes(f.gu_type, FF, N) && gu <= plan.gu_max &&
                     mmq::matrix_bytes(f.d_type, N, FF) <= plan.d_max && f.bytes + MMQ_TAIL <= (size_t) MAXBLOB() &&
                     mmq::same_activations(own.gu_type, f.gu_type);
@@ -36,10 +36,14 @@ bool Prefill::Run::Chunk::on_card(int64_t L, int32_t e) const {
            (m.remote_res != nullptr && m.remote_res[at] >= 0);
 }
 
+// A link may bring the copy: it is page-locked, and the cards' products of this chunk read its format (the FP4 ones do not: there only
+// the CPU computes from copies).
+bool Prefill::Run::Chunk::link_takes(int64_t L, const uint8_t* copy) const { return owner.copies_->linked(copy) && !fp4_layer(L); }
+
 // The copy a card's link may bring for (L, e), or null.
 const uint8_t* Prefill::Run::Chunk::linked_copy(int64_t L, int32_t e) const {
     const uint8_t* const c = on_card(L, e) ? nullptr : owner.copies_->find(L, e);
-    return c != nullptr && owner.copies_->linked(c) ? c : nullptr;
+    return c != nullptr && link_takes(L, c) ? c : nullptr;
 }
 
 // A page-locked copy into a ring slot, with zeroed bytes behind it: the products read its down matrix in place, past the last row's end.
@@ -61,11 +65,11 @@ void Prefill::Run::Chunk::Experts::Group::find_copies() {
     }
 }
 
-// After: an expert that goes over a link comes as its copy only when that is page-locked.
+// After: an expert that goes over a link comes as its copy only when the link takes it.
 void Prefill::Run::Chunk::Experts::Group::settle_copies() {
     for (const int32_t e : missed) {
         const uint8_t*& c = copies[(size_t) e];
-        if (c != nullptr && (on_cpu.empty() || !on_cpu[(size_t) e]) && !copied_ahead(e) && !owner.copies_->linked(c)) c = nullptr;
+        if (c != nullptr && (on_cpu.empty() || !on_cpu[(size_t) e]) && !copied_ahead(e) && !chunk.link_takes(l, c)) c = nullptr;
         owner.copies_->missed(l, e, c != nullptr);
     }
 }

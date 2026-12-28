@@ -49,6 +49,7 @@ from serve import helper as helper_mod  # noqa: E402
 from serve import system_tools as system_tools_mod  # noqa: E402
 from serve.tool_runner import HostRunner  # noqa: E402
 from serve.util.telemetry import machine_cards  # noqa: E402
+from serve.totals import totals_path_for_model, totals_path_of, totals_reset_file  # noqa: E402
 from serve.start_checks import check_model_cache, check_settings, check_start, model_file_problems, pack_model  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
@@ -543,16 +544,13 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
     check starts here."""
     if not cfg.get("lora_registry") or a.mock_engine:
         return None
-    from serve.engine import lora_audit, lora_library
+    from serve.engine import lora_library
     from serve.service_core import replan_lora
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     adapters = takes_adapters(a)        # without: aliases only, and an engine that knows no LORA command is not asked
     lib = lora_library.LoraLibrary(
         cfg["lora_registry"], engine if adapters else None, replan=lambda plan, kv: replan_lora(svc, plan, kv), plan=lambda: svc.lora_plan,
-        kv=lambda: svc.lora_kv, ask=lora_library.http_ask(host, a.port, lambda: a.api_key), geometry=lambda: model_geometry(a),
-        cache=Path(cfg["log"]).parent / "lora",
-        pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"),
-        engine_args=cfg.get("args"), skills=skills, files=cfg.get("lora_files"))
+        kv=lambda: svc.lora_kv, ask=lora_library.http_ask(host, a.port, lambda: a.api_key), skills=skills, **library_side(a, cfg))
     lib.background = svc.background
     if adapters:
         lib.packs = packs_of(lib, a.model)
@@ -563,6 +561,14 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
         lib.prime()
     lib.writer.start_backfill()
     return lib
+
+
+def library_side(a, cfg: dict) -> dict:
+    """What a LoRA library takes from the model's pack and its start."""
+    from serve.engine import lora_audit
+    cache = Path(cfg["log"]).parent / "lora"
+    return {"geometry": lambda: model_geometry(a), "cache": cache, "pack": lambda: lora_audit.Pack(a.model, cache / "pack-norms.json"),
+            "engine_args": cfg.get("args") or [], "files": cfg.get("lora_files")}
 
 
 def expert_modes_of(lib, engine, scratch: Path, geometry) -> None:
@@ -664,30 +670,33 @@ RANK_S = 25.0           # the second ranking of a search of the knowledge source
 TRAINED_ARCH = "qwen4exp"      # the architecture that the trainer knows (train/pack.py)
 
 
+def measured_of(a, svc, choice) -> None:
+    """The benchmark's runs and the closeness tests: what was measured is a pack's own (serve/model_choice.py); the first entry keeps the plain file."""
+    from serve.alias_check import AliasCheck
+    from serve.benchmarks import Benchmarks
+    from serve.totals import totals_path_for_model
+    svc.benchmarks = Benchmarks(os.path.join(a.train["path"], "benchmarks.sqlite"), base=svc.model, pack=os.path.basename(a.model or ""), first=choice is None or choice.plain)
+    checks = os.path.join(a.train["path"], "alias-checks.json")
+    svc.alias_check = AliasCheck(svc, checks if choice is None or choice.index == 0 else totals_path_for_model(checks, choice.name), os.path.join(a.train["path"], "guards"))
+
+
 def train_of(a, router):
     """The training pages (--train, serve/train) over the first model, None without; every loaded engine gives up the
     cards to a training job and takes them back for a request."""
     if not a.train:
         return None
-    from serve.alias_check import AliasCheck
-    from serve.benchmarks import Benchmarks
     from serve.chats import Chats
     from serve.request_log import RequestLog
     from serve.knowledge.center import KnowledgeCenter
     from serve.prepare import jail
-    from serve.totals import totals_path_for_model
     from serve.train.manager import TrainCenter
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     svc = router.services[0]
     try:
+        measured_of(a, svc, router.choice)
         svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper,
                                 sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
-        # what was measured is a pack's own (serve/model_choice.py); the first entry keeps the plain file
-        choice = router.choice
-        svc.benchmarks = Benchmarks(os.path.join(a.train["path"], "benchmarks.sqlite"), base=svc.model, pack=os.path.basename(a.model or ""), first=choice is None or choice.plain)
-        checks = os.path.join(a.train["path"], "alias-checks.json")
-        svc.alias_check = AliasCheck(svc, checks if choice is None or choice.index == 0 else totals_path_for_model(checks, choice.name), os.path.join(a.train["path"], "guards"))
         svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
         svc.knowledge = svc.system_tools.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
@@ -771,7 +780,6 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
         has_grammar = known is not None and "--grammar" in known
         if a.grammar and not has_grammar:
             print(tagged("warning", "grammar is on but this engine has no --grammar; requests go without one"), flush=True)
-        gwords = grammar_words(known)
         if not more_samplers and more_samplers_on(sampling_defaults):
             raise ModelError("--more-samplers is off: a default that sets " + ", ".join(more_samplers_on(sampling_defaults))
                              + " needs --more-samplers on")
@@ -779,8 +787,6 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
             print(tagged("warning", "--more-samplers is on but this engine has no --more-samplers; a request that sets "
                          "one is refused"), flush=True)
             more_samplers = False
-        if more_samplers:
-            gwords += ["--more-samplers", "on"]
         if gbnf_grammar and not has_grammar:
             print(tagged("warning", "--gbnf-grammar is on but this engine has no --grammar; a grammar request gets a 400"),
                   flush=True)
@@ -788,17 +794,11 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
         cmib = flag_value(engine_args(cfg), "--conversation-cache-disk-mib") or "0"
         if cdir and cmib != "0" and a.debug:
             print(tagged("disk", f"conversations={cdir} disk-mib={cmib}"), flush=True)
-        # --debug turns the engine's decode-gap warnings and flight recorder on, unless the model's args carry one
-        margs = engine_args(cfg)
-        gwarn_words = debug_gap_words(a.debug, known, margs) + debug_trace_words(a.debug, known, margs)
         # always built unloaded: the load itself is the lazy path's, started by the caller instead of by a request
-        engine = ProcessEngine(cfg["engine_bin"], margs + gwords + gwarn_words, log=cfg.get("log"), env=env, lazy=True)
+        engine = ProcessEngine(cfg["engine_bin"], start_words(a, cfg, known), log=cfg.get("log"), env=env, lazy=True)
         if cfg.get("log"):                              # follow the engine's log file
             print(f"[server] engine log: {cfg['log']}", flush=True)
-            echo_engine_line = engine_echo(engine)
-            threading.Thread(target=tail_file, args=(logs, cfg["log"], "eng"),
-                             kwargs={"on_line": echo_engine_line, "start": early_start.log_start(cfg["log"]),
-                                     "skip": lambda line: load_progress(line) is not None}, daemon=True).start()
+            follow_log(logs, cfg["log"], engine, early_start.log_start(cfg["log"]))
         else:
             ProcessEngine.stderr_sink = lambda line: logs.add("eng", line)
         if isinstance(vision, EngineVision):
@@ -808,13 +808,10 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
             "Thinking about it.</think>\n\nHello from the mock engine."], batch=a.max_running or 0), None, dict(a.sampling_launch)
         engine.info = {"settings": 1, "matrix": 1}      # the console's Engine page over the mock's rows and matrix
         has_grammar = True
-    # the model's exported template, else the bundled one
-    template = files["chat_template.jinja"].decode("utf-8") if "chat_template.jinja" in files else \
-        (ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8")
-    dialect = dialect_for(cfg.get("arch"), template, cfg.get("chat_protocol"))
+    dialect, template = prompt_side(files, cfg)
     if cfg.get("tokenizer") is not None and "chat_template.jinja" not in files and dialect.uses_template_source:
         print(tagged("model", f"{cfg.get('model_name', 'basalt')}: no chat template in pack; using bundled template"), flush=True)
-    svc = Service(engine, tok, Lazy(lambda: dialect.template(template)),
+    svc = Service(engine, tok, template,
                   model_name=cfg.get("model_name", "basalt"), vision=vision,
                   sampling_defaults=sampling_defaults, fit_max_tokens=a.fit_max_tokens, grammar=a.grammar,
                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect,
@@ -855,10 +852,18 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     svc.mini_sandbox = mini_sandbox if svc.mini_tools_helper else None
     svc.notes = notes_of(a, svc)
     guard_of(a, svc)
-    svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
-    svc.gpu_index = svc.gpu_indices[0]
+    show_card(a, cfg, svc)
     svc.vision_card = vision_card(cfg["vision"].get("mode")) if cfg.get("vision") else None   # a numbered sidecar's card
     svc.arch = cfg.get("arch")
+    if multi:
+        svc.start_tries = SWAP_START_TRIES
+    return svc
+
+
+def show_card(a, cfg: dict, svc) -> None:
+    """The cards a model runs on, and what the console's model menu shows of it."""
+    svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
+    svc.gpu_index = svc.gpu_indices[0]
     svc.kv_formats = cfg.get("kv")
     # what the console's model menu shows: the cards and whether it reads video, and in its tooltip the KV type and slots;
     # the cards' nvidia-smi numbers name them for the chat's Salty
@@ -867,10 +872,61 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
                                   # with per-card counts the pool's slots are their sum, not the largest
                                   "slots": sum(cfg["max_running_cards"]) if isinstance(cfg.get("max_running_cards"), list)
                                   else (a.max_running or None),
-                                  "video": vision is not None and bool(dialect.video_pad)}.items() if v}   # reads video, known before a load
-    if multi:
-        svc.start_tries = SWAP_START_TRIES
-    return svc
+                                  "video": svc.vision is not None and bool(svc.dialect.video_pad)}.items() if v}   # reads video, known before a load
+
+
+def start_words(a, cfg: dict, known) -> list[str]:
+    """The engine's whole command line after its model checks; --debug turns its decode-gap warnings and flight recorder on, unless
+    the model's args carry one."""
+    margs = engine_args(cfg)
+    more = ["--more-samplers", "on"] if a.more_samplers == "on" and known is not None and "--more-samplers" in known else []
+    return margs + grammar_words(known) + more + debug_gap_words(a.debug, known, margs) + debug_trace_words(a.debug, known, margs)
+
+
+def follow_log(logs, log: str, engine, start: int | None) -> None:
+    """The engine's log file into the server's, from `start` or its end; a file that is followed already goes on."""
+    followed = engine.__dict__.setdefault("followed_logs", set())
+    if log not in followed:
+        followed.add(log)
+        threading.Thread(target=tail_file, args=(logs, log, "eng"),
+                         kwargs={"on_line": engine_echo(engine), "start": start, "skip": lambda line: load_progress(line) is not None}, daemon=True).start()
+
+
+def prompt_side(files: dict, cfg: dict):
+    """(dialect, its template, built on first use): the model's exported chat template, else the bundled one."""
+    source = files["chat_template.jinja"].decode("utf-8") if "chat_template.jinja" in files else \
+        (ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8")
+    dialect = dialect_for(cfg.get("arch"), source, cfg.get("chat_protocol"))
+    return dialect, Lazy(lambda: dialect.template(source))
+
+
+def put_pack(a, cfg: dict, svc, known, logs) -> None:
+    """Another pack of the model in the place of the one that `svc` served, whose engine has ended (serve/model_choice.py): from the next load on
+    the service is what build_model makes of that pack. What the service knows of the model itself, its aliases, notes and clients, stays."""
+    if a.mock_engine:
+        return
+    from serve.engine.modelfile import ModelFile
+    engine, files, before = svc.engine, cfg["tokenizer"], svc.engine.model_path
+    if svc.vision is not None:
+        projector = [ModelFile(path).sections.get("vision/mmproj", (None,) * 3)[2] for path in (before, a.model)] if os.path.isfile(before) else [None, 0]
+        if projector[0] != projector[1]:
+            svc.vision.forget_all()             # pictures that another projector encoded
+        svc.vision.other_model(os.path.abspath(a.model))
+    follow_log(logs, cfg["log"], engine, None)
+    engine.other_command(start_words(a, cfg, known), cfg["log"], child_env(cfg))
+    svc.tok = Lazy(lambda: tokenizer_of(files))
+    svc.dialect, svc.template = prompt_side(files, cfg)
+    svc._prompt_prefix_cache = None
+    svc.sampling_defaults = {**sampling_defaults_from_config(cfg), **a.sampling_launch}
+    svc.kv_formats = cfg.get("kv")
+    show_card(a, cfg, svc)
+    svc.engine_settings.other_start()
+    svc.notes_current = False                   # their vectors are made anew after the load
+    if (lib := svc.lora_library) is not None:
+        lib.other_pack(**library_side(a, cfg))
+        if takes_adapters(a):
+            lib.packs = packs_of(lib, a.model)
+            expert_modes_of(lib, engine, Path(cfg["log"]).parent / "expert-modes", model_geometry(a))
 
 
 def check_models(services: list[Service], pools: dict[Service, list[Service]] | None = None) -> None:
@@ -1091,16 +1147,16 @@ def main() -> int:
         print(tagged("warning", "no api key, open to the network (--api-key KEY)"), flush=True)
 
     def announcer(s: Service, m):
-        first_load, said_video = [True], [False]
+        said_pack, said_video = [None], [False]
 
         def announce():
-            """After every weights load: the slot table once, then the weights line (no URL)."""
+            """After every weights load: the slot table once a pack, then the weights line (no URL)."""
             engine = s.engine
-            if first_load[0]:
-                first_load[0] = False
+            pack, said_pack[0] = said_pack[0], getattr(engine, "model_path", "")
+            if pack != said_pack[0]:
                 if not a.mock_engine:
                     warn_tight_ram(engine.info.get("arena_mib"))
-                    if s.booting and not multi and not s.min_free_vram_mib and s.vision_card is None and s not in router.pools:
+                    if (s.booting or pack is not None) and not multi and not s.min_free_vram_mib and s.vision_card is None and s not in router.pools:
                         early_start.keep(sys.argv[1:], engine.spawn, a.host, a.port)     # nothing has to come before this start
                 if getattr(engine, "batch", 0):
                     requested = None if m.max_running_cards else m.max_running
@@ -1123,6 +1179,20 @@ def main() -> int:
         return announce
 
     stopped = threading.Event()
+
+    def count_into(s: Service, path, pricing_cli: set, reset: bool = False) -> None:
+        """The saved totals and prices of a model: its file at `path`, None for this start only."""
+        s.cost_input_per_million = a.cost_in
+        s.cost_output_per_million = a.cost_out
+        s.cost_cache_write_per_million = a.cost_cache_write
+        s.cost_cache_hit_per_million = a.cost_cache_hit
+        if path:
+            if reset:
+                prev = totals_reset_file(path)
+                if prev:
+                    print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
+            s.totals_path = path
+            s.load_totals(pricing_cli)
 
     def register() -> None:
         """Check each model with the engine and put its Service on the router, in the config's order. A model that fails
@@ -1161,7 +1231,6 @@ def main() -> int:
         line, shared_sleep = shared_line(shared_items, [checked[i][0].idle_sleep for i in ok])
         if line:
             print(tagged("engine", line), flush=True)
-        from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
         mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
@@ -1202,17 +1271,7 @@ def main() -> int:
             except ModelError as e:
                 refuse(i, str(e))
                 continue
-            s.cost_input_per_million = a.cost_in
-            s.cost_output_per_million = a.cost_out
-            s.cost_cache_write_per_million = a.cost_cache_write
-            s.cost_cache_hit_per_million = a.cost_cache_hit
-            if tp:
-                if a.totals_reset:
-                    prev = totals_reset_file(tp)
-                    if prev:
-                        print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
-                s.totals_path = tp
-                s.load_totals(pricing_cli)
+            count_into(s, tp, pricing_cli, reset=a.totals_reset)
             s.engine_settings = EngineSettings(settings_path_of(a.config, s.model if own_settings else None))
             s.engine_settings.attach(s)
             s.warm = warm_of(a, s, s.engine_settings.path)
@@ -1226,6 +1285,8 @@ def main() -> int:
         services = list(router.services)
         if not services:
             return no_models()
+        if choice is not None and services[0] not in router.pools:
+            choice.packs = packs_beside(services[0], refused, known, pricing_cli)
         refusal = co_resident_refusal(a.max_loaded_models, {s.model: router.cards(s) for s in services})
         if refusal:
             return give_up(refusal)
@@ -1254,6 +1315,28 @@ def main() -> int:
                 router.preload(first)                   # the first entry; a failed load leaves the others servable
             else:
                 first.start_load()                      # the page and the API are up; requests wait for the load
+
+    def packs_beside(s: Service, refused, known, pricing_cli: set):
+        """The two steps of a change between packs of the model that `s` serves (serve/model_choice.py)."""
+        def prepare(name: str):
+            """The entry `name` checked as a start checks it, the engine and the registry asked anew, while the present pack serves; None when
+            only a new start of the server can change to it."""
+            m, used, file_engine, cli_engine = next(e for e in model_settings(ap, sys.argv[1:], refused, lambda path, words: True) if model_choice.name_of(e) == name)
+            cfg = check_model(m, file_engine, cli_engine, used, known, plan_of(m, file_engine, cli_engine))
+            return (m, cfg) if a.mock_engine or cfg.get("arch") == s.arch and bool(cfg.get("vision")) == (s.vision is not None) else None
+
+        def put(pack) -> None:
+            """After `choice` is the new pack's and the engine has ended."""
+            m, cfg = pack
+            put_pack(m, cfg, s, known, logs)
+            slot = registry.slots[0]
+            slot.file, slot.names = Path(m.model).name, s.served_names()
+            path = totals_path_of(a.totals_file, a.config)
+            s.forget_totals()
+            count_into(s, totals_path_for_model(path, choice.name) if path and choice.index else path, pricing_cli)
+            if s.train is not None:
+                measured_of(m, s, choice)
+        return prepare, put
 
     def refuse(index: int, why: str) -> None:
         name = registry.slots[index].name
