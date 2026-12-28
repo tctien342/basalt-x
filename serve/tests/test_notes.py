@@ -256,6 +256,21 @@ class Get(unittest.TestCase):
 
 
 class Store(unittest.TestCase):
+    def test_vectors_made_anew_hold_no_lock_while_the_engine_embeds(self):
+        """A chat turn writes to the same file meanwhile, and a note that is changed meanwhile is left to its own write."""
+        s = store()
+        put_all(s, FACTS)
+        first = rows(s, "SELECT min(id) FROM notes")[0][0]
+
+        def embed(texts):
+            db = sqlite3.connect(s.path, timeout=0, isolation_level=None)       # locked: an error at once
+            db.execute("UPDATE notes SET text = text || '.' WHERE id = ?", (first,))
+            db.close()
+            return [bag(t) for t in texts], "m2"
+        s.embed = embed
+        self.assertEqual(s.reembed_all()[1], 0)
+        self.assertEqual([m for _, m in rows(s, "SELECT id, model FROM notes ORDER BY id")], ["m1"] + ["m2"] * (len(FACTS) - 1))
+
     def test_a_fresh_store_object_sees_the_same_file(self):
         s = store()
         put_all(s, FACTS)

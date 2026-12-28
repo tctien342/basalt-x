@@ -452,13 +452,24 @@ class Notes:
             print(f"[server] notes: embed failed: {str(exc)[:160]}", flush=True)
             return [], None
 
-    def _store_vectors(self, db, ids, texts, table: str = "notes") -> int:
+    def _store_vectors(self, db, ids, texts) -> int:
         vectors, model = self._embed(texts)
         if len(vectors) != len(ids):
             return 0
-        db.executemany(f"UPDATE {table} SET vec = ?, model = ? WHERE id = ?",
+        db.executemany("UPDATE notes SET vec = ?, model = ? WHERE id = ?",
                        [(v.tobytes(), model, i) for v, i in zip(vectors, ids)])
         return len(ids)
+
+    def _renew_vectors(self, rows, table: str = "notes") -> int:
+        """Vectors for `rows` (id, title, text), made before the write lock is taken: the engine may be busy for many seconds, and a chat turn
+        writes to the same file. A row that was changed meanwhile keeps what its own write gave it."""
+        vectors, model = self._embed([_etext(title, text) for _, title, text in rows])
+        if len(vectors) != len(rows):
+            return 0
+        with self._txn() as db:
+            db.executemany(f"UPDATE {table} SET vec = ?, model = ? WHERE id = ? AND title IS ? AND text IS ?",
+                           [(v.tobytes(), model, *row) for v, row in zip(vectors, rows)])
+        return len(rows)
 
     def _embed_notes(self, db, ids) -> None:
         """Embed the live notes among `ids` in one call."""
@@ -473,8 +484,7 @@ class Notes:
             rows = db.execute("SELECT id, title, text FROM notes WHERE deleted IS NULL AND (vec IS NULL OR model IS NOT ?) "
                               "ORDER BY id DESC LIMIT ?", (model, REEMBED)).fetchall()
         if rows:
-            with self._txn() as db:
-                self._store_vectors(db, [r[0] for r in rows], [_etext(r[1], r[2]) for r in rows])
+            self._renew_vectors(rows)
 
     def reembed_all(self, batch: int = 16) -> tuple[int, int]:
         """Embed every live note, and every inbox note still processing (the curator merges by its vector), that has no
@@ -496,9 +506,7 @@ class Notes:
         done, total = 0, sum(len(rows) for _, rows in todo)
         for table, rows in todo:
             for i in range(0, len(rows), batch):
-                part = rows[i:i + batch]
-                with self._txn() as db:
-                    stored = self._store_vectors(db, [r[0] for r in part], [_etext(r[1], r[2]) for r in part], table)
+                stored = self._renew_vectors(rows[i:i + batch], table)
                 if not stored:
                     return done, total - done
                 done += stored
