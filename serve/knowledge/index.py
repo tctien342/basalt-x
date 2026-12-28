@@ -41,11 +41,13 @@ CREATE TABLE IF NOT EXISTS passages (n INTEGER PRIMARY KEY, source TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS passages_page ON passages (source, page, ord);
 CREATE INDEX IF NOT EXISTS passages_hash ON passages (hash);
 CREATE INDEX IF NOT EXISTS passages_vec ON passages (vec);
-CREATE TABLE IF NOT EXISTS vectors (key TEXT PRIMARY KEY, model TEXT NOT NULL, v BLOB);
+CREATE TABLE IF NOT EXISTS vectors (key TEXT NOT NULL, model TEXT NOT NULL, v BLOB, PRIMARY KEY (key, model));
 CREATE TABLE IF NOT EXISTS ahead (source TEXT, key TEXT, PRIMARY KEY (source, key));
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, heading, text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS guarded (hash TEXT PRIMARY KEY, at REAL NOT NULL, held INTEGER NOT NULL, text TEXT);
 """
+# until 2026-12-28 a text had one vector, so that another pack's took its place; a release of before reads and writes the new table too
+_ONE_EACH = "ALTER TABLE vectors RENAME TO vectors_one; " + next(x for x in _SCHEMA.splitlines() if " vectors (" in x) + " INSERT INTO vectors SELECT key, model, v FROM vectors_one ORDER BY rowid; DROP TABLE vectors_one;"
 _ROW = "n, source, h, page, ord, sha, start, stop, lead, title, heading, link, at, hash"
 _UNUSED = "DELETE FROM vectors WHERE key NOT IN (SELECT vec FROM passages) AND key NOT IN (SELECT key FROM ahead)"
 _HAS = "passages JOIN vectors ON vectors.key = passages.vec AND vectors.model = ? AND vectors.v IS NOT NULL"
@@ -93,6 +95,8 @@ class Index:
         self.failed: dict[str, float] = {}              # {source: when it may be tried again}
         self.thread = threading.Thread(target=self._run, name="knowledge-index", daemon=True)
         with self.lock, closing(self._db()) as db:
+            if [r["name"] for r in db.execute("PRAGMA table_info(vectors)") if r["pk"]] == ["key"]:
+                db.executescript(f"BEGIN IMMEDIATE; {_ONE_EACH} COMMIT;")
             db.executescript(_SCHEMA)
             self.model = next((r[0] for r in db.execute("SELECT model FROM vectors ORDER BY rowid DESC LIMIT 1")), None)
         self.matrix: dict[str, tuple] = {}              # {source: (what it was made from, passage numbers, their vectors)}
@@ -168,7 +172,7 @@ class Index:
         """Gives passages their vectors, GROUP a call, until something else wants the engine; whether some still lack one."""
         many = GROUP
         while self.embed is not None and not self.closed.is_set() and not self.wake.is_set():
-            self.model = self.space() or self.model     # (another layer or model since: all are made anew)
+            self._at(self.space())
             with closing(self._db()) as db:
                 rows = db.execute("SELECT * FROM passages WHERE vec NOT IN (SELECT key FROM vectors WHERE model = ?) LIMIT ?", (self.model or "", many)).fetchall()
             rows = list({r["vec"]: r for r in rows}.values())          # (the same text on two pages has one vector)
@@ -200,7 +204,8 @@ class Index:
                 self._rests("the engine gave none just now")
                 self.wake.wait(RETRY_S)
                 return True
-            self.model, many = model, min(GROUP, 2 * many)
+            self._at(model)
+            many = min(GROUP, 2 * many)
             with self.lock, closing(self._db()) as db, db:
                 db.executemany("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)", [(key, model, v) for (key, _, _), v in zip(todo, got)])
                 if early:
@@ -209,6 +214,14 @@ class Index:
                         self.pieces.pop(key, None)
             self.pace.append((time.monotonic(), len(todo)))
         return self.embed is not None
+
+    def _at(self, model: str | None) -> None:
+        """The vectors are those of the space `model` from now on (`<pack>:<how they are made>`). Each pack keeps its own, as their cosines are not known to agree and a change back
+        must not cost the making again; those made another way than now are nobody's any more."""
+        if model and model != self.model:
+            self.model = model
+            with self.lock, closing(self._db()) as db, db:
+                db.execute("DELETE FROM vectors WHERE substr(model, instr(model, ':')) != ?", (model[model.find(":"):],))
 
     def _turn(self, ident: str, waits: str | None, early: bool = False) -> None:
         """Notes for `now` that this source has its turn. `early`: of a check that still runs, so the total is what it has read so far. The pace is that of the last calls, and stays as it was while they rest."""
@@ -325,6 +338,7 @@ class Index:
         import numpy as np
         if self.embed is None or not self.model:
             return None
+        self._at(self.space())
         parts = []
         for ident in sources:
             mark = (self.model, *db.execute(f"SELECT count(*), max(n) FROM {_HAS} WHERE source = ?", (self.model, ident)).fetchone())
@@ -340,8 +354,8 @@ class Index:
         except Exception as exc:                        # noqa: BLE001 - then by their words
             print(f"[server] knowledge: searched by words only: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
             return None
-        if model != self.model:                         # another model since: the passages are given new vectors
-            self.model = model
+        if model != self.model:                         # another pack since: its own vectors from the next search on, and those that lack are made
+            self._at(model)
             self.wake.set()
             return None
         out = []
