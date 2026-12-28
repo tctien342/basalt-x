@@ -14,7 +14,7 @@ from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import mini_batch, thinking_pick, thinking_templates, tool_prompt
+from serve import mini_batch, thinking_modes, thinking_pick, thinking_templates, tool_prompt
 from serve import skills as skills_mod
 from serve.frontend import (EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
@@ -42,6 +42,17 @@ THINKING_TOLD = {
     "xhigh": "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, "
              "and prioritize correctness, consistency, and clarity in the final answer."}
 THINKING_LEVELS = tuple(THINKING_TOLD)
+_TOLD_OFF_TOOL = THINKING_TOLD["off"].removesuffix(".") + f", except {thinking_modes.TOOL}, which switches it on again."     # for an alias whose model has that tool
+
+
+def told_level(level: str, was: str, by_model: bool = False) -> str:
+    """The sentence about a change from the template's level `was` to `level`; "" when they are the same."""
+    if level == was:
+        return ""
+    return ("Thinking is on again. " if was == "off" else "") + (_TOLD_OFF_TOOL if by_model and level == "off" else THINKING_TOLD[level])
+
+
+OWN_PATHS = ("/v1/systemone", "/v1beta/decisions", "/v1/alias-check")      # prompts that say themselves whether they think
 # what an earlier picture or video that cannot be read becomes in the prompt
 OMITTED_IMAGE = "[image omitted: it could not be read]"
 OMITTED_VIDEO = "[video omitted: it could not be read]"
@@ -65,6 +76,17 @@ def continued_reply(messages, thinking: bool) -> tuple[list, str]:
     if not isinstance(content, str):
         return messages, ""
     return list(messages[:-1]), str(content)
+
+
+@dataclass(frozen=True)
+class _Mode:
+    """What `ServicePrompt._thinking_mode` settled for a reply."""
+    kwargs: dict
+    ran: thinking_modes.Ran | None = None               # what is said of it
+    switcher: thinking_modes.Switcher | None = None     # the model can change it, or is told why not
+    choice: thinking_pick.Choice | None = None          # the decision made, a template's in it when there were some to pick from
+    auto: bool = False
+    hints: dict | None = None                           # {place in the messages: the reminder there}
 
 
 @dataclass(frozen=True)
@@ -113,7 +135,7 @@ class ServicePrompt:
 
         def request(spelling) -> tuple[dict, str | None]:
             """The kwargs a request naming `spelling` renders with, and that prompt (None: the template refuses it)."""
-            kwargs = self.thinking_kwargs(effort_kwargs(spelling) if spelling else {})
+            kwargs = self._with_effort(effort_kwargs(spelling) if spelling else {}, self.reasoning_effort)
             try:
                 return kwargs, self.render_text(probe, None, kwargs)[0]
             except ValueError:
@@ -150,10 +172,66 @@ class ServicePrompt:
     def default_effort(self) -> str | None:
         return self.effort_tiers()[1]
 
-    def reasoning_entry(self) -> dict:
-        """The `reasoning` object of this model's row in /v1/models."""
+    def reasoning_entry(self, alias: str | None = None) -> dict:
+        """The `reasoning` object of this model's row in /v1/models: `levels`, all that a thinking mode of an alias can be (lowest first). With an `alias`
+        that has modes (`own_modes`) `supported_efforts` are those, highest first and `auto` before them, and its default is the default."""
         supported, default = self.effort_tiers()
-        return {"supported_efforts": supported, "default_effort": default}
+        v = self.variants().get(self.model if alias is None else alias)
+        defaults = dict(v.defaults) if v is not None else {}
+        modes = self._modes_of(defaults)
+        if modes is not None:
+            supported = [*([thinking_modes.AUTO] if modes.by else []), *("none" if m == "off" else m for m in reversed(modes.levels))]
+            default = "none" if modes.default == "off" else modes.default
+        elif own := defaults.get("reasoning_effort"):
+            level = self.level_name(effort_kwargs(own))
+            default = "none" if level == "off" else level if level in supported else default
+        return {"supported_efforts": supported, "default_effort": default, "levels": self.thinking_levels(), **({"own_modes": True} if modes is not None else {})}
+
+    def thinking_levels(self) -> list[str]:
+        """What this model can run a reply in, lowest first, each once: `off`, the levels its template tells apart and `max` where it is the server's own."""
+        out = ["off" if t == "none" else t for t in reversed(self.effort_tiers()[0])]
+        return [*out, "max"] if self.dialect.max_thinking and out != ["off"] and "max" not in out else out
+
+    def level_name(self, kwargs: dict) -> str:
+        """The name in `thinking_levels` of what these template kwargs ask for."""
+        kwargs = self.minimal_off(kwargs)
+        if kwargs.get("enable_thinking") is False:
+            return "off"
+        effort = self.own_effort(kwargs.get("reasoning_effort"))
+        if effort in (None, ""):
+            usual = self.effort_tiers()[1]
+            return "off" if usual in (None, "none") else usual
+        if effort == "max" and self.dialect.max_thinking:
+            return "max"
+        try:
+            native = self.dialect.effort_level(effort)
+        except ValueError:                              # a number, for a model without them
+            native = effort
+        return native if isinstance(native, str) and native in EFFORT_TIERS else str(effort)
+
+    def _modes_of(self, defaults: dict) -> thinking_modes.AliasModes | None:
+        """The thinking modes in an alias's `defaults`, as far as this model has them; None for an alias that names none."""
+        if not (named := defaults.get("thinking_modes")):
+            return None
+        have = {self.level_name(effort_kwargs(m)) for m in named}
+        levels = tuple(m for m in self.thinking_levels() if m in have)
+        if not levels or len(self.thinking_levels()) < 2:
+            return None
+        auto, default = defaults.get("auto_thinking") or {}, defaults.get("reasoning_effort")
+        wanted = auto.get("start") if default == thinking_modes.AUTO else default
+        start = self.level_name(effort_kwargs(wanted)) if wanted else ""
+        start = start if start in levels else levels[-1]
+        by = auto.get("by") if len(levels) > 1 and self.can_switch_thinking() and defaults.get("thinking_switch") != "off" else None
+        if by and default != thinking_modes.AUTO and (begin := self.level_name(effort_kwargs(auto["start"]))) in levels:
+            return thinking_modes.AliasModes(levels, start, begin, by)
+        return thinking_modes.AliasModes(levels, thinking_modes.AUTO if by and default == thinking_modes.AUTO else start, start, by)
+
+    def alias_modes(self) -> thinking_modes.AliasModes | None:
+        """The modes of this request's alias. None also for the server's own calls (a decision, the notes' night): they ask for what they need."""
+        ctx = self.request_ctx
+        if getattr(ctx, "keep", True) is False or getattr(ctx, "path", None) in OWN_PATHS:
+            return None
+        return self._modes_of(self.alias_defaults())
 
     def effort_caps(self) -> dict:
         """The reasoning-effort fields from llama.cpp's /props `chat_template_caps`."""
@@ -254,10 +332,70 @@ class ServicePrompt:
         return "max" if level == "xhigh" and not self.dialect.own_xhigh else level
 
     def thinking_kwargs(self, kwargs: dict) -> dict:
-        """The request's template kwargs, with the server's default effort when it names no effort and no thinking
-        switch (a request's budget already named a level); `minimal` is thinking off for a template without that level."""
+        """The request's template kwargs, with the alias's or the server's default effort when it names no effort and no thinking
+        switch (a request's budget already named a level), or one that the alias has not (`thinking_modes`); `minimal` is thinking
+        off for a template without that level. `auto` is here what it begins with: `prepare` knows more."""
+        modes = self.alias_modes()
+        if modes is not None:
+            fixed = modes.start if modes.default == thinking_modes.AUTO else modes.default
+            asked = self._asked_mode(kwargs)
+            if asked in modes.levels:
+                return self.minimal_off(kwargs)
+            return self._with_effort(self._unasked(kwargs), modes.start if asked == thinking_modes.AUTO and modes.by else fixed)
+        if kwargs.get("reasoning_effort") == thinking_modes.AUTO:
+            kwargs = self._unasked(kwargs)
+        defaults = self.alias_defaults()
+        effort = defaults.get("reasoning_effort", self.reasoning_effort)
+        return self._with_effort(kwargs, defaults["auto_thinking"]["start"] if effort == thinking_modes.AUTO else effort)
+
+    @staticmethod
+    def _unasked(kwargs: dict) -> dict:
+        return {k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
+
+    def _asked_mode(self, kwargs: dict) -> str | None:
+        """The mode a request names, "auto" among them; None for none."""
+        if kwargs.get("reasoning_effort") == thinking_modes.AUTO:
+            return thinking_modes.AUTO
+        return self.level_name(kwargs) if "reasoning_effort" in kwargs or "enable_thinking" in kwargs else None
+
+    def _thinking_mode(self, messages, kwargs, mini, template) -> "_Mode":
+        """What this reply runs in: the mode the request names when the alias has it, else the default; with `auto` what the decision model says of the
+        conversation, which this waits for (thinking_pick.LEVEL_WAIT_S at most), or what the model itself has set in it. `messages`: as the client sent them."""
+        modes, asked, kwargs = self.alias_modes(), self._asked_mode(kwargs), self.thinking_kwargs(kwargs)
+        if modes is None:
+            return _Mode(kwargs, thinking_modes.Ran(self.level_name(kwargs), asked, why="no_auto") if asked == thinking_modes.AUTO else None)
+        mode, by = self.level_name(kwargs), modes.by if asked == thinking_modes.AUTO or (asked is None and modes.default == thinking_modes.AUTO) else None
+        if by is None:
+            why = None if asked in (None, mode) else "no_auto" if asked == thinking_modes.AUTO else "not_a_mode"
+            fixed = thinking_modes.Switcher(modes.levels, mode, fixed=True) if modes.by == "model" and mini else None
+            return _Mode(kwargs, thinking_modes.Ran(mode, asked, why=why), fixed)
+        if by == "decision":
+            choice = thinking_pick.choice_of(messages, template if isinstance(template, tuple) else (), modes.levels)
+            if choice is None:
+                return _Mode(kwargs, thinking_modes.Ran(mode, asked, by, "nothing_said"), auto=True)
+            choice.begin(self)
+            choice.settled.wait()                       # it always comes
+            row = choice.level_row()
+            mode = row.pop("mode") or mode
+            return _Mode({**self._unasked(kwargs), **effort_kwargs(mode)}, thinking_modes.Ran(mode, asked, by, row.pop("why"), row), choice=choice, auto=True)
+        keys, alias = conversation_keys(messages), self.request_model
+        users = [i for i, m in enumerate(messages) if m.get("role") == "user" and not m.get("late_system") and thinking_pick.words(m)]
+        try:
+            kept = thinking_modes.recall(self.notes, alias, keys, users[-1] if users else 0)
+            mode = kept.mode if kept.mode in modes.levels else mode
+            hints = thinking_modes.hints(self.notes, alias, keys, users, mode if mini else None, kept.at)
+        except (sqlite3.Error, IndexError) as exc:
+            print(f"[server] thinking mode: not found again: {str(exc)[:160]}", flush=True)
+            return _Mode(kwargs, thinking_modes.Ran(mode, asked, by, "error"), auto=True)
+        switcher = thinking_modes.Switcher(modes.levels, mode, kept.changes, keep=lambda to, n: thinking_modes.keep(self.notes, alias, keys[-1], to, n)) if mini else None
+        return _Mode({**self._unasked(kwargs), **effort_kwargs(mode)}, thinking_modes.Ran(mode, asked, by, None if mini else "no_tool"), switcher, auto=True, hints=hints)
+
+    def thinks_unasked(self) -> bool:
+        """Whether a Messages request that says nothing of thinking gets the default (`--anthropic-think-unasked`); always for an alias that names its modes."""
+        return self.anthropic_think_unasked or self.alias_modes() is not None
+
+    def _with_effort(self, kwargs: dict, effort) -> dict:
         kwargs = self.minimal_off(kwargs)
-        effort = self.alias_defaults().get("reasoning_effort", self.reasoning_effort)
         if effort is None or "reasoning_effort" in kwargs or "enable_thinking" in kwargs:
             return kwargs
         return {**kwargs, **effort_kwargs(effort)}
@@ -406,12 +544,18 @@ class ServicePrompt:
     def _thinking_level(self, kwargs) -> str:
         return self.dialect.effort_level(self.own_effort(kwargs.get("reasoning_effort") or "high")) if self.thinking_on(kwargs) else "off"
 
-    def _thinking_switch(self, messages, kwargs) -> tuple[str, dict[int, str]] | None:
+    def mode_told(self, level: str, was: str) -> str:
+        """The sentence behind the model's own change from the mode `was` to `level`: that of a chat whose client changed it."""
+        now, before = (self._thinking_level({"enable_thinking": False} if m == "off" else {"reasoning_effort": m}) for m in (level, was))
+        return told_level(now, before, True)
+
+    def _thinking_switch(self, messages, kwargs, auto: bool = False, hints=None) -> tuple[str, dict[int, str]] | None:
         """(the effort at the top of the conversation's prompt, {place in `messages`: what is told there}). The top stays as the
         conversation began, a chat that began without thinking has its alias's effort there, and each change of the level is told once,
         at the end of the message that was the last then; the same bytes stand there in every later request, so all before is
         found again. The same messages asked again at another level are told that one instead. A begun reply is told nothing. Rows of the
-        shared note store, by alias. None: no such level, or the store failed; the prompt is then made as asked."""
+        shared note store, by alias. `auto`: the level was chosen for this message, so a new chat has its alias's fixed effort at the top, as every other
+        one, and is told the chosen one behind it. `hints` stand behind what is told. None: no such level, or the store failed; the prompt is then made as asked."""
         level = self._thinking_level(kwargs)
         if level not in THINKING_TOLD or not messages:
             return None
@@ -421,20 +565,24 @@ class ServicePrompt:
             rows = self.notes.notices([*top_at, *told_at])
             top = next((rows[k] for k in top_at if k in rows), None)
             if top is None:
-                own = kwargs if now else self.thinking_kwargs({})
+                own = kwargs if now and not auto else self.thinking_kwargs({})
                 own = own if self.thinking_on(own) else {}
                 top = (THINKING_LEVELS.index(self._thinking_level(own)), str(own.get("reasoning_effort") or ""))
                 self.notes.notice_put(top_at[-1], *top)
             if messages[-1].get("role") != "assistant":
                 was = next((rows[k][0] for k in reversed(told_at[:-1]) if k in rows), top[0])
-                text = "" if now == was else ("Thinking is on again. " if was == 0 else "") + THINKING_TOLD[level]
+                modes = self.alias_modes()
+                text = told_level(level, THINKING_LEVELS[was], modes is not None and modes.by == "model")
                 if rows.get(told_at[-1], (was, "")) != (now, text):
                     self.notes.notice_put(told_at[-1], now, text)
                 rows[told_at[-1]] = (now, text)
         except sqlite3.Error as exc:
             print(f"[server] thinking level: store error: {str(exc)[:160]}", flush=True)
             return None
-        return top[1], {i: rows[k][1] for i, k in enumerate(told_at) if k in rows and rows[k][1]}
+        told = {i: rows[k][1] for i, k in enumerate(told_at) if k in rows and rows[k][1]}
+        for i, text in (hints or {}).items():
+            told[i] = f"{told[i]}\n\n{text}" if i in told else text
+        return top[1], told
 
     def _context_echo(self, messages, keys, prepared):
         """The milestone line (`_context_line`) a turn's thinking started with is part of the reasoning of that reply: a
@@ -566,9 +714,9 @@ class ServicePrompt:
             return None
         return found
 
-    def _lead(self, prompt, prepared, template, messages) -> None:
+    def _lead(self, prompt, prepared, template, messages, choice=None) -> None:
         """Puts the reply's steer in prepared["steer"] when the prompt ends where the thinking starts (behind a context line); the
-        prompt stays as it is. Of several templates one is picked by `messages`, the client's own, once the reply is on its way."""
+        prompt stays as it is. Of several templates one is picked by `messages`, the client's own, once the reply is on its way, or was with the mode (`choice`)."""
         line = prepared.get("ctx_line")
         before = line + "\n" if line else ""
         if isinstance(prompt, PromptText):
@@ -576,7 +724,7 @@ class ServicePrompt:
         else:
             end = self.tok.encode(self.dialect.gen_prompt, parse_special=True) + (self.tok.encode(before, parse_special=False) if before else [])
             opens = len(prompt) > len(end) and list(prompt[-len(end):]) == list(end)
-        choice = thinking_pick.choice_of(messages, template) if opens and isinstance(template, tuple) else None
+        choice = None if not opens or not isinstance(template, tuple) else choice or thinking_pick.choice_of(messages, template)
         if opens and (choice is not None or not isinstance(template, tuple)):
             prepared["steer"] = steer = thinking_templates.ThinkingSteer(template, choice)
             steer.start()
@@ -678,6 +826,9 @@ class ServicePrompt:
         """(the helper's instructions, its tool, what `run` needs to know of them) for this request's alias; None when it has none of the
         system tools (serve/system_tools.py). `python`: the server and the client allow python items."""
         chosen = self.system_tools.chosen(self._alias_meta(), self.mini_sandbox)
+        modes = self.alias_modes()
+        if modes is not None and modes.by == "model":       # for every request of the alias, so that all begin with the same prompt
+            chosen = chosen._replace(own=({"name": thinking_modes.TOOL, "levels": modes.levels, "start": modes.start}, *chosen.own))
         notes, skills = self.uses_notes(), self.alias_skills_requested()
         got = {"mini_python": python and "internal_python" not in chosen.off, "mini_notes": notes, "mini_search": notes and self.notes_searched(), "mini_tools": chosen}
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
@@ -774,11 +925,16 @@ class ServicePrompt:
         self.embeddings.path = self.embeddings.pictures = None
         self.request_ctx.__dict__.pop("prepared", None)
         sent = messages
-        kwargs = self.thinking_kwargs(kwargs)
+        mode = _Mode(self.thinking_kwargs(kwargs)) if warm else self._thinking_mode(messages, kwargs, mini, template)
+        kwargs = mode.kwargs
         effective = self.minimal_off(kwargs)
+        if warm and self.switches_thinking() and not self.thinking_on(effective):
+            kwargs = effective = self._unasked(effective)      # a chat that begins without thinking has the opening of one with it
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
         prepared, client = {"reasoning_effort": effort}, None
-        switch = self._thinking_switch(messages, effective) if (mini or prefs) and not warm and self.switches_thinking() else None
+        if mode.ran is not None:
+            prepared.update(thinking_mode=mode.ran, thinking_switcher=mode.switcher)
+        switch = self._thinking_switch(messages, effective, mode.auto, mode.hints) if (mini or prefs or mode.auto) and not warm and self.switches_thinking() else None
         # with it the own part stays in the prompt of a reply that does not think, for the replies that do
         batch = self.batch_tool(mini == "python", self.request_context()) if mini and (switch or self.thinking_on(effective)) else None
         if batch:
@@ -838,7 +994,7 @@ class ServicePrompt:
                 if longer is not result[0]:
                     result = (longer, result[1], self._room_after(longer, result[2]))
             if template is not None and result[1]:
-                self._lead(result[0], prepared, template, sent)
+                self._lead(result[0], prepared, template, sent, mode.choice)
             self.request_ctx.prepared = prepared
             return result
         except BaseException:

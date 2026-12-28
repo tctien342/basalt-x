@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
-import { IconArrowLeft, IconBulb, IconKeyboard } from "@tabler/icons-react"
+import { IconArrowLeft, IconBulb, IconGauge, IconKeyboard } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Popover } from "radix-ui"
 
@@ -23,7 +23,8 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { Spans } from "./Journey"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, lossyMode, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
+import { ranShort } from "@/features/thinking/modes"
+import { copyable, copyText, counts, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 
 /** Rows asked for at first, and more at each "Show older"; the server sends 1,000 at most. */
@@ -223,7 +224,7 @@ const Item = memo(function Item({ on, search, wide, ...row }: RowProps & { on: b
 function Row({ r, base, slot, ended, started, now }: RowProps) {
   const state = rowState(r, slot, ended), c = counts(r), live = isLive(r)
   const out = live ? slot?.generated : c.out, rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
-  const led = ledOf(r, slot, ended), name = aliasName(r.model, base), title = r.background ? r.task || "The engine's own work" : r.asked
+  const led = ledOf(r, slot, ended), ranIn = ranInOf(r, slot, ended), name = aliasName(r.model, base), title = r.background ? r.task || "The engine's own work" : r.asked
   const facts = [
     title ? name : "",
     duration(took(r, now)),
@@ -242,6 +243,7 @@ function Row({ r, base, slot, ended, started, now }: RowProps) {
       <span className="num flex flex-wrap items-center gap-x-3 text-sm text-fg-3">
         <State {...state} />
         <KindBadge kind={kindOf(r)} />
+        {ranIn ? <span className="inline-flex min-w-0 items-center gap-1 text-fg-2"><IconGauge aria-hidden="true" className="size-3.5 shrink-0" /><span className="sr-only">Thinking mode: </span><span className="truncate">{ranShort(ranIn)}</span></span> : null}
         {led ? <span className="inline-flex min-w-0 items-center gap-1 text-fg-2"><IconBulb aria-hidden="true" className="size-3.5 shrink-0" /><span className="sr-only">Thinking template: </span><span className="truncate">{ledShort(led)}</span></span> : null}
         {facts.map((f) => <span key={f}>{f}</span>)}
       </span>

@@ -17,14 +17,15 @@ export const SKILLS: Record<string, Skill> = {
     tools: ["notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore"],
   },
   aliases: {
-    title: "Aliases", when: "list, make, change, test or delete model aliases: their adapters and weights, instructions, SKILL.md files, thinking template",
+    title: "Aliases", when: "list, make, change, test or delete model aliases: their adapters and weights, instructions, SKILL.md files, thinking template and modes",
     how: "validate_alias checks a stack; create_alias and update_alias save at once; delete_alias only after the user confirms, and protected aliases cannot be changed; test_alias runs one prompt on an alias " +
       "(compare_base also runs the base alias); suggest_test_prompts asks the base model for test prompts. Stack rules: at most one adapter targeting lm_head, at most one routed-expert adapter (experts.*), " +
       "and packed ranks within the engine's rank cap; the validation result is the source of truth. An alias may set weights {adapter: factor} for its lora adapters (0 to 4); without one an adapter runs at its own " +
       "default strength, and a factor that differs from that default, 1.0 included, is stored; keys must be the alias's adapters, a ucen adapter has no weight, a weight above 1.5 warns that it may degrade output, " +
       "and 0 turns the adapter off. An adapter is testing or live: both work, live means the owner has accepted it; a testing one may be used when asked, saying it is still being tried. When an alias is or goes live with testing adapters, " +
       "offer to mark them live (set_lora, in the skill adapters). instructions is free text, max 8000 chars, injected into every request; skills are ids of the server's skill library (list_skills, in the skill skill_library), " +
-      "or {id, force:true} to inject that SKILL.md on every request. thinking_template names a template that leads its thinking, or several of which the engine picks one for each message: load the skill thinking and try it before you give one to an alias. Which knowledge packs an alias has is in the skill knowledge.",
+      "or {id, force:true} to inject that SKILL.md on every request. thinking_template names a template that leads its thinking, or several of which the engine picks one for each message: load the skill thinking and try it before you give one to an alias. thinking_modes are the modes an alias may run in, default_mode what a request gets that names none; with auto_thinking the mode is picked for each message (decision) or changed by the model itself (model). " +
+      "Put max among the modes only when the user wants it: it is the slowest. Which knowledge packs an alias has is in the skill knowledge.",
     tools: ["list_aliases", "list_adapters", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts"],
   },
   adapters: {

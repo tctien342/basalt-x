@@ -12,7 +12,7 @@ import { aliasName } from "@/lib/format"
 import { Tip } from "@/components/ui/tooltip"
 import { Attach, Files } from "./files"
 import { PERMITS, PERMIT_WORDS } from "./permit"
-import { EFFORTS, MODE_ABOUT, MODES } from "./store"
+import { effortFor, effortsOf, MODE_ABOUT, MODES } from "./store"
 import { chat, useChat } from "./threads"
 
 /** `bare`: inside the quick chat, which is its own frame. */
@@ -154,9 +154,8 @@ function Permission({ short }: { short: boolean }) {
 }
 
 function Settings({ short }: { short: boolean }) {
-  const effort = useChat((s) => s.effort), mode = useChat((s) => s.mode), temp = useChat((s) => s.temp)
-  const supported = useChat((s) => s.models.find((m) => m.id === s.model)?.efforts)
-  const efforts = EFFORTS.filter((e) => !supported?.length || supported.includes(e) || e === "max" || e === effort)   // max is the engine's own level: the model's list does not name it
+  const chosen = useChat((s) => s.effort), mode = useChat((s) => s.mode), temp = useChat((s) => s.temp)
+  const model = useChat((s) => s.models.find((m) => m.id === s.model)), effort = effortFor(model, chosen), efforts = effortsOf(model, chosen)
   const commit = (v: string) => chat().setTemp(v.trim() ? Number(v) : NaN)
   return (
     <Pop className="grid w-88 gap-4 p-3.5"

@@ -101,6 +101,28 @@ class Picked(Pick):
             seen += [(t["name"], t["pending"], t["phase"]) for r in svc.slot_table()[0] if (t := r.get("thinking_template"))]
         self.assertEqual(list(dict.fromkeys(seen)), [(None, True, None), ("two", False, 0), ("two", False, 1), ("two", False, None)])
 
+    def test_a_mode_and_a_template_are_two_questions_of_one_decision(self):
+        svc, engine = self.service(letter=lambda text: "C" if tp.ASK_LEVEL in text else "B")
+        engine.go.set()
+        choice = tp.choice_of(USER, tt.resolve(["two", "blue"]), ("off", "low", "xhigh"))
+        self.assertIs(choice, tp.choice_of(USER, tt.resolve(["two", "blue"]), ("off", "low", "xhigh")))
+        choice.begin(svc)
+        self.assertTrue(choice.settled.wait(5))
+        level = choice.level_row()
+        self.assertEqual((level["mode"], level["p"], level["why"], choice.row()["name"], len(engine.asked)), ("xhigh", 0.9, None, "blue", 2))
+        texts = sorted(t for t, _ in engine.asked)
+        shared = texts[0].index("The user's last message:\nWhy?") + 30
+        self.assertEqual(texts[0][:shared], texts[1][:shared])                # the engine reads the message once
+        self.assertIn("A: None: a greeting", next(t for t in texts if tp.ASK_LEVEL in t))
+
+    def test_the_route_tries_modes(self):
+        svc, engine = self.service(letter="B", p=0.45)
+        engine.go.set()
+        status, got = thinking.pick(svc, {"message": "Why?", "modes": ["off", "low", "high"]})
+        self.assertEqual((status, got["mode"]["mode"], got["mode"]["p"], got["mode"]["why"], list(got["mode"]["probabilities"])), (200, None, 0.45, "unsure", ["off", "low", "high"]))
+        self.assertEqual(thinking.pick(svc, {"message": "Why?", "modes": ["lots", "low"]})[0], 400)
+        self.assertEqual(thinking.pick(svc, {"message": "Why?", "modes": ["low"]})[0], 400)
+
     def test_what_it_reads(self):
         svc, engine = self.service(at=2)
         self.run_one(svc, LIST)

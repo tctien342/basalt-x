@@ -137,8 +137,9 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
                 last["usage"]["reasoning_wrap_up"] = x["reasoning_wrap_up"]
             if x.get("timings"):
                 last["timings"] = x["timings"]         # llama.cpp's field: the speed its clients show
-            if x.get("thinking_template"):
-                last["thinking_template"] = x["thinking_template"]
+            for own in ("thinking_template", "thinking_mode"):
+                if x.get(own):
+                    last[own] = x[own]
             if want_lp:                             # entries no delta took (a call's closing markup)
                 last["logprobs"] = logprobs_part(lps["content"], lps["reasoning"], lps["tool"])
             yield "message_delta", last
@@ -250,8 +251,9 @@ def anthropic_collect(events) -> dict:
             msg["usage"].update(e["usage"])
             if e.get("timings"):
                 msg["timings"] = e["timings"]
-            if e.get("thinking_template"):
-                msg["thinking_template"] = e["thinking_template"]
+            for own in ("thinking_template", "thinking_mode"):
+                if e.get(own):
+                    msg[own] = e[own]
     if blocks:
         if text_parts or thinking_parts:
             flush_text_and_thinking()

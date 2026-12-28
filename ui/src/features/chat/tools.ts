@@ -104,6 +104,7 @@ const SPACE = S("notes of an alias that has its own (its note_space, as list_ali
 const CATEGORY = S("global (the owner's rules, shown in every conversation), general (lessons for several projects) or a project slug")
 const KIND = { type: "string", enum: ["pref", "fact", "decision", "mistake"] }
 const TAGS = { type: "array", items: { type: "string" }, maxItems: 3, description: "0-3 lowercase topic slugs such as testing or git; never a kind or the project's name" }
+const MODES_ALL = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 const ALIAS: Obj = {
   name: S("alias name: letters, digits, -, _ or ."),
   adapters: { type: "array", items: { type: "string" }, description: "ordered adapter ids" },
@@ -122,6 +123,11 @@ const ALIAS: Obj = {
   note_space: S("a name (a-z, 0-9, - and _) for notes of its own: it then reads and writes only those, not the shared ones, and not the user's preferences kept there (put what it needs of them in instructions). Aliases with the same name share them. For a special-purpose alias whose notes would disturb the others; empty string: the shared notes, as by default"),
   status: { type: "string", enum: ["live", "testing"], description: "testing is hidden from /v1/models" },
   thinking_template: S("name of the thinking template that leads its replies (thinking_list has them), or 2 to 8 names with commas between: then the engine picks one for each message, or none. Empty string: none. Its other defaults stay"),
+  thinking_modes: { type: "array", items: { type: "string", enum: MODES_ALL }, description: "the only thinking modes this alias runs in; a request for another one gets the default. []: every mode of the model" },
+  default_mode: S("what a request that names no mode gets: one of its modes, or auto when auto_thinking is set. Empty string: as the server is set"),
+  auto_thinking: { type: "string", enum: ["decision", "model", "none"], description: "who picks a mode in auto. decision: a small model reads each message first, the reply waits for it. model: the model changes it itself, and it stays for the conversation. " +
+    "It needs at least two thinking_modes and the alias's thinking_switch on. none: no auto" },
+  auto_start: S("with auto_thinking: the mode a conversation begins with (model), or the one that runs when the choice is not sure (decision)"),
 }
 const PHASES: Obj = { type: "array", description: "the whole list, 1 to 6 (2 to 4 are best), with shares that sum to 1", items: { type: "object", properties: { text: S("the heading"), share: { type: "number" } }, required: ["text", "share"] } }
 const TARGET_TOKENS: Obj = { type: "integer", description: "tokens of thinking to aim for, over all phases: 50 to 64000" }
@@ -488,15 +494,24 @@ const noteWrite = (path: string, keys: string[]): Run => async (a, { signal }) =
 
 /* aliases: the Aliases tab's API; the server's validation decides */
 
-/** The alias as the server takes it, or why not. It takes `defaults` whole, so those that the alias has go back with the template. */
+/** The alias as the server takes it, or why not. It takes `defaults` whole, so those that the alias has go back with the changed ones. */
 async function aliasSpec(a: Obj, signal?: AbortSignal): Promise<{ spec: Obj } | { refused: Obj }> {
-  const { thinking_template: lead, ...spec } = keep(a, Object.keys(ALIAS))
-  if (lead === undefined) return { spec }
+  const { thinking_template: lead, thinking_modes: modes, default_mode: usual, auto_thinking: by, auto_start: start, ...spec } = keep(a, Object.keys(ALIAS))
+  if ([lead, modes, usual, by, start].every((v) => v === undefined)) return { spec }
   const r = await http("/v1/lora/aliases", undefined, signal)
   if (!r.ok) return { refused: bad(r) }
-  const { thinking_template: _, ...rest } = obj(list(obj(r.data).aliases).map(obj).find((x) => x.name === a.name)?.defaults)
-  const value = valueOf(namesOf(typeof lead === "string" ? lead.split(",").map((n) => n.trim()) : lead))
-  return { spec: { ...spec, defaults: value ? { ...rest, thinking_template: value } : rest } }
+  const defaults: Obj = { ...obj(list(obj(r.data).aliases).map(obj).find((x) => x.name === a.name)?.defaults) }, put = (key: string, value: unknown) => { if (value) defaults[key] = value; else delete defaults[key] }
+  if (lead !== undefined) put("thinking_template", valueOf(namesOf(typeof lead === "string" ? lead.split(",").map((n) => n.trim()) : lead)))
+  if (modes !== undefined) put("thinking_modes", list(modes).length ? modes : null)
+  if (by === "none") {
+    if (defaults.reasoning_effort === "auto") put("reasoning_effort", obj(defaults.auto_thinking).start)
+    put("auto_thinking", null)
+  } else if (by !== undefined || start !== undefined) {
+    const was = obj(defaults.auto_thinking), fixed = defaults.reasoning_effort === "auto" ? undefined : defaults.reasoning_effort
+    put("auto_thinking", { by: by ?? was.by, start: start ?? was.start ?? fixed })
+  }
+  if (usual !== undefined) put("reasoning_effort", usual)
+  return { spec: { ...spec, defaults } }       // what does not fit together the server refuses in words
 }
 const aliasPath = (name: string) => `/v1/lora/aliases/${encodeURIComponent(name)}`
 const named = (a: Obj): a is Obj & { name: string } => typeof a.name === "string" && !!a.name
@@ -538,7 +553,9 @@ const listAliases: Run = async (a, { signal }) => {
     aliases: rows.map((x) => {
       const said = String(x.instructions || ""), instructions = a.name || said.length <= BRIEF ? said : `${said.slice(0, BRIEF)}... (${said.length} letters, all with name)`
       return { name: x.name, adapters: x.adapters || [], weights: x.weights || {}, effective: x.effective || {}, status: x.status, hidden: !!x.hidden, served: !!x.served,
-        prefill: x.prefill, looped: !!x.looped, protected: x.protected || "", instructions, skills: x.skills || [], ...(list(x.knowledge).length ? { knowledge: x.knowledge } : {}), ...(x.note_space ? { note_space: x.note_space } : {}), ...(obj(x.defaults).thinking_template ? { thinking_template: obj(x.defaults).thinking_template } : {}), ...(x.generated ? { auto_generated: true } : {}) }
+        prefill: x.prefill, looped: !!x.looped, protected: x.protected || "", instructions, skills: x.skills || [], ...(list(x.knowledge).length ? { knowledge: x.knowledge } : {}), ...(x.note_space ? { note_space: x.note_space } : {}), ...(obj(x.defaults).thinking_template ? { thinking_template: obj(x.defaults).thinking_template } : {}),
+        ...(obj(x.defaults).thinking_modes ? { thinking_modes: obj(x.defaults).thinking_modes } : {}), ...(obj(x.defaults).reasoning_effort ? { default_mode: obj(x.defaults).reasoning_effort } : {}),
+        ...(obj(x.defaults).auto_thinking ? { auto_thinking: obj(obj(x.defaults).auto_thinking).by, auto_start: obj(obj(x.defaults).auto_thinking).start } : {}), ...(x.generated ? { auto_generated: true } : {}) }
     }),
   }
 }

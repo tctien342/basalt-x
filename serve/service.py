@@ -79,6 +79,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         if live is not None:
             live.thinking = bool(thinking)
         spec = (sampling or {}).get(GRAMMAR_KEY)
+        prepared = self.request_ctx.__dict__.pop("prepared", {})
+        ran, switcher = prepared.get("thinking_mode"), prepared.get("thinking_switcher")   # the alias's thinking mode, and what lets the model change it (serve/thinking_modes.py)
         if not thinking and self.grammar_engine and (self.dialect.thinks_in_blocks or (
                 (self.dialect.grammar_bans_thinking or (force and self.dialect.closes_message_for_call))
                 and isinstance(spec, dict))):
@@ -87,7 +89,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             # thinking
             sampling = {**(sampling or {}), GRAMMAR_KEY: dict(
                 spec if isinstance(spec, dict) else {"kind": "text", "calls": bool(tools)}, think=False)}
-        prepared = self.request_ctx.__dict__.pop("prepared", {})
         steer = prepared.get("steer")                   # a thinking template leads this reply (serve/thinking_templates.py), or one that is picked meanwhile
         prompt0 = ids                                   # the prompt as prepared: its token count anchors the context milestone
         max_thinking = thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText))
@@ -109,11 +110,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             tool = self.tok.encode(self.dialect.call_open, parse_special=True)
             if len(close) == len(tool) == 1:
                 guard_markers = (close[0], tool[0])
-        think_wide = None   # max thinking: the close token the engine's wide expert routing runs until
-        if self.dialect.max_thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)):
+        def wide_until():   # max thinking: the close token the engine's wide expert routing runs until
             close_ids = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)   # the </think> token itself
-            if len(close_ids) == 1:
-                think_wide = close_ids[0]
+            return close_ids[0] if len(close_ids) == 1 else None
+        think_wide = wide_until() if self.dialect.max_thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)) else None
         guard_terminated = False
         guard_dropped = False   # a private call the loop guard stopped, or one too long, was dropped (once per reply)
         call_n = 0              # tokens of the private call being written (across passes)
@@ -127,7 +127,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         # A request that runs its thinking at its own temperature needs the tag that ends it: the engine reads the
         # reply's picks, so the serve sends the token id, or the ordinary tokens that spell it. Apply the model and
         # launch defaults first so they get the same IDs as an explicit request.
-        if thinking and sampling is not None and sampling.get("thinking_temperature") is not None:
+        if (thinking or switcher is not None) and sampling is not None and sampling.get("thinking_temperature") is not None:
             sampling = dict(sampling)
             if sampling.get("think_close") is None:
                 sampling["think_close"] = self.think_close_id()
@@ -153,7 +153,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         mini_tools = self.system_tools.session(prepared["mini_tools"], self.request_model, self.mini_sandbox) if prepared.get("mini_tools") else None
         pictures = getattr(self.embeddings, "pictures", None) or []
         if mini_tools is not None:
-            mini_tools.pictures = list(pictures)
+            mini_tools.pictures, mini_tools.thinking = list(pictures), switcher
         mini_skills = None
         if prepared.get("mini_skills"):
             skill_lib = self._skills_library()
@@ -293,6 +293,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     self.monitor.watch_tool(turn, lambda limit: None if cancel.is_set() else parser.pending_tool_call(limit))
                 try:
                     self._start_request(st, rate, par, wait_key, path, ids, max_new, prepared)
+                    st["ran"] = ran                     # and what it runs in
                     st["steer"] = steer                # the slot's row says what leads the thinking while it goes on
                     # restart a dead or unloaded engine; parallel requests serialize this start on the fifo
                     try:
@@ -812,6 +813,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             # The private call ends the model's turn: the results follow as a tool turn and a new
                             # assistant turn that thinks, appended to exactly what the engine holds.
                             batches += 1
+                            if switcher is not None:
+                                switcher.over = closed_by_server or batches > mini_batch.MAX_BATCHES
                             if mini_call.call is not None:
                                 print(f"[server] mini batch: native {mini_call.call.name} call read as a helper item", flush=True)
                             if batches > mini_batch.MAX_BATCHES + 1:
@@ -825,7 +828,24 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                                                     mini_skills, mini_tools, cancel)
                             if cancel.is_set():
                                 break
-                            reasoning = parser.mini_from == "reasoning"
+                            reasoning, turns = parser.mini_from == "reasoning", self.dialect.mini_turns
+                            was = switcher.take() if switcher is not None else None
+                            if was is not None:         # the model changed how much it thinks: told as a running chat is told a new level
+                                level = switcher.mode
+                                ran.moved(level, n)
+                                turns = turns.told(self.mode_told(level, was))
+                                with self.status_lock:
+                                    st["reasoning_effort"] = level
+                                print(f"[server] thinking mode: the model went from {was} to {level} after {n} tokens", flush=True)
+                                max_thinking = self.dialect.max_thinking and level == "max"
+                                think_wide = wide_until() if max_thinking else None
+                                if isinstance((sampling or {}).get(GRAMMAR_KEY), dict):     # its grammar with or without thinking
+                                    sampling = {**sampling, GRAMMAR_KEY: {**spec, "think": False} if level == "off" else spec}
+                                thinking = level != "off"
+                                budget, budget_ready = self.reasoning_budget(budget_req) if thinking else None, False
+                                budget_asked = budget
+                                if live is not None:
+                                    live.thinking = thinking
                             # past the limit, or after the server closed the thinking: the reply answers now (a new
                             # thinking turn would think again with no budget left)
                             final = batches == mini_batch.MAX_BATCHES + 1 or closed_by_server or not thinking
@@ -837,7 +857,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 except (ValueError, RuntimeError, OSError) as exc:
                                     print(f"[server] warning: a closer look failed: {str(exc)[:160]}", flush=True)
                                     results = [{"id": row.get("id"), "error": "the picture could not be shown"} if "images" in row else row for row in results]
-                            extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
+                            extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
                                                           self.dialect.reasoning_close, shown)
                             # the results take room of the context, not of the client's limit; they go in when the
                             # answer's reserve (at least its minimum) still fits behind them
@@ -852,7 +872,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 Path(emb_new).unlink(missing_ok=True)
                             if not fits:
                                 results = [{"error": "the results do not fit in the room the context has left"}]
-                                extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
+                                extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
                                                           self.dialect.reasoning_close)
                                 limit = self._limit_in_context(max_new, n, len(held) + len(extra))
                             if limit - n < 1:
@@ -876,8 +896,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                   f"tokens, called in the {'thinking' if reasoning else 'answer'}", flush=True)
                             if live is not None:
                                 live.state = "answering" if final else "thinking"
-                            if thinking:                # a client that asked for no thinking is shown none
-                                yield "event", Event("reasoning", mini_batch.notice(results, left))
+                            if thinking and (rows := mini_batch.shown(results)):      # a client that asked for no thinking is shown none
+                                yield "event", Event("reasoning", mini_batch.notice(rows, left))
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0
@@ -1172,6 +1192,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 thinking_templates.LIBRARY.replied(steer.template, report)
             print(f"[server] thinking template {report['name'] or 'none'}: {report['thinking_tokens']} tokens, phases " + "/".join(str(p["tokens"]) for p in report["phases"])
                   + f", {report['inserts']} inserted, {report['defers']} put off" + (", stopped at its limit" if report["capped"] else ""), flush=True)
+        if ran is not None and (row := ran.row()) is not None:
+            done["thinking_mode"] = row
         if guard_terminated:
             done["loop_guard"] = "terminated"
         if wrap_up is not None:

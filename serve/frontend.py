@@ -131,6 +131,8 @@ def effort_kwargs(value) -> dict:
     key = str(value).strip().lower()
     if key.isdigit() and 1 <= int(key) <= 100:   # the dialect takes a number or refuses it
         return {"reasoning_effort": int(key)}
+    if key == "auto":                            # chosen for each message, for an alias that has it (serve/thinking_modes.py); else the default
+        return {"reasoning_effort": key}
     if key not in EFFORT:
         raise ValueError(f"unknown reasoning effort {value!r}: use none, low, medium, high or max")
     level = EFFORT[key]

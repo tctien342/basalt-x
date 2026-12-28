@@ -17,6 +17,7 @@ import { PartTabs, type Part } from "@/components/ui/part-tabs"
 import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
 import { namesOf, valueOf } from "@/features/thinking/domain"
+import { autoOf, BY, settingsOf, titleOf, withSettings } from "@/features/thinking/modes"
 import { withEdits, type PackEdits, type PacksData } from "@/features/knowledge/packData"
 import { isByKnowledge, isOn, type Tool } from "@/features/tools/domain"
 import { AliasKnowledge } from "./AliasKnowledge"
@@ -33,6 +34,7 @@ import { AdaptiveK, ExpertMode, MissedExperts, PromptMode } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
+import { ThinkingModes } from "./ThinkingModes"
 import { ThinkingTemplate } from "./ThinkingTemplate"
 import { TryIt } from "./TryIt"
 
@@ -85,7 +87,7 @@ function Columns({ children, side }: { children: ReactNode; side: ReactNode }) {
 const toTry = <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Try it</Button>
 
 function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tools?: Tool[] | null }) {
-  const lead = row.defaults?.thinking_template, facts: [string, ReactNode][] = [
+  const lead = row.defaults?.thinking_template as string | string[] | undefined, own = settingsOf(row.defaults ?? {}, []), facts: [string, ReactNode][] = [
     ["Display name", row.display], ["Purpose", row.purpose], ["About", row.about],
     ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => { const w = shownWeight(row, id); return <Badge key={id}>{id}{w !== undefined ? ` ×${weightText(w)}` : ""}</Badge> })}</span> : "None: the base model"],
     ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
@@ -93,6 +95,8 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Notes", row.notes === false ? "Not used" : row.note_space ? `Its own: ${row.note_space}` : ""],
     ["Looks things up in", row.knowledge?.join(", ")],
     [Array.isArray(lead) ? "Thinking templates" : "Thinking template", Array.isArray(lead) ? `One picked for each message, or none: ${lead.join(", ")}` : lead],
+    ["Thinking modes", own.modes.map(titleOf).join(", ")],
+    ["Auto thinking", own.auto ? `${BY[own.auto.by].title}, ${own.auto.by === "model" ? "beginning with" : "else"} ${titleOf(own.auto.start)}` : ""],
     ["Tools", changedTools(tools, row.tools)],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
   ]
@@ -151,7 +155,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   // the packs of an alias are kept by the engine, not in the alias: they are saved after it
   const [packs, setPacks] = useState<PackEdits>({}), dirty = typed || Object.keys(packs).length > 0
   const set = (patch: Partial<Draft>) => setEdited((d) => ({ ...(d ?? saved), ...patch }))
-  const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false), [generate, setGenerate] = useState(false)
+  const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false), [noAuto, setNoAuto] = useState(false), [generate, setGenerate] = useState(false)
   // What it said of an earlier draft is not said of this one.
   const last = useValidation(draftBody(draft, defaults), isNew), check = last?.key === JSON.stringify(draftBody(draft, defaults)) ? last : null, local = localChecks(draft, isNew)
   // A new form says nothing about its empty name until the person has been at it.
@@ -310,6 +314,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   }} />
                 </div>
               ) : null}
+              <ThinkingModes defaults={draft.defaults} base={data.base} switchable={!!data.thinking_switch} onChange={(defaults) => set({ defaults })} />
               <ThinkingTemplate value={namesOf(draft.defaults.thinking_template)} onChange={(names) => {
                 const { thinking_template: _, ...rest } = draft.defaults, value = valueOf(names)
                 set({ defaults: value ? { ...rest, thinking_template: value } : rest })
@@ -321,6 +326,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   </Explained>
                   <label className="flex items-start gap-3">
                     <Switch label="Change thinking without reading again" checked={draft.defaults.thinking_switch !== "off"} onCheckedChange={(on) => {
+                      if (!on && autoOf(draft.defaults)) { setNoAuto(true); return }
                       const { thinking_switch: _, ...rest } = draft.defaults
                       set({ defaults: on ? rest : { ...rest, thinking_switch: "off" } })
                     }} />
@@ -425,6 +431,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
         </form>
       </Columns>
       {generate ? <AutoDialog onClose={() => setGenerate(false)} onStarted={() => { leaving.current = true; onSaved(); void navigate("/models") }} /> : null}
+      <Confirm open={noAuto} onOpenChange={setNoAuto} title="Turn Auto off too?" danger={false} action="Turn both off" description="Auto needs this switch: it tells the model its mode inside a running chat. The alias then thinks in its fixed mode."
+        onConfirm={() => set({ defaults: { ...withSettings(draft.defaults, [], "", { by: "" }), thinking_switch: "off" } })} />
       {row ? <Confirm open={remove} onOpenChange={setRemove} title={`Delete ${row.name}?`} description="Requests that name it stop working until the client picks another model." action="Delete alias"
         onConfirm={async () => { await api.lora.deleteAlias(row.name); leaving.current = true; toast(`Deleted ${row.name}`); onSaved(); void navigate("/models", { replace: true }) }} /> : null}
       <Confirm open={blocker.state === "blocked"} onOpenChange={(o) => { if (!o) blocker.reset?.() }} title="Leave without saving?" description="Your changes to this alias will be lost." action="Discard changes"

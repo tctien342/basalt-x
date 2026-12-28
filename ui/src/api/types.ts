@@ -194,7 +194,7 @@ export interface ModelEntry {
   asleep?: boolean
   meta?: { n_ctx?: number } | null
   architecture?: { input_modalities?: string[]; output_modalities?: string[] } | null
-  reasoning?: { supported_efforts?: string[]; default_effort?: string } | null
+  reasoning?: { supported_efforts?: string[]; default_effort?: string | null; /** What an alias's modes can be on this model, lowest first. */ levels?: string[]; /** An alias with modes of its own: `supported_efforts` are all it has. */ own_modes?: boolean } | null
   basalt?: { gpus?: number; gpu_ids?: number[] } | null
   context_length?: number | null
   /** Adapters an alias carries (the header's LoRA chips read these); absent on a plain alias. */
@@ -301,6 +301,8 @@ export interface SlotRow {
   loras?: string[] | null
   /** What leads the thinking of the request that runs in it (`Led` in features/thinking/domain.ts). Absent from older servers. */
   thinking_template?: unknown
+  /** The thinking mode it runs in, when there is more to say than its effort (`RanIn` in features/thinking/modes.ts). */
+  thinking_mode?: unknown
   id?: number
   n_ctx?: number
   is_processing?: boolean

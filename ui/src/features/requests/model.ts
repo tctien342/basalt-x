@@ -5,6 +5,7 @@
 import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
 import { ledName, type Led } from "@/features/thinking/domain"
+import type { RanIn } from "@/features/thinking/modes"
 import { aliasName, duration, int, isNum, percent } from "@/lib/format"
 
 /** One record of /api/monitor; the text fields come with the detail only. */
@@ -450,6 +451,11 @@ export function conversation(input: string, truncated = false): Conversation | n
 export function ledOf(r: Rec, slot?: SlotRow, ended?: MetricsRequest): Led | null {
   const led = (isLive(r) ? slot?.thinking_template : (r.engine ?? ended)?.thinking_template) as Led | null | undefined
   return led?.phases ? led : null
+}
+/** The thinking mode it ran in, when there is more to say than its effort: auto, or another one than the client asked for. */
+export function ranInOf(r: Rec, slot?: SlotRow, ended?: MetricsRequest): RanIn | null {
+  const ran = (isLive(r) ? slot?.thinking_mode : (r.engine ?? ended)?.thinking_mode) as RanIn | null | undefined
+  return ran?.mode ? ran : null
 }
 /** That in a few words, for the list. */
 export const ledShort = (l: Led): string => (l.pending ? "picking a template" : l.picked && !l.name ? "no template picked" : `${ledName(l)}${isNum(l.phase) ? `, ${l.phase + 1} of ${l.phases.length}` : ""}`)
