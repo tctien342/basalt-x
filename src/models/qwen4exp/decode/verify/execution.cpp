@@ -100,11 +100,8 @@ struct Verifier::PleAsync {
     std::condition_variable cv_done;
     bool stop = false;
     bool busy = false;
-    PleRun ple;
-    const uint32_t* rows = nullptr;
-    size_t n_tokens = 0;
-    float* out = nullptr;
-    volatile uint32_t* flag8 = nullptr;
+    std::function<bool(std::string&)> gather;
+    volatile uint32_t* flag8 = nullptr;   // or null: nothing waits on it
     bool ok = true;
     double elapsed_ms = 0.0, end_us = 0.0;
     std::string err;
@@ -116,19 +113,15 @@ struct Verifier::PleAsync {
             for (;;) {
                 cv_go.wait(lk, [&] { return stop || busy; });
                 if (stop && !busy) return;
-                const PleRun run = ple;
-                const uint32_t* r = rows;
-                const size_t nt = n_tokens;
-                float* dst = out;
                 volatile uint32_t* f8 = flag8;
                 lk.unlock();
                 const Clock::time_point tp = Clock::now();
                 std::string e;
-                const bool res = run.table->gather_batch(r, nt, dst, e, /*spin=*/false) && run.lay(r, nt, dst);
+                const bool res = gather(e);
                 std::atomic_thread_fence(std::memory_order_seq_cst);
                 basalt::platform::store_fence();
                 // Always raise flag8 so ple_s_ never hangs; on failure run_end sees ok==false and discards window.
-                *f8 = 1;
+                if (f8 != nullptr) *f8 = 1;
                 const double ms = ms_since(tp), end = basalt::platform::now_us();
                 lk.lock();
                 ok = res;
@@ -147,15 +140,12 @@ struct Verifier::PleAsync {
     }
 };
 
-void Verifier::ple_async_start(const PleRun& ple, const uint32_t* rows, size_t T) {
+void Verifier::ple_async_start(std::function<bool(std::string&)> gather, bool side) {
     if (!ple_async_) ple_async_ = new PleAsync();
     {
         std::lock_guard<std::mutex> lk(ple_async_->mu);
-        ple_async_->ple = ple;
-        ple_async_->rows = rows;
-        ple_async_->n_tokens = T;
-        ple_async_->out = h_ple_;
-        ple_async_->flag8 = (volatile uint32_t*) (h_flag_ + 8);
+        ple_async_->gather = std::move(gather);
+        ple_async_->flag8 = side ? (volatile uint32_t*) (h_flag_ + 8) : nullptr;
         ple_async_->ok = true;
         ple_async_->err.clear();
         ple_async_->elapsed_ms = 0.0;
@@ -496,7 +486,9 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     // the side branch of layer 1's PLE projections (and a stage starting at layer 1) waits for the rows alone
     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0][T] || lb_ == 1) && do_ple;
     if (ple_early) {
-        ple_async_start(ss.ple, ple_rows, (size_t) T);
+        ple_async_start([run = ss.ple, rows = ple_rows, n = (size_t) T, out = h_ple_](std::string& e) {
+            return run.table->gather_batch(rows, n, out, e, /*spin=*/false) && run.lay(rows, n, out);
+        }, true);
     }
     fl_.ple_early = ple_early;
     }
@@ -512,11 +504,27 @@ bool Verifier::run_serve(PoolMultiFn pool, void* user, std::string& err) {
     }
 }
 
+void Verifier::warm_next_layer(int64_t k, int64_t l, int rows) {
+    if (dm_->warm == nullptr) return;
+    CpuWarm& w = *dm_->warm;
+    const size_t at = (size_t) (l + 1) * (size_t) g_->n_expert;
+    warm_pool_->idle_stop();
+    w.layer = (int) (l + 1);
+    w.n_tok = std::min(rows, (int) basalt::kernels::kVerifyDmMaxRows);
+    w.xq = dm_->h_xq + (size_t) k * dm_->xq_stride;
+    w.q2_rows = q2_rows_.data();
+    w.res0 = dm_->shadow0.data() + at;
+    w.res1 = dm_->pdev >= 0 ? dm_->shadow1.data() + at : nullptr;
+    w.arrive.store(0, std::memory_order_relaxed);
+    w.ready.store(0, std::memory_order_relaxed);
+    w.blob = nullptr;
+    warm_pool_->idle_start(&warm_job, &w, 2 * warm_pool_->active_workers());
+}
+
 int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
     using namespace basalt::kernels;
     if (ar_on()) return 1;   // the graph plans every layer on the device
     const OnDevice on_device(device_);
-    const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
     const int T = fl_.T;
     const bool do_ple = fl_.do_ple, ple_early = fl_.ple_early;
@@ -609,19 +617,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             stamp_ple();
         }
         *flag = want;
-        if (tail_on() && T <= dm_rows_ && dm_->warm != nullptr && l + 1 < le_) {   // the next layer's warm-up
-            CpuWarm& w = *dm_->warm;
-            warm_pool_->idle_stop();
-            w.layer = (int) (l + 1);
-            w.n_tok = std::min(n, (int) kVerifyMaxT);
-            w.xq = dm_->h_xq + (size_t) k * dm_->xq_stride;
-            w.res0 = dm_->shadow0.data() + (size_t) (l + 1) * g.n_expert;
-            w.res1 = dm_->pdev >= 0 ? dm_->shadow1.data() + (size_t) (l + 1) * g.n_expert : nullptr;
-            w.arrive.store(0, std::memory_order_relaxed);
-            w.ready.store(0, std::memory_order_relaxed);
-            w.blob = nullptr;
-            warm_pool_->idle_start(&warm_job, &w, 2 * warm_pool_->active_workers());
-        }
+        if (tail_on() && T <= dm_rows_ && l + 1 < le_) warm_next_layer(k, l, n);
         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
         ms_pool += ms_since(b);
         ++fl_.k;

@@ -523,6 +523,8 @@ private:
     bool kv_loan_expected_ = false;   // the configured KV would take memory from the expert cache
     /// Plan a peer-only tail on the host while any expert has no copy on either card.
     bool peer_only_tail_ = false;
+    /// After layer l's experts of a device-planned window, ring k of it: the parked workers read layer l + 1's likeliest ones (CpuWarm).
+    void warm_next_layer(int64_t k, int64_t l, int rows);
     bool tail_on() const { return dm_ != nullptr && !ar_on() && !(peer_only_tail_ && ar_off_); }
     /// An R-row batch window plans its experts on the device. The peers' persistent kernels take no adapter: with one that
     /// has factors for routed experts the host plans the window, and the peer computes its share by plain launches.
@@ -794,7 +796,7 @@ private:
     /// The knowledge packs of each row of a staged batch window (its slot's, null: the stock table), and whether any row has some.
     const basalt::kernels::PlePackSet* ple_row_packs_[basalt::kernels::kVerifyMaxT] = {};
     bool ple_any_packs_ = false;
-    bool gather_window_ple(const uint32_t* rows, size_t n, std::string& err);
+    bool gather_window_ple(const uint32_t* rows, size_t n, std::string& err, bool spin = true);
     size_t ple_defer_n_ = 0;
     basalt::kernels::SamplerParams sampling_ = [] {
         basalt::kernels::SamplerParams s;
@@ -1208,7 +1210,8 @@ private:
     void* ple_q8_ = nullptr;     // a native PLE key's q8_1 rows: native_q8_1_bytes(N, T)
     struct PleAsync;
     PleAsync* ple_async_ = nullptr;
-    void ple_async_start(const PleRun& ple, const uint32_t* rows, size_t T);
+    /// Runs `gather` on the collector's thread; ple_async_join waits for it. `side`: then raises h_flag_[8], the side branch's flag.
+    void ple_async_start(std::function<bool(std::string&)> gather, bool side);
     bool ple_async_join(std::string& err);
     void ple_async_stop();
     int64_t cap_ = 0, max_blocks_ = 0, attn_scratch_floats_ = 0;

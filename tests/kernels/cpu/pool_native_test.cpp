@@ -655,6 +655,18 @@ int main(int argc, char** argv) {
                     tail_pool.warm_start();
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     tail_pool.warm_stop();
+                    // an idle job that fills the list itself, then every job reads its share; cut short by the batch
+                    struct Fill { cpu::ExpertPool* pool; const cpu::NativeFmt* f; const uint8_t* blob; std::atomic<int> ready{0}; } fill{&tail_pool, &tf, tblob.data()};
+                    tail_pool.idle_start([](void* ctx, int j, int, const std::atomic<bool>& stop) {
+                        Fill& c = *(Fill*) ctx;
+                        if (j == 0) {
+                            c.pool->warm_reset();
+                            for (int rep = 0; rep < 64; ++rep) c.pool->warm_expert(*c.f, c.blob);
+                            c.ready.store(1, std::memory_order_release);
+                        }
+                        while (c.ready.load(std::memory_order_acquire) == 0) if (stop.load(std::memory_order_relaxed)) return;
+                        c.pool->warm_run(stop);
+                    }, &fill, 2 * tail_pool.active_workers());
                     if (tail_pool.start_split_multi_native(tf, tjobs.data(), nb)) tail_pool.finish_split_multi_native();
                     for (int e = 0; e < nb; ++e)
                         if (std::memcmp(tout[(size_t) e * 2].data(), tref0.data(), (size_t) te_h * sizeof(float)) != 0 ||

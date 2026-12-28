@@ -80,6 +80,7 @@ void warm_logits(CpuWarm& c, int e0, int e1, const std::atomic<bool>& stop) {
 void warm_select(CpuWarm& c) {
     const int NE = c.n_expert, K = std::min(c.k, 16);
     float score[512] = {};
+    bool full[512] = {};   // some token needs the expert itself, not its 2-bit copy (pick_q2's rule at its usual threshold)
     for (int t = 0; t < c.n_tok; ++t) {
         const float* lg = c.logits.data() + (size_t) t * NE;
         int top[16];
@@ -95,16 +96,29 @@ void warm_select(CpuWarm& c) {
         }
         float w[16], sum = 0.0f;
         for (int j = 0; j < m; ++j) sum += (w[j] = std::exp(val[j] - val[0]));
+        const int copies = c.q2_rows != nullptr ? c.q2_rows[t] : 0;
+        float before = 0.0f;
         for (int j = 0; j < m; ++j) {
             const int e = top[j];
+            full[e] = full[e] || copies == 0 || (copies == 1 && before <= 0.5f * sum);
+            before += w[j];
             if (c.res0[e] >= 0 || (c.res1 != nullptr && c.res1[e] >= 0)) continue;   // a GPU holds it
             score[e] += w[j] / sum;
         }
     }
-    int best = -1;
-    for (int e = 0; e < NE; ++e)
-        if (score[e] > 0.0f && (best < 0 || score[e] > score[best])) best = e;
-    c.blob = best >= 0 ? c.src->resident_blob(c.layer, best) : nullptr;
+    const bool grouped = c.pool->groups() > 0;
+    if (grouped) c.pool->warm_reset();
+    const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) c.layer];
+    for (int i = 0; i < (grouped ? CpuWarm::kWarmExperts : 1); ++i) {
+        int best = -1;
+        for (int e = 0; e < NE; ++e)
+            if (score[e] > 0.0f && full[e] && (best < 0 || score[e] > score[best])) best = e;
+        if (best < 0) break;
+        score[best] = 0.0f;
+        const uint8_t* blob = c.src->resident_blob(c.layer, best);
+        if (!grouped) c.blob = blob;
+        else if (blob != nullptr) c.pool->warm_expert(f, blob);
+    }
 }
 
 // 2 W jobs: jobs 0..W-1 each score a slice of the router, and the last to finish picks the expert; jobs W..2W-1 each
@@ -127,6 +141,7 @@ void warm_job(void* ctx, int j, int W, const std::atomic<bool>& stop) {
     }
     // this worker's share of the blob, one load per line: the gate and up rows first (computed first), then the down
     // rows, so a read the doorbell cuts short has warmed the start of the computation
+    if (c.pool->groups() > 0) return c.pool->warm_run(stop);
     if (c.blob == nullptr) return;
     uint64_t x = 0;
     for (int part = 0; part < 2; ++part) {

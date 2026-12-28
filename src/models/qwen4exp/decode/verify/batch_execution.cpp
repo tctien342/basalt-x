@@ -247,8 +247,8 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
 }
 
 // the staged window's PLE rows into h_ple_: one gather, then each row's own slot's packs over it
-bool Verifier::gather_window_ple(const uint32_t* rows, size_t n, std::string& err) {
-    if (!ss_->ple.table->gather_batch(rows, n, h_ple_, err)) return false;
+bool Verifier::gather_window_ple(const uint32_t* rows, size_t n, std::string& err, bool spin) {
+    if (!ss_->ple.table->gather_batch(rows, n, h_ple_, err, spin)) return false;
     stamp_ple();
     for (size_t t = 0; ple_any_packs_ && t < n; ++t)
         if (ple_row_packs_[t] != nullptr)
@@ -404,7 +404,18 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
     volatile uint32_t* const flag = h_flag_;
     // the zero-doorbell graph rings no layer; a piece serves its own layers' rings (ordinals ring0 + l - l0, a plain window's l - lb_)
     const int64_t ring0 = pc != nullptr ? pc->ring0 : l0 - lb_, k0 = ring0, steps = ar_on() ? 0 : ring0 + (l1 - l0);
-    if (ple_defer_n_ > 0) {   // the GPU runs the window's head while the rows are gathered; the graph waits for the hand-off
+    // the GPU runs the window's head while the rows are gathered; the graph waits for the hand-off: of a device-planned window,
+    // layer 0's, whose experts the pool computes meanwhile
+    struct PleJoin {
+        Verifier* v = nullptr;
+        ~PleJoin() { std::string e; if (v != nullptr) (void) v->ple_async_join(e); }
+    } ple_join;
+    if (ple_defer_n_ > 0 && dm && steps > k0) {
+        const size_t n = ple_defer_n_;
+        ple_defer_n_ = 0;
+        ple_join.v = this;
+        ple_async_start([this, n](std::string& e) { return gather_window_ple(ple_defer_keys_.data(), n, e, /*spin=*/false); }, false);
+    } else if (ple_defer_n_ > 0) {
         const size_t n = ple_defer_n_;
         ple_defer_n_ = 0;
         if (!gather_window_ple(ple_defer_keys_.data(), n, err)) {
@@ -477,13 +488,25 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
             *(volatile uint32_t*) h_flagA_ = want;
             raise_flag(h_flagB_, want);
         }
+        if (k == k0 && ple_join.v != nullptr) {
+            ple_join.v = nullptr;
+            if (!ple_async_join(err)) {
+                release_gpu_waits(5000);
+                (void) peer_released();
+                return false;
+            }
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            basalt::platform::store_fence();
+        }
         *flag = want;
+        if (dm && l + 1 < l1) warm_next_layer(k, l, R);
         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
         ms_pool += ms_since(b);
         if (ov_.on && pc != nullptr)   // --exp loop_overlap=1 (host stats only; nothing here when off)
             ov_step(*pc, l, ring_dm != nullptr ? ring_dm->ids : h_ids_, ring_dm != nullptr ? ring_dm->n_tok : R, (int) layer_k(l),
                     ring_dm != nullptr ? ring_dm->n_cpu : 0, std::chrono::duration<double, std::milli>(b - a).count(), ms_since(b));
     }
+    if (dm && dm_->warm != nullptr) warm_pool_->idle_stop();
     // the sampling is queued behind the window's graph before the host waits for it: the picks' launches overlap the graph's
     // tail instead of following its wait (the stream orders them; a window that fails is discarded whole, its picks with it)
     const bool tail_sample = l1 >= g_->n_layers;   // (a looped piece that ends before the head leaves its rows to the pieces after it)
