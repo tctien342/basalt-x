@@ -14,7 +14,7 @@ Conversations with the engine, several at a time, with tools that read the engin
   Not to be mixed up with the server's skill library (`list_skills`, `add_skill`, the skill `skill_library`), the SKILL.md files of aliases.
 - `store.ts` one conversation, streaming and the tool loop; `tools.ts` tool schemas and calls; `words.ts` a call as one line;
   `web.ts` which web addresses may be read; `hub.ts` what Hugging Face says about LoRA adapters
-  and whether the engine can run one (its lists mirror `serve/engine/lora*.py`); `status.ts` what the chat is doing, in one state; `waiting.ts` what a question waits for (waking, a slot, how far its prompt is read), from the engine's state; `conversation.tsx`, `composer.tsx`, `chat.css` the view.
+  and whether the engine can run one (its lists mirror `serve/engine/lora*.py`); `status.ts` what the chat is doing, in one state; `waiting.ts` what a question waits for (waking, a slot, how far its prompt is read), from the engine's state; `conversation.tsx`, `composer.tsx` (a press anywhere in its frame writes, the buttons aside), `chat.css` the view.
 - `orb.tsx`, `orb.css` the orb: ready, reading, thinking, writing, a tool at work, waiting for you, reply ready, failed. It is only a picture, so its state stands beside it in words, or in the button's name. On the round button
   the three states that wait for the user also show their word; "reply ready" and "failed" go when the conversation is seen.
 - `stream.ts` draws a growing answer. Text before the last safe place is drawn once and left behind, so an update costs the same however long the answer is; the result is the same as drawing all of it (`stream.test.ts` compares every step).

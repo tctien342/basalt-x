@@ -584,9 +584,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
   }
 
-  // turn it by dragging the free area; it swings back when let go
+  // turn it by dragging the free area; it swings back when let go. Not where a page took the picture away: a press there belongs to the page's text and fields
   let from: { x: number; y: number } | null = null
-  const down = (e: PointerEvent) => { if (e.pointerType === "touch" || !(e.target as Element).closest?.("[data-stage]")) return; e.preventDefault(); from = { x: e.clientX, y: e.clientY } }
+  const down = (e: PointerEvent) => { if (e.pointerType === "touch" || !(e.target as Element).closest?.("[data-stage]:not([data-stage=off])")) return; e.preventDefault(); from = { x: e.clientX, y: e.clientY } }
   const move = (e: PointerEvent) => { if (from) { toYaw = (from.x - e.clientX) / 220; toPitch = Math.max(-0.3, Math.min(0.9, (e.clientY - from.y) / 260)) } }
   const release = () => { from = null; toYaw = toPitch = 0 }
   const gone = new AbortController()

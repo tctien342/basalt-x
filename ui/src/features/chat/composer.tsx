@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react"
 import { IconAdjustmentsHorizontal, IconArrowUp, IconShieldCheck, IconShieldOff, IconShieldQuestion, IconCheck, IconChevronDown, IconPlayerStopFilled } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Command } from "cmdk"
@@ -41,9 +41,16 @@ export function Composer({ bare = false }: { bare?: boolean }) {
     write("")
     void chat().send(text)
   }
+  // the whole frame is the field: a press beside the buttons writes too (the pop-ups' presses arrive here as well, from outside the frame)
+  const press = (e: MouseEvent<HTMLFormElement>) => {
+    const at = e.target as Element
+    if (e.button !== 0 || !e.currentTarget.contains(at) || at.closest("button, textarea")) return
+    e.preventDefault()
+    box.current!.focus()
+  }
   return (
-    <form onSubmit={submit} className={cn(!bare && "hud hud-solid transition-colors has-[textarea:focus-visible]:border-ember")}>
-      <textarea ref={box} aria-label="Message" placeholder="Ask about the engine" rows={1} value={text} onChange={(e) => write(e.target.value)}
+    <form onSubmit={submit} onMouseDown={press} className={cn("cursor-text", !bare && "hud hud-solid transition-colors has-[textarea:focus-visible]:border-ember")}>
+      <textarea ref={box} aria-label="Message" placeholder="Ask about the engine" rows={bare ? 1 : 2} value={text} onChange={(e) => write(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
         className={cn("block max-h-[30dvh] w-full resize-none overflow-hidden bg-transparent px-3.5 [overflow-wrap:anywhere] pt-3 pb-1.5 text-lg outline-none placeholder:text-fg-3", bare && "px-2 pt-1 text-base")} />
       <div className={cn("flex items-center gap-1 px-2 pb-2", bare && "px-0 pb-0")}>
