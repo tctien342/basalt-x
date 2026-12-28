@@ -10,8 +10,8 @@ export interface Look {
   only: number | null
   /** The squares (`first` + place in the grid) with an expert that has just moved, and how bright each still is, 1 to 0. */
   lit: ReadonlyMap<number, number>
-  /** The colour of each home byte, the text colour, and whether the page is dark. */
-  tones: RGB[]; fg: RGB; dark: boolean
+  /** The colour of each home byte, that of a lit square, and whether the page is dark. */
+  tones: RGB[]; ember: RGB; dark: boolean
 }
 
 const LEVELS = 16, HOT = 11
@@ -21,11 +21,10 @@ const LEVEL = Uint8Array.from({ length: 256 }, (_, heat) => (heat ? 1 + Math.flo
 /** One pixel of an ImageData seen as 32-bit words (little-endian, as every browser here is). */
 export const pixel = ([r, g, b]: RGB, alpha: number) => ((Math.round(alpha * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0
 
-/** Between two pixels, the alpha too. */
-const between = (a: number, b: number, k: number) => {
-  let out = 0
-  for (const at of [0, 8, 16, 24]) { const from = (a >>> at) & 255; out |= Math.round(from + (((b >>> at) & 255) - from) * k) << at }
-  return out >>> 0
+/** A colour at `alpha` laid over a pixel, which may be clear itself. */
+const over = (under: number, [r, g, b]: RGB, alpha: number) => {
+  const rest = ((under >>> 24) / 255) * (1 - alpha), all = alpha + rest, mix = (c: number, at: number) => Math.round((c * alpha + ((under >>> at) & 255) * rest) / all)
+  return pixel([mix(r, 0), mix(g, 8), mix(b, 16)], all)
 }
 
 export function paint(out: Uint32Array, g: Grid, cells: Squares, look: Look): void {
@@ -58,7 +57,7 @@ export function paint(out: Uint32Array, g: Grid, cells: Squares, look: Look): vo
   }
   // an enlarged layer's squares get an edge a little brighter than their face, like a block seen from the front
   const size = g.step - gap, rim = g.bar && size >= 8 ? Math.max(1, Math.round(size / 20)) : 0
-  const lamp = pixel(look.fg, 1), hot: number[] = [], bright: [number, number][] = [], count = [0, 0, 0, 0, 0]
+  const hot: number[] = [], bright: [number, number][] = [], count = [0, 0, 0, 0, 0]
 
   out.fill(0)
   for (let slot = 0; slot < cells.home.length; slot++) {
@@ -67,22 +66,23 @@ export function paint(out: Uint32Array, g: Grid, cells: Squares, look: Look): vo
     const { x, y, w, h } = square(g, slot % g.cols, Math.floor(slot / g.cols)), key = home * LEVELS + LEVEL[cells.heat[slot]]
     const light = look.lit.get(cells.first + slot) ?? 0
     count[home]++
-    const lamplit = (value: number) => (light > 0 ? between(value, lamp, light) : value)
-    if (rim) box(x, y, w, h, lamplit(rims[key]))
-    box(x + rim, y + rim, w - 2 * rim, h - 2 * rim, lamplit(squares[key]))
+    // a lit one is an ember that cools down to its own colour
+    const heated = (value: number) => (light > 0 ? over(value, look.ember, light) : value)
+    if (rim) box(x, y, w, h, heated(rims[key]))
+    box(x + rim, y + rim, w - 2 * rim, h - 2 * rim, heated(squares[key]))
     if (light > 0) bright.push([slot, light])
     else if (glows[key]) hot.push(slot)
   }
   // the glows last: they lie in the gaps only, a frame around the square
-  const frame = (slot: number, value: number) => {
+  const glow = (slot: number, value: number) => {
     const { x, y, w, h } = square(g, slot % g.cols, Math.floor(slot / g.cols))
     box(x - gap, y - gap, w + 2 * gap, gap, value)
     box(x - gap, y + h, w + 2 * gap, gap, value)
     box(x - gap, y, gap, h, value)
     box(x + w, y, gap, h, value)
   }
-  for (const slot of hot) frame(slot, glows[cells.home[slot] * LEVELS + LEVEL[cells.heat[slot]]])
-  for (const [slot, light] of bright) frame(slot, pixel(look.fg, 0.6 * light))
+  for (const slot of hot) glow(slot, glows[cells.home[slot] * LEVELS + LEVEL[cells.heat[slot]]])
+  for (const [slot, light] of bright) glow(slot, pixel(look.ember, 0.45 * light))
   // under an enlarged layer, how its experts are shared among the places
   if (g.bar) {
     let from = 0
@@ -94,7 +94,7 @@ export function paint(out: Uint32Array, g: Grid, cells: Squares, look: Look): vo
 }
 
 /** The tokens' colours as sRGB bytes, read off a canvas because it understands every way CSS writes a colour. */
-export function colours(): { tones: RGB[]; fg: RGB } {
+export function colours(): { tones: RGB[]; ember: RGB } {
   const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })
   const style = getComputedStyle(document.documentElement)
   const read = (token: string): RGB => {
@@ -106,5 +106,5 @@ export function colours(): { tones: RGB[]; fg: RGB } {
   }
   const tones: RGB[] = []
   for (const p of PLACES) tones[p.home] = read(p.token)
-  return { tones, fg: read("--fg") }
+  return { tones, ember: read("--ember") }
 }

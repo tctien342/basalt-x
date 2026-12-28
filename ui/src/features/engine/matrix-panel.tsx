@@ -14,9 +14,9 @@ import { message } from "./copy"
 import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, squaresWith, moved, numbered, PLACES, square, summary, swept, tally, type Matrix } from "./matrix"
 import { colours, paint } from "./matrix-draw"
 
-// a new reading is drawn from left to right; a square with experts that moved lights up as the line passes, then fades. Both end before the next reading.
+// a new reading is drawn from left to right; a square with experts that moved glows like an ember as the line passes, and cools down. Both end before the next reading.
 // The light goes by how many moved: while the engine works, half of all squares have one, and only a quarter of a square's experts is worth all of it
-const SWEEP_MS = 1000, FADE_MS = 700, LIGHT = 0.6, ALL_LIGHT = 1 / 4
+const SWEEP_MS = 1000, FADE_MS = 700, ALL_LIGHT = 1 / 4
 const DARK = new Map<number, number>()
 
 export function ExpertMatrix() {
@@ -127,7 +127,7 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
       const lit = new Map<number, number>()
       for (const [at, count] of changed) {
         const left = 1 - (age - (((at - cells.first) % g.cols) / g.cols) * SWEEP_MS) / FADE_MS
-        if (left > 0 && left <= 1) lit.set(at, LIGHT * Math.min(1, count / enough) * left * left)
+        if (left > 0 && left <= 1) lit.set(at, 0.9 * Math.min(1, count / enough) * left * left)
       }
       draw(swept(old, cells, g.cols, col), lit)
       if (front) {

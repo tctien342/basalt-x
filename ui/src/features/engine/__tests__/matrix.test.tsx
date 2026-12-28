@@ -92,25 +92,25 @@ test("a layer is filled from the bottom by place, the busiest first, each square
   expect(cellsOf(48)).toBe(24)
 })
 
-test("painting: a square has its place's colour, brighter when used; a moved one is lit, a filtered one faint", () => {
+test("painting: a square has its place's colour, brighter when used; a moved one glows, a filtered one is faint", () => {
   const m = decode(reply)!, g = layerGrid(4, 1024, 900, 1), out = new Uint32Array(g.width * g.height)
-  const tones = [[1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0], [5, 0, 0]], fg = [9, 9, 9]
-  const draw = (only: number | null, light = 1) => paint(out, g, layerSquares(m, 0), { use: true, only, lit: new Map([[2, light]]), tones, fg, dark: false })
+  const tones = [[1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0], [5, 0, 0]], ember = [9, 9, 9]
+  const draw = (only: number | null, light = 1) => paint(out, g, layerSquares(m, 0), { use: true, only, lit: new Map([[2, light]]), tones, ember, dark: false })
   const at = (slot: number) => { const s = square(g, slot % g.cols, Math.floor(slot / g.cols)); return out[(s.y + (s.h >> 1)) * g.width + s.x + (s.w >> 1)] }
   draw(null)
   // slot 0: CPU, unused; slot 1: card 0, at the top of use; slot 2 has just moved
-  expect([at(0), at(1), at(2)]).toEqual([pixel(tones[2], 0.15), pixel(tones[0].map((c) => Math.round(c * 0.7)), 1), pixel(fg, 1)])
+  expect([at(0), at(1), at(2)]).toEqual([pixel(tones[2], 0.15), pixel(tones[0].map((c) => Math.round(c * 0.7)), 1), pixel(ember, 1)])
   // beside a busy one the gap glows, under a resting one it is empty; the bar of shares closes the picture
   const busy = square(g, 1, 0), rest = square(g, 1, 1)
-  expect([out[busy.y * g.width + busy.x - 1] !== 0, out[(rest.y + rest.h) * g.width + rest.x]]).toEqual([true, 0])
+  expect([out[busy.y * g.width + busy.x - 1] !== 0, out[(rest.y + rest.h) * g.width + rest.x + (rest.w >> 1)]]).toEqual([true, 0])
   expect(out[(g.height - 1) * g.width]).toBe(pixel(tones[0], 0.8))
   draw(2)
   expect([at(0), at(1)]).toEqual([pixel(tones[2], 0.15), pixel(tones[0], 0.07)])
-  // the light fades into the square's own colour
-  draw(null, 0)
-  const own = at(2)
+  // cooling, it is on the way to its own colour
   draw(null, 0.5)
-  expect([at(2) !== own, at(2) !== pixel(fg, 1), at(2) >>> 24]).toEqual([true, true, Math.round(((own >>> 24) + 255) / 2)])
+  expect([at(2) >>> 24, at(2) & 255]).toEqual([147, 8])
+  draw(null, 0)
+  expect(at(2)).toBe(pixel(tones[1], 0.15))
 })
 
 test("a new reading comes in column by column from the left", () => {
