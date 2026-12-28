@@ -238,6 +238,16 @@ public:
     /// answers the queued ones between its own (`answer_queued_console_lines`).
     void set_command(const std::string& line);
     void answer_queued_console_lines();
+    /// The setting `card-rest`: `step` waits this much of the time since the last step (or the start), so that the cards run cooler.
+    int card_rest_ = 0;   ///< percent
+    struct CardRest {
+        const Runtime& rt;
+        Clock::time_point from = Clock::now();
+        void step() {
+            if (rt.card_rest_ > 0) std::this_thread::sleep_for((Clock::now() - from) * rt.card_rest_ / 100);
+            from = Clock::now();
+        }
+    };
     virtual void live_settings(std::vector<basalt::model::LiveSetting>& out) { (void) out; }
     std::vector<basalt::model::LiveSetting> settings_;
     /// The LoRA pool (lora_command.cpp): `LORA ...` lines, the adapters the running slots use, the pool's tick between windows, and the end

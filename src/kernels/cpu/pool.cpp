@@ -768,17 +768,32 @@ int ExpertPool::split_multi_batch(const NativeFmt& f, ExpertJobMulti* jobs, int 
     return nb * (fused_gu_parts_ + fused_d_parts_);
 }
 
+void ExpertPool::take_rest() {
+    constexpr double kLeast = 0.3, kMost = 20;   // ms: a shorter sleep is mostly the timer's slack; a longer one would hold a window up at once
+    if (rest_due_ms_ < kLeast) return;
+    if (rest() == 0) { rest_due_ms_ = 0; return; }
+    idle_stop();   // nor is anything read ahead meanwhile
+    const auto t0 = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::duration<double, std::milli>((std::min)(rest_due_ms_, kMost)));
+    const double slept = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    rested_ms_ += slept;
+    rest_due_ms_ = rest_due_ms_ > kMost ? 0 : rest_due_ms_ - slept;   // (slept too long: the next batches owe less)
+}
+
 bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n) {
     if (n <= 0) return false;
     // Hold the gate through finish, or until this call completes the entire layer.
     // Clear pend_tasks_ only after acquiring the gate so the other driver keeps its count.
     batch_gate_.acquire();
+    take_rest();
     pend_tasks_ = 0;
     batch_held_.store(true, std::memory_order_release);
     if (n > kMaxSplitMulti) {
         // the whole layer runs here (no start/finish split), so this is where the host drains its share
         core::window_clock::Timer t(core::window_clock::Part::cpu_offload);
+        const auto t0 = std::chrono::steady_clock::now();
         run_split_multi_native_locked(f, jobs, n);
+        owe_rest(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         batch_held_.store(false, std::memory_order_release);
         batch_gate_.release();
         return false;
@@ -849,6 +864,7 @@ void ExpertPool::finish_split_multi_native() {
             ph_pub_ = 0;
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pend_t0_).count();
+        owe_rest(ms);
         ms_multi_gu += ms * pend_gu_share_;
         ms_multi_down += ms * (1.0 - pend_gu_share_);
         for (int e = 0; e < pend_n_; ++e) multi_bytes += (int64_t) (mjobs_[e].fmt != nullptr ? mjobs_[e].fmt : nfmt_)->bytes;
@@ -862,11 +878,12 @@ void ExpertPool::finish_split_multi_native() {
 void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n, bool decode, const AfterDown* after) {
     core::window_clock::Timer t(core::window_clock::Part::cpu_offload);
     batch_gate_.acquire();   // one batch at a time, whoever drives the pool
+    take_rest();
     const auto t0 = std::chrono::steady_clock::now();
     run_split_multi_native_locked(f, jobs, n, after);
-    if (decode && tune_low_ > 0 && n > 0)
-        tune_step(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
-                  (double) n * (double) f.bytes);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    owe_rest(ms);
+    if (decode && tune_low_ > 0 && n > 0) tune_step(ms, (double) n * (double) f.bytes);
     batch_gate_.release();
 }
 

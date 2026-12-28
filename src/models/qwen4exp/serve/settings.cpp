@@ -10,6 +10,18 @@ namespace basalt::models::qwen4exp::serve {
 
 void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
     Engine& e = e_;
+    if (e.drive.d.pool != nullptr)
+        out.push_back({.key = "cpu-rest", .group = "guard", .label = "Rest of the CPU experts",
+                       .help = "Each layer's work on the CPU waits this much of the time the work before it took, and less is read ahead. The answers do not change.",
+                       .unit = "%", .min = 0, .max = 200,
+                       .get = [&e] { return (double) e.drive.d.pool->rest(); },
+                       .set = [&e](double v) { e.drive.d.pool->set_rest((int) v); return std::string(); }});
+    if (e.drive.d.q2 != nullptr)
+        out.push_back({.key = "ssd-rest", .group = "guard", .label = "Rest of the SSD",
+                       .help = "The reads that refresh the 2-bit copies wait this much of the time they took. The model's own reads do not wait.",
+                       .unit = "%", .min = 0, .max = 1000,
+                       .get = [&e] { return (double) e.drive.d.q2->rest_percent(); },
+                       .set = [&e](double v) { e.drive.d.q2->set_rest((int) v); return std::string(); }});
     // the adaptive expert tier, when the start turned it on (its usage counts and RAM places are sized then)
     if (!e.drive.d.usage.empty() && e.o.adapt_every > 0 && e.o.adapt_swaps > 0) {
         if (!light_layer_weights(basalt::kernels::cpu::expert_layout(), 0.5).empty())

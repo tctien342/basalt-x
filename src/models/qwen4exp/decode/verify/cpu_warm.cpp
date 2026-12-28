@@ -109,7 +109,7 @@ void warm_select(CpuWarm& c) {
     const bool grouped = c.pool->groups() > 0;
     if (grouped) c.pool->warm_reset();
     const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) c.layer];
-    for (int i = 0; i < (grouped ? CpuWarm::kWarmExperts : 1); ++i) {
+    for (int i = 0; i < c.pool->warm_most(grouped ? CpuWarm::kWarmExperts : 1); ++i) {
         int best = -1;
         for (int e = 0; e < NE; ++e)
             if (score[e] > 0.0f && full[e] && (best < 0 || score[e] > score[best])) best = e;

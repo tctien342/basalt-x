@@ -65,7 +65,9 @@ Flow Request::decode_loop(B& b) {
     int adaptk_set = 0;
     b.set_q2_misses(0);
     int q2miss_set = 0;
+    Runtime::CardRest card_rest{runtime_};
     while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
+        card_rest.step();
         runtime_.answer_queued_console_lines();   // (SET and EXPERTS: a solo run takes no commands through dispatch)
         Host::mark(-1);
         rec = WindowRecord{};   // this window's record, filled at its end

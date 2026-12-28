@@ -507,7 +507,9 @@ Flow SessionRequest::read_to(int64_t to) {
     const bool one_part = part_end - part_from < rt_.session().prefill_between_min_rows();
     bool on_grid = false, between = false, ran = false;   // the last text chunk's
     Clock::time_point chunk_start{};
+    Runtime::CardRest card_rest{runtime_};
     while (at < to) {
+        card_rest.step();
         runtime_.answer_queued_console_lines();   // (a read holds the serving thread: SET and EXPERTS are answered between its chunks)
         const bool has_block_in_span = next_block_ < blocks_.size() && blocks_[next_block_].at < to &&
                                        blocks_[next_block_].at + blocks_[next_block_].n_rows <= to;

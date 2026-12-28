@@ -221,6 +221,7 @@ int main(int argc, char** argv) {
                     j.out[t] = got[(size_t) e * MAXT + (size_t) t].data();
                 }
             }
+            pool.set_rest(checked % 2 ? 100 : 0);   // a rest changes the time only
             for (int k : {W, 1, 2, std::max(1, W / 2), W, W, 0, -1}) {   // the last two: the pool split over nodes
                 if (k <= 0 && !fm.f.rows_by_node()) continue;   // the other blobs are not laid out over nodes
                 cpu::ExpertPool& p = k > 0 ? pool : nodes;
@@ -328,6 +329,10 @@ int main(int argc, char** argv) {
     }
     std::printf("pool_native_test: %d runs over %zu formats, %d mismatches\n", checked, formats.size(), bad);
     bad += trellis_pool_check(W);
+    pool.set_rest(0);
+    const bool warm_ok = pool.warm_most(8) == 8 && (pool.set_rest(1), pool.warm_most(8) == 8) && (pool.set_rest(13), pool.warm_most(8) == 4) &&
+                         (pool.set_rest(25), pool.warm_most(8) == 0) && (pool.set_rest(100), pool.warm_most(8) == 0);
+    if (!warm_ok || pool.rested_ms() <= 0) { std::printf("FAIL: the rest (%.2f ms rested)\n", pool.rested_ms()); ++bad; }
 
     // Bounds checks in native_fmt and expert_layout_load_text, Q2_0 null-act fallback, and Q2_0 swiglu_limit parity.
     {

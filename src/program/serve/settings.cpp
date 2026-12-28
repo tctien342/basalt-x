@@ -177,6 +177,11 @@ void SessionRuntime::live_settings(std::vector<basalt::model::LiveSetting>& out)
                        .get = [this] { return (double) o.conversation_cache_disk_queue_mib; },
                        .set = [this](double v) { o.conversation_cache_disk_queue_mib = (int64_t) v; return std::string(); }});
     }
+    out.push_back({.key = "card-rest", .group = "guard", .label = "Rest of the graphics cards",
+                   .help = "After each decode window or part of a prompt the engine waits this much of the time it took. The answers do not change.",
+                   .unit = "%", .min = 0, .max = 200,
+                   .get = [this] { return (double) card_rest_; },
+                   .set = [this](double v) { card_rest_ = (int) v; return std::string(); }});
     out.push_back({.key = "conversation-idle-seconds", .group = "cache", .label = "Idle conversation expiry",
                    .help = "A conversation idle this long leaves its slot's KV memory and is restored from a cache at its "
                            "next turn. 0: never.",
