@@ -12,9 +12,10 @@ test("what the guard does, in words", () => {
   expect(holdFrom({ ...ram, mode: "off", hold: null })).toBe("Not guarded.")
 })
 
-test("the wall stands only while something rests", () => {
+test("the shield is there only while something rests", () => {
   expect([wall(null), wall({ guard: [{ ...ram, rest: 0 }] })]).toEqual([0, 0])
   expect(guarding({ guard: [ram, { ...ram, rest: 0 }] })).toEqual([ram])
-  expect(wall({ guard: [{ ...ram, rest: 1 }] })).toBeGreaterThan(0.45)
-  expect(wall({ guard: [{ ...ram, rest: 100 }] })).toBe(1)
+  expect(wall({ guard: [{ ...ram, rest: 1 }] })).toBeCloseTo(0.127, 2)       // it only begins
+  expect(wall({ guard: [ram] })).toBeCloseTo(0.64, 2)
+  expect(wall({ guard: [{ ...ram, rest: 50 }] })).toBeCloseTo(1, 5)
 })

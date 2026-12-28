@@ -50,8 +50,8 @@ export function explained(f: Frame, show: Show | null): Explained[] {
       figures: slow.map((s) => ({ label: s.place === "gpu0" || s.place === "gpu1" ? place(s.place === "gpu0" ? 0 : 1) : { ram: "RAM", cpu: "Processor", ssd: "SSD" }[s.place], value: `${slowText(s)}${s.temp === null ? "" : `, ${int(s.temp)} °C`}`, color: s.capped ? undefined : "var(--err)" })),
     },
     {
-      id: "shield", name: "The wall of hexagons: device guard", on: held.length > 0, rests: held.length ? undefined : f.hardware?.guard?.some((d) => d.hold !== null) ? "No device is close to its limit" : "The guard is off",
-      means: "A device is close to the heat at which it would slow itself down, so the guard lets the engine rest between its steps. The wall stands between what goes in and what comes out, and brakes the strands. That it holds and how much is measured.",
+      id: "shield", name: "Hexagons in the two rings: device guard", on: held.length > 0, rests: held.length ? undefined : f.hardware?.guard?.some((d) => d.hold !== null) ? "No device is close to its limit" : "The guard is off",
+      means: "A device is close to the heat at which it would slow itself down, so the guard lets the engine rest between its steps. A shield spreads from the rims of the two rings inwards and brakes the strands: a narrow edge as it begins, closed in full force. Without a guard at work nothing is there. That it holds and how much is measured.",
       figures: held.map((d) => ({ label: `${deviceName(d, null)}, at most ${d.hold} °C`, value: `${int(d.temp)} °C, ${guardText(d).toLowerCase()}`, color: "var(--warn)" })),
     },
     {

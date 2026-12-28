@@ -300,32 +300,35 @@ void main() {
 
 /* ---- the device guard: a wall of hexagons across the pipe ---- */
 
-const WALL = SIDE * 0.8
+const WALL = SIDE * 0.78
 export const SHIELD_VS = `${COMMON}
-layout(location=0) in vec2 q; out vec2 vq;
-void main() { vq = q; vec3 v = view(vec3(0., q.y * ${f(WALL)}, q.x * ${f(WALL)})); gl_Position = clip(screen(v), v.z); }`
-export const SHIELD_FS = `${HEAD} in vec2 vq; out vec4 o; uniform float uLight, uShow, uTime; uniform vec3 uWarn, uHue[${SLOTS}]; uniform vec4 uHit[${SHIELD.hits}];   // y, z, age 0..1 (below 0: none), slot
+layout(location=0) in vec2 q; uniform float uEnd; out vec2 vq;   // uEnd: x of the ring
+void main() { vq = q * 1.06; vec3 v = view(vec3(uEnd, vq.y * ${f(WALL)}, vq.x * ${f(WALL)})); gl_Position = clip(screen(v), v.z); }`
+export const SHIELD_FS = `${HEAD} in vec2 vq; out vec4 o; uniform float uLight, uShow, uTime, uSpin, uHole; uniform vec3 uWarn, uHue[${SLOTS}]; uniform vec4 uHit[${SHIELD.hits}];   // z, y, age 0..1 (below 0: none), slot
 const vec2 S = vec2(1., 1.7320508);
 // the place in its cell, and the cell's middle
 vec4 hex(vec2 p) { vec4 c = floor(vec4(p, p - vec2(.5, S.y * .5)) / S.xyxy) + .5; vec4 h = vec4(p - c.xy * S, p - vec2(.5, S.y * .5) - c.zw * S); return dot(h.xy, h.xy) < dot(h.zw, h.zw) ? vec4(h.xy, p - h.xy) : vec4(h.zw, p - h.zw); }
 void main() {
-  float r = length(vq), px = fwidth(r); if (r > 1.) discard;
+  float r = length(vq); if (r > 1.06) discard;
   const float K = ${f(SHIELD.cells)};
-  vec4 h = hex(vq * K); vec2 a = abs(h.xy), m = h.zw / K; float edge = .5 - max(a.x, dot(a, S * .5)), own = fract(sin(dot(floor(h.zw * 4. + .5), vec2(12.99, 78.23))) * 43758.5), aa = max(fwidth(edge), .001);
-  // it closes from its rim to the middle, cell by cell
-  float shut = smoothstep(0., .25, uShow * 1.6 - (1. - length(m)) - own * .2);
-  float wire = 1. - smoothstep(.02, .035 + aa, edge), sheen = exp(-edge * 9.), breath = .5 + .5 * sin(uTime * (1.1 + own) + own * 40.), wave = exp(-pow((length(m) - fract(uTime * .22) * 1.5) * 5., 2.));
-  vec3 light = uWarn * (wire * (.42 + .4 * wave) + sheen * .2 + .05 + .13 * breath * breath + .16 * wave);
+  // the web turns with its ring
+  mat2 turn = mat2(cos(uSpin), sin(uSpin), -sin(uSpin), cos(uSpin)); vec2 p = turn * vq;
+  vec4 h = hex(p * K); vec2 a = abs(h.xy), m = h.zw / K; float edge = .5 - max(a.x, dot(a, S * .5)), own = fract(sin(dot(floor(h.zw * 4. + .5), vec2(12.99, 78.23))) * 43758.5), aa = max(fwidth(edge), .001), far = length(m);
+  // it spreads from the rim inwards, cell by cell, as far as uHole
+  float shut = smoothstep(uHole - .04, uHole + .1, far + (own - .5) * .14) * (1. - smoothstep(.97, 1., r)), lip = exp(-pow((far - uHole - .08) * 7., 2.));
+  float wire = 1. - smoothstep(.02, .035 + aa, edge), sheen = exp(-edge * 9.), breath = .5 + .5 * sin(uTime * (1.1 + own) + own * 40.), wave = exp(-pow((1. - far - fract(uTime * .35) * .9) * 7., 2.));
+  vec3 light = uWarn * (wire * (.4 + .5 * wave + .35 * lip) + sheen * .2 + .05 + .13 * breath * breath + .16 * wave);
   float cover = wire * (.5 + .4 * wave) + sheen * .2 + .07 + .1 * breath * breath + .1 * wave, hot = 0.;
   // what strikes it: the cells there flare in the colour of its slot, and a ring runs out from them
   for (int i = 0; i < ${SHIELD.hits}; i++) {
     vec4 s = uHit[i]; if (s.z < 0.) continue;
-    float d = length(m - vec2(s.y, s.x) / ${f(WALL)}), go = 1. - s.z, ring = exp(-pow((d - s.z * .7) * 9., 2.)) * go, flare = exp(-d * d * 34.) * go * go, much = (ring * .4 + flare * .8) / (1. + hot * 1.6) * (.3 + .7 * max(wire, sheen));
+    float d = length(m - turn * s.xy / ${f(WALL)}), go = 1. - s.z, ring = exp(-pow((d - s.z * .7) * 9., 2.)) * go, flare = exp(-d * d * 34.) * go * go, much = (ring * .4 + flare * .8) / (1. + hot * 1.6) * (.3 + .7 * max(wire, sheen));
     light += mix(uHue[int(s.w)], vec3(1.), flare * .35 * (1. - uLight)) * much; cover += much; hot += much;
   }
-  float rim = smoothstep(1. - 6. * px, 1. - 3. * px, r) * (1. - smoothstep(1. - 1.5 * px, 1., r));
-  light = light * shut + uWarn * rim * .9 * min(1., uShow * 3.); cover = min(1., cover * shut + rim * .9);
-  float all = .45 + .55 * uShow;
+  // the ring itself burns, and two sparks run round on it
+  float arc = atan(p.y, p.x), run = pow(.5 + .5 * cos(arc * 2. - uTime * 2.2), 14.), band = exp(-pow((r - 1.) * 34., 2.)), halo = exp(-pow((r - 1.) * 11., 2.)), rim = (band * (.55 + .9 * run) + halo * (.1 + .35 * run)) * min(1., uShow * 4.);
+  light = light * shut + (uWarn + (1. - uLight) * .35 * run * band) * rim; cover = min(1., cover * shut + rim);
+  float all = smoothstep(0., .1, uShow) * (.75 + .25 * uShow);
   o = uLight > .5 ? vec4(light / max(cover, .3) * min(cover, 1.) * all, cover * all) : vec4(light * all, 0.);
 }`
 

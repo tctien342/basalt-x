@@ -5,8 +5,8 @@ import type { Frame } from "@/app/engine"
 export const guarding = (hw: MetricsHardware | null | undefined): GuardDevice[] => (hw?.guard ?? []).filter((d) => d.rest > 0)
 /** The part of its time the device is kept from working: a rest of 100 % of the work is half of the time. */
 export const heldBack = (d: GuardDevice): number => d.rest / (100 + d.rest)
-/** How strongly the picture shows it, 0..1: plain to see from the first moment, full at a third of the time. */
-export const wall = (hw: MetricsHardware | null | undefined): number => { const all = guarding(hw); return all.length ? 0.45 + 0.55 * Math.min(1, Math.max(...all.map(heldBack)) * 3) : 0 }
+/** How far the picture closes its shield, 0..1: nothing without a rest, a first edge as it begins, whole at a third of the time. */
+export const wall = (hw: MetricsHardware | null | undefined): number => { const all = guarding(hw); return all.length ? 0.1 + 0.9 * Math.min(1, Math.max(...all.map(heldBack)) * 3) : 0 }
 
 const NAMES = { gpu: "Card", cpu: "Processor", ram: "RAM of processor", ssd: "SSD" } as const
 export const deviceName = (d: GuardDevice, f: Frame | null): string => {

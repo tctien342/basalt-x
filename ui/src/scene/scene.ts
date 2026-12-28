@@ -16,7 +16,7 @@
  * While search vectors are made and nobody asks (`vectors.ts`), rays of light shoot through all layers in volleys of eight. The blocks they go through light up in the layers that are computed for a vector. At the ring behind
  * the last layer a ray bursts into motes, which float there and go out. A request ends it at once.
  * What is throttled burns (`embers.ts`): the blocks of a card or of the RAM glow red like coal and embers rise from them, and with a hot SSD the bowl is red.
- * While the device guard holds the engine back (`shield.ts`) a wall of hexagons closes across the pipe between its two ends: strands are braked before it, and where one strikes the cells flare.
+ * While the device guard holds the engine back (`shield.ts`) a web of hexagons spreads from the two rings inwards, until it closes them in full force: strands are braked before them, and where one strikes the cells flare.
  * A slot that may pick a part of the experts only lights that part of the blocks, and what no slot at work may pick draws back into the dark.
  * With `auto` it reads with all of them; then a light goes through the layers and chooses, and again whenever their number changes. Where a
  * token uses as many experts as it needs, lightning (`arcs.ts`) jumps between so many blocks of one layer; the jumps past ten are white and in the last layers only.
@@ -36,7 +36,7 @@ import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, 
 import { arcs, GLOW, JUMP } from "./arcs"
 import { createDarts, DART, DARTS, type Indexed } from "./vectors"
 import { coal, createEmbers, deep, EMBER, levels } from "./embers"
-import { createShield, SHIELD } from "./shield"
+import { createShield, opening, SHIELD } from "./shield"
 import { createShell, FRONT, TILES, type Copies } from "./shell"
 import { toBeat } from "@/components/motion/clock"
 import type { Hot } from "@/lib/heat"
@@ -426,7 +426,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     for (const [i, mode] of (["read", "write"] as const).entries()) {
       const to = Math.max(0, ...data.streams.map((s) => (s.mode === mode ? 0.55 + 0.45 * s.rate : 0)))
       mouth[i] += (to - mouth[i]) * toward(2)
-      turns[i] += dt * (spin + 0.9 * mouth[i])
+      turns[i] += dt * (spin + 0.9 * mouth[i] + 0.8 * shield.show)
     }
 
     // the camera sways around the slabs; their size follows the free area
@@ -452,7 +452,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
         if (!fly[f + 1]) continue
         const was = fly[f]
         fly[f] += dt * pace[k] * flow[i] * shield.brake(was)
-        if (was < SHIELD.at && fly[f] >= SHIELD.at) shield.hit(seeds[k * 4 + 1], seeds[k * 4 + 2], i)
+        SHIELD.at.forEach((at, end) => { if (was < at && fly[f] >= at) shield.hit(seeds[k * 4 + 1], seeds[k * 4 + 2], i, end) })
         if (fly[f] - fly[f + 1] > 1) fly[f + 1] = 0
       }
       for (; due[i] >= 1 && !still; due[i]--) {
@@ -581,10 +581,11 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.bindBuffer(gl.ARRAY_BUFFER, emberAt); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(all.flatMap((e) => [...at[e.block], e.own, e.life])), gl.DYNAMIC_DRAW)
       gl.bindVertexArray(emberVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, all.length)
     }
-    /** The wall of the device guard. */
-    const drawShield = () => {
+    /** The web of the device guard in a ring: -1 where prompts go in, 1 where answers come out. */
+    const drawShield = (side: number) => {
       if (!shield.show || coiled > 0.5) return
-      bind(guard); struck.fill(-1); shield.hits.forEach((h, n) => struck.set([h.y, h.z, h.age / SHIELD.life, h.slot], n * 4))
+      bind(guard); struck.fill(-1); shield.hits.forEach((h, n) => { if (h.end === (side < 0 ? 0 : 1)) struck.set([h.z, h.y, h.age / SHIELD.life, h.slot], n * 4) })
+      gl.uniform1f(guard.u("uEnd"), side * DARTS.gate); gl.uniform1f(guard.u("uSpin"), -side * turns[side < 0 ? 0 : 1]); gl.uniform1f(guard.u("uHole"), opening(shield.show))
       gl.uniform1f(guard.u("uShow"), shield.show); gl.uniform1f(guard.u("uTime"), still ? 0 : time); gl.uniform3fv(guard.u("uWarn"), colours.warn); gl.uniform4fv(guard.u("uHit"), struck)
       gl.bindVertexArray(shieldVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     }
@@ -609,7 +610,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)   // also at rest: a resize leaves the last sheet bound
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1); gl.clear(gl.COLOR_BUFFER_BIT)
     cover(); if (coiled < 0.8) drawBlocks(true)
-    glow(); drawRays(); drawShell(false); if (beyond) drawDarts("motes")
+    glow(); drawShield(beyond ? 1 : -1); drawRays(); drawShell(false); if (beyond) drawDarts("motes")
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
     glow(); drawShell(true); drawDarts("rays"); if (!beyond) drawDarts("motes")
     /** The beams of the lookups, and the lightning between experts. */
@@ -635,8 +636,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindVertexArray(lineVao); gl.drawArrays(gl.LINES, 0, lineData.rings)
     const ring = (lineData.data.length / 4 - lineData.rings) / 2, base = colours["fg-3"].map((c, n) => c + (learnt[n] - c) * coiled)
     const drawRings = () => { bind(line); gl.bindVertexArray(lineVao); for (const [i, hue] of [colours.read, colours.ember].entries()) {
-      gl.uniform3fv(line.u("uColor"), base.map((c, n) => c + (hue[n] - c) * Math.min(1, mouth[i] * 1.2) + (i ? (colours.fg[n] - c) * darts.show * 0.6 : 0)))
-      gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) + mouth[i] * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
+      gl.uniform3fv(line.u("uColor"), base.map((c, n) => { const own = c + (hue[n] - c) * Math.min(1, mouth[i] * 1.2) + (i ? (colours.fg[n] - c) * darts.show * 0.6 : 0); return own + (colours.warn[n] - own) * Math.min(1, shield.show * 2) }))
+      gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) + Math.max(mouth[i], shield.show) * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
       gl.drawArrays(gl.LINES, lineData.rings + i * ring, ring)
     } }
     drawRings()
@@ -654,7 +655,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
     }
     drawWind()
-    drawShield()
+    drawShield(beyond ? -1 : 1)
     drawEmbers()
 
     // one part stands out: the page's colour comes over all, and that part is drawn once more on it
@@ -666,7 +667,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     if (spot === "table" || (spot === "training" && pack)) drawBlocks(true)
     glow()
     if (spot === "heat") drawEmbers()
-    if (spot === "shield") { drawWind(); drawShield() }
+    if (spot === "shield") { drawRings(); drawWind(); drawShield(-1); drawShield(1) }
     if (spot === "copies") { drawShell(false); drawShell(true) }
     if (spot === "vectors") { drawDarts("rays"); drawDarts("motes") }
     if (spot === "training") { drawRays(); drawCoil(0) }

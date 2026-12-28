@@ -6,7 +6,7 @@
 import { arcs, glare, GLOW, JUMP, SHAPES, zigzag } from "./arcs"
 import { coal, createEmbers, levels } from "./embers"
 import type { SceneData } from "./scene"
-import { CORNERS, createShield, HEXES } from "./shield"
+import { CORNERS, createShield, HEXES, opening } from "./shield"
 import { copyWaves } from "./shell"
 import { LAYERS, layerX, LENGTH, lookups, pass, SIDE, spread, waves } from "./training"
 import { afterglow, createDarts, DART, DARTS, endX, FLIGHT } from "./vectors"
@@ -146,6 +146,15 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       for (const [size, much] of [[1, 1], [0.93, 0.45]]) for (const [colour, alpha] of [[ink["fg-3"], 0.55 * (1 - lit)], [mouth[i] > 0.02 ? ink[i ? "ember" : "read"] : ink.fg, lit]] as const) {
         c.globalAlpha = Math.min(1, alpha * much * (half ? 1 : 0.55)); c.strokeStyle = colour; c.lineWidth = 1.1; c.beginPath(); c.ellipse(x, mid, h * 0.045 * size, (DARTS.ring / SIDE) * tall * 0.86 * size, 0, half ? -Math.PI / 2 : Math.PI / 2, half ? Math.PI / 2 : Math.PI * 1.5); c.stroke()
       }
+      // the device guard: the ring turns, burns, and its web of hexagons spreads inwards
+      if (shield.show > 0.01) {
+        const high = (DARTS.ring / SIDE) * tall * 0.86, broad = h * 0.045, a = -side * (still ? 0.3 : time * 0.9), cos = Math.cos(a), sin = Math.sin(a), hole = opening(shield.show), wave = still ? 0.6 : 1 - ((time * 0.5) % 1)
+        for (const [p, q] of HEXES) {
+          const far = Math.hypot(p, q); if (far < hole || (p * cos - q * sin > 0) !== !!half) continue
+          stroke(CORNERS.map(([u, v]) => { const m = p + u, n = q + v; return [x + (m * cos - n * sin) * broad, mid + (m * sin + n * cos) * high] as const }), ink.warn, Math.min(1, shield.show * 5) * (half ? 0.9 : 0.5) * (0.45 + 0.55 * Math.exp(-(((far - wave) * 5) ** 2))), 1)
+        }
+        c.globalAlpha = Math.min(1, shield.show * 4) * (half ? 0.95 : 0.5); c.strokeStyle = ink.warn; c.lineWidth = 1.6; c.beginPath(); c.ellipse(x, mid, broad, high, 0, half ? -Math.PI / 2 : Math.PI / 2, half ? Math.PI / 2 : Math.PI * 1.5); c.stroke()
+      }
     }
     gate(-1, 0); gate(1, 0)
 
@@ -266,13 +275,6 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
         const size = (n ? 0.7 : 1.15) * (0.6 + 0.4 * gone) + (n ? 0 : 2 * Math.exp(-since * 11)), tint = light || (one * 7.9) % 1 > 0.5 ? card : ink.fg
         for (const [r, much] of [[2.6, 0.16], [1, 0.95]]) { c.globalAlpha = Math.min(1, much * Math.min(1, gone * 1.6) * darts.show); c.fillStyle = tint; c.beginPath(); c.arc(x, yy, size * r, 0, TAU); c.fill() }
       }
-    }
-    // the wall of the device guard, seen a little from the side; a light runs over it from the middle
-    if (shield.show > 0.01) {
-      const high = tall * 0.66, broad = high * 0.3, wave = still ? 0.4 : (time * 0.5) % 1.5
-      c.globalAlpha = 0.1 * shield.show; c.fillStyle = ink.warn; c.beginPath(); c.ellipse(w / 2, mid, broad, high, 0, 0, TAU); c.fill()
-      for (const [x, y] of HEXES) if (1 - Math.hypot(x, y) < shield.show * 1.6) stroke(CORNERS.map(([a, b]) => [w / 2 + (x + a) * broad, mid + (y + b) * high] as const), ink.warn, shield.show * (0.4 + 0.6 * Math.exp(-(((Math.hypot(x, y) - wave) * 5) ** 2))), 1)
-      c.globalAlpha = 0.9 * shield.show; c.strokeStyle = ink.warn; c.lineWidth = 1.4; c.beginPath(); c.ellipse(w / 2, mid, broad, high, 0, 0, TAU); c.stroke()
     }
     gate(-1, 1); gate(1, 1)
     c.globalAlpha = 1

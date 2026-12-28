@@ -51,7 +51,7 @@ export function HeatStatus({ frame }: { frame: Frame }) {
   ], first = all[0]
   return first ? (
     <span role="status" title={all.map((x) => x.full).join("\n")} className="arrive flex items-baseline gap-1.5 text-sm">
-      <Status tone={first.tone} className="num text-fg-2">{first.text}</Status>{all.length > 1 ? <span className="num text-fg-3">+{all.length - 1}</span> : null}
+      <Status tone={first.tone} className={cn("num h-6 rounded-sm px-2 text-fg", first.tone === "err" ? "bg-err/25" : "bg-warn/15")}>{first.text}</Status>{all.length > 1 ? <span className="num text-fg-3">+{all.length - 1}</span> : null}
     </span>
   ) : null
 }

@@ -88,10 +88,10 @@ export function heated(kind: string) {
   }
 }
 
-/** The device guard on the development page: `hold` keeps the RAM of the second processor below its limit, `ready` has nothing to do. */
-export const guarded = (kind: string) => [["gpu", 0, 68, 87, 83], ["gpu", 1, 57, 87, 83], ["cpu", 0, 49, 92, 88], ["cpu", 1, 56, 92, 88], ["ram", 0, 55, 80, 79], ["ram", 1, kind === "hold" ? 76 : 66, 80, 76], ["ssd", 0, 53, 85, 79], ["ssd", 1, 47, 85, 79]].map(([k, index, temp, alarm, hold]) => {
+/** The device guard on the development page: `start`, `hold` and `full` keep the RAM of the second processor below its limit, with more and more force; `ready` has nothing to do. */
+export const guarded = (kind: string) => [["gpu", 0, 68, 87, 83], ["gpu", 1, 57, 87, 83], ["cpu", 0, 49, 92, 88], ["cpu", 1, 56, 92, 88], ["ram", 0, 55, 80, 79], ["ram", 1, kind === "ready" ? 66 : 76, 80, 76], ["ssd", 0, 53, 85, 79], ["ssd", 1, 47, 85, 79]].map(([k, index, temp, alarm, hold]) => {
   const ram = k === "ram" && index === 1
-  return { id: `${k}${index}`, kind: k, index, temp, alarm, learnt: ram ? 77 : null, throttled: 0, mode: "auto", auto: hold, hold, rest: ram && kind === "hold" ? 34 : 0 }
+  return { id: `${k}${index}`, kind: k, index, temp, alarm, learnt: ram ? 77 : null, throttled: 0, mode: "auto", auto: hold, hold, rest: ram ? { start: 5, hold: 20, full: 60 }[kind] ?? 0 : 0 }
 }) as GuardDevice[]
 
 /** What the 2-bit copies do on the development page: used while a slot writes, there but never used, on their way to another size, or not there at all. */
