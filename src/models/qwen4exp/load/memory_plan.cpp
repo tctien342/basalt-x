@@ -170,7 +170,7 @@ uint64_t gdn_split_bound(const core::ModelGeometry& g, int nk0) {
 
 // The verify head's and the GDN mixer's rows the first peer loads after its tier fills (cache_fill's peer_split_bytes
 // at the start): the head's share from the pack's planned head form - the pack's int8 head has none, as at the start -
-// and the mixer's as an upper bound; 0 when the geometry takes no mixer split, or the pack's formats keep the
+// and the mixer's as an upper bound; 0 when the peer cannot run the mixer's kernels, or the pack's formats keep the
 // device-planned MoE tail off (EXL3/STQ beside a peer), which loads them.
 uint64_t peer_split_bound(const Options& o, const core::ModelGeometry& g, const core::NativeHead::Form& head,
                           int64_t n_vocab, int dev0, int dev1) {
@@ -180,11 +180,10 @@ uint64_t peer_split_bound(const Options& o, const core::ModelGeometry& g, const 
     const int nk0 = core::verify_detail::gdn_keep_heads(g, bw0, bw1);
     const int max_t = kernels::solo_window_rows(o.batch, o.spec);   // one window's rows, as the start's splits hold them
     // If streaming the mixer's weights cannot save time even without displaced experts, the start never takes this split.
-    // (--exp gs_force=1 takes it anyway; --exp head_split_eq=1 reserves the head's rows without it)
-    const bool force = core::exp_flag("gs_force", 0) != 0, heq = core::exp_flag("head_split_eq", 0) != 0;
+    // (--exp gs_force=1 takes it anyway; the head's rows are reserved without it)
+    const bool force = core::exp_flag("gs_force", 0) != 0;
     const bool mix = nk0 != 0 && (force || core::verify_detail::gdn_stream_saving(1.0, bw0, bw1, max_t) > 0.0);
     const uint64_t gs = mix ? gdn_split_bound(g, nk0) : 0;
-    if (gs == 0 && !heq) return 0;
     const int64_t hs = head.type >= 0
                            ? core::Verifier::hs_peer_bytes(head.row_bytes(), head.type, n_vocab, g.n_embd, max_t,
                                                            dev0, dev1)

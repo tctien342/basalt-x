@@ -110,8 +110,7 @@ struct Prefill::Run::Chunk::Experts {
         return form;
     }
     // NVFP4 experts: FP4 block-scaled tensor cores, read in place from the blobs
-    const bool fp4_l = use_mmq && lay.native && mmq_gt == GGML_TYPE_NVFP4 && mmq_dt == GGML_TYPE_NVFP4 &&
-                       lay.fmt[(size_t) l].tail != 0 && T >= FP4_MIN_TOKENS;
+    const bool fp4_l = chunk.fp4_layer(l);
     const bool fused_nat = !xl_l && use_mmq && stream_all && !chunk.expert_steps && lay.native &&
                            fused::native_supported(mmq_gt, mmq_dt, mmq_ut, lay.fmt[(size_t) l].n_embd,
                                                    lay.fmt[(size_t) l].n_ff);
@@ -154,7 +153,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool compute_mx8(size_t j, const uint8_t* blob_dev, int slot);
     bool compute_mmq(size_t j, const uint8_t* blob_dev, int slot);
     bool xl_layer();   // expert_xlora.cpp: the routed-expert adapter's hooks
-    bool xl_gu(size_t j0, int ngx, int64_t r0, int64_t nr);
+    bool xl_gu(size_t j0, int ngx, int64_t r0, int64_t nr, const float* scales);
     bool xl_dn(int64_t r0, int64_t nr);
     bool compute_fp16(size_t j, const uint8_t* blob_dev, int slot);
     const uint8_t* resident_blob(size_t j);

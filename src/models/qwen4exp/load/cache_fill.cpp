@@ -87,14 +87,12 @@ int cache_fill(Context& context) {
     // RAM copy the room past the headroom.  With the file-backed modes the rest is read from the SSD (the default
     // arena mode was checked against the RAM above).
     // what the verify window's splits (the head by vocabulary, the GDN mixer by key head) load on the peer after its
-    // expert tier is filled, when the GDN mixer split is taken; without it the head's peer rows fit in what the tier
-    // leaves free.  The splits load with the device-planned MoE tail: a pack whose formats keep that tail off
-    // (EXL3/STQ beside a peer) never loads them, so the peer reserves them no room
+    // expert tier is filled: the head's rows with or without the mixer split (0 for a head that stays whole).  The splits
+    // load with the device-planned MoE tail: a pack whose formats keep that tail off (EXL3/STQ beside a peer) never loads
+    // them, so the peer reserves them no room
     auto peer_split_bytes = [&](int dev0) -> int64_t {
         if (!peer_moe_tail_ok()) return 0;
         const int64_t gs = basalt::core::Verifier::gs_peer_bytes(wt, g, dev0, o.peer_device);
-        // --exp head_split_eq=1: the head's peer rows on equal cards are reserved here, mixer split or not
-        if (gs == 0 && basalt::core::exp_flag("head_split_eq", 0) == 0) return 0;
         const int64_t hs = native_head.weights() != nullptr
             ? basalt::core::Verifier::hs_peer_bytes(native_head.row_bytes(), native_head.type(), n_vocab, g.n_embd,
                                                     basalt::kernels::solo_window_rows(o.batch, o.spec), dev0,

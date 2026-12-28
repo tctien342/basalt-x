@@ -9,6 +9,12 @@
 namespace basalt::prefill {
 using namespace detail;
 
+bool Prefill::Run::Chunk::fp4_layer(int64_t L) const {
+    const auto& f = lay0.fmt[(size_t) L];
+    return lay0.native && mmq_plan().any && mmq_plan().layer[(size_t) L] && f.gu_type == GGML_TYPE_NVFP4 && f.d_type == GGML_TYPE_NVFP4 &&
+           f.tail != 0 && T >= FP4_MIN_TOKENS;
+}
+
 bool Prefill::Run::Chunk::Experts::execute() {
     if (fused_l) {
         if (!fused()) return false;
