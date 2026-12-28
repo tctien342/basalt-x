@@ -89,6 +89,15 @@ class Switch(unittest.TestCase):
         two = self.text(self.TWO, LOW)
         self.assertLess(two.index(THINKING_TOLD["low"]), two.index("<|im_start|>user"))
 
+    def test_the_alias_page_is_told_of_the_model_whatever_an_alias_says(self):
+        self.svc.alias_defaults = lambda: {"thinking_switch": "off"}
+        self.assertEqual((self.svc.can_switch_thinking(), self.svc.switches_thinking()), (True, False))
+        store_, self.svc.notes = self.svc.notes, None                             # the server gives the store after the library
+        ask = self.svc.can_switch_thinking
+        self.assertFalse(ask())
+        self.svc.notes = store_
+        self.assertTrue(ask())
+
     def test_the_setting_is_on_or_off_and_no_sampling_field(self):
         self.assertEqual(alias_defaults("a", {"thinking_switch": "off"}), (("thinking_switch", "off"),))
         with self.assertRaises(AdapterError):

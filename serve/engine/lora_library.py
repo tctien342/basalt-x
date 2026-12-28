@@ -561,7 +561,7 @@ class LoraLibrary(Edits, Trained):
         self._pin_next: set[str] = set()      # engine names to pin that the registry does not hold yet (an update's)
         self.seats = Seats(self)
         self._shown = LastAnswer(lambda: parse_pool(self.engine.lora_command("LORA", 120.0)))
-        self.thinking_switch = False  # whether a chat of this model may change its thinking level without reading its prompt again
+        self.thinking_switch = lambda: False  # whether a chat of this model can change its thinking level without reading its prompt again
         self.system_tools = None      # serve.system_tools.Tools: the switches an alias may set in `tools`
         self.packs = None      # serve.engine.ple_packs.PackLibrary: the knowledge packs of the same aliases
         self.writer = None     # serve.engine.lora_writer.Writer: the base model's descriptions and generated aliases
@@ -735,7 +735,7 @@ class LoraLibrary(Edits, Trained):
         _, arena = self.shown()
         info = getattr(self.engine, "info", None) or {}
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, **({"modes": True} if info.get("modes") else {}),
-                **({"missed_q2": True} if info.get("missed_q2") else {}), **({"thinking_switch": True} if self.thinking_switch else {}),
+                **({"missed_q2": True} if info.get("missed_q2") else {}), **({"thinking_switch": True} if self.thinking_switch() else {}),
                 "expert_modes": expert_modes.LIBRARY.rows() if expert_modes.LIBRARY is not None else []}
 
     def note_spaces(self) -> dict[str, list[str]]:

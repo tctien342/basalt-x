@@ -394,11 +394,14 @@ class ServicePrompt:
         text = f"\n{_NOTICE[0]}{text}{_NOTICE[1]}" if message.get("role") == "tool" else "\n\n" + text
         return {**message, "content": [*was, {"type": "text", "text": text}] if isinstance(was, list) else f"{was or ''}{text}"}
 
+    def can_switch_thinking(self) -> bool:
+        """Whether a conversation can keep the top of its prompt when its thinking level changes: a model with a sentence for its
+        levels and the own part in front, and a notes store to remember what was told."""
+        return self.notes is not None and bool(self.dialect.effort_turn and self.dialect.own_part_before)
+
     def switches_thinking(self) -> bool:
-        """Whether a conversation of this request's alias keeps the top of its prompt when its thinking level changes: on unless the
-        alias turned it off (`defaults.thinking_switch`), for a model with a sentence for its levels and the own part in front."""
-        return self.notes is not None and bool(self.dialect.effort_turn and self.dialect.own_part_before) \
-            and self.alias_defaults().get("thinking_switch") != "off"
+        """Whether one of this request's alias does: on unless the alias turned it off (`defaults.thinking_switch`)."""
+        return self.can_switch_thinking() and self.alias_defaults().get("thinking_switch") != "off"
 
     def _thinking_level(self, kwargs) -> str:
         return self.dialect.effort_level(self.own_effort(kwargs.get("reasoning_effort") or "high")) if self.thinking_on(kwargs) else "off"
