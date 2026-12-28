@@ -49,7 +49,7 @@ the kit. Look at both before writing a page.
   While search vectors are made and nobody asks, rays of light shoot through all layers, eight in a volley as the engine takes the passages; the blocks they go through flash in the colours of their cards, in the layers that are computed for a vector.
   At the ring where answers come out a ray bursts into motes, white with a breath of the cards' colours (on the light page in these colours), which float there and go out within some seconds. How far it is stands in words beside it. A request ends it at once. Nothing in the picture is a thing of paper or metal: it is glass and light.
   The newest log lines float at the top right and fade downwards; the state is the first panel at the right (`Now`): an instrument with a ring for reading, one for writing and a scope of both, over a line for each with its word and figure.
-  The Chat page has no 3D behind its text: a flat drawing of the same picture stands in its Engine panel.
+  The Chat page has no 3D behind its text: a flat drawing of the same picture, with every part of it in the same colours, stands in its Engine panel. What is added to the 3D picture is added there too.
   "What you see" at its lower right explains it: `explain.tsx` has a row for each part with its meaning (`parts.ts`), its figures of now and a small moving drawing from the same data (`part-art.ts`). A new part of the picture gets its row there.
   It opens over the right column, never over the picture; the part one points at stands out in it (`scene/spot.ts`), the rest draws back. What does not go on now is drawn as an example and says so.
   Changes glide. Every fact in it is also written beside it: `doing` in `readings.ts` says the state in one or two words, with one line of detail.
