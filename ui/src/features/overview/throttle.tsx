@@ -3,11 +3,10 @@ import { cn } from "cn"
 
 import type { Thermals } from "@/api/types"
 import type { Frame } from "@/app/engine"
-import { Badge } from "@/components/ui/badge"
+import { Badge, Status } from "@/components/ui/badge"
 import { deviceName, guarding, guardText } from "@/lib/guard"
 import { hottest, slowed, slowText, WARM, type Place, type Slowed } from "@/lib/heat"
 import { int, percent } from "@/lib/format"
-import { cardName } from "./readings"
 
 export function Slow({ all, place }: { all: readonly Slowed[]; place: Place }) {
   const s = all.find((x) => x.place === place)
@@ -42,20 +41,17 @@ export function RamHeat({ thermals: t, all }: { thermals: Thermals; all: readonl
   )
 }
 
-const WHERE = { ram: "RAM", cpu: "Processor", ssd: "SSD" } as const
-/** Why blocks of the picture are red, in words on it. */
-export function SlowLines({ frame, className }: { frame: Frame; className?: string }) {
-  const all = slowed(frame.hardware).filter((s) => !s.capped)
-  return (
-    <div role="status" className={cn("pointer-events-none", className)}>
-      {all.map((s) => (
-        <p key={s.place} className="arrive num text-sm font-medium whitespace-nowrap text-err">
-          {s.place === "gpu0" || s.place === "gpu1" ? cardName(frame, s.place === "gpu0" ? 0 : 1) : WHERE[s.place]}: {slowText(s).toLowerCase()}{s.temp === null ? "" : `, ${int(s.temp)} °C`}
-        </p>
-      ))}
-      {guarding(frame.hardware).map((d) => (
-        <p key={d.id} className="arrive num text-sm font-medium whitespace-nowrap text-warn">Guard holds {deviceName(d, null)} at {d.hold} °C: {guardText(d).toLowerCase()}</p>
-      ))}
-    </div>
-  )
+const WHERE = { gpu0: "Card 0", gpu1: "Card 1", ram: "RAM", cpu: "CPU", ssd: "SSD" } as const
+const HELD = { gpu: "card", ram: "RAM", cpu: "CPU", ssd: "SSD" } as const
+/** Beside the title of Now: what is throttled, else what the guard holds back. The rest of them on hover. */
+export function HeatStatus({ frame }: { frame: Frame }) {
+  const all = [
+    ...slowed(frame.hardware).filter((s) => !s.capped).map((s) => { const text = `${WHERE[s.place]} ${slowText(s).toLowerCase()}${s.temp === null ? "" : `, ${int(s.temp)} °C`}`; return { tone: "err" as const, text, full: `${text}. ${s.why}` } }),
+    ...guarding(frame.hardware).map((d) => ({ tone: "warn" as const, text: `Guard holds ${HELD[d.kind]} at ${int(d.hold)} °C`, full: `Guard holds ${deviceName(d, null)} at ${int(d.hold)} °C: ${guardText(d).toLowerCase()}` })),
+  ], first = all[0]
+  return first ? (
+    <span role="status" title={all.map((x) => x.full).join("\n")} className="arrive flex items-baseline gap-1.5 text-sm">
+      <Status tone={first.tone} className="num text-fg-2">{first.text}</Status>{all.length > 1 ? <span className="num text-fg-3">+{all.length - 1}</span> : null}
+    </span>
+  ) : null
 }

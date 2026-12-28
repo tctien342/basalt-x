@@ -14,11 +14,12 @@ import { createInstrument } from "./instrument"
 import type { NightWindow } from "@/features/train/domain"
 import type { Show } from "@/scene/feed"
 import { acts, trainingNow } from "./readings"
+import { HeatStatus } from "./throttle"
 
 const TEXT: Record<Tone, string> = { neutral: "text-fg-2", ok: "text-ok", warn: "text-warn", err: "text-err", ember: "text-ember", read: "text-read", index: "text-fg" }
 const EDGE: Record<Tone, string> = { neutral: "var(--fg-3)", ok: "var(--ok)", warn: "var(--warn)", err: "var(--err)", ember: "var(--ember)", read: "var(--read)", index: "var(--fg)" }
 
-export function StatusPanel({ frame, show, night, className }: { frame: Frame; show?: Show | null; night?: NightWindow; className?: string }) {
+export function StatusPanel({ frame, live, show, night, className }: { frame: Frame; live: boolean; show?: Show | null; night?: NightWindow; className?: string }) {
   const train = show ? trainingNow(show, frame, night) : null, now = train?.alone ? [train] : acts(frame), box = useRef<HTMLCanvasElement>(null), instrument = useRef<ReturnType<typeof createInstrument> | null>(null), busy = useRef(true)
   const still = useMediaQuery("(prefers-reduced-motion: reduce)"), colours = now.map((a) => EDGE[a.tone])
   useEffect(() => {
@@ -29,7 +30,7 @@ export function StatusPanel({ frame, show, night, className }: { frame: Frame; s
   }, [still])
   useEffect(() => { busy.current = !!train || now.some((a) => a.tone === "read" || a.tone === "ember" || a.tone === "index"); instrument.current?.update(train?.alone ? [] : acts(frame), train); if (still) instrument.current?.draw(performance.now(), true) })   // each reading is a new frame
   return (
-    <Panel title="Now" className={cn("relative", className)} light={colours[0]} signal={[...now, ...(train ? [train] : [])].map((a) => a.word).join()}>
+    <Panel title="Now" actions={live ? <HeatStatus frame={frame} /> : null} className={cn("relative", className)} light={colours[0]} signal={[...now, ...(train ? [train] : [])].map((a) => a.word).join()}>
       {/* the light of what goes on comes from above, two colours when it does two things */}
       <i aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-15" style={{ background: `radial-gradient(90% 80% at 15% 0%, ${colours[0]}, transparent 70%)${colours[1] ? `, radial-gradient(80% 80% at 95% 0%, ${colours[1]}, transparent 70%)` : ""}` }} />
       <canvas ref={box} aria-hidden="true" className="relative block h-21 w-full" />

@@ -28,7 +28,7 @@ import { FloatLog } from "./float-log"
 import { SlotExperts } from "./slot-experts"
 import { cardName, last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
 import { StageLine, StatusPanel } from "./stage-status"
-import { RamHeat, Slow, SlowLines } from "./throttle"
+import { RamHeat, Slow } from "./throttle"
 import { LossPanel, NamesPanel } from "./training"
 
 export default function OverviewPage() {
@@ -56,8 +56,8 @@ export default function OverviewPage() {
         <div className="grid gap-4">
           {lost}
           <Readings now={now} />
-          <StatusPanel frame={frame} show={show} night={night} />
-          <div data-stage className="relative h-88">{line}{live ? <SlowLines frame={frame} className="absolute bottom-0 left-0" /> : null}<Explain frame={frame} show={show} live={live} className="absolute right-0 bottom-0" /></div>
+          <StatusPanel frame={frame} live={live} show={show} night={night} />
+          <div data-stage className="relative h-88">{line}<Explain frame={frame} show={show} live={live} className="absolute right-0 bottom-0" /></div>
           {lora ? <LossPanel job={show!.job} detail={detail} height={200} /> : null}
           {pack ? <NamesPanel names={names} count={show!.job.progress?.names} className="max-h-96" /> : null}
           {lora ? null : <Slots frame={frame} rest={asleep ? messageNow(night, pack) : undefined} />}
@@ -77,7 +77,7 @@ export default function OverviewPage() {
       <div className="grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_14rem] gap-4 p-4 xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
         <div className="col-span-2 grid gap-3">{lost}<Readings now={now} open /></div>
         <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-16 [@media(max-height:55rem)]:gap-2.5">
-          <StatusPanel frame={frame} show={show} night={night} className="shrink-0" />
+          <StatusPanel frame={frame} live={live} show={show} night={night} className="shrink-0" />
           <RecentErrors className="shrink-0" />
           <Devices frame={frame} />
           <Experts frame={frame} />
@@ -87,7 +87,7 @@ export default function OverviewPage() {
         <div data-stage className={cn("relative cursor-grab active:cursor-grabbing", lora && "col-span-2")}>
           {line}
           <FloatLog className="absolute top-2 right-0 max-h-48 w-3/4 max-w-120" />
-          {live ? <SlowLines frame={frame} className="absolute bottom-0 left-0" /> : null}<Explain frame={frame} show={show} live={live} className="absolute right-0 bottom-0" />
+          <Explain frame={frame} show={show} live={live} className="absolute right-0 bottom-0" />
         </div>
         {lora ? <LossPanel job={show!.job} detail={detail} height={124} className="col-span-2" /> : (
           <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
