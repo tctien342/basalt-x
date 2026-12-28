@@ -113,6 +113,7 @@ export const url = {
     vram: () => "/v1/vram",
     answerNow: () => "/v1/answer_now",
     settings: () => "/v1/engine/settings",
+    guard: () => "/v1/engine/guard",
     experts: () => "/v1/engine/experts",
     profile: () => "/v1/engine/profile",
     secrets: () => "/v1/engine/secrets",

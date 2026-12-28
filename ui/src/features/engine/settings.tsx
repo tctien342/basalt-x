@@ -17,10 +17,12 @@ import { SearchInput, Switch } from "@/components/ui/fields"
 import { Empty, ErrorNote, InPanel, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { before, change, edits, inLargerUnit } from "@/lib/engineSettings"
+import { deviceName, guarding } from "@/lib/guard"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { CopiesStrip } from "./copies-strip"
 import { message } from "./copy"
+import { GuardPanel } from "./guard-panel"
 import { helperText, type HelperState } from "./helper"
 import { HelperPanel } from "./helper-panel"
 import { machineFacts } from "./info"
@@ -80,6 +82,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   const value = (key: string) => { const s = settings.find((x) => x.key === key); return s && say(s, s.value) }
   const states: Partial<Record<GroupId, ReactNode>> = {
     helper: helper.data ? (helper.data.helper ? helperText(helper.data.helper) : "No helper; this engine does the small jobs") : "",
+    guard: !frame?.hardware?.guard ? "" : guarding(frame.hardware).map((d) => `Holds back ${deviceName(d, null)}`).join(", ") || (frame.hardware.guard.every((d) => d.mode === "off") ? "Off" : "Nothing is held back"),
     access: tokensText(tokens.data),
     cards: frame ? machineFacts(frame).filter((f) => ["Quantisation", "Graphics cards", "Version"].includes(f.label)).map((f) => f.value).join(", ") : "",
   }
@@ -127,7 +130,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   const groups = GROUPS.map((g) => {
     const mine = settings.filter((s) => groupOf(s) === g.id), named = found(words, `${g.title} ${g.words ?? ""}`)
     const hits = mine.filter((s) => (!onlyChanged || (s.hot && s.changed)) && (found(words, haystack(s)) || (named && !!words.length)))
-    const extra = g.id === "helper" ? !(helper.error instanceof ApiError && helper.error.status === 404) : g.id === "access" || (g.id === "cards" && !!frame)
+    const extra = g.id === "helper" ? !(helper.error instanceof ApiError && helper.error.status === 404) : g.id === "access" || (g.id === "cards" && !!frame) || (g.id === "guard" && !!frame?.hardware?.guard)
     return { ...g, mine, hits, extra: extra && !onlyChanged && named, there: narrowed ? hits.length > 0 || (extra && !onlyChanged && named) : mine.length > 0 || extra }
   }).filter((g) => g.there)
   const toggle = (id: string) => set("open", (open.includes(id) ? open.filter((x) => x !== id) : [...open, id]).join(","))
@@ -149,7 +152,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
         ) : null}
         {g.extra ? (
           <InPanel value>
-            {g.id === "helper" ? <HelperPanel /> : g.id === "access" ? <><Tokens /><WebSearch /></> : frame ? <MachineFacts frame={frame} /> : null}
+            {g.id === "helper" ? <HelperPanel /> : g.id === "guard" ? <GuardPanel /> : g.id === "access" ? <><Tokens /><WebSearch /></> : frame ? <MachineFacts frame={frame} /> : null}
           </InPanel>
         ) : null}
         {!facts.length ? null : cards || narrowed ? (

@@ -214,6 +214,10 @@ The engine's own figures, which the server asks for with `STATS` once the engine
 - `/metrics` `hardware.thermals` (Linux): what is hot or slowed by it, beside the cards. `ram[]`, a row a memory channel (Xeon E5/E7 v3 and v4 only):
   `cpu`, `channel`, `temp` (°C) and `throttled`, the part of the last 30 s it stood still, null where the process may not count that. `cpu[]`: the same for
   each processor. `ssd[]`: `temp` and `limit`, where the drive begins to slow down. `ram_errors`: memory errors corrected since the machine started.
+- `/metrics` `hardware.guard` and `GET|POST /v1/engine/guard`: the device guard (`serve/device_guard.py`), a row a device (`gpu0`, `cpu0`, `ram0`, `ssd0`). It holds each
+  one below `hold` °C by letting the engine rest (`rest`, percent of the working time): `auto` a little below the device's own limit (`alarm`), for RAM below the temperature at
+  which it was seen to throttle (`learnt`); `own` a temperature of yours; `off` not at all. `{"set": {"ram1": {"mode": "own", "hold": 74}}}`; `"forget": true` drops what was
+  learnt, as after better cooling. The rests change no answer. Kept in `<config>.guard.json`.
 - A Flash-Next peer card's `hardware.gpus[].peer_slots` reports allocated, mapped, in-flight and loaned expert slots at the
   last request boundary. An eviction can still be mapped, and a refill can own a slot before its mapping is published.
   `unaccounted` subtracts the union of mapped and transferring slots and the loaned slots from the allocation. The cumulative

@@ -44,6 +44,7 @@ from serve.config import (build_parser, check_engine_flags,  # noqa: E402
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import lifeline  # noqa: E402
 from serve.engine import suspend  # noqa: E402
+from serve.device_guard import DeviceGuard, guard_path_of
 from serve.engine_settings import EngineSettings, settings_path_of  # noqa: E402
 from serve import helper as helper_mod  # noqa: E402
 from serve import system_tools as system_tools_mod  # noqa: E402
@@ -1298,6 +1299,7 @@ def main() -> int:
                 router.set_cache(*model_cache_plan(a, services))
         except SystemExit:                              # fail() printed why
             return give_up(None)
+        router.device_guard = DeviceGuard(guard_path_of(settings_path_of(a.config)), router.guarded_engines)
         router.start_telemetry()
         train_of(a, router)
         if router.cache is not None:

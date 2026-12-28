@@ -14,7 +14,7 @@ def tree(root, files):
 
 
 def channel(device, temp):
-    return {"device": device, "vendor": "0x8086", "config": bytes(0x150) + bytes([temp, 0, 0, 0])}
+    return {"device": device, "vendor": "0x8086", "config": bytes(0x114) + bytes([75, 80]) + bytes(0x150 - 0x116) + bytes([temp, 0, 0, 0])}
 
 
 class ThermalsTest(unittest.TestCase):
@@ -32,15 +32,15 @@ class ThermalsTest(unittest.TestCase):
         files |= {f"bus/pci/devices/0000:00:01.0/{k}": v for k, v in channel("0x1234", 99).items()}      # another device
         files |= {"devices/system/cpu/cpu0/topology/physical_package_id": "0", "devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms": "0",
                   "devices/system/cpu/cpu9/topology/physical_package_id": "1", "devices/system/cpu/cpu9/thermal_throttle/package_throttle_total_time_ms": "500",
-                  "class/hwmon/hwmon0/name": "coretemp", "class/hwmon/hwmon0/temp1_label": "Package id 1", "class/hwmon/hwmon0/temp1_input": "56000",
+                  "class/hwmon/hwmon0/name": "coretemp", "class/hwmon/hwmon0/temp1_label": "Package id 1", "class/hwmon/hwmon0/temp1_input": "56000", "class/hwmon/hwmon0/temp1_max": "92000",
                   "class/hwmon/hwmon1/name": "nvme", "class/hwmon/hwmon1/temp1_input": "53850", "class/hwmon/hwmon1/temp1_max": "84850",
                   "devices/system/edac/mc/mc0/ce_count": "1", "devices/system/edac/mc/mc1/ce_count": "2"}
         tree(self.sys, files)
         t = Thermals(self.sys)
         r = t.read(10.0)
         # without the counters of the controllers only the share is missing
-        self.assertEqual(r["ram"], [{"cpu": c, "channel": n, "temp": v, "throttled": None} for c, n, v in ((0, 0, 50), (0, 1, 51), (1, 0, 74), (1, 1, 75))])
-        self.assertEqual(r["cpu"], [{"cpu": 0, "temp": None, "throttled": 0.0}, {"cpu": 1, "temp": 56, "throttled": 0.0}])
+        self.assertEqual(r["ram"], [{"cpu": c, "channel": n, "temp": v, "throttled": None, "low": 75, "limit": 80} for c, n, v in ((0, 0, 50), (0, 1, 51), (1, 0, 74), (1, 1, 75))])
+        self.assertEqual(r["cpu"], [{"cpu": 0, "temp": None, "limit": None, "throttled": 0.0}, {"cpu": 1, "temp": 56, "limit": 92, "throttled": 0.0}])
         self.assertEqual((r["ssd"], r["ram_errors"]), ([{"temp": 54, "limit": 85}], 3))
         tree(self.sys, {"devices/system/cpu/cpu9/thermal_throttle/package_throttle_total_time_ms": "1000"})
         self.assertEqual([c["throttled"] for c in t.read(12.0)["cpu"]], [0.0, 0.25])

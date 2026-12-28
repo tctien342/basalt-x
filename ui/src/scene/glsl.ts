@@ -1,4 +1,5 @@
 /** The shaders of the 3D picture (scene.ts). Colours leave them premultiplied: on the dark page light adds up, on the light one it covers. */
+import { SHIELD } from "./shield"
 import { GLOW, JUMP, SHAPES } from "./arcs"
 import { SHELL } from "./shell"
 import { LATE, LAYERS, LENGTH, SIDE } from "./training"
@@ -295,6 +296,37 @@ void main() {
   float d = dot(vq, vq), core = exp(-d * 22.), a = min(1., (core + .38 * exp(-d * 4.)) * max(0., 1. - d) * va * (1. + .4 * uLight));
   vec3 c = mix(uRed, uCore, (1. - vl) * (.35 + .65 * core)); c = mix(c, vec3(1.), core * (1. - vl) * .45 * (1. - uLight));
   o = vec4(c * a, a * uLight);
+}`
+
+/* ---- the device guard: a wall of hexagons across the pipe ---- */
+
+const WALL = SIDE * 0.8
+export const SHIELD_VS = `${COMMON}
+layout(location=0) in vec2 q; out vec2 vq;
+void main() { vq = q; vec3 v = view(vec3(0., q.y * ${f(WALL)}, q.x * ${f(WALL)})); gl_Position = clip(screen(v), v.z); }`
+export const SHIELD_FS = `${HEAD} in vec2 vq; out vec4 o; uniform float uLight, uShow, uTime; uniform vec3 uWarn, uHue[${SLOTS}]; uniform vec4 uHit[${SHIELD.hits}];   // y, z, age 0..1 (below 0: none), slot
+const vec2 S = vec2(1., 1.7320508);
+// the place in its cell, and the cell's middle
+vec4 hex(vec2 p) { vec4 c = floor(vec4(p, p - vec2(.5, S.y * .5)) / S.xyxy) + .5; vec4 h = vec4(p - c.xy * S, p - vec2(.5, S.y * .5) - c.zw * S); return dot(h.xy, h.xy) < dot(h.zw, h.zw) ? vec4(h.xy, p - h.xy) : vec4(h.zw, p - h.zw); }
+void main() {
+  float r = length(vq), px = fwidth(r); if (r > 1.) discard;
+  const float K = ${f(SHIELD.cells)};
+  vec4 h = hex(vq * K); vec2 a = abs(h.xy), m = h.zw / K; float edge = .5 - max(a.x, dot(a, S * .5)), own = fract(sin(dot(floor(h.zw * 4. + .5), vec2(12.99, 78.23))) * 43758.5), aa = max(fwidth(edge), .001);
+  // it closes from its rim to the middle, cell by cell
+  float shut = smoothstep(0., .25, uShow * 1.6 - (1. - length(m)) - own * .2);
+  float wire = 1. - smoothstep(.02, .035 + aa, edge), sheen = exp(-edge * 9.), breath = .5 + .5 * sin(uTime * (1.1 + own) + own * 40.), wave = exp(-pow((length(m) - fract(uTime * .22) * 1.5) * 5., 2.));
+  vec3 light = uWarn * (wire * (.42 + .4 * wave) + sheen * .2 + .05 + .13 * breath * breath + .16 * wave);
+  float cover = wire * (.5 + .4 * wave) + sheen * .2 + .07 + .1 * breath * breath + .1 * wave, hot = 0.;
+  // what strikes it: the cells there flare in the colour of its slot, and a ring runs out from them
+  for (int i = 0; i < ${SHIELD.hits}; i++) {
+    vec4 s = uHit[i]; if (s.z < 0.) continue;
+    float d = length(m - vec2(s.y, s.x) / ${f(WALL)}), go = 1. - s.z, ring = exp(-pow((d - s.z * .7) * 9., 2.)) * go, flare = exp(-d * d * 34.) * go * go, much = (ring * .4 + flare * .8) / (1. + hot * 1.6) * (.3 + .7 * max(wire, sheen));
+    light += mix(uHue[int(s.w)], vec3(1.), flare * .35 * (1. - uLight)) * much; cover += much; hot += much;
+  }
+  float rim = smoothstep(1. - 6. * px, 1. - 3. * px, r) * (1. - smoothstep(1. - 1.5 * px, 1., r));
+  light = light * shut + uWarn * rim * .9 * min(1., uShow * 3.); cover = min(1., cover * shut + rim * .9);
+  float all = .45 + .55 * uShow;
+  o = uLight > .5 ? vec4(light / max(cover, .3) * min(cover, 1.) * all, cover * all) : vec4(light * all, 0.);
 }`
 
 /* ---- a LoRA: two strands of glass, lit as far as the steps are made, and a ring at every layer ---- */

@@ -16,9 +16,10 @@ const STARTED_WITH = ("ple-io ple-row-cache vram-reserve-mib conversation-cache-
 const SWITCHES = ("window_rows loan_async_any defer_room loan_takeover own_headroom_alone_mib stage_cells split_min ovl_beside ovl_prio park_pool_keep " +
   "beside_cap dual_peer slot_sparse pd_alone").split(" ")
 
+/** Not those of the device guard, which sets them itself. */
 function live(): string[] {
   const files = [...new Glob("src/**/settings.cpp").scanSync(ROOT)]
-  return files.flatMap((f) => [...read(f).matchAll(/\.key = "([a-z0-9-]+)"/g)].map((m) => m[1]))
+  return files.flatMap((f) => [...read(f).matchAll(/\.key = "([a-z0-9-]+)"(?!, \.group = "guard")/g)].map((m) => m[1]))
 }
 function bridge(): string[] {
   const py = read("serve/engine_settings.py"), named = (what: RegExp) => [...(what.exec(py)?.[1] ?? "").matchAll(/"([a-z0-9-]+)"(?=:|,|\)|$)/g)].map((m) => m[1])

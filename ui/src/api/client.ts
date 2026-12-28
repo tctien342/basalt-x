@@ -29,6 +29,8 @@ import type {
   NoteDetail,
   DreamLogResponse,
   EngineSettingsResponse,
+  GuardMode,
+  GuardResponse,
   CachesResponse,
   ExpertsResponse,
   NotesBatch,
@@ -184,6 +186,9 @@ export interface Api {
     monitorClear(): Promise<unknown>
     /** GET /v1/engine/settings; a server without it answers 404. */
     settings(): Promise<EngineSettingsResponse>
+    /** GET /v1/engine/guard: the device guard; 404 from an older server. */
+    guard(): Promise<GuardResponse>
+    setGuard(set: Record<string, { mode: GuardMode; hold?: number; forget?: boolean }>): Promise<GuardResponse>
     /** POST /v1/engine/settings {set}: all checked first; `null` is the default. 400 answers {errors: {key: reason}}. */
     setSettings(set: Record<string, SettingValue | null>): Promise<EngineSettingsResponse>
     /** GET /v1/engine/experts; 404 from an older server or a model without experts. */
@@ -568,6 +573,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
       answerNow: (body) => post(url.control.answerNow(), body),
       monitorClear: () => post(url.control.monitorClear()),
       settings: () => get<EngineSettingsResponse>(url.control.settings()),
+      guard: () => get<GuardResponse>(url.control.guard()),
+      setGuard: (set) => post<GuardResponse>(url.control.guard(), { set }),
       setSettings: (set) => post<EngineSettingsResponse>(url.control.settings(), { set }),
       experts: () => get<ExpertsResponse>(url.control.experts()),
       profile: () => get<ProfileResponse>(url.control.profile()),

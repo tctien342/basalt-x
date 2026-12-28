@@ -6,6 +6,7 @@
 import { arcs, glare, GLOW, JUMP, SHAPES, zigzag } from "./arcs"
 import { coal, createEmbers, levels } from "./embers"
 import type { SceneData } from "./scene"
+import { CORNERS, createShield, HEXES } from "./shield"
 import { copyWaves } from "./shell"
 import { LAYERS, layerX, LENGTH, lookups, pass, SIDE, spread, waves } from "./training"
 import { afterglow, createDarts, DART, DARTS, endX, FLIGHT } from "./vectors"
@@ -43,12 +44,12 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
   const on = zero(), way = zero(), due = zero(), burst = zero(), keep = zero().map(() => 1), lone = zero()
   const shown: number[] = [], shade = new Array<number>(CELLS).fill(1), struck = Array.from({ length: CELLS }, () => ({ much: 0, hue: "" })), hot = Array.from({ length: PLATES }, () => ({ much: 0, hue: "" }))
   const tiles = spread(TILES, TILES).map((order, i) => ({ order, x: Math.floor(i / 4) + (i % 2 ? 0.25 : -0.25), up: i % 4 < 2, much: 0 }))
-  const darts = createDarts(Math.random, still), mouth = [0, 0], embers = createEmbers(Math.random, still), fever = [0, 0, 0, 0]
+  const darts = createDarts(Math.random, still), mouth = [0, 0], embers = createEmbers(Math.random, still), shield = createShield(still), fever = [0, 0, 0, 0]
   let bolts: Going[] = [], sparks: Going[] = [], zaps: Going[] = []   // of `zaps` the age in seconds, below 0 while it waits
   let room = 0, stored = 0, copying = 0, asked = 0, beat = 0, depth = 1, wound = 0, done = 0, clock = 0, trained = 0, full = -1, ready = -1, busy = true
   const theme = () => {
     const css = getComputedStyle(canvas); light = document.documentElement.dataset.theme === "light"
-    ink = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)]))
+    ink = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "ok", "warn", "read", "ember", "fg", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)]))
   }
   theme()
 
@@ -86,7 +87,7 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       const s = data.streams[i], reads = s?.mode === "read", hold = s?.mode === "hold"
       on[i] += ((works(i) ? 0.5 + 0.5 * s.rate : hold ? 0.3 : 0) - on[i]) * slow
       lone[i] += ((awake && full === 1 && !asks && !data.index && i < data.streams.length ? 1 : 0) - lone[i]) * slow
-      if (!hold) way[i] += dt * (s?.system ? 130 : reads ? 62 : works(i) ? 40 : 24)
+      if (!hold) way[i] += dt * shield.brake(0) * (s?.system ? 130 : reads ? 62 : works(i) ? 40 : 24)
       if (s && s.mode !== "off") keep[i] += ((s.keep ?? (hold ? keep[i] : 1)) - keep[i]) * slow
     }
     // the lookups: rows held in RAM light a plate that stands for them in the colour of the slot, those of the SSD a dark one in white
@@ -134,9 +135,10 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
 
     const burning = awake ? data.hot : null
     for (const [n, to] of [...levels(burning), burning?.table ?? 0].entries()) fever[n] += (to - fever[n]) * toward(1.3)
+    shield.step(dt, awake ? data.guard ?? 0 : 0)
     embers.step(dt, cells.map((x) => x.tier), fever.slice(0, 3))
 
-    busy = !!burning || asks || !!data.index || !!t || data.waking || loads || ready >= 0 || trained > 0.02 || darts.show > 0.01 || bolts.length + sparks.length + zaps.length > 0
+    busy = !!burning || shield.show > 0.01 || asks || !!data.index || !!t || data.waking || loads || ready >= 0 || trained > 0.02 || darts.show > 0.01 || bolts.length + sparks.length + zaps.length > 0
 
     // ---- from back to front ----
     const gate = (side: number, half: number) => {
@@ -264,6 +266,13 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
         const size = (n ? 0.7 : 1.15) * (0.6 + 0.4 * gone) + (n ? 0 : 2 * Math.exp(-since * 11)), tint = light || (one * 7.9) % 1 > 0.5 ? card : ink.fg
         for (const [r, much] of [[2.6, 0.16], [1, 0.95]]) { c.globalAlpha = Math.min(1, much * Math.min(1, gone * 1.6) * darts.show); c.fillStyle = tint; c.beginPath(); c.arc(x, yy, size * r, 0, TAU); c.fill() }
       }
+    }
+    // the wall of the device guard, seen a little from the side; a light runs over it from the middle
+    if (shield.show > 0.01) {
+      const high = tall * 0.66, broad = high * 0.3, wave = still ? 0.4 : (time * 0.5) % 1.5
+      c.globalAlpha = 0.1 * shield.show; c.fillStyle = ink.warn; c.beginPath(); c.ellipse(w / 2, mid, broad, high, 0, 0, TAU); c.fill()
+      for (const [x, y] of HEXES) if (1 - Math.hypot(x, y) < shield.show * 1.6) stroke(CORNERS.map(([a, b]) => [w / 2 + (x + a) * broad, mid + (y + b) * high] as const), ink.warn, shield.show * (0.4 + 0.6 * Math.exp(-(((Math.hypot(x, y) - wave) * 5) ** 2))), 1)
+      c.globalAlpha = 0.9 * shield.show; c.strokeStyle = ink.warn; c.lineWidth = 1.4; c.beginPath(); c.ellipse(w / 2, mid, broad, high, 0, 0, TAU); c.stroke()
     }
     gate(-1, 1); gate(1, 1)
     c.globalAlpha = 1

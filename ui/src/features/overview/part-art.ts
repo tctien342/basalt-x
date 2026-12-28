@@ -1,5 +1,6 @@
 /** One part of the 3D picture, drawn small and alone on a 2D canvas for its explanation. It moves as the part does in the picture, from the same data; what does not go on now is shown as it would be. No React. */
 import type { Part, SceneData } from "@/scene/scene"
+import { CORNERS, HEXES } from "@/scene/shield"
 import { arcs, glare, JUMP, SHAPES, zigzag } from "@/scene/arcs"
 import { coal } from "@/scene/embers"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey } from "@/lib/slots"
@@ -95,6 +96,11 @@ export function createArt(canvas: HTMLCanvasElement, part: Part) {
         const turn = time * 0.45 + n / 12, p = turn % 1, k = Math.floor(turn) * 12 + n, i = from[Math.floor(any(k) * from.length)]
         dot(at(X(Math.floor(i / 9)) + Math.sin(p * 7 + k) * 0.12, (1 - (Math.floor(i / 3) % 3)) * 0.85 + 0.3 + p * 1.5, ((i % 3) - 1) * 0.85), 1.3 * (1 - 0.5 * p), p < 0.4 ? ink.ember : ink.err, Math.min(1, p * 12) * (1 - p))
       }
+    } else if (part === "shield") {
+      const much = on && d.guard ? d.guard : 0.8, wave = still ? 0.4 : (time * 0.8) % 1.6
+      ghost(0.14); wind(shown.map((s) => ({ ...s, rate: s.rate * 0.5 })))
+      for (const [x, y] of HEXES) line(CORNERS.map(([a, b]) => at(0, (y + b) * 1.75, (x + a) * 1.75)), ink.warn, much * (0.35 + 0.65 * Math.exp(-(((Math.hypot(x, y) - wave) * 5) ** 2))), 1)
+      line(ellipse(0, 1.8), ink.warn, 0.9 * much, 1.6)
     } else if (part === "wind") { ghost(); wind(shown) } else if (part === "rings") {
       ghost(0.1)
       const read = on ? works.filter((s) => s.mode === "read" && !s.system) : shown, write = on ? works.filter((s) => s.mode === "write") : shown

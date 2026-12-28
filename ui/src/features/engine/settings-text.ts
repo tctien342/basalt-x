@@ -6,7 +6,7 @@
 import type { SettingValue } from "@/api/types"
 import { MEASURED, type Measured } from "./settings-measured"
 
-export type GroupId = "speed" | "reading" | "writing" | "conversations" | "adapters" | "notes" | "knowledge" | "helper" | "access" | "cards"
+export type GroupId = "speed" | "reading" | "writing" | "conversations" | "adapters" | "notes" | "knowledge" | "guard" | "helper" | "access" | "cards"
 
 export interface SettingText {
   group: GroupId
@@ -455,6 +455,7 @@ export const GROUPS: { id: GroupId; title: string; line: string; words?: string;
     const [all, kept] = [v("knowledge-candidates"), v("knowledge-passages")].map((x) => parseInt(x ?? "", 10))
     return all && kept ? (all > kept ? `best ${kept} of ${all} compared` : `the first ${all} found, not compared`).replace(/^./, (c) => c.toUpperCase()) : ""
   } },
+  { id: "guard", title: "Device guard", line: "Holds every device just below the heat at which it slows itself down, by letting the engine rest a little. The answers do not change.", words: "temperature heat throttle throttling cooling fan ram cpu gpu card ssd limit alarm rest" },
   { id: "helper", title: "Helper model and jobs", line: "A second model, and who does which small job.", words: "helper model second jobs curator gate datasets questions alias token address" },
   { id: "access", title: "Access", line: "The tokens for downloads from Hugging Face and GitHub, and the web search of the chat.", words: "web search internet address source router hugging face github token hf gated private download secret limit" },
   { id: "cards", title: "Model and cards", line: "What runs, on which hardware. All of it is fixed at the start.", words: "version commit driver address processor pcie quantisation hardware disk" },

@@ -128,6 +128,10 @@ class _Nvml:
         except (AttributeError, OSError):
             return None
 
+    def temp_limit(self):
+        """The temperature the card holds itself below (NVML_TEMPERATURE_THRESHOLD_GPU_MAX), or where it slows down (..._SLOWDOWN)."""
+        return self._uint("nvmlDeviceGetTemperatureThreshold", ctypes.c_uint(3)) or self._uint("nvmlDeviceGetTemperatureThreshold", ctypes.c_uint(1))
+
     def name(self):
         buf = ctypes.create_string_buffer(96)
         try:
@@ -294,11 +298,12 @@ def _r2(v):
 
 
 class Telemetry:
-    def __init__(self, extra=None, gpu_indices=None, gpu_factory=gpu_reader, tick=None):
+    def __init__(self, extra=None, gpu_indices=None, gpu_factory=gpu_reader, tick=None, guard=None):
         """`extra()` returns the server's own speeds, recorded each second. `gpu_indices`: the engine's cards
         (NVML numbering); `gpu_factory(index)` returns a reader with ok(), read(), name() and optionally
-        driver_version(), cuda_version(). `tick()` runs after each sample (the server's high-water marks)."""
-        self.extra, self.tick = extra, tick
+        driver_version(), cuda_version(). `tick()` runs after each sample (the server's high-water marks), and `guard`
+        (serve/device_guard.py) gets each one."""
+        self.extra, self.tick, self.guard = extra, tick, guard
         self.mem_peak: dict[int, int] = {}              # each card's most memory used since the sampler started
         self.lock = threading.Lock()
         self.now: dict = {"gpus": [], "cpu": None, "cpu_cores": None, "ram_used": None, "ram_total": None, "ram_cached": None,
@@ -316,7 +321,8 @@ class Telemetry:
         self.thermals = Thermals()
         first = self.gpus[0][1] if self.gpus else None
         self.static = {
-            "gpus": [{"index": i, "name": g.name(), "bus": g.bus_id() if hasattr(g, "bus_id") else None}
+            "gpus": [{"index": i, "name": g.name(), "bus": g.bus_id() if hasattr(g, "bus_id") else None,
+                      "temp_limit": g.temp_limit() if hasattr(g, "temp_limit") else None}
                      for i, g in self.gpus],
             "cpu_name": _cpu_name(),
             "cores": (self.ps.cpu_count(logical=False) if self.ps else None) or None,
@@ -407,6 +413,11 @@ class Telemetry:
     def _loop(self):
         while not self._stopped.is_set():
             self.record(self.sample())
+            if self.guard:
+                try:
+                    self.guard.note(self.now, self.static, time.monotonic())
+                except Exception as e:  # noqa: BLE001 - telemetry must never take the server down
+                    print(f"[server] warning: device guard: {type(e).__name__}: {e}", flush=True)
             if self.tick:
                 try:
                     self.tick()
@@ -423,6 +434,7 @@ class Telemetry:
         with self.lock:
             now = {k: v for k, v in self.now.items() if k not in SERIES and k != "slot_tok_s"}
             now["disk_read_mb"] = self.now.get("disk_read_mb")
+            now["guard"] = self.guard.view() if self.guard else None
             hist = {k: list(v) for k, v in self.hist.items()}
             now["disk_hist"] = hist.pop("disk_read_mb")             # the read rate's last 60 s, beside its reading
             # one series per slot, oldest first; a sample from before a slot existed is None

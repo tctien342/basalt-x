@@ -75,7 +75,8 @@ def _row(key: str, group: str, label: str, help: str, value, default, **more) ->
 
 
 def _engine_rows(engine) -> list[dict]:
-    return [_row(**r) for r in json.loads(engine.set_command("SET"))["settings"]]
+    """Without the rests: the device guard sets those (serve/device_guard.py)."""
+    return [_row(**r) for r in json.loads(engine.set_command("SET"))["settings"] if r["group"] != "guard"]
 
 
 def _running(svc) -> bool:

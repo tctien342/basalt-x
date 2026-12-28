@@ -4,6 +4,7 @@ import { cn } from "cn"
 import type { Thermals } from "@/api/types"
 import type { Frame } from "@/app/engine"
 import { Badge } from "@/components/ui/badge"
+import { deviceName, guarding, guardText } from "@/lib/guard"
 import { hottest, slowed, slowText, WARM, type Place, type Slowed } from "@/lib/heat"
 import { int, percent } from "@/lib/format"
 import { cardName } from "./readings"
@@ -51,6 +52,9 @@ export function SlowLines({ frame, className }: { frame: Frame; className?: stri
         <p key={s.place} className="arrive num text-sm font-medium whitespace-nowrap text-err">
           {s.place === "gpu0" || s.place === "gpu1" ? cardName(frame, s.place === "gpu0" ? 0 : 1) : WHERE[s.place]}: {slowText(s).toLowerCase()}{s.temp === null ? "" : `, ${int(s.temp)} °C`}
         </p>
+      ))}
+      {guarding(frame.hardware).map((d) => (
+        <p key={d.id} className="arrive num text-sm font-medium whitespace-nowrap text-warn">Guard holds {deviceName(d, null)} at {d.hold} °C: {guardText(d).toLowerCase()}</p>
       ))}
     </div>
   )

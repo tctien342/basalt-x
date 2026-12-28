@@ -16,6 +16,7 @@
  * While search vectors are made and nobody asks (`vectors.ts`), rays of light shoot through all layers in volleys of eight. The blocks they go through light up in the layers that are computed for a vector. At the ring behind
  * the last layer a ray bursts into motes, which float there and go out. A request ends it at once.
  * What is throttled burns (`embers.ts`): the blocks of a card or of the RAM glow red like coal and embers rise from them, and with a hot SSD the bowl is red.
+ * While the device guard holds the engine back (`shield.ts`) a wall of hexagons closes across the pipe between its two ends: strands are braked before it, and where one strikes the cells flare.
  * A slot that may pick a part of the experts only lights that part of the blocks, and what no slot at work may pick draws back into the dark.
  * With `auto` it reads with all of them; then a light goes through the layers and chooses, and again whenever their number changes. Where a
  * token uses as many experts as it needs, lightning (`arcs.ts`) jumps between so many blocks of one layer; the jumps past ten are white and in the last layers only.
@@ -30,11 +31,12 @@
  *   which ripples. A learnt name flashes and its plate stays lit; one that opens again goes out. A finished round is a high ripple.
  *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
-import { BLUR_FS, COIL_FS, COIL_VS, DART_FS, DART_VS, EMBER_FS, EMBER_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, MOTE_FS, MOTE_VS, RAY_FS, RAY_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, ZAP_FS, ZAP_VS, blockFs, blockVs } from "./glsl"
+import { BLUR_FS, COIL_FS, COIL_VS, DART_FS, DART_VS, EMBER_FS, EMBER_VS, SHIELD_FS, SHIELD_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, MOTE_FS, MOTE_VS, RAY_FS, RAY_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, ZAP_FS, ZAP_VS, blockFs, blockVs } from "./glsl"
 import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, spread, waves, type Training, type V3 } from "./training"
 import { arcs, GLOW, JUMP } from "./arcs"
 import { createDarts, DART, DARTS, type Indexed } from "./vectors"
 import { coal, createEmbers, deep, EMBER, levels } from "./embers"
+import { createShield, SHIELD } from "./shield"
 import { createShell, FRONT, TILES, type Copies } from "./shell"
 import { toBeat } from "@/components/motion/clock"
 import type { Hot } from "@/lib/heat"
@@ -57,12 +59,14 @@ export interface SceneData {
   index: Indexed | null
   /** What is throttled. Null or left out: nothing. */
   hot?: Hot | null
+  /** How strongly the device guard holds the engine back, 0..1. Left out: not at all. */
+  guard?: number
 }
 /** The free area of the canvas to centre the picture in, in pixels. `calm`: at half the frames. `dim`: only shines through behind a page that is read, at a third of the frames.
  * `off`: nobody sees it, and nothing is drawn. `snap`: follow at once. */
 export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; dim: boolean; off: boolean; snap: boolean; /** The one part that stands out, while the rest draws back. */ spot?: Part | null }
 /** What the picture is made of, as `features/overview/explain.tsx` names it. */
-export type Part = "blocks" | "wind" | "rings" | "table" | "copies" | "picks" | "vectors" | "training" | "heat"
+export type Part = "blocks" | "wind" | "rings" | "table" | "copies" | "picks" | "vectors" | "training" | "heat" | "shield"
 export interface Scene { update(d: SceneData): void; theme(): void; /** Another page opens: the picture stands for a moment, so that the page is drawn first. */ yield(): void; destroy(): void }
 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
@@ -136,7 +140,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     return !bad
   }
   const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), zap = program(ZAP_VS, ZAP_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS), dart = program(DART_VS, DART_FS), mote = program(MOTE_VS, MOTE_FS), ember = program(EMBER_VS, EMBER_FS)
-  const ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS), veil = program(FULL_VS, VEIL_FS)
+  const guard = program(SHIELD_VS, SHIELD_FS), ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS), veil = program(FULL_VS, VEIL_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
   const vao = (fill: () => void) => { const v = gl.createVertexArray(); gl.bindVertexArray(v); fill(); return v }
@@ -191,6 +195,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const fever = [0, 0, 0, 0], embers = createEmbers(random, still), emberAt = buffer()
   const emberVao = vao(() => { attr(square, 0, 2, 0); attr(emberAt, 1, 4, 1, EMBER * 4); attr(emberAt, 2, 1, 1, EMBER * 4, 16) })
 
+  // the device guard: its wall, and what strikes it
+  const shield = createShield(still), struck = new Float32Array(SHIELD.hits * 4), shieldVao = vao(() => attr(square, 0, 2, 0))
+
   // the haze: what shines is drawn small, blurred twice and laid over the picture. Two sheets of a quarter, two of an eighth
   const sheets = Array.from({ length: 4 }, () => ({ tex: gl.createTexture(), to: gl.createFramebuffer(), w: 0, h: 0 }))
   const resize = (w: number, h: number) => sheets.forEach((s, i) => {
@@ -218,7 +225,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const theme = () => {
     const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!, css = getComputedStyle(canvas)
     c.canvas.width = c.canvas.height = 1
-    colours = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg", "fg-3", "bg"].map((n) => {
+    colours = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "ok", "warn", "read", "ember", "fg", "fg-3", "bg"].map((n) => {
       c.fillStyle = css.getPropertyValue(`--${n}`); c.fillRect(0, 0, 1, 1)
       const [r, g, b] = c.getImageData(0, 0, 1, 1).data
       return [n, [r / 255, g / 255, b / 255] as V3]
@@ -443,7 +450,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
         const k = i * STRANDS + n, f = k * 3
         if (still) { fly.set([seeds[k * 4 + 3] * 1.1, n < many ? 0.12 : 0, 1], f); continue }
         if (!fly[f + 1]) continue
-        fly[f] += dt * pace[k] * flow[i]
+        const was = fly[f]
+        fly[f] += dt * pace[k] * flow[i] * shield.brake(was)
+        if (was < SHIELD.at && fly[f] >= SHIELD.at) shield.hit(seeds[k * 4 + 1], seeds[k * 4 + 2], i)
         if (fly[f] - fly[f + 1] > 1) fly[f + 1] = 0
       }
       for (; due[i] >= 1 && !still; due[i]--) {
@@ -466,6 +475,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const burning = data.live ? data.hot : null
     for (const [n, to] of [...levels(burning), burning?.table ?? 0].entries()) fever[n] += (to - fever[n]) * slow
     embers.step(dt, data.tier, fever.slice(0, 3))
+    shield.step(dt, data.live && !data.asleep ? data.guard ?? 0 : 0)
     choose(dt)
     look(dt, p)
     storm(dt)
@@ -571,6 +581,13 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.bindBuffer(gl.ARRAY_BUFFER, emberAt); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(all.flatMap((e) => [...at[e.block], e.own, e.life])), gl.DYNAMIC_DRAW)
       gl.bindVertexArray(emberVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, all.length)
     }
+    /** The wall of the device guard. */
+    const drawShield = () => {
+      if (!shield.show || coiled > 0.5) return
+      bind(guard); struck.fill(-1); shield.hits.forEach((h, n) => struck.set([h.y, h.z, h.age / SHIELD.life, h.slot], n * 4))
+      gl.uniform1f(guard.u("uShow"), shield.show); gl.uniform1f(guard.u("uTime"), still ? 0 : time); gl.uniform3fv(guard.u("uWarn"), colours.warn); gl.uniform4fv(guard.u("uHit"), struck)
+      gl.bindVertexArray(shieldVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    }
     // the ring's end of the pipe is behind the blocks, or before them once the picture is turned
     const beyond = fwd[0] > 0
 
@@ -637,6 +654,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, many)
     }
     drawWind()
+    drawShield()
     drawEmbers()
 
     // one part stands out: the page's colour comes over all, and that part is drawn once more on it
@@ -648,6 +666,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     if (spot === "table" || (spot === "training" && pack)) drawBlocks(true)
     glow()
     if (spot === "heat") drawEmbers()
+    if (spot === "shield") { drawWind(); drawShield() }
     if (spot === "copies") { drawShell(false); drawShell(true) }
     if (spot === "vectors") { drawDarts("rays"); drawDarts("motes") }
     if (spot === "training") { drawRays(); drawCoil(0) }

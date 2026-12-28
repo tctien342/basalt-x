@@ -89,6 +89,7 @@ class Router(RouterQueue, RouterStatus):
         self.ram_floor_mib = ram_floor_mib
         self.park_lock = threading.RLock()              # the cache's books and the engines it ends
         self.registry = registry                        # the models still to register, or None when all are here
+        self.device_guard = None                            # the server gives it one (serve/device_guard.py)
         self.shared = shared if shared is not None else self.services[0]   # key, hosts, image sources, logs
         self._front = self.services[0] if self.services else None   # stands in for the model shown while none is loaded
         if len(self.services) == 1 and not self.pools:
@@ -699,13 +700,18 @@ class Router(RouterQueue, RouterStatus):
             raise primary_error
         return {"status": "ok", **totals, "models": rows}
 
+    def guarded_engines(self) -> list:
+        """The engines that can be told to rest now (serve/device_guard.py)."""
+        from serve.engine_settings import _usable
+        return [r.engine for svc in self.services for r in self.replicas_for(svc) if _usable(r)]
+
     def start_telemetry(self) -> None:
         """One hardware sampler over the cards of every model; the speeds are the shown model's."""
         current = getattr(self.shared, "telemetry", None)
         if current is None or current.stopped():
             from serve.util.telemetry import Telemetry
             cards = list(dict.fromkeys(i for svc in self.engines for i in (getattr(svc, "gpu_indices", None) or [0])))
-            sampler = Telemetry(extra=self.telemetry_extra, gpu_indices=cards, tick=lambda: note_peaks(self))
+            sampler = Telemetry(extra=self.telemetry_extra, gpu_indices=cards, tick=lambda: note_peaks(self), guard=self.device_guard)
             for svc in [*self.engines, self.shared]:
                 svc.telemetry = sampler
 

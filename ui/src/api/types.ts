@@ -130,6 +130,15 @@ export interface GpuReading {
 }
 
 /** What is hot or slowed by it, beside the cards. `throttled`: the part of the last 30 s; null when it cannot be counted. */
+export type GuardMode = "auto" | "own" | "off"
+/** A device as the guard sees it (`/v1/engine/guard`): `hold` the temperature it is held below (null: not held), `auto` what the guard would choose, `alarm` the
+ * device's own limit, `learnt` where it was seen to throttle, `rest` the time the engine rests for it, in percent of the time it works. */
+export interface GuardDevice {
+  id: string; kind: "gpu" | "cpu" | "ram" | "ssd"; index: number; temp: number | null; alarm: number | null; learnt: number | null; throttled: number
+  mode: GuardMode; auto: number | null; hold: number | null; rest: number
+}
+export interface GuardResponse { devices: GuardDevice[]; refused: string; least: number }
+
 export interface Thermals {
   ram: { cpu: number; channel: number; temp: number | null; throttled: number | null }[]
   cpu: { cpu: number; temp: number | null; throttled: number | null }[]
@@ -139,6 +148,8 @@ export interface Thermals {
 
 export interface MetricsHardware {
   thermals?: Thermals | null
+  /** The device guard; null on a server without one. */
+  guard?: GuardDevice[] | null
   gpus?: GpuReading[] | null
   cpu?: number | null
   ram_used?: number | null

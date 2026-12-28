@@ -5,7 +5,7 @@
  * `index=5|45|98|waits|cards|end`: search vectors are made, so many percent done, and `reading=0..4` sources are read (knowledge.ts); also at #/models/knowledge and #/models/knowledge/nextjs. `flip=6`: a chat comes and goes every 6 s.
  * `profile=ready|empty|waiting|running|refused|broken|cannot|old`: the Profile view at #/engine/profile (profile.ts); Measure works there, also with a test prompt.
  * `caches=up|unloaded|refused|old`: the Cache Prune page at #/cache (caches.ts); a reset empties its row for a while.
- * `heat=cool|warm|ram|cpu|card|ssd|cap|all`: what is throttled.
+ * `heat=cool|warm|ram|cpu|card|ssd|cap|all`: what is throttled. `guard=ready|hold`: the device guard.
  * The settings are at #/engine/settings?open=speed; a new size for the copies is carried out.
  * The bar tells what a frame costs: open it full screen on an ordinary laptop after a change to the picture.
  */
@@ -13,7 +13,7 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import { cacheStore } from "./caches"
-import { copyStore, heated, world, type At, type Copies, type Play } from "./engine"
+import { copyStore, guarded, heated, world, type At, type Copies, type Play } from "./engine"
 import { knowledge } from "./knowledge"
 import { profiler, type Show } from "./profile"
 import "../src/index.css"
@@ -27,6 +27,7 @@ const settings = [setting("adapt-every", "cpu", "Windows between expert swaps", 
 document.documentElement.dataset.theme = query.get("theme") ?? "dark"
 localStorage.setItem("basalt.theme", query.get("theme") ?? "dark")
 
+const devices = guarded(query.get("guard") ?? "")
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } })
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname
@@ -34,7 +35,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     let timer = 0
     const text = new TextEncoder(), body = new ReadableStream({
       start(c) {
-        const send = () => { const { frame } = now(); c.enqueue(text.encode(`data: ${JSON.stringify({ ...frame, ...(query.has("heat") ? { hardware: { ...frame.hardware, thermals: heated(query.get("heat")!).thermals, gpus: frame.hardware.gpus.map((g, i) => ({ ...g, throttle: heated(query.get("heat")!).throttle[i] })) } } : {}), live: { ...frame.live, indexing: know().now }, expert_copies: store.at(seconds()) })}\n\n`)) }
+        const send = () => { const { frame } = now(); c.enqueue(text.encode(`data: ${JSON.stringify({ ...frame, ...(query.has("guard") ? { hardware: { ...frame.hardware, guard: devices } } : {}), ...(query.has("heat") ? { hardware: { ...frame.hardware, ...(query.has("guard") ? { guard: devices } : {}), thermals: heated(query.get("heat")!).thermals, gpus: frame.hardware.gpus.map((g, i) => ({ ...g, throttle: heated(query.get("heat")!).throttle[i] })) } } : {}), live: { ...frame.live, indexing: know().now }, expert_copies: store.at(seconds()) })}\n\n`)) }
         send(); timer = window.setInterval(send, 1000)
         init?.signal?.addEventListener("abort", () => { clearInterval(timer); try { c.close() } catch { /* closed */ } })
       },
@@ -47,6 +48,11 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const LINES = ["s0 read 23,104 tokens in 9.8 s (2,357 tok/s), 21,900 from the cache", "expert cache: 41 swaps, 3,372 slots on CUDA0, 6,408 on CUDA1", "s0 done 512 tokens at 88.4 tok/s, accepted 0.71", "conversation 7f21 written to disk, 113 MiB in 0.4 s", "slot 3 lent, 370 MiB go to the expert cache", "warning: a client closed its connection before the end"]
     const n = Math.floor((performance.now() - opened) / 1400) + 12, after = Number(new URL(String(input instanceof Request ? input.url : input), location.href).searchParams.get("after") ?? 0)
     return json({ last: n, lines: Array.from({ length: Math.max(0, n - after) }, (_, i) => after + i + 1).slice(-40).map((id) => ({ id, t: Date.now() / 1000 - (n - id) * 1.4, src: "eng", lvl: id % 6 === 5 ? "warn" : "info", msg: LINES[id % 6] })) })
+  }
+  if (path === "/v1/engine/guard") {
+    const sent = init?.method === "POST" ? (JSON.parse(String(init.body)) as { set: Record<string, { mode: "auto" | "own" | "off"; hold?: number }> }).set : {}
+    for (const d of devices) if (sent[d.id]) { d.mode = sent[d.id].mode; d.hold = d.mode === "off" ? null : sent[d.id].hold ?? d.auto; if (d.mode === "off") d.rest = 0 }
+    return json({ devices, refused: "", least: 40 })
   }
   if (path === "/v1/engine/settings" && kind !== "off") {
     const sent = init?.method === "POST" ? (JSON.parse(String(init.body)) as { set: Record<string, number | null> }).set : {}
