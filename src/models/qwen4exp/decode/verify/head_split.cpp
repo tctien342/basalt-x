@@ -36,6 +36,8 @@ static int hs_plan(size_t rb, int type, int V, int N, int T, int dev0, int dev1)
     if (type == 13 ? !basalt::kernels::q5k_head_supported(N, T) : type == 14) return 0;
     const double bw0 = card_bandwidth(dev0), bw1 = card_bandwidth(dev1);
     if (bw0 <= 0.0 || bw1 <= 0.0 || rb == 0 || !peer_head_compiled(dev1)) return 0;
+    // a screened head (q80p_vhead) reads fewer bytes whole than CUDA0's part of the exact split, and has no hand-off
+    if (type == 8 && bw1 >= bw0 && basalt::kernels::q80p_supported(N, T) && basalt::core::exp_flag("head_split_eq", 0) == 0) return 0;
     return basalt::models::qwen4exp::head_split_rows((double) rb, bw0, bw1, basalt::core::device_h2d_gbps(dev1) * 1e9, T, V);
 }
 
