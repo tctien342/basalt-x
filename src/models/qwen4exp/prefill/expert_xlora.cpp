@@ -66,12 +66,13 @@ bool Prefill::Run::Chunk::Experts::Group::xl_layer() {
 
 // after the group's gate/up products, before the SwiGLU: the group's slices from the host store (one PCIe read per expert and layer), then
 // gate/up += delta on the rows of each expert that has a slice
-bool Prefill::Run::Chunk::Experts::Group::xl_gu(size_t j0, int ngx, int64_t r0, int64_t nr) {
+bool Prefill::Run::Chunk::Experts::Group::xl_gu(size_t j0, int ngx, int64_t r0, int64_t nr, const float* scales) {
     XlPf& x = m.xl;
     const uint64_t* host = x.t.xtab_host[x.tab];
     const size_t sb = basalt::kernels::xl_slice_bytes(x.t.rank, (int) N, (int) FF);
     xl_sl = xlpf::Slices{};
     xl_sl.n = ngx;
+    xl_sl.scales = scales;
     for (int q = 0; q < ngx; ++q) {
         xl_sl.rel[q] = m.bounds_host[j0 + (size_t) q] - (int32_t) r0;
         const uint64_t h = host[(size_t) l * (size_t) m.g->n_expert + (size_t) order[j0 + (size_t) q]];

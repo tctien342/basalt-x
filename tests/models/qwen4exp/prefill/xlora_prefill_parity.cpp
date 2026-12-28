@@ -2,13 +2,14 @@
 // per-entry device functions of the decode tiers (kernels/xlora_dev.cuh, via xl_test_gu / xl_test_dy) and the CPU twins (GPU, synthetic, no model).
 //
 // One MMQ group of 5 experts (rows 0..199: expert 0 has 40, expert 1 none, expert 2 has 50, expert 3 (no slice) 60, expert 4 has 50), random Q8 slices
-// (rank 16, H 2048, I 512 as the filmmaker adapter), 70 tokens.  Checks:
+// (rank 16; H 2048, I 512 as the filmmaker adapter, and Flash-Next's 2560, 640), 70 tokens.  Checks:
 //   quantize_tokens: every block's scale is the fp16 of amax / 127 (one half ulp for the device's approximate division), its codes the
 //       host's round(x / d) (one step for the same division), and q * d_fp16 within 0.57 d of x (the code's half step plus 127 half ulps of the
 //       stored scale: the codes are formed against the f32 scale, the dot reads the fp16 one);
 //   gu: the rows' gate / up are bit-for-bit what xl_test_gu gives the same slice and q8_1 row; a row of the expert without a slice is untouched;
 //       the f32 CPU twin (xl_gu_entry_cpu on the unquantised row) within 3e-2 of the largest delta;
 //   dn: dm' = dm + dy bit-for-bit (xl_test_dy), the no-slice rows untouched; the CPU twin within 2e-5;
+//   with NVFP4 experts' scales {s_gate, s_up, s_down}: the same against a reference whose rows were scaled first, and dy without s_down;
 //   a second launch of a different grouping of the same rows (one expert per group) gives the same bits (a row does not depend on its group).
 #include "xlora_prefill.hpp"
 #include "basalt/models/qwen4exp/kernels/xlora.hpp"
@@ -28,7 +29,8 @@ using namespace basalt::kernels;
 namespace lf = basalt::models::qwen4exp::lora;
 namespace xp = basalt::prefill::xlpf;
 
-constexpr int R = 16, H = 2048, I = 512, T = 70, NE = 5;
+constexpr int R = 16, T = 70, NE = 5;
+static int H = 2048, I = 512;   // the case's widths
 static std::mt19937 rng(7);
 static int failures = 0;
 static void check(bool ok, const char* what) {
@@ -79,9 +81,9 @@ template <class E> static std::vector<E> down(const E* d, size_t n) {
     return v;
 }
 
-int main() {
-    int dev = 0;
-    if (cudaGetDeviceCount(&dev) != cudaSuccess || dev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+static void run(int h_dim, int i_dim, bool scaled) {
+    H = h_dim, I = i_dim;
+    std::printf("---- H %d, I %d%s\n", H, I, scaled ? ", with NVFP4 scales" : "");
     const size_t SB = xl_slice_bytes(R, H, I);
     const int cnt[NE] = {40, 0, 50, 60, 50};
     int rel[NE + 1] = {};
@@ -130,6 +132,13 @@ int main() {
     for (int q = 0; q <= NE; ++q) g.rel[q] = rel[q];
     for (int q = 0; q < NE; ++q) g.slice[q] = has[q] ? slices + q * SB : nullptr;
     const float s_gu = 2.0f, s_dn = 2.0f;
+    std::vector<float> sc((size_t) NE * 4, 1.0f);   // {s_gate, s_up, s_down, 0}; expert 4's s_down is 0: its H holds nothing
+    if (scaled) {
+        std::uniform_real_distribution<float> sd(0.2f, 3.0f);
+        for (int q = 0; q < NE; ++q) for (int i = 0; i < 4; ++i) sc[(size_t) q * 4 + i] = i == 3 || (i == 2 && q == NE - 1) ? 0.0f : sd(rng);
+        g.scales = up(sc);
+    }
+    std::vector<float> gu_in = gu0;   // the rows as `gu` leaves them without a delta
 
     // references: the decode tiers' device functions on each entry's own slice and q8_1 row
     std::vector<uint64_t> eaddr(nr);
@@ -139,8 +148,9 @@ int main() {
         while (r >= rel[q + 1]) ++q;
         eaddr[r] = (uint64_t) (slices + q * SB);
         std::memcpy(exq.data() + (size_t) r * (H / 32) * 36, xq.data() + (size_t) src[r] * (H / 32) * 36, (size_t) (H / 32) * 36);
-        std::memcpy(&gate0[(size_t) r * I], &gu0[(size_t) r * 2 * I], I * 4);
-        std::memcpy(&upv0[(size_t) r * I], &gu0[(size_t) r * 2 * I + I], I * 4);
+        for (int i = 0; i < 2 * I; ++i) gu_in[(size_t) r * 2 * I + i] *= sc[(size_t) q * 4 + (i >= I)];
+        std::memcpy(&gate0[(size_t) r * I], &gu_in[(size_t) r * 2 * I], I * 4);
+        std::memcpy(&upv0[(size_t) r * I], &gu_in[(size_t) r * 2 * I + I], I * 4);
     }
     uint64_t* ea_d = up(eaddr);
     uint8_t* exq_d = up(exq);
@@ -150,8 +160,13 @@ int main() {
     xl_test_gu(ea_d, exq_d, gate_d, upv_d, s_gu, H, I, R, z_d, nr, 256, nullptr);
     const auto gate_ref = down(gate_d, (size_t) nr * I), up_ref = down(upv_d, (size_t) nr * I);
     cudaMemcpy(dy_d, dm0.data(), 0, cudaMemcpyHostToDevice);
-    xl_test_dy(ea_d, h_d, dy_d, s_dn, H, I, R, z_d, nr, 256, nullptr);
-    const auto dy_ref = down(dy_d, (size_t) nr * H);
+    std::vector<float> dy_ref((size_t) nr * H);
+    for (int q = 0; q < NE; ++q) {   // (an expert at a time: its own s_down)
+        if (cnt[q] == 0 || sc[(size_t) q * 4 + 2] == 0.0f) continue;
+        xl_test_dy(ea_d + rel[q], h_d + (size_t) rel[q] * I, dy_d, s_dn / sc[(size_t) q * 4 + 2], H, I, R, z_d, cnt[q], 256, nullptr);
+        const auto part = down(dy_d, (size_t) cnt[q] * H);
+        std::copy(part.begin(), part.end(), dy_ref.begin() + (size_t) rel[q] * H);
+    }
 
     // the prompt launches
     check(xp::gu(g, xq_d, src_d, gu_d, nr, s_gu, H, I, R, nullptr), "gu launch");
@@ -179,21 +194,23 @@ int main() {
             if (std::memcmp(&e, &dm1[(size_t) r * H + o], 4)) dn_bits = false;
         }
         if (!has[q]) {
-            for (int i = 0; i < 2 * I; ++i) if (gu1[(size_t) r * 2 * I + i] != gu0[(size_t) r * 2 * I + i]) untouched = false;
+            for (int i = 0; i < 2 * I; ++i) if (gu1[(size_t) r * 2 * I + i] != gu_in[(size_t) r * 2 * I + i]) untouched = false;
             for (int o = 0; o < H; ++o) if (dm1[(size_t) r * H + o] != dm0[(size_t) r * H + o]) untouched = false;
             continue;
         }
         if (r % 7 != 0) continue;   // the CPU twins on a sample of rows
         const uint8_t* sl = host.data() + q * SB;
-        cg.assign(gu0.begin() + (size_t) r * 2 * I, gu0.begin() + (size_t) r * 2 * I + I);
-        cu.assign(gu0.begin() + (size_t) r * 2 * I + I, gu0.begin() + (size_t) (r + 1) * 2 * I);
+        cg.assign(gu_in.begin() + (size_t) r * 2 * I, gu_in.begin() + (size_t) r * 2 * I + I);
+        cu.assign(gu_in.begin() + (size_t) r * 2 * I + I, gu_in.begin() + (size_t) (r + 1) * 2 * I);
         std::vector<float> g0 = cg, u0 = cu;
         xl_gu_entry_cpu(sl, &x[(size_t) src[r] * H], cg.data(), cu.data(), s_gu, H, I, R);
         for (int i = 0; i < I; ++i) {
             mx_gu = std::max({mx_gu, (double) std::fabs(cg[i] - g0[i]), (double) std::fabs(cu[i] - u0[i])});
             cpu_gu = std::max({cpu_gu, (double) std::fabs(cg[i] - gu1[(size_t) r * 2 * I + i]), (double) std::fabs(cu[i] - gu1[(size_t) r * 2 * I + I + i])});
         }
-        xl_dy_entry_cpu(sl, &h[(size_t) r * I], cdy.data(), s_dn, H, I, R);
+        const float folded = sc[(size_t) q * 4 + 2];
+        if (folded == 0.0f) continue;
+        xl_dy_entry_cpu(sl, &h[(size_t) r * I], cdy.data(), s_dn / folded, H, I, R);
         for (int o = 0; o < H; ++o) {
             mx_dn = std::max(mx_dn, (double) std::fabs(cdy[o]));
             cpu_dn = std::max(cpu_dn, (double) std::fabs(dm0[(size_t) r * H + o] + cdy[o] - dm1[(size_t) r * H + o]));
@@ -223,12 +240,22 @@ int main() {
         one.rel[0] = 0;
         one.rel[1] = cnt[q];
         one.slice[0] = g.slice[q];
+        one.scales = g.scales != nullptr ? g.scales + 4 * q : nullptr;
         group_ok = group_ok && xp::gu(one, xq_d, src_d + rel[q], gu2_d + (size_t) rel[q] * 2 * I, cnt[q], s_gu, H, I, R, nullptr) &&
                    xp::dn(one, h_d + (size_t) rel[q] * I, dm2_d + (size_t) rel[q] * H, cnt[q], s_dn, H, I, R, nullptr);
     }
     cudaDeviceSynchronize();
     check(group_ok && down(gu2_d, gu2.size()) == gu1 && down(dm2_d, dm2.size()) == dm1, "grouping does not change a row's bits");
     check(cudaGetLastError() == cudaSuccess, "no CUDA error");
+}
+
+int main() {
+    int dev = 0;
+    if (cudaGetDeviceCount(&dev) != cudaSuccess || dev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+    for (const bool scaled : {false, true}) {
+        run(2048, 512, scaled);
+        run(2560, 640, scaled);
+    }
     std::printf("%s\n", failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;
 }

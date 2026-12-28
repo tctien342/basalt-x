@@ -81,11 +81,11 @@ struct Prefill::Run {
     const Clock::time_point t_start = Clock::now();
     const int64_t LB = looped ? lp.lb : owner.stage_lb_, LE = looped ? lp.le : owner.stage_le_;
     // the slot's adapter has routed-expert modules (anywhere in the model, so every stage chunks alike): chunks of at most stream_all_min() - 1
-    // rows, the staged MMQ walk, whose buffers every layout holds (expert_xlora.cpp)
+    // rows, the staged MMQ walk, whose buffers every layout holds (expert_xlora.cpp); an NVFP4 pack's layouts hold them below FP4_MIN_TOKENS
     const bool xl_on = owner.lora_ != 0 && (owner.lora_ & xl_mask(0, g.n_layers)) != 0;
     const bool two_chunks = m.pp && m.peer_share && m.link_cost > 0 && !looped && !multi() && !owner.decision_moe_ && !basalt::model::beside_worker() &&
                             n >= stream_all_min() && n <= std::min(m.T, kTwoChunksMax) && (n + 1) / 2 <= m.pp->T_max;
-    const int64_t tcap = xl_on ? std::min<int64_t>(m.T, stream_all_min() - 1) : two_chunks ? (n + 1) / 2 : m.T;
+    const int64_t tcap = xl_on ? std::min<int64_t>(m.T, (fp4_pack() ? std::min(FP4_MIN_TOKENS, stream_all_min()) : stream_all_min()) - 1) : two_chunks ? (n + 1) / 2 : m.T;
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
     const int remote_device = m.ring_peer ? m.ring_peer->device() : m.remote_dev;
     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
@@ -188,7 +188,9 @@ struct Prefill::Run::Chunk {
     bool copy_ahead(int64_t L);
     bool takes_copies(int64_t L) const;   // copies.cpp: experts no card holds from their Q2_0 copies
     bool on_card(int64_t L, int32_t e) const;
+    bool link_takes(int64_t L, const uint8_t* copy) const;
     const uint8_t* linked_copy(int64_t L, int32_t e) const;
+    bool fp4_layer(int64_t L) const;      // experts.cpp: layer L's experts run on the FP4 group path, which reads the pack's weights alone
     void stage_copy(int64_t L, int slot, const uint8_t* copy);
     bool stage(int sl, const StreamEntry& en, size_t bytes, bool skip, std::string& error);
     bool wait_copy(int sl, cudaStream_t stream);

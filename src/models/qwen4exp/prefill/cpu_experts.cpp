@@ -72,7 +72,7 @@ void Prefill::Run::Chunk::Experts::Group::split_misses_by_cost() {
         uint64_t fo = 0;
         const bool pinned = m.src->pinned(l, e), lent = m.cache && m.cache->slot_of(l, e) >= 0;
         const uint8_t* const copy = copy_of(e);
-        const bool linked = copy != nullptr && owner.copies_->linked(copy);   // (else the links bring the pack's expert)
+        const bool linked = copy != nullptr && chunk.link_takes(l, copy);   // (else the links bring the pack's expert)
         misses.push_back({c, e, copy != nullptr || (!lent && (pinned || !m.src->file_extent(l, e, fd, fo))), pinned || linked, copy != nullptr,
                           linked ? (double) owner.copies_->fmt(l).bytes / (double) lay.blob_size(l, e) : 1.0});
     }
