@@ -441,7 +441,7 @@ bool FileExpertSource::plan_cache_complement(
         std::string why;
         nodes = basalt::platform::memory_nodes();
         if (plan_expert_bytes != nullptr ||
-            std::any_of(fmt.begin(), fmt.end(), [](const basalt::kernels::cpu::NativeFmt& f) { return f.tail != 0; }))
+            std::any_of(fmt.begin(), fmt.end(), [](const basalt::kernels::cpu::NativeFmt& f) { return !f.rows_by_node(); }))
             why = "this pack's expert blobs are not plain rows of one format a layer";
         else if (!from_kept_) (void) ram_nodes_fit(nodes, bytes, node_share_, why);
         if (!why.empty()) {
@@ -613,6 +613,7 @@ void FileExpertSource::place_rows(const std::vector<platform::MemoryNode>& nodes
         add(p, f.gu_row, f.n_ff);
         add(p + f.up_off, f.up_row, f.n_ff);
         add(p + f.down_off, f.d_row, f.n_embd);
+        spans[1].back().bytes += f.tail;   // (the scales behind the last down rows)
     };
     for (size_t i = 0; i < complement_offsets_.size(); ++i)
         if (complement_offsets_[i] != kNoComplement) add_blob(complement_offsets_[i], fmt[i / (size_t) n_expert_]);

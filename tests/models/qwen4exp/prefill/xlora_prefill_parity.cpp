@@ -148,7 +148,10 @@ static void run(int h_dim, int i_dim, bool scaled) {
         while (r >= rel[q + 1]) ++q;
         eaddr[r] = (uint64_t) (slices + q * SB);
         std::memcpy(exq.data() + (size_t) r * (H / 32) * 36, xq.data() + (size_t) src[r] * (H / 32) * 36, (size_t) (H / 32) * 36);
-        for (int i = 0; i < 2 * I; ++i) gu_in[(size_t) r * 2 * I + i] *= sc[(size_t) q * 4 + (i >= I)];
+        // (two plain loops: one with sc[4 q + (i >= I)] lost the up rows' scale in g++ 14 -O3's code)
+        const float sg = sc[(size_t) q * 4], su = sc[(size_t) q * 4 + 1];
+        for (int i = 0; i < I; ++i) gu_in[(size_t) r * 2 * I + i] *= sg;
+        for (int i = I; i < 2 * I; ++i) gu_in[(size_t) r * 2 * I + i] *= su;
         std::memcpy(&gate0[(size_t) r * I], &gu_in[(size_t) r * 2 * I], I * 4);
         std::memcpy(&upv0[(size_t) r * I], &gu_in[(size_t) r * 2 * I + I], I * 4);
     }
