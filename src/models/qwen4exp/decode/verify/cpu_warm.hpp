@@ -14,8 +14,9 @@ namespace basalt::core {
 // The CPU tier's cache warm-up.  After layer l's doorbell the parked pool workers score layer l + 1's router on layer
 // l's FFN input (the ring's q8_1 rows; the router in 4-bit with one scale per 32 values, a prediction only: half the
 // bytes of an 8-bit copy, so the scoring leaves more of the gap to the read), take every token's top k, rank the
-// predicted experts only the CPU holds by their summed weight, and read the likeliest one into their caches.  The next
-// batch stops the work; the experts are computed as before.
+// predicted experts only the CPU holds by their summed weight, and read the likeliest into their caches: kWarmExperts
+// of them, likeliest first, each group its own rows, with the pool split by groups (split_by_groups); one without.  The
+// next batch stops the work; the experts are computed as before.
 struct CpuWarm {
     std::vector<uint8_t> rq;  ///< [n_layers][n_expert][n_embd / 2]: per 32 values, value i in the low nibble of byte i
                               ///< and value i + 16 in its high nibble, each the code plus 8
@@ -23,14 +24,17 @@ struct CpuWarm {
     int n_expert = 0, n_embd = 0, k = 0;
     size_t bytes = 0, down_off = 0;   ///< a blob's bytes, where its down rows start
     ExpertSource* src = nullptr;
+    basalt::kernels::cpu::ExpertPool* pool = nullptr;
+    static constexpr int kWarmExperts = 8;   ///< 16 gained no more than 8 (four chats, NVFP4 experts)
     // the job in flight
     int layer = 0, n_tok = 0;
     const uint8_t* xq = nullptr;                      ///< the ring's q8_1 rows, tokens back to back
+    const uint8_t* q2_rows = nullptr;                 ///< per token: its light picks may come from the 2-bit copies (null: none)
     const int32_t* res0 = nullptr, *res1 = nullptr;   ///< the layer's CUDA0 / peer residency (res1 may be null)
     std::vector<float> logits;                        ///< [kVerifyDmMaxRows][n_expert]
     alignas(64) std::atomic<int> arrive{0};
     alignas(64) std::atomic<int> ready{0};
-    const uint8_t* blob = nullptr;                    ///< the expert to read, or null
+    const uint8_t* blob = nullptr;                    ///< the expert to read, or null (without groups)
     std::atomic<uint64_t> sink{0};
 };
 

@@ -201,6 +201,10 @@ public:
     /// (its gate and up rows, then its down rows: the way a batch reads them), warm_start runs the list (again after a
     /// batch: on from where it stopped), warm_stop ends the work. One thread drives them, the one that runs the batches.
     void warm_clear();
+    /// For an idle job that fills the list itself: warm_clear without the stop, before any job of it calls warm_run.
+    void warm_reset();
+    /// One job's share of the list: the spans of the group the calling thread runs on, until they run out or `stop`.
+    void warm_run(const std::atomic<bool>& stop);
     void warm_expert(const NativeFmt& f, const uint8_t* blob);
     void warm_start();
     void warm_stop() { idle_stop(); }
