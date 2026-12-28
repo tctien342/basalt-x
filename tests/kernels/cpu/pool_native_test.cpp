@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
                 }
             }
             for (int k : {W, 1, 2, std::max(1, W / 2), W, W, 0, -1}) {   // the last two: the pool split over nodes
-                if (k <= 0 && fm.f.tail != 0) continue;   // only blobs of plain rows are laid out over nodes
+                if (k <= 0 && !fm.f.rows_by_node()) continue;   // the other blobs are not laid out over nodes
                 cpu::ExpertPool& p = k > 0 ? pool : nodes;
                 p.set_active_workers(k > 0 ? k : k == 0 ? W : 1);
                 for (auto& v : got) std::fill(v.begin(), v.end(), kSentinel);

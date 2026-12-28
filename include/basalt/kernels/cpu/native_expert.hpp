@@ -53,6 +53,9 @@ struct NativeFmt {
     /// mxfp4_512_sparse_down_rows from the FP32 h and not native_down_rows (which reads block rows); set by the owner of
     /// the blobs after permuting them (AVX-512 only).
     bool sparse_down = false;
+    /// Its rows can be laid out over two NUMA nodes: plain rows, with at most NVFP4's 16 bytes of scales behind them (an
+    /// EXL3 or STQ blob's tail holds whole vectors).
+    bool rows_by_node() const { return tail <= 16; }
 };
 
 /// Fills `f` for a layer (`swiglu_limit`: the model's SwiGLU limit, 0 for none; `up_type`: the up rows' type, -1 for

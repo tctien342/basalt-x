@@ -72,7 +72,7 @@ best of 0.3 to 0.5 measured).
 
 The pages are placed before the experts are read and before the copy is page-locked, on base pages (a node's rows are smaller than a 2 MiB page). The
 start logs `the RAM copy's rows by NUMA node: A GiB on node 0, B GiB on node 1`. It stays off, with one line that says why, when the machine does not
-have two nodes, a node has less room than its part and 4 GiB, the pack has per-expert types, or its blobs are not plain rows (NVFP4, EXL3). Both
+have two nodes, a node has less room than its part and 4 GiB, the pack has per-expert types, or its blobs are not plain rows (EXL3, STQ; NVFP4's 16 bytes of scales go with the last down rows). Both
 cards then read the copy from both nodes: prompts and adaptive swaps cross the socket link for the part on the far node. Experts added by a RAM
 top-up after the start lie where the OS puts them.
 
