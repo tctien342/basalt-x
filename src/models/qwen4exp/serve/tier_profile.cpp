@@ -18,6 +18,19 @@ void Session::between_requests() {
     e_.save_profile("periodic");
 }
 
+// A prompt loan's experts go on landing after the last window: with none to come they are published here, as a window would
+// (finish_loan_return without the wait), so an idle engine has its whole cache back and not only at the next reply.
+bool Session::idle_step() {
+    if (!e_.loan_return_.state.active()) return false;
+    e_.ba_join();   // the last adaptive round may still be reading the placement
+    std::string err;
+    if (!e_.finish_loan_return(false, err)) {
+        basalt::log::warn("basalt serve", "idle: %s", err.c_str());   // still pending: the next window takes it up and reports it
+        return false;
+    }
+    return e_.loan_return_.state.active();
+}
+
 // write the learned profile (between requests and at QUIT).  A swap or async loan return still in flight counts as
 // done - its expert is resident once the copy lands.  `why`: for the log.
 void Engine::save_profile(const char* why) {
