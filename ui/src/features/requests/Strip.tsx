@@ -15,7 +15,7 @@ export const Strip = memo(function Strip({ steps, live, more, onEarlier, onGo }:
     let frame = 0
     const look = () => {
       frame = 0
-      const line = strip.parentElement!.getBoundingClientRect().bottom + 12, rows = [...reader.querySelectorAll<HTMLElement>("[data-step]")]
+      const line = strip.parentElement!.getBoundingClientRect().bottom + 28, rows = [...reader.querySelectorAll<HTMLElement>("[data-step]")]
       const last = reader.scrollTop > 0 && reader.scrollHeight - reader.scrollTop - reader.clientHeight < 4
       setAt((last ? rows.at(-1) : rows.find((r) => r.getBoundingClientRect().bottom > line))?.dataset.step ?? null)
     }
