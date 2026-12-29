@@ -87,7 +87,7 @@ bool Verifier::fold_fits(std::string& why) const {
         : next_ != nullptr || lb_ != 0 || le_ != g.n_layers ? "a layer split"
         : !batch_gdn_in_place(g.n_embd) ? "a width whose batch GDN does not run in place"
         : !gs_layers_.empty() || ss_->gdn_ord0 != 0 ? "a GDN head split"
-        : loop_dev_ != nullptr || lora_layers_ != 0 || basalt::kernels::ucen_loaded() ? "looped slots, LoRA adapters or a second weight set" : "";
+        : loop_p1_ || loop_arena_ != nullptr || lora_layers_ != 0 || basalt::kernels::ucen_loaded() ? "looped slots, LoRA adapters or a second weight set" : "";
     return why.empty();
 }
 

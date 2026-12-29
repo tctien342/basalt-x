@@ -334,7 +334,7 @@ public:
     /// Allocates this stage's anchor / s0 / s_prev rows, loop scratch and per-pass commit replay rows for its core layers.
     /// Call after init (and set_stage/set_next) and before init_slots, on every stage, with the same back buffer.
     bool set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, int64_t core_le, float* back, std::string& err);
-    /// A lazy loop (`dev` without weights: loop_upload's header_only): set_loop takes no device memory; loop_mem puts the loop's buffers (loop_mem_bytes) over `mem`
+    /// commit_p1 (--exp loop_p1) is lazy: set_loop takes no device memory; loop_mem puts the loop's buffers (loop_mem_bytes) over `mem`
     /// (null: allocated here) before the first looped window, loop_unload drops them and the looped pieces' graphs (between windows).
     bool loop_mem(void* mem, std::string& err);
     uint64_t loop_mem_bytes() const { return loop_bytes_; }

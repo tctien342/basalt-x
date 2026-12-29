@@ -309,18 +309,13 @@ Flow Runtime::dispatch() {
             if (!pe.empty()) { emit_err("%s", pe.c_str()); return Flow::error; }
             prefault_during_idle();
             lora_tick();
-            slot_session(0).kv_room_take();   // (what the tick's loop gave back is the expert cache's again)
             // Nothing parked, but a conversation idle for less than the park's grace becomes parkable on its own:
             // the wait stays open until it ripens, sized to exactly that, instead of the engine blocking on the pipe
             // here - where a conversation that went quiet at the end of a turn, with no further command to wake the
             // check, kept its KV until something else arrived.  A candidate that is ripe and still not taken (both
             // tiers refused it) gives no reason to stay awake: due is 0, and the wait ends.
-            // A lazy loop still loaded does: the tick puts it away when its time is up.
             if (!parking) {
-                if ((park_wait_ms = park_wait_ms_for(next_park_due())) == 0) {
-                    if (!slot_session(0).loop_loaded()) break;
-                    park_wait_ms = 1000;
-                }
+                if ((park_wait_ms = park_wait_ms_for(next_park_due())) == 0) break;
             }
         }
         // with --conversation-idle-seconds the wait wakes now and then, so an abandoned conversation expires on a quiet engine

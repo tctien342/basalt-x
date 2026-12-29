@@ -192,7 +192,6 @@ public:
     // Looped-Qwen4: the engine's seats (slots.cpp)
     bool has_loop() const override { return e_.loop_depth > 1; }
     bool loop_wake(std::string& err) override { return e_.loop_wake(err); }
-    bool loop_loaded() const override { return e_.loop_held() && e_.lora_pool_on_; }   // (the tick is the adapter pool's)
     basalt::model::Result set_loop(bool on) override {
         if (e_.loop_bind(b_, on)) return {};
         // (the loop's device memory could not be taken: a refusal of this request; the engine serves on)

@@ -113,9 +113,8 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     loop_g0_ = g0; loop_ng_ = ng; loop_q0_ = q0; loop_nq_ = nq;
     loop_p1_ = p1;
     loop_bytes_ = std::max<uint64_t>(loop_carve(nullptr), 256);
-    // a lazy loop (the header alone was read, no weights yet): the buffers come with its first use (loop_mem) and go when it idles
-    const bool lazy = dev->base == nullptr;
-    if (!lazy && !loop_mem(nullptr, err)) return false;
+    // commit_p1 is lazy: the buffers come with the loop's first use (loop_mem) and go when it idles; else they are taken now
+    if (!p1 && !loop_mem(nullptr, err)) return false;
     ov_ = LoopOverlap{};
     ov_.on = exp_flag("loop_overlap", 0) != 0;
     ov_.every = std::max(1, (int) exp_flag("loop_overlap_every", 200));
@@ -127,7 +126,7 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     basalt::log::info("basalt verify", "looped windows: %d passes over layers [%lld, %lld); this stage [%lld, %lld) holds %lld GDN and "
                       "%lld QSA core layers, %.1f MiB of loop buffers%s", passes, (long long) core_lb, (long long) core_le,
                       (long long) lb_, (long long) le_, (long long) ng, (long long) nq, (double) loop_bytes_ / 1048576.0,
-                      p1 ? " (taken with the first looped window: commit_p1, passes >= 1 on the real slots)" : lazy ? " (taken with the first looped request)" : "");
+                      p1 ? " (taken with the first looped window: commit_p1, passes >= 1 on the real slots)" : "");
     return true;
 }
 
