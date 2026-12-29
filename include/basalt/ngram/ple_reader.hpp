@@ -100,12 +100,13 @@ public:
     /// `fill_rows` do not. Any thread.
     void drop_rows();
 
-    /// Writes which rows the cache holds and how often each was asked for (row_profile.hpp). Nothing is written, and that is no
-    /// error, while `fill_rows` runs (the file it reads holds more), with no row held, or when no row was asked for since the last time.
+    /// Writes which rows the cache holds, and those `fill_rows` has still to read, with how often each was asked for
+    /// (row_profile.hpp). Nothing is written, and that is no error, with no row, when none was asked for since the last time, or
+    /// while `fill_rows` still reads its list.
     bool save_rows(const std::string& path, std::string& err);
     /// Begins to read the rows such a file names into the cache, the most used first, on a thread of its own; returns at once.
-    /// They take free places only. Between two batches of reads it waits while a reader has rows to read (platform::urgent_readers)
-    /// or `busy` (called on that thread) says so. A file that is missing, damaged or another table's is one line in the log.
+    /// They take free places only. It reads only while no reply runs (no rows were asked for in the last 2 s) and `busy` (called on
+    /// that thread) does not say otherwise: beside a reply it cost 7 % of the writing speed. A file that is missing, damaged or another table's is one line in the log.
     void fill_rows(const std::string& path, std::function<bool()> busy);
     /// Ends that reading and waits for its thread: `busy` is not called after it.
     void end_fill();

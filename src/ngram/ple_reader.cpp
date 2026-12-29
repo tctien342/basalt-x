@@ -108,6 +108,10 @@ struct RowCache {
     }
     const uint8_t* find(uint32_t row) { return touch(row, nullptr); }
     void insert(uint32_t row, const uint8_t* bytes) { touch(row, bytes); }
+    bool holds(uint32_t row) {
+        const Entry* const first = set_of(row);
+        return std::any_of(first, first + WAYS, [&](const Entry& e) { return e.row == row; });
+    }
     /// A row an earlier run had: it takes a free place only, as the set's first to go. One that is here already adds its old uses.
     void bring_back(const RowUse& r, const uint8_t* bytes) {
         Entry* const first = set_of(r.row);
@@ -273,20 +277,39 @@ struct PleReader::Impl {
     std::string path;
     std::thread filler;
     std::atomic<bool> fill_stop{false};
-    std::atomic<bool> filling{false};
+    std::atomic<bool> listing{false};     // the list is still being read
+    std::mutex fill_mu;                   // one batch of the filler, or a whole `save_rows`; taken before `mu`
+    std::vector<RowUse> coming;           // the list, of which `came` rows are read
+    size_t came = 0;
     uint64_t saved_requests = 0;          // `save_rows`: the rows asked for when it last wrote
+
+    /// No reply runs: none has asked for rows for a while (every window and every part of a prompt does), and no reads are out.
+    bool quiet() {
+        constexpr double kQuietUs = 2e6;
+        if (platform::urgent_readers.load(std::memory_order_acquire) > 0) return false;
+        std::lock_guard<std::mutex> lk(mu);
+        return now_us() - last_issue_us > kQuietUs;
+    }
 
     RowTable table() const { return {file.size(), table_offset, n_rows, row_bytes}; }
 
     void fill(const std::string& from, const std::function<bool()>& busy) {
-        constexpr uint32_t kReads = 32;       // together: what a window's reads can find ahead of them, some 0.3 ms
-        std::vector<RowUse> rows;
+        constexpr uint32_t kReads = 32;       // together: what a new request's reads can find ahead of them, some 0.3 ms
         std::string why;
-        if (!read_row_profile(from, table(), rows, why)) {
-            log::info("basalt", "n-gram rows: no list of an earlier run in %s: %s", from.c_str(), why.c_str());
-            return;
+        {
+            std::vector<RowUse> list;
+            const bool read = read_row_profile(from, table(), list, why);
+            order_rows(list);
+            std::lock_guard<std::mutex> f(fill_mu);
+            coming = std::move(list);
+            came = 0;
+            listing = false;
+            if (!read) {
+                log::info("basalt", "n-gram rows: no list of an earlier run in %s: %s", from.c_str(), why.c_str());
+                return;
+            }
         }
-        order_rows(rows);
+        const std::vector<RowUse>& rows = coming;   // (only this thread changes it)
         const double t0 = now_us();
         const std::unique_ptr<uint8_t, void (*)(void*)> buf((uint8_t*) DirectFile::alloc_aligned((size_t) kReads * ROW_READ_MAX), [](void* p) { DirectFile::free_aligned(p); });
         DirectFile in;
@@ -296,10 +319,10 @@ struct PleReader::Impl {
         double waited = 0;
         for (size_t at = 0; ok && at < rows.size();) {
             const double w0 = now_us();
-            while (!fill_stop && (platform::urgent_readers.load(std::memory_order_acquire) > 0 || (busy && busy())))
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            while (!fill_stop && (!quiet() || (busy && busy()))) std::this_thread::sleep_for(std::chrono::milliseconds(5));
             waited += now_us() - w0;
             if (fill_stop) return;
+            std::lock_guard<std::mutex> f(fill_mu);
             RowRead reads[kReads];
             platform::ReadRequest reqs[kReads];
             uint32_t n = 0;
@@ -326,9 +349,10 @@ struct PleReader::Impl {
                     }
                 }
             }
+            if (ok) came = at;
         }
         if (!ok) log::warn("basalt", "n-gram rows: reading those of an earlier run ended: %s", why.c_str());
-        else log::info("basalt", "n-gram rows: %zu of an earlier run are back after %.1f s (%.0f MiB read; %.1f s of it given way to other reads)", rows.size(),
+        else log::info("basalt", "n-gram rows: %zu of an earlier run are back after %.1f s (%.0f MiB read; %.1f s of it waiting for replies and other reads to end)", rows.size(),
                        (now_us() - t0) / 1e6, (double) bytes / 1048576.0, waited / 1e6);
     }
 
@@ -970,14 +994,14 @@ void PleReader::fill_rows(const std::string& path, std::function<bool()> busy) {
     if (m.ram_mode || !m.file.is_open() || m.cache.sets == 0) return;
     end_fill();
     m.fill_stop = false;
-    m.filling = true;
+    m.listing = true;
     try {
         m.filler = std::thread([&m, path, busy = std::move(busy)] {
             try { m.fill(path, busy); } catch (const std::exception& e) { log::warn("basalt", "n-gram rows: reading those of an earlier run ended: %s", e.what()); }
-            m.filling = false;
+            m.listing = false;
         });
     } catch (const std::exception& e) {
-        m.filling = false;
+        m.listing = false;
         log::warn("basalt", "n-gram rows: those of an earlier run are not read: %s", e.what());
     }
 }
@@ -989,7 +1013,8 @@ void PleReader::end_fill() {
 
 bool PleReader::save_rows(const std::string& path, std::string& err) {
     Impl& m = *impl_;
-    if (m.ram_mode || m.filling) return true;
+    if (m.ram_mode || m.listing) return true;
+    std::lock_guard<std::mutex> f(m.fill_mu);
     constexpr uint64_t kSets = 4096;   // under one lock: lookups wait for no more
     std::vector<RowUse> rows;
     uint64_t asked = 0;
@@ -1003,6 +1028,11 @@ bool PleReader::save_rows(const std::string& path, std::string& err) {
         if (s >= m.cache.sets) break;
         for (uint64_t i = s * WAYS, end = std::min(s + kSets, m.cache.sets) * WAYS; i < end; ++i)
             if (const RowCache::Entry& e = m.cache.index[i]; e.row != EMPTY) rows.push_back({e.row, m.cache.uses[e.slot]});
+    }
+    for (size_t at = m.came; !m.fill_stop && at < m.coming.size(); at += kSets) {   // those still to come stay in the list
+        std::lock_guard<std::mutex> lk(m.mu);
+        for (size_t i = at; i < std::min(at + kSets, m.coming.size()); ++i)
+            if (!m.cache.holds(m.coming[i].row)) rows.push_back(m.coming[i]);
     }
     if (rows.empty()) return true;
     if (!write_row_profile(path, m.table(), rows, err)) return false;

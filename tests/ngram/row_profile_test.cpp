@@ -148,7 +148,7 @@ void restart(const std::string& dir) {
         ask(r, old, "after the restart");
         CHECK(r.counts().ssd == 0, "%llu rows were read again", (unsigned long long) r.counts().ssd);
     }
-    {   // a reply's reads and the owner's word go first; the list stays as it is meanwhile; a reset ends it
+    {   // replies and the owner's word go first; a save meanwhile keeps the rows still to come; a reset ends it
         ng::PleReader r;
         open(r, 65536);
         std::atomic<bool> busy{true};
@@ -157,9 +157,15 @@ void restart(const std::string& dir) {
         CHECK(!comes_to(r, held, 100) && r.cache_size() == 0, "rows came while a reply's were read");
         basalt::platform::urgent_readers.fetch_sub(1);
         CHECK(!comes_to(r, held, 100) && r.cache_size() == 0, "rows came while the copies were read");
-        const auto size = std::filesystem::file_size(list);
-        ask(r, {1, 2, 3}, "beside it");
-        CHECK(r.save_rows(list, err) && std::filesystem::file_size(list) == size, "a list half read was written over");
+        busy = false;
+        for (int i = 0; i < 10; ++i) {
+            ask(r, {1, 2, old[9]}, "beside it");   // old[9] is one of those to come: not twice in the list
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        CHECK(r.cache_size() == 3, "%llu rows came while a reply ran", (unsigned long long) r.cache_size() - 3);
+        CHECK(r.save_rows(list + ".new", err) && ng::read_row_profile(list + ".new", {bytes, kHeader, kRows, kRowBytes}, v, err), "saved in between: %s", err.c_str());
+        CHECK(v.size() == held + 3 - std::count_if(old.begin(), old.end(), [](uint32_t x) { return x == 1 || x == 2; }) - 1, "%zu rows were saved of %llu to come and 3 held", v.size(), (unsigned long long) held);
+        busy = true;
         r.drop_rows();
         busy = false;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -178,7 +184,8 @@ void restart(const std::string& dir) {
         CHECK(r.save_rows(list + ".new", err) && ng::read_row_profile(list + ".new", {bytes, kHeader, kRows, kRowBytes}, v, err), "the new rows: %s", err.c_str());
         for (const auto& x : v) kept.push_back(x.row);
         r.fill_rows(list, nullptr);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));   // (a reply counts as running for 2 s)
+        r.end_fill();
         const uint64_t before = r.counts().ssd;
         ask(r, kept, "the new rows again");
         CHECK(r.counts().ssd == before, "%llu new rows were thrown out", (unsigned long long) (r.counts().ssd - before));
