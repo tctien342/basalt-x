@@ -1,4 +1,5 @@
 /** One own tool, in the order one thinks of it: what it does, what the model fills in, the code, a try, and who has it. A new one begins with the question what it should do. */
+import { AsyncField } from "./AsyncField"
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { flushSync } from "react-dom"
 import { Link, useLocation, useNavigate } from "react-router"
@@ -271,6 +272,7 @@ function Code({ draft, set, said, system, follow, away }: Part & { system: Syste
       {said("code") ? <p role="alert" className="mt-1.5 text-sm text-err">{said("code")}</p> : null}
       <p className="mt-2 mb-3 text-sm text-pretty text-fg-3">{HOW} {FINDS[draft.kind]}</p>
       <EnvField className="mb-3" value={draft.env} onChange={(env) => set({ env })} />
+      <AsyncField className="mb-3" on={draft.async} set={(on) => set({ async: on })} />
       <div className="flex flex-col gap-1">
         <SharedField draft={draft} set={set} />
         <LimitFields draft={draft} set={set} said={said} />

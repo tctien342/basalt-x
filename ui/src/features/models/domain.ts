@@ -117,6 +117,8 @@ export interface Skill {
   timeout_s?: number | null
   memory_mib?: number | null
   cpus?: number | null
+  /** A slow command becomes a job (features/tools/domain.ts, ASYNC). */
+  async?: boolean
   files?: { path: string; size: number }[]
   pack?: string
   bytes?: number

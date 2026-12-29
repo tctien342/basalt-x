@@ -67,7 +67,7 @@ _LOCKED = re.compile(r"\bEROFS\b|Read-only file system", re.I)
 def setting_errors(doc: dict) -> dict:
     """What is wrong with `run` and the limits of a skill, by field."""
     why = tool_env.pick_error(doc.get("env") or [])
-    return {**({} if doc.get("run") in RUNS else {"run": ", ".join(RUNS)}), **_limit_errors(doc), **({"env": why} if why else {})}
+    return {**({} if isinstance(doc.get("async", False), bool) else {"async": "true or false"}), **({} if doc.get("run") in RUNS else {"run": ", ".join(RUNS)}), **_limit_errors(doc), **({"env": why} if why else {})}
 
 
 def here(text: str) -> str:

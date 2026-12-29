@@ -13,6 +13,7 @@ import uuid
 
 from serve import mini_batch
 from serve.tool_calls import Event
+from serve.uploads import AFTER
 
 KEPT = 20_000               # calls, the newest
 _HEAD = re.compile(r"\*\*(?:🧮 Tools|🐍 Python|📚 Knowledge)\*\* ·[^\n]* · ([0-9a-f]{12}) *\n")
@@ -95,15 +96,15 @@ def told(run, line: Waiting, what: str, shown: bool, quiet: float):
             yield "ping", None
 
 
-def keep(runs, shown: str, body: str | None, results: list, held: str | None = None) -> str:
+def keep(runs, shown: str, body: str | None, results: list, held: str | None = None, told: str = "") -> str:
     """The record `shown` with an id under which the call (its arguments as JSON text) and its results are kept; as it was when they cannot be. `held`: the reply's text from the record
-    before (or its start) to where the thinking goes on after the result, control tokens and all."""
+    before (or its start) to where the thinking goes on after the result, control tokens and all. `told`: what the system said behind the result."""
     try:
         args = json.loads(body or "")
         head, rest = shown.lstrip("\n").split("\n", 1)
         ident = uuid.uuid4().hex[:12]
         shown = shown[:len(shown) - len(shown.lstrip("\n"))] + f"{head.rstrip()} · {ident}{head[len(head.rstrip()):]}\n{rest}"
-        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **({"whole": held} if held else {})})
+        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **({"whole": held} if held else {}), **({"told": told} if told else {})})
     except Exception as exc:                    # noqa: BLE001 - the reply goes on without it
         print(f"[server] a private call is not kept: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
     return shown
@@ -163,7 +164,7 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False) -> 
             continue
         for before, call in parts:
             out += [{"role": "assistant", "content": "", "reasoning_content": _RECORD.sub(_RAN, before), "tool_calls": [{"function": {"name": mini_batch.TOOL_NAME, "arguments": call["args"]}}]},
-                    {"role": "tool", "content": call["result"]}]
+                    {"role": "tool", "content": call["result"], **({AFTER: [call["told"]]} if call.get("told") else {})}]
         if not parts or goes_on:
             out.append({**m, "reasoning_content": _RECORD.sub(_RAN, rest)})
     return out

@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import collections
 import contextlib
+import copy
 import json
 import keyword
 import math
@@ -21,11 +22,11 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve import file_store, image_view, magic_call, mini_batch, private_calls, scratch, thinking_modes, tool_env, workspace
+from serve import file_store, image_view, magic_call, mini_batch, private_calls, scratch, thinking_modes, tool_env, tool_jobs, workspace
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
 from serve.sandbox import USER as JAILED
-from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, jailed, scripted
+from serve.tool_prompt import JOB, ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, jailed, scripted
 from serve.tool_runner import RESULT_MAX, TALK_MAX, USER, run_tool
 from serve.train.store import Invalid
 
@@ -67,7 +68,7 @@ ASKED = """Another language model asks you for advice in the middle of its work.
 Answer the question first, then the reasons, in at most 300 words of plain text, in the language of the question. Say what you are not sure of."""
 SHARED = ("none", "read", "write")          # what a tool may do with the state that all tools share
 STATE_MIB, STATE_MOST, STATE_SHOWN = 10, 20, 16 << 10       # what a state may hold, unless the tool says another amount; the most; a longer value is shown alone
-KEEPS = {"shared": "none", "state_mib": STATE_MIB, "env": []}      # `env`: the variables it gets (serve/tool_env.py)
+KEEPS = {"shared": "none", "state_mib": STATE_MIB, "env": [], "async": False}      # `env`: the variables it gets (serve/tool_env.py); `async`: a slow call becomes a job (serve/tool_jobs.py)
 ALL = "shared"                              # the name of that state where a tool's is asked for
 WRITABLE = ("label", "about", "kind", "enabled", "default", "description", "params", "code", *LIMITS, *KEEPS)
 SHOWN_ONLY = ("name", "available", "why", "aliases", "leaves", "rev", "updated", "last", "state")
@@ -153,7 +154,7 @@ def _limit_errors(doc: dict) -> dict:
 
 def _keep_errors(doc: dict) -> dict:
     return {**{**({} if doc["shared"] in SHARED else {"shared": " or ".join(SHARED)}),
-            **({} if _is(doc["state_mib"], "integer") and 1 <= doc["state_mib"] <= STATE_MOST else {"state_mib": f"a whole number from 1 to {STATE_MOST}"})}, **({"env": why} if (why := tool_env.pick_error(doc["env"])) else {})}
+            **({} if _is(doc["state_mib"], "integer") and 1 <= doc["state_mib"] <= STATE_MOST else {"state_mib": f"a whole number from 1 to {STATE_MOST}"})}, **({"env": why} if (why := tool_env.pick_error(doc["env"])) else {}), **({} if isinstance(doc["async"], bool) else {"async": "true or false"})}
 
 
 def _heads(kept: dict | None) -> dict | None:
@@ -231,6 +232,7 @@ class Tools:
         self.sees = lambda: False                             # whether the model takes pictures
         self.scripts = magic_call.Runs(path.removesuffix(".tools.sqlite") + ".scripts.sqlite" if path else None)
         self.calls = magic_call.Runs(path.removesuffix(".tools.sqlite") + ".calls.sqlite" if path else None, most=private_calls.KEPT)
+        self.jobs = tool_jobs.Board()
         self.jails: dict[tuple, object] = {}          # (the server's jail, memory, cpus) -> it with these limits
         if path and os.path.exists(path):
             try:
@@ -652,9 +654,19 @@ class Session:
         self.terminal = False                   # the client is an agent in a terminal (workspace.in_terminal)
         self.agent = False                      # the client brings tools of its own
         self.skills = None                      # the reply's serve.skills.SkillSession
+        self.jobs = None                        # the conversation's serve.tool_jobs.Jobs; None: every call is waited for
 
     def start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
         """(the work, until when it is waited for, what to say when it fails, and when it is late). ValueError: the call is not right."""
+        if tool == JOB:
+            if self.jobs is None:
+                raise ValueError("no job is open")
+            return self.jobs.ask(args, stop)
+        if self.jobs is not None and (self.skills is not None and self.skills.slow(args) if tool == mini_batch.RUN_SKILL else self.own[tool].get("async")):
+            return self.jobs.call(tool, args, lambda ends: self._start(tool, args, deadline, ends), stop)
+        return self._start(tool, args, deadline, stop)
+
+    def _start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
         if tool == thinking_modes.TOOL:
             if self.thinking is None:
                 raise ValueError("not in this reply: go on as you are")
@@ -744,11 +756,13 @@ class Session:
 
     def around(self, client: list[dict] | None, text, skills, cancel=None) -> magic_call.Around:
         """What a script of `magic_call` reaches in this reply. `text`: the reply's user text, for the items that read it."""
+        inside = copy.copy(self)
+        inside.jobs = None              # a script needs the result itself
         def rows(items):
             done = []
             for i in range(0, len(items), mini_batch.MAX_ITEMS):
                 calls = [{**item, "id": f"c{n}"} for n, item in enumerate(items[i:i + mini_batch.MAX_ITEMS])]
-                got = yield from mini_batch.running(json.dumps({"calls": calls}), text, 1, skills=skills, tools=self, cancel=cancel)
+                got = yield from mini_batch.running(json.dumps({"calls": calls}), text, 1, skills=skills, tools=inside, cancel=cancel)
                 done += got if len(got) == len(calls) else [got[0]] * len(calls)
             return [{k: v for k, v in row.items() if k != "id" and k not in mini_batch._HIDDEN} for row in done]
         own = scripted(ToolSet(self.off, tuple(self.own.values())), skills is not None)
@@ -831,6 +845,8 @@ class Session:
 
     def ran(self, rows: list[tuple]) -> None:
         for tool, args, row, ms in rows:
+            if tool == JOB or row.get("status") == "running" and "job" in row:        # a job is noted when its result is told
+                continue
             given = args.get("args") if tool in self.own and isinstance(args.get("args"), dict) else args
             said = row["result"] if "result" in row else row.get("stdout") or mini_batch._line(row)
             self.tools.note(tool, self.alias, given, "error" not in row, ms, said, row.get("error"))

@@ -42,8 +42,9 @@ def _turn(role: str, text: str, called=()) -> bytes:
     return f"{role}\0{''.join(_PICTURE.sub('', text).split())}\0{' '.join(called)}\1".encode("utf-8", "replace")
 
 
-def _digests(messages: list) -> tuple[object, list[str]]:
-    """(the running digest of all of it, one digest behind each turn of the assistant, the last first). System texts and results of tools are left out."""
+def _digests(messages: list, ends: list | None = None) -> tuple[object, list[str]]:
+    """(the running digest of all of it, one digest behind each turn of the assistant, the last first). System texts and results of tools are left out.
+    `ends` gets the index of the last message of each such turn, the first first."""
     now, after, i = hashlib.sha256(), [], 0
     while i < len(messages):
         role = messages[i].get("role") if isinstance(messages[i], dict) else None
@@ -55,6 +56,8 @@ def _digests(messages: list) -> tuple[object, list[str]]:
                 i += 1
             now.update(_turn(role, text, called))
             after.append(now.hexdigest())
+            if ends is not None:
+                ends.append(i - 1)
             continue
         if role == "user":
             now.update(_turn(role, _TAGGED.sub("", _text(messages[i]))))
@@ -97,6 +100,11 @@ class Place:
                 if self.session:
                     self.store.note(keys[0], self.ident)
             return self.ident
+
+    def known(self) -> str | None:
+        """The folder it has already; None: none yet."""
+        with self.lock:
+            return self.ident or self.store.at([f"id:{self.session}"] if self.session else _digests(self.messages)[1])
 
     @contextlib.contextmanager
     def using(self, user: str, stop=None):
@@ -185,15 +193,17 @@ class Scratch:
         at = os.statvfs(self.root)
         return at.f_bavail * at.f_frsize
 
+    def at(self, keys: list[str]) -> str | None:
+        """The folder that the first known one of `keys` names."""
+        with self.lock:
+            return next((self.keys[key] for key in keys if key in self.keys), None)
+
     def of(self, keys: list[str]) -> str:
         """The folder that the first known one of `keys` names, or a new one."""
         self.clean()
         with self.lock:
-            for key in keys:
-                if key in self.keys:
-                    if self.keys[key] is not None:
-                        return self.keys[key]
-                    break
+            if ident := self.at(keys):
+                return ident
             ident = secrets.token_hex(12)
             self.folders[ident] = {"at": self.clock(), "busy": 0, "bytes": 0}
             return ident

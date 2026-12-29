@@ -14,7 +14,7 @@ from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_prompt, uploads, workspace
+from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_jobs, tool_prompt, uploads, workspace
 from serve import skills as skills_mod
 from serve.frontend import (AFTER, EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
@@ -883,6 +883,11 @@ class ServicePrompt:
         got = {"mini_python": python and "internal_python" not in chosen.off, "mini_notes": notes, "mini_search": notes and self.notes_searched(), "mini_tools": chosen}
         if skills and (runs := self.alias_skill_runs()):
             chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, {"name": mini_batch.RUN_SKILL, "skills": [e["name"] for e in runs], "kinds": sorted({e.get("run") or "" for e in runs})}))
+        else:
+            runs = []
+        slow = [t["name"] for t in chosen.own if t.get("async")] + [f"{mini_batch.RUN_SKILL} with {e['name']}" for e in runs if e.get("async")]
+        if slow and self.dialect.late_system and self.dialect.system_turn:
+            chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, {"name": tool_prompt.JOB, "of": slow}))
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
 
@@ -1014,6 +1019,8 @@ class ServicePrompt:
         place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm else None
         if not warm:
             self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)
+        if place is not None:
+            messages = self.system_tools.jobs.told(place, messages)
         messages, files = workspace.seen(messages, tmp.given if tmp is not None else {})
         messages, sent_files = uploads.named(messages, lambda: place is not None and self._runs_in_tmp(mini == "python"))
         if place is not None:
@@ -1067,7 +1074,7 @@ class ServicePrompt:
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
-        messages = private_calls.restored(messages, self.system_tools.calls, bool(batch), self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False)
+        messages = private_calls.restored(tool_jobs.restored(messages, self.system_tools.calls), self.system_tools.calls, bool(batch), self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False)
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
                                    max_thinking=max_thinking, report=prepared)

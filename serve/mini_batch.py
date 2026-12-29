@@ -901,6 +901,10 @@ class Turns(NamedTuple):
         """With a sentence of the server behind the result, not in it, where ServicePrompt._told puts one. For a template of `<tool_response>` blocks."""
         return self._replace(close=self.close.replace("</tool_response>", f"</tool_response>\n{text}", 1)) if text else self
 
+    def system(self, turn: str) -> "Turns":
+        """With a system turn (Dialect.system_turn) before the assistant's new one."""
+        return self._replace(close=self.close.replace("<|im_start|>assistant", turn + "<|im_start|>assistant", 1))
+
 
 # Qwen4's encoder (serve/models/qwen4_encoding.py): an assistant turn ends `<|im_end|>\n`, a tool turn is
 # `<|im_start|>tool\n` + content + `\n<|im_end|>\n`, and the next reply opens `<|im_start|>assistant\n<think>`.

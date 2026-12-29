@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import inspect
+import sys
 import threading
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, thinking_templates, workspace
+from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, thinking_templates, tool_jobs, tool_prompt, workspace
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -210,14 +211,19 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         stop_list = stop_strings(sampling)
         stops = StopMatcher(stop_list) if stop_list else None
 
+        jobs = None                                     # serve/tool_jobs.py: calls that go on beside the reply
+        if mini_tools is not None and tool_prompt.JOB in mini_tools.names and mini_tools.place is not None and not mini_tools.fixed and stops is None and lp_channels is None:
+            jobs = mini_tools.jobs = tool_jobs.Jobs(self.system_tools.jobs, mini_tools.place).came_back()
+        to_client = False                               # a call of the client's tools went out: the reply ends with it
         said, gap = "", False                           # the answer's last characters out; a batch ran after them
 
         def apart(evs):
             """Answer text that resumes after a private batch is set apart from the answer text before it (a paragraph,
             mini_batch.resume_gap) in the client's stream only: the model's ids stay as it wrote them."""
-            nonlocal said, gap
+            nonlocal said, gap, to_client
             out = []
             for ev in evs:
+                to_client = to_client or ev.kind in ("tool_start", "tool_call")
                 if ev.kind == "content" and ev.text:
                     if gap:
                         ev, gap = Event("content", mini_batch.resume_gap(said, ev.text) + ev.text), False
@@ -885,6 +891,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             final = batches == most_calls + 1 or closed_by_server or not thinking
                             left = max(most_calls - batches, 0)
                             shown, emb_new = [], None
+                            news = jobs.news() if jobs is not None else None
+                            plain, turns = turns, turns.system(self.dialect.system_turn.format(news[1])) if news else turns
                             if new := [p for row in results for p in row.get("images", ())]:
                                 try:
                                     emb_new, shown = self.more_pictures(pictures, new)
@@ -906,6 +914,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if emb_new is not None:
                                 Path(emb_new).unlink(missing_ok=True)
                             if not fits:
+                                if news:
+                                    jobs.back(news[0])
+                                news, turns = None, plain
                                 results = [{"error": "the results do not fit in the room the context has left"}]
                                 extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
                                                           self.dialect.reasoning_close, most=most_calls)
@@ -931,7 +942,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                   f"tokens, called in the {'thinking' if reasoning else 'answer'}", flush=True)
                             if live is not None:
                                 live.state = "answering" if final else "thinking"
-                            rows, record = mini_batch.shown(results), ""
+                            rows, record = mini_batch.shown(results) + ([j.shown() for j in news[0]] if news else []), ""
+                            if news:
+                                mini_tools.ran([(j.tool, j.args, j.row(), j.seconds * 1000) for j in news[0]])
                             if thinking and rows:       # a client that asked for no thinking is shown none
                                 record = mini_batch.notice(rows, left, most_calls)
                                 if batches <= most_calls:
@@ -939,9 +952,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     # a picture's tokens are no text, and answer text before the call stands in the client's message
                                     whole = self.tok.decode(prompt[reply_at if told_to is None else told_to:goes_on]) if self.dialect.whole_calls and not final and not shown and not said else None
                                     told_to = goes_on
-                                    record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results, whole)
+                                    record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results, whole, news[1] if news else "")
                                 yield "event", Event("reasoning", wait.over() + record)
-                            self.monitor.stepped(step, rows, record)
+                            self.monitor.stepped(step, rows[:len(rows) - len(news[0])] if news else rows, record)
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0
@@ -1069,9 +1082,54 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                         closed_early, force, budget = True, None, None
                                     parser_done, finish = False, "length"
                                     continue
-                            break
+                            if jobs is None or not jobs.open():
+                                break
                         if not (wrap or opens or ended_thinking or resumed or steered or quoted) or cancel.is_set():
-                            break
+                            if finish != "stop" or jobs is None or not jobs.open() or to_client or cancel.is_set():
+                                break
+                            # The reply is over but its jobs are not: the client sees that they run, then the model reads the results in a system turn and writes on.
+                            for ev in [*(deferred_evs if parser_done else cut(parser.finish())), *apart(hold.release())]:
+                                if ev.kind != "mini_batch":
+                                    yield "event", ev
+                            parser_done, deferred_evs = True, []
+                            if to_client:
+                                break
+                            calls = [{"tool": j.tool, **j.args} for j in jobs.open()]
+                            with self.at_tool(st, calls), self.monitor.step(calls) as step:
+                                yield from tool_jobs.waiting(jobs, cancel)
+                            if cancel.is_set() or (news := jobs.news()) is None:
+                                break
+                            final = closed_by_server or not thinking
+                            turns = self.dialect.mini_turns
+                            opens_next = turns.close[turns.close.index("<|im_start|>"):] + (turns.answer if final else "")
+                            held = prompt + seg
+                            extra = self.tok.encode(IM_END + "\n" + self.dialect.system_turn.format(news[1]) + opens_next, parse_special=True)
+                            limit = self._limit_in_context(max_new, n, len(held) + len(extra))
+                            if limit - n < max(1, min(max_new - n, ANSWER_RESERVE_MIN)):
+                                jobs.back(news[0])      # the next request tells of them
+                                break
+                            n -= 1                      # the end token is not part of the reply
+                            rows = [j.shown() for j in news[0]]
+                            mini_tools.ran([(j.tool, j.args, j.row(), j.seconds * 1000) for j in news[0]])
+                            record = mini_batch.notice(rows) if thinking else ""
+                            tool_jobs.keep(self.system_tools.calls, news[0], news[1], record)
+                            if record:
+                                yield "event", Event("reasoning", record)
+                            self.monitor.stepped(step, rows, record)
+                            print(f"[server] {len(rows)} jobs over: {len(extra)} result tokens, the reply goes on", flush=True)
+                            reply_at = len(prompt) if reply_at is None else reply_at
+                            max_new, prompt = limit, held + extra
+                            told_to = len(prompt)
+                            sampling = {k: v for k, v in {**(sampling or {}), REPLY_KEY: reply_at}.items() if k != GPROMPT_KEY}
+                            parser.reopen_answer() if final else parser.reopen_thinking()
+                            parser.mini_ok = True
+                            if steer is not None:
+                                steer.close() if final else steer.reopened()
+                            if live is not None:
+                                live.state = "answering" if final else "thinking"
+                            detok, tail, said, gap, closed_early = Detokenizer(self.tok, self.marks), "", "", False, False
+                            parser_done, finish = False, "length"
+                            continue
                         # budget reached or turn ended in thinking: close it and continue; the next prompt extends this
                         # one, so the engine keeps its prefix
                         forced_here = bool(force) and (ended_thinking or wrap)
@@ -1196,6 +1254,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             f"{reused}/{total}" for reused, total, _ in mini_cache), flush=True)
                     self.monitor.note_timings(timings)
         finally:
+            if jobs is not None:                    # stopped, or the client left: its jobs too. Else the next request is told of them
+                jobs.left(cancel.is_set() or sys.exc_info()[0] is not None)
             if emb:
                 Path(emb).unlink(missing_ok=True)
         yield from rejected

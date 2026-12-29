@@ -1,5 +1,5 @@
 /** An own skill as the studio edits and sends it, and what is wrong with it (the server's rules: `serve/skills.py`). No React here. */
-import { KINDS, LIMITS, type Kind } from "@/features/tools/domain"
+import { ASYNC, KINDS, LIMITS, type Kind } from "@/features/tools/domain"
 import { diffLines, type Line } from "@/features/script/domain"
 import type { AliasRow, Skill } from "./domain"
 
@@ -7,7 +7,7 @@ export type RunKind = "none" | Kind
 export const RUN_LIMITS = ["timeout_s", "memory_mib", "cpus"] as const
 export type RunLimit = (typeof RUN_LIMITS)[number]
 export interface SkillFile { path: string; text: string }
-export interface SkillDraft { name: string; description: string; /** SKILL.md without its frontmatter. */ body: string; files: SkillFile[]; run: RunKind; /** The variables its commands get, by name. */ env: string[]; /** As typed; empty: none. */ limits: Record<RunLimit, string> }
+export interface SkillDraft { name: string; description: string; /** SKILL.md without its frontmatter. */ body: string; files: SkillFile[]; run: RunKind; /** The variables its commands get, by name. */ env: string[]; async: boolean; /** As typed; empty: none. */ limits: Record<RunLimit, string> }
 /** An own skill read alone: with its texts. */
 export type OwnSkill = Skill & { body: string; texts: Record<string, string>; rev: number; env?: string[] }
 export interface SkillTried { ok: boolean; exit: number | null; output: string; errors: string; error: string | null; ms: number; cut: number; /** What the server says of the run, such as where it can write. */ note?: string }
@@ -49,20 +49,20 @@ export function template(taken: readonly string[]): SkillDraft {
   for (let n = 2; taken.includes(name); n++) name = `text-stats-${n}`
   return {
     name, description: "Use when the user asks how long a text is: counts its words, lines and characters.", body: BODY, files: [{ path: "scripts/stats.py", text: SCRIPT }],
-    run: "sandbox", env: [], limits: { timeout_s: "", memory_mib: "", cpus: "" },
+    run: "sandbox", env: [], async: false, limits: { timeout_s: "", memory_mib: "", cpus: "" },
   }
 }
 
 export const draftOf = (s: OwnSkill): SkillDraft => ({
   name: s.name ?? s.id, description: s.description ?? "", body: s.body,
   files: Object.keys(s.texts).sort().map((path) => ({ path, text: s.texts[path] })),
-  run: s.run ?? "none", env: s.env ?? [], limits: { timeout_s: String(s.timeout_s ?? ""), memory_mib: String(s.memory_mib ?? ""), cpus: String(s.cpus ?? "") },
+  run: s.run ?? "none", env: s.env ?? [], async: s.async ?? false, limits: { timeout_s: String(s.timeout_s ?? ""), memory_mib: String(s.memory_mib ?? ""), cpus: String(s.cpus ?? "") },
 })
 
 /** A number as typed; a text that is none stays one, for the server to refuse. */
 const limit = (text: string): number | string | null => (!text.trim() ? null : Number.isFinite(Number(text)) ? Number(text) : text)
 /** The run's part of what is sent, the same for a save and a try. */
-export const settingsOf = (d: SkillDraft) => ({ run: d.run, env: d.env, timeout_s: limit(d.limits.timeout_s), memory_mib: limit(d.limits.memory_mib), cpus: limit(d.limits.cpus) })
+export const settingsOf = (d: SkillDraft) => ({ run: d.run, env: d.env, async: d.async, timeout_s: limit(d.limits.timeout_s), memory_mib: limit(d.limits.memory_mib), cpus: limit(d.limits.cpus) })
 /** What a save sends: all of the skill. */
 export const bodyOf = (d: SkillDraft) => ({
   name: d.name.trim(), description: d.description.trim(), body: d.body,
@@ -119,7 +119,7 @@ export const limitsOf = (d: SkillDraft): string => RUN_LIMITS.filter((k) => d.li
 /** What is different, field by field and file by file. */
 export function differences(from: SkillDraft, to: SkillDraft): { label: string; lines: Line[] }[] {
   const paths = [...new Set([...from.files, ...to.files].map((f) => f.path))].sort()
-  const of = (d: SkillDraft): [string, string][] => [["Name", d.name.trim()], ["Description", d.description.trim()], ["Running", RUN_NAMES[d.run]], ["Limits", limitsOf(d)], ["Variables", d.env.join(", ") || "none"], ...[MD, ...paths].map((p): [string, string] => [p, textOf(d, p) ?? ""])]
+  const of = (d: SkillDraft): [string, string][] => [["Name", d.name.trim()], ["Description", d.description.trim()], ["Running", RUN_NAMES[d.run]], ["Limits", limitsOf(d)], [ASYNC.name, d.async ? "on" : "off"], ["Variables", d.env.join(", ") || "none"], ...[MD, ...paths].map((p): [string, string] => [p, textOf(d, p) ?? ""])]
   const b = of(to)
   return of(from).flatMap(([label, was], i) => { const now = b[i][1]; return was === now ? [] : [{ label, lines: diffLines(was, now).filter((l) => !(l.mark === "-" && !was) && !(l.mark === "+" && !now)) }] })
 }

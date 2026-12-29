@@ -70,7 +70,7 @@ OWN_NOTICE = "the owner's own skill: apply it as guidance for the task"
 OWN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MAX_PATH = 200
 NEW = "new"                          # the page's address of a skill that is being made: no skill has it
-OWN_FIELDS = ("name", "description", "body", "files", "run", "env", *skill_run.LIMITS)
+OWN_FIELDS = ("name", "description", "body", "files", "run", "env", "async", *skill_run.LIMITS)
 
 
 class Refused(ValueError):
@@ -615,7 +615,7 @@ class SkillsLibrary:
         entry = {"id": ident, "name": doc["name"], "description": doc["description"], "source": {"own": True}, "files": files,
                  "added": old["added"] if old else now, "updated": now, "rev": old["rev"] + 1 if old else 1, "status": "stored",
                  "pack": "", "bytes": sum(f["size"] for f in files), "skill_md_bytes": len(strip_frontmatter(texts["SKILL.md"]).encode("utf-8")),
-                 "sub_skills": _sub_skills(texts), "run": doc["run"], "env": doc.get("env") or [], **{k: doc.get(k) for k in skill_run.LIMITS}}
+                 "sub_skills": _sub_skills(texts), "run": doc["run"], "env": doc.get("env") or [], "async": bool(doc.get("async")), **{k: doc.get(k) for k in skill_run.LIMITS}}
         self.root.mkdir(parents=True, exist_ok=True)
         target, tmp, bak = self.root / ident, self.root / f".tmp-{ident}-{stamp()}", self.root / f".old-{ident}-{stamp()}"
         if old is None and target.exists():
@@ -1095,7 +1095,7 @@ def checked_files(body, files) -> tuple[dict[str, str], dict[str, str]]:
 def _checked_own(spec: dict, skills: dict, ident: str | None) -> tuple[dict, dict[str, str]]:
     """(the fields of an own skill as they are kept, its files with SKILL.md); Invalid with a reason for each that is not right."""
     errors = {k: "unknown field" for k in set(spec) - set(OWN_FIELDS)}
-    doc = {"name": None, "description": None, "body": "", "files": {}, "run": "none", "env": [], **dict.fromkeys(skill_run.LIMITS),
+    doc = {"name": None, "description": None, "body": "", "files": {}, "run": "none", "env": [], "async": False, **dict.fromkeys(skill_run.LIMITS),
            **{k: spec[k] for k in OWN_FIELDS if k in spec}}
     if not isinstance(doc["name"], str) or not OWN_NAME.fullmatch(doc["name"]):
         errors["name"] = "1 to 64 small letters, digits and -, with a letter or digit first"
@@ -1267,6 +1267,14 @@ class SkillSession:
         return {"name": shown, "content": body, "files": files, "sub_skills": subs, "notice": OWN_NOTICE if is_own(e) else NOTICE,
                 **({"run": _ran_line(shown)} if e["id"] in self.runs else {}),
                 "summary": f"{shown}: {len(body)} chars, {len(files)} files" + (f", {len(subs)} sub-skills" if subs else "")}
+
+    def slow(self, args: dict) -> bool:
+        """Whether this call of internal_run_skill may become a job (serve/tool_jobs.py)."""
+        given = args["args"] if isinstance(args.get("args"), dict) else args
+        try:
+            return bool((self.library.get(self._resolve(given.get("name"))[0]["id"]) or {}).get("async"))
+        except ValueError:
+            return False                # `start` says what is wrong
 
     def start(self, tools, sandbox, args: dict, stop, place=None) -> tuple:
         """internal_run_skill as serve/system_tools.py `Session.start` answers: (the work, until when it is waited for, what to say when it fails,

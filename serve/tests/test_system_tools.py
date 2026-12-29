@@ -96,7 +96,7 @@ class Store(Base):
         self.assertEqual((now["label"], now["rev"], now["enabled"], now["updated"]), ("Folder", 3, False, 1005.0))
         rows = self.tools.history(NAME)["versions"]
         self.assertEqual([(r["rev"], r["label"]) for r in rows], [(3, "Folder"), (1, "List")])       # a switch is no version of its own
-        self.assertEqual(set(rows[0]), {"rev", "at", "deleted", "label", "about", "description", "kind", "params", "code", "timeout_s", "memory_mib", "cpus", "shared", "state_mib", "env"})
+        self.assertEqual(set(rows[0]), {"rev", "at", "deleted", "label", "about", "description", "kind", "params", "code", "timeout_s", "memory_mib", "cpus", "shared", "state_mib", "env", "async"})
         self.tools.restore(NAME, {"rev": 1})
         now = self.tools.entry(NAME)
         self.assertEqual((now["label"], now["rev"], now["enabled"]), ("List", 4, False))

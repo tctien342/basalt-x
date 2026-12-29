@@ -5,7 +5,7 @@ import { argsOf, bodyOf, coming, differences, draftOf, isChanged, isOn, exampleC
 
 test("a tool goes into the form and back out as it was, with its rev and its switches", () => {
   const t = own({ default: true })
-  expect(bodyOf(draftOf(t), t)).toEqual({ name: t.name, label: t.label, about: "", kind: "system", description: t.description!, params: t.params!, code: t.code!, timeout_s: 15, memory_mib: null, cpus: null, shared: "write", env: [], state_mib: 10, enabled: true, default: true, rev: 3 })
+  expect(bodyOf(draftOf(t), t)).toEqual({ name: t.name, label: t.label, about: "", kind: "system", description: t.description!, params: t.params!, code: t.code!, timeout_s: 15, memory_mib: null, cpus: null, shared: "write", env: [], async: false, state_mib: 10, enabled: true, default: true, rev: 3 })
   expect(bodyOf(draftOf(), null)).not.toHaveProperty("rev")          // a new one
   expect(sameDraft(draftOf(t), draftOf(t))).toBe(true)               // the rows of the form have other ids
 })

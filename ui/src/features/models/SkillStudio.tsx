@@ -1,4 +1,5 @@
 /** One own skill: what it is, its files, whether its scripts run, a try of a command, and the aliases that have it. */
+import { AsyncField } from "@/features/tools/AsyncField"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { flushSync } from "react-dom"
 import { Link, useNavigate } from "react-router"
@@ -243,6 +244,7 @@ function Running({ draft, set, wrong, data, user }: Part & { data: SkillsData; u
           : draft.run === "net" ? <p className="mt-2 text-sm text-pretty text-warn">{NET_WARNING}</p>
           : draft.run === "system" ? <p className="mt-2 text-sm text-pretty text-warn">{systemWarning(user)}</p> : null}
         <EnvField className="mt-3" value={draft.env} onChange={(env) => set({ env })} />
+        <AsyncField className="mt-3" on={draft.async} set={(on) => set({ async: on })} />
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           {RUN_LIMITS.map((k) => (
             <Field key={k} label={`${LIMITS[k].name} (${LIMITS[k].unit})`} error={wrong[k]}>

@@ -8,7 +8,7 @@ describe("an own skill", () => {
   it("goes into the editor and back unchanged", () => {
     const d = draftOf(own)
     expect(d.files.map((f) => f.path)).toEqual(["a.py", "b.txt"])
-    expect(bodyOf(d)).toEqual({ name: "report", description: "Use it.", body: "text\n", files: { "a.py": "1", "b.txt": "2" }, run: "system", env: [], timeout_s: 30, memory_mib: null, cpus: 1.5 })
+    expect(bodyOf(d)).toEqual({ name: "report", description: "Use it.", body: "text\n", files: { "a.py": "1", "b.txt": "2" }, run: "system", env: [], async: false, timeout_s: 30, memory_mib: null, cpus: 1.5 })
     expect(tryBody(d, "ls")).toMatchObject({ command: "ls", run: "system" })
     expect(sameDraft(d, { ...d, files: [...d.files].reverse() })).toBe(true)
     expect(sameDraft(d, { ...d, files: d.files.slice(1) })).toBe(false)

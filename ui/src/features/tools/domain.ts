@@ -2,6 +2,7 @@
 import { diffLines, type Line } from "@/features/script/domain"
 
 export type Kind = "sandbox" | "net" | "system"
+export const ASYNC = { name: "Async", about: "For slow work, such as making a picture. A call that takes more than a few seconds becomes a job: the model goes on at once and gets the result when it is done. If the reply is over by then, the chat stays open and shows that the job runs." }
 export type ParamType = "string" | "integer" | "number" | "boolean"
 export interface Param { name: string; type: ParamType; about: string; required: boolean; choices: (string | number)[] | null }
 export interface LastRun { at: number; ok: boolean; ms: number }
@@ -16,6 +17,7 @@ export interface Tool extends Partial<Record<Limit, number | null>> {
   description?: string; params?: Param[]; code?: string; rev?: number; updated?: number; last?: LastRun | null
   shared?: Shared; /** What it keeps between runs. */ state?: Held
   /** The variables it gets (Environment.tsx); the built-in working folder has some too. */ env?: string[]
+  /** A slow call becomes a job that goes on beside the reply (serve/tool_jobs.py). */ async?: boolean
 }
 /** What a tool may do with the state that all tools share. */
 export type Shared = "none" | "read" | "write"
@@ -50,7 +52,7 @@ const LIMIT_KEYS = Object.keys(LIMITS) as Limit[]
 export type Limits = Partial<Record<Limit, number>>
 export interface ToolsData { available: boolean; tools: Tool[]; limits?: Limits; system: SystemState; shared?: Held }
 /** An earlier state of an own tool. `deleted`: the tool was taken away with this one. */
-export interface Version extends Pick<Tool, "label" | "description" | "params" | "code" | "shared" | "env" | Limit> { rev: number; at: number; deleted?: boolean; kind: Kind }
+export interface Version extends Pick<Tool, "label" | "description" | "params" | "code" | "shared" | "env" | "async" | Limit> { rev: number; at: number; deleted?: boolean; kind: Kind }
 export interface Tried { ok: boolean; result: unknown; stdout: string | null; error: string | null; line: number | null; ms: number; state?: Kept | null; shared?: Kept | null }
 export interface Run { at: number; name: string; alias: string | null; args: Record<string, unknown>; ok: boolean; ms: number; result: string | null; error: string | null }
 
@@ -95,7 +97,7 @@ export const STATE_HOW = "In run(), state is a dict of this tool's own and share
 /** A parameter while it is typed. `id` keeps its row, `choices` is the text of the field. */
 export interface ParamDraft extends Omit<Param, "choices"> { id: number; choices: string }
 /** `name` without the prefix. */
-export interface ToolDraft { name: string; label: string; description: string; kind: Kind; params: ParamDraft[]; /** As typed; empty: none. */ limits: Record<Limit, string>; shared: Shared; /** The variables it gets, by name. */ env: string[]; code: string }
+export interface ToolDraft { name: string; label: string; description: string; kind: Kind; params: ParamDraft[]; /** As typed; empty: none. */ limits: Record<Limit, string>; shared: Shared; /** The variables it gets, by name. */ env: string[]; async: boolean; code: string }
 
 const eachLimit = <T,>(f: (k: Limit) => T) => Object.fromEntries(LIMIT_KEYS.map((k) => [k, f(k)])) as Record<Limit, T>
 /** What is sent; a text that is no number stays one, for the server to refuse. */
@@ -107,7 +109,7 @@ let ids = 0
 export const paramDraft = (p: Partial<Param> = {}): ParamDraft => ({ id: ++ids, name: p.name ?? "", type: p.type ?? "string", about: p.about ?? "", required: p.required ?? true, choices: (p.choices ?? []).join(", ") })
 export const draftOf = (t?: Partial<Tool> | Version): ToolDraft => ({
   name: t && "name" in t && t.name ? t.name.replace(PREFIX, "") : "", label: t && "name" in t && t.label === t.name ? "" : t?.label ?? "", description: t?.description ?? "", kind: t?.kind && t.kind !== "builtin" ? t.kind : "sandbox",
-  params: (t?.params ?? []).map(paramDraft), limits: eachLimit((k) => (t?.[k] === usual(k) ? "" : String(t?.[k] ?? ""))), shared: t?.shared ?? "none", env: t?.env ?? [], code: t?.code ?? 'def run():\n    return "Hello"\n',
+  params: (t?.params ?? []).map(paramDraft), limits: eachLimit((k) => (t?.[k] === usual(k) ? "" : String(t?.[k] ?? ""))), shared: t?.shared ?? "none", env: t?.env ?? [], async: t?.async ?? false, code: t?.code ?? 'def run():\n    return "Hello"\n',
 })
 const typed = (type: ParamType, text: string): string | number => (type === "integer" || type === "number" ? Number(text) : text)
 export const paramsOf = (d: ToolDraft): Param[] => d.params.map(({ id: _, choices, ...p }) => {
@@ -116,7 +118,7 @@ export const paramsOf = (d: ToolDraft): Param[] => d.params.map(({ id: _, choice
 })
 /** What a save sends: the whole tool. `was`: the entry it was made from, whose switches stay. */
 export const bodyOf = (d: ToolDraft, was?: Tool | null) => ({
-  name: PREFIX + d.name.trim(), label: d.label.trim(), about: was?.about ?? "", kind: d.kind, description: d.description.trim(), params: paramsOf(d), code: d.code, shared: d.shared, env: d.env, ...limitsOf(d),
+  name: PREFIX + d.name.trim(), label: d.label.trim(), about: was?.about ?? "", kind: d.kind, description: d.description.trim(), params: paramsOf(d), code: d.code, shared: d.shared, env: d.env, async: d.async, ...limitsOf(d),
   enabled: was?.enabled ?? true, default: was?.default ?? false, ...(was?.rev === undefined ? {} : { rev: was.rev }),
 })
 /** What a try sends beside the arguments. `saved`: the tool whose state it begins with; none: an empty one. */
@@ -225,7 +227,7 @@ const paramText = (p: Param) => `${p.name}: ${p.type}${p.required ? "" : ", opti
 export interface Difference { label: string; lines: Line[] }
 /** Field by field, with the lines that went and came. */
 export function differences(from: ToolDraft, to: ToolDraft): Difference[] {
-  const text = (d: ToolDraft): [string, string][] => [["Display name", d.label.trim()], ["Kind", KINDS[d.kind].name], ["Description", d.description.trim()], ["Parameters", paramsOf(d).map(paramText).join("\n")], ["Shared state", SHARED[d.shared].name], ["Limits", limitsText(d)], ["Code", d.code]]
+  const text = (d: ToolDraft): [string, string][] => [["Display name", d.label.trim()], ["Kind", KINDS[d.kind].name], ["Description", d.description.trim()], ["Parameters", paramsOf(d).map(paramText).join("\n")], ["Shared state", SHARED[d.shared].name], ["Limits", limitsText(d)], [ASYNC.name, d.async ? "on" : "off"], ["Code", d.code]]
   const b = text(to)
   // an empty text is no line that went or came
   return text(from).flatMap(([label, was], i) => { const now = b[i][1]; return was === now ? [] : [{ label, lines: diffLines(was, now).filter((l) => !(l.mark === "-" && !was) && !(l.mark === "+" && !now)) }] })
