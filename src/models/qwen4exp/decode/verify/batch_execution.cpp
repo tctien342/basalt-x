@@ -382,7 +382,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
             return false;
         }
     }
-    set_head_keep(0);   // the slots sample with their own parameters: every row exact
+    set_head_keep(batch_head_keep(R));
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
     const Clock::time_point run0 = Clock::now();
     const cudaError_t le = cudaGraphLaunch(ex, cs_);
@@ -616,7 +616,10 @@ bool Verifier::commit_slots_end(std::string& err) {
 
 int Verifier::batch_head_keep(int S) const {
     using namespace basalt::kernels;
-    if (S <= 0 || last_cap_ > kQwenHeadKeepMaxT) return 0;
+    const bool tp = tp_peer_ != nullptr;
+    // (off TP=2, a window of more than kGlueMaxT rows records the exact head)
+    if (S <= 0 || le_ < g_->n_layers || last_cap_ > (tp ? kQwenHeadKeepMaxT : kGlueMaxT)) return 0;
+    if (!tp && head_adapted()) return 0;
     bool all_greedy = true;
     bool any_greedy = false;
     int max_k = 1;
@@ -624,6 +627,9 @@ int Verifier::batch_head_keep(int S) const {
         const SamplerParams& sp = slot_sp_[(size_t) last_rows_[t]];
         if (sp.logit_bias != nullptr) return 0;
         if (sp.n_drawn > 0) return 0;
+        // a biased continuation may lie outside the list, and a head adapter moves logits the screen did not bound
+        if (!tp && (sp.loop_bias_id >= 0 || (lora_head_on_ && lora_rows_h_ != nullptr && (lora_rows_h_[t] & lora_head_mask()) != 0)))
+            return 0;
         if (bh_d_ != nullptr && sp.penalty_last_n > 0 &&
             (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f))
             return 0;
@@ -638,7 +644,7 @@ int Verifier::batch_head_keep(int S) const {
         }
     }
     if (all_greedy) return 1;
-    if (any_greedy) return 0;   // mixed greedy + sampled: tp_head_finish only writes m_out for keep == 1 or keep == 0
+    if (tp && any_greedy) return 0;   // mixed greedy + sampled: tp_head_finish only writes m_out for keep == 1 or keep == 0
     return max_k;
 }
 

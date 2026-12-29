@@ -570,7 +570,8 @@ private:
     /// than that list: a longer list, a logit bias, non-neutral penalties.
     int head_keep() const;
     bool head_adapted() const;   ///< the last window's head has an adapter's step: its logits are never made again
-    /// Batch-window analogue of head_keep() for TP=2 distributed LM head push/finish (0 = full logits).
+    /// head_keep() of a batch window: the longest list its rows' samplings read, 0 (every row exact) when one of them
+    /// needs more, or past the widest window recorded with a two-stage head.
     int batch_head_keep(int S) const;
     /// The list length for the next launched window (stream-ordered, written only when it changes).
     void set_head_keep(int keep);
