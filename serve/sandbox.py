@@ -127,7 +127,8 @@ class Sandbox:
                        stderr_cap=self.stderr_cap, max_code=max_code, cpus=cpus, background=True)
 
     # ---- public run ----
-    def run(self, code, timeout=None, stop=None):
+    def run(self, code, timeout=None, stop=None, tmp=None):
+        """`tmp`: a folder of the jail's user that is its /tmp and stays (serve/scratch.py); without it /tmp is empty and goes with the run."""
         t0 = time.monotonic()
         if not code or not code.strip():
             return self._fail("empty code")
@@ -142,7 +143,7 @@ class Sandbox:
             wall = most if timeout is None else min(most, timeout - (time.monotonic() - t0))
             if wall < 0.5:
                 return self._fail("no time budget left for python; compute directly")
-            return self._exec(code, wall, stop)
+            return self._exec(code, wall, stop, tmp)
         finally:
             self._sem.release()
 
@@ -166,7 +167,7 @@ class Sandbox:
                 "timed_out": False, "killed": False, "truncated": False}
 
     # ---- one process chain ----
-    def _argv(self, rfd, nfd):
+    def _argv(self, rfd, nfd, tmp=None):
         env = ["PATH", "/usr/bin", "HOME", "/tmp", "LANG", "C.UTF-8", "PYTHONHASHSEED", "0", "OMP_NUM_THREADS", "1",
                "OPENBLAS_NUM_THREADS", "1", "MKL_NUM_THREADS", "1", "PYTHONDONTWRITEBYTECODE", "1"]
         python, more_env, more = self._more()
@@ -178,7 +179,7 @@ class Sandbox:
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
             "--symlink", "usr/bin", "/bin", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
             "--ro-bind", "/etc/localtime", "/etc/localtime", "--ro-bind", self.venv, self.venv, *more,
-            "--proc", "/proc", "--dev", "/dev", "--size", str(self.tmp_mib << 20), "--tmpfs", "/tmp", "--chdir", "/tmp",
+            "--proc", "/proc", "--dev", "/dev", *(["--bind", tmp, "/tmp"] if tmp else ["--size", str(self.tmp_mib << 20), "--tmpfs", "/tmp"]), "--chdir", "/tmp",
             "--ro-bind-data", str(rfd), SCRIPT, *(["--ro-bind-data", str(nfd), "/dev/null"] if nfd else []),
             "--remount-ro", "/",     # the root tmpfs too: only /tmp is writable
             python, "-s", "-P", "-X", "utf8", SCRIPT]
@@ -197,7 +198,7 @@ class Sandbox:
                                 (resource.RLIMIT_NOFILE, 64, 64), (resource.RLIMIT_CORE, 0, 0)):
             resource.setrlimit(res, (soft, hard))
 
-    def _launch(self, code):
+    def _launch(self, code, tmp=None):
         """The chain running `code`, its three streams pipes. OSError when it cannot be started."""
         rfd, wfd = os.pipe()
         nfd = None
@@ -209,7 +210,7 @@ class Sandbox:
             if self.stand_in_null:       # a regular /dev/null would be bound in as is (readable host junk): empty stand-in
                 nfd, w = os.pipe()
                 os.close(w)
-            return subprocess.Popen(self._argv(rfd, nfd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            return subprocess.Popen(self._argv(rfd, nfd, tmp), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, start_new_session=True,
                                     pass_fds=(rfd,) + ((nfd,) if nfd else ()), preexec_fn=self._limits,
                                     env=self._host_env())
@@ -240,11 +241,11 @@ class Sandbox:
                 pass
             proc.wait()
 
-    def _exec(self, code, wall, stop=None):
+    def _exec(self, code, wall, stop=None, tmp=None):
         out, err = _Keep(self.stdout_cap), _Keep(4 * self.stderr_cap)
         start = time.monotonic()
         try:
-            proc = self._launch(code)
+            proc = self._launch(code, tmp)
         except OSError as e:
             return self._fail(f"sandbox launch failed: {e}"[:200])
         proc.stdin.close()               # EOF at once, not the host's /dev/null

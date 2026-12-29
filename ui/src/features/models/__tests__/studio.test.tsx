@@ -3,9 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, expect, test } from "bun:test"
 
+import { EngineProvider } from "@/app/engine"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { SkillStudio } from "../SkillStudio"
+import { openPage } from "@/features/script/open"
+import { withText } from "../skillDraft"
 import type { AliasesData, SkillsData } from "../domain"
 
 const real = globalThis.fetch
@@ -30,7 +33,7 @@ afterEach(() => { cleanup(); globalThis.fetch = real })
 
 function open(id: string, skills: SkillsData["skills"] = [{ ...own, users: [] }]) {
   const router = createMemoryRouter([{ path: "/models/skills/:name", element: <SkillStudio id={id} data={{ skills, user: "basalt-tools", kinds: { sandbox: null, system: null } }} aliases={aliases} onChange={() => {}} /> }, { path: "*", element: <p>elsewhere</p> }], { initialEntries: [`/models/skills/${id}`] })
-  render(<TooltipProvider><RouterProvider router={router} /><Toaster /></TooltipProvider>)
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider><Toaster /></TooltipProvider>)
   return router
 }
 const click = async (name: string | RegExp, role = "button") => { await act(async () => { fireEvent.click(screen.getByRole(role, { name })) }) }
@@ -95,4 +98,35 @@ test("a fetched skill is not edited here", async () => {
   open("report")
   await screen.findByText("This skill was fetched")
   expect(screen.queryByRole("textbox", { name: "Description" })).toBeNull()
+})
+
+test("a change of the assistant's is shown line by line, cannot be saved before it is taken, and goes back with Undo", async () => {
+  open("report")
+  await description()
+  const at = () => openPage()!.skill!
+  await act(async () => { at().change(withText(at().draft, "scripts/a.py", "print(2)\n")) })
+  await act(async () => { at().change({ ...at().draft, description: "Better." }) })          // two calls, one change to read
+  expect(at().waits).toBe(true)
+  expect(screen.getByLabelText("scripts/a.py: what changed").textContent).toContain("+ print(2)")
+  expect(screen.getByLabelText("Description: what changed").textContent).toContain("+ Better.")
+  expect((screen.getByRole("button", { name: "Save skill" }) as HTMLButtonElement).disabled).toBe(true)
+  await click("Undo")
+  expect((await description()).value).toBe("Use it.")
+  await act(async () => { at().change({ ...at().draft, description: "Better." }) })
+  await click("Accept")
+  await click("Save skill")
+  await screen.findByText("Saved.", { exact: true })
+  expect(sent.at(-1)!.body.description).toBe("Better.")
+})
+
+test("the first draft of a new skill stands in the studio itself, and a try of the assistant's is shown", async () => {
+  open("new", [])
+  const at = () => openPage()!.skill!
+  await act(async () => { at().change({ ...at().draft, name: "sales", run: "net" }) })
+  screen.getByText("Written by the assistant")
+  expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("sales")
+  await act(async () => { at().showTry(at().draft, "python x.py", { ok: false, exit: 2, output: "", errors: "no x.py", error: "exit code 2", ms: 5, cut: 0 }) })
+  await screen.findByText(/Failed, exit code 2/)
+  expect(at().tried?.command).toBe("python x.py")
+  expect((screen.getByRole("textbox", { name: "Command" }) as HTMLInputElement).value).toBe("python x.py")
 })

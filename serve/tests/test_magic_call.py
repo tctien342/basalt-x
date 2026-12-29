@@ -190,7 +190,7 @@ class WithTheClient(unittest.TestCase):
             client_items = staticmethod(lambda *_: None)
             asked = []
 
-            def start(self, tools, sandbox, args, stop):
+            def start(self, tools, sandbox, args, stop, place=None):
                 self.asked.append(args)
                 return lambda: {"output": args["command"].upper()}, time.monotonic() + 5, "failed", "late"
         run_it = 'print(tools.internal_run_skill(name="rep", command="%s")["output"])\n'

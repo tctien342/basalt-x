@@ -1,5 +1,6 @@
 /** An own skill as the studio edits and sends it, and what is wrong with it (the server's rules: `serve/skills.py`). No React here. */
 import { KINDS, LIMITS, type Kind } from "@/features/tools/domain"
+import { diffLines, type Line } from "@/features/script/domain"
 import type { AliasRow, Skill } from "./domain"
 
 export type RunKind = "none" | Kind
@@ -108,3 +109,17 @@ export function withSkill(skills: readonly Attached[], id: string, on: boolean):
   return on ? (rest.length === skills.length ? [...skills, id] : [...skills]) : rest
 }
 export const hasSkill = (skills: readonly Attached[], id: string): boolean => skills.some((s) => idOf(s) === id)
+
+/** The text of a file, SKILL.md without its frontmatter among them; undefined: there is none. */
+export const textOf = (d: SkillDraft, path: string): string | undefined => (path === MD ? d.body : d.files.find((f) => f.path === path)?.text)
+/** The draft with this text in that file, null to take the file away. */
+export const withText = (d: SkillDraft, path: string, text: string | null): SkillDraft => path === MD ? { ...d, body: (text ?? "").replace(/^---\n[\s\S]*?\n---\n+/, "") }
+  : { ...d, files: text === null ? d.files.filter((f) => f.path !== path) : d.files.some((f) => f.path === path) ? d.files.map((f) => (f.path === path ? { path, text } : f)) : [...d.files, { path, text }] }
+export const limitsOf = (d: SkillDraft): string => RUN_LIMITS.filter((k) => d.limits[k].trim()).map((k) => `${d.limits[k].trim()} ${LIMITS[k].short}`).join(", ") || "none"
+/** What is different, field by field and file by file. */
+export function differences(from: SkillDraft, to: SkillDraft): { label: string; lines: Line[] }[] {
+  const paths = [...new Set([...from.files, ...to.files].map((f) => f.path))].sort()
+  const of = (d: SkillDraft): [string, string][] => [["Name", d.name.trim()], ["Description", d.description.trim()], ["Running", RUN_NAMES[d.run]], ["Limits", limitsOf(d)], ...[MD, ...paths].map((p): [string, string] => [p, textOf(d, p) ?? ""])]
+  const b = of(to)
+  return of(from).flatMap(([label, was], i) => { const now = b[i][1]; return was === now ? [] : [{ label, lines: diffLines(was, now).filter((l) => !(l.mark === "-" && !was) && !(l.mark === "+" && !now)) }] })
+}

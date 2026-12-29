@@ -2,6 +2,7 @@
  * The page registers itself while it is there; a change is made by the page, marked, and taken back the same way. */
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 
+import type { OwnSkill, SkillDraft, SkillTried } from "@/features/models/skillDraft"
 import type { SystemState, Tool, ToolDraft, Tried } from "@/features/tools/domain"
 import type { Draft as ThinkingDraft } from "@/features/thinking/domain"
 import type { Place } from "./domain"
@@ -17,10 +18,15 @@ export interface OpenTool {
   /** The arguments of a `tool_write` while they are written, not all there yet; null: it is over. */ arriving?(json: string | null): void
   /** The next two show on the page what the chat did with a draft. */ showTry(of: ToolDraft, args: Record<string, unknown>, got: Tried): void; showSaved(of: ToolDraft, tool: Tool): void
 }
+/** The skill in the Skill studio (features/models). `taken`: the names of the others; `kinds`: why a way of running cannot be used here. */
+export interface OpenSkill {
+  draft: SkillDraft; saved: OwnSkill | null; taken: string[]; kinds?: Partial<Record<string, string | null>>; user: string; waits: boolean; /** Of the text as it stands. */ tried: { command: string; got: SkillTried } | null
+  change(to: SkillDraft): void; showTry(of: SkillDraft, command: string, got: SkillTried): void; showSaved(of: SkillDraft, now: OwnSkill): void
+}
 /** The template in the editor of the Thinking studio. `change` puts a draft there, marked; nothing is saved by it. */
 export interface OpenThinking { draft: ThinkingDraft; saved: boolean; problems: string[]; change(to: ThinkingDraft): void }
 /** `name`: what it is, in plain words. `change` makes the change on the page and throws why not; `showScript` opens the editor. */
-export interface OpenPage { /** None for a tool. */ place?: Place; tool?: OpenTool; thinking?: OpenThinking; name: string; fields?: Record<string, OpenField>; change?(values: Values): Promise<void>; showScript?(): void }
+export interface OpenPage { /** None for a tool. */ place?: Place; tool?: OpenTool; skill?: OpenSkill; thinking?: OpenThinking; name: string; fields?: Record<string, OpenField>; change?(values: Values): Promise<void>; showScript?(): void }
 export interface Moved { key: string; label: string; from: Value; to: Value }
 /** What the chat changed on the server: the script of a place, or a training job. */
 export interface Changed { place?: Place; job?: string }

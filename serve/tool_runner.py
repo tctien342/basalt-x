@@ -90,12 +90,12 @@ def script(code: str, args: dict, keep: int, shell: bool, stores: dict | None = 
 
 
 def run_tool(runner, code: str, args: dict, timeout: float | None, stop: threading.Event | None = None, memory_mib: int | None = None, cpus: float | None = None,
-             stores: dict | None = None, keep: int = RESULT_MAX) -> dict:
+             stores: dict | None = None, keep: int = RESULT_MAX, tmp: str | None = None) -> dict:
     """`run(**args)` of `code` by `runner`, a HostRunner or a Sandbox with these limits already (None: no limit) -> {"ok", "result", "stdout": what it printed, "error", "line", "ms", "cut": bytes left out,
     "kept": {name: {"set": {key: value}, "gone": [key]} or None} of `stores` after a run that ended well}."""
     host = isinstance(runner, HostRunner)
     text = script(code, args, keep, runner.shell, stores)
-    got = runner.run(text, timeout, stop, memory_mib, cpus) if host else runner.run(text, timeout=timeout, stop=stop)
+    got = runner.run(text, timeout, stop, memory_mib, cpus) if host else runner.run(text, timeout=timeout, stop=stop, **({"tmp": tmp} if tmp else {}))
     first, _, rest = (got.get("stdout") or "").partition("\n")
     try:
         head = json.loads(first)

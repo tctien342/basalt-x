@@ -1,7 +1,8 @@
 /** One own skill: what it is, its files, whether its scripts run, a try of a command, and the aliases that have it. */
 import { useEffect, useRef, useState, type FormEvent } from "react"
+import { flushSync } from "react-dom"
 import { Link, useNavigate } from "react-router"
-import { IconArrowLeft, IconFile, IconPencil, IconPlayerStopFilled, IconPlus, IconTrash } from "@tabler/icons-react"
+import { IconArrowLeft, IconFile, IconMessageCircle, IconPencil, IconPlayerStopFilled, IconPlus, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { ApiError, api } from "@/api/client"
@@ -13,7 +14,9 @@ import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
-import { Editor } from "@/features/script/Code"
+import { Editor, Lines } from "@/features/script/Code"
+import { useOpenPage } from "@/features/script/open"
+import { AssistantLine, openAssistant, Says, useAssistant, useAway } from "@/features/tools/assistant"
 import { Text, took } from "@/features/tools/bits"
 import { LIMITS, NET_WARNING, systemWarning } from "@/features/tools/domain"
 import { useUnsaved } from "@/features/train/unsaved"
@@ -21,11 +24,16 @@ import { bytes, int } from "@/lib/format"
 import { Markdown } from "./bits"
 import { errorText, type AliasesData, type SkillsData } from "./domain"
 import {
-  bodyOf, DESCRIPTION_MAX, draftOf, fileOfProblem, hasSkill, MD, NEW, pathError, problems, RUN_LIMITS, RUN_NAMES, runReach, sameDraft, template, TEMPLATE_COMMAND, tryBody, withSkill,
+  bodyOf, DESCRIPTION_MAX, differences, draftOf, fileOfProblem, hasSkill, MD, NEW, pathError, problems, RUN_LIMITS, RUN_NAMES, runReach, sameDraft, template, TEMPLATE_COMMAND, tryBody, withSkill,
   type OwnSkill, type Problems, type RunKind, type SkillDraft, type SkillTried,
 } from "./skillDraft"
 
 const back = <Link to="/models/skills" className="inline-flex items-center gap-1 rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline"><IconArrowLeft className="size-4" />All skills</Link>
+
+const REPAIR = "The last try failed. Find out why, repair the skill and try it again."
+/** What a try depends on: a new name or description changes nothing in a run. */
+const running = (d: SkillDraft, command: string) => JSON.stringify({ ...tryBody(d, command), name: "", description: "" })
+type Got = { result: SkillTried; command: string; of: string }
 
 interface Props { id: string; data: SkillsData; aliases: AliasesData | undefined; onChange(): void }
 
@@ -62,13 +70,36 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
   const [open, setOpen] = useState(MD), [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [done, setDone] = useState(false), [pressed, setPressed] = useState(false)
   const [refused, setRefused] = useState<Problems>({}), [newer, setNewer] = useState<OwnSkill | null>(null), [remove, setRemove] = useState(false)
   const [gone, setGone] = useState(false)          // a save found that it was deleted elsewhere
-  const unsaved = useUnsaved(dirty)
+  // `before`: the text that a change of the assistant's replaced
+  const [before, setBefore] = useState<SkillDraft | null>(null), [wish, setWish] = useState(""), first = isNew && !!before && sameDraft(before, saved)
+  const [command, setCommand] = useState(isNew ? TEMPLATE_COMMAND : ""), [got, setGot] = useState<Got | null>(null)
+  const { asked, ask, forget, stop } = useAssistant(), away = useAway()
+  const unsaved = useUnsaved(dirty || (isNew && !!wish.trim()))
   const file = draft.files.find((f) => f.path === open), shown = file ? open : MD
   const wrong: Problems = { ...refused, ...problems(draft, taken) }, count = Object.keys(wrong).length
   const users = data.skills.find((s) => s.id === id)?.users ?? []
 
   const set = (to: Partial<SkillDraft>) => { setEdited((d) => ({ ...(d ?? saved), ...to })); setRefused({}); setDone(false); setFailed("") }
+  /** The change of the assistant's is dealt with, and so are its words, unless it goes on. */
+  const takeIt = () => { setBefore(null); if (!asked?.running) forget() }
+  const takeSaved = (of: SkillDraft, now: OwnSkill) => {
+    setBase(now); setNewer(null); setGone(false); takeIt(); setWish(""); setFailed(""); setRefused({}); setDone(true); setEdited((d) => (!d || sameDraft(d, of) ? null : d))
+    onChange()
+    if (now.id !== id) void unsaved.saved(() => navigate(`/models/skills/${encodeURIComponent(now.id)}`, { replace: true, state: { kept: true } }))
+  }
+  const tried = got && got.of === running(draft, got.command) ? { command: got.command, got: got.result } : null
+  useOpenPage({
+    name: isNew ? "the Skill studio with a new skill" : `the Skill studio with the skill ${base?.name ?? id}`,
+    skill: {
+      draft, saved: gone ? null : base, taken, kinds: data.kinds, user, waits: !!before, tried, showSaved: takeSaved,
+      showTry: (of, cmd, result) => { setCommand(cmd); setGot({ result, command: cmd, of: running(of, cmd) }) },
+      // at once, so that the chat's next call finds it
+      change: (to) => flushSync(() => { setBefore((b) => b ?? draft); setEdited(to); setRefused({}); setDone(false); setFailed("") }),
+    },
+  })
+  const askHere = (text: string) => { if (first) setBefore(null); void ask(text) }
   const save = async (over = false) => {
+    if (before && !first) return
     setPressed(true)
     if (Object.keys(problems(draft, taken)).length) {
       const at = Object.keys(problems(draft, taken)).map(fileOfProblem).find((p) => p !== null)
@@ -80,12 +111,7 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
     setBusy(true); setDone(false); setFailed(""); setRefused({})
     const of = draft, sent = bodyOf(of), rev = over && newer ? newer.rev : base?.rev, making = !base || gone
     // no `finally` and no choice inside `try`: the React Compiler reads neither
-    const stored = (now: OwnSkill) => {
-      setBase(now); setNewer(null); setGone(false); setDone(true); setEdited((d) => (!d || sameDraft(d, of) ? null : d))
-      toast(`Saved ${now.name}`)
-      onChange()
-      if (now.id !== id) void unsaved.saved(() => navigate(`/models/skills/${encodeURIComponent(now.id)}`, { replace: true, state: { kept: true } }))
-    }
+    const stored = (now: OwnSkill) => { toast(`Saved ${now.name}`); takeSaved(of, now) }
     const rejected = (e: unknown) => {
       const got = e instanceof ApiError ? (e.data as { skill?: OwnSkill; errors?: Problems } | null) : null
       if (e instanceof ApiError && e.status === 404 && !making) setGone(true)
@@ -108,6 +134,7 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
 
   return (
     <Page title={isNew ? "New skill" : base?.name ?? id} note={back} actions={<>
+      <Button disabled={!!away} title={away ? `The assistant is away (engine: ${away})` : undefined} onClick={() => void openAssistant()}><IconMessageCircle />Ask the assistant</Button>
       <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Go to the try</Button>
       {base && !gone ? <Button variant="danger" disabled={users.length > 0} title={users.length ? "Take it from its aliases first" : undefined} onClick={() => setRemove(true)}><IconTrash />Delete skill</Button> : null}
     </>}>
@@ -123,6 +150,16 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
             </Panel>
           ) : null}
           {gone ? <ErrorNote>This skill was removed somewhere else. Your text is still here; saving makes it again.</ErrorNote> : null}
+          {isNew && !before && !asked?.running ? <Wish wish={wish} setWish={setWish} away={away} ask={() => askHere(`Write this skill for me, whole: ${wish.trim()}`)} /> : null}
+          {asked ? <AssistantLine asked={asked} shown={!!before} again={() => void ask(asked.text)} stop={() => void stop()} className={asked.running ? "sticky top-2 z-10" : undefined} /> : null}
+          {before ? (
+            <Panel title={first ? "Written by the assistant" : "Change by the assistant"} actions={<><Button size="sm" variant={first ? "secondary" : "primary"} onClick={takeIt}>Accept</Button><Button size="sm" onClick={() => { setEdited(before); takeIt() }}>Undo</Button></>}>
+              <p role="status" className={cn("text-sm text-fg-3", !first && "mb-3")}>{first ? "Read it and try it. Nothing is saved yet." : "Read it before you take it. It is not saved yet."}</p>
+              {asked?.said ? <div className={first ? "mt-2" : "mb-3"}><Says>{asked.said}</Says></div> : null}
+              {first ? null : <Changes from={before} to={draft} />}
+            </Panel>
+          ) : null}
+          {before && !first ? null : <>
           <Panel title="What it is">
             <div className="flex flex-col gap-4">
               <Field label="Name" hint="Small letters, digits and -. The model asks for the skill by it." error={pressed || draft.name ? wrong.name : undefined}>
@@ -135,9 +172,10 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
           </Panel>
           <Files draft={draft} set={set} shown={shown} setOpen={setOpen} wrong={wrong} />
           <Running draft={draft} set={set} data={data} user={user} wrong={wrong} />
+          </>}
         </form>
         <aside id="try" className="flex min-w-0 scroll-mt-4 flex-col gap-4 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
-          <Try draft={draft} blocked={blocked} first={isNew ? TEMPLATE_COMMAND : ""} />
+          <Try draft={draft} blocked={blocked} command={command} setCommand={setCommand} got={got} setGot={setGot} repair={away || asked?.running ? null : () => askHere(REPAIR)} />
           <Aliases id={base && !gone ? base.id : null} aliases={aliases} onChange={onChange} />
         </aside>
       </div>
@@ -145,19 +183,38 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
         {busy ? <div className="w-full"><Progress value={null} label="Saving the skill" /></div> : null}
         <div className="min-w-0 flex-1 text-sm max-sm:basis-full">
           {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
+            : before && !first ? <p className="text-fg-3">Accept or undo the change of the assistant first.</p>
             : newer ? <p className="text-warn">Not saved: choose above which text goes on.</p>
             : count && (pressed || Object.keys(refused).length) ? <p role="alert" className="text-err">{count === 1 ? "1 problem" : `${count} problems`} to fix, marked above.</p>
             : done && !dirty ? <p role="status" className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
             : <p className="text-fg-3">{!base ? "Not made yet. Give it to an alias once it is saved." : dirty ? "Not saved yet." : "No unsaved changes."}</p>}
         </div>
-        {dirty ? <Button variant="ghost" onClick={() => { setEdited(null); setRefused({}); setFailed("") }}>Discard changes</Button> : null}
-        <Button type="submit" form="skill" variant="primary" disabled={busy || !!newer || (!!base && !gone && !dirty)}>{busy ? "Saving…" : base && !gone ? "Save skill" : "Create skill"}</Button>
+        {dirty && (!before || first) ? <Button variant="ghost" onClick={() => { setEdited(null); setBefore(null); forget(); setRefused({}); setFailed("") }}>Discard changes</Button> : null}
+        <Button type="submit" form="skill" variant="primary" disabled={busy || !!newer || (!!before && !first) || (!!base && !gone && !dirty)}>{busy ? "Saving…" : base && !gone ? "Save skill" : "Create skill"}</Button>
       </div>
       {remove && base ? <Confirm open onOpenChange={(o) => { if (!o) setRemove(false) }} title={`Delete ${base.name}?`} description="Its files are deleted for good." action="Delete skill"
         onConfirm={async () => { await api.skills.remove(base.id); toast(`Deleted ${base.name}`); onChange(); await unsaved.saved(() => navigate("/models/skills", { replace: true })) }} /> : null}
       {unsaved.dialog}
     </Page>
   )
+}
+
+/** The first words of a new skill, when the assistant is to write it. */
+function Wish({ wish, setWish, away, ask }: { wish: string; setWish(text: string): void; away: string; ask(): void }) {
+  return (
+    <Panel title="Let the assistant write it" note="Or begin with the small skill below, which works as it is">
+      <Field label="What should the model be able to do with it?" hint={away ? `The assistant is away (engine: ${away}).` : "Say when it is used, where the data comes from and what should come out. The assistant writes the files and tries them; you read and save them."}>
+        {(c) => <Textarea {...c} rows={2} className="field-sizing-content min-h-16" value={wish} onChange={(e) => setWish(e.target.value)} />}
+      </Field>
+      <Button className="mt-3" variant="primary" disabled={!!away || !wish.trim()} onClick={ask}>Write the skill</Button>
+    </Panel>
+  )
+}
+
+function Changes({ from, to }: { from: SkillDraft; to: SkillDraft }) {
+  const list = differences(from, to)
+  if (!list.length) return <p className="text-sm text-fg-3">Nothing is different.</p>
+  return <div className="flex flex-col gap-3">{list.map((d) => <div key={d.label} className="flex flex-col gap-1.5"><p className="text-sm font-medium [overflow-wrap:anywhere]">{d.label}</p><Lines label={`${d.label}: what changed`} lines={d.lines} /></div>)}</div>
 }
 
 type Part = { draft: SkillDraft; set(to: Partial<SkillDraft>): void; wrong: Problems }
@@ -254,47 +311,47 @@ function Running({ draft, set, wrong, data, user }: Part & { data: SkillsData; u
             </Field>
           ))}
         </div>
-        <p className="mt-2 text-sm text-pretty text-fg-3">Each command starts in a new copy of these files, which is removed when it ends. Without a time limit the reply waits as long as it runs.</p>
+        <p className="mt-2 text-sm text-pretty text-fg-3">In a chat the folder stays: what a command writes there or in /tmp, packages it loads too, is there at the next one, until six hours without a run. No other chat sees it. Without a time limit the reply waits as long as it runs.</p>
       </>}
     </Panel>
   )
 }
 
-function Try({ draft, blocked, first }: { draft: SkillDraft; blocked: string; first: string }) {
-  const [command, setCommand] = useState(first), [running, setRunning] = useState(false), [got, setGot] = useState<{ result: SkillTried; of: string } | null>(null), [failed, setFailed] = useState("")
+function Try({ draft, blocked, command, setCommand, got, setGot, repair }: { draft: SkillDraft; blocked: string; command: string; setCommand(text: string): void; got: Got | null; setGot(got: Got | null): void; repair: (() => void) | null }) {
+  const [busy, setBusy] = useState(false), [failed, setFailed] = useState("")
   const trying = useRef<AbortController | null>(null)
   useEffect(() => () => trying.current?.abort(), [])          // leaving ends the run on the server
-  // what decides the outcome: a new name or description changes nothing in a run
-  const sent = tryBody(draft, command), of = JSON.stringify({ ...sent, name: "", description: "" }), stale = !!got && got.of !== of
+  const sent = tryBody(draft, command), of = running(draft, command), stale = !!got && got.of !== of
   const run = async () => {
     const ctl = new AbortController()
     trying.current = ctl
-    setRunning(true); setFailed(""); setGot(null)
+    setBusy(true); setFailed(""); setGot(null)
     const lost = (e: unknown) => setFailed(ctl.signal.aborted ? "Stopped." : `It could not be tried: ${errorText(e)}`)
-    try { setGot({ result: (await api.skills.try(sent, ctl.signal)) as SkillTried, of }) }
+    try { setGot({ result: (await api.skills.try(sent, ctl.signal)) as SkillTried, command, of }) }
     catch (e) { lost(e) }
-    setRunning(false)
+    setBusy(false)
   }
   const t = got?.result
   return (
-    <Panel title="Try a command" note="With the files as they are here. Nothing is saved.">
-      <form noValidate onSubmit={(e) => { e.preventDefault(); if (!running && !blocked && command.trim()) void run() }} className="flex flex-col gap-3">
+    <Panel title="Try a command" note="In an empty folder, with the files as they are here.">
+      <form noValidate onSubmit={(e) => { e.preventDefault(); if (!busy && !blocked && command.trim()) void run() }} className="flex flex-col gap-3">
         <Field label="Command" hint="One shell command, run in the skill's folder.">
           {(c) => <Input {...c} autoComplete="off" autoCapitalize="off" spellCheck={false} className="font-mono" placeholder="python scripts/report.py" value={command} onChange={(e) => setCommand(e.target.value)} />}
         </Field>
         <div className="flex flex-wrap items-center gap-3">
-          {running ? <Button onClick={() => trying.current?.abort()}><IconPlayerStopFilled />Stop</Button> : <Button type="submit" disabled={!!blocked || !command.trim()}>Try it</Button>}
+          {busy ? <Button onClick={() => trying.current?.abort()}><IconPlayerStopFilled />Stop</Button> : <Button type="submit" disabled={!!blocked || !command.trim()}>Try it</Button>}
           {blocked ? <p className="min-w-0 flex-1 basis-40 text-sm text-pretty text-warn">{blocked}</p> : null}
         </div>
       </form>
-      {running || failed || t ? (
+      {busy || failed || t ? (
         <section aria-label="What came out" className="mt-4 flex flex-col gap-3 border-t border-line pt-3">
-          {running ? <Progress value={null} label="Running the command" /> : failed ? failed === "Stopped." ? <p role="status" className="text-fg-2">{failed}</p> : <ErrorNote>{failed}</ErrorNote> : t ? <>
+          {busy ? <Progress value={null} label="Running the command" /> : failed ? failed === "Stopped." ? <p role="status" className="text-fg-2">{failed}</p> : <ErrorNote>{failed}</ErrorNote> : t ? <>
             <p role="status" className="num flex flex-wrap items-center gap-2"><Outcome key={`${t.ok} ${t.ms}`} ok={t.ok} />{t.ok ? "Worked" : "Failed"}{t.exit === null ? "" : `, exit code ${t.exit}`} after {took(t.ms)}{stale ? <span className="text-sm text-warn">The skill or the command has changed since.</span> : null}</p>
             {t.exit === null && t.error ? <Text label="Error" tone="err">{t.error}</Text> : null}
             {t.output ? <Text label="Output">{t.output}</Text> : t.ok ? <p className="text-sm text-fg-3">It wrote nothing.</p> : null}
             {t.errors ? <Text label="Error output">{t.errors}</Text> : null}
             {t.cut ? <p className="text-sm text-fg-3">{bytes(t.cut)} were cut from the middle, as the model would get it.</p> : null}
+            {!t.ok && !stale && repair ? <Button size="sm" className="self-start" onClick={repair}>Have the assistant repair it</Button> : null}
           </> : null}
         </section>
       ) : null}

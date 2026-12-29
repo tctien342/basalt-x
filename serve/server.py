@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable a
 from serve.engine import early_start  # noqa: E402
 if __name__ == "__main__":
     early_start.begin(sys.argv[1:])     # the engine of the last start, before the imports and checks below take their time
-from serve import ROOT, expert_modes, model_choice, service, thinking_templates  # noqa: E402
+from serve import ROOT, expert_modes, model_choice, scratch, service, thinking_templates  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
@@ -532,6 +532,19 @@ def debug_trace_words(debug: bool, known, margs: list[str]) -> list[str]:
     if not debug or known is None or "--trace-ring" not in known:
         return []
     return [] if any(w == "--trace-ring" or w.startswith("--trace-ring=") for w in margs) else ["--trace-ring"]
+
+
+def scratch_of(a):
+    """What keeps the /tmp of a conversation (serve/scratch.py); None where it cannot: each run has an empty one then."""
+    if a.mock_engine or os.geteuid() != 0:
+        return None
+    try:
+        kept = scratch.Scratch()
+    except OSError as exc:
+        print(tagged("warning", f"tools: /tmp is not kept between runs: {exc}"), flush=True)
+        return None
+    kept.start()
+    return kept
 
 
 def mini_sandbox_of(a):
@@ -1250,7 +1263,7 @@ def main() -> int:
         totals_owner: dict[str, str] = {}
         mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
         helper = helper_mod.Helper(helper_mod.path_of(a.config))
-        system_tools = system_tools_mod.Tools(system_tools_mod.path_of(a.config), system=HostRunner(), net=NetSandbox(**({"venv": a.mini_tools_python["venv"]} if a.mini_tools_python else {})), helper=helper)
+        system_tools = system_tools_mod.Tools(system_tools_mod.path_of(a.config), system=HostRunner(), scratch=scratch_of(a), net=NetSandbox(**({"venv": a.mini_tools_python["venv"]} if a.mini_tools_python else {})), helper=helper)
         try:
             thinking_templates.LIBRARY = thinking_templates.Library(thinking_templates.path_of(a.config))
         except OSError as e:                            # a folder that cannot be made: the shipped ones, and none is saved

@@ -12,7 +12,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, magic_call, mini_batch, thinking_templates
+from serve import expert_modes, magic_call, mini_batch, scratch, thinking_templates
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -63,6 +63,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         self.monitor = primary.monitor
         self.request_ctx = primary.request_ctx
 
+    @scratch.heard
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
             live=None, stream_tools: bool = True, pin_session: bool = False, on_taken=None) -> Iterator[tuple[str, object]]:
         """Yield ("event", Event) as text arrives, ("ping", None) as heartbeat, then ("done", {...}).
@@ -167,7 +168,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             mini_tools.pictures, mini_tools.thinking = list(pictures), switcher
         mini_skills = self.alias_skill_session() if prepared.get("mini_skills") else None
         if mini_tools is not None:
-            mini_tools.skills = mini_skills
+            mini_tools.skills, mini_tools.place = mini_skills, prepared.get("scratch")
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
             parser.mini_items = (*(t for t in mini_batch.CORE_TOOLS if mini_tools is None or t not in mini_tools.off),

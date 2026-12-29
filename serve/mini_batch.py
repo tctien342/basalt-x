@@ -588,7 +588,7 @@ def _python_code(code) -> str:
     return code
 
 
-def _python_row(sandbox, code, deadline) -> dict:
+def _python_row(sandbox, code, deadline, tools=None) -> dict:
     """Run one python item (its own thread) in the sandbox with what is left until the batch's `deadline`. The code is
     compile-checked first: a deterministic repair runs instead (the row says `repaired`), one that cannot be repaired
     answers with the syntax error and no run. The row the model reads is stdout, exit, ms, truncated and, on a failure,
@@ -613,7 +613,7 @@ def _python_row(sandbox, code, deadline) -> dict:
     if left < 1:
         raise ValueError(f"this batch's {PYTHON_BUDGET_S:.0f} s python budget is used up; run it in a later batch")
     try:
-        res = sandbox.run(code, timeout=left)
+        res = sandbox.run(code, timeout=left) if tools is None else tools.python(sandbox, code, left)
     except Exception:       # a sandbox fault answers the item, never the reply
         raise ValueError("the python sandbox failed; compute it another way") from None
     secs = f"{(res.get('ms') or 0) / 1000:.2f} s"
@@ -837,7 +837,7 @@ def running(body, source, batch_number, sandbox=None, notes=None, context=None, 
                 row.update(_context_row(context))
             elif tool == "internal_python":
                 code = _python_code(args.get("code"))
-                jobs.append((row, _Job(lambda code=code: _python_row(sandbox, code, deadline), deadline + JOIN_MARGIN_S)))     # filled in below, in item order
+                jobs.append((row, _Job(lambda code=code: _python_row(sandbox, code, deadline, tools), deadline + JOIN_MARGIN_S)))     # filled in below, in item order
             else:
                 row["value"] = regex_result(source, **{"pattern": None, **args})
         except (TypeError, ValueError, ArithmeticError, DecimalException, TimeoutError, RecursionError) as exc:

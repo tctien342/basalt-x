@@ -1,0 +1,231 @@
+"""The /tmp that a conversation keeps between the runs of its own tools and skills (serve/system_tools.py, serve/skill_run.py): what npx or uvx loaded and what a
+script wrote is there at the next call. Each conversation has a folder of its own on the disk; only that one is bound into its jail.
+
+Which conversation a request belongs to: the client's session id, or, where it sends none, what was said. After a reply that used the folder the server notes a
+digest of the conversation up to and with that reply (the texts, and the ids of the calls, which are random); a later request that begins with the same goes on
+with the folder. Two folders under one digest are nobody's: a new one is made. So a doubt costs a second download and never shows one chat's files to another.
+
+A folder goes when nothing used it for IDLE_S, when all of them hold more than ALL (the oldest first), or when the server starts. Stdlib only."""
+from __future__ import annotations
+
+import contextlib
+import functools
+import hashlib
+import os
+import pwd
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+
+ROOT = "/var/lib/basalt-scratch"
+IDLE_S = 6 * 3600.0
+EACH, ALL, FREE = 4 << 30, 20 << 30, 20 << 30       # bytes: of one folder, of all, and what stays free on the disk
+_TAGGED = re.compile(r"<([a-zA-Z][\w-]*)>.*?</\1>", re.S)      # what clients put into a user's message and change later
+
+
+def _text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(p.get("text") or "" for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return content if isinstance(content, str) else ""
+
+
+def _turn(role: str, text: str, ids=()) -> bytes:
+    return f"{role}\0{''.join(text.split())}\0{' '.join(ids)}\1".encode("utf-8", "replace")
+
+
+def _digests(messages: list) -> tuple[object, list[str]]:
+    """(the running digest of all of it, one digest behind each turn of the assistant, the last first). System texts and results of tools are left out."""
+    now, after, i = hashlib.sha256(), [], 0
+    while i < len(messages):
+        role = messages[i].get("role") if isinstance(messages[i], dict) else None
+        if role == "assistant":
+            text, ids = "", []
+            while i < len(messages) and isinstance(messages[i], dict) and messages[i].get("role") == "assistant":     # some clients send one turn in pieces
+                text += _text(messages[i])
+                ids += [str(c.get("id")) for c in messages[i].get("tool_calls") or [] if isinstance(c, dict)]
+                i += 1
+            now.update(_turn(role, text, ids))
+            after.append(now.hexdigest())
+            continue
+        if role == "user":
+            now.update(_turn(role, _TAGGED.sub("", _text(messages[i]))))
+        i += 1
+    return now, after[::-1]
+
+
+class Held:
+    """One run's hold on the folder. `path`: None without one; `stop`: ends the run, also when the disk gets full; `note`: what the model has to know."""
+
+    def __init__(self, path: str | None, stop):
+        self.path, self.stop, self.note = path, stop, None
+
+
+class Place:
+    """The folder of the conversation of one request, looked up or made when a run needs it."""
+
+    def __init__(self, store: "Scratch", session: str | None, messages: list):
+        self.store, self.session, self.messages, self.ident, self._now = store, session, messages, None, None
+        self.lock = threading.Lock()
+
+    def _find(self) -> str:
+        with self.lock:
+            if self.ident is None or self.ident not in self.store.folders:
+                keys = [f"id:{self.session}"] if self.session else []
+                if not keys:
+                    self._now, keys = _digests(self.messages)
+                self.ident = self.store.of(keys)
+                if self.session:
+                    self.store.note(keys[0], self.ident)
+            return self.ident
+
+    @contextlib.contextmanager
+    def using(self, user: str, stop=None):
+        """The folder for a run as `user`, kept until the run is over."""
+        store = self.store
+        if store.free() < FREE:
+            store.clean(0)
+            if store.free() < FREE:
+                yield Held(None, stop)
+                return
+        ident = self._find()
+        path, ends, over = store.take(ident, user), threading.Event(), threading.Event()
+
+        def watch():
+            while not over.wait(0.25):
+                if stop is not None and stop.is_set() or store.free() < FREE // 2:
+                    ends.set()
+                    return
+        threading.Thread(target=watch, daemon=True, name="scratch").start()
+        held = Held(path, ends)
+        try:
+            yield held
+        finally:
+            over.set()
+            if store.give(ident, path):
+                held.note = f"/tmp held more than {EACH >> 30} GiB and was emptied: load what you need again"
+
+    def following(self, reply):
+        """The reply's events as they are; what the client gets of it names the conversation the next time."""
+        text, ids = [], []
+        try:
+            for item in reply:
+                if item[0] == "event":
+                    if item[1].kind == "content":
+                        text.append(item[1].text or "")
+                    elif item[1].kind == "tool_call":
+                        ids.append(str(item[1].call.id))
+                yield item
+        finally:
+            reply.close()
+            if self.ident is not None and self._now is not None:
+                now = self._now.copy()
+                now.update(_turn("assistant", "".join(text), ids))
+                self.store.note(now.hexdigest(), self.ident)
+
+
+class Scratch:
+    def __init__(self, root: str = ROOT, clock=time.time):
+        self.root, self.clock, self.lock = root, clock, threading.RLock()
+        self.folders: dict[str, dict] = {}              # ident -> {"at", "busy", "bytes"}
+        self.keys: dict[str, str | None] = {}           # digest or session id -> ident; None: of two
+        os.makedirs(root, mode=0o711, exist_ok=True)
+        os.chmod(root, 0o711)                           # the users of the jail reach their own folder by its name and cannot list the others
+        for name in os.listdir(root):                   # what the last server left
+            self._gone(os.path.join(root, name))
+
+    def start(self) -> None:
+        def clean():
+            while True:
+                time.sleep(600)
+                self.clean()
+        threading.Thread(target=clean, daemon=True, name="scratch-clean").start()
+
+    def place(self, session: str | None, messages: list) -> Place:
+        return Place(self, session, messages)
+
+    def free(self) -> int:
+        at = os.statvfs(self.root)
+        return at.f_bavail * at.f_frsize
+
+    def of(self, keys: list[str]) -> str:
+        """The folder that the first known one of `keys` names, or a new one."""
+        self.clean()
+        with self.lock:
+            for key in keys:
+                if key in self.keys:
+                    if self.keys[key] is not None:
+                        return self.keys[key]
+                    break
+            ident = secrets.token_hex(12)
+            self.folders[ident] = {"at": self.clock(), "busy": 0, "bytes": 0}
+            return ident
+
+    def note(self, key: str, ident: str) -> None:
+        with self.lock:
+            if ident in self.folders:
+                self.keys[key] = ident if self.keys.get(key, ident) == ident else None
+
+    def take(self, ident: str, user: str) -> str:
+        with self.lock:
+            entry = self.folders.setdefault(ident, {"at": 0, "busy": 0, "bytes": 0})
+            entry["at"], entry["busy"] = self.clock(), entry["busy"] + 1
+            path = os.path.join(self.root, f"{ident}-{user}")
+            if not os.path.isdir(path):
+                os.mkdir(path, 0o700)
+                if os.geteuid() == 0:
+                    who = pwd.getpwnam(user)
+                    os.chown(path, who.pw_uid, who.pw_gid)
+        return path
+
+    def give(self, ident: str, path: str) -> bool:
+        """The run is over. True: its folder had grown too large and is empty now."""
+        size = 0
+        with contextlib.suppress(OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            size = int(subprocess.run(["du", "-sx", "-B1", path], capture_output=True, text=True, timeout=30).stdout.split()[0])
+        with self.lock:
+            entry = self.folders[ident]
+            entry.update(at=self.clock(), busy=entry["busy"] - 1, bytes=size)
+            if size <= EACH or entry["busy"]:
+                return False
+            self._gone(path)
+            entry["bytes"] = 0
+            return True
+
+    def clean(self, room: int = ALL) -> None:
+        """Takes away what nobody used for long, then the oldest until `room` holds the rest."""
+        with self.lock:
+            rows = sorted((e["at"], i) for i, e in self.folders.items() if not e["busy"])
+            total = sum(e["bytes"] for e in self.folders.values())
+            for at, ident in rows:
+                if at >= self.clock() - IDLE_S and total <= room:
+                    continue
+                total -= self.folders.pop(ident)["bytes"]
+                self.keys = {k: i for k, i in self.keys.items() if i != ident}
+                for name in os.listdir(self.root):
+                    if name.startswith(ident):
+                        self._gone(os.path.join(self.root, name))
+
+    def _gone(self, path: str) -> None:
+        """Out of the way at once, deleted beside the work."""
+        away = os.path.join(self.root, f"gone-{secrets.token_hex(6)}")
+        with contextlib.suppress(OSError):
+            os.rename(path, away)
+            threading.Thread(target=shutil.rmtree, args=(away,), kwargs={"ignore_errors": True}, daemon=True).start()
+
+
+def heard(run):
+    """For `Service.run`: the place of the request hears its reply."""
+    @functools.wraps(run)
+    def with_place(self, *args, **kw):
+        place = (self.request_ctx.__dict__.get("prepared") or {}).get("scratch")
+        reply = run(self, *args, **kw)
+        yield from reply if place is None else place.following(reply)
+    return with_place
+
+
+def using(place: Place | None, user: str, stop):
+    return contextlib.nullcontext(Held(None, stop)) if place is None else place.using(user, stop)

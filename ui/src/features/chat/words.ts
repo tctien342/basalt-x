@@ -134,6 +134,10 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
       return ["Trying a thinking template beside none", "try the thinking template", `Tried the thinking template ${String(r.template ?? "")}${moved ? `, thinking tokens ${moved}` : ""}`]
     }
     case "thinking_write": return ["Changing the template in the editor", "change the thinking template in the editor", "Changed the thinking template in the editor, not saved yet"]
+    case "skill_read": return ["Reading the open skill", "read the open skill", `Read the skill ${String(r.name ?? "")}`]
+    case "skill_write": return ["Changing the skill in the studio", "change the skill in the studio", "Changed the skill in the studio, not saved yet"]
+    case "skill_try": return ["Trying the skill", "try the skill", `Tried a command of the skill: it worked${typeof r.ms === "number" ? ` after ${r.ms} ms` : ""}`]
+    case "skill_save": return ["Waiting to save the skill", "save the skill", `Saved the skill ${String(r.name ?? "")}`]
     case "tool_read": return ["Reading the open tool", "read the open tool", `Read the tool ${String(r.name ?? "")}`]
     case "tool_write": return ["Changing the tool in the editor", "change the tool in the editor", "Changed the tool in the editor, not saved yet"]
     case "tool_try": return ["Trying the tool", "try the tool", `Tried the tool: it worked${typeof r.ms === "number" ? ` after ${r.ms} ms` : ""}`]

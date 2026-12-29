@@ -21,10 +21,11 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve import image_view, magic_call, mini_batch, thinking_modes
+from serve import image_view, magic_call, mini_batch, scratch, thinking_modes
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
-from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, scripted
+from serve.sandbox import USER as JAILED
+from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, jailed, scripted
 from serve.tool_runner import RESULT_MAX, TALK_MAX, USER, run_tool
 from serve.train.store import Invalid
 
@@ -211,10 +212,10 @@ def _head(value, most: int) -> str:
 
 
 class Tools:
-    """`system`: the HostRunner of the "system" kind; `net`: the NetSandbox of the "net" kind; `helper`: whose advisor is asked."""
+    """`system`: the HostRunner of the "system" kind; `net`: the NetSandbox of the "net" kind; `scratch`: keeps the /tmp of a conversation; `helper`: whose advisor is asked."""
 
-    def __init__(self, path: str | None = None, *, system=None, net=None, helper: Helper | None = None, clock=time.time):
-        self.path, self.system, self.net, self.helper, self.clock = path, system, net, helper or Helper(), clock
+    def __init__(self, path: str | None = None, *, system=None, net=None, scratch=None, helper: Helper | None = None, clock=time.time):
+        self.path, self.system, self.net, self.scratch, self.helper, self.clock = path, system, net, scratch, helper or Helper(), clock
         self.lock, self._memory = threading.RLock(), None
         self.switches: dict[str, tuple[bool, bool]] = {}      # built-ins that were changed: (enabled, default)
         self.own: dict[str, dict] = {}                        # the tools made here, by name; an entry is replaced, never changed
@@ -495,8 +496,8 @@ class Tools:
             "ok": ok, "ms": ms, "result": None if error else _head(result, HEAD), "error": error and error[:HEAD]})
 
     # ---- runs ----
-    def run(self, name: str | None, tool: dict, args: dict, sandbox, stop=None, keep: int = RESULT_MAX) -> dict:
-        """One run of `tool` with the state it has as `name`, or none. The run's `kept` is what it changed; it is for the caller to `keep`."""
+    def run(self, name: str | None, tool: dict, args: dict, sandbox, stop=None, keep: int = RESULT_MAX, tmp: str | None = None) -> dict:
+        """One run of `tool` with the state it has as `name`, or none. The run's `kept` is what it changed; it is for the caller to `keep`. `tmp`: the /tmp of a jail."""
         kind, code = tool["kind"], tool["code"]
         why = self.why_not(kind, sandbox)
         if why:
@@ -511,7 +512,7 @@ class Tools:
         if kind != "system":
             if why := runner.problem():
                 return {"ok": False, "result": None, "stdout": "", "error": why, "line": None, "ms": 0, "cut": 0}
-        got = run_tool(runner, code, args, seconds, stop, memory, cpus, stores, keep)
+        got = run_tool(runner, code, args, seconds, stop, memory, cpus, stores, keep, tmp)
         if not stores.get("shared", (None, False))[1]:
             got["kept"].pop("shared", None)
         return got
@@ -563,9 +564,10 @@ class Session:
     def __init__(self, tools: Tools, chosen: ToolSet, alias: str, sandbox):
         self.tools, self.off, self.alias, self.sandbox = tools, chosen.off, alias, sandbox
         self.asked, self.known, self.pictures = collections.Counter(), set(), []       # calls of each tool; addresses the web itself gave; the conversation's pictures
-        self.own = {t["name"]: t for t in chosen.own}
+        self.own, self.jailed = {t["name"]: t for t in chosen.own}, jailed(chosen)
         self.names = tuple(self.own)
         self.thinking = None                    # the reply's thinking_modes.Switcher
+        self.place = None                       # the conversation's serve.scratch.Place
         self.skills = None                      # the reply's serve.skills.SkillSession
 
     def start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
@@ -596,7 +598,7 @@ class Session:
         if tool == mini_batch.RUN_SKILL:
             if self.skills is None:
                 raise ValueError("no skill can be run in this reply")
-            return self.skills.start(self.tools, self.sandbox, args, stop)
+            return self.skills.start(self.tools, self.sandbox, args, stop, self.place)
         entry = self.own[tool]
         if "args" in args and len(args) > 1:
             raise ValueError("put every argument into args")
@@ -617,13 +619,20 @@ class Session:
         return magic_call.Around(self.tools.jail(self.sandbox, magic_call.MEMORY_MIB, magic_call.CPUS), {t["name"]: t.get("parameters") or t.get("input_schema") or {} for t in client or [] if t.get("name")},
                                  frozenset(own), rows, cancel)
 
+    def python(self, sandbox, code: str, seconds: float) -> dict:
+        """An `internal_python` item: with the conversation's /tmp when something made here can leave files there."""
+        with scratch.using(self.place if self.jailed else None, JAILED, None) as held:
+            return sandbox.run(code, timeout=seconds, **({"stop": held.stop, "tmp": held.path} if held.path else {}))
+
     def _run(self, entry: dict, args: dict, stop: threading.Event) -> dict:
-        got = self.tools.run(entry["name"], entry, args, self.sandbox, stop)
+        with scratch.using(self.place if entry["kind"] != "system" else None, JAILED, stop) as held:        # a system tool has its user's home
+            got = self.tools.run(entry["name"], entry, args, self.sandbox, held.stop, tmp=held.path)
+        noted = {"note": held.note} if held.note else {}
         if changed := {entry["name"] if k == "state" else ALL: v for k, v in got.get("kept", {}).items() if v}:
             self.tools.keep(changed)
         if not got["ok"]:
-            return {"error": got["error"] + (f" (line {got['line']} of the tool)" if got["line"] else ""), "ms": got["ms"]}
-        return {"result": got["result"], "ms": got["ms"], **({"truncated": True} if got["cut"] else {}), "notice": DATA, "summary": _head(got["result"], 160)}
+            return {"error": got["error"] + (f" (line {got['line']} of the tool)" if got["line"] else ""), "ms": got["ms"], **noted}
+        return {"result": got["result"], "ms": got["ms"], **({"truncated": True} if got["cut"] else {}), "notice": DATA, "summary": _head(got["result"], 160), **noted}
 
     def _count(self, tool: str, n: int, most: int, why: str) -> None:
         if self.asked[tool] + n > most:

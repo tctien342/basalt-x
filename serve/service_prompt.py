@@ -839,7 +839,7 @@ class ServicePrompt:
         notes, skills = self.uses_notes(), self.alias_skills_requested()
         got = {"mini_python": python and "internal_python" not in chosen.off, "mini_notes": notes, "mini_search": notes and self.notes_searched(), "mini_tools": chosen}
         if skills and (runs := self.alias_skill_runs()):
-            chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, {"name": mini_batch.RUN_SKILL, "skills": [e["name"] for e in runs]}))
+            chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, {"name": mini_batch.RUN_SKILL, "skills": [e["name"] for e in runs], "kinds": sorted({e.get("run") or "" for e in runs})}))
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
 
@@ -849,7 +849,7 @@ class ServicePrompt:
         lib = self._skills_library()
         return lib.session(attached, self.alias_skill_runs()) if lib is not None and attached else None
 
-    def _scripts(self, messages, tools) -> tuple[list, list]:
+    def _scripts(self, messages, tools, place=None) -> tuple[list, list]:
         """(the messages with every script of `magic_call` in the place of the client's calls it made, the calls that a script still waits for). A script
         whose answers came with this request goes on here, before the prompt is made: the reply begins with its result, or is its next calls alone."""
         messages, run, at = magic_call.folded(messages, self.system_tools.scripts)
@@ -861,6 +861,7 @@ class ServicePrompt:
         else:
             batch = self.batch_tool(False)
             session = self.system_tools.session(batch[2]["mini_tools"] if batch else tool_prompt.ToolSet(), self.request_model, self.mini_sandbox)
+            session.place = place
             session.asked.update(c["name"] for c in run["calls"])
             session.skills = skills = self.alias_skill_session() if self.alias_skills_requested() else None
             waiting = mini_batch.ended(magic_call.steps(self.system_tools.scripts, run, session.around(tools, mini_batch.user_text(messages), skills)))
@@ -961,7 +962,9 @@ class ServicePrompt:
         (thinking_template): what leads the thinking, or what it is picked from, if the reply thinks."""
         self.embeddings.path = self.embeddings.pictures = None
         self.request_ctx.__dict__.pop("prepared", None)
-        messages, waiting = self._scripts(messages, tools)
+        tmp = self.system_tools.scratch
+        place = tmp.place(getattr(self.request_ctx, "session", None), messages) if tmp is not None and mini and not warm else None
+        messages, waiting = self._scripts(messages, tools, place)
         sent = messages
         mode = _Mode(self.thinking_kwargs(kwargs)) if warm else self._thinking_mode(messages, kwargs, mini, template)
         kwargs = mode.kwargs
@@ -969,7 +972,7 @@ class ServicePrompt:
         if warm and self.switches_thinking() and not self.thinking_on(effective):
             kwargs = effective = self._unasked(effective)      # a chat that begins without thinking has the opening of one with it
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
-        prepared, client = {"reasoning_effort": effort, **({"script_calls": waiting} if waiting else {})}, None
+        prepared, client = {"reasoning_effort": effort, **({"script_calls": waiting} if waiting else {}), **({"scratch": place} if place else {})}, None
         if mode.ran is not None:
             prepared.update(thinking_mode=mode.ran, thinking_switcher=mode.switcher)
         switch = self._thinking_switch(messages, effective, mode.auto, mode.hints) if (mini or prefs or mode.auto) and not warm and self.switches_thinking() else None

@@ -16,7 +16,7 @@ share a `pack` ("owner/repo") and a pinned commit; updating a pack re-fetches al
 The owner's own skills (made or copied on the page) have `source: {own: true}`, `pack: ""`, no `update`, and
 `{rev, updated, run: none|sandbox|system, timeout_s, memory_mib, cpus}`; SKILL.md is written from their name,
 description and text. Only such a skill can have `run` other than "none": then `internal_run_skill` runs a command in a
-fresh copy of its folder (serve/skill_run.py). A fetched skill is never executed.
+folder of its files (serve/skill_run.py). A fetched skill is never executed.
 """
 from __future__ import annotations
 
@@ -1257,7 +1257,7 @@ class SkillSession:
                 **({"run": _ran_line(shown)} if e["id"] in self.runs else {}),
                 "summary": f"{shown}: {len(body)} chars, {len(files)} files" + (f", {len(subs)} sub-skills" if subs else "")}
 
-    def start(self, tools, sandbox, args: dict, stop) -> tuple:
+    def start(self, tools, sandbox, args: dict, stop, place=None) -> tuple:
         """internal_run_skill as serve/system_tools.py `Session.start` answers: (the work, until when it is waited for, what to say when it fails,
         and when it is late). ValueError: the call is not right."""
         if set(args) == {"args"} and isinstance(args["args"], dict):
@@ -1275,9 +1275,9 @@ class SkillSession:
         name, seconds = entry.get("name") or entry["id"], entry.get("timeout_s")
 
         def work() -> dict:
-            got = skill_run.execute(tools, sandbox, entry, files, command, stop, folder)
+            got = skill_run.execute(tools, sandbox, entry, files, command, stop, folder, place)
             shown = command if len(command) <= 80 else command[:79] + "…"
-            row = {"ms": got["ms"], **({"truncated": True} if got["cut"] else {})}
+            row = {"ms": got["ms"], **({"truncated": True} if got["cut"] else {}), **({"note": got["note"]} if got.get("note") else {})}
             if got["error"]:
                 row["error"] = got["error"]
             if got["exit"] is not None:
