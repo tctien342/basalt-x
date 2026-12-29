@@ -6,6 +6,7 @@
 #include "admission.hpp"
 #include "engine.hpp"
 #include "regrow_refill.hpp"
+#include "slot_lend.hpp"
 
 #include <optional>
 #include <thread>
@@ -598,8 +599,9 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
     if (slot_lend_on && lend_free_ < 0) {   // the first wake: every slot is still lent, so this is what the start left free
         size_t free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&free_b, &total_b);
-        lend_free_ = (int64_t) free_b;
-        basalt::log::info("basalt serve", "slot lend: %lld MiB of VRAM stay free above the expert cache (what the start left)", (long long) (lend_free_ >> 20));
+        static const int64_t keep_b = (int64_t) basalt::core::exp_flag("lend_keep", (double) kLendKeepMib) << 20;
+        lend_free_ = std::min<int64_t>((int64_t) free_b, keep_b);
+        basalt::log::info("basalt serve", "slot lend: %lld MiB of VRAM stay free above the expert cache (the start left %lld)", (long long) (lend_free_ >> 20), (long long) (free_b >> 20));
     }
     int64_t reserve_b = free_kept(sd.idx);
     // Signed: the shrink frees any shortfall below the reserve and headroom as well as the grow.

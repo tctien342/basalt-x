@@ -111,6 +111,7 @@ struct Context {
     basalt::core::Dflash2Drafter& dflash2;   ///< the block drafter, in place of the MTP (df_on)
     const bool& df_on;
     const uint64_t window_arena_planned;   ///< the verify window's arena the auto cache was sized for (0: not sized)
+    const uint64_t fixed_weight_bytes;     ///< CUDA0's weights beside the experts and the draft layer: the pool, the projections, the head
     basalt::core::DmtpDrafter& dmtp;   ///< the DMTP drafter: the MTP's T1 plus a block for T2..T7 (dm_on)
     const bool& dm_on;
     const basalt::core::QsaState* const& mtp_kv;

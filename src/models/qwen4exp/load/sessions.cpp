@@ -11,6 +11,7 @@
 #include "models/qwen4exp/cli/options.hpp"
 #include "context.hpp"
 #include "elastic_plan.hpp"
+#include "models/qwen4exp/serve/slot_lend.hpp"
 #include "split_budget.hpp"
 #include "basalt/core/alloc_granule.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -360,7 +361,16 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     // in the host pool, and the VRAM pages are a cache.  A slot past the first is then ONE lazy range (its whole state, nothing backed while it
     // is idle), and the expert cache keeps the VRAM those ranges would take as a segmented tail the engine lends back (Engine::slot_lend / slot_wake).
     // --exp slot_lend=0 keeps the plain allocations.
-    bool slot_lend_on = false;
+    const bool slot_lend_on = basalt::core::exp_flag("slot_lend", 1) != 0 && o.serve && !multi_gpu && !g.dense() && o.batch > 1 &&
+                              kv_floor == 0 && o.kv_resident > 0 && shared_pages != nullptr;
+    // --exp slot_sparse=1: a slot's pooled indexer keys (sized for its whole context) are a range of their own that its conversation
+    // maps by cells, so a slot takes the expert cache's VRAM for what it holds, not for max_cells: slot 0's too
+    const bool slot_sparse = slot_lend_on && basalt::core::exp_flag("slot_sparse", 0) != 0;
+    // (set for a session's sizing and init: qsa_state_bytes and qsa_state_init leave its pooled keys out of its own memory)
+    struct SlotPooled {
+        explicit SlotPooled(bool on) { basalt::core::qsa_set_kv_slot_pooled(on); }
+        ~SlotPooled() { basalt::core::qsa_set_kv_slot_pooled(false); }
+    };
     struct KvElasticGuard {
         bool active = true;
         void reset() { if (active) { basalt::core::qsa_set_kv_elastic(0); active = false; } }
@@ -396,6 +406,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     {
         const basalt::core::OnDevice on0(0);
         const int64_t hi0 = multi_gpu ? split_at[0] : -1;
+        const SlotPooled pooled0(slot_sparse);
         if (cudaMalloc(&sbuf, basalt::core::session_bytes(g, o.max_context, K, 0, hi0)) != cudaSuccess) {
             basalt::log::error("basalt generate", "session state allocation failed");
             return 1;
@@ -406,6 +417,9 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             basalt::log::error("basalt generate", "session_init failed");
             return 1;
         }
+        // slot 0 is never unbacked: its first cells stay mapped (Engine::slot_trimmed goes back to them), more come with its conversation
+        if (slot_sparse && ss.kv_group != nullptr && !ss.kv_group->map(std::min<int64_t>(serve::kSlot0Cells, o.max_context), err))
+            return fatal_start_error("slot sparse: slot 0's pooled indexer keys: " + err);
         if (!shared_pages && g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1) {
             if (ss.kv_disk != nullptr) {
                 const basalt::kernels::QsaShapes sh = basalt::core::qsa_shapes(g);
@@ -523,11 +537,6 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         slot_cap.assign((size_t) o.batch, o.max_context);
         slot0_is_solo = stages.empty() || shared_pages != nullptr;   // CUDA0 can use the scratch-bearing state as slot 0
         slot0_shared = true;
-        slot_lend_on = basalt::core::exp_flag("slot_lend", 1) != 0 && o.serve && !multi_gpu && !g.dense() && o.batch > 1 &&
-                       kv_floor == 0 && o.kv_resident > 0 && shared_pages != nullptr;
-        // --exp slot_sparse=1: a lent slot's pooled indexer keys (sized for its whole context) are a range of their own that
-        // its conversation maps by cells, so a woken slot takes the expert cache's VRAM for what it holds, not for max_cells
-        const bool slot_sparse = slot_lend_on && basalt::core::exp_flag("slot_sparse", 0) != 0;
         bool sparse_noted = false;
         const basalt::core::WeightRef* wo0 = wt.find("output.weight");
         const int64_t n_vocab0 = wo0 != nullptr ? wo0->ne1 : 0;
@@ -634,11 +643,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             uint64_t total = 0;
             for (int b = 0; b < fit; ++b) {
                 // a slot past the first keeps only the state a sequence has (the scratch a window runs on is the verifier's)
-                // (set for this slot's sizing and init: qsa_state_bytes and qsa_state_init leave its pooled keys out of the range)
-                struct SlotPooled {
-                    explicit SlotPooled(bool on) { basalt::core::qsa_set_kv_slot_pooled(on); }
-                    ~SlotPooled() { basalt::core::qsa_set_kv_slot_pooled(false); }
-                } slot_pooled(slot_sparse && k == 0 && !(b == 0 && slot0_shared));
+                const SlotPooled slot_pooled(slot_sparse && k == 0);
                 const uint64_t bytes = b == 0 && slot0_shared
                                            ? basalt::core::session_bytes(g, slot_cap[(size_t) b], K, lo, hi)
                                            : basalt::core::slot_state_bytes(g, slot_cap[(size_t) b], lo, hi);

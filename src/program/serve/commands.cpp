@@ -186,7 +186,8 @@ void Runtime::stats_tick(bool force) {
         if (cudaDeviceGetPCIBusId(bus, sizeof bus, c.device) != cudaSuccess) continue;
         if (c.h2d_gbps > 0) std::snprintf(gbps, sizeof gbps, "%.1f", c.h2d_gbps);
         cards += (cards.empty() ? "" : ";") + std::string(bus) + "/" + std::to_string(c.expert_slots) + "/" + gbps + "/" +
-                 std::to_string(c.expert_bytes >> 20) + "/" + (c.kv_bytes >= 0 ? std::to_string(c.kv_bytes >> 20) : "-");
+                 std::to_string(c.expert_bytes >> 20) + "/" + (c.kv_bytes >= 0 ? std::to_string(c.kv_bytes >> 20) : "-") + "/" +
+                 std::to_string(c.model_bytes >> 20) + "/" + std::to_string(c.draft_bytes >> 20) + "/" + std::to_string(c.lora_bytes >> 20);
     }
     if (!cards.empty() && cards != cards_sent_) {
         cards_sent_ = cards;
@@ -294,6 +295,7 @@ Flow Runtime::dispatch() {
                 const BusyScope busy_scope("park idle");
                 const bool lend = lend_idle_slots(true);   // (a slot lent, or one waiting for its 20 s)
                 parking = park_idle_engine(pe) || lend;
+                stats_tick(true);   // a slot lent or parked here moved the cards' experts and K/V, and no request comes to say so
             }
             if (!pe.empty()) { emit_err("%s", pe.c_str()); return Flow::error; }
             prefault_during_idle();

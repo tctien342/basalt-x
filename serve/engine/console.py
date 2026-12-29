@@ -363,16 +363,18 @@ def norm_bus(bus) -> str:
 
 
 def parse_cards(words) -> dict[str, dict]:
-    """INFO cards=<bus>/<expert slots>/<GB/s or ->/<expert MiB>/<KV MiB or ->;... as
-    {bus: {expert_slots, h2d_gbps, experts, kv}} (experts and kv in bytes; kv None when the engine does not say)."""
+    """INFO cards=<bus>/<expert slots>/<GB/s or ->/<expert MiB>/<KV MiB or ->[/<model MiB>/<draft MiB>/<LoRA MiB>];... as
+    {bus: {expert_slots, h2d_gbps, experts, kv}} (experts and kv in bytes; kv None when the engine does not say), with
+    model, draft and lora in bytes where the engine names them."""
     out = {}
     for part in str(words or "").split(";"):
         f = part.split("/")
-        if len(f) != 5:
+        if len(f) not in (5, 8):
             continue
         try:
+            fixed = {k: int(v) << 20 for k, v in zip(("model", "draft", "lora"), f[5:]) if int(v)}
             out[norm_bus(f[0])] = {"expert_slots": int(f[1]), "h2d_gbps": None if f[2] == "-" else float(f[2]),
-                                   "experts": int(f[3]) << 20, "kv": None if f[4] == "-" else int(f[4]) << 20}
+                                   "experts": int(f[3]) << 20, "kv": None if f[4] == "-" else int(f[4]) << 20, **fixed}
         except ValueError:
             continue
     return out
@@ -423,7 +425,8 @@ def engine_facts(info: dict) -> tuple[dict, list[list[int]]]:
 
 def hardware_view(now: dict, static: dict, info: dict, cards: dict, l3: list[list[int]]) -> dict:
     """The sampler's reading with what needs the engine: each card's experts, measured link and VRAM split (the expert
-    slots, the KV cache when the engine says, and the rest of what is in use: weights, workspaces, other processes), the
+    slots, the KV cache, the model's fixed weights, the draft layer and the adapters' tables when the engine says, and the
+    rest of what is in use: workspaces, other processes), the
     load of each L3 group of processors (a CCD), and used RAM split into the engine's expert tier and the rest."""
     hw = dict(now)
     bus = {g.get("index"): norm_bus(g.get("bus")) for g in static.get("gpus") or []}
@@ -432,8 +435,8 @@ def hardware_view(now: dict, static: dict, info: dict, cards: dict, l3: list[lis
         c = cards.get(bus.get(g.get("index")), {})
         used, parts = g.get("mem_used"), None
         if c and isinstance(used, int):
-            kv = c["kv"] or 0
-            parts = {"experts": c["experts"], "kv": c["kv"], "other": max(0, used - c["experts"] - kv)}
+            parts = {k: c[k] for k in ("experts", "kv", "model", "draft", "lora") if k in c}
+            parts["other"] = max(0, used - sum(v or 0 for v in parts.values()))
         gpu = {**g, "expert_slots": c.get("expert_slots"), "h2d_gbps": c.get("h2d_gbps"), "vram_parts": parts}
         if "peer_slots" in c:
             gpu["peer_slots"] = c["peer_slots"]

@@ -672,7 +672,8 @@ public:
                            bool moving = false; };   ///< moving: a thread of the model still changes the figures, with no request running too
     virtual bool expert_copies(ExpertCopies& out) const { (void) out; return false; }
     /// The experts each GPU holds now (CUDA ordinal, slots, their VRAM bytes); empty without routed experts.
-    struct CardExperts { int device = 0; int64_t slots = 0; uint64_t bytes = 0; };
+    /// `model`, `draft`, `lora`: the VRAM of the card's fixed weights, the draft layer and the adapters' tables; 0: not said.
+    struct CardExperts { int device = 0; int64_t slots = 0; uint64_t bytes = 0; uint64_t model = 0, draft = 0, lora = 0; };
     virtual std::vector<CardExperts> experts_by_card() const { return {}; }
     /// Share of routed experts currently off all GPUs (0 when every expert is on a card).
     virtual double off_card_expert_share() const { return 0.0; }

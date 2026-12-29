@@ -249,6 +249,16 @@ class Hardware(unittest.TestCase):
         self.assertEqual(main["vram_parts"]["other"], int(30.8 * (1 << 30)) - (6348 << 20) - (20 << 30))
         self.assertEqual(peer["vram_parts"]["kv"], 0)
 
+    def test_the_fixed_parts_of_a_card(self):
+        info = {"cards": "0000:01:00.0/2700/-/7100/900/3000/982/320;0000:08:00.0/5000/-/13000/0/0/0/160"}
+        cards, l3 = engine_facts(info)
+        now = {"gpus": [{"index": 0, "mem_used": 15000 << 20}, {"index": 1, "mem_used": 14000 << 20}]}
+        static = {"gpus": [{"index": 0, "bus": "0000:01:00.0"}, {"index": 1, "bus": "0000:08:00.0"}]}
+        main, peer = hardware_view(now, static, {}, cards, l3)["gpus"]
+        self.assertEqual({k: v >> 20 for k, v in main["vram_parts"].items()},
+                         {"experts": 7100, "kv": 900, "model": 3000, "draft": 982, "lora": 320, "other": 2698})
+        self.assertEqual({k: v >> 20 for k, v in peer["vram_parts"].items()}, {"experts": 13000, "kv": 0, "lora": 160, "other": 840})
+
     def test_cards_and_groups(self):
         self.assertEqual(parse_cards("0000:01:00.0/9052/52.1/23869/512;0000:08:00.0/5497/-/14500/0;bad/1/2"),
                          {"0:1:0.0": {"expert_slots": 9052, "h2d_gbps": 52.1, "experts": 23869 << 20, "kv": 512 << 20},

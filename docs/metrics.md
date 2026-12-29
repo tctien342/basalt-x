@@ -25,6 +25,7 @@ KV cache:
 | `basalt_kv_cache_used_tokens` | gauge | Tokens of context the running requests hold on the GPUs: each one's prompt and answer so far. A preempted request's cells are in RAM and an idle slot's cached conversation gives way, so neither counts. |
 | `basalt_kv_cache_capacity_tokens` | gauge | Tokens all requests together can hold before one is refused, for a model with an elastic KV (Qwen4-35B-A3B, Flash-Next, ERNIE). It moves as the expert cache grows or gives room. Not reported by other models. |
 | `basalt_gpu_memory_part_bytes{part="kv"}` | gauge | The KV bytes each card holds now, as the engine reports them. An elastic KV grows with its conversations, so this rises and falls. |
+| `basalt_gpu_memory_part_bytes{part="model"}`, `draft`, `lora` | gauge | The fixed weights, the draft layer and the adapters' tables on each card, where the engine names them; `other` is then its buffers. |
 | `basalt_requests_preempted` | gauge | Running requests preempted now: their KV cells wait in RAM until the pool has room. Batching engines with a KV pool. |
 | `basalt_preemptions_total` | counter | Times a running request was preempted, since the engine started. |
 | `basalt_preemption_seconds_total` | counter | Time requests spent preempted, summed over requests, since the engine started. Its rate is the average number of requests preempted. |

@@ -337,13 +337,15 @@ public:
     }
     /// Per card (CUDA ordinal): the experts it holds and the VRAM their slots take, the KV cache's VRAM (-1: not known), and
     /// the host-to-device bandwidth as the start measured it (0: not measured). Sent as
-    /// `INFO cards=<bus id>/<expert slots>/<GB/s or ->/<expert MiB>/<KV MiB or ->;...` whenever it changes.
+    /// `INFO cards=<bus id>/<expert slots>/<GB/s or ->/<expert MiB>/<KV MiB or ->/<model MiB>/<draft MiB>/<LoRA MiB>;...`
+    /// whenever it changes (the last three 0 when the model does not say).
     struct CardFacts {
         int device = 0;
         int64_t expert_slots = 0;
         double h2d_gbps = 0;
         uint64_t expert_bytes = 0;
         int64_t kv_bytes = -1;
+        uint64_t model_bytes = 0, draft_bytes = 0, lora_bytes = 0;
     };
     virtual std::vector<CardFacts> card_facts() { return {}; }
     virtual void stats_peer_slots() {}
