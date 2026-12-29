@@ -17,7 +17,7 @@ import { Editor } from "@/features/script/Code"
 import { useOpenPage } from "@/features/script/open"
 import { useUnsaved } from "@/features/train/unsaved"
 import { AssistantLine, openAssistant, Says, useAssistant, useAway } from "./assistant"
-import { EnvironmentButton } from "./Environment"
+import { EnvField } from "./Environment"
 import { Differences, toTools } from "./bits"
 import { DeleteTool } from "./DeleteTool"
 import {
@@ -158,7 +158,6 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
   const has = base && !gone ? <WhoHasIt tool={tool ?? base} put={put} fresh={made} /> : null
   return (
     <Page title={isNew ? draft.label || "New tool" : base?.label || name} note={toTools} actions={<>
-      <EnvironmentButton />
       <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Go to the try</Button>
       {base && !gone ? <>
         <Button className="max-sm:hidden" onClick={() => void navigate(`/tools/runs?name=${encodeURIComponent(name)}`)}><IconListDetails />Runs</Button>
@@ -271,6 +270,7 @@ function Code({ draft, set, said, system, follow, away }: Part & { system: Syste
       <Editor text={draft.code} setText={(code) => set({ code })} follow={follow} />
       {said("code") ? <p role="alert" className="mt-1.5 text-sm text-err">{said("code")}</p> : null}
       <p className="mt-2 mb-3 text-sm text-pretty text-fg-3">{HOW} {FINDS[draft.kind]}</p>
+      <EnvField className="mb-3" value={draft.env} onChange={(env) => set({ env })} />
       <div className="flex flex-col gap-1">
         <SharedField draft={draft} set={set} />
         <LimitFields draft={draft} set={set} said={said} />

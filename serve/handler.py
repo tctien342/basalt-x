@@ -992,6 +992,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = requested if variant is not None else self.svc.model
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
+                self.svc.request_ctx.thread = next((f"thread:{v}" for h in ("thread-id", "session-id", "session_id") if (v := (self.headers.get(h) or "").strip()[:256])), None)      # Codex: for its /tmp alone (serve/scratch.py), not for the slot
                 self.svc.request_ctx.session = self._session_id(req)   # the conversation's note inbox visibility
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     responses = path == "/v1/responses"

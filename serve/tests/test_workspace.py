@@ -10,8 +10,10 @@ from pathlib import Path
 from unittest import mock
 
 from serve import mini_batch, scratch, tool_prompt, workspace
+from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.sandbox import NetSandbox, Sandbox
 from serve.system_tools import Tools
+from serve.tool_calls import Event, ToolCall
 from serve.tests.test_magic_call import Client, service
 from serve.tests.test_thinking_batch import CLIENT, frame
 
@@ -164,6 +166,30 @@ class Replies(Base):
         client.messages.append({"role": "user", "content": "change it"})
         client.send()
         self.assertIn("doctype", client.svc.tok.decode(engine.requests[-1][0]))
+
+    def test_a_main_py_of_the_model_is_its_own(self):
+        client, engine = self.client(["Go.\n" + frame({"id": "w", "tool": workspace.WRITE, "path": "main.py", "text": "print('mine')"}, {"id": "b", "tool": workspace.BASH, "command": "python main.py; ls"}), "</think>\n\nDone."])
+        client.send()
+        self.assertIn('"output":"mine\\nmain.py\\n"', client.svc.tok.decode(engine.requests[1][0]).replace('": ', '":'))
+
+    def test_a_grammar_of_the_tools_alone_does_not_fix_the_answer(self):
+        for spec, fixed in (({"kind": "tools", "tools": []}, False), ({"kind": "json_object", "tools": []}, True), (None, False)):
+            client, engine = self.client(["Go.\n" + frame({"id": "w", "tool": workspace.WRITE, "path": "a.py", "text": "x = 1"}, {"id": "s", "tool": workspace.SEND, "path": "a.py"}), "</think>\n\n{}"])
+            ids, thinking, cap = client.svc.prepare(client.messages, None, {}, 2048, mini=True)
+            list(client.svc.run(ids, thinking, None, cap, {GRAMMAR_KEY: spec} if spec else {}, threading.Event()))
+            self.assertEqual("a fixed form" in client.svc.tok.decode(engine.requests[1][0]), fixed, spec)
+
+    def test_a_streamed_call_names_the_conversation(self):
+        store = scratch.Scratch(str(self.home / "s"))
+        asked, call = [{"role": "user", "content": "go"}], ToolCall("bash", {}, "call_1")
+        place = store.place(None, asked)
+        place.ident = place._find()
+        list(place.following(e for e in [("event", Event("content", "Look")), ("event", Event("tool_start", call=call)), ("event", Event("tool_args", "{}", call=call)), ("done", {})]))
+        again = store.place(None, [*asked, {"role": "assistant", "content": "Look", "tool_calls": [{"function": {"name": "bash"}}]}, {"role": "tool", "content": "x"}, {"role": "user", "content": "on"}])
+        self.assertEqual(again._find(), place.ident)
+        other = store.place(None, asked)                    # another chat that says the same and never used a folder
+        list(other.following(e for e in [("event", Event("content", "Look")), ("event", Event("tool_start", call=call)), ("done", {})]))
+        self.assertNotEqual(store.place(None, again.messages)._find(), place.ident)
 
     def test_a_file_goes_out_before_the_client_s_own_tool(self):
         client, _ = self.client(["Go.\n" + frame({"id": "w", "tool": workspace.WRITE, "path": "a.py", "text": "x"}, {"id": "s", "tool": workspace.SEND, "path": "a.py"}), "</think>\n\n" + CLIENT])

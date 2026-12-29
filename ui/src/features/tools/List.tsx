@@ -14,7 +14,8 @@ import { errorText } from "@/features/models/domain"
 import { Clamp } from "@/features/models/bits"
 import { KindBadge, LastRunLine } from "./bits"
 import { DeleteTool } from "./DeleteTool"
-import { isByKnowledge, isOwn, switchBody, type LastRun, type Tool } from "./domain"
+import { EnvField } from "./Environment"
+import { isByKnowledge, isOwn, WORKSPACE, switchBody, type LastRun, type Tool } from "./domain"
 import { useRuns } from "./feed"
 import { HistorySheet } from "./History"
 
@@ -40,6 +41,11 @@ export function ToolList({ tools, query, put }: { tools: Tool[]; query: string; 
       setBusy("")
     }
   }
+  const pick = async (t: Tool, env: string[]) => {
+    setBusy(t.name)
+    try { put(t.name, ((await api.tools.save(t.name, { env })) as { tool: Tool }).tool) } catch (e) { toast(`Not changed: ${errorText(e)}`, { tone: "err" }) }
+    setBusy("")
+  }
   const groups = [{ title: "Made here", rows: found.filter(isOwn) }, { title: "Built in", rows: found.filter((t) => !isOwn(t)) }]
   if (words && !found.length) return <Panel><Empty title="No tool matches">Nothing here contains “{query.trim()}”.</Empty></Panel>
   return (
@@ -51,7 +57,7 @@ export function ToolList({ tools, query, put }: { tools: Tool[]; query: string; 
             <ul className="grid gap-4 md:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
               {g.rows.map((t) => (
                 <li key={t.name} className="flex min-w-0">
-                  <Card t={t} last={t.last ?? runs?.find((r) => r.name === t.name)} busy={busy === t.name} flip={(to) => void flip(t, to)} remove={() => setRemove(t)} history={() => setHistory(t)} />
+                  <Card t={t} last={t.last ?? runs?.find((r) => r.name === t.name)} busy={busy === t.name} flip={(to) => void flip(t, to)} pick={(env) => void pick(t, env)} remove={() => setRemove(t)} history={() => setHistory(t)} />
                 </li>
               ))}
             </ul>
@@ -64,7 +70,7 @@ export function ToolList({ tools, query, put }: { tools: Tool[]; query: string; 
   )
 }
 
-function Card({ t, last, busy, flip, remove, history }: { t: Tool; last?: LastRun | null; busy: boolean; flip(to: Partial<Pick<Tool, "enabled" | "default">>): void; remove(): void; history(): void }) {
+function Card({ t, last, busy, flip, pick, remove, history }: { t: Tool; last?: LastRun | null; busy: boolean; pick(env: string[]): void; flip(to: Partial<Pick<Tool, "enabled" | "default">>): void; remove(): void; history(): void }) {
   const navigate = useNavigate(), own = isOwn(t), name = t.label || t.name, about = t.about || t.description
   const runs = { label: "Show its runs", icon: <IconListDetails />, onSelect: () => void navigate(`/tools/runs?name=${encodeURIComponent(t.name)}`) }
   return (
@@ -84,6 +90,7 @@ function Card({ t, last, busy, flip, remove, history }: { t: Tool; last?: LastRu
       {about ? <Clamp>{about}</Clamp> : null}
       {t.leaves ? <p className="text-sm text-pretty text-warn">Sends text to a server outside your network.</p> : null}
       {t.available ? null : <p className="text-sm text-pretty text-warn">Not available: {t.why ?? "the server does not say why"}</p>}
+      {t.name === WORKSPACE && t.env ? <EnvField className="mt-1" value={t.env} disabled={busy} onChange={pick} /> : null}
       <div className="mt-auto flex flex-col gap-2 pt-2">
         {isByKnowledge(t) ? <p className="text-sm text-pretty text-fg-2">Choose the sets under Knowledge in the <Link to="/models" className="rounded-sm underline underline-offset-3 hover:text-fg">alias</Link>.</p> : <>
         <label className="flex items-center justify-between gap-3">{t.enabled ? "Switched on" : "Switched off for every alias"}<Switch label={`${name}: switched on`} checked={t.enabled} disabled={busy} onCheckedChange={(enabled) => flip({ enabled })} /></label>

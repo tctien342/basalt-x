@@ -70,7 +70,7 @@ OWN_NOTICE = "the owner's own skill: apply it as guidance for the task"
 OWN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MAX_PATH = 200
 NEW = "new"                          # the page's address of a skill that is being made: no skill has it
-OWN_FIELDS = ("name", "description", "body", "files", "run", *skill_run.LIMITS)
+OWN_FIELDS = ("name", "description", "body", "files", "run", "env", *skill_run.LIMITS)
 
 
 class Refused(ValueError):
@@ -615,7 +615,7 @@ class SkillsLibrary:
         entry = {"id": ident, "name": doc["name"], "description": doc["description"], "source": {"own": True}, "files": files,
                  "added": old["added"] if old else now, "updated": now, "rev": old["rev"] + 1 if old else 1, "status": "stored",
                  "pack": "", "bytes": sum(f["size"] for f in files), "skill_md_bytes": len(strip_frontmatter(texts["SKILL.md"]).encode("utf-8")),
-                 "sub_skills": _sub_skills(texts), "run": doc["run"], **{k: doc.get(k) for k in skill_run.LIMITS}}
+                 "sub_skills": _sub_skills(texts), "run": doc["run"], "env": doc.get("env") or [], **{k: doc.get(k) for k in skill_run.LIMITS}}
         self.root.mkdir(parents=True, exist_ok=True)
         target, tmp, bak = self.root / ident, self.root / f".tmp-{ident}-{stamp()}", self.root / f".old-{ident}-{stamp()}"
         if old is None and target.exists():
@@ -1095,7 +1095,7 @@ def checked_files(body, files) -> tuple[dict[str, str], dict[str, str]]:
 def _checked_own(spec: dict, skills: dict, ident: str | None) -> tuple[dict, dict[str, str]]:
     """(the fields of an own skill as they are kept, its files with SKILL.md); Invalid with a reason for each that is not right."""
     errors = {k: "unknown field" for k in set(spec) - set(OWN_FIELDS)}
-    doc = {"name": None, "description": None, "body": "", "files": {}, "run": "none", **dict.fromkeys(skill_run.LIMITS),
+    doc = {"name": None, "description": None, "body": "", "files": {}, "run": "none", "env": [], **dict.fromkeys(skill_run.LIMITS),
            **{k: spec[k] for k in OWN_FIELDS if k in spec}}
     if not isinstance(doc["name"], str) or not OWN_NAME.fullmatch(doc["name"]):
         errors["name"] = "1 to 64 small letters, digits and -, with a letter or digit first"

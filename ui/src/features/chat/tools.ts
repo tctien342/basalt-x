@@ -307,7 +307,7 @@ export const TOOLS = [
   fn("tool_write", "Change that tool in the editor. The user sees the change marked and accepts or undoes it; nothing is saved by this. Give only what changes: code for the whole of it, or old and new to replace a part that is there once; params is the whole list. A new tool gets all of it in one call, in this order: name, label, description, kind, params, code.", {
     name: S("only for a new tool: small letters, digits and _, without internal_"), label: S("the name on the page"), description: S("what the model that calls it reads: what it does and when to use it"), kind: { type: "string", enum: Object.keys(KINDS), description: "sandbox: no network, no files; net: the network, no files of the machine; system: the command line of the machine with its files, only when the tool needs them" },
     timeout_s: { type: ["integer", "null"], description: "seconds; null, the default: no limit, and the reply waits as long as it runs" }, memory_mib: { type: ["integer", "null"], description: "from 64; null: no limit" }, cpus: { type: ["number", "null"], description: "from 0.1; null: no limit" },
-    shared: { type: "string", enum: ["none", "read", "write"], description: "what run() may do with the state that all tools share; none is the default, and right unless another tool needs the same" }, state_mib: { type: ["integer", "null"], description: "the most its own state may hold, 1 to 20; null: 10" }, params: { type: "array", items: { type: "object", required: ["name", "type"], properties: { name: S("as in run(...)"), type: { type: "string", enum: ["string", "integer", "number", "boolean"] }, about: S("what it is"), required: { type: "boolean", description: "default true" }, choices: { type: "array", items: { type: ["string", "number"] } } } } },
+    env: { type: "array", items: { type: "string" }, description: "names of the user's variables it needs, API keys among them: tool_read lists those there are; it gets no others" }, shared: { type: "string", enum: ["none", "read", "write"], description: "what run() may do with the state that all tools share; none is the default, and right unless another tool needs the same" }, state_mib: { type: ["integer", "null"], description: "the most its own state may hold, 1 to 20; null: 10" }, params: { type: "array", items: { type: "object", required: ["name", "type"], properties: { name: S("as in run(...)"), type: { type: "string", enum: ["string", "integer", "number", "boolean"] }, about: S("what it is"), required: { type: "boolean", description: "default true" }, choices: { type: "array", items: { type: ["string", "number"] } } } } },
     code: S("the whole code"), old: S("a part of its present code, exactly"), new: S("what stands there instead"),
   }),
   fn("tool_try", "Run the code in the editor once with these arguments and see its result, what it printed, or the error with its line. Nothing is saved. A system tool runs only after the user approves. At most five times in one answer.", { args: { type: "object", description: "{parameter: value}" } }),
@@ -317,6 +317,7 @@ export const TOOLS = [
     name: S("small letters, digits and -"), description: S("at most 200 characters: when to use it; all that the model sees before it loads the skill"),
     run: { type: "string", enum: ["none", ...Object.keys(KINDS)], description: "where its commands run; none: nothing runs" },
     timeout_s: { type: ["integer", "null"], description: "seconds for one command; null: no limit" }, memory_mib: { type: ["integer", "null"], description: "from 64; null: no limit" }, cpus: { type: ["number", "null"], description: "from 0.1; null: no limit" },
+    env: { type: "array", items: { type: "string" }, description: "names of the user's variables its commands need, API keys among them: skill_read lists those there are; they get no others" },
     path: S("SKILL.md, or such as scripts/report.py or references/format.md"), text: S("the whole text of the file; SKILL.md without frontmatter"), old: S("a part of its present text, exactly"), new: S("what stands there instead"), delete: { type: "boolean", description: "true takes the file away" },
   }),
   fn("skill_try", "Run one shell command in the folder of the open skill, as a model would with internal_run_skill, and see its exit code, output and errors. The folder is new and empty but for the skill's files. Nothing is saved. Outside the plain sandbox it runs only after the user approves. At most five times in one answer.", { command: S("such as python scripts/report.py --days 7") }, ["command"]),
@@ -982,6 +983,13 @@ const NO_TOOL = { error: "no tool is open: the user opens one, or a new one, on 
 const trySaid = (t: Tried, code: string): Obj => ({ ok: t.ok, result: t.ok ? resultText(t.result) : undefined, printed: t.stdout || undefined, error: t.error ?? undefined, line: t.line ? `${t.line}: ${lineAt(code, t.line)}` : undefined, ms: t.ms,
   would_keep_in_state: keptText(t.state).slice(0, 2000) || undefined, would_change_in_shared: keptText(t.shared).slice(0, 2000) || undefined })
 /** The keys that a state has, without their values. */
+/** The user's variables for the assistant: names and what they are for, never a hidden value. */
+async function variables(signal?: AbortSignal): Promise<unknown> {
+  const r = await http(url.tools.env(), undefined, signal)
+  return r.ok ? (r.data as { entries: { name: string; about: string }[] }).entries.map((e) => (e.about ? `${e.name}: ${e.about}` : e.name)) : "could not be read"
+}
+/** The names a model wrote, or what is wrong with them. */
+const envFrom = (given: unknown): string[] | string => (Array.isArray(given) && given.every((n) => typeof n === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(n)) ? [...new Set(given as string[])] : "env: a list of names of variables")
 async function keysIn(name: string, signal?: AbortSignal): Promise<unknown> {
   const r = await http(url.tools.state(name), undefined, signal)
   if (!r.ok) return "could not be read"
@@ -991,8 +999,8 @@ async function keysIn(name: string, signal?: AbortSignal): Promise<unknown> {
 const toolRead: Run = async (_, { signal }) => {
   const at = openPage()?.tool
   if (!at) return NO_TOOL
-  const d = at.draft, [own, all] = await Promise.all([at.saved ? keysIn(at.saved.name, signal) : [], keysIn(ALL, signal)])
-  return { name: PREFIX + d.name, label: d.label, description: d.description, kind: d.kind, params: paramsOf(d), limits: limitsText(d), shared: d.shared, code: d.code, saved: !!at.saved, on_in: at.saved?.aliases, waits_for_the_user: at.waits || undefined,
+  const d = at.draft, [own, all, there] = await Promise.all([at.saved ? keysIn(at.saved.name, signal) : [], keysIn(ALL, signal), variables(signal)])
+  return { name: PREFIX + d.name, label: d.label, description: d.description, kind: d.kind, params: paramsOf(d), limits: limitsText(d), shared: d.shared, env: d.env, env_the_user_has: there, code: d.code, saved: !!at.saved, on_in: at.saved?.aliases, waits_for_the_user: at.waits || undefined,
     how: HOW, has: FINDS_ALL[d.kind], reaches: KINDS[d.kind].reach(at.system.user),
     other_kinds: (Object.keys(KINDS) as Kind[]).filter((k) => k !== d.kind).map((k) => (whyNot(k, at.system) ? `${k}: not possible here, ${whyNot(k, at.system)}` : `${k}: ${KINDS[k].reach(at.system.user)} ${FINDS_ALL[k]}`)),
     state: { how: STATE_HOW, keys: own, keys_in_shared: all },
@@ -1030,6 +1038,11 @@ const toolWrite: Run = async (a) => {
     if (!isShared(a.shared)) return { error: "shared: none, read or write" }
     to.shared = a.shared
   }
+  if (a.env !== undefined) {
+    const env = envFrom(a.env)
+    if (typeof env === "string") return { error: env }
+    to.env = env
+  }
   for (const k of ["timeout_s", "memory_mib", "cpus", "state_mib"] satisfies Limit[]) if (a[k] !== undefined) to.limits = { ...to.limits, [k]: a[k] === null ? "" : String(a[k]) }
   to.label = text("label") ?? to.label
   to.description = text("description") ?? to.description
@@ -1050,14 +1063,14 @@ const SKILL_CHARS = 24_000
 const skillWrong = (d: SkillDraft, at: OpenSkill): string[] => [...Object.entries(skillProblems(d, at.taken)).map(([k, v]) => `${k}: ${v}`), ...d.files.flatMap((f) => { const why = pathError(f.path, d.files.filter((x) => x !== f).map((x) => x.path)); return why ? [`${f.path}: ${why}`] : [] }),
   ...(d.body.trim() ? [] : ["SKILL.md is empty."]), ...(d.run !== "none" && at.kinds?.[d.run] ? [`run: ${d.run} cannot run here: ${at.kinds[d.run]}`] : [])]
 const skillTriedSaid = ({ command, got }: { command: string; got: SkillTried }): Obj => ({ command, ok: got.ok, exit: got.exit, output: got.output, errors: got.errors || undefined, error: got.error ?? undefined, ms: got.ms, cut_bytes: got.cut || undefined })
-const skillRead: Run = async (a) => {
+const skillRead: Run = async (a, { signal }) => {
   const at = openPage()?.skill
   if (!at) return NO_OPEN_SKILL
   const d = at.draft, paths = [MD, ...d.files.map((f) => f.path)]
   if (a.path) return textOf(d, String(a.path)) === undefined ? { error: `there is no ${String(a.path)}`, files: paths } : { path: a.path, text: textOf(d, String(a.path)) }
   let left = SKILL_CHARS
   const files = paths.map((path) => { const text = textOf(d, path)!, now = text.length <= left ? text : ""; left -= now.length; return now || !text ? { path, text } : { path, characters: text.length, text: "too long to come along: skill_read with this path" } })
-  return { name: d.name, description: d.description, run: d.run, limits: limitsOf(d), files, saved: !!at.saved, waits_for_the_user: at.waits || undefined, problems: skillWrong(d, at),
+  return { name: d.name, description: d.description, run: d.run, limits: limitsOf(d), env: d.env, env_the_user_has: await variables(signal), files, saved: !!at.saved, waits_for_the_user: at.waits || undefined, problems: skillWrong(d, at),
     can_run: Object.fromEntries((Object.keys(KINDS) as Kind[]).map((k) => [k, at.kinds?.[k] ? `no: ${at.kinds[k]}` : runReach(k, at.user)])), last_try: at.tried ? skillTriedSaid(at.tried) : undefined }
 }
 const skillWrite: Run = async (a) => {
@@ -1069,6 +1082,11 @@ const skillWrite: Run = async (a) => {
   if (a.run !== undefined) {
     if (a.run !== "none" && !isKind(a.run)) return { error: `run: none, ${Object.keys(KINDS).join(", ")}` }
     to.run = a.run
+  }
+  if (a.env !== undefined) {
+    const env = envFrom(a.env)
+    if (typeof env === "string") return { error: env }
+    to.env = env
   }
   for (const k of RUN_LIMITS) if (a[k] !== undefined) to.limits = { ...to.limits, [k]: a[k] === null ? "" : String(a[k]) }
   const text = (k: string) => (typeof a[k] === "string" ? String(a[k]) : undefined)
@@ -1104,7 +1122,7 @@ const skillTry: Run = async (a, { approve, signal, tries }) => {
   if (d.run === "none") return { error: "run is none, so nothing can run: choose with skill_write where its commands run" }
   if (n > TRIES) return { error: `tried ${TRIES} times in this answer: stop here and tell the user what works and what is missing` }
   const body = skillTryBody(d, command)
-  if (d.run !== "sandbox" && !(await approve({ what: `Run this command of the skill once ${skillWhere(d, at)}?`, details: [command], code: skillCode(d), path: url.skills.try(), body }))) return DECLINED
+  if (d.run !== "sandbox" && !(await approve({ what: `Run this command of the skill once ${skillWhere(d, at)}?`, details: [command, ...(d.env.length ? [`Variables: ${d.env.join(", ")}`] : [])], code: skillCode(d), path: url.skills.try(), body }))) return DECLINED
   tries?.set("skill", n)
   const r = await http(url.skills.try(), body, signal)
   if (!r.ok) return badFields(r)
@@ -1119,7 +1137,7 @@ const skillSave: Run = async (_, { approve, signal }) => {
   if (wrong.length) return { error: wrong.join(" ") }
   if (at.saved && sameSkill(skillDraft(at.saved), d)) return { error: "nothing to save: the skill is saved as it stands" }
   if (!(await approve({ what: `${at.saved ? "Save the changed skill" : "Make the skill"} ${body.name}${d.run === "none" || d.run === "sandbox" ? "" : `, whose commands run ${skillWhere(d, at)}`}?`, code: skillCode(d), path, body: sentBody,
-    details: [`Description: ${body.description}`, `Running: ${RUN_NAMES[d.run]}`, `Limits: ${limitsOf(d)}`] }))) return DECLINED
+    details: [`Description: ${body.description}`, `Running: ${RUN_NAMES[d.run]}`, `Limits: ${limitsOf(d)}`, `Variables: ${d.env.join(", ") || "none"}`] }))) return DECLINED
   const r = await http(path, sentBody, signal)
   if (r.status === 409) return { error: "the skill was saved somewhere else in the meantime: the user has to choose on the page" }
   if (!r.ok) return badFields(r)
@@ -1251,7 +1269,7 @@ const toolTry: Run = async (a, { approve, signal, tries }) => {
   const d = at.draft, args = obj(a.args), n = (tries?.get("tool") ?? 0) + 1
   if (n > TRIES) return { error: `tried ${TRIES} times in this answer: stop here and tell the user what works and what is missing` }
   const body = { ...tryBody(d, at.saved), args }
-  if (d.kind !== "sandbox" && !(await approve({ what: `Run this code once ${where(d, at)}?`, details: Object.entries(args).map(([k, v]) => argsText({ [k]: v })), code: codeOf(d), path: url.tools.try(), body }))) return DECLINED
+  if (d.kind !== "sandbox" && !(await approve({ what: `Run this code once ${where(d, at)}?`, details: [...Object.entries(args).map(([k, v]) => argsText({ [k]: v })), ...(d.env.length ? [`Variables: ${d.env.join(", ")}`] : [])], code: codeOf(d), path: url.tools.try(), body }))) return DECLINED
   tries?.set("tool", n)
   const r = await http(url.tools.try(), body, signal)
   if (!r.ok) return bad(r)
@@ -1266,7 +1284,7 @@ const toolSave: Run = async (_, { approve, signal }) => {
   if (at.saved && JSON.stringify(bodyOf(toolDraft(at.saved))) === JSON.stringify(bodyOf(d))) return { error: "nothing to save: the tool is saved as it stands" }
   const what = `${at.saved ? "Save the changed tool" : "Make the tool"} ${name}${d.kind === "sandbox" ? "" : `, which runs commands ${where(d, at)}`}?`
   const on = at.saved?.aliases ?? []
-  if (!(await approve({ what, code: codeOf(d), path: url.tools.one(name), method: "PUT", body, details: [`Description: ${body.description}`, `Parameters: ${body.params.map((p) => `${p.name} (${p.type})`).join(", ") || "none"}`, `Shared state: ${SHARED[d.shared].name.toLowerCase()}`, `Limits: ${limitsText(d)}`, on.length ? `On in ${on.join(", ")}` : "On in no alias"] }))) return DECLINED
+  if (!(await approve({ what, code: codeOf(d), path: url.tools.one(name), method: "PUT", body, details: [`Description: ${body.description}`, `Parameters: ${body.params.map((p) => `${p.name} (${p.type})`).join(", ") || "none"}`, `Shared state: ${SHARED[d.shared].name.toLowerCase()}`, `Limits: ${limitsText(d)}`, `Variables: ${d.env.join(", ") || "none"}`, on.length ? `On in ${on.join(", ")}` : "On in no alias"] }))) return DECLINED
   const r = await http(url.tools.one(name), body, signal, "PUT")
   if (r.status === 409) return { error: "the tool was saved somewhere else in the meantime, or the name is taken: the user has to choose on the page" }
   if (!r.ok) return bad(r)

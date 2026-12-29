@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import base64
 import codecs
+import contextlib
 import hashlib
 import io
 import os
 import re
 import secrets
 import stat
-from contextlib import contextmanager
 
 BASH, READ, WRITE, EDIT, SEND = NAMES = ("internal_bash", "internal_read", "internal_write", "internal_edit", "internal_send_file")
 SWITCH, SWITCH_NET = "workspace", "workspace_net"
@@ -24,6 +24,8 @@ SIDE, PIXELS = 1536, 100_000_000            # a picture is shown with at most th
 FIELDS = {BASH: ({"command"}, {"timeout_s"}), READ: ({"path"}, {"offset"}), WRITE: ({"path", "text"}, set()), EDIT: ({"path", "old", "new"}, set()), SEND: ({"path"}, set())}
 SHOWN_BYTES, SHOWN_PICTURE = 256 << 10, 20 << 20        # of a text and of a picture in an answer; both go out as they are
 GIVEN_MAX = 20_000
+SEND_S = 600                                 # for a large file on its way to the storage
+_SHELLS = frozenset(("bash", "shell", "shell_command", "exec_command", "local_shell", "unified_exec"))
 _THERE = "it is in your working folder"
 _LANGUAGES = {"htm": "html", "md": "markdown", "js": "javascript", "mjs": "javascript", "ts": "typescript", "py": "python", "sh": "bash", "yml": "yaml", "txt": "text", "rs": "rust", "kt": "kotlin", "cs": "csharp", "h": "c", "hpp": "cpp", "cc": "cpp"}
 _AS_NAMED = frozenset("html svg css scss json jsonl yaml toml xml sql csv jsx tsx vue svelte php go java c cpp cuda lua r swift dart ini diff patch tex mermaid".split())
@@ -68,7 +70,7 @@ def _parts(path: str) -> list[str]:
     return parts
 
 
-@contextmanager
+@contextlib.contextmanager
 def _folder(root: str, parts: list[str], make: bool = False):
     """The folder under `root` as a descriptor. `make`: what is missing on the way is made, with the owner of `root`."""
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | _NO_LINK)
@@ -92,7 +94,7 @@ def _folder(root: str, parts: list[str], make: bool = False):
         os.close(fd)
 
 
-@contextmanager
+@contextlib.contextmanager
 def _said(path: str):
     """What the system says of a path, in words for the model."""
     try:
@@ -107,7 +109,7 @@ def _said(path: str):
         raise ValueError(f"{path}: " + ("it is a link; name the file itself" if exc.errno == 40 else exc.strerror or "it cannot be opened")) from None
 
 
-@contextmanager
+@contextlib.contextmanager
 def opened(root: str, path: str):
     """A regular file of the folder, for reading."""
     with _said(path):
@@ -231,34 +233,58 @@ def _text_key(path: str, body: str) -> bytes:
     return hashlib.sha256(f"{path}\0{''.join(body.split())}".encode("utf-8", "replace")).digest()
 
 
-def send(root: str, path: str, given: dict, hide=str) -> tuple[dict, str]:
+def in_terminal(tools) -> bool:
+    """Whether the client is an agent that works on its user's machine in a terminal (pi, Claude Code, Codex, opencode), by the tools it brings: such a one prints an answer as it is."""
+    return any(str(t.get("name")).lower() in _SHELLS for t in tools or [] if isinstance(t, dict))
+
+
+def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool = False) -> tuple[dict, str]:
     """(what the model is told, what the client gets at the end of the answer): a picture as such, a text whole in a block of code, which chat programs show and
-    preview. The server writes it, so the user has the file as it is, nobody needs to reach this server for it, and the model does not write it a second time.
+    preview. The server writes it, so the user has the file as it is, nobody needs to reach this server for it, and the model does not write it a second time. Anything else, and
+    everything for an agent in a `terminal`, is a link to it in `store` (serve/file_store.py), when there is one.
     `given`: notes what went out, for `seen`; `hide`: takes the owner's keys out of a text (serve/tool_env.py)."""
     full = "/tmp/" + "/".join(_parts(path))
+    name = full.rsplit("/", 1)[-1]
     with opened(root, path) as f:
-        data = f.read(PICTURE_BYTES + 1)
-    if kind := kind_of(data):
-        if len(data) > SHOWN_PICTURE:
-            raise ValueError(f"{path}: a picture of at most {SHOWN_PICTURE >> 20} MiB can be given: make it smaller first")
+        size = os.fstat(f.fileno()).st_size
+        data = f.read(SHOWN_PICTURE + 1)
+        kind, body = kind_of(data), ""
+        if not kind and size <= SHOWN_BYTES and b"\0" not in data:
+            with contextlib.suppress(UnicodeDecodeError):
+                body = hide(data.decode("utf-8").replace("\r\n", "\n").rstrip("\n"))
+        fits = size <= SHOWN_PICTURE and not terminal if kind else bool(body.strip()) and not {"`", "\n"} & set(full)
+        if store is not None and size and (terminal or not fits):
+            f.seek(0)
+            raw = (body + "\n").encode("utf-8", "replace") if body else None
+            link, days = store.put(name, io.BytesIO(raw) if raw else f, len(raw) if raw else size)
+            row = {"given": full, "shown": "a link to it", "summary": f"{full} for the user, as a link"}
+            note = "the server puts the link at the end of your answer: do not write it out again"
+            if terminal:
+                row["link"], note = link, f"{note}. To put the file on the user's machine, load the link there with your own tools, in quotes, as it is"
+            return {**row, "note": note}, f"📎 [{re.sub(r'[^\w. -]', '_', name)}]({link}) ({_size(size)}, the link works for {days} day{'s' if days > 1 else ''})"
+    if kind and terminal:
+        raise ValueError(f"{path}: the user works in a terminal, which shows no picture, and no file storage is set up (Engine, Settings): tell the user what it shows")
+    if not fits:
+        what = f"a picture of at most {SHOWN_PICTURE >> 20} MiB" if kind else f"only a picture or a text of at most {SHOWN_BYTES >> 10} KiB"
+        raise ValueError(f"{path}: {what} can be given, as no file storage is set up (Engine, Settings)" + ("" if body else "; tell the user what is in it, or make a text or a picture of it"))
+    if kind:
         shown, text = "the picture", f"![{re.sub(r'[^\w./ -]', '_', full)}](data:{kind};base64,{base64.b64encode(data).decode()})"
     else:
-        try:
-            body = data.decode("utf-8") if len(data) <= SHOWN_BYTES and b"\0" not in data else ""
-        except UnicodeDecodeError:
-            body = ""
-        if not body.strip() or "`" in full or "\n" in full:
-            raise ValueError(f"{path}: only a picture or a text of at most {SHOWN_BYTES >> 10} KiB can be given" + ("" if body else "; tell the user what is in it, or make a text or a picture of it"))
-        body = hide(body.replace("\r\n", "\n").rstrip("\n"))
         ticks = "`" * max(3, 1 + max(map(len, re.findall("`+", body)), default=0))
-        shown, text = "its text", f"📄 `{full}`\n\n{ticks}{_language(full.rsplit('/', 1)[-1])}\n{body}\n{ticks}"
+        shown, text = "its text", f"📄 `{full}`\n\n{ticks}{_language(name)}\n{body}\n{ticks}"
         given[_text_key(full, body)] = None
         while len(given) > GIVEN_MAX:
             del given[next(iter(given))]
-    return {"given": full, "shown": shown, "note": "the server puts it at the end of your answer: do not write it out again", "summary": f"{full} for the user"}, text
+    note = "the server puts it at the end of your answer: do not write it out again"
+    return {"given": full, "shown": shown, "note": note + (". To have it in the user's own folder, write it there with your own tools" if terminal else ""), "summary": f"{full} for the user"}, text
+
+
+def _size(n: int) -> str:
+    return f"{n / (1 << 20):.1f} MB" if n >= 1 << 20 else f"{max(1, round(n / 1024))} KB"
 
 
 _BLOCK = re.compile(r"^📄 `(/tmp/[^`\n]+)`[ \t]*\n\s*^(`{3,})[^`\n]*\n(.*?)\n\2[ \t]*$", re.M | re.S)
+_LINK = re.compile(r"📎 \[([^\]\n]+)\]\(https?://[^)\s]+[?&]X-Amz-Signature=[0-9a-f]{64}\)(?: \([^)\n]*\))?")
 _DATA_PICTURE = re.compile(r"!\[([^\]\n]*)\]\(data:image/[a-z+]+;base64,([A-Za-z0-9+/=]{64,})\)")
 
 
@@ -285,6 +311,8 @@ def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
     def text(value, role):
         if "](data:image/" in value:
             value = _DATA_PICTURE.sub(picture, value)
+        if role == "assistant" and "📎" in value:
+            value = _LINK.sub(lambda m: f"[the file {m[1]} was given to the user here, as a link]", value)
         return _BLOCK.sub(block, value) if role == "assistant" and "📄" in value else value
 
     def message(m):

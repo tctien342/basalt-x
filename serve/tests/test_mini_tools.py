@@ -535,12 +535,12 @@ class PythonItemTests(unittest.TestCase):
 
     def test_a_failure_is_one_actionable_line_with_the_scripts_line(self):
         cases = [
-            (trace(("/tmp/main.py", 3), exc="NameError: name 'x' is not defined"), "NameError: name 'x' is not defined (line 3)"),
-            (trace(("/tmp/main.py", 7)), "ZeroDivisionError: division by zero (line 7)"),
+            (trace(("/opt/main.py", 3), exc="NameError: name 'x' is not defined"), "NameError: name 'x' is not defined (line 3)"),
+            (trace(("/opt/main.py", 7)), "ZeroDivisionError: division by zero (line 7)"),
             # a library frame below the script's own: the script's line is the one to fix
-            (trace(("/tmp/main.py", 4), ("/opt/basalt-sandbox/venv/lib/python3.13/site-packages/sympy/core/x.py", 99),
+            (trace(("/opt/main.py", 4), ("/opt/basalt-sandbox/venv/lib/python3.13/site-packages/sympy/core/x.py", 99),
                    exc="TypeError: bad operand"), "TypeError: bad operand (line 4)"),
-            ('  File "/tmp/main.py", line 2\n    x = (\n        ^\nSyntaxError: \'(\' was never closed\n',
+            ('  File "/opt/main.py", line 2\n    x = (\n        ^\nSyntaxError: \'(\' was never closed\n',
              "SyntaxError: '(' was never closed (line 2)"),
             ("KeyError: 'k'\n", "KeyError: 'k'"),
         ]
@@ -626,7 +626,7 @@ class PythonItemTests(unittest.TestCase):
         self.assertEqual(row[1]["error"], "tool must be internal_calculate, internal_datetime, internal_regex or internal_python")
 
     def test_python_cannot_see_calculator_ids(self):
-        box = FakeSandbox({"ok": False, "exit": 1, "stderr": trace(("/tmp/main.py", 1), exc="NameError: name 'a' is not defined")})
+        box = FakeSandbox({"ok": False, "exit": 1, "stderr": trace(("/opt/main.py", 1), exc="NameError: name 'a' is not defined")})
         rows = run_py(box, calc("a", "2"), py("p", "print(a)"))
         self.assertIn("NameError", rows[1]["error"])
 
@@ -755,7 +755,7 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(text, "\n\n**🐍 Python** · ok · 0.42 s\n```python\nprint(17*23)\n```\n```text\n391\n```\n")
 
     def test_a_failed_run_names_the_exception_and_line_in_the_header(self):
-        rows = self.python("x = 1\nprint(1/0)", "", ok=False, exit=1, stderr=trace(("/tmp/main.py", 2)))
+        rows = self.python("x = 1\nprint(1/0)", "", ok=False, exit=1, stderr=trace(("/opt/main.py", 2)))
         text = mini_batch.notice(rows)
         self.assertTrue(text.startswith("\n\n**🐍 Python** · error · ZeroDivisionError (line 2)\n"), text)
         self.assertTrue(text.endswith("```text\nZeroDivisionError: division by zero (line 2)\n```\n"), text)
@@ -764,7 +764,7 @@ class NoticeTests(unittest.TestCase):
         self.assertIn("timed out; use less work", text)
 
     def test_partial_output_comes_before_the_error(self):
-        text = mini_batch.notice(self.python("print(1)\n1/0", "1\n", ok=False, exit=1, stderr=trace(("/tmp/main.py", 2))))
+        text = mini_batch.notice(self.python("print(1)\n1/0", "1\n", ok=False, exit=1, stderr=trace(("/opt/main.py", 2))))
         self.assertIn("```text\n1\nZeroDivisionError: division by zero (line 2)\n```", text)
 
     def test_fences_cannot_be_closed_or_escaped_by_the_content(self):
@@ -818,7 +818,7 @@ class NoticeTests(unittest.TestCase):
         self.assertIn("```text\n(no output)\n```", mini_batch.notice(self.python("1+1", "")))
 
     def test_a_mixed_batch_has_one_header_and_python_blocks_in_order(self):
-        box = FakeSandbox(by_code={"print('A')": {"stdout": "A\n"}, "int('x')": {"ok": False, "exit": 1, "stderr": trace(("/tmp/main.py", 1), exc="ValueError: bad")}})
+        box = FakeSandbox(by_code={"print('A')": {"stdout": "A\n"}, "int('x')": {"ok": False, "exit": 1, "stderr": trace(("/opt/main.py", 1), exc="ValueError: bad")}})
         rows = mini_batch.execute(batch(calc("a", "6*7"), py("p", "print('A')"), {"id": "n", "tool": "internal_datetime", "operation": "add",
                                   "value": "2026-12-07", "amount": 1, "unit": "days"}, py("q", "int('x')"), calc("b", "1/0")),
                                   "", 1, box)

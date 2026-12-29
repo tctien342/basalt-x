@@ -18,7 +18,7 @@ TOOL = {**KEEPS, **dict.fromkeys(LIMITS)}
 READY = NetSandbox().problem() is None
 USES = 'print(tools.internal_run_skill(name="rep", command="x")["output"])'
 user = lambda text: {"role": "user", "content": text}
-said = lambda text, *ids: {"role": "assistant", "content": text, "tool_calls": [{"id": i} for i in ids]}
+said = lambda text, *names: {"role": "assistant", "content": text, "tool_calls": [{"function": {"name": n}} for n in names]}
 
 
 class Base(unittest.TestCase):
@@ -30,12 +30,12 @@ class Base(unittest.TestCase):
         self.store = scratch.Scratch(self.root, clock=lambda: self.now)
 
     def folder(self, messages, reply=None, session=None, who=None):
-        """The folder that a request gets; `reply`: (text, *call ids) it ends with."""
+        """The folder that a request gets; `reply`: (text, *tools called) it ends with."""
         place = self.store.place(session, messages)
         with place.using(who or (USER if os.geteuid() == 0 else ""), None) as held:
             pass
-        text, *ids = reply or ("",)
-        events = [("event", SimpleNamespace(kind="content", text=text)), *(("event", SimpleNamespace(kind="tool_call", call=SimpleNamespace(id=i))) for i in ids), ("done", {})]
+        text, *names = reply or ("",)
+        events = [("event", SimpleNamespace(kind="content", text=text)), *(("event", SimpleNamespace(kind="tool_call", call=SimpleNamespace(id=n, name=n))) for n in names), ("done", {})]
         self.assertEqual(list(place.following(x for x in events)), events)
         return held.path
 

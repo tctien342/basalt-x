@@ -49,7 +49,7 @@ test("a save sends all of the skill with the version it was made from, and one s
   type("Description", "Mine.")
   await click("Save skill")
   await screen.findByText("Saved somewhere else in the meantime")
-  expect(sent.at(-1)!.body).toEqual({ name: "report", description: "Mine.", body: "text\n", files: { "scripts/a.py": "print(1)\n" }, run: "system", timeout_s: null, memory_mib: null, cpus: null, rev: 1 })
+  expect(sent.at(-1)!.body).toEqual({ name: "report", description: "Mine.", body: "text\n", files: { "scripts/a.py": "print(1)\n" }, run: "system", timeout_s: null, memory_mib: null, cpus: null, env: [], rev: 1 })
   expect((await description()).value).toBe("Mine.")
   await click("Save mine as the next version")
   await screen.findByText("Saved.", { exact: true })

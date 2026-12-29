@@ -91,7 +91,7 @@ def _one(lib, svc, ident: str) -> dict:
 
 def _try(svc, req: dict, stop) -> dict:
     """A command with the files of the page, which need not be saved."""
-    errors = {k: "unknown field" for k in set(req) - {"command", "name", "description", "body", "files", "run", *skill_run.LIMITS}}
+    errors = {k: "unknown field" for k in set(req) - {"command", "name", "description", "body", "files", "run", "env", *skill_run.LIMITS}}
     files, wrong = checked_files(req.get("body", ""), req.get("files", {}))
     errors.update(wrong)
     errors.update(skill_run.setting_errors(req))

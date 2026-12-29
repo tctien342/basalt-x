@@ -9,7 +9,7 @@ import re
 import secrets
 import shutil
 
-from serve import scratch
+from serve import scratch, tool_env
 from serve.sandbox import USER as JAILED
 from serve.system_tools import KINDS, LIMITS, USER, _limit_errors
 
@@ -63,7 +63,8 @@ _CODE = '''def run(folder, below, command, files, out_max, err_max, stays, tmp):
 
 def setting_errors(doc: dict) -> dict:
     """What is wrong with `run` and the limits of a skill, by field."""
-    return {**({} if doc.get("run") in RUNS else {"run": ", ".join(RUNS)}), **_limit_errors(doc)}
+    why = tool_env.pick_error(doc.get("env") or [])
+    return {**({} if doc.get("run") in RUNS else {"run": ", ".join(RUNS)}), **_limit_errors(doc), **({"env": why} if why else {})}
 
 
 def here(text: str) -> str:
@@ -103,7 +104,7 @@ def execute(tools, sandbox, settings: dict, files: dict[str, str], command: str,
     """`command` in a folder holding `files` (`below`: the folder inside it that it starts in), with `settings`: the skill's `run` and limits. `place`: the
     conversation's, where the folder stays; `folder`: another one that is there already. -> {ok, exit (None: it did not end by itself), output, errors, error, ms, cut: bytes left out}."""
     kind = settings["run"]
-    tool = {"kind": kind, "code": _CODE, "shared": "none", **{k: settings.get(k) for k in LIMITS}}
+    tool = {"kind": kind, "code": _CODE, "shared": "none", "env": settings.get("env") or [], **{k: settings.get(k) for k in LIMITS}}
     with scratch.using(place, USER if kind == "system" else JAILED, stop) as held:
         stays, system = held.path is not None or folder is not None, kind == "system"
         folder = folder or f"{held.path if system else '/tmp'}/skills/{re.sub(r'[^A-Za-z0-9_-]', '-', str(settings['id']))}" if stays else f"/tmp/basalt-skill-{secrets.token_hex(8)}"
@@ -113,7 +114,10 @@ def execute(tools, sandbox, settings: dict, files: dict[str, str], command: str,
         finally:
             if system and not stays:        # a run that was ended had no time to take its folder along; the jail's /tmp goes with the jail
                 shutil.rmtree(folder, ignore_errors=True)
-    noted = {"note": held.note} if held.note else {}
+    said = [held.note] if held.note else []
+    if got.get("unset"):
+        said.append(f"not set, the user has to add it under Environment: {', '.join(got['unset'])}")
+    noted = {"note": "; ".join(said)} if said else {}
     if not got["ok"]:
         return {"ok": False, "exit": None, "output": "", "errors": got["stdout"][-ERR_MAX:], "error": got["error"], "ms": got["ms"], "cut": 0, **noted}
     ran = got["result"]

@@ -13,6 +13,7 @@ let sent: { path: string; body: any }[], draft: SkillDraft, saved: OwnSkill | nu
 beforeEach(() => {
   sent = []; status = 200; localStorage.clear()
   globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+    if (path === "/v1/tools/env") return new Response(JSON.stringify({ entries: [{ name: "IMAGE_KEY", hidden: true, about: "pictures", used_by: [] }] }))
     const body = JSON.parse(String(init.body)); sent.push({ path, body })
     return new Response(JSON.stringify(path.endsWith("/try") ? { ok: true, exit: 0, output: "1\n", errors: "", error: null, ms: 9, cut: 0 } : { skill: { ...OWN, ...body, texts: body.files, rev: 4 } }), { status })
   }) as typeof fetch
@@ -80,4 +81,15 @@ test("a save always asks, shows every file and sends the version it was made fro
 test("the guide names every way of running and only tools it has", () => {
   const { how, tools } = SKILLS.skill_studio
   for (const word of [...tools, "none;", "sandbox (", "net (", "system ("]) expect(how).toContain(word)
+})
+
+test("a variable is picked by name, its value is not read, and the yes for a run names it", async () => {
+  page(OWN)
+  expect((await run("skill_read")).result).toMatchObject({ env: [], env_the_user_has: ["IMAGE_KEY: pictures"] })
+  expect((await run("skill_write", { env: "IMAGE_KEY" })).result.error).toContain("env")
+  expect((await run("skill_write", { env: ["IMAGE_KEY"] })).result.ok).toBe(true)
+  expect(draft.env).toEqual(["IMAGE_KEY"])
+  const { cards } = await run("skill_try", { command: "python3 scripts/a.py" })
+  expect(cards[0].details).toContain("Variables: IMAGE_KEY")
+  expect(sent.at(-1)!.body.env).toEqual(["IMAGE_KEY"])
 })

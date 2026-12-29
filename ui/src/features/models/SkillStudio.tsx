@@ -6,7 +6,7 @@ import { IconArrowLeft, IconMessageCircle, IconPlayerStopFilled, IconTrash } fro
 import { cn } from "cn"
 
 import { ApiError, api } from "@/api/client"
-import { EnvironmentButton } from "@/features/tools/Environment"
+import { EnvField } from "@/features/tools/Environment"
 import { Page } from "@/app/page"
 import { Outcome, Progress } from "@/components/motion"
 import { Button } from "@/components/ui/button"
@@ -136,7 +136,6 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
   return (
     <Page title={isNew ? "New skill" : base?.name ?? id} note={back} actions={<>
       <Button disabled={!!away} title={away ? `The assistant is away (engine: ${away})` : undefined} onClick={() => void openAssistant()}><IconMessageCircle />Ask the assistant</Button>
-      <EnvironmentButton />
       <Button onClick={toTry}>Go to the try</Button>
       {base && !gone ? <Button variant="danger" disabled={users.length > 0} title={users.length ? "Take it from its aliases first" : undefined} onClick={() => setRemove(true)}><IconTrash />Delete skill</Button> : null}
     </>}>
@@ -243,6 +242,7 @@ function Running({ draft, set, wrong, data, user }: Part & { data: SkillsData; u
         {data.kinds?.[draft.run] ? <p className="mt-2 text-sm text-pretty text-warn">Not available now, so no alias is offered it: {data.kinds[draft.run]}</p>
           : draft.run === "net" ? <p className="mt-2 text-sm text-pretty text-warn">{NET_WARNING}</p>
           : draft.run === "system" ? <p className="mt-2 text-sm text-pretty text-warn">{systemWarning(user)}</p> : null}
+        <EnvField className="mt-3" value={draft.env} onChange={(env) => set({ env })} />
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           {RUN_LIMITS.map((k) => (
             <Field key={k} label={`${LIMITS[k].name} (${LIMITS[k].unit})`} error={wrong[k]}>

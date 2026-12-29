@@ -169,7 +169,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         mini_skills = self.alias_skill_session() if prepared.get("mini_skills") else None
         if mini_tools is not None:
             mini_tools.skills, mini_tools.place = mini_skills, prepared.get("scratch")
-            mini_tools.fixed = spec is not None
+            mini_tools.fixed, mini_tools.terminal = isinstance(spec, dict) and spec.get("kind") != "tools", workspace.in_terminal(tools)
         call_most = workspace.CALL_TOKENS if mini_tools is not None and mini_tools.works else mini_batch.MAX_CALL_TOKENS
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too

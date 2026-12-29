@@ -71,6 +71,7 @@ export function toolsServer(tools: Tool[] = [...OWN, ...BUILTIN], attempt?: (bod
   return {
     aliases,
     answer(method: string, address: string, body: Record<string, any> = {}): Answer {
+      if (address.startsWith("/v1/tools/env")) return { status: 200, body: { entries: [{ name: "PRICE_KEY", hidden: true, about: "the prices", updated: 1, used_by: [] }, { name: "REGION", hidden: false, about: "", value: "eu", updated: 1, used_by: [] }], limits: { entries: 64, value: 16_384, about: 200, hidden_min: 8 } } }
       const [path, query] = address.split("?"), [name, verb] = path.replace(/^\/v1\/tools\/?/, "").split("/").map(decodeURIComponent), t = list.find((x) => x.name === name)
       if (!name) return { status: 200, body: { available: true, tools: list.map(shown), limits: { tools: 32, timeout_s: 86_400, memory_mib: 1_048_576, cpus: 1024, state_mib: 20 }, shared: held(ALL), system: { ready: true, why: null, user: "basalt-tools" } } }
       if (name === "runs") { const of = new URLSearchParams(query).get("name"); return { status: 200, body: { runs: RUNS.filter((r) => !of || r.name === of) } } }

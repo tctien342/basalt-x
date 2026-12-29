@@ -12,10 +12,13 @@ Service and return (status, JSON).
     PUT    /v1/tools/<name>/state     {set?: {key: value}, remove?: [key], clear?} -> as GET
     POST   /v1/tools/try              {kind, code, params?, args?, timeout_s?, memory_mib?, cpus?, name?, shared?, state_mib?} -> {ok, result, stdout, error, line, ms,
                                       state, shared}: runs code that is not saved, on a copy of the state of the tool `name`; the last two: what it would have kept
-    GET    /v1/tools/env              {entries: [{name, hidden, about, updated, value (not of a hidden one)}], limits}: the owner's variables, which every tool and command of a
-                                      skill or of the working folder gets as environment; ?name= one of them with its value, also a hidden one (serve/tool_env.py)
+    GET    /v1/tools/env              {entries: [{name, hidden, about, updated, used_by: [{kind: tool | skill | folder | storage, id, label}], value (not of a hidden one)}], limits}: the
+                                      owner's variables; a tool or skill names in `env` those it gets, `workspace` those of its commands; ?name= one of them with its value, also a hidden one (serve/tool_env.py)
     PUT    /v1/tools/env              {name, value?, hidden?, about?}: a new one needs a value, of a known one what is not said stays -> as GET
     DELETE /v1/tools/env              {name} -> as GET
+    GET    /v1/tools/storage          {storage: null or {endpoint, public, bucket, region, prefix, days, access, secret (names of variables), tested, missing}, limits}
+    POST   /v1/tools/storage          the same fields -> as GET with tried: {link: the user's address works from here, why, deleted}; {endpoint: null} forgets it
+    POST   /v1/tools/storage/test     {}: the same test again (serve/file_store.py)
     GET    /v1/tools/runs?name=&limit=   {runs: [{at, name, alias, args, ok, ms, result, error}]}, the newest first, heads only, since the start
 
 An entry: {name, label, about, kind: builtin | sandbox | system, available, why, enabled, default, aliases, leaves} and, made here, {description, params, code,
@@ -40,6 +43,11 @@ def owns(path: str) -> bool:
     return path == PREFIX or path.startswith(PREFIX + "/")
 
 
+def _skills(svc) -> list[dict]:
+    lib = getattr(svc, "skills", None)
+    return lib.entries() if lib is not None else []
+
+
 def _answer(svc, name: str | None, act) -> tuple[int, dict]:
     """What `act` returns, or else the entry of `name` after it."""
     try:
@@ -60,7 +68,9 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
             return _error(400, f"limit is a whole number of 1-{RUNS_SHOWN}")
         return 200, tools.runs((query.get("name") or [None])[0], int(limit))
     if path == PREFIX + "/env":
-        return _answer(svc, None, lambda: tools.variables((query.get("name") or [None])[0]))
+        return _answer(svc, None, lambda: tools.variables((query.get("name") or [None])[0], _skills(svc)))
+    if path == PREFIX + "/storage":
+        return _answer(svc, None, tools.files.state)
     m = ONE.fullmatch(path)
     if m and m[2] == "state":
         return _answer(svc, None, lambda: tools.state(m[1], (query.get("key") or [None])[0]))
@@ -73,7 +83,9 @@ def change(svc, method: str, path: str, req: dict, left=None) -> tuple[int, dict
     if method == "POST" and path == PREFIX + "/try":
         return _answer(svc, None, lambda: tools.try_it(req, svc.mini_sandbox, left and left()))
     if path == PREFIX + "/env" and method in ("PUT", "DELETE"):
-        return _answer(svc, None, lambda: (tools.set_variable if method == "PUT" else tools.drop_variable)(req))
+        return _answer(svc, None, lambda: (tools.set_variable if method == "PUT" else tools.drop_variable)(req) or tools.variables(None, _skills(svc)))
+    if method == "POST" and path in (PREFIX + "/storage", PREFIX + "/storage/test"):
+        return _answer(svc, None, lambda: (tools.files.test if path.endswith("/test") else tools.files.save)(req))
     act = {("PUT", None): lambda: tools.save(m[1], req), ("DELETE", None): lambda: tools.delete(m[1]),
            ("PUT", "state"): lambda: tools.set_state(m[1], req), ("POST", "restore"): lambda: tools.restore(m[1], req)}.get((method, m[2])) if m else None
     return _answer(svc, m[1], act) if act else _error(404, "not found")

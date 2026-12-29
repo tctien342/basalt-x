@@ -2,8 +2,8 @@
 script wrote is there at the next call. Each conversation has a folder of its own on the disk; only that one is bound into its jail.
 
 Which conversation a request belongs to: the client's session id, or, where it sends none, what was said. After a reply that used the folder the server notes a
-digest of the conversation up to and with that reply (the texts, and the ids of the calls, which are random); a later request that begins with the same goes on
-with the folder. Two folders under one digest are nobody's: a new one is made. So a doubt costs a second download and never shows one chat's files to another.
+digest of the conversation up to and with that reply (the texts, and the names of the tools it called: the ids of the calls do not come this far); a later request that begins with the same goes on
+with the folder. Two conversations under one digest have no folder there, also when one of them never used one: a new one is made. So a doubt costs a second download and never shows one chat's files to another.
 
 A folder goes when nothing used it for IDLE_S, when all of them hold more than ALL (the oldest first), or when the server starts."""
 from __future__ import annotations
@@ -38,8 +38,8 @@ def _text(message: dict) -> str:
     return content if isinstance(content, str) else ""
 
 
-def _turn(role: str, text: str, ids=()) -> bytes:
-    return f"{role}\0{''.join(_PICTURE.sub('', text).split())}\0{' '.join(ids)}\1".encode("utf-8", "replace")
+def _turn(role: str, text: str, called=()) -> bytes:
+    return f"{role}\0{''.join(_PICTURE.sub('', text).split())}\0{' '.join(called)}\1".encode("utf-8", "replace")
 
 
 def _digests(messages: list) -> tuple[object, list[str]]:
@@ -48,12 +48,12 @@ def _digests(messages: list) -> tuple[object, list[str]]:
     while i < len(messages):
         role = messages[i].get("role") if isinstance(messages[i], dict) else None
         if role == "assistant":
-            text, ids = "", []
+            text, called = "", []
             while i < len(messages) and isinstance(messages[i], dict) and messages[i].get("role") == "assistant":     # some clients send one turn in pieces
                 text += _text(messages[i])
-                ids += [str(c.get("id")) for c in messages[i].get("tool_calls") or [] if isinstance(c, dict)]
+                called += [str((c.get("function") or {}).get("name")) for c in messages[i].get("tool_calls") or [] if isinstance(c, dict)]
                 i += 1
-            now.update(_turn(role, text, ids))
+            now.update(_turn(role, text, called))
             after.append(now.hexdigest())
             continue
         if role == "user":
@@ -120,7 +120,7 @@ class Place:
 
     def following(self, reply):
         """The reply's events as they are; what the client gets of it names the conversation the next time."""
-        text, ids = [], []
+        text, calls = [], {}
 
         def with_files():
             """The files go behind the text: before the first call to the client's tools, or at the end."""
@@ -136,14 +136,14 @@ class Place:
                 if item[0] == "event":
                     if item[1].kind == "content":
                         text.append(item[1].text or "")
-                    elif item[1].kind == "tool_call":
-                        ids.append(str(item[1].call.id))
+                    elif item[1].kind in ("tool_start", "tool_call"):       # a call that is streamed has a start alone
+                        calls[item[1].call.id] = item[1].call.name
                 yield item
         finally:
             reply.close()
-            if self.ident is not None and self._now is not None:
-                now = self._now.copy()
-                now.update(_turn("assistant", "".join(text), ids))
+            if not self.session and (self.ident is not None or self.store.keys):
+                now = (self._now or _digests(self.messages)[0]).copy()
+                now.update(_turn("assistant", "".join(text), calls.values()))
                 self.store.note(now.hexdigest(), self.ident)
 
 
@@ -185,9 +185,13 @@ class Scratch:
             self.folders[ident] = {"at": self.clock(), "busy": 0, "bytes": 0}
             return ident
 
-    def note(self, key: str, ident: str) -> None:
+    def note(self, key: str, ident: str | None) -> None:
+        """`key` names this folder. None: a conversation without one says the same, so the key names none."""
         with self.lock:
-            if ident in self.folders:
+            if ident is None:
+                if key in self.keys:
+                    self.keys[key] = None
+            elif ident in self.folders:
                 self.keys[key] = ident if self.keys.get(key, ident) == ident else None
 
     def take(self, ident: str, user: str) -> str:

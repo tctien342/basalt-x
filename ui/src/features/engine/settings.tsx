@@ -30,6 +30,7 @@ import { FixedRow, Fold, labelOf, LiveRow, say, type Draft } from "./settings-fi
 import { GROUP_OF, GROUPS, SETTING_TEXT, type GroupId } from "./settings-text"
 import { MachineFacts } from "./setup"
 import { WebSearch } from "./search-panel"
+import { FileStorage } from "./storage-panel"
 import { Tokens, tokensText, useTokens } from "./token"
 
 let kept: Draft = {}        // edits not applied stay while the operator looks at another view
@@ -146,7 +147,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
         ) : null}
         {g.extra ? (
           <InPanel value>
-            {g.id === "helper" ? <HelperPanel /> : g.id === "guard" ? <GuardPanel /> : g.id === "access" ? <><Tokens /><WebSearch /></> : frame ? <MachineFacts frame={frame} /> : null}
+            {g.id === "helper" ? <HelperPanel /> : g.id === "guard" ? <GuardPanel /> : g.id === "access" ? <><Tokens /><WebSearch /><FileStorage /></> : frame ? <MachineFacts frame={frame} /> : null}
           </InPanel>
         ) : null}
         {!facts.length ? null : cards || narrowed ? (

@@ -1,5 +1,5 @@
-"""The owner's environment variables, API keys among them, for whatever runs in the sandbox or on the machine for a model: tools, commands of skills and of the working
-folder. They are kept in the file of the tools (serve/system_tools.py; mode 0600, not encrypted) and go to a run inside its script, over a pipe: the arguments of a
+"""The owner's environment variables, API keys among them, one store for all: a tool, a skill and
+the commands of the working folder each pick the ones they get by name, and get no other. They are kept in the file of the tools (serve/system_tools.py; mode 0600, not encrypted) and go to a run inside its script, over a pipe: the arguments of a
 process are readable by everybody on the machine. A hidden value is taken out of what a run gives back (`Hider`), so that a model or a log does not get it by accident. That is
 no wall: a command that means to can write a value differently, or send it away when it has a network. Stdlib only."""
 from __future__ import annotations
@@ -36,6 +36,13 @@ def checked(spec: dict, was: dict | None) -> dict:
     if wrong:
         raise Invalid(wrong)
     return now
+
+
+def pick_error(names) -> str | None:
+    """What is wrong with the variables that a tool or skill picks. One that is not there (any more) is none: a script says it better, and it may come back."""
+    if not isinstance(names, list) or len(names) > MOST or len(set(map(str, names))) != len(names) or not all(isinstance(n, str) and NAME.fullmatch(n) and not OWN.fullmatch(n) for n in names):
+        return "a list of names of variables, each once"
+    return None
 
 
 class Hider:

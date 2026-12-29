@@ -30,7 +30,7 @@ class Env(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.home, self.path = home.name, home.name + "/serve.tools.sqlite"
         self.tools = Tools(self.path, system=HostRunner(prefix=["env"], home=home.name), net=NetSandbox())
-        self.svc = SimpleNamespace(system_tools=self.tools)
+        self.svc = SimpleNamespace(system_tools=self.tools, variants=lambda: [])
 
     def put(self, **spec):
         return api.change(self.svc, "PUT", "/v1/tools/env", spec)
@@ -70,10 +70,30 @@ class Env(unittest.TestCase):
 
     def test_a_system_tool_has_them_and_its_answer_does_not(self):
         self.put(name="API_KEY", value=KEY)
-        got = self.tools.try_it({"kind": "system", "code": "import os\ndef run():\n    print('log', os.environ['API_KEY'])\n    return {'same': os.environ['API_KEY'] == %r, 'sh': sh('printf %%s \"$API_KEY\"').out}" % KEY}, None)
+        got = self.tools.try_it({"kind": "system", "env": ["API_KEY"], "code": "import os\ndef run():\n    print('log', os.environ['API_KEY'])\n    return {'same': os.environ['API_KEY'] == %r, 'sh': sh('printf %%s \"$API_KEY\"').out}" % KEY}, None)
         self.assertEqual((got["result"], got["stdout"]), ({"same": True, "sh": "[API_KEY hidden]"}, "log [API_KEY hidden]"))
-        got = self.tools.try_it({"kind": "system", "code": "import os\ndef run():\n    raise ValueError(os.environ['API_KEY'])"}, None)
+        got = self.tools.try_it({"kind": "system", "env": ["API_KEY"], "code": "import os\ndef run():\n    raise ValueError(os.environ['API_KEY'])"}, None)
         self.assertNotIn("live", json.dumps(got))
+
+    def test_only_what_is_picked_and_who_picks(self):
+        self.put(name="API_KEY", value=KEY)
+        self.put(name="OTHER", value="another-value")
+        code = "import os\ndef run():\n    return sorted(set(os.environ) & {'API_KEY', 'OTHER'})"
+        self.assertEqual(self.tools.try_it({"kind": "system", "code": code}, None)["result"], [])
+        self.assertEqual(self.tools.try_it({"kind": "system", "code": code, "env": ["OTHER"]}, None)["result"], ["OTHER"])
+        got = self.tools.try_it({"kind": "system", "env": ["GONE"], "code": "import os\ndef run():\n    return os.environ['GONE']"}, None)
+        self.assertIn("GONE: not set, the user has to add it under Environment", got["error"])
+        for env in (["PATH"], ["A", "A"], "API_KEY", [1], ["a b"]):
+            with self.assertRaises(Invalid):
+                self.tools.try_it({"kind": "system", "code": code, "env": env}, None)
+        spec = {"label": "Pictures", "kind": "system", "description": "Makes one.", "code": code, "params": [], "env": ["API_KEY"]}
+        self.tools.save("internal_pic", spec)
+        self.assertEqual(api.change(self.svc, "PUT", "/v1/tools/workspace", {"env": ["OTHER"]})[1]["tool"]["env"], ["OTHER"])
+        self.svc.skills = SimpleNamespace(entries=lambda: [{"id": "pic", "name": "pic", "env": ["API_KEY"]}, {"id": "old"}])
+        used = {e["name"]: [(u["kind"], u["id"]) for u in e["used_by"]] for e in api.get(self.svc, "/v1/tools/env", {})[1]["entries"]}
+        self.assertEqual(used, {"API_KEY": [("tool", "internal_pic"), ("skill", "pic")], "OTHER": [("folder", "workspace")]})
+        again = Tools(self.path)
+        self.assertEqual((again.own["internal_pic"]["env"], again.settings["work_env"]), (["API_KEY"], ["OTHER"]))
 
     @unittest.skipUnless(READY, "needs root and the installed jail")
     def test_python_node_and_bash_of_a_skill_and_the_working_folder(self):
@@ -82,7 +102,7 @@ class Env(unittest.TestCase):
         files = {"a.py": "import os\nprint(len(os.environ['API_KEY']), os.environ['API_KEY'], os.environ['REGION'])", "a.mjs": "console.log(process.env.API_KEY.length, process.env.API_KEY, process.env.REGION)"}
         box, want = Sandbox(), f"{len(KEY)} [API_KEY hidden] eu\n"
         for kind, command, out in (("sandbox", "python a.py", want), ("net", "python a.py && node a.mjs", want * 2)):
-            got = skill_run.execute(self.tools, box, {"id": "s", "run": kind, "timeout_s": 60}, files, command)
+            got = skill_run.execute(self.tools, box, {"id": "s", "run": kind, "timeout_s": 60, "env": ["API_KEY", "REGION"]}, files, command)
             self.assertEqual((got["output"], got["error"]), (out, None))
         seen = []                                                                       # while it runs nothing in the list of processes shows the value
 
@@ -97,7 +117,7 @@ class Env(unittest.TestCase):
         stop = threading.Event()
         t = threading.Thread(target=look, args=(stop,))
         t.start()
-        skill_run.execute(self.tools, box, {"id": "s", "run": "sandbox", "timeout_s": 60}, {}, "sleep 1")
+        skill_run.execute(self.tools, box, {"id": "s", "run": "sandbox", "timeout_s": 60, "env": ["API_KEY"]}, {}, "sleep 1")
         stop.set()
         t.join()
         self.assertTrue(seen)

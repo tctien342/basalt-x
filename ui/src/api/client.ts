@@ -283,6 +283,11 @@ export interface Api {
     /** Both answer like `env()`. What is not said of a known one stays. */
     setEnv(body: { name: string; value?: string; hidden?: boolean; about?: string }): Promise<unknown>
     dropEnv(name: string): Promise<unknown>
+    /** Where files for a user go that an answer cannot hold. */
+    storage(): Promise<unknown>
+    /** Tried before it is kept; {endpoint: null} forgets it. */
+    setStorage(body: Record<string, unknown>): Promise<unknown>
+    testStorage(): Promise<unknown>
     /** Runs code that need not be saved; an abort ends the run too. */
     try(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
     runs(query?: { name?: string; limit?: number }): Promise<unknown>
@@ -655,6 +660,9 @@ export function createApi(options: ApiClientOptions = {}): Api {
       setState: (name, body) => request(url.tools.state(name), { method: "PUT", body }),
       env: (name) => get(url.tools.env(name)),
       setEnv: (body) => request(url.tools.env(), { method: "PUT", body }),
+      storage: () => get(url.tools.storage()),
+      setStorage: (body) => post(url.tools.storage(), body),
+      testStorage: () => post(url.tools.testStorage(), {}),
       dropEnv: (name) => request(url.tools.env(), { method: "DELETE", body: { name } }),
       try: (body, signal) => request(url.tools.try(), { method: "POST", body, signal }),
       runs: (query) => get(url.tools.runs(query)),

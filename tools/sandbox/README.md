@@ -21,7 +21,7 @@ sb.syntax(code)                     # -> serve.py_repair.check(code, <venv>/bin/
 the wall limit is `min(wall_s, timeout − time spent waiting)`. `run` is thread-safe: several threads run at once up to `concurrency`.
 Defaults: `cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64, concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536,
 max_code=65536, cpus=2`. `error` is `None` when ok, otherwise one line ≤ 200 chars, for example
-`ZeroDivisionError: division by zero (line 7)` (the line is in the user's script, run as `/tmp/main.py`),
+`ZeroDivisionError: division by zero (line 7)` (the line is in the user's script, run as `/opt/main.py`),
 `timed out after 10.0 s (CPU or wall limit); make it faster or smaller`, `killed: memory limit 1024 MiB`, `exit 3`,
 `code exceeds 65536 bytes`, `sandbox busy: no free sandbox in time; run fewer python items at once or retry`. stdout is decoded as UTF-8 with replacement; over
 `stdout_cap` it keeps head + tail around a `… N bytes cut …` line (`truncated: true`). stderr keeps the last
@@ -33,7 +33,7 @@ printing gigabytes costs time, not memory. Callers must treat all fields as untr
 ## What one run is
 Fresh process chain, nothing reused between runs:
 `[systemd-run --scope …]` → `setpriv --reuid=basalt-sbx --clear-groups --no-new-privs` → `bwrap --unshare-all
---die-with-parent --new-session --cap-drop ALL --clearenv …` → `python -s -P -X utf8 /tmp/main.py`.
+--die-with-parent --new-session --cap-drop ALL --clearenv …` → `python -s -P -X utf8 /opt/main.py`.
 - **Namespaces**: net (only a down `lo`), pid (python sees ≤ 3 processes; host `/proc/*` invisible), ipc, uts, cgroup, user.
   Inside uid is 999 (`basalt-sbx`), no capabilities, `NoNewPrivs`.
 - **Filesystem**: only `/usr` (read-only), `/lib /lib64 /bin` symlinks, `/etc/ld.so.cache`, `/etc/localtime`, the venv

@@ -18,12 +18,12 @@ import threading
 import time
 
 USER = "basalt-sbx"
-SCRIPT = "/tmp/main.py"
+SCRIPT = "/opt/main.py"                     # not in /tmp, which may be a folder with a main.py of the model's own
 KIT = "/opt/basalt-tools"    # node, bun, uv, python with packages, fetch: serve/tools_kit.sh
 TASKS_MAX = 32      # per scope: bwrap x2 + python + a few threads; a fork bomb stops here
 NPROC = 1024        # backstop only: RLIMIT_NPROC counts every task of kuid 999 on the *host* (measured: ~130 already),
 #                     so a small value breaks exec; the real fork-bomb guard is the scope's TasksMax (see README)
-_LINE = re.compile(r'File "/tmp/main\.py", line (\d+)')
+_LINE = re.compile(r'File "/opt/main\.py", line (\d+)')
 
 
 class _Keep:

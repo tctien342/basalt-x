@@ -609,7 +609,7 @@ class PythonItems(unittest.TestCase):
         self.assertTrue(reasoning.endswith("Matches."))
 
     def test_a_python_error_reaches_the_model_and_the_notice(self):
-        box = FakeSandbox(ok=False, exit=1, stderr='Traceback (most recent call last):\n  File "/tmp/main.py", line 1, in <module>\n'
+        box = FakeSandbox(ok=False, exit=1, stderr='Traceback (most recent call last):\n  File "/opt/main.py", line 1, in <module>\n'
                                                    "NameError: name 'x' is not defined\n")
         svc, engine = python_service([python_call("print(x)"), "Fixed.</think>done"], box)
         _, evs, _ = run(svc, [{"role": "user", "content": "go"}], {"reasoning_effort": "high"})

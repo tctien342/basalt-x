@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve import image_view, magic_call, mini_batch, scratch, thinking_modes, tool_env, workspace
+from serve import file_store, image_view, magic_call, mini_batch, scratch, thinking_modes, tool_env, workspace
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
 from serve.sandbox import USER as JAILED
@@ -67,7 +67,7 @@ ASKED = """Another language model asks you for advice in the middle of its work.
 Answer the question first, then the reasons, in at most 300 words of plain text, in the language of the question. Say what you are not sure of."""
 SHARED = ("none", "read", "write")          # what a tool may do with the state that all tools share
 STATE_MIB, STATE_MOST, STATE_SHOWN = 10, 20, 16 << 10       # what a state may hold, unless the tool says another amount; the most; a longer value is shown alone
-KEEPS = {"shared": "none", "state_mib": STATE_MIB}
+KEEPS = {"shared": "none", "state_mib": STATE_MIB, "env": []}      # `env`: the variables it gets (serve/tool_env.py)
 ALL = "shared"                              # the name of that state where a tool's is asked for
 WRITABLE = ("label", "about", "kind", "enabled", "default", "description", "params", "code", *LIMITS, *KEEPS)
 SHOWN_ONLY = ("name", "available", "why", "aliases", "leaves", "rev", "updated", "last", "state")
@@ -152,8 +152,8 @@ def _limit_errors(doc: dict) -> dict:
 
 
 def _keep_errors(doc: dict) -> dict:
-    return {**({} if doc["shared"] in SHARED else {"shared": " or ".join(SHARED)}),
-            **({} if _is(doc["state_mib"], "integer") and 1 <= doc["state_mib"] <= STATE_MOST else {"state_mib": f"a whole number from 1 to {STATE_MOST}"})}
+    return {**{**({} if doc["shared"] in SHARED else {"shared": " or ".join(SHARED)}),
+            **({} if _is(doc["state_mib"], "integer") and 1 <= doc["state_mib"] <= STATE_MOST else {"state_mib": f"a whole number from 1 to {STATE_MOST}"})}, **({"env": why} if (why := tool_env.pick_error(doc["env"])) else {})}
 
 
 def _heads(kept: dict | None) -> dict | None:
@@ -221,6 +221,8 @@ class Tools:
         self.lock, self._memory = threading.RLock(), None
         self.env: dict[str, dict] = {}                        # the owner's variables: name -> {value, hidden, about, updated}
         self.hide = tool_env.Hider({})
+        self.settings: dict[str, object] = {}                 # "work_env": the variables of the working folder; "storage": serve/file_store.py
+        self.files = file_store.FileStore(lambda: self.settings.get("storage"), lambda doc: self._set("storage", doc), lambda n: self.env.get(n, {}).get("value"), clock)
         self.switches: dict[str, tuple[bool, bool]] = {}      # built-ins that were changed: (enabled, default)
         self.own: dict[str, dict] = {}                        # the tools made here, by name; an entry is replaced, never changed
         self.log: dict[str, collections.deque] = {}           # item or tool -> its last runs
@@ -252,6 +254,7 @@ class Tools:
                 db.execute("CREATE TABLE IF NOT EXISTS versions (name TEXT, rev INTEGER, at REAL NOT NULL, deleted INTEGER NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (name, rev))")
                 db.execute("CREATE TABLE IF NOT EXISTS state (store TEXT, key TEXT, value TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (store, key))")
                 db.execute("CREATE TABLE IF NOT EXISTS env (name TEXT PRIMARY KEY, value TEXT NOT NULL, hidden INTEGER NOT NULL, about TEXT NOT NULL, at REAL NOT NULL)")
+                db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, doc TEXT NOT NULL)")
                 yield db
         finally:
             if self.path is not None:
@@ -262,6 +265,7 @@ class Tools:
         rows = db.execute("SELECT name, rev, at, doc FROM versions v WHERE deleted = 0 AND rev = (SELECT max(rev) FROM versions WHERE name = v.name) ORDER BY name").fetchall()
         self.env = {n: {"value": v, "hidden": bool(h), "about": a, "updated": at} for n, v, h, a, at in db.execute("SELECT name, value, hidden, about, at FROM env ORDER BY name")}
         self.hide = tool_env.Hider(self.env)
+        self.settings = {n: json.loads(doc) for n, doc in db.execute("SELECT name, doc FROM settings")}
         self.own = {n: {**KEEPS, **json.loads(doc), "name": n, "rev": rev, "updated": at} for n, rev, at, doc in rows}
 
     def _write(self, db, name: str, doc: dict, deleted: bool = False) -> None:
@@ -281,6 +285,14 @@ class Tools:
     def save(self, name: str, spec: dict) -> None:
         """Change a switch, or make or change a tool. Newer when `rev` is not that of the tool as it is."""
         if name in BUILTIN:
+            picks = spec.get("env") if name == workspace.SWITCH else None
+            if picks is not None:
+                if why := tool_env.pick_error(picks):
+                    raise Invalid({"env": why})
+                self._set("work_env", picks)
+                if spec.keys() == {"env"}:
+                    return
+                spec = {k: v for k, v in spec.items() if k != "env"}
             if not spec or set(spec) - {"enabled", "default"} or not all(isinstance(v, bool) for v in spec.values()):
                 raise Invalid({"body": "enabled, default: true or false"})
             enabled, default = self.switch(name)
@@ -475,7 +487,7 @@ class Tools:
             out = {**out, **tool, "label": tool["label"] or name, "last": last, "state": (self.held() if held is None else held).get(name, {"keys": 0, "bytes": 0})}
         else:
             label, about, _ = BUILTIN[name]
-            out.update(label=label, about=about, kind="builtin")
+            out.update(label=label, about=about, kind="builtin", **({"env": self.settings.get("work_env", [])} if name == workspace.SWITCH else {}))
             why = None
             if name == "internal_python":
                 why = self.why_not("sandbox", sandbox)
@@ -509,16 +521,36 @@ class Tools:
             "ok": ok, "ms": ms, "result": None if error else _head(result, HEAD), "error": error and error[:HEAD]})
 
     # ---- the owner's variables ----
-    def variables(self, name: str | None = None) -> dict:
-        """All of them, a hidden one without its value; `name`: that one with it."""
+    def _set(self, name: str, doc) -> None:
+        with self.lock, self._db() as db:
+            if doc is None:
+                db.execute("DELETE FROM settings WHERE name = ?", (name,))
+            else:
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (name, json.dumps(doc)))
+            self._read(db)
+
+    def users(self, skills=()) -> dict[str, list[dict]]:
+        """Who picks which variable. `skills`: the entries of the library."""
+        storage = self.settings.get("storage") or {}
+        rows = [*(("tool", n, t["label"] or n, t["env"]) for n, t in self.own.items()), ("folder", workspace.SWITCH, BUILTIN[workspace.SWITCH][0], self.settings.get("work_env", [])),
+                *(("skill", s["id"], s.get("name") or s["id"], s.get("env") or []) for s in skills), ("storage", "storage", "File storage", [storage[k] for k in ("access", "secret") if k in storage])]
+        out: dict[str, list[dict]] = {}
+        for kind, ident, label, names in rows:
+            for n in names:
+                out.setdefault(n, []).append({"kind": kind, "id": ident, "label": label})
+        return out
+
+    def variables(self, name: str | None = None, skills=()) -> dict:
+        """All of them, a hidden one without its value, with who picks it; `name`: that one with its value."""
         if name is not None:
             if name not in self.env:
                 raise KeyError(f"there is no variable {name[:64]}")
             return {"name": name, **self.env[name]}
-        return {"entries": [{"name": n, **{k: v for k, v in e.items() if k != "value" or not e["hidden"]}} for n, e in self.env.items()],
+        users = self.users(skills)
+        return {"entries": [{"name": n, **{k: v for k, v in e.items() if k != "value" or not e["hidden"]}, "used_by": users.get(n, [])} for n, e in self.env.items()],
                 "limits": {"entries": tool_env.MOST, "value": tool_env.VALUE_MAX, "about": tool_env.ABOUT_MAX, "hidden_min": tool_env.HIDDEN_MIN}}
 
-    def set_variable(self, spec: dict) -> dict:
+    def set_variable(self, spec: dict) -> None:
         with self.lock:
             name = spec.get("name")
             doc = tool_env.checked(spec, self.env.get(name) if isinstance(name, str) else None)
@@ -527,16 +559,14 @@ class Tools:
             with self._db() as db:
                 db.execute("INSERT OR REPLACE INTO env VALUES (?, ?, ?, ?, ?)", (name, doc["value"], doc["hidden"], doc["about"], self.clock()))
                 self._read(db)
-        return self.variables()
 
-    def drop_variable(self, spec: dict) -> dict:
+    def drop_variable(self, spec: dict) -> None:
         with self.lock:
             name = str(spec.get("name"))
             self.variables(name)
             with self._db() as db:
                 db.execute("DELETE FROM env WHERE name = ?", (name,))
                 self._read(db)
-        return self.variables()
 
     # ---- runs ----
     def run(self, name: str | None, tool: dict, args: dict, sandbox, stop=None, keep: int = RESULT_MAX, tmp: str | None = None) -> dict:
@@ -556,8 +586,11 @@ class Tools:
             if why := runner.problem():
                 return {"ok": False, "result": None, "stdout": "", "error": why, "line": None, "ms": 0, "cut": 0}
         hide = self.hide
-        got = run_tool(runner, code, args, seconds, stop, memory, cpus, stores, keep, tmp, {n: e["value"] for n, e in self.env.items()})
+        got = run_tool(runner, code, args, seconds, stop, memory, cpus, stores, keep, tmp, {n: self.env[n]["value"] for n in tool.get("env") or () if n in self.env})
         got.update({k: hide(got[k]) for k in ("result", "stdout", "error")})
+        got["unset"] = [n for n in tool.get("env") or () if n not in self.env]
+        if got["error"] and got["unset"]:
+            got["error"] += f" ({', '.join(got['unset'])}: not set, the user has to add it under Environment)"
         if not stores.get("shared", (None, False))[1]:
             got["kept"].pop("shared", None)
         return got
@@ -615,6 +648,7 @@ class Session:
         self.place = None                       # the conversation's serve.scratch.Place
         self.works, self.turn, self.until = workspace.BASH in self.own, None, 0.0      # the working folder: the item before, and until when it may take
         self.fixed = False                      # the answer follows a grammar
+        self.terminal = False                   # the client is an agent in a terminal (workspace.in_terminal)
         self.skills = None                      # the reply's serve.skills.SkillSession
 
     def start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
@@ -662,7 +696,7 @@ class Session:
         if tool == workspace.SEND and self.fixed:
             raise ValueError("this answer has a fixed form and can hold no file")
         from serve import skill_run
-        seconds = args.get("timeout_s", workspace.BASH_S) if tool == workspace.BASH else 60
+        seconds = args.get("timeout_s", workspace.BASH_S) if tool == workspace.BASH else workspace.SEND_S if tool == workspace.SEND else 60
         if tool == workspace.BASH and (why := skill_run.command_error(args["command"])):
             raise ValueError("command: " + why)
         before, done = self.turn, threading.Event()
@@ -682,7 +716,7 @@ class Session:
         from serve import skill_run         # it needs this module
         began = time.monotonic()
         if tool == workspace.BASH:
-            got = skill_run.execute(self.tools, self.sandbox, {"id": "work", "run": self.own[tool]["kinds"][0], "timeout_s": seconds}, {}, args["command"], stop, "", self.place, "/tmp")
+            got = skill_run.execute(self.tools, self.sandbox, {"id": "work", "run": self.own[tool]["kinds"][0], "timeout_s": seconds, "env": self.tools.settings.get("work_env", [])}, {}, args["command"], stop, "", self.place, "/tmp")
             row = {"ms": got["ms"], **({"truncated": True} if got["cut"] else {}), **({"note": got["note"]} if got.get("note") else {})}
             if got["exit"] is None:
                 return {**row, "error": got["error"]}
@@ -701,7 +735,7 @@ class Session:
             elif tool == workspace.EDIT:
                 row = workspace.edit(held.path, args["path"], args["old"], args["new"])
             else:
-                row, self.place.given[args["path"]] = workspace.send(held.path, args["path"], self.place.store.given, self.tools.hide)
+                row, self.place.given[args["path"]] = workspace.send(held.path, args["path"], self.place.store.given, self.tools.hide, self.tools.files if self.tools.files.ready() else None, self.terminal)
         return {**row, "ms": round((time.monotonic() - began) * 1000), **({"note": held.note} if held.note else {})}
 
     def around(self, client: list[dict] | None, text, skills, cancel=None) -> magic_call.Around:

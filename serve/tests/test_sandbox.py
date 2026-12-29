@@ -244,7 +244,7 @@ class Limits(unittest.TestCase):
         self.assertEqual(r["error"], "ZeroDivisionError: division by zero (line 8)")
         self.assertLessEqual(len(r["stderr"]), 1540)
         self.assertIn("ZeroDivisionError", r["stderr"])
-        self.assertIn('File "/tmp/main.py", line 9', r["stderr"])
+        self.assertIn('File "/opt/main.py", line 9', r["stderr"])
 
     def test_error_lines(self):
         cases = [("x = (", "SyntaxError"), ("import sys\nsys.exit(3)", "exit 3"), ("raise ValueError('bad')", "ValueError: bad (line 1)"),
