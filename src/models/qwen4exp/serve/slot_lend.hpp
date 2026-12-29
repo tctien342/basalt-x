@@ -12,8 +12,8 @@ namespace basalt::models::qwen4exp::serve {
 inline constexpr int64_t kSlot0Cells = 4096;
 
 /// The VRAM (MiB) a wake and the cache's regrow leave free at most (less when the start left less): what the engine allocates between two
-/// of them without asking for room, such as a new row count's window graphs. The next wake or regrow makes it whole again.
-inline constexpr int64_t kLendKeepMib = 128;
+/// of them without asking for room, such as a new row count's window graphs and the expert lists' tables. The next wake or regrow makes it whole again.
+inline constexpr int64_t kLendKeepMib = 256;
 
 /// The pooled indexer rows a slot holds for `pos` positions: one per idx_block cells, and the spare row of the partial block, at most
 /// `max_rows` (the layer's allocation).
