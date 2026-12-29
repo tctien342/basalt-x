@@ -173,6 +173,16 @@ class Replies(Base):
         client.send()
         self.assertEqual(client.svc.tok.decode(engine.requests[1][0]).count(workspace.ELSEWHERE), 2)
 
+    def test_what_ran_is_marked_as_such_when_a_client_sends_it_back(self):
+        line = "\n\n**🧮 Tools** · 1/1 ok · 15/16 left\n```text\n6*7 → 42\n```\n"
+        sent = [{"role": "user", "content": line}, {"role": "assistant", "reasoning_content": "So." + line, "tool_calls": [{}]}, {"role": "assistant", "content": line.replace("🧮 Tools", "🐍 Python")}]
+        user, thought, said = workspace.seen(sent, {})[0]
+        self.assertEqual(user["content"], line)
+        self.assertIn("**🧮 Tools, run by the server, real results** · 1/1 ok", thought["reasoning_content"])
+        self.assertIn("**🐍 Python, run by the server, real results** · 1/1 ok", said["content"])
+        self.assertEqual(workspace.seen([thought, said], {})[0], [thought, said])
+        self.assertNotIn("real", sent[1]["reasoning_content"])
+
     def test_a_main_py_of_the_model_is_its_own(self):
         client, engine = self.client(["Go.\n" + frame({"id": "w", "tool": workspace.WRITE, "path": "main.py", "text": "print('mine')"}, {"id": "b", "tool": workspace.BASH, "command": "python main.py; ls"}), "</think>\n\nDone."])
         client.send()
