@@ -10,6 +10,7 @@ import { Select } from "@/components/ui/select"
 import { Confirm, Modal } from "@/components/ui/overlay"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
+import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
 import { ADVISES, ADVISOR, doer, fieldsOf, HELPER, helperText, lastText, specOf, troubleText, tryText, wrongNumbers, type Endpoint, type Fields, type HelperState, type Job, type Look, type Tried } from "./helper"
@@ -53,7 +54,7 @@ function Server({ who, now, away, onChange, onRemove }: { who: Who; now: Endpoin
 
 export function HelperPanel() {
   const feed = useHelper(), [open, setOpen] = useState<Who | null>(null), [removing, setRemoving] = useState<Who | null>(null), [busy, setBusy] = useState(""), [error, setError] = useState("")
-  const title = "Helper model and small jobs"
+  const title = "Helper model and small jobs", now = useNow(10)
   if (feed.error instanceof ApiError && feed.error.status === 404) return null
   if (!feed.data) {
     return <Panel title={title}>{feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>The helper could not be read: {message(feed.error)}</ErrorNote> : <Skeleton className="h-40" />}</Panel>
@@ -72,13 +73,13 @@ export function HelperPanel() {
       {data.advisor === undefined ? null : <Server who="advisor" now={data.advisor} away={!!data.advisor?.away} onChange={() => setOpen("advisor")} onRemove={() => setRemoving("advisor")} />}
       <ul aria-label="Who does which job" className="divide-y divide-line">
         {data.jobs.map((j) => {
-          const trouble = troubleText(j), gone = j.choice && j.choice !== HELPER && j.choice !== ADVISOR && !data.aliases.includes(j.choice)
+          const trouble = troubleText(j, now), gone = j.choice && j.choice !== HELPER && j.choice !== ADVISOR && !data.aliases.includes(j.choice)
           return (
             <li key={j.key} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 last:pb-0">
               <div className="min-w-52 flex-1">
                 <p className="font-medium">{j.label} {j.choice ? <Badge>Not default</Badge> : null}</p>
                 <p className="text-sm text-pretty text-fg-3">{j.does}</p>
-                {lastText(j) ? <p className="text-sm text-fg-3">{lastText(j)}</p> : null}
+                {lastText(j, now) ? <p className="text-sm text-fg-3">{lastText(j, now)}</p> : null}
                 {trouble ? <p className="text-sm text-pretty text-warn [overflow-wrap:anywhere]">{trouble}</p> : null}
                 {gone ? <p className="text-sm text-pretty text-warn">{j.choice} is not served now, so {j.now} does it.</p> : null}
               </div>

@@ -22,13 +22,13 @@ export const helperText = (h: Endpoint) => `${h.model} at ${place(h.url)}`
 export const doer = (s: HelperState, j: Job) => (j.now === HELPER && s.helper ? helperText(s.helper) : j.now === ADVISOR && s.advisor ? helperText(s.advisor) : j.now ?? "nobody")
 
 /** Why the helper did not do the last call of a job, null when all is well. */
-export function troubleText(j: Job): string | null {
-  return (j.choice === HELPER || j.choice === ADVISOR) && j.trouble ? `${j.default ?? "The plain way"} did it ${ago(j.trouble.at)}: ${j.trouble.why}` : null
+export function troubleText(j: Job, now?: number): string | null {
+  return (j.choice === HELPER || j.choice === ADVISOR) && j.trouble ? `${j.default ?? "The plain way"} did it ${ago(j.trouble.at, now)}: ${j.trouble.why}` : null
 }
 
 /** When a job last had a reply, and from whom: a choice alone does not show that it is used. Null from an older server. */
-export function lastText(j: Job): string | null {
-  return j.last === undefined ? null : j.last ? `Last done ${ago(j.last.at)} by ${j.last.by === HELPER ? "the helper" : j.last.by === ADVISOR ? "the advisor" : j.last.by}` : "Not needed since the engine started"
+export function lastText(j: Job, now?: number): string | null {
+  return j.last === undefined ? null : j.last ? `Last done ${ago(j.last.at, now)} by ${j.last.by === HELPER ? "the helper" : j.last.by === ADVISOR ? "the advisor" : j.last.by}` : "Not needed since the engine started"
 }
 
 export function tryText(t: Tried): string {

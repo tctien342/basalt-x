@@ -238,6 +238,8 @@ function versionOf(resource: string): number {
 }
 
 export function usePoll<T>(resource: string, fetcher: () => Promise<T>, options: UsePollOptions = {}): UsePollResult<T> {
+  // the answer is read from the registry, outside React: compiled, the entry found at the first draw (none yet) would be kept for good
+  "use no memo"
   // The registry entry always calls the freshest fetcher/options (selections,
   // cadences and gating change without restarting the loop). The ref is filled in
   // a layout effect — before the subscribe effect reads it on every commit — so

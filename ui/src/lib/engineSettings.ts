@@ -4,6 +4,8 @@ import { isNum } from "./format"
 
 /** Units as people read them: from this much on, 32768 MiB is 32 GiB and 600 s is 10 min. */
 const LARGER: Record<string, { unit: string; per: number }> = { MiB: { unit: "GiB", per: 1024 }, s: { unit: "min", per: 60 } }
+// made once: the Settings view writes all its values at every reading, and `toLocaleString` with options makes a new one at each call
+const EXACT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 }), ROUND = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 })
 
 /** The setting in the unit a person sets it in; `per` of the server's unit make one of it. */
 export function inLargerUnit(s: EngineSetting): EngineSetting & { per: number } {
@@ -18,7 +20,7 @@ export function shown(s: EngineSetting, v: SettingValue): string {
   if (s.type === "bool" || typeof v === "boolean") return v ? "On" : "Off"
   const larger = isNum(v) && v >= (LARGER[s.unit ?? ""]?.per ?? Infinity) ? LARGER[s.unit!] : null
   const unit = larger?.unit ?? (v === 1 && s.unit && s.unit.length > 1 ? s.unit.replace(/s$/, "") : s.unit)
-  const text = isNum(v) ? (v / (larger?.per ?? 1)).toLocaleString("en-US", { maximumFractionDigits: larger ? 2 : 6 }) : v
+  const text = isNum(v) ? (larger ? ROUND : EXACT).format(v / (larger?.per ?? 1)) : v
   return unit === "%" ? `${text}%` : unit ? `${text} ${unit}` : String(text)
 }
 

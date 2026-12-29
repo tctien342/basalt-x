@@ -18,6 +18,7 @@ import { slowed } from "@/lib/heat"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { clientRequests, noneListed } from "@/lib/requests"
 import { useMediaQuery } from "@/lib/useMediaQuery"
+import { useNow } from "@/lib/useNow"
 import { slotBg, slotColor, slotName } from "@/lib/slots"
 import { useJob, useOverview } from "@/features/train/bits"
 import { rests } from "@/scene/feed"
@@ -170,7 +171,7 @@ const FINISH: Record<string, { word: string; tone: "neutral" | "warn" | "err" }>
 }
 
 function Recent({ requests: all, base, narrow }: { requests: MetricsRequest[]; base?: string | null; narrow?: boolean }) {
-  const requests = clientRequests(all)
+  const requests = clientRequests(all), now = useNow(1)
   const pad = narrow ? "py-1.5 pr-3 last:pr-4" : "py-2 pr-4", th = `${pad} font-normal whitespace-nowrap`, td = `num ${pad} whitespace-nowrap`
   return (
     <Panel title="Last requests" actions={<Link to="/requests" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">All requests</Link>} signal={requests[0]?.id} className="min-h-0" bodyClassName="@container overflow-auto px-0 pt-0 pb-1">
@@ -188,7 +189,7 @@ function Recent({ requests: all, base, narrow }: { requests: MetricsRequest[]; b
                   {narrow ? null : <td className={cn(td, "text-right text-fg-2")}>{duration(r.ttft_s)}</td>}
                   <td className={cn(td, "text-right")}>{int(r.output_tokens)}</td>
                   <td className={cn(td, "text-right")}>{isNum(r.decode_tok_s) ? `${fixed(r.decode_tok_s, 0)}${narrow ? "" : " tok/s"}` : NONE}</td>
-                  <td className={cn(td, "text-right text-fg-3")}>{narrow ? ago(r.time).replace(" ago", "") : ago(r.time)}</td>
+                  <td className={cn(td, "text-right text-fg-3")}>{narrow ? ago(r.time, now).replace(" ago", "") : ago(r.time, now)}</td>
                 </tr>
               )
             })}
