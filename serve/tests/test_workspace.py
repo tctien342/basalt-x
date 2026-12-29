@@ -167,6 +167,12 @@ class Replies(Base):
         client.send()
         self.assertIn("doctype", client.svc.tok.decode(engine.requests[-1][0]))
 
+    def test_a_path_of_the_user_s_machine_is_answered_with_the_way_there(self):
+        client, engine = self.client(["Go.\n" + frame({"id": "b", "tool": workspace.BASH, "command": "cat /home/me/shop/a.py"}, {"id": "r", "tool": workspace.READ, "path": "/home/me/shop/a.py"},
+                                                         {"id": "c", "tool": workspace.BASH, "command": "cat none.py"}), "</think>\n\nDone."])
+        client.send()
+        self.assertEqual(client.svc.tok.decode(engine.requests[1][0]).count(workspace.ELSEWHERE), 2)
+
     def test_a_main_py_of_the_model_is_its_own(self):
         client, engine = self.client(["Go.\n" + frame({"id": "w", "tool": workspace.WRITE, "path": "main.py", "text": "print('mine')"}, {"id": "b", "tool": workspace.BASH, "command": "python main.py; ls"}), "</think>\n\nDone."])
         client.send()

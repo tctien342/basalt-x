@@ -19,6 +19,8 @@ BASH, READ, WRITE, EDIT, SEND = NAMES = ("internal_bash", "internal_read", "inte
 SWITCH, SWITCH_NET = "workspace", "workspace_net"
 CALL_TOKENS = 16384                         # of one call: a file is written in it
 BASH_S, BASH_MOST_S = 120, 3600
+ELSEWHERE = "The user's own files are on another machine: only the client's tools reach them, no internal_ tool does"
+_USERS = re.compile(r"(?:/home|/Users|/root|/mnt|/workspaces?)/|\b[A-Za-z]:\\")
 READ_BYTES, EDIT_BYTES, PICTURE_BYTES, LISTED = 32 << 10, 2 << 20, 40 << 20, 200
 SIDE, PIXELS = 1536, 100_000_000            # a picture is shown with at most this many pixels on its longer side; a larger one than PIXELS is not opened
 FIELDS = {BASH: ({"command"}, {"timeout_s"}), READ: ({"path"}, {"offset"}), WRITE: ({"path", "text"}, set()), EDIT: ({"path", "old", "new"}, set()), SEND: ({"path"}, set())}
@@ -62,7 +64,7 @@ def _parts(path: str) -> list[str]:
     path = path.strip()
     if path.startswith("/"):
         if path != "/tmp" and not path.startswith("/tmp/"):
-            raise ValueError(f"path: only what lies in /tmp; for the rest use {BASH}")
+            raise ValueError("path: only what lies in /tmp on the server. " + ELSEWHERE)
         path = path[4:]
     parts = [p for p in path.split("/") if p not in ("", ".")]
     if ".." in parts:
@@ -231,6 +233,11 @@ def _language(name: str) -> str:
 
 def _text_key(path: str, body: str) -> bytes:
     return hashlib.sha256(f"{path}\0{''.join(body.split())}".encode("utf-8", "replace")).digest()
+
+
+def astray(command: str, said: str) -> bool:
+    """Whether a command looked in vain for a path that is likely one of the user's machine."""
+    return "No such file or directory" in said and bool(_USERS.search(command))
 
 
 def in_terminal(tools) -> bool:

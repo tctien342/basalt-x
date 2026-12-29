@@ -718,6 +718,8 @@ class Session:
         began = time.monotonic()
         if tool == workspace.BASH:
             got = skill_run.execute(self.tools, self.sandbox, {"id": "work", "run": self.own[tool]["kinds"][0], "timeout_s": seconds, "env": self.tools.settings.get("work_env", [])}, {}, args["command"], stop, "", self.place, "/tmp")
+            if workspace.astray(args["command"], got["errors"] + got["output"]):
+                got["note"] = " ".join(filter(None, [got.get("note"), workspace.ELSEWHERE]))
             row = {"ms": got["ms"], **({"truncated": True} if got["cut"] else {}), **({"note": got["note"]} if got.get("note") else {})}
             if got["exit"] is None:
                 return {**row, "error": got["error"]}
