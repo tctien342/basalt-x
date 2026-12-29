@@ -18,6 +18,7 @@ import { slowed } from "@/lib/heat"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { clientRequests, noneListed } from "@/lib/requests"
 import { useMediaQuery } from "@/lib/useMediaQuery"
+import { vramParts } from "@/lib/vram"
 import { useNow } from "@/lib/useNow"
 import { slotBg, slotColor, slotName } from "@/lib/slots"
 import { useJob, useOverview } from "@/features/train/bits"
@@ -217,19 +218,12 @@ function Devices({ frame }: { frame: Frame }) {
           { label: "CPU", color: "var(--ram)", values: last60(cpu) },
         ]} />
       <div className="mt-4 grid gap-4">
-        {gpus.map((g, i) => {
-          const p = g.vram_parts ?? {}, used = g.mem_used ?? 0, known = (p.experts ?? 0) + (p.kv ?? 0)
-          return (
-            <Device key={g.index ?? i} name={`Card ${g.index ?? i}`} model={shortGpu(fixed?.gpus?.[i]?.name)} color={GPU_BG[i % 2]} load={g.util} state={<Slow all={slow} place={i ? "gpu1" : "gpu0"} />} used={used} total={g.mem_total ?? 0} memory="memory"
-              parts={[
-                { label: "Experts", value: known ? p.experts ?? 0 : used, className: GPU_BG[i % 2] },
-                { label: "Conversations", value: p.kv ?? 0, className: "bg-ember" },
-                { label: "Other", value: known ? used - known : 0, className: "bg-fg-3" },
-              ]}>
-              <span>{int(g.power)} of {int(g.power_limit)} W</span><span className={cn((g.temp ?? 0) >= 85 && "text-warn")}>{int(g.temp)} °C</span>
-            </Device>
-          )
-        })}
+        {gpus.map((g, i) => (
+          <Device key={g.index ?? i} name={`Card ${g.index ?? i}`} model={shortGpu(fixed?.gpus?.[i]?.name)} color={GPU_BG[i % 2]} load={g.util} state={<Slow all={slow} place={i ? "gpu1" : "gpu0"} />} used={g.mem_used ?? 0} total={g.mem_total ?? 0} memory="memory"
+            parts={vramParts(g, GPU_BG[i % 2])}>
+            <span>{int(g.power)} of {int(g.power_limit)} W</span><span className={cn((g.temp ?? 0) >= 85 && "text-warn")}>{int(g.temp)} °C</span>
+          </Device>
+        ))}
         <Device name="CPU" model={shortCpu(fixed?.cpu_name).replace(/^(Intel|AMD) /, "")} color="bg-ram" load={hw?.cpu} state={<Slow all={slow} place="cpu" />} used={ram} total={hw?.ram_total ?? 0} memory="RAM"
           parts={[{ label: "Experts", value: experts, className: "bg-ram" }, { label: "Other", value: Math.max(0, ram - experts), className: "bg-fg-3" }]}>
           {isNum(fixed?.threads) ? <span>{int(fixed.threads)} threads</span> : null}

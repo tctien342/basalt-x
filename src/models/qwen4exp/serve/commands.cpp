@@ -34,6 +34,11 @@ std::vector<basalt::model::ModelSession::CardExperts> Engine::cards_experts() {
     if (peer.valid()) out.push_back({peer.device(), (int64_t) peer.cache().slots(), (uint64_t) peer.cache().mapped_bytes()});
     for (const auto& xpe : xpeers)
         if (xpe->valid()) out.push_back({xpe->device(), (int64_t) xpe->cache().slots(), (uint64_t) xpe->cache().mapped_bytes()});
+    if (stages.empty() && !tp.active) {   // the main card holds every fixed weight and the draft layer
+        out[0].model = fixed_weight_bytes;
+        out[0].draft = mtp_on ? mtp.vram_bytes() : 0;
+    }
+    for (auto& c : out) c.lora = basalt::kernels::lora_arena_state(c.device).total;
     return out;
 }
 

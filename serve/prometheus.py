@@ -493,7 +493,7 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
                       "Number of routed expert slots currently held on the GPU.", mgl, int(g["expert_slots"]))
             vp = g.get("vram_parts")
             if isinstance(vp, dict):
-                for part in ("experts", "kv", "other"):
+                for part in ("experts", "kv", "model", "draft", "lora", "other"):
                     if vp.get(part) is not None:
                         b.add("basalt_gpu_memory_part_bytes", "gauge",
                               "GPU memory breakdown in bytes by part.", mgl + [("part", part)], int(vp[part]))

@@ -12,6 +12,7 @@ import { Panel } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { aliasName, bytes, duration, gib, int, isNum, tokens } from "@/lib/format"
 import { slotBg, slotName } from "@/lib/slots"
+import { vramParts } from "@/lib/vram"
 import { MIB, type EngineInfo } from "./info"
 
 const API: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic" }
@@ -90,11 +91,10 @@ export function Memory({ frame, live }: { frame: Frame; live: boolean }) {
   return (
     <Panel title="Memory" note="Now">
       {(hw?.gpus ?? []).map((g, i) => {
-        const p = g.vram_parts ?? {}, used = g.mem_used ?? 0, experts = p.experts ?? 0, kv = p.kv ?? 0, known = experts + kv
+        const parts = vramParts(g, CARD[i % 2])
         return (
-          <Bar key={g.index ?? i} label={`Card ${g.index ?? i}`} text={`${gib(used)} of ${gib(g.mem_total)} GiB`} total={g.mem_total ?? 0}
-            parts={[{ label: "Experts", value: known ? experts : used, className: CARD[i % 2] }, { label: "Conversations", value: kv, className: "bg-ember" }, { label: "Other", value: known ? used - known : 0, className: "bg-fg-3" }]}
-            note={known ? <Legend items={[["Experts", experts, CARD[i % 2]], ["Conversations", kv, "bg-ember"], ["Other", Math.max(0, used - known), "bg-fg-3"]].flatMap(([label, v, className]) => (v ? [{ label: String(label), value: bytes(v), className: String(className) }] : []))} /> : undefined} />
+          <Bar key={g.index ?? i} label={`Card ${g.index ?? i}`} text={`${gib(g.mem_used ?? 0)} of ${gib(g.mem_total)} GiB`} total={g.mem_total ?? 0}
+            parts={parts} note={parts.length > 1 ? <Legend items={parts.map((p) => ({ ...p, value: bytes(p.value) }))} /> : undefined} />
         )
       })}
       <Bar label="System memory" text={`${gib(hw?.ram_used, 0)} of ${gib(hw?.ram_total, 0)} GiB`} total={hw?.ram_total ?? 0} parts={[{ label: "Used", value: hw?.ram_used ?? 0, className: "bg-ram" }]}

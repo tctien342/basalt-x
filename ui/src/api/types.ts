@@ -116,7 +116,7 @@ export interface GpuReading {
   index?: number
   mem_used?: number | null
   mem_total?: number | null
-  /** Per-source VRAM split (experts, kv, ...); the KPI row sums `experts` + `kv`. */
+  /** VRAM by what holds it, in bytes: experts, kv, model, draft, lora, other. */
   vram_parts?: Record<string, number> | null
   util?: number | null
   power?: number | null

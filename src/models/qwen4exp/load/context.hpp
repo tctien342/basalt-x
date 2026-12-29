@@ -63,6 +63,7 @@ struct Context {
     std::function<void (int64_t, int64_t, std::set<std::string> &)> add_foreign;
     std::set<std::string>* hc8_names = nullptr;
     uint64_t* pool_bytes = nullptr;
+    uint64_t projection_bytes = 0;   ///< CUDA0's native and int8 projection matrices, beside the pool
     uint64_t* model_bytes = nullptr;
     uint64_t* expert_total_bytes = nullptr;
     uint64_t* cuda0_fixed_bytes = nullptr;

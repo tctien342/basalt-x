@@ -227,6 +227,7 @@ int dispatch(Context& context) {
             .dflash2 = dflash2,
             .df_on = df_on,
             .window_arena_planned = window_arena_planned,
+            .fixed_weight_bytes = *context.pool_bytes + context.projection_bytes + basalt::kernels::hc8_bytes() + native_head.weight_bytes(),
             .dmtp = dmtp,
             .dm_on = dm_on,
             .mtp_kv = mtp_kv,
