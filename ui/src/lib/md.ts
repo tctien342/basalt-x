@@ -22,6 +22,7 @@ export type InlineNode =
   | { t: "br" }
   | { t: "code"; v: string }
   | { t: "a"; href: string; c: InlineNode[] }
+  | { t: "img"; src: string; alt: string }
   | { t: "strong" | "em" | "del"; c: InlineNode[] }
 
 export type Block =
@@ -55,6 +56,9 @@ export function safeUrl(u: unknown): string | null {
   if ((scheme === "http" || scheme === "https") && /^\/\/[^/?#]+/.test(m[2])) return s
   return null
 }
+
+/** A picture that is in the text itself (serve/workspace.py writes it there). One from an address is never loaded: that would tell its host what a chat holds. */
+const PICTURE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/
 
 /* ---- inline ---- */
 
@@ -220,7 +224,8 @@ export function inline(s: string, noLink = false): InlineNode[] {
         if (img) {
           // never loaded: a link labelled with the alt text, or the alt text
           const alt = plain(inline(l.text, true)).trim()
-          out.push(href ? { t: "a", href, c: [{ t: "text", v: alt || href }] } : { t: "text", v: alt || "[image]" })
+          if (PICTURE.test(l.url)) out.push({ t: "img", src: l.url, alt })
+          else out.push(href ? { t: "a", href, c: [{ t: "text", v: alt || href }] } : { t: "text", v: alt || "[image]" })
         } else if (href) out.push({ t: "a", href, c: inline(l.text, true) })
         else out.push(...inline(l.text, true)) // a link we do not follow is plain text
         i = l.end
@@ -528,7 +533,16 @@ function inlineDom(doc: MdDoc, nodes: InlineNode[], parent: HTMLElement): HTMLEl
     if (n.t === "text") parent.append(n.v)
     else if (n.t === "br") parent.append(mk(doc, "br"))
     else if (n.t === "code") parent.append(mk(doc, "code", "md-ic", n.v))
-    else if (n.t === "a") {
+    else if (n.t === "img") {
+      const a = mk(doc, "a", "md-pic"), img = mk(doc, "img"), name = n.alt.split("/").at(-1) || "picture"
+      a.setAttribute("href", n.src)
+      a.setAttribute("download", name)
+      a.setAttribute("title", `Download ${name}`)
+      img.setAttribute("src", n.src)
+      img.setAttribute("alt", name)
+      a.append(img)
+      parent.append(a)
+    } else if (n.t === "a") {
       const a = mk(doc, "a")
       a.setAttribute("href", n.href)
       if (n.href.startsWith("#/")) a.setAttribute("title", "Open its page")

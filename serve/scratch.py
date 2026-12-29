@@ -5,7 +5,7 @@ Which conversation a request belongs to: the client's session id, or, where it s
 digest of the conversation up to and with that reply (the texts, and the ids of the calls, which are random); a later request that begins with the same goes on
 with the folder. Two folders under one digest are nobody's: a new one is made. So a doubt costs a second download and never shows one chat's files to another.
 
-A folder goes when nothing used it for IDLE_S, when all of them hold more than ALL (the oldest first), or when the server starts. Stdlib only."""
+A folder goes when nothing used it for IDLE_S, when all of them hold more than ALL (the oldest first), or when the server starts."""
 from __future__ import annotations
 
 import contextlib
@@ -20,9 +20,14 @@ import subprocess
 import threading
 import time
 
+from serve import workspace
+from serve.tool_calls import Event
+
 ROOT = "/var/lib/basalt-scratch"
 IDLE_S = 6 * 3600.0
 EACH, ALL, FREE = 4 << 30, 20 << 30, 20 << 30       # bytes: of one folder, of all, and what stays free on the disk
+DELTA = 16 << 10                                    # characters of one event: some clients take no long line
+_PICTURE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)")   # clients keep a picture elsewhere and send back another address
 _TAGGED = re.compile(r"<([a-zA-Z][\w-]*)>.*?</\1>", re.S)      # what clients put into a user's message and change later
 
 
@@ -34,7 +39,7 @@ def _text(message: dict) -> str:
 
 
 def _turn(role: str, text: str, ids=()) -> bytes:
-    return f"{role}\0{''.join(text.split())}\0{' '.join(ids)}\1".encode("utf-8", "replace")
+    return f"{role}\0{''.join(_PICTURE.sub('', text).split())}\0{' '.join(ids)}\1".encode("utf-8", "replace")
 
 
 def _digests(messages: list) -> tuple[object, list[str]]:
@@ -69,6 +74,8 @@ class Place:
 
     def __init__(self, store: "Scratch", session: str | None, messages: list):
         self.store, self.session, self.messages, self.ident, self._now = store, session, messages, None, None
+        self.back: dict[str, bytes] = {}     # files that earlier answers showed (workspace.seen)
+        self.given: dict[str, str] = {}      # files for the user (serve/workspace.py `send`): path -> what the answer shows of it
         self.lock = threading.Lock()
 
     def _find(self) -> str:
@@ -101,6 +108,9 @@ class Place:
                     return
         threading.Thread(target=watch, daemon=True, name="scratch").start()
         held = Held(path, ends)
+        with self.lock:
+            back, self.back = self.back, {}
+            workspace.bring_back(path, back)
         try:
             yield held
         finally:
@@ -111,8 +121,18 @@ class Place:
     def following(self, reply):
         """The reply's events as they are; what the client gets of it names the conversation the next time."""
         text, ids = [], []
-        try:
+
+        def with_files():
+            """The files go behind the text: before the first call to the client's tools, or at the end."""
             for item in reply:
+                if self.given and (item[0] == "done" or item[0] == "event" and item[1].kind in ("tool_start", "tool_call")):
+                    files, self.given = "\n\n".join(self.given.values()), {}
+                    files = ("\n\n" if text else "") + files + "\n"
+                    for i in range(0, len(files), DELTA):
+                        yield "event", Event("content", files[i:i + DELTA])
+                yield item
+        try:
+            for item in with_files():
                 if item[0] == "event":
                     if item[1].kind == "content":
                         text.append(item[1].text or "")
@@ -131,6 +151,7 @@ class Scratch:
     def __init__(self, root: str = ROOT, clock=time.time):
         self.root, self.clock, self.lock = root, clock, threading.RLock()
         self.folders: dict[str, dict] = {}              # ident -> {"at", "busy", "bytes"}
+        self.given: dict[bytes, None] = {}              # what files went into answers (workspace.send)
         self.keys: dict[str, str | None] = {}           # digest or session id -> ident; None: of two
         os.makedirs(root, mode=0o711, exist_ok=True)
         os.chmod(root, 0o711)                           # the users of the jail reach their own folder by its name and cannot list the others

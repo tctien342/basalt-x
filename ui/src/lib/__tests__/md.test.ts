@@ -237,3 +237,8 @@ test("a place of one's own for a code block is kept while the reply grows, and t
   view.update("Hi\n```js\nabc\n```\nthen", true)
   expect(box.querySelector("section")).toBe(first)
 })
+
+test("a picture in the text itself is shown, one from an address is not loaded", () => {
+  const root = html("![/tmp/a.png](data:image/png;base64,iVBORw0KGgo=)\n\n![x](https://evil.example/a.png?q=chat) ![y](data:image/svg+xml;base64,PHN2Zz4=) ![z](data:text/html;base64,PHN2Zz4=)")
+  expect(tags(root, "img").map((e) => [e.getAttribute("src"), e.getAttribute("alt")])).toEqual([["data:image/png;base64,iVBORw0KGgo=", "a.png"]])
+})

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve import image_view, magic_call, mini_batch, scratch, thinking_modes
+from serve import image_view, magic_call, mini_batch, scratch, thinking_modes, workspace
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
 from serve.sandbox import USER as JAILED
@@ -42,6 +42,8 @@ BUILTIN = {
     SEARCH: ("Web search", f"Searches the web with the address set on the Engine page, at most {WEB_CALLS} times in a reply.", (SEARCH,)),
     FETCH: ("Read web pages", f"Reads a public page, a PDF or a YouTube video's transcript, at most {WEB_CALLS} times in a reply. Passages that give orders to AI are cut out.", (FETCH,)),
     VIEW: ("Look closer at pictures", "Cuts a picture of the conversation into a grid or an area and shows the enlarged parts to the model.", (VIEW,)),
+    workspace.SWITCH: ("Working folder", "A small harness in a sandbox: runs commands, reads, writes and edits files, looks at pictures, and gives files to the user. Each chat has its own folder, for six hours without use.", workspace.NAMES),
+    workspace.SWITCH_NET: ("Network in the working folder", "Commands there reach the internet, and every machine and service of the local network too. Without it they reach nothing.", ()),
     MAGIC: ("Magic call", "One script of the model calls many tools, the client's too, and only what it prints is read. The model prefers a client's own code mode.", (MAGIC,)),
     ADVISOR: ("Ask the advisor", "Asks the advisor's model for advice, with only what the model writes to it.", (ADVISOR,)),
 }
@@ -414,6 +416,10 @@ class Tools:
         """What an alias has now; a tool that cannot run here is not offered. The switch of the skills says nothing to an alias without any: its prompt stays."""
         off = frozenset(n for n in BUILTIN if n not in EXTRA and not self.has(n, meta) and (n != "skills" or meta.get("skills")))
         own = [{"name": n, **({"sources": self._search()["sources"]} if n == SEARCH else {})} for n in EXTRA if self.has(n, meta) and self.why_no(n, sandbox) is None]
+        works = {t["name"] for t in own} & {workspace.SWITCH, workspace.SWITCH_NET}
+        own = [t for t in own if t["name"] not in works]
+        if workspace.SWITCH in works:
+            own += [{"name": n, "kinds": ["net" if workspace.SWITCH_NET in works else "sandbox"]} for n in workspace.NAMES]
         if sets := self.sets(meta):
             own.append({"name": KNOWLEDGE, "sets": sets})
         own += [t for name, t in self.own.items() if self.has(name, meta) and self.why_not(t["kind"], sandbox) is None]
@@ -433,6 +439,8 @@ class Tools:
         """Why this one of EXTRA cannot work here now."""
         if name == MAGIC:
             return self.why_not("sandbox", sandbox)
+        if name in (workspace.SWITCH, workspace.SWITCH_NET):
+            return self.why_not("net" if name == workspace.SWITCH_NET else "sandbox", sandbox) or (None if self.scratch is not None else "this server keeps no folder for a chat")
         if name == ADVISOR:
             return None if self.helper.saved.get("advisor") else "no advisor is set up: Engine, Settings, Helper"
         if name == SEARCH:
@@ -568,6 +576,8 @@ class Session:
         self.names = tuple(self.own)
         self.thinking = None                    # the reply's thinking_modes.Switcher
         self.place = None                       # the conversation's serve.scratch.Place
+        self.works, self.turn, self.until = workspace.BASH in self.own, None, 0.0      # the working folder: the item before, and until when it may take
+        self.fixed = False                      # the answer follows a grammar
         self.skills = None                      # the reply's serve.skills.SkillSession
 
     def start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
@@ -595,6 +605,8 @@ class Session:
             ask = lookup.checked(args, self.own[tool]["sets"])
             self._count(tool, 1, KNOWLEDGE_CALLS, f"the knowledge was searched {KNOWLEDGE_CALLS} times in this reply already; go on with what you have")
             return lambda: lookup.run(self.tools.knowledge, self.tools.guard, ask, stop), time.monotonic() + KNOWLEDGE_S, "the search failed", f"no answer in {KNOWLEDGE_S:.0f} s; go on without it"
+        if tool in workspace.NAMES:
+            return self._work(tool, workspace.checked(tool, args), stop)
         if tool == mini_batch.RUN_SKILL:
             if self.skills is None:
                 raise ValueError("no skill can be run in this reply")
@@ -605,6 +617,53 @@ class Session:
         given = checked_args(entry["params"], args.get("args", args) or {})      # a model that calls the tool by its own name writes them side by side
         until = time.monotonic() + entry["timeout_s"] + mini_batch.JOIN_MARGIN_S if entry["timeout_s"] else float("inf")     # its own time, not the batch's
         return lambda: self._run(entry, given, stop), until, f"{tool} failed", f"{tool} did not finish in time"
+
+    def _work(self, tool: str, args: dict, stop: threading.Event) -> tuple:
+        """An item of the working folder; those of one call run in their order, each after the one before."""
+        if self.place is None:
+            raise ValueError("there is no working folder in this reply")
+        if tool == workspace.SEND and self.fixed:
+            raise ValueError("this answer has a fixed form and can hold no file")
+        from serve import skill_run
+        seconds = args.get("timeout_s", workspace.BASH_S) if tool == workspace.BASH else 60
+        if tool == workspace.BASH and (why := skill_run.command_error(args["command"])):
+            raise ValueError("command: " + why)
+        before, done = self.turn, threading.Event()
+        self.turn, self.until = done, max(time.monotonic(), self.until) + seconds + mini_batch.JOIN_MARGIN_S
+
+        def work() -> dict:
+            try:
+                while before is not None and not before.wait(0.2):
+                    if stop.is_set():
+                        raise ValueError("not begun")
+                return self._worked(tool, args, seconds, stop)
+            finally:
+                done.set()
+        return work, self.until, f"{tool} failed", f"{tool} did not finish in time"
+
+    def _worked(self, tool: str, args: dict, seconds: float, stop: threading.Event) -> dict:
+        from serve import skill_run         # it needs this module
+        began = time.monotonic()
+        if tool == workspace.BASH:
+            got = skill_run.execute(self.tools, self.sandbox, {"id": "work", "run": self.own[tool]["kinds"][0], "timeout_s": seconds}, {}, args["command"], stop, "", self.place, "/tmp")
+            row = {"ms": got["ms"], **({"truncated": True} if got["cut"] else {}), **({"note": got["note"]} if got.get("note") else {})}
+            if got["exit"] is None:
+                return {**row, "error": got["error"]}
+            return {**row, "result": {"exit": got["exit"], "output": got["output"], **({"errors": got["errors"]} if got["errors"] else {})}, "summary": f"{_head(args['command'], 80)} (exit {got['exit']})"}
+        with self.place.using(JAILED, stop) as held:
+            if held.path is None:
+                raise ValueError("the server's disk is full: there is no working folder now")
+            if tool == workspace.READ:
+                row = workspace.read(held.path, args["path"], args.get("offset", 0), self.tools.sees())
+                if "images" in row:
+                    self._count(VIEW, 1, VIEWS, f"{VIEWS} views a reply are the most; go on with what you saw")
+            elif tool == workspace.WRITE:
+                row = workspace.write(held.path, args["path"], args["text"])
+            elif tool == workspace.EDIT:
+                row = workspace.edit(held.path, args["path"], args["old"], args["new"])
+            else:
+                row, self.place.given[args["path"]] = workspace.send(held.path, args["path"], self.place.store.given)
+        return {**row, "ms": round((time.monotonic() - began) * 1000), **({"note": held.note} if held.note else {})}
 
     def around(self, client: list[dict] | None, text, skills, cancel=None) -> magic_call.Around:
         """What a script of `magic_call` reaches in this reply. `text`: the reply's user text, for the items that read it."""

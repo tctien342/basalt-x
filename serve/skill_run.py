@@ -99,14 +99,14 @@ def command_error(command) -> str | None:
     return f"at most {COMMAND_MAX >> 10} KiB" if len(command.encode("utf-8", "replace")) > COMMAND_MAX else None
 
 
-def execute(tools, sandbox, settings: dict, files: dict[str, str], command: str, stop=None, below: str = "", place=None) -> dict:
+def execute(tools, sandbox, settings: dict, files: dict[str, str], command: str, stop=None, below: str = "", place=None, folder: str | None = None) -> dict:
     """`command` in a folder holding `files` (`below`: the folder inside it that it starts in), with `settings`: the skill's `run` and limits. `place`: the
-    conversation's, where the folder stays. -> {ok, exit (None: it did not end by itself), output, errors, error, ms, cut: bytes left out}."""
+    conversation's, where the folder stays; `folder`: another one that is there already. -> {ok, exit (None: it did not end by itself), output, errors, error, ms, cut: bytes left out}."""
     kind = settings["run"]
     tool = {"kind": kind, "code": _CODE, "shared": "none", **{k: settings.get(k) for k in LIMITS}}
     with scratch.using(place, USER if kind == "system" else JAILED, stop) as held:
-        stays, system = held.path is not None, kind == "system"
-        folder = f"{held.path if system else '/tmp'}/skills/{re.sub(r'[^A-Za-z0-9_-]', '-', str(settings['id']))}" if stays else f"/tmp/basalt-skill-{secrets.token_hex(8)}"
+        stays, system = held.path is not None or folder is not None, kind == "system"
+        folder = folder or f"{held.path if system else '/tmp'}/skills/{re.sub(r'[^A-Za-z0-9_-]', '-', str(settings['id']))}" if stays else f"/tmp/basalt-skill-{secrets.token_hex(8)}"
         try:
             got = tools.run(None, tool, {"folder": folder, "below": below, "command": command, "files": files, "out_max": OUT_MAX, "err_max": ERR_MAX, "stays": stays,
                                          "tmp": held.path if system else None}, sandbox, held.stop, keep=_KEEP, tmp=None if system else held.path)

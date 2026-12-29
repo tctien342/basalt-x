@@ -12,7 +12,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, magic_call, mini_batch, scratch, thinking_templates
+from serve import expert_modes, magic_call, mini_batch, scratch, thinking_templates, workspace
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -169,6 +169,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         mini_skills = self.alias_skill_session() if prepared.get("mini_skills") else None
         if mini_tools is not None:
             mini_tools.skills, mini_tools.place = mini_skills, prepared.get("scratch")
+            mini_tools.fixed = spec is not None
+        call_most = workspace.CALL_TOKENS if mini_tools is not None and mini_tools.works else mini_batch.MAX_CALL_TOKENS
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
             parser.mini_items = (*(t for t in mini_batch.CORE_TOOLS if mini_tools is None or t not in mini_tools.off),
@@ -674,7 +676,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 if mini_call is not None:
                                     break                   # gen.close() below STOPs the engine at the call's end
                                 call_n = call_n + 1 if parser.state == "mini" else 0
-                                if call_n > mini_batch.MAX_CALL_TOKENS or (
+                                if call_n > call_most or (
                                         call_n and max_new - n < self.answer_reserve(max_new, max_thinking=max_thinking)):
                                     call_long = True        # a private call must leave room for the answer
                                     break
@@ -888,7 +890,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             fits = limit - n >= max(1, min(max_new - n, ANSWER_RESERVE_MIN,
                                                            self.answer_reserve(max_new, max_thinking=max_thinking)))
                             if emb_new is not None and fits:
-                                Path(emb).unlink(missing_ok=True)
+                                if emb:
+                                    Path(emb).unlink(missing_ok=True)
                                 emb, emb_new, pictures = emb_new, None, [*pictures, *new]
                             if emb_new is not None:
                                 Path(emb_new).unlink(missing_ok=True)

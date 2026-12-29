@@ -1,0 +1,333 @@
+"""The working folder of a conversation as the model uses it (`internal_bash`, `internal_read`, `internal_write`, `internal_edit`, `internal_send_file`): a small harness
+around the /tmp that serve/scratch.py keeps. Commands run in the jail (serve/skill_run.py); files are read and written by the server itself, which walks from the folder
+down and follows no link, because what lies in it was made by whatever ran in the jail.
+
+A file for the user goes into the answer itself (`send`), and comes back with the conversation; the model then reads one line in its place (`seen`)."""
+from __future__ import annotations
+
+import base64
+import codecs
+import hashlib
+import io
+import os
+import re
+import secrets
+import stat
+from contextlib import contextmanager
+
+BASH, READ, WRITE, EDIT, SEND = NAMES = ("internal_bash", "internal_read", "internal_write", "internal_edit", "internal_send_file")
+SWITCH, SWITCH_NET = "workspace", "workspace_net"
+CALL_TOKENS = 16384                         # of one call: a file is written in it
+BASH_S, BASH_MOST_S = 120, 3600
+READ_BYTES, EDIT_BYTES, PICTURE_BYTES, LISTED = 32 << 10, 2 << 20, 40 << 20, 200
+SIDE, PIXELS = 1536, 100_000_000            # a picture is shown with at most this many pixels on its longer side; a larger one than PIXELS is not opened
+FIELDS = {BASH: ({"command"}, {"timeout_s"}), READ: ({"path"}, {"offset"}), WRITE: ({"path", "text"}, set()), EDIT: ({"path", "old", "new"}, set()), SEND: ({"path"}, set())}
+SHOWN_BYTES, SHOWN_PICTURE = 256 << 10, 400 << 10      # of a text, and of a picture that goes out as it is, in an answer
+GIVEN_MAX = 20_000
+_THERE = "it is in your working folder"
+_LANGUAGES = {"htm": "html", "md": "markdown", "js": "javascript", "mjs": "javascript", "ts": "typescript", "py": "python", "sh": "bash", "yml": "yaml", "txt": "text", "rs": "rust", "kt": "kotlin", "cs": "csharp", "h": "c", "hpp": "cpp", "cc": "cpp"}
+_AS_NAMED = frozenset("html svg css scss json jsonl yaml toml xml sql csv jsx tsx vue svelte php go java c cpp cuda lua r swift dart ini diff patch tex mermaid".split())
+_NO_LINK = os.O_NOFOLLOW | os.O_CLOEXEC
+_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"))
+
+
+def checked(tool: str, args: dict) -> dict:
+    """The call's fields; ValueError says what is wrong with them."""
+    if set(args) == {"args"} and isinstance(args["args"], dict):
+        args = args["args"]
+    need, may = FIELDS[tool]
+    if set(args) - need - may or need - set(args):
+        raise ValueError(f"{tool} takes {', '.join(sorted(need))}" + (f" and, if you like, {', '.join(may)}" if may else ""))
+    for k in need:
+        if not isinstance(args[k], str) or not args[k].strip() and k not in ("text", "new"):
+            raise ValueError(f"{k} must be a text")
+    for k, least, most in (("timeout_s", 1, BASH_MOST_S), ("offset", 0, 1 << 50)):
+        if k in args and (type(args[k]) is not int or not least <= args[k] <= most):
+            raise ValueError(f"{k}: a whole number from {least} to {most}")
+    return args
+
+
+def kind_of(head: bytes) -> str | None:
+    """The type of a picture that a browser and the model take, by its first bytes."""
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return next((kind for magic, kind in _MAGIC if head.startswith(magic)), None)
+
+
+def _parts(path: str) -> list[str]:
+    if "\x00" in path:
+        raise ValueError("path: not a path")
+    path = path.strip()
+    if path.startswith("/"):
+        if path != "/tmp" and not path.startswith("/tmp/"):
+            raise ValueError(f"path: only what lies in /tmp; for the rest use {BASH}")
+        path = path[4:]
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    if ".." in parts:
+        raise ValueError("path: without ..")
+    return parts
+
+
+@contextmanager
+def _folder(root: str, parts: list[str], make: bool = False):
+    """The folder under `root` as a descriptor. `make`: what is missing on the way is made, with the owner of `root`."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | _NO_LINK)
+    try:
+        owner = os.fstat(fd)
+        for name in parts:
+            made = False
+            if make:
+                try:
+                    os.mkdir(name, 0o700, dir_fd=fd)
+                    made = True
+                except FileExistsError:
+                    pass
+            below = os.open(name, os.O_RDONLY | os.O_DIRECTORY | _NO_LINK, dir_fd=fd)
+            os.close(fd)
+            fd = below
+            if made and os.geteuid() == 0:
+                os.fchown(fd, owner.st_uid, owner.st_gid)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _said(path: str):
+    """What the system says of a path, in words for the model."""
+    try:
+        yield
+    except FileNotFoundError:
+        raise ValueError(f"there is no {path}") from None
+    except NotADirectoryError:
+        raise ValueError(f"{path}: a folder on the way is a file or a link") from None
+    except IsADirectoryError:
+        raise ValueError(f"{path} is a folder") from None
+    except OSError as exc:
+        raise ValueError(f"{path}: " + ("it is a link; name the file itself" if exc.errno == 40 else exc.strerror or "it cannot be opened")) from None
+
+
+@contextmanager
+def opened(root: str, path: str):
+    """A regular file of the folder, for reading."""
+    with _said(path):
+        parts = _parts(path)
+        if not parts:
+            raise IsADirectoryError
+        with _folder(root, parts[:-1]) as folder:
+            file = os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | _NO_LINK, dir_fd=folder), "rb")
+    with file:
+        mode = os.fstat(file.fileno()).st_mode
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"{path} is " + ("a folder" if stat.S_ISDIR(mode) else "no regular file"))
+        yield file
+
+
+def _listed(root: str, path: str) -> dict | None:
+    """The entries of a folder; None: it is none."""
+    parts = _parts(path)
+    try:
+        with _said(path), _folder(root, parts[:-1]) as above:
+            if parts and not stat.S_ISDIR(os.stat(parts[-1], dir_fd=above, follow_symlinks=False).st_mode):
+                return None
+        with _said(path), _folder(root, parts) as fd, os.scandir(fd) as found:
+            rows = sorted((e for e in found), key=lambda e: e.name)
+            shown = [e for e in rows if not e.name.startswith(".")]
+            entries = [f"{e.name}/" if e.is_dir(follow_symlinks=False) else f"{e.name} -> a link" if e.is_symlink() else f"{e.name} ({e.stat(follow_symlinks=False).st_size:,} bytes)" for e in shown[:LISTED]]
+    except FileNotFoundError:
+        raise ValueError(f"there is no {path}") from None
+    return {"folder": "/".join(["/tmp", *parts]), "entries": entries, **({"not_shown": len(rows) - len(entries)} if len(rows) > len(entries) else {}),
+            "summary": f"{path}: {len(rows)} entries"}
+
+
+def _picture(file, path: str) -> dict:
+    from PIL import Image
+    data = file.read(PICTURE_BYTES + 1)
+    if len(data) > PICTURE_BYTES:
+        raise ValueError(f"{path} is larger than {PICTURE_BYTES >> 20} MiB: make it smaller first")
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            size = im.size
+            if size[0] * size[1] > PIXELS:
+                raise ValueError
+            whole = im.convert("RGB")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise ValueError(f"{path} could not be read as a picture") from None
+    whole.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
+    if min(whole.size) < 32:
+        whole = whole.resize((max(32, whole.width), max(32, whole.height)))
+    out = io.BytesIO()
+    whole.save(out, format="PNG", compress_level=1)
+    return {"path": path, "size": list(size), "bytes": len(data), "note": "the picture follows", "images": [out.getvalue()], "summary": f"{path}: a picture, {size[0]} x {size[1]}"}
+
+
+def read(root: str, path: str, offset: int = 0, sees: bool = True) -> dict:
+    if (folder := _listed(root, path)) is not None:
+        return folder
+    with opened(root, path) as f:
+        if kind_of(f.read(16)):
+            if not sees:
+                raise ValueError(f"{path} is a picture, and you cannot see pictures")
+            f.seek(0)
+            return _picture(f, path)
+        total = os.fstat(f.fileno()).st_size
+        f.seek(min(offset, total))
+        data = f.read(READ_BYTES)
+    if b"\x00" in data:
+        raise ValueError(f"{path} is no text ({total:,} bytes): look into it with {BASH}")
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    text = decoder.decode(data)
+    end = min(offset, total) + len(data) - len(decoder.getstate()[0])
+    if end + 4 > total and len(data) < READ_BYTES:
+        text, end = text + decoder.decode(b"", True), total
+    return {"path": path, "bytes": total, "text": text, **({"next_offset": end} if end < total else {}), "summary": f"{path}: {total:,} bytes" + (f", read to {end:,}" if end < total or offset else "")}
+
+
+def write(root: str, path: str, text: str | bytes, mode: int | None = None) -> dict:
+    try:
+        data = text if isinstance(text, bytes) else text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("text: not a text that can be saved") from None
+    parts = _parts(path)
+    if not parts:
+        raise ValueError("path: name a file")
+    with _said(path), _folder(root, parts[:-1], make=True) as folder:
+        new = f".{secrets.token_hex(8)}.new"
+        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NO_LINK, 0o600, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                if os.geteuid() == 0:
+                    owner = os.stat(root)
+                    os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
+                os.fchmod(f.fileno(), mode if mode is not None else 0o700 if data.startswith(b"#!") else 0o600)
+            os.rename(new, parts[-1], src_dir_fd=folder, dst_dir_fd=folder)
+        except OSError:
+            os.unlink(new, dir_fd=folder)
+            raise
+    return {"path": path, "bytes": len(data), "summary": f"{path}: {len(data):,} bytes written"}
+
+
+def edit(root: str, path: str, old: str, new: str) -> dict:
+    with opened(root, path) as f:
+        data, mode = f.read(EDIT_BYTES + 1), stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o777
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    if text is None or len(data) > EDIT_BYTES:
+        raise ValueError(f"{path} is no text of at most {EDIT_BYTES >> 20} MiB: change it with {BASH}")
+    if (n := text.count(old)) != 1:
+        raise ValueError(f"old stands {n} times in {path}: it must be there exactly once" + (", as it is in the file" if not n else ""))
+    return {**write(root, path, text.replace(old, new), mode), "summary": f"{path}: changed"}
+
+
+def _language(name: str) -> str:
+    end = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    return _LANGUAGES.get(end, end if end in _AS_NAMED else "text")
+
+
+def _shown_picture(data: bytes) -> tuple[str, bytes]:
+    """(type, bytes) of a picture as it goes into an answer: as it is when it is small, else smaller."""
+    kind = kind_of(data)
+    if len(data) <= SHOWN_PICTURE:
+        return kind, data
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            if im.size[0] * im.size[1] > PIXELS:
+                raise ValueError
+            whole = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB")
+        whole.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
+        out = io.BytesIO()
+        whole.save(out, format="WEBP", quality=85)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise ValueError("it could not be read as a picture") from None
+    return "image/webp", out.getvalue()
+
+
+def _text_key(path: str, body: str) -> bytes:
+    return hashlib.sha256(f"{path}\0{''.join(body.split())}".encode("utf-8", "replace")).digest()
+
+
+def send(root: str, path: str, given: dict) -> tuple[dict, str]:
+    """(what the model is told, what the client gets at the end of the answer): a picture as such, a text whole in a block of code, which chat programs show and
+    preview. The server writes it, so the user has the file as it is, nobody needs to reach this server for it, and the model does not write it a second time.
+    `given`: notes what went out, for `seen`."""
+    full = "/tmp/" + "/".join(_parts(path))
+    with opened(root, path) as f:
+        data = f.read(PICTURE_BYTES + 1)
+    if kind_of(data) and len(data) <= PICTURE_BYTES:
+        kind, small = _shown_picture(data)
+        shown, text = "the picture", f"![{re.sub(r'[^\w./ -]', '_', full)}](data:{kind};base64,{base64.b64encode(small).decode()})"
+    else:
+        try:
+            body = data.decode("utf-8") if len(data) <= SHOWN_BYTES and b"\0" not in data else ""
+        except UnicodeDecodeError:
+            body = ""
+        if not body.strip() or "`" in full or "\n" in full:
+            raise ValueError(f"{path}: only a picture or a text of at most {SHOWN_BYTES >> 10} KiB can be given" + ("" if body else "; tell the user what is in it, or make a text or a picture of it"))
+        body = body.replace("\r\n", "\n").rstrip("\n")
+        ticks = "`" * max(3, 1 + max(map(len, re.findall("`+", body)), default=0))
+        shown, text = "its text", f"📄 `{full}`\n\n{ticks}{_language(full.rsplit('/', 1)[-1])}\n{body}\n{ticks}"
+        given[_text_key(full, body)] = None
+        while len(given) > GIVEN_MAX:
+            del given[next(iter(given))]
+    return {"given": full, "shown": shown, "note": "the server puts it at the end of your answer: do not write it out again", "summary": f"{full} for the user"}, text
+
+
+_BLOCK = re.compile(r"^📄 `(/tmp/[^`\n]+)`[ \t]*\n\s*^(`{3,})[^`\n]*\n(.*?)\n\2[ \t]*$", re.M | re.S)
+_DATA_PICTURE = re.compile(r"!\[([^\]\n]*)\]\(data:image/[a-z+]+;base64,([A-Za-z0-9+/=]{64,})\)")
+
+
+def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
+    """(the messages as the model reads them, the files that stood in them): a file that `send` put into an answer is one line to the model, which has it in its folder.
+    A text that is not the one that was given, because the user changed it, stays. A picture written into a text says nothing to a model and is always one line."""
+    files: dict[str, bytes] = {}
+
+    def picture(m):
+        path = m[1] if m[1].startswith("/tmp/") else ""
+        if path:
+            try:
+                files[path] = base64.b64decode(m[2])
+            except ValueError:
+                path = ""
+        return f"[the picture {path} was shown to the user here; {_THERE}]" if path else f"[a picture was shown here{': ' + m[1] if m[1] else ''}]"
+
+    def block(m):
+        if _text_key(m[1], m[3]) not in given:
+            return m[0]
+        files[m[1]] = (m[3] + "\n").encode("utf-8", "replace")
+        return f"[the whole file {m[1]} was shown to the user here; {_THERE}]"
+
+    def text(value, role):
+        if "](data:image/" in value:
+            value = _DATA_PICTURE.sub(picture, value)
+        return _BLOCK.sub(block, value) if role == "assistant" and "📄" in value else value
+
+    def message(m):
+        if not isinstance(m, dict):
+            return m
+        content = m.get("content")
+        if isinstance(content, str):
+            new = text(content, m.get("role"))
+        elif isinstance(content, list):
+            new = [{**p, "text": text(p["text"], m.get("role"))} if isinstance(p, dict) and isinstance(p.get("text"), str) else p for p in content]
+        else:
+            return m
+        return m if new == content else {**m, "content": new}
+    return [message(m) for m in messages], files
+
+
+def bring_back(root: str, files: dict[str, bytes]) -> None:
+    """Puts files that an earlier answer showed into the folder again, where they are missing: it was cleared since."""
+    for path, data in files.items():
+        try:
+            with opened(root, path):
+                continue
+        except ValueError:
+            pass
+        try:
+            write(root, path, data)
+        except ValueError:
+            continue

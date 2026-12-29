@@ -14,7 +14,7 @@ from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import magic_call, mini_batch, thinking_modes, thinking_pick, thinking_templates, tool_prompt
+from serve import magic_call, mini_batch, thinking_modes, thinking_pick, thinking_templates, tool_prompt, workspace
 from serve import skills as skills_mod
 from serve.frontend import (EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
@@ -964,6 +964,9 @@ class ServicePrompt:
         self.request_ctx.__dict__.pop("prepared", None)
         tmp = self.system_tools.scratch
         place = tmp.place(getattr(self.request_ctx, "session", None), messages) if tmp is not None and mini and not warm else None
+        messages, files = workspace.seen(messages, tmp.given if tmp is not None else {})
+        if place is not None:
+            place.back = files
         messages, waiting = self._scripts(messages, tools, place)
         sent = messages
         mode = _Mode(self.thinking_kwargs(kwargs)) if warm else self._thinking_mode(messages, kwargs, mini, template)
@@ -1084,7 +1087,7 @@ class ServicePrompt:
         """Count even an over-context prompt. No generation will consume the embeddings."""
         self.embeddings.path = None
         try:
-            return len(self._prompt_ids(messages, tools, self.thinking_kwargs(kwargs), force, image_access, media))
+            return len(self._prompt_ids(workspace.seen(messages, {})[0], tools, self.thinking_kwargs(kwargs), force, image_access, media))
         finally:
             self.drop_embeddings()
 
@@ -1139,6 +1142,8 @@ class ServicePrompt:
     def more_pictures(self, pictures: list[bytes], new: list[bytes]) -> tuple[Path, list[int]]:
         """(the embeddings file of the request's `pictures` with `new` behind them, the tokens that show the new ones): what a private tool saw
         while the reply is written. The old ones come from the encoder's cache."""
+        if not pictures and self.embeddings.path:
+            raise ValueError("beside a video no picture can be added")
         # an engine with one place: this reply holds the fifo already
         with self.fifo if getattr(self.engine, "batch", 0) else contextlib.nullcontext():
             if getattr(self.vision, "in_engine", False) or self._vision_down():
