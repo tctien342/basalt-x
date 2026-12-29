@@ -832,6 +832,8 @@ public:
     /// Looped-Qwen4 lazy loop: takes the loop's device memory (weights, verifier buffers) if it is not awake.  False with `err`
     /// when it cannot (a refusal: the request ends, the engine serves on).
     virtual bool loop_wake(std::string&) { return true; }
+    /// The lazy loop holds device memory now, which a tick between windows gives back once no looped request has come for a while.
+    virtual bool loop_loaded() const { return false; }
     /// This slot's next rows run looped (the request's `loop=1`): it binds a loop seat, or gives its seat back with false.  A
     /// request's profile (`cvec_wanted`) carries the flag, so a looped conversation is reused only by a looped request.  A
     /// Refused error (the loop's device memory cannot be taken) ends just this request; the engine serves on.

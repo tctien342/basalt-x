@@ -875,14 +875,23 @@ private:
     std::string loop_identity_{};                        ///< depth, the loop file's size and hash (the disk store's identity)
     std::vector<int> seat_holder_{};                     ///< per seat, the real slot that holds it (-1: free)
     std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none); under loop_p1 0 = the slot is looped
-    std::vector<uint8_t> loop_file_{};                   ///< loop_p1: the loop file's bytes, uploaded by loop_wake
+    std::vector<uint8_t> loop_file_{};                   ///< the lazy loop: the loop file's bytes, uploaded by loop_wake
     std::vector<void*> loop_mem_{};                      ///< loop_p1: the device memory loop_wake took (weights, verifier buffers)
     bool loop_mem_arena_ = false;                        ///< loop_p1: loop_mem_ came from the LoRA arena (else cudaMalloc: no arena on)
-    bool loop_awake_ = false;                            ///< loop_p1: the loop's device memory is taken
-    Clock::time_point loop_used_{};                      ///< loop_p1: the last looped bind / window (loop_tick unloads after --exp loop_idle_s)
+    bool loop_awake_ = false;                            ///< the lazy loop: its device memory is taken
+    Clock::time_point loop_used_{};                      ///< the lazy loop: the last looped bind / window (loop_tick unloads after --exp loop_idle_s)
+    /// The loop seats with slot lending on: the loop sessions are lent ranges (load/sessions.cpp), the loop file and the verifier's loop buffers
+    /// two more (`loop_range_`, held by `loop_room_` so that kv_fit and kv_release move it).  Asleep, the expert cache holds all of their VRAM.
+    bool loop_lent_ = false;
+    bool loop_session(int b) const { return loop_lent_ && b >= o.batch && b < (int) bslot_ss[0].size(); }   ///< engine index `b` is a loop session's
+    basalt::core::KvArena loop_range_{};
+    basalt::core::SessionState loop_room_{};
+    bool loop_held() const { return loop_awake_ || (loop_range_.valid() && basalt::core::session_kv_cells(loop_room_) > 0); }   ///< also after a loop_lend that stopped half way
+    bool loop_wake_lent(std::string& e);
+    bool loop_lend(std::string& e);                      ///< shelves the seats' loop sessions, unmaps all; false: something stays mapped
     bool loop_wake(std::string& e);
     void loop_sleep(const char* why);
-    void loop_tick();                                    ///< loop_p1: between windows (in the LoRA tick): unload after --exp loop_idle_s
+    void loop_tick();                                    ///< the lazy loop: between windows (in the LoRA tick): unload after --exp loop_idle_s
     bool loop_p1_ = false;                               ///< --exp loop_p1=1: no loop sessions or seats, any slot may be looped (loop_index is -1)
     struct LoopSet {                                     ///< the engine slot indices of one slot's loop sessions
         int n = 0;

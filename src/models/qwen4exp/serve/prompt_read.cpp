@@ -1103,7 +1103,7 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
     const int64_t core_lb = rt_.o.loop_core_lb, core_le = rt_.o.loop_core_hi;
     const bool fn = rt_.o.loop_version == 2;   // Looped FN: no LoopCD (no s0 rows), the hidden adapters of the passes and the coda
     const bool p1 = basalt::core::exp_flag("loop_p1", 0) != 0;   // commit_p1: no loop sessions (see above)
-    if (p1 && !rt_.loop_wake(e)) return false;   // (lazy: a looped slot whose loop was unloaded while it idled loads it again)
+    if (!rt_.loop_wake(e)) return false;   // (lazy: a looped slot whose loop was unloaded while it idled loads it again)
     if (p1 && (fn || rt_.multi_gpu || !rt_.stages.empty())) {
         e = "looped read (loop_p1): one stage and loop version 1 only";
         return false;

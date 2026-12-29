@@ -35,6 +35,9 @@ void Runtime::lora_command(const std::string& line) {
 void Runtime::lora_tick() {
     basalt::model::ModelSession& ses = slot_session(0);
     if (!ses.lora_tick_due()) return;
+    // (a looped request under way keeps the lazy loop awake, also while it is held or waits for another's read)
+    for (size_t b = 0; b < bs.size(); ++b)
+        if (std::string e; (bs[b].active || bs[b].partial) && slot_session((int) b).looped()) (void) slot_session((int) b).loop_wake(e);
     basalt::model::ModelSession::LoraRetired done;
     ses.lora_tick(lora_busy(), done);
     lora_purge(done);
