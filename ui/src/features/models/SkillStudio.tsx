@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { flushSync } from "react-dom"
 import { Link, useNavigate } from "react-router"
-import { IconArrowLeft, IconFile, IconMessageCircle, IconPencil, IconPlayerStopFilled, IconPlus, IconTrash } from "@tabler/icons-react"
+import { IconArrowLeft, IconMessageCircle, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { ApiError, api } from "@/api/client"
@@ -12,19 +12,18 @@ import { Button } from "@/components/ui/button"
 import { Field, Input, Switch, Textarea } from "@/components/ui/fields"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
-import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
-import { Editor, Lines } from "@/features/script/Code"
+import { Lines } from "@/features/script/Code"
 import { useOpenPage } from "@/features/script/open"
 import { AssistantLine, openAssistant, Says, useAssistant, useAway } from "@/features/tools/assistant"
 import { Text, took } from "@/features/tools/bits"
 import { LIMITS, NET_WARNING, systemWarning } from "@/features/tools/domain"
 import { useUnsaved } from "@/features/train/unsaved"
-import { bytes, int } from "@/lib/format"
-import { Markdown } from "./bits"
+import { bytes } from "@/lib/format"
 import { errorText, type AliasesData, type SkillsData } from "./domain"
+import { Files } from "./SkillFiles"
 import {
-  bodyOf, DESCRIPTION_MAX, differences, draftOf, fileOfProblem, hasSkill, MD, NEW, pathError, problems, RUN_LIMITS, RUN_NAMES, runReach, sameDraft, template, TEMPLATE_COMMAND, tryBody, withSkill,
+  bodyOf, DESCRIPTION_MAX, differences, draftOf, fileOfProblem, hasSkill, MD, NEW, problems, RUN_LIMITS, RUN_NAMES, runReach, sameDraft, template, TEMPLATE_COMMAND, tryBody, withSkill,
   type OwnSkill, type Problems, type RunKind, type SkillDraft, type SkillTried,
 } from "./skillDraft"
 
@@ -56,7 +55,7 @@ export function SkillStudio(props: Props) {
     <Page title={title} note={back}>
       {none ? <Panel><Empty title={none.title}>{none.text}</Empty></Panel>
         : read?.error ? <ErrorNote action={<Button size="sm" onClick={() => { setRead(null); setAgain(again + 1) }}>Try again</Button>}>The skill did not load: {read.error}</ErrorNote>
-        : <div aria-busy="true" className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_28rem]"><Skeleton className="h-144" /><Skeleton className="h-64" /></div>}
+        : <div aria-busy="true" className="flex flex-col gap-4"><Skeleton className="h-36" /><Skeleton className="h-144" /></div>}
     </Page>
   )
 }
@@ -132,14 +131,17 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
     : data.kinds?.[draft.run] ? `${RUN_NAMES[draft.run]} cannot run here: ${data.kinds[draft.run]}`
     : Object.keys(wrong).some((k) => k !== "name" && k !== "description") ? "Put right what is marked first." : ""
 
+  const toTry = () => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })
   return (
     <Page title={isNew ? "New skill" : base?.name ?? id} note={back} actions={<>
       <Button disabled={!!away} title={away ? `The assistant is away (engine: ${away})` : undefined} onClick={() => void openAssistant()}><IconMessageCircle />Ask the assistant</Button>
-      <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Go to the try</Button>
+      <Button onClick={toTry}>Go to the try</Button>
       {base && !gone ? <Button variant="danger" disabled={users.length > 0} title={users.length ? "Take it from its aliases first" : undefined} onClick={() => setRemove(true)}><IconTrash />Delete skill</Button> : null}
     </>}>
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_28rem]">
-        <form id="skill" noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} className="flex min-w-0 flex-col gap-4">
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        {/* its parts are cells of the grid: the files take the whole width */}
+        <form id="skill" noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} className="contents">
+          <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
           {newer ? (
             <Panel title="Saved somewhere else in the meantime">
               <p className="text-pretty text-fg-2">Version {newer.rev} is newer than the one your text was made from. Yours is still here, nothing of it was saved.</p>
@@ -161,7 +163,7 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
           ) : null}
           {before && !first ? null : <>
           <Panel title="What it is">
-            <div className="flex flex-col gap-4">
+            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
               <Field label="Name" hint="Small letters, digits and -. The model asks for the skill by it." error={pressed || draft.name ? wrong.name : undefined}>
                 {(c) => <Input {...c} autoFocus={isNew} autoComplete="off" autoCapitalize="off" spellCheck={false} className="max-w-96 font-mono" value={draft.name} onChange={(e) => set({ name: e.target.value })} />}
               </Field>
@@ -170,16 +172,17 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
               </Field>
             </div>
           </Panel>
-          <Files draft={draft} set={set} shown={shown} setOpen={setOpen} wrong={wrong} />
-          <Running draft={draft} set={set} data={data} user={user} wrong={wrong} />
+          <Files draft={draft} saved={base ? saved : null} set={set} shown={shown} setOpen={setOpen} wrong={wrong} use={draft.run === "none" ? null : (text) => { setCommand(text); toTry(); document.querySelector<HTMLElement>("#try input, #try textarea")?.focus({ preventScroll: true }) }} />
           </>}
+          </div>
+          {before && !first ? null : <div className="min-w-0"><Running draft={draft} set={set} data={data} user={user} wrong={wrong} /></div>}
         </form>
-        <aside id="try" className="flex min-w-0 scroll-mt-4 flex-col gap-4 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
+        <aside id="try" className="flex min-w-0 scroll-mt-4 flex-col gap-4">
           <Try draft={draft} blocked={blocked} command={command} setCommand={setCommand} got={got} setGot={setGot} repair={away || asked?.running ? null : () => askHere(REPAIR)} />
           <Aliases id={base && !gone ? base.id : null} aliases={aliases} onChange={onChange} />
         </aside>
       </div>
-      <div className={cn("mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5 lg:mr-[23rem] xl:mr-[29rem]", dirty || !base ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
+      <div className={cn("mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || !base ? "sticky bottom-0 z-10 border-line-strong pr-20 shadow-float max-md:pr-16" : "border-line")}>
         {busy ? <div className="w-full"><Progress value={null} label="Saving the skill" /></div> : null}
         <div className="min-w-0 flex-1 text-sm max-sm:basis-full">
           {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
@@ -217,73 +220,7 @@ function Changes({ from, to }: { from: SkillDraft; to: SkillDraft }) {
   return <div className="flex flex-col gap-3">{list.map((d) => <div key={d.label} className="flex flex-col gap-1.5"><p className="text-sm font-medium [overflow-wrap:anywhere]">{d.label}</p><Lines label={`${d.label}: what changed`} lines={d.lines} /></div>)}</div>
 }
 
-type Part = { draft: SkillDraft; set(to: Partial<SkillDraft>): void; wrong: Problems }
-
-function Files({ draft, set, shown, setOpen, wrong }: Part & { shown: string; setOpen(path: string): void }) {
-  // a name being typed: of a new file, or another one for the open file
-  const [naming, setNaming] = useState<{ as: "add" | "rename"; path: string; tried: boolean } | null>(null), [view, setView] = useState<"write" | "preview">("write")
-  const file = draft.files.find((f) => f.path === shown), text = file ? file.text : draft.body, markdown = /\.(md|markdown|mdx)$/i.test(shown)
-  const why = naming ? pathError(naming.path.trim(), draft.files.map((f) => f.path).filter((p) => naming.as === "add" || p !== shown)) : ""
-  const broken = (path: string) => (path === MD ? !!(wrong.body || wrong.files) : !!wrong[`file:${path}`])
-  const [tokens, setTokens] = useState<{ body: number; line: number } | null>(null)
-  const { name, description, body } = draft
-  useEffect(() => {
-    const ctl = new AbortController()
-    const wait = setTimeout(() => void api.skills.tokens({ name, description, body }, ctl.signal).then((got) => setTokens(got as { body: number; line: number }), () => { if (!ctl.signal.aborted) setTokens(null) }), 500)
-    return () => { clearTimeout(wait); ctl.abort() }
-  }, [name, description, body])
-  const write = (v: string) => set(file ? { files: draft.files.map((f) => (f.path === shown ? { ...f, text: v } : f)) } : { body: v })
-  const done = () => {
-    if (!naming) return
-    if (why) return setNaming({ ...naming, tried: true })
-    const path = naming.path.trim()
-    set({ files: naming.as === "add" ? [...draft.files, { path, text: "" }] : draft.files.map((f) => (f.path === shown ? { ...f, path } : f)) })
-    setOpen(path); setNaming(null); setView("write")
-  }
-  const drop = () => {
-    const was = draft.files
-    set({ files: was.filter((f) => f.path !== shown) })
-    setOpen(MD)
-    toast(`Deleted ${shown}`, { action: { label: "Undo", run: () => { set({ files: was }); setOpen(shown) } } })
-  }
-  return (
-    <Panel title="Files" note="SKILL.md is what the model reads first">
-      <ul aria-label="Files of the skill" className="flex flex-wrap items-center gap-1">
-        {[MD, ...draft.files.map((f) => f.path)].map((path) => (
-          <li key={path} className="min-w-0">
-            <button type="button" aria-current={path === shown ? "true" : undefined} onClick={() => { setOpen(path); setNaming(null); setView("write") }}
-              className={cn("flex min-h-9 max-w-full items-center gap-1.5 rounded-md border px-2.5 text-left font-mono text-sm [overflow-wrap:anywhere] transition-colors", path === shown ? "border-line-strong bg-raised text-fg" : "border-transparent text-fg-2 hover:bg-raised hover:text-fg", broken(path) && "border-err/50 text-err")}>
-              <IconFile aria-hidden="true" className="size-4 shrink-0" />{path}{broken(path) ? <span className="sr-only">, has a problem</span> : null}
-            </button>
-          </li>
-        ))}
-        <li><Button size="sm" variant="ghost" onClick={() => setNaming({ as: "add", path: "scripts/", tried: false })}><IconPlus />Add file</Button></li>
-      </ul>
-      {naming ? (
-        <div className="mt-3 flex flex-wrap items-start gap-2">
-          <Field className="min-w-0 flex-1 basis-60" label={naming.as === "add" ? "Path of the new file" : `New path of ${shown}`} error={naming.tried && why ? why : undefined}>
-            {(c) => <Input {...c} autoFocus autoComplete="off" autoCapitalize="off" spellCheck={false} className="font-mono" value={naming.path} onChange={(e) => setNaming({ ...naming, path: e.target.value })}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); done() } else if (e.key === "Escape") { e.preventDefault(); setNaming(null) } }} />}
-          </Field>
-          <div className="flex gap-2 pt-6"><Button onClick={done}>{naming.as === "add" ? "Add" : "Rename"}</Button><Button variant="ghost" onClick={() => setNaming(null)}>Cancel</Button></div>
-        </div>
-      ) : null}
-      <div className="mt-3 mb-2 flex min-h-7.5 flex-wrap items-center gap-2 border-t border-line pt-3">
-        <p className="min-w-0 flex-1 font-mono text-sm text-fg-2 [overflow-wrap:anywhere]">{shown}</p>
-        {markdown ? <Segmented<"write" | "preview"> label="How it is shown" value={view} onChange={setView} options={[{ value: "write", label: "Write" }, { value: "preview", label: "Preview" }]} /> : null}
-        {file ? <><Button size="sm" variant="ghost" onClick={() => setNaming({ as: "rename", path: shown, tried: false })}><IconPencil />Rename</Button><Button size="sm" variant="ghost" onClick={drop}><IconTrash />Delete file</Button></> : null}
-      </div>
-      {markdown && view === "preview" ? <div className="min-h-40 rounded-md border border-line px-3 py-2">{text.trim() ? <Markdown text={text} /> : <p className="text-sm text-fg-3">Nothing to show yet.</p>}</div>
-        : markdown ? <Textarea key={shown} aria-label={shown} aria-invalid={broken(shown) || undefined} spellCheck={false} className="field-sizing-content max-h-[32rem] min-h-60 font-mono text-sm leading-6" value={text} onChange={(e) => write(e.target.value)} />
-        : <Editor key={shown} label={shown} text={text} setText={write} />}
-      {broken(shown) ? <p role="alert" className="mt-1.5 text-sm text-err">{file ? wrong[`file:${shown}`] : wrong.body ?? wrong.files}</p> : null}
-      <p className="num mt-2 text-sm text-pretty text-fg-3">
-        {shown !== MD ? `${int(new TextEncoder().encode(text).length)} bytes. The model can read it, and a command can run or open it.`
-          : tokens ? `SKILL.md is ${int(tokens.body)} tokens, read when the model loads the skill. Its line in the list of skills is ${int(tokens.line)} tokens, read with every request.` : "Counting its tokens…"}
-      </p>
-    </Panel>
-  )
-}
+export type Part = { draft: SkillDraft; set(to: Partial<SkillDraft>): void; wrong: Problems }
 
 function Running({ draft, set, wrong, data, user }: Part & { data: SkillsData; user: string }) {
   return (

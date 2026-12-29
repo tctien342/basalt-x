@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from serve import mini_batch, scratch, skill_run
@@ -133,6 +134,15 @@ class Runs(Base):
                 return tools.run(None, tool, {}, None, held.stop, tmp=held.path)["result"][0]
         self.assertEqual([once("a"), once("a"), once("b"), once("a")], [False, True, False, True])
         self.assertFalse(tools.run(None, tool, {}, None)["result"][0])
+
+    def test_commands_of_one_call_start_together_in_one_folder(self):
+        """No run finds a file of the skill that another is still writing."""
+        tools, place = Tools(net=NetSandbox(), scratch=self.store), self.store.place("s", [])
+        files = {f"f{i}.txt": "x" * 200_000 + "\n" for i in range(9)}
+        with ThreadPoolExecutor(4) as pool:
+            got = list(pool.map(lambda _: skill_run.execute(tools, None, {"id": "set", "run": "net"}, files, "cat f*.txt | wc -c; ls -A | wc -l", None, "", place), range(8)))
+        self.assertEqual({g["output"].split()[0] for g in got}, {str(9 * 200_001)}, got)
+        self.assertEqual(skill_run.execute(tools, None, {"id": "set", "run": "net"}, files, "ls -A | wc -l", None, "", place)["output"], "9\n")
 
     def test_with_and_without_a_network_they_share_the_folder_of_their_chat(self):
         """A tool that downloads, one without a network that reads, internal_python, and a skill: in one chat, not in another."""

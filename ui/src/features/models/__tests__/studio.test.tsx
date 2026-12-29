@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { EditorView } from "@codemirror/view"
 
 import { EngineProvider } from "@/app/engine"
 import { Toaster } from "@/components/ui/toast"
@@ -69,7 +70,15 @@ test("a try runs the files as they are on the page and saves nothing", async () 
   open("report")
   await description()
   await click("scripts/a.py")
-  type("scripts/a.py", "print(2)\n")
+  // the real editor, once it has loaded
+  const editor = await waitFor(() => { const at = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!); expect(at?.contentDOM.getAttribute("aria-label")).toBe("scripts/a.py"); return at! })
+  await act(async () => { editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "print(2)\n" } }) })
+  await click("SKILL.md")
+  expect(editor.state.doc.toString()).toBe("text\n")
+  await click("scripts/a.py")
+  expect(editor.state.doc.toString()).toBe("print(2)\n")
+  await click("Use in the try")
+  expect((screen.getByRole("textbox", { name: "Command" }) as HTMLInputElement).value).toBe("python scripts/a.py ")
   type("Command", "python3 scripts/a.py")
   await click("Try it")
   await screen.findByText(/Failed, exit code 3/)

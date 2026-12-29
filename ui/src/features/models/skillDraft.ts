@@ -123,3 +123,23 @@ export function differences(from: SkillDraft, to: SkillDraft): { label: string; 
   const b = of(to)
   return of(from).flatMap(([label, was], i) => { const now = b[i][1]; return was === now ? [] : [{ label, lines: diffLines(was, now).filter((l) => !(l.mark === "-" && !was) && !(l.mark === "+" && !now)) }] })
 }
+
+export interface Entry { name: string; path: string; /** Of a folder. */ inside?: Entry[] }
+/** The files as folders: SKILL.md, then folders, then files, each by name. */
+export function treeOf(paths: readonly string[]): Entry[] {
+  const top: Entry[] = []
+  for (const path of paths) {
+    const parts = path.split("/")
+    let level = top
+    parts.forEach((name, i) => {
+      if (i === parts.length - 1) return void level.push({ name, path })
+      const at = parts.slice(0, i + 1).join("/")
+      let folder = level.find((e) => e.inside && e.path === at)
+      if (!folder) level.push((folder = { name, path: at, inside: [] }))
+      level = folder.inside!
+    })
+  }
+  const sort = (list: Entry[]): Entry[] => list.map((e) => (e.inside ? { ...e, inside: sort(e.inside) } : e))
+    .sort((a, b) => Number(b.path === MD) - Number(a.path === MD) || Number(!!b.inside) - Number(!!a.inside) || a.name.localeCompare(b.name))
+  return sort(top)
+}

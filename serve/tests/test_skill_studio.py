@@ -218,6 +218,26 @@ class Runs(Base):
         self.make(files={f"big{i}.txt": "ầ" * 80_000 for i in range(7)})
         self.assertEqual(self.one("cat big*.txt | wc -c")["result"]["output"].strip(), str(7 * 240_000))
 
+    def test_what_each_file_is_about(self):
+        head = "#!/usr/bin/env python3\n# /// script\n# dependencies = ['x']\n# ///\n"
+        for path, text, said in (("a.py", head + '"""Sales of a day.\n\nMore."""\n', "Sales of a day."), ("a.py", head + "# Old\n# style\nx = 1\n", "Old style"), ("a.py", "def (", ""),
+                                 ("a.sh", "#!/bin/sh\n\n# Loads it\nx\n", "Loads it"), ("a.js", "/**\n * Draws\n * it\n */\n", "Draws it"), ("a.md", "text\n# Format\n", "Format"), ("a.json", "{}", "")):
+            self.assertEqual(skill_run.about(path, text), said, (path, text))
+        self.assertEqual(len(skill_run.about("a.md", "# " + "x" * 500)), skill_run.ABOUT_MAX)
+
+    def test_a_set_of_tools_is_read_and_used(self):
+        """What the model gets of a skill with several scripts, a command written with {baseDir}, and two commands at the same time."""
+        tool = '"""%s"""\nimport common, sys\nprint(common.WHO, sys.argv[1])\n'
+        e = self.make(body="# Set\n\nuv run {baseDir}/scripts/one.py X\n",
+                      files={"scripts/one.py": tool % "Does one.", "scripts/two.py": tool % "Does two.", "scripts/common.py": "WHO = 'set'\n" + "# x\n" * 20000})
+        s = self.lib.session([e["id"]], [e])
+        got = s.load("report")
+        self.assertEqual({f["path"]: f.get("about") for f in got["files"]}, {"scripts/one.py": "Does one.", "scripts/two.py": "Does two.", "scripts/common.py": None})
+        self.assertIn("uv run ./scripts/one.py X", got["content"])
+        starts = [s.start(self.tools, None, {"name": "report", "command": "python3 {baseDir}/scripts/%s.py %s" % (n, n)}, None)[0] for n in ("one", "two")]
+        self.assertEqual([w()["result"]["output"] for w in starts], ["set one\n", "set two\n"])
+        self.assertIn("{baseDir}", self.lib.session([e["id"]]).load("report")["content"])
+
     def test_a_sub_skill_starts_in_its_folder(self):
         self.make(files={"state/SKILL.md": "---\nname: shared\n---\nsub\n", "state/s.sh": "echo in sub\n"})
         self.assertEqual(self.one("bash s.sh", name="report/shared")["result"]["output"], "in sub\n")

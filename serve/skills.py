@@ -52,6 +52,7 @@ MAX_PACK_SKILLS = 60
 MAX_READ_BYTES = 64 * 1024
 MAX_DESC = 200
 MAX_INSTRUCTIONS = 8000
+ABOUT_CHARS = 8000                     # of what the files of a loaded skill say they are for, all together
 MAX_SKILL_MD_PREVIEW = 4000
 CHECK_EVERY_S = 6 * 3600
 TICK_S = 60.0
@@ -91,7 +92,7 @@ def can_run(entry: dict) -> bool:
 
 def _ran_line(name: str) -> str:
     return (f"Its scripts can be run: internal_run_skill with name {name} and command, one shell command in the skill's folder, "
-            "such as python scripts/NAME.py.")
+            "such as python scripts/NAME.py. Choose by SKILL.md and by what each file is about; how a script is called says SKILL.md, else its --help or its text.")
 
 
 def utc(now: float | None = None) -> str:
@@ -1251,6 +1252,16 @@ class SkillSession:
             raise ValueError(f"skill {(e.get('name') or e['id'])!r}: SKILL.md is missing on disk")
         body = strip_frontmatter(text)
         files = [f for f in self._files_under(e, folder) if f["path"] != "SKILL.md"]
+        left = ABOUT_CHARS
+        for f in files:
+            try:
+                line = skill_run.about(f["path"], (path.parent / f["path"]).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+            if line and len(line) <= left:
+                f["about"], left = line, left - len(line)
+        if e["id"] in self.runs:
+            body = skill_run.here(body)
         subs = self._subs_under(e, folder)
         shown = f"{e.get('name') or e['id']}" + (f"/{folder.rsplit('/', 1)[-1]}" if folder else "")
         return {"name": shown, "content": body, "files": files, "sub_skills": subs, "notice": OWN_NOTICE if is_own(e) else NOTICE,
@@ -1268,6 +1279,7 @@ class SkillSession:
         command = args.get("command")
         if why := skill_run.command_error(command):
             raise ValueError("command: " + why)
+        command = skill_run.here(command)
         entry = self.library.get(entry["id"])              # as it is now: the owner may have stopped it since the reply began
         if entry is None or entry["id"] not in self.runs or not can_run(entry):
             raise ValueError("the scripts of this skill cannot be run")

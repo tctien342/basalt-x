@@ -82,5 +82,5 @@ the kit. Look at both before writing a page.
 - `src/app` shell, routes, engine stream. `src/lib` pure helpers. `src/api` typed client. `src/features/<page>` one folder a page.
 - Live engine data comes from `useEngine()`. Other feeds use `usePoll`; no component makes its own interval. What an answer leaves unchanged stays the same object (`lib/same.ts`), so a row in `memo` is drawn again only when its own data changed; an answer that says nothing new draws nothing, but for a beat every 10 s for words like "3 min ago".
 - Logic that can be tested without React lives in its own `.ts` with tests beside it. Test behaviour that could break; not markup.
-- No new dependency, no state library, no wrapper for one use. The one exception: mermaid, lowlight and highlight.js for what a reply shows in the chat (owner, 2026-12-28), loaded when needed.
+- No new dependency, no state library, no wrapper for one use. The exceptions, loaded when needed: mermaid, lowlight and highlight.js for what a reply shows in the chat (owner, 2026-12-28), and CodeMirror for the files of a skill (`features/script/CodeEditor.tsx`; the owner asked for colours and completion, 2026-12-29).
 - The build is flat files under `/web/` with hash routes, because the bridge serves only that (`serve/handler.py`).
