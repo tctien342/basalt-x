@@ -462,7 +462,7 @@ export const ledShort = (l: Led): string => (l.pending ? "picking a template" : 
 
 export const lossyMode = (slot?: SlotRow, ended?: MetricsRequest): string => {
   const mode = slot?.quality_mode ?? ended?.quality_mode
-  return mode && mode !== "quality" ? `${mode} mode` : ""
+  return [mode && mode !== "quality" ? `${mode} mode` : "", slot?.loop ?? ended?.loop ? "looped" : ""].filter(Boolean).join(", ")
 }
 
 /** What the engine says of a finished request beyond the figures: how it ran. */

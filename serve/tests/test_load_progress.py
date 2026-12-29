@@ -77,7 +77,7 @@ class StartFailureLog(unittest.TestCase):
             self.assertIn("exited before it was ready", str(cm.exception))
 
     def test_a_failed_reload_says_so_and_raises_engine_died(self):
-        eng = mock.Mock(unloaded=True, spawn=("basalt", []))
+        eng = mock.Mock(unloaded=True, spawn=("basalt", []), loop_of=None)
         eng.loaded = lambda: False
         eng.restart.side_effect = EngineStartError("no room", "/x/engine.log")
         svc = Service.__new__(Service)

@@ -6,7 +6,7 @@
 import type { SettingValue } from "@/api/types"
 import { MEASURED, type Measured } from "./settings-measured"
 
-export type GroupId = "speed" | "reading" | "writing" | "conversations" | "adapters" | "notes" | "knowledge" | "guard" | "helper" | "access" | "cards"
+export type GroupId = "speed" | "reading" | "writing" | "loop" | "conversations" | "adapters" | "notes" | "knowledge" | "guard" | "helper" | "access" | "cards"
 
 export interface SettingText {
   group: GroupId
@@ -231,10 +231,45 @@ const WORDS: Record<string, SettingText> = {
     more: "More layers with the wider choice, slower thinking.", less: "Faster, closer to normal thinking.",
     cost: "Speed while thinking at max effort.", when: "Together with the setting above, when max thinking is measured again.", own: "10 layers", unit: "layers",
   },
+  /* ---- the loop ---- */
+  "loop-auto": {
+    group: "loop", label: "Loop by itself", line: "Any name loops when a message is thought about at least this hard, so hard work gets the extra passes and the rest stays fast.",
+    choices: {
+      "0": ["Never", "Only names with :looped loop."],
+      "2": ["From high", "Messages at high, xhigh or max effort."],
+      "3": ["From xhigh", "Messages at xhigh or max effort."],
+      "4": ["Max only", "Messages at max effort."],
+    },
+    cost: "Speed of those replies. A looped reply keeps a conversation of its own: when a chat goes from plain to looped or back, the part that the other form has not read yet is read first.",
+    when: "Together with a thinking level that is picked for each message. While all places for looped replies are taken, a reply runs plain instead of waiting. An alias whose looped form is turned off never loops by itself.",
+  },
+  "loop-from": {
+    group: "loop", label: "Names with :looped loop", line: "How hard a message under a name with :looped has to be thought about before it loops.",
+    choices: {
+      "0": ["Always", "Replies without thinking loop too. The loop file was made for thinking."],
+      "1": ["When thinking", "Every reply that thinks, at any effort."],
+      "2": ["From high", "Below high effort the reply runs plain."],
+      "3": ["From xhigh", "Below xhigh effort the reply runs plain."],
+      "4": ["Max only", "Below max effort the reply runs plain."],
+    },
+    cost: "Speed of the replies that loop. A chat that changes between plain and looped reads the part it missed.", when: "When easy messages under a looped name should be answered faster.",
+  },
   "loop-depth": {
-    group: "writing", label: "Passes of a looped reply", line: "How often the middle layers run for each token when a name with looping is asked and the model thinks.",
-    more: "Slower thinking. The loop file must be made for that many passes.", less: "1 turns looping off.",
-    cost: "Speed of looped replies, and graphics memory for one looped conversation. Other replies are not touched.", when: "With another loop file, or to give its memory back to the experts.", own: "1 (off)",
+    group: "loop", label: "Passes of a looped reply", line: "How often the middle layers run for each token of a looped reply.",
+    choices: {
+      "1": ["1 (off)", "Nothing loops, and the loop's graphics memory goes back to the experts."],
+      "2": ["2 passes", "What the loop file of Flash-Next was trained with."],
+      "3": ["3 passes", "Slower again, with more graphics memory for each looped conversation."],
+    },
+    cost: "Speed of looped replies, and graphics memory for each conversation that can loop. Other replies are not touched.", when: "To give the loop's memory back, or to try another number of passes. It counts from the engine's next start.", own: "2 with the loop file of Flash-Next",
+  },
+  "loop-seats": {
+    group: "loop", label: "Looped replies at once", line: "How many conversations can loop at the same time. One more under a :looped name waits for a place.",
+    choices: {
+      "0": ["The engine's choice", "One with the loop file of Flash-Next."], "1": ["1", "One at a time."], "2": ["2", "Two at once."],
+      "3": ["3", "Three at once."], "4": ["4", "The most the engine takes."],
+    },
+    cost: "Graphics memory: about 250 MiB for each place with Flash-Next at two passes, which the experts on the cards give up.", when: "When looped replies wait for each other. It counts from the engine's next start.", own: "1 with the loop file of Flash-Next",
   },
   drafter: {
     group: "writing", label: "Drafting method", line: "What makes the guesses that the model then checks.",
@@ -448,6 +483,10 @@ export const GROUPS: { id: GroupId; title: string; line: string; words?: string;
   { id: "speed", title: "Speed", line: "Which experts are on the cards and what the CPU does.", state: (v) => join(v("adapt-swaps") && `up to ${v("adapt-swaps")} swapped every ${v("adapt-every") === "1 window" ? "window" : v("adapt-every")}`, v("vram-reserve-mib") && `${v("vram-reserve-mib")} kept free`) },
   { id: "reading", title: "Reading prompts", line: "How a prompt is read, and what running replies get meanwhile.", state: (v) => join(v("prompt-decode-share") && `running replies keep ${v("prompt-decode-share")} of the time`) },
   { id: "writing", title: "Writing answers", line: "Guessing ahead, max thinking and exact formats.", state: (v) => join(v("mtp-max-t") && `drafts in windows of ${v("mtp-max-t")}`, v("target-k-thinking-num") && `max thinking: ${v("target-k-thinking-num")}`) },
+  { id: "loop", title: "Loop", line: "Hard thinking can run the middle layers more than once for each token. Slower, for problems that need it.", words: "looped passes adaptive think harder", state: (v) => {
+    const [passes, auto] = [v("loop-depth"), v("loop-auto")]
+    return !passes ? "" : passes.startsWith("1") ? "Off" : join(passes, auto && (auto === "Never" ? "only names with :looped" : `by itself: ${auto.toLowerCase()}`))
+  } },
   { id: "conversations", title: "Conversations and memory", line: "How many, how long, and where they wait for their next message.", state: (v) => join(v("conversation-cache-mib") && `${v("conversation-cache-mib")} RAM`, v("conversation-cache-disk-mib") && `${v("conversation-cache-disk-mib")} disk`, v("conversation-cache-slots") && `${v("conversation-cache-slots")} kept`, v("max-running") && `${v("max-running")} at the same time`) },
   { id: "adapters", title: "Adapters (LoRA)", line: "When adapters load and leave, and the memory they get.", state: (v) => join(v("lora-idle-s") && (v("lora-idle-s") === "Never" ? "idle ones stay loaded" : `idle ones leave after ${v("lora-idle-s")}`)) },
   { id: "notes", title: "Notes", line: "When the notes are tidied up, and their search index.", state: (v) => join(v("notes-dream-start") && `tidied up between ${v("notes-dream-start")} and ${v("notes-dream-end")}`) },
@@ -461,6 +500,6 @@ export const GROUPS: { id: GroupId; title: string; line: string; words?: string;
   { id: "cards", title: "Model and cards", line: "What runs, on which hardware. All of it is fixed at the start.", words: "version commit driver address processor pcie quantisation hardware disk" },
 ]
 /** The group of a field this console has no words for, by the server's own group. */
-export const GROUP_OF: Record<string, GroupId> = { cpu: "cards", draft: "writing", thinking: "writing", prompt: "reading", cache: "conversations", lora: "adapters", notes: "notes", knowledge: "knowledge" }
+export const GROUP_OF: Record<string, GroupId> = { cpu: "cards", draft: "writing", thinking: "writing", loop: "loop", prompt: "reading", cache: "conversations", lora: "adapters", notes: "notes", knowledge: "knowledge" }
 
 const join = (...parts: (string | undefined | "")[]): string => parts.filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())

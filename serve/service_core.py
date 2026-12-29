@@ -10,7 +10,8 @@ from serve import expert_modes
 from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
 from serve.caches import Caches
-from serve.engine_settings import DECISION_KEY, EngineSettings
+from serve.engine.lora import LOOPED
+from serve.engine_settings import DECISION_KEY, LOOP_FROM, EngineSettings, loop_level, loop_seats
 from serve.helper import Helper
 from serve.system_tools import Tools
 from serve.web_tools import WebTools
@@ -353,7 +354,7 @@ class ServiceCore:
                 plan = parse_plan({"ucen": {"kind": "ucen"}}, {self.model: [], self.ucen_name: ["ucen"]})
         info = getattr(self.engine, "info", None) or {}
         return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)),
-                        getattr(self, "loop_depth", 0), bool(getattr(self.engine, "rope_given", False)), self.lora_seats is not None)
+                        self.engine_settings.loop_passes(getattr(self, "loop_depth", 0)), bool(getattr(self.engine, "rope_given", False)), self.lora_seats is not None)
 
     @property
     def lora_seats(self):
@@ -390,6 +391,24 @@ class ServiceCore:
                 **({"lora": Mask(v.lora, getattr(self.engine, "info", None) or {})} if v.lora else {}),
                 **({"lweights": v.lweights} if v.lweights else {}), **({"packs": v.packs} if v.packs else {}),
                 **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
+
+    def loop_reply(self, adapter: dict, thinking: bool, effort, background=None) -> dict:
+        """`adapter` (request_adapter) with or without the loop, as the Engine page's settings say for a reply that thinks this much. A name with
+        `:looped` loops from `loop-from` on. With `loop-auto` any other name does too, from that level on, but for background work, an alias
+        whose looped form is turned off, and while no loop seat is free: it then runs plain instead of waiting for one."""
+        own = self.engine_settings.stored
+        level = loop_level(effort) if thinking else 0
+        if adapter.get("loop"):
+            return adapter if level >= own.get("loop-from", LOOP_FROM) else {k: v for k, v in adapter.items() if k != "loop"}
+        auto, name = own.get("loop-auto", 0), self.request_model or ""
+        if not auto or level < auto or background or getattr(self.engine, "loop_depth", 0) < 2:
+            return adapter
+        looped = self.variants().get(name + LOOPED)
+        if looped is None or looped.refused:
+            return adapter
+        with self.status_lock:
+            taken = sum(bool(st.get("loop")) for st, _ in self.live_reqs.values())
+        return {**adapter, "loop": True} if taken < loop_seats(self.engine) else adapter
 
     def decision_aliases(self) -> dict:
         """The aliases a decision may name, with what each sends: not their `:looped` and `-512k` forms, which say how a long

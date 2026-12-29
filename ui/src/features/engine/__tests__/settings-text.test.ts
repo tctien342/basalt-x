@@ -25,12 +25,12 @@ function bridge(): string[] {
   const py = read("serve/engine_settings.py"), named = (what: RegExp) => [...(what.exec(py)?.[1] ?? "").matchAll(/"([a-z0-9-]+)"(?=:|,|\)|$)/g)].map((m) => m[1])
   const start = [...(/START_GROUPS = \{([^}]*)\}/.exec(py)?.[1] ?? "").matchAll(/"([a-z0-9-]+)":/g)].map((m) => m[1])
   // two of them may stand there by the name of their own list
-  return [...named(/BRIDGE_KEYS = (\([^)]*\))/), ...named(/\nDECISION_KEY = ("[^"]*")/), ...named(/\nKNOWLEDGE = \{([^]*?)\)\}\n/), ...start]
+  return [...named(/BRIDGE_KEYS = (\([^)]*\))/), ...named(/\nDECISION_KEY = ("[^"]*")/), ...named(/\nKNOWLEDGE = \{([^]*?)\)\}\n/), ...named(/\nLOOP = \{([^]*?)\)\}\n/), ...start]
 }
 
 test("every field has a readable label and a full explanation", () => {
   const engine = live(), own = bridge()
-  expect([engine.length > 15, own.includes("notes-dream-idle-min"), own.includes("lora-r-cap")]).toEqual([true, true, true])
+  expect([engine.length > 15, own.includes("notes-dream-idle-min"), own.includes("lora-r-cap"), own.includes("loop-auto")]).toEqual([true, true, true, true])
   const missing = [...new Set([...engine, ...own, ...STARTED_WITH])].filter((key) => {
     const t = SETTING_TEXT[key]
     const values = t && ((t.more && t.less) || Object.keys(t.choices ?? {}).length > 1 || t.switches || t.read)

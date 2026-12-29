@@ -186,6 +186,9 @@ export const MEASURED: Record<string, Measured> = {
     result: "16 layers with 16 experts write 23% slower than normal thinking", date: "8 Dec", old: older, setup: `${EARLY}. Max effort against high effort on the same prompt. Two pairs of runs.`,
     more: "64.2 against 83.6 and 65.4 against 85.0 tokens/s. No other number of layers was compared.",
   },
+  "loop-auto": NOT_MEASURED,
+  "loop-from": NOT_MEASURED,
+  "loop-seats": NOT_MEASURED,
   "loop-depth": {
     result: "two passes write 46 to 58 tokens/s, one pass 61 to 70", date: "24 Dec", old: older, setup: `${IQ4_SIX}. Four problems, looped and plain.`,
     more: "On 9 Dec: 53.9 against 78.5 tokens/s, a prompt of 20,000 tokens read at 576 against 1,308 tokens/s, 6.9% fewer expert places, and 50 of 50 tasks right both ways, so a gain in quality was not shown. Three passes were not tried with this model.",

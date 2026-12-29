@@ -339,22 +339,30 @@ def geometry_of(path: str, size: int, mtime_ns: int):
 
 
 def loop_words(a, cfg: dict) -> None:
-    """A model's loop (serve.engine.loop), given to the engine as `--loop FILE --loop-depth N`; nothing at depth 1 or without a
-    "loop". Looped Qwen4: "loop" is the folder of the MLX sidecars, the depth's converted (cached), depth 3 unless set. Looped FN:
-    "loop" is the checkpoint file (`ckpt_final.safetensors`, its json beside it): the version 2 loop file and the hidden pass and
-    coda adapters (one `--loop-lora pass<p>=FILE` per pass, `coda=FILE`) converted (cached), depth 2 unless set. ModelError for
-    what cannot be."""
+    """The config's loop in the engine's words (loop_args), and `cfg["loop_depth"]`: its passes, 0 without one."""
     cfg["loop_depth"] = 0
     if a.loop_dir is None:
         if a.loop_depth not in (None, 1):
             raise ModelError(f'loop-depth {a.loop_depth} needs the model\'s "loop" folder')
         return
-    fn = Path(a.loop_dir).is_file()
-    depth = a.loop_depth or (2 if fn else 3)
+    depth = a.loop_depth or (2 if Path(a.loop_dir).is_file() else 3)
     if depth == 1:
         return
     if a.mock_engine:
         raise ModelError("loop needs the engine, not --mock-engine")
+    cfg["args"] += loop_args(a, cfg, depth)
+    cfg["loop_depth"] = depth
+
+
+def loop_args(a, cfg: dict, depth: int) -> list[str]:
+    """A model\'s loop (serve.engine.loop), given to the engine as `--loop FILE --loop-depth N`; nothing at depth 1 or without a
+    "loop". Looped Qwen4: "loop" is the folder of the MLX sidecars, the depth's converted (cached), depth 3 unless set. Looped FN:
+    "loop" is the checkpoint file (`ckpt_final.safetensors`, its json beside it): the version 2 loop file and the hidden pass and
+    coda adapters (one `--loop-lora pass<p>=FILE` per pass, `coda=FILE`) converted (cached), depth 2 unless set. ModelError for
+    what cannot be. The Engine page's own number of passes comes here too, before a start (EngineSettings.into_start)."""
+    if depth < 2:
+        return []
+    fn = Path(a.loop_dir).is_file()
     from serve.engine import loop, lora
     cache = str(Path(cfg["log"]).parent / "loop")
     extra: list[str] = []
@@ -372,8 +380,12 @@ def loop_words(a, cfg: dict) -> None:
             path = loop.engine_file(str(src), depth, cache)
     except (OSError, ValueError, lora.AdapterError) as e:
         raise ModelError(f"loop: {e}") from None
-    cfg["args"] += ["--loop", path, "--loop-depth", str(depth), *extra]
-    cfg["loop_depth"] = depth
+    return ["--loop", path, "--loop-depth", str(depth), *extra]
+
+
+def loop_of(a, cfg: dict) -> tuple | None:
+    """What the Engine page's loop settings go by: (the config's passes, the words of another number of them); None: no loop file."""
+    return (cfg.get("loop_depth") or 1, lambda depth: loop_args(a, cfg, depth)) if a.loop_dir is not None and not a.mock_engine else None
 
 
 def takes_adapters(a) -> bool:
@@ -834,7 +846,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     if svc.lora_library is not None:
         svc.lora_library.system_tools = svc.system_tools
         svc.lora_library.thinking_switch = svc.can_switch_thinking      # asked later: the notes store comes below
-    svc.loop_depth = cfg.get("loop_depth") or 0
+    svc.loop_depth, engine.loop_of = cfg.get("loop_depth") or 0, loop_of(a, cfg)
     svc.decisions = a.decisions
     svc.engine.own_slot = bool(a.decisions and a.decisions.own_slot)
     svc.idle_unload_s = a.idle_unload or 0
@@ -915,6 +927,7 @@ def put_pack(a, cfg: dict, svc, known, logs) -> None:
         svc.vision.other_model(os.path.abspath(a.model))
     follow_log(logs, cfg["log"], engine, None)
     engine.other_command(start_words(a, cfg, known), cfg["log"], child_env(cfg))
+    svc.loop_depth, engine.loop_of = cfg.get("loop_depth") or 0, loop_of(a, cfg)
     svc.tok = Lazy(lambda: tokenizer_of(files))
     svc.dialect, svc.template = prompt_side(files, cfg)
     svc._prompt_prefix_cache = None

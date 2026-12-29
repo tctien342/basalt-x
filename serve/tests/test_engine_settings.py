@@ -17,7 +17,7 @@ from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
 from serve.api.systemone import parse_decisions
 from serve.engine.lora import parse_plan
-from serve.engine_settings import START_KEYS, EngineSettings, settings_path_of
+from serve.engine_settings import LOOP, START_KEYS, EngineSettings, settings_path_of
 from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.service import Service
@@ -192,6 +192,63 @@ class Route(unittest.TestCase):
         settings.stored = {"conversation-cache-disk-mib": 102400}
         settings.into_start(self.engine)
         self.assertEqual(self.engine.spawn[1][1], "0")
+
+    def test_the_loop_goes_into_the_next_start(self):
+        self.assertNotIn("loop-depth", {k for k, r in self.rows().items() if r["source"] == "bridge"})     # a model without a loop file
+        config = ["--model", "m", "--loop", "/two", "--loop-depth", "2", "--loop-lora", "pass1=/p1", "--loop-lora", "coda=/c", "--spec", "8"]
+        words = lambda n: [] if n < 2 else ["--loop", f"/t{n}", "--loop-depth", str(n), "--loop-lora", f"pass{n - 1}=/p"]
+        self.engine.spawn, self.engine.loop_of = ("basalt", list(config), None, "log", {}), (2, words)
+        settings = self.svc.engine_settings
+        rows = self.rows()
+        self.assertEqual([(k, rows[k]["value"], rows[k]["hot"], rows[k]["note"]) for k in LOOP], [("loop-from", 1, True, ""), ("loop-auto", 0, True, ""), ("loop-depth", 2, True, ""), ("loop-seats", 0, True, "")])
+        settings.into_start(self.engine)
+        self.assertEqual(self.engine.spawn[1], config)              # nothing changed: the same line, an early start of it is taken
+        for key, bad in (("loop-depth", 4), ("loop-seats", 5), ("loop-auto", 1), ("loop-from", 1.5)):
+            self.assertEqual(self.call({"set": {key: bad}})[0], 400, key)
+        self.assertEqual(self.call({"set": {"loop-depth": 3, "loop-seats": 2, "loop-auto": 3}})[0], 200)
+        self.assertEqual(self.engine.spawn[1], config)
+        rows = self.rows()
+        self.assertEqual((rows["loop-depth"]["note"], rows["loop-seats"]["note"], rows["loop-auto"]["note"]),
+                         ("The engine runs with 2 until it starts again", "The engine runs with its own choice until it starts again", ""))
+        self.assertEqual(settings.loop_passes(2), 3)
+        settings.into_start(self.engine)
+        self.assertEqual(self.engine.spawn[1], ["--model", "m", "--spec", "8", *words(3), "--loop-seats", "2"])
+        rows = self.rows()
+        self.assertEqual((rows["loop-depth"]["note"], rows["loop-depth"]["default"], rows["loop-seats"]["default"]), ("", 2, 0))
+        settings.stored = {"loop-depth": 1}
+        settings.into_start(self.engine)
+        self.assertEqual((self.engine.spawn[1], settings.loop_passes(2)), (["--model", "m", "--spec", "8"], 0))
+        # passes that the file cannot give: the start goes on as it was, and the row says why
+        def none(n):
+            raise RuntimeError("not made for 3")
+        self.engine.spawn, self.engine.loop_of = ("basalt", list(config), None, "log", {}), (2, none)
+        settings.stored = {"loop-depth": 3}
+        settings.into_start(self.engine)
+        self.assertEqual(self.engine.spawn[1], config)
+        self.assertIn("not made for 3", self.rows()["loop-depth"]["note"])
+
+    def test_which_replies_loop(self):
+        self.svc.lora_plan = parse_plan({}, {"m": [], "off": {"adapters": [], "looped": False}})
+        self.engine.info, self.engine.loop_depth = {"settings": 1, "loop": 2}, 2
+        self.engine.spawn = ("basalt", ["--loop-depth", "2"])
+        def ask(name, stored, *how, **more):
+            self.svc.engine_settings.stored = stored
+            self.svc.request_ctx.model = name
+            return "loop" in self.svc.loop_reply(self.svc.request_adapter(), *how, **more)
+        self.assertEqual([ask("m:looped", {}, *how) for how in ((False, "off"), (True, "low"), (True, None), (True, "max"))], [False, True, True, True])
+        self.assertEqual([ask("m:looped", {"loop-from": 3}, True, e) for e in ("medium", "high", None, "xhigh", "max")], [False, False, False, True, True])
+        self.assertTrue(ask("m:looped", {"loop-from": 0}, False, "off"))
+        self.assertFalse(ask("m", {}, True, "max"))
+        self.assertEqual([ask("m", {"loop-auto": 3}, True, e) for e in ("high", "xhigh", "max")], [False, True, True])
+        self.assertFalse(ask("m", {"loop-auto": 2}, False, "max"))
+        self.assertFalse(ask("off", {"loop-auto": 2}, True, "max"))                            # its looped form is turned off
+        self.assertFalse(ask("m", {"loop-auto": 2}, True, "max", background="dream"))
+        self.svc.live_reqs = {1: ({"loop": 2}, [])}                                             # the only seat is taken
+        self.assertFalse(ask("m", {"loop-auto": 2}, True, "max"))
+        self.engine.spawn[1].extend(["--loop-seats", "2"])
+        self.assertTrue(ask("m", {"loop-auto": 2}, True, "max"))
+        self.engine.loop_depth = 0
+        self.assertFalse(ask("m", {"loop-auto": 2}, True, "max"))
 
     def test_the_limits_are_the_engines(self):
         table = (ROOT / "src/program/serve/settings.cpp").read_text()

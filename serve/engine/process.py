@@ -245,10 +245,8 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.spawn = (engine_bin, list(args), cwd, log, env)   # to start it again
         self.model_path = flag_value(args, "--model") or ""
         self._ucen_artifact = flag_value(args, "--ucen-artifact")
-        depth = flag_value(args, "--loop-depth")
         exps = [a for a in args if isinstance(a, str) and a.startswith("rope_context_profiles=")]
         self.rope_given = bool(exps) and exps[-1] == "rope_context_profiles=1"      # started with the RoPE context profiles
-        self._loop_depth = int(depth) if depth and depth.isdigit() and int(depth) >= 2 else 0   # the loop it was started with
         self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
         self.log_path = log
 
@@ -707,6 +705,12 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
     @property
     def ucen_artifact(self) -> str | None:
         return getattr(self, "_ucen_artifact", None)
+
+    @property
+    def _loop_depth(self) -> int:
+        """The passes its start line asks for; 0 without the loop."""
+        depth = flag_value(self.spawn[1], "--loop-depth")
+        return int(depth) if depth and depth.isdigit() and int(depth) >= 2 else 0
 
     @property
     def loop_depth(self) -> int:
