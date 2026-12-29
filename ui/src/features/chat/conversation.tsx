@@ -106,7 +106,7 @@ function Start({ compact }: { compact: boolean }) {
           <span className={cn("shrink-0", !compact && "max-sm:hidden")}><Orb state="listening" size={compact ? 56 : 72} /></span>
           <div>
             <h2 className={cn("text-xl font-semibold tracking-tight", compact && "mt-3 text-center")}>{work ? "Ask about this engine" : "Chat with the model"}</h2>
-            <p className={cn("mt-1 text-sm text-pretty text-fg-2", compact && "text-center")}>{work ? `It reads the engine's state, notes, aliases and skills, and can change them. ${PERMIT_WORDS[permit]}` : "Engine work is off: the model gets only what you write and attach, without tools and notes."}</p>
+            <p className={cn("mt-1 text-sm text-pretty text-fg-2", compact && "text-center")}>{work ? `It reads the engine's state, notes, aliases and skills, and can change them. ${PERMIT_WORDS[permit]}` : "A plain chat, with the tools, skills and notes of the alias. Switch Engine work on to let the model read and change this engine."}</p>
           </div>
         </div>
         <ul className={cn("mt-6 grid gap-2", !compact && "sm:grid-cols-2")}>

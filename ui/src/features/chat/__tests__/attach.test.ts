@@ -21,7 +21,7 @@ test("a document keeps its kind, and one that is not kept any more is said to be
   expect(partOf({ name: "y.png", type: "image/png", size: 1, url: "data:image/png;base64,AA==" })).toMatchObject({ type: "image_url", filename: "y.png" })
   expect(partOf({ name: "x.png", type: "image/png", size: 1, url: "" })).toMatchObject({ type: "text", text: expect.stringContaining("x.png is not kept") })
 })
-test("a question with files, with engine work off: no tools, only what the page can draw", async () => {
+test("a question with files, with engine work off: none of the page's tools, and the alias keeps its own", async () => {
   const bodies: any[] = []
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
     if (url !== "/v1/chat/completions") return new Response("{}", { status: 404 })
@@ -30,10 +30,24 @@ test("a question with files, with engine work off: no tools, only what the page 
   }) as typeof fetch
   const chat = createChat(), file = await readFile(new File(["1,2"], "t.csv"))
   chat.setWork(false); await chat.send("Sum?", [file])
-  expect(bodies[0].tool_choice).toBe("none")
+  expect("tool_choice" in bodies[0]).toBe(false)              // "none" switches the alias's own tools off too
   expect(bodies[0].messages[0]).toEqual({ role: "system", content: SHOWS })
   expect(bodies[0].messages.at(-1)).toMatchObject({ role: "user", content: [{ type: "file" }, { type: "text", text: "Sum?" }] })
   expect(bodies[0].tools).toBeUndefined()
   chat.setWork(true); await chat.send("And now?")
   expect([bodies[1].tool_choice, bodies[1].tools.length > 20, bodies[1].messages.some((m: any) => Array.isArray(m.content) && m.content.length === 2)]).toEqual(["auto", true, true])   // the file stays in the conversation
+})
+test("with engine work off a call that the model learnt before is not run", async () => {
+  const urls: string[] = [], bodies: any[] = []
+  globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
+    urls.push(url)
+    if (url !== "/v1/chat/completions") return new Response("{}", { status: 404 })
+    bodies.push(JSON.parse(init.body as string))
+    const delta = bodies.length > 1 ? { content: "ok" } : { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "list_aliases", arguments: "{}" } }] }
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: bodies.length > 1 ? "stop" : "tool_calls" }] })}\n\ndata: [DONE]\n\n`)
+  }) as typeof fetch
+  const chat = createChat()
+  chat.setWork(false); await chat.send("Which aliases are there?")
+  expect(bodies[1].messages.at(-1)).toMatchObject({ role: "tool", content: expect.stringContaining("Engine work is off") })
+  expect(urls.filter((u) => u.includes("alias"))).toEqual([])
 })

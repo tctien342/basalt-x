@@ -119,7 +119,7 @@ const cap = (s: string) => (s === "xhigh" ? "XHigh" : s.charAt(0).toUpperCase() 
 function Work({ short }: { short: boolean }) {
   const work = useChat((s) => s.work), busy = useChat((s) => s.busy), begun = useChat((s) => s.messages.length > 0)
   return (
-    <Tip label={`${work ? "Engine work is on: the model can read this engine and change it with your yes." : "Engine work is off: a plain chat with the model, without the engine's tools and notes."}${begun ? "\nChanging it makes the engine read this chat again." : ""}`}>
+    <Tip label={`${work ? "Engine work is on: the model can read this engine and change it with your yes." : "Engine work is off: a plain chat. The model keeps the tools, skills and notes of its alias, but cannot read or change this engine."}${begun ? "\nChanging it makes the engine read this chat again." : ""}`}>
       <Button size="sm" variant="ghost" aria-label="Engine work" aria-pressed={work} disabled={busy} onClick={() => chat().setWork(!work)} className={cn(work ? "bg-raised text-fg" : "text-fg-3")}>
         <IconEngine /><span className={cn("max-md:hidden", short && "hidden")}>Engine work</span>
       </Button>

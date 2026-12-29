@@ -286,8 +286,9 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     }
     const drawn = paced(show, RENDER_MS)
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
+    // without engine work no `tool_choice`: "none" would also take from the alias its own tools, skills and notes, which the server runs
     const stream = await api.chat.stream({
-      ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : { tool_choice: "none" }), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}),
+      ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : {}), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}),
       messages: [{ role: "system", content: state.work ? SYSTEM + PERMIT_NOTES[state.permit] : SHOWS }, ...state.messages.map(sent)],
     }, signal)
     try {
@@ -357,6 +358,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
         let fresh = 0, other = 0       // calls that brought a skill, and calls that did something else
         const run = async (call: ToolCall, yes: (c: Change) => Promise<boolean>) => {
           const { name, arguments: args } = call.function, trust = state.permit === "auto"
+          if (!state.work) return { error: "Engine work is off in this chat: the page's own tools are not there. Go on without them, or tell the user to switch it on." }      // it learnt the call from before
           const load = give(name, args, said, now)
           if (load) {
             if (name === "tool_write") openPage()?.tool?.arriving?.(null)
