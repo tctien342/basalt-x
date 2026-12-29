@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/fields"
 import { Panel } from "@/components/ui/panel"
 import { KindBadge } from "./bits"
-import type { SystemState } from "./domain"
+import { whyNot, type SystemState } from "./domain"
 import { STARTS, type Start } from "./starts"
 
 export function StartView({ wish, setWish, busy, away, system, ask, pick, children }: {
@@ -31,7 +31,7 @@ export function StartView({ wish, setWish, busy, away, system, ask, pick, childr
       <Panel title="Or begin with one that works" bodyClassName="px-2 pb-2">
         <ul>
           {STARTS.map((s) => {
-            const off = s.tool.kind === "system" && !system.ready
+            const off = !!whyNot(s.tool.kind, system)
             return (
               <li key={s.id}>
                 <button type="button" disabled={off || busy} onClick={() => pick(s)} className="w-full rounded-md px-2 py-2.5 text-left transition-colors hover:bg-raised disabled:opacity-45 disabled:hover:bg-transparent">

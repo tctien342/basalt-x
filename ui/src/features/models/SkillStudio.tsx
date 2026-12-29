@@ -15,7 +15,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { Editor } from "@/features/script/Code"
 import { Text, took } from "@/features/tools/bits"
-import { LIMITS, systemWarning } from "@/features/tools/domain"
+import { LIMITS, NET_WARNING, systemWarning } from "@/features/tools/domain"
 import { useUnsaved } from "@/features/train/unsaved"
 import { bytes, int } from "@/lib/format"
 import { Markdown } from "./bits"
@@ -245,6 +245,7 @@ function Running({ draft, set, wrong, data, user }: Part & { data: SkillsData; u
       {wrong.run ? <p role="alert" className="mt-2 text-sm text-err">{wrong.run}</p> : null}
       {draft.run === "none" ? null : <>
         {data.kinds?.[draft.run] ? <p className="mt-2 text-sm text-pretty text-warn">Not available now, so no alias is offered it: {data.kinds[draft.run]}</p>
+          : draft.run === "net" ? <p className="mt-2 text-sm text-pretty text-warn">{NET_WARNING}</p>
           : draft.run === "system" ? <p className="mt-2 text-sm text-pretty text-warn">{systemWarning(user)}</p> : null}
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           {RUN_LIMITS.map((k) => (

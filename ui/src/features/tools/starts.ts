@@ -12,7 +12,7 @@ export const STARTS: Start[] = [
   {
     id: "page", title: "Read a web page", does: "Gives the text of an address, without the menus and scripts.", values: { url: "https://example.com" },
     tool: {
-      name: "read_page", label: "Read a web page", kind: "system", params: [text("url", "the address, with https://")],
+      name: "read_page", label: "Read a web page", kind: "net", params: [text("url", "the address, with https://")],
       description: "Gives the text of a web page. Use it when the user names an address or asks what a page says.",
       code: 'def run(url: str):\n    page = sh(["fetch", url])\n    if page.code:\n        raise RuntimeError(page.err.strip() or "the page could not be read")\n    return page.out\n',
     },
@@ -20,7 +20,7 @@ export const STARTS: Start[] = [
   {
     id: "service", title: "Ask a web service", does: "Gets data from an address that answers in JSON; here the weather.", values: { city: "Hanoi" },
     tool: {
-      name: "weather", label: "Weather", kind: "system", params: [text("city", "the name of the city, in English")],
+      name: "weather", label: "Weather", kind: "net", params: [text("city", "the name of the city, in English")],
       description: "The temperature and wind in a city now. Use it when the user asks about the weather.",
       code: 'import requests\n\n\ndef get(url, **params):\n    answer = requests.get(url, params=params, timeout=20)\n    answer.raise_for_status()\n    return answer.json()\n\n\ndef run(city: str):\n'
         + '    found = get("https://geocoding-api.open-meteo.com/v1/search", name=city, count=1).get("results")\n    if not found:\n        return f"There is no city named {city}"\n    place = found[0]\n'
@@ -31,7 +31,7 @@ export const STARTS: Start[] = [
   {
     id: "news", title: "Tell what is new", does: "Remembers what it saw last; here the newest release of a project on GitHub.", values: { project: "oven-sh/bun" },
     tool: {
-      name: "new_release", label: "New release", kind: "system", params: [text("project", "owner and name on GitHub, such as oven-sh/bun")],
+      name: "new_release", label: "New release", kind: "net", params: [text("project", "owner and name on GitHub, such as oven-sh/bun")],
       description: "Tells whether a GitHub project has a new release since the tool was last asked about it, by anyone, and what changed. Use it when the user asks what is new in a project.",
       code: 'import requests\n\n\ndef run(project: str):\n    answer = requests.get(f"https://api.github.com/repos/{project}/releases/latest", timeout=20)\n    answer.raise_for_status()\n    newest = answer.json()\n\n'
         + '    before = state.get(project)          # what the last run left here\n    state[project] = newest["tag_name"]\n    if before == newest["tag_name"]:\n        return f"Nothing new: {project} is still at {before}"\n'

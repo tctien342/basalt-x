@@ -46,7 +46,7 @@ BUILTIN = {
 }
 SWITCH = {item: name for name, (_, _, items) in BUILTIN.items() for item in items}
 LOOKS_UP = ("Search knowledge", "Searches the knowledge sources of the alias. It has them on the page of the alias: there is no switch here.")
-KINDS = ("sandbox", "system")
+KINDS = ("sandbox", "net", "system")
 TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool}
 NAME = re.compile(r"internal_[a-z][a-z0-9_]{1,30}")
 PARAM = re.compile(r"[a-z_][a-z0-9_]{0,31}")
@@ -211,10 +211,10 @@ def _head(value, most: int) -> str:
 
 
 class Tools:
-    """`system`: the HostRunner of the "system" kind; `helper`: whose advisor is asked."""
+    """`system`: the HostRunner of the "system" kind; `net`: the NetSandbox of the "net" kind; `helper`: whose advisor is asked."""
 
-    def __init__(self, path: str | None = None, *, system=None, helper: Helper | None = None, clock=time.time):
-        self.path, self.system, self.helper, self.clock = path, system, helper or Helper(), clock
+    def __init__(self, path: str | None = None, *, system=None, net=None, helper: Helper | None = None, clock=time.time):
+        self.path, self.system, self.net, self.helper, self.clock = path, system, net, helper or Helper(), clock
         self.lock, self._memory = threading.RLock(), None
         self.switches: dict[str, tuple[bool, bool]] = {}      # built-ins that were changed: (enabled, default)
         self.own: dict[str, dict] = {}                        # the tools made here, by name; an entry is replaced, never changed
@@ -405,6 +405,8 @@ class Tools:
         """Why no tool of this kind can run here now."""
         if kind == "sandbox":
             return None if sandbox is not None else "this server runs no Python scripts: it was started without --mini-tools-python"
+        if kind == "net":
+            return self.net.problem() if self.net is not None else "this server runs no scripts with the network"
         return self.system.problem() if self.system is not None else "this server runs no system tools"
 
     def chosen(self, meta: dict, sandbox) -> ToolSet:
@@ -478,7 +480,7 @@ class Tools:
         return {"available": bool(svc.mini_tools_helper), "shared": held.get(ALL, {"keys": 0, "bytes": 0}), "tools": [self.entry(n, svc, aliases, held) for n in (*BUILTIN, KNOWLEDGE, *self.own)],
                 "limits": {"tools": OWN_MAX, "versions": VERSIONS_MAX, "code": CODE_MAX, "args": ARGS_MAX, "params": PARAMS_MAX, "choices": CHOICES_MAX, **TEXTS,
                            **{k: most for k, (_, _, most) in LIMITS.items()}, "state_mib": STATE_MOST, "result": RESULT_MAX},
-                "system": {"ready": why is None, "why": why, "user": USER}}
+                "system": {"ready": why is None, "why": why, "user": USER, "net": self.why_not("net", None)}}
 
     def runs(self, name: str | None, limit: int) -> dict:
         items = [name] if name not in BUILTIN else BUILTIN[name][2]
@@ -505,11 +507,11 @@ class Tools:
             stores["state"] = (self._held(name) if name else "{}", True, tool["state_mib"] << 20)
         if "shared" in code and tool["shared"] != "none":
             stores["shared"] = (self._held(ALL), tool["shared"] == "write", STATE_MIB << 20)
-        if kind == "sandbox":
-            sandbox = self.jail(sandbox, memory, cpus)
-            if why := sandbox.problem():
+        runner = self.system if kind == "system" else self.jail(self.net if kind == "net" else sandbox, memory, cpus)
+        if kind != "system":
+            if why := runner.problem():
                 return {"ok": False, "result": None, "stdout": "", "error": why, "line": None, "ms": 0, "cut": 0}
-        got = run_tool(sandbox if kind == "sandbox" else self.system, code, args, seconds, stop, memory, cpus, stores, keep)
+        got = run_tool(runner, code, args, seconds, stop, memory, cpus, stores, keep)
         if not stores.get("shared", (None, False))[1]:
             got["kept"].pop("shared", None)
         return got

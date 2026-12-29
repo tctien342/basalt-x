@@ -1,7 +1,7 @@
 /** The server's own tools (`internal_*`), which it runs while a reply is written. Types and rules of the page, without React. */
 import { diffLines, type Line } from "@/features/script/domain"
 
-export type Kind = "sandbox" | "system"
+export type Kind = "sandbox" | "net" | "system"
 export type ParamType = "string" | "integer" | "number" | "boolean"
 export interface Param { name: string; type: ParamType; about: string; required: boolean; choices: (string | number)[] | null }
 export interface LastRun { at: number; ok: boolean; ms: number }
@@ -32,7 +32,9 @@ export interface StateData { entries: Entry[]; bytes: number; max_bytes: number 
 /** What a try would have changed; a long value is the beginning of its JSON, with … behind it. */
 export interface Kept { set: Record<string, unknown>; gone: string[] }
 /** Whether tools of kind "system" can run, and as whom. */
-export interface SystemState { ready: boolean; why: string | null; user: string }
+export interface SystemState { ready: boolean; why: string | null; user: string; /** Why the sandbox with network cannot run, null when it can. */ net?: string | null }
+/** Why code of this kind cannot run here, or "". */
+export const whyNot = (kind: Kind | "none", s: SystemState): string => (kind === "system" && !s.ready ? s.why ?? "the server does not say why" : kind === "net" ? s.net ?? "" : "")
 /** What a tool may set for its runs; null: no limit, as it is by default. `usual`: what holds instead where there is always one. */
 export const LIMITS = {
   timeout_s: { name: "Time", unit: "seconds", short: "s", least: 1, whole: true },
@@ -58,18 +60,24 @@ export const isByKnowledge = (t: Pick<Tool, "name">): boolean => t.name === "int
 
 export const KINDS: Record<Kind, { name: string; reach: (user: string) => string }> = {
   sandbox: { name: "Sandbox", reach: () => "Python on its own: no network and none of the machine's files." },
+  net: { name: "Sandbox with network", reach: () => "None of the machine's files, but the internet and the local network." },
   system: { name: "System command line", reach: (user) => `Runs on the machine as the user ${user}: its programs, the network and every file that user may read.` },
 }
+/** Said wherever the sandbox with network is chosen. */
+export const NET_WARNING = "It can reach the local network too: the router, other machines, and this server's own services, the engine without a key among them. What it reads on the web may talk the model into using that."
 /** Said wherever a System tool is made. */
 export const systemWarning = (user: string): string => `Anyone who can open this page can run commands on this machine as the low-privilege user ${user}.`
+export const isKind = (x: unknown): x is Kind => typeof x === "string" && Object.hasOwn(KINDS, x)
 export const HOW = "run() gets what the model filled in, by name. What it returns is the result; print() goes to the log. What it puts into state, a dict, it finds there the next time."
 /** What the code finds where it runs, for the person and, longer, for the assistant. */
 export const FINDS: Record<Kind, string> = {
   sandbox: "Has numpy, sympy and mpmath.",
+  net: "sh(cmd) runs a command and gives out, err and code. It finds requests, numpy, fetch (a web page as text), curl, git, jq, node, bun and uv. Only /tmp can be written, and it is empty again the next time.",
   system: "sh(cmd) runs a command and gives out, err and code. It finds fetch (a web page as text), curl, git, jq, rg, ffmpeg, node, bun and uv.",
 }
 export const FINDS_ALL: Record<Kind, string> = {
   sandbox: "Python with its standard library, numpy, sympy and mpmath. No network, no files, no sh().",
+  net: "Python with its standard library, numpy, sympy, mpmath, requests, httpx, bs4, lxml, trafilatura and yaml, the internet and the local network, none of the machine's files (only an empty /tmp that goes with the run), and sh(cmd, timeout=None) as in system. Programs: fetch URL (a web page as Markdown), curl, git, jq, rg, ffmpeg, node, npm, npx, bun, bunx, uv, uvx, and python.",
   system: "Python with its standard library and requests, httpx, bs4, lxml, trafilatura and yaml, the network, and sh(cmd, timeout=None): cmd is a list (use one whenever a parameter goes into it) or a line for bash; it returns an object with out, err and code and does not raise when a command fails, so check code. " +
     "Programs: fetch URL (a web page as Markdown; --raw for the page itself), curl, wget, git, jq, rg, ffmpeg, node, npm, npx, bun, bunx, uv, uvx, and python.",
 }
@@ -95,7 +103,7 @@ export const limitsText = (d: ToolDraft): string => LIMIT_KEYS.filter((k) => d.l
 let ids = 0
 export const paramDraft = (p: Partial<Param> = {}): ParamDraft => ({ id: ++ids, name: p.name ?? "", type: p.type ?? "string", about: p.about ?? "", required: p.required ?? true, choices: (p.choices ?? []).join(", ") })
 export const draftOf = (t?: Partial<Tool> | Version): ToolDraft => ({
-  name: t && "name" in t && t.name ? t.name.replace(PREFIX, "") : "", label: t && "name" in t && t.label === t.name ? "" : t?.label ?? "", description: t?.description ?? "", kind: t?.kind === "system" ? "system" : "sandbox",
+  name: t && "name" in t && t.name ? t.name.replace(PREFIX, "") : "", label: t && "name" in t && t.label === t.name ? "" : t?.label ?? "", description: t?.description ?? "", kind: t?.kind && t.kind !== "builtin" ? t.kind : "sandbox",
   params: (t?.params ?? []).map(paramDraft), limits: eachLimit((k) => (t?.[k] === usual(k) ? "" : String(t?.[k] ?? ""))), shared: t?.shared ?? "none", code: t?.code ?? 'def run():\n    return "Hello"\n',
 })
 const typed = (type: ParamType, text: string): string | number => (type === "integer" || type === "number" ? Number(text) : text)
@@ -203,7 +211,7 @@ export function coming(d: ToolDraft, a: Record<string, unknown>): ToolDraft {
   const text = (k: string, was: string) => (typeof a[k] === "string" ? a[k] : was)
   const params = Array.isArray(a.params) ? (a.params as Partial<Param>[]).filter((p) => typeof p?.name === "string") : null
   return {
-    ...d, name: text("name", d.name).replace(PREFIX, ""), label: text("label", d.label), description: text("description", d.description), code: text("code", ""), kind: a.kind === "system" || a.kind === "sandbox" ? a.kind : d.kind, shared: isShared(a.shared) ? a.shared : d.shared,
+    ...d, name: text("name", d.name).replace(PREFIX, ""), label: text("label", d.label), description: text("description", d.description), code: text("code", ""), kind: isKind(a.kind) ? a.kind : d.kind, shared: isShared(a.shared) ? a.shared : d.shared,
     params: params?.map((p, i) => ({ ...paramDraft(), name: String(p.name), about: String(p.about ?? ""), required: p.required !== false, type: p.type && Object.hasOwn(WANTS, p.type) ? p.type : "string", choices: Array.isArray(p.choices) ? p.choices.join(", ") : "", id: -1 - i })) ?? d.params,
   }
 }

@@ -1,14 +1,13 @@
 """One run of a skill's script (`internal_run_skill`, and "Try a command" of the skill studio): one shell command in a fresh copy of the skill's folder, run by
-serve/tool_runner.py the way the own tools of the same kind are (serve/system_tools.py `Tools.run`): "sandbox" in the jail without network, "system" as the
+serve/tool_runner.py the way the own tools of the same kind are (serve/system_tools.py `Tools.run`): "sandbox" in the jail without network, "net" in the jail with it, "system" as the
 user basalt-tools. The files travel with the script, are written to a new folder and go with it. Stdlib only."""
 from __future__ import annotations
 
 import secrets
 import shutil
 
-from serve.system_tools import LIMITS, _limit_errors
+from serve.system_tools import KINDS, LIMITS, _limit_errors
 
-KINDS = ("sandbox", "system")
 RUNS = ("none", *KINDS)                     # what a skill's `run` may be
 COMMAND_MAX = 8 << 10
 OUT_MAX, ERR_MAX = 12 << 10, 4 << 10        # bytes of output and of errors the model gets

@@ -135,7 +135,7 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
                               ]} />
                             </span>
                           </div>
-                          {own ? <p className="flex flex-wrap items-center gap-1.5 text-sm text-fg-3">Yours{s.run && s.run !== "none" ? <Badge tone={s.run === "system" ? "warn" : "neutral"}>Runs: {RUN_NAMES[s.run]}</Badge> : null}</p>
+                          {own ? <p className="flex flex-wrap items-center gap-1.5 text-sm text-fg-3">Yours{s.run && s.run !== "none" ? <Badge tone={s.run === "sandbox" ? "neutral" : "warn"}>Runs: {RUN_NAMES[s.run]}</Badge> : null}</p>
                             : s.pack ? <p className="text-sm text-fg-3 [overflow-wrap:anywhere]">{s.pack}</p> : null}
                         </div>
                         {s.description ? <Clamp>{s.description}</Clamp> : null}

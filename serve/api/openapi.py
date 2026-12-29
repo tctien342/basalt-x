@@ -370,7 +370,7 @@ def _schemas() -> dict:
         "ServerTool": {"type": "object", "description": "a built-in tool takes enabled and default only", "properties": {
             "enabled": {"type": "boolean"}, "default": {"type": "boolean", "description": "what an alias that says nothing gets"},
             "label": {"type": "string"}, "about": {"type": "string"}, "description": {"type": "string", "description": "what the model reads"},
-            "kind": {"type": "string", "enum": ["sandbox", "system"]}, "params": {"type": "array", "items": _ref("ToolParam")},
+            "kind": {"type": "string", "enum": ["sandbox", "net", "system"]}, "params": {"type": "array", "items": _ref("ToolParam")},
             "code": {"type": "string", "description": "a function run(...) with the params as keyword arguments"},
             **_LIMITS, "rev": {"type": "integer", "description": "of the entry it was made from; none for a new tool"}}},
         "ToolState": {"type": "object", "properties": {"set": {"type": "object", "additionalProperties": True}, "remove": {"type": "array", "items": {"type": "string"}}, "clear": {"type": "boolean"}}},
@@ -392,7 +392,7 @@ def _schemas() -> dict:
         "ToolVersion": {"type": "object", "required": ["rev"], "properties": {"rev": {"type": "integer"}}},
         "ToolTry": {"type": "object", "required": ["kind", "code"], "properties": {
             "name": {"type": "string", "description": "the saved tool whose state it starts with"},
-            "kind": {"type": "string", "enum": ["sandbox", "system"]}, "code": {"type": "string"}, "params": {"type": "array", "items": _ref("ToolParam")},
+            "kind": {"type": "string", "enum": ["sandbox", "net", "system"]}, "code": {"type": "string"}, "params": {"type": "array", "items": _ref("ToolParam")},
             "args": {"type": "object"}, **_LIMITS}},
         "PauseRequest": {"type": "object", "properties": {
             "unload": {"type": "boolean",

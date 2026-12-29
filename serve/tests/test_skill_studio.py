@@ -32,6 +32,7 @@ SPEC = {"name": "report", "description": 'Use when a report is asked for: "daily
 
 class Jail:
     """What `Tools.run` asks of a sandbox, without a jail."""
+    shell = False
 
     def __init__(self):
         self.limits = None
@@ -347,7 +348,7 @@ class Api(Base):
         e = got["skill"]
         self.assertEqual((code, e["id"], e["rev"], e["body"], e["texts"], e["users"], e["tokens"]), (200, "report", 1, SPEC["body"], SPEC["files"], [], len(SPEC["body"].encode())))
         code, got = skills_api.get(self.svc, "/v1/skills", {})
-        self.assertEqual((got["kinds"], got["user"]), ({"sandbox": "this server runs no Python scripts: it was started without --mini-tools-python", "system": None}, "basalt-tools"))
+        self.assertEqual((got["kinds"], got["user"]), ({"sandbox": "this server runs no Python scripts: it was started without --mini-tools-python", "net": "this server runs no scripts with the network", "system": None}, "basalt-tools"))
         self.assertNotIn("body", got["skills"][0])
         code, got = self.post("/report/save", {**SPEC, "body": "new text\n", "rev": 1})
         self.assertEqual((code, got["skill"]["rev"], got["skill"]["body"], got["skill"]["tokens"]), (200, 2, "new text\n", 9))

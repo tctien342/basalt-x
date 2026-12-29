@@ -20,7 +20,7 @@ import { AssistantLine, openAssistant, Says, useAssistant, useAway } from "./ass
 import { Differences, toTools } from "./bits"
 import { DeleteTool } from "./DeleteTool"
 import {
-  argsOf, bodyOf, coming, draftOf, FINDS, HOW, isOwn, KINDS, LABEL_MAX, LIMITS, lacksShared, LACKS_SHARED, limitsText, paramsOf, PREFIX, problems, sameDraft, SHARED, soFar, systemWarning, tryBody, usual, valuesOf,
+  argsOf, bodyOf, coming, draftOf, FINDS, HOW, isOwn, KINDS, LABEL_MAX, LIMITS, lacksShared, LACKS_SHARED, limitsText, NET_WARNING, paramsOf, PREFIX, problems, sameDraft, SHARED, soFar, systemWarning, tryBody, usual, valuesOf, whyNot,
   ALL, type Kind, type Limit, type Place, type Shared, type SystemState, type Tool, type ToolDraft, type ToolsData, type Tried,
 } from "./domain"
 import { HistorySheet, Versions } from "./History"
@@ -153,7 +153,7 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
     </Page>
   )
 
-  const blocked = draft.kind === "system" && !system.ready ? `System tools cannot run here: ${system.why ?? "the server does not say why"}` : Object.keys(wrong).some((k) => k === "code" || k in LIMITS || k.startsWith("param")) ? "Put right what is marked first." : ""
+  const blocked = whyNot(draft.kind, system) ? `${KINDS[draft.kind].name} cannot run here: ${whyNot(draft.kind, system)}` : Object.keys(wrong).some((k) => k === "code" || k in LIMITS || k.startsWith("param")) ? "Put right what is marked first." : ""
   const has = base && !gone ? <WhoHasIt tool={tool ?? base} put={put} fresh={made} /> : null
   return (
     <Page title={isNew ? draft.label || "New tool" : base?.label || name} note={toTools} actions={<>
@@ -252,9 +252,9 @@ function Code({ draft, set, said, system, follow, away }: Part & { system: Syste
     <Panel title="Code" note="Python" actions={<Button size="sm" disabled={!!away} title={away ? `The assistant is away (engine: ${away})` : undefined} onClick={() => void openAssistant()}><IconMessageCircle />Ask the assistant</Button>}>
       <fieldset className="mb-3 min-w-0">
         <legend className="sr-only">Where it runs</legend>
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-2 sm:grid-cols-3">
           {(Object.keys(KINDS) as Kind[]).map((k) => {
-            const off = k === "system" && !system.ready && draft.kind !== k
+            const off = !!whyNot(k, system) && draft.kind !== k
             return (
               <label key={k} className={cn("flex cursor-pointer items-start gap-3 rounded-md border border-line px-3 py-2 transition-colors hover:bg-raised", draft.kind === k && "border-line-strong bg-raised", off && "cursor-not-allowed opacity-60")}>
                 <input type="radio" name="kind" checked={draft.kind === k} disabled={off} onChange={() => set({ kind: k })} className="mt-1 size-4 shrink-0 accent-(--fg)" />
@@ -263,7 +263,8 @@ function Code({ draft, set, said, system, follow, away }: Part & { system: Syste
             )
           })}
         </div>
-        {!system.ready ? <p className="mt-2 text-sm text-pretty text-warn">System is not available: {system.why ?? "the server does not say why"}</p> : draft.kind === "system" ? <p className="mt-2 text-sm text-pretty text-warn">{systemWarning(system.user)}</p> : null}
+        {(Object.keys(KINDS) as Kind[]).map((k) => (whyNot(k, system) ? <p key={k} className="mt-2 text-sm text-pretty text-warn">{KINDS[k].name} is not available: {whyNot(k, system)}</p> : null))}
+        {draft.kind === "net" ? <p className="mt-2 text-sm text-pretty text-warn">{NET_WARNING}</p> : draft.kind === "system" && system.ready ? <p className="mt-2 text-sm text-pretty text-warn">{systemWarning(system.user)}</p> : null}
       </fieldset>
       <Editor text={draft.code} setText={(code) => set({ code })} follow={follow} />
       {said("code") ? <p role="alert" className="mt-1.5 text-sm text-err">{said("code")}</p> : null}

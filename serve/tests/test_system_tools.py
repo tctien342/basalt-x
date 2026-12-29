@@ -548,7 +548,7 @@ class Http(Base):
     def test_the_routes(self):
         code, got = self.call("GET", "/v1/tools")
         self.assertEqual((code, got["available"], [t["name"] for t in got["tools"]]), (200, True, [*BUILTIN, tool_prompt.KNOWLEDGE]))
-        self.assertEqual(got["system"], {"ready": True, "why": None, "user": "basalt-tools"})
+        self.assertEqual(got["system"], {"ready": True, "why": None, "user": "basalt-tools", "net": "this server runs no scripts with the network"})
         by = {t["name"]: t for t in got["tools"]}
         self.assertEqual(set(by["internal_regex"]), {"name", "label", "about", "kind", "available", "why", "enabled", "default", "aliases", "leaves"})
         self.assertEqual((by["internal_regex"]["aliases"], by[ADVISOR]["default"], by[ADVISOR]["available"], by["internal_python"]["available"]), (["fam-base"], False, False, False))

@@ -9,7 +9,8 @@ import { ago, duration, int } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { differences, type LastRun, type Tool, type ToolDraft } from "./domain"
 
-export const KindBadge = ({ kind }: { kind: Tool["kind"] }) => (kind === "builtin" ? null : <Badge title={kind === "system" ? "Runs commands on this machine" : "No network and no files"}>{kind === "system" ? "System" : "Sandbox"}</Badge>)
+const BADGES = { sandbox: ["Sandbox", "No network and no files"], net: ["Sandbox, network", "No files, but the internet and the local network"], system: ["System", "Runs commands on this machine"] } as const
+export const KindBadge = ({ kind }: { kind: Tool["kind"] }) => (kind === "builtin" ? null : <Badge title={BADGES[kind][1]}>{BADGES[kind][0]}</Badge>)
 export const took = (ms: number): string => (ms < 1000 ? `${int(ms)} ms` : duration(ms / 1000))
 export const Ended = ({ ok, children }: { ok: boolean; children?: ReactNode }) => <Status tone={ok ? "ok" : "err"} className={cn(!ok && "text-err")}>{ok ? "Worked" : "Failed"}{children}</Status>
 /** "Last run 5 min ago, 412 ms" */

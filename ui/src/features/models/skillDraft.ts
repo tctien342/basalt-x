@@ -1,8 +1,8 @@
 /** An own skill as the studio edits and sends it, and what is wrong with it (the server's rules: `serve/skills.py`). No React here. */
-import { LIMITS } from "@/features/tools/domain"
+import { KINDS, LIMITS, type Kind } from "@/features/tools/domain"
 import type { AliasRow, Skill } from "./domain"
 
-export type RunKind = "none" | "sandbox" | "system"
+export type RunKind = "none" | Kind
 export const RUN_LIMITS = ["timeout_s", "memory_mib", "cpus"] as const
 export type RunLimit = (typeof RUN_LIMITS)[number]
 export interface SkillFile { path: string; text: string }
@@ -13,10 +13,11 @@ export interface SkillTried { ok: boolean; exit: number | null; output: string; 
 
 export const MD = "SKILL.md", DESCRIPTION_MAX = 200, NEW = "new"
 
-export const RUN_NAMES: Record<RunKind, string> = { none: "Nothing runs", sandbox: "Sandbox", system: "System command line" }
+export const RUN_NAMES: Record<RunKind, string> = { none: "Nothing runs", sandbox: KINDS.sandbox.name, net: KINDS.net.name, system: KINDS.system.name }
 export const runReach = (kind: RunKind, user: string): string => ({
   none: "The model reads the files. It cannot run any of them.",
   sandbox: "Commands run with no network and none of the machine's data: only its programs and the skill's files.",
+  net: "Commands run with the internet and the local network, but none of the machine's data: only its programs and the skill's files.",
   system: `Commands run on the machine as the user ${user}: its programs, the network and every file that user may read.`,
 })[kind]
 

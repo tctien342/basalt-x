@@ -239,7 +239,7 @@ test("every start is a whole tool: nothing is missing, its code takes its parame
   open("/tools/new")
   await click(await screen.findByRole("button", { name: /Read a web page/ }))
   await click(tries())
-  expect(sent[0]).toMatchObject({ path: "/v1/tools/try", body: { kind: "system", args: { url: "https://example.com" }, shared: "none", timeout_s: null, memory_mib: null, cpus: null, state_mib: 10 } })
+  expect(sent[0]).toMatchObject({ path: "/v1/tools/try", body: { kind: "net", args: { url: "https://example.com" }, shared: "none", timeout_s: null, memory_mib: null, cpus: null, state_mib: 10 } })
   expect(sent[0].body).not.toHaveProperty("name")          // no saved tool: an empty state
 })
 

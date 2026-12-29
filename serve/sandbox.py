@@ -5,6 +5,7 @@ Each run is a fresh process chain: [systemd-run --scope | taskset] -> setpriv (u
 The caller is expected to run as root. `Sandbox.problem()` says why the sandbox is unusable (None when usable)."""
 import contextlib
 import fcntl
+import glob
 import os
 import pwd
 import re
@@ -18,6 +19,7 @@ import time
 
 USER = "basalt-sbx"
 SCRIPT = "/tmp/main.py"
+KIT = "/opt/basalt-tools"    # node, bun, uv, python with packages, fetch: serve/tools_kit.sh
 TASKS_MAX = 32      # per scope: bwrap x2 + python + a few threads; a fork bomb stops here
 NPROC = 1024        # backstop only: RLIMIT_NPROC counts every task of kuid 999 on the *host* (measured: ~130 already),
 #                     so a small value breaks exec; the real fork-bomb guard is the scope's TasksMax (see README)
@@ -61,6 +63,8 @@ def _text(b):
 
 
 class Sandbox:
+    tasks, shell = TASKS_MAX, False      # `shell`: the tools made here find sh() in it (serve/tool_runner.py)
+
     def __init__(self, venv="/opt/basalt-sandbox/venv", *, cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64,
                  concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536, max_code=65536, cpus=2, background=False):
         self.venv, self.cpu_s, self.wall_s, self.mem_mib, self.tmp_mib = venv, cpu_s, wall_s, mem_mib, tmp_mib
@@ -97,7 +101,7 @@ class Sandbox:
             return f"venv {self.venv} missing (run tools/sandbox/install.sh)"
         self.stand_in_null = not stat.S_ISCHR(os.stat("/dev/null").st_mode)
         scope = ["systemd-run", "--scope", "--quiet", "--collect", *(["-p", f"MemoryMax={self.mem_mib + self.tmp_mib}M"] if self.mem_mib else []),
-                 "-p", "MemorySwapMax=0", *(["-p", f"CPUQuota={100 * self.cpus:.0f}%"] if self.cpus else []), "-p", f"TasksMax={TASKS_MAX}", *(["-p", "CPUWeight=1"] if self.background else []), "--"]
+                 "-p", "MemorySwapMax=0", *(["-p", f"CPUQuota={100 * self.cpus:.0f}%"] if self.cpus else []), "-p", f"TasksMax={self.tasks}", *(["-p", "CPUWeight=1"] if self.background else []), "--"]
         self.confinement, self._prefix = "none", []
         if shutil.which("systemd-run"):
             try:
@@ -119,7 +123,7 @@ class Sandbox:
 
     def limited(self, mem_mib, cpus, max_code=65536, stdout_cap=4096):
         """The same jail with these limits, None for none, and no time limit but the caller's. What else runs on the machine goes first."""
-        return Sandbox(self.venv, cpu_s=float("inf"), wall_s=None, mem_mib=mem_mib, tmp_mib=self.tmp_mib, concurrency=16, wait_s=float("inf"), stdout_cap=stdout_cap,
+        return type(self)(self.venv, cpu_s=float("inf"), wall_s=None, mem_mib=mem_mib, tmp_mib=self.tmp_mib, concurrency=16, wait_s=float("inf"), stdout_cap=stdout_cap,
                        stderr_cap=self.stderr_cap, max_code=max_code, cpus=cpus, background=True)
 
     # ---- public run ----
@@ -165,17 +169,23 @@ class Sandbox:
     def _argv(self, rfd, nfd):
         env = ["PATH", "/usr/bin", "HOME", "/tmp", "LANG", "C.UTF-8", "PYTHONHASHSEED", "0", "OMP_NUM_THREADS", "1",
                "OPENBLAS_NUM_THREADS", "1", "MKL_NUM_THREADS", "1", "PYTHONDONTWRITEBYTECODE", "1"]
+        python, more_env, more = self._more()
+        env += more_env
         setenv = [a for i in range(0, len(env), 2) for a in ("--setenv", env[i], env[i + 1])]
         return self._prefix + [
             "setpriv", f"--reuid={USER}", f"--regid={USER}", "--clear-groups", "--no-new-privs", "--",
             "bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv", *setenv,
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
             "--symlink", "usr/bin", "/bin", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
-            "--ro-bind", "/etc/localtime", "/etc/localtime", "--ro-bind", self.venv, self.venv,
+            "--ro-bind", "/etc/localtime", "/etc/localtime", "--ro-bind", self.venv, self.venv, *more,
             "--proc", "/proc", "--dev", "/dev", "--size", str(self.tmp_mib << 20), "--tmpfs", "/tmp", "--chdir", "/tmp",
             "--ro-bind-data", str(rfd), SCRIPT, *(["--ro-bind-data", str(nfd), "/dev/null"] if nfd else []),
             "--remount-ro", "/",     # the root tmpfs too: only /tmp is writable
-            os.path.join(self.venv, "bin", "python"), "-s", "-P", "-X", "utf8", SCRIPT]
+            python, "-s", "-P", "-X", "utf8", SCRIPT]
+
+    def _more(self):
+        """(the python, what is added to the environment, what is added to bwrap's options)"""
+        return os.path.join(self.venv, "bin", "python"), [], []
 
     def _limits(self):
         if self.background:
@@ -299,3 +309,29 @@ class Sandbox:
             error = error if len(error) <= 200 else error[:199] + "…"
         return {"ok": ok, "exit": rc, "stdout": stdout, "stderr": stderr, "error": error, "ms": int(elapsed * 1000),
                 "timed_out": timed_out, "killed": killed, "truncated": truncated}
+
+
+class NetSandbox(Sandbox):
+    """The jail with the machine's network: the files of the machine stay hidden, but the internet, the local network and every service of this machine, the
+    engine's own API too, can be reached. It finds the programs of KIT (serve/tools_kit.sh) where they are installed; else the jail's python alone."""
+    tasks, shell = 256, True
+
+    def __init__(self, *args, tmp_mib=512, **kw):          # packages that npx and uvx load land in /tmp
+        super().__init__(*args, tmp_mib=tmp_mib, **kw)
+
+    def _more(self):
+        python, env, more = super()._more()
+        for path in ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl", "/etc/alternatives"):
+            more += ["--ro-bind-try", os.path.realpath(path), path]
+        if os.access(f"{KIT}/py/bin/python", os.X_OK):
+            python = f"{KIT}/py/bin/python"
+            env += ["PATH", f"{KIT}/bin:/usr/bin", "PYTHONPATH", ":".join(glob.glob(f"{self.venv}/lib/python3*/site-packages"))]
+            more += ["--ro-bind", KIT, KIT]
+        return python, env, ["--share-net", *more]
+
+    def _limits(self):
+        """Memory is the scope's alone: node and bun reserve far more addresses than they use."""
+        os.nice(19)
+        _first_to_go()
+        for res, most in ((resource.RLIMIT_NPROC, NPROC), (resource.RLIMIT_FSIZE, self.tmp_mib << 20), (resource.RLIMIT_NOFILE, 4096), (resource.RLIMIT_CORE, 0)):
+            resource.setrlimit(res, (most, most))

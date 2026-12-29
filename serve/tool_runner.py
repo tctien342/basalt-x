@@ -1,5 +1,5 @@
-"""Runs the server's own tools (serve/system_tools.py): Python code with a function `run(...)`, in the jail of serve/sandbox.py (kind "sandbox") or, by
-`HostRunner`, with the machine's commands, network and files as the user `basalt-tools` sees them (kind "system"). That user has no login, no groups and a home
+"""Runs the server's own tools (serve/system_tools.py): Python code with a function `run(...)`, in the jail of serve/sandbox.py (kind "sandbox"), in
+the same jail with the network (kind "net") or, by `HostRunner`, with the machine's commands, network and files as the user `basalt-tools` sees them (kind "system"). That user has no login, no groups and a home
 of its own; `serve/tools_user.sh` makes it. Every run is a process scope of its own, with the limits for time, memory and CPU that its tool sets, or none, and is ended as a whole.
 The engine goes first: a run has a small share when the CPUs are busy, and is the first to be ended when the machine has no memory left.
 Nothing of the server's environment reaches it. More rights exist only where root wrote them into SUDOERS on the machine; no route writes that file.
@@ -19,13 +19,13 @@ import subprocess
 import threading
 import time
 
-from serve.sandbox import Sandbox, _drain, _first_to_go, _Keep
+from serve.sandbox import KIT as KIT_DIR, Sandbox, _drain, _first_to_go, _Keep
 
 USER = "basalt-tools"
 SETUP = "serve/tools_user.sh"
 SUDOERS = "/etc/sudoers.d/basalt-tools"     # absent by default
-KIT = "/opt/basalt-tools/bin"               # node, bun, uv, python with packages, fetch: serve/tools_kit.sh
-PYTHON = "/opt/basalt-tools/py/bin/python"  # what run() is in: the kit's, with its packages; without the kit the system's
+KIT = f"{KIT_DIR}/bin"                       # node, bun, uv, python with packages, fetch: serve/tools_kit.sh
+PYTHON = f"{KIT_DIR}/py/bin/python"         # what run() is in: the kit's, with its packages; without the kit the system's
 TASKS, CONCURRENCY = 256, 16                # against a tool that starts itself again and again; runs at once
 FILE_MIB = 512                              # npx, uvx and bunx load packages
 AGAIN_S = 30.0                              # so long a failed trial run counts
@@ -94,7 +94,7 @@ def run_tool(runner, code: str, args: dict, timeout: float | None, stop: threadi
     """`run(**args)` of `code` by `runner`, a HostRunner or a Sandbox with these limits already (None: no limit) -> {"ok", "result", "stdout": what it printed, "error", "line", "ms", "cut": bytes left out,
     "kept": {name: {"set": {key: value}, "gone": [key]} or None} of `stores` after a run that ended well}."""
     host = isinstance(runner, HostRunner)
-    text = script(code, args, keep, host, stores)
+    text = script(code, args, keep, runner.shell, stores)
     got = runner.run(text, timeout, stop, memory_mib, cpus) if host else runner.run(text, timeout=timeout, stop=stop)
     first, _, rest = (got.get("stdout") or "").partition("\n")
     try:
@@ -109,6 +109,8 @@ def run_tool(runner, code: str, args: dict, timeout: float | None, stop: threadi
 
 class HostRunner(Sandbox):
     """`prefix`: the command that a run is started with in place of the scope and the change of user, for tests."""
+
+    shell = True
 
     def __init__(self, prefix: list[str] | None = None, home: str | None = None):
         super().__init__(mem_mib=None, tmp_mib=0, concurrency=CONCURRENCY, cpus=None, stdout_cap=TALK_MAX, stderr_cap=4096, max_code=TALK_MAX)

@@ -48,6 +48,7 @@ from serve.device_guard import DeviceGuard, guard_path_of
 from serve.engine_settings import EngineSettings, settings_path_of  # noqa: E402
 from serve import helper as helper_mod  # noqa: E402
 from serve import system_tools as system_tools_mod  # noqa: E402
+from serve.sandbox import NetSandbox  # noqa: E402
 from serve.tool_runner import HostRunner  # noqa: E402
 from serve.util.telemetry import machine_cards  # noqa: E402
 from serve.totals import totals_path_for_model, totals_path_of, totals_reset_file  # noqa: E402
@@ -1249,7 +1250,7 @@ def main() -> int:
         totals_owner: dict[str, str] = {}
         mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
         helper = helper_mod.Helper(helper_mod.path_of(a.config))
-        system_tools = system_tools_mod.Tools(system_tools_mod.path_of(a.config), system=HostRunner(), helper=helper)
+        system_tools = system_tools_mod.Tools(system_tools_mod.path_of(a.config), system=HostRunner(), net=NetSandbox(**({"venv": a.mini_tools_python["venv"]} if a.mini_tools_python else {})), helper=helper)
         try:
             thinking_templates.LIBRARY = thinking_templates.Library(thinking_templates.path_of(a.config))
         except OSError as e:                            # a folder that cannot be made: the shipped ones, and none is saved
