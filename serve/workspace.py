@@ -234,14 +234,16 @@ def _text_key(path: str, body: str) -> bytes:
 
 
 def in_terminal(tools) -> bool:
-    """Whether the client is an agent that works on its user's machine in a terminal (pi, Claude Code, Codex, opencode), by the tools it brings: such a one prints an answer as it is."""
+    """Whether the client is an agent that works on its user's machine in a terminal (pi, Claude Code, Codex, opencode), by the tools it brings. A guess: a program that is not known by it still gets nothing it cannot take, see `send`."""
     return any(str(t.get("name")).lower() in _SHELLS for t in tools or [] if isinstance(t, dict))
 
 
-def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool = False) -> tuple[dict, str]:
+def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool = False, agent: bool = False) -> tuple[dict, str]:
     """(what the model is told, what the client gets at the end of the answer): a picture as such, a text whole in a block of code, which chat programs show and
     preview. The server writes it, so the user has the file as it is, nobody needs to reach this server for it, and the model does not write it a second time. Anything else, and
     everything for an agent in a `terminal`, is a link to it in `store` (serve/file_store.py), when there is one.
+    `agent`: the client brings tools of its own, whatever their names. Nothing tells a chat program with tools from an agent that prints its answers, so with a store its picture is
+    a Markdown picture by a link: the one shows it, the other prints a line and no megabytes of base64.
     `given`: notes what went out, for `seen`; `hide`: takes the owner's keys out of a text (serve/tool_env.py)."""
     full = "/tmp/" + "/".join(_parts(path))
     name = full.rsplit("/", 1)[-1]
@@ -252,16 +254,16 @@ def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool
         if not kind and size <= SHOWN_BYTES and b"\0" not in data:
             with contextlib.suppress(UnicodeDecodeError):
                 body = hide(data.decode("utf-8").replace("\r\n", "\n").rstrip("\n"))
-        fits = size <= SHOWN_PICTURE and not terminal if kind else bool(body.strip()) and not {"`", "\n"} & set(full)
+        fits = size <= SHOWN_PICTURE and not terminal and not (agent and store is not None) if kind else bool(body.strip()) and not {"`", "\n"} & set(full)
         if store is not None and size and (terminal or not fits):
             f.seek(0)
             raw = (body + "\n").encode("utf-8", "replace") if body else None
             link, days = store.put(name, io.BytesIO(raw) if raw else f, len(raw) if raw else size)
             row = {"given": full, "shown": "a link to it", "summary": f"{full} for the user, as a link"}
             note = "the server puts the link at the end of your answer: do not write it out again"
-            if terminal:
-                row["link"], note = link, f"{note}. To put the file on the user's machine, load the link there with your own tools, in quotes, as it is"
-            return {**row, "note": note}, f"📎 [{re.sub(r'[^\w. -]', '_', name)}]({link}) ({_size(size)}, the link works for {days} day{'s' if days > 1 else ''})"
+            if terminal or agent:
+                row["link"], note = link, f"{note}. To put the file on the user's machine, when you have tools that work there, load the link with them, in quotes, as it is"
+            return {**row, "note": note}, f"{'!' if kind and not terminal else '📎 '}[{re.sub(r'[^\w. -]', '_', name)}]({link}) ({_size(size)}, the link works for {days} day{'s' if days > 1 else ''})"
     if kind and terminal:
         raise ValueError(f"{path}: the user works in a terminal, which shows no picture, and no file storage is set up (Engine, Settings): tell the user what it shows")
     if not fits:
@@ -284,7 +286,7 @@ def _size(n: int) -> str:
 
 
 _BLOCK = re.compile(r"^📄 `(/tmp/[^`\n]+)`[ \t]*\n\s*^(`{3,})[^`\n]*\n(.*?)\n\2[ \t]*$", re.M | re.S)
-_LINK = re.compile(r"📎 \[([^\]\n]+)\]\(https?://[^)\s]+[?&]X-Amz-Signature=[0-9a-f]{64}\)(?: \([^)\n]*\))?")
+_LINK = re.compile(r"(?:📎 |!)\[([^\]\n]+)\]\(https?://[^)\s]+[?&]X-Amz-Signature=[0-9a-f]{64}\)(?: \([^)\n]*\))?")
 _DATA_PICTURE = re.compile(r"!\[([^\]\n]*)\]\(data:image/[a-z+]+;base64,([A-Za-z0-9+/=]{64,})\)")
 
 
@@ -311,7 +313,7 @@ def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
     def text(value, role):
         if "](data:image/" in value:
             value = _DATA_PICTURE.sub(picture, value)
-        if role == "assistant" and "📎" in value:
+        if role == "assistant" and "X-Amz-Signature=" in value:
             value = _LINK.sub(lambda m: f"[the file {m[1]} was given to the user here, as a link]", value)
         return _BLOCK.sub(block, value) if role == "assistant" and "📄" in value else value
 

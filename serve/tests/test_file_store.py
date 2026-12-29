@@ -156,6 +156,17 @@ class Store(unittest.TestCase):
         self.post(**self.doc)
         self.assertEqual(self.held(self.send("c.env", b"KEY=" + SECRET.encode() + b"\n", terminal=True)[1])[1], b"KEY=[S3_SECRET hidden]\n")
 
+    def test_a_client_with_tools_of_unknown_names_gets_a_picture_by_a_link(self):
+        """A chat program shows it, a harness that nobody has heard of prints one line; a text stays in the answer."""
+        self.assertIn("](data:image/png;base64,", self.send("a.png", PNG, agent=True)[1])       # no storage: as before
+        self.post(**self.doc)
+        row, text = self.send("a.png", PNG, agent=True)
+        self.assertTrue(text.startswith("![a.png](http") and row["link"] in text and "base64" not in text)
+        self.assertIn("```python", self.send("a.py", b"print(1)\n", agent=True)[1])
+        self.assertIn("](data:image/png;base64,", self.send("a.png", PNG)[1])
+        got, _ = workspace.seen([{"role": "assistant", "content": text}], {})
+        self.assertNotIn("X-Amz", got[0]["content"])
+
     def test_who_is_a_terminal(self):
         for name, yes in (("Bash", True), ("shell", True), ("exec_command", True), ("get_weather", False)):
             self.assertEqual(workspace.in_terminal([{"name": name}]), yes)

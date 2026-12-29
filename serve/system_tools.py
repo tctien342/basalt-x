@@ -649,6 +649,7 @@ class Session:
         self.works, self.turn, self.until = workspace.BASH in self.own, None, 0.0      # the working folder: the item before, and until when it may take
         self.fixed = False                      # the answer follows a grammar
         self.terminal = False                   # the client is an agent in a terminal (workspace.in_terminal)
+        self.agent = False                      # the client brings tools of its own
         self.skills = None                      # the reply's serve.skills.SkillSession
 
     def start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
@@ -735,7 +736,7 @@ class Session:
             elif tool == workspace.EDIT:
                 row = workspace.edit(held.path, args["path"], args["old"], args["new"])
             else:
-                row, self.place.given[args["path"]] = workspace.send(held.path, args["path"], self.place.store.given, self.tools.hide, self.tools.files if self.tools.files.ready() else None, self.terminal)
+                row, self.place.given[args["path"]] = workspace.send(held.path, args["path"], self.place.store.given, self.tools.hide, self.tools.files if self.tools.files.ready() else None, self.terminal, self.agent)
         return {**row, "ms": round((time.monotonic() - began) * 1000), **({"note": held.note} if held.note else {})}
 
     def around(self, client: list[dict] | None, text, skills, cancel=None) -> magic_call.Around:
