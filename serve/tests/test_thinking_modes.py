@@ -208,6 +208,22 @@ class Decided(unittest.TestCase):
         self.assertEqual(ids.body[:end], real.body[:end])
 
 
+class Calls(unittest.TestCase):
+    """How many calls of the server's own tools one reply of an alias may have."""
+    def test_the_alias_says_how_many(self):
+        svc, engine = service({"max_tool_calls": 2, "top_k": 5}, [f"A.\n{frame(calc('a', '6*7'))}"] * 3 + ["The answer is 42."])
+        reply(svc, [SYSTEM, user("q")])
+        self.assertEqual(len(engine.requests), 4)
+        self.assertIn("budget: 1 helper call left", read(engine, svc, 1))
+        self.assertIn("batch limit reached", read(engine, svc, 3))
+        self.assertEqual(svc.with_defaults({}), {"top_k": 5})                  # no sampling
+
+    def test_a_number_that_makes_no_sense_is_refused(self):
+        for bad in (0, 257, 2.5, True, "8"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(AdapterError, "max_tool_calls: a whole number from 1 to 256"):
+                alias_defaults("a", {"max_tool_calls": bad})
+
+
 class OffByDefault(unittest.TestCase):
     def test_a_warm_prompt_opens_as_a_chat_that_begins_without_thinking(self):
         svc, _ = service(FROM_OFF)

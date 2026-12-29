@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { EngineProvider } from "@/app/engine"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { toolsServer } from "../../../../dev/tools-server"
+import { pickOption } from "@/test-select"
 import ModelsPage from "../index"
 
 const real = globalThis.fetch
@@ -57,6 +58,19 @@ test("a switch turned there and back is no change; all go back with one button",
   await click(screen.getByRole("button", { name: "All back to default" }))
   await click(save())
   await waitFor(() => expect(sent[0]?.tools).toEqual({}))
+})
+
+test("how many calls one reply may make: 16 unless the alias says otherwise, and only another number is sent", async () => {
+  open("m-trader")
+  await part("Tools")
+  const most = await screen.findByLabelText("Most tool calls in one reply")
+  expect(most.textContent).toContain("16")
+  await pickOption(most, "64")
+  await click(save())
+  await waitFor(() => expect(sent[0]?.defaults).toEqual({ max_tool_calls: 64 }))
+  await pickOption(screen.getByLabelText("Most tool calls in one reply"), "16")
+  await click(save())
+  await waitFor(() => expect(sent[1]?.defaults).toEqual({}))
 })
 
 test("a tool that is not available cannot be switched, and says why", async () => {

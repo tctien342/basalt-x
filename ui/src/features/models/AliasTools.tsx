@@ -5,9 +5,11 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/fields"
+import { Field, Switch } from "@/components/ui/fields"
 import { Panel, Skeleton } from "@/components/ui/panel"
+import { Select } from "@/components/ui/select"
 import { isChanged, isOn, withTool, type AliasTools, type Tool } from "@/features/tools/domain"
+import { TOOL_CALLS } from "./domain"
 
 /** The server's switch for the notes is the alias's own "Uses the notes": whichever is turned, both say the same. */
 const NOTES = "notes"
@@ -31,7 +33,9 @@ export const changedCount = (tools: Tool[] | null | undefined, own: AliasTools =
 const blocked = (t: Tool): string => (!t.available ? `Not available: ${t.why ?? "the server does not say why"}`
   : !t.enabled ? "Switched off for every alias on the Tools page" : "")
 
-export function ToolsSection({ tools, own, set, children }: { tools: Tool[] | undefined; own: AliasTools; set(own: AliasTools): void; children?: ReactNode }) {
+const CALLS = [4, 8, TOOL_CALLS, 32, 64, 128, 256]
+
+export function ToolsSection({ tools, own, set, calls = TOOL_CALLS, setCalls, children }: { /** How many calls one reply may make. */ calls?: number; setCalls(calls: number): void; tools: Tool[] | undefined; own: AliasTools; set(own: AliasTools): void; children?: ReactNode }) {
   const changed = (tools ?? []).filter((t) => isChanged(t, own))
   return (
     <Panel title="Tools" note="What the server runs for it while it writes">
@@ -58,6 +62,11 @@ export function ToolsSection({ tools, own, set, children }: { tools: Tool[] | un
           })}
         </ul>
       )}
+      <div className="mt-4 max-w-sm">
+        <Field label="Most tool calls in one reply" hint="Then it has to answer. The count starts again after each tool the client runs.">
+          {(c) => <Select {...c} className="w-full" value={String(calls)} onChange={(n) => setCalls(Number(n))} options={[...new Set([...CALLS, calls])].sort((a, b) => a - b).map((n) => ({ value: String(n), title: n === TOOL_CALLS ? `${n} (default)` : String(n) }))} />}
+        </Field>
+      </div>
       {children}
       <div className="mt-3 flex min-h-7.5 flex-wrap items-center gap-x-4 gap-y-2"><p className="min-w-0 flex-1 basis-60 text-sm text-fg-3">The defaults, and tools of your own, are on the <Link to="/tools" className="rounded-sm underline underline-offset-3 hover:text-fg">Tools page</Link>.</p>{changed.length ? <Button size="sm" onClick={() => set(changed.reduce((all, t) => withTool(all, t, t.default), own))}>All back to default</Button> : null}</div>
     </Panel>

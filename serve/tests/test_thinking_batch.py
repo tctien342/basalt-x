@@ -260,7 +260,7 @@ class Continuation(unittest.TestCase):
         self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
         self.assertEqual(joined(evs, "content").strip(), "Answer: 1")
         self.assertNotIn("<function=", joined(evs, "content") + joined(evs, "reasoning"))
-        self.assertEqual(joined(evs, "reasoning").count("Tools**"), mini_batch.MAX_BATCHES + 1)   # the 8th call never ran
+        self.assertEqual(joined(evs, "reasoning").count("Tools**"), mini_batch.MAX_BATCHES + 1)   # the last call never ran
 
     def test_off_the_engine_sees_the_call_and_nothing_runs(self):
         text = "Checking.\n" + frame(calc("a", "6*7"))
@@ -604,7 +604,7 @@ class PythonItems(unittest.TestCase):
         self.assertIn('[{"id":"p","stdout":"391\\n","exit":0,"ms":420}]', suffix)
         self.assertNotIn("print(17*23)", suffix)                      # the model's own code is not echoed back
         reasoning = joined(evs, "reasoning")
-        self.assertIn("**🐍 Python** · ok · 0.42 s · 7/8 left\n```python\nprint(17*23)\n```\n```text\n391\n```", reasoning)
+        self.assertIn("**🐍 Python** · ok · 0.42 s · 15/16 left\n```python\nprint(17*23)\n```\n```text\n391\n```", reasoning)
         self.assertNotIn(mini_batch.TOOL_NAME, reasoning)
         self.assertTrue(reasoning.endswith("Matches."))
 
@@ -641,20 +641,20 @@ class PythonItems(unittest.TestCase):
         _, evs, _ = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"}, cap=8192)
         text = svc.tok.decode(engine.requests[-1][0])
         lines = [x for x in text.splitlines() if x.startswith("budget:")]
-        self.assertEqual(lines, [f"budget: {n} of 8 helper calls left in this reply" for n in range(7, 1, -1)]
+        self.assertEqual(lines, [f"budget: {n} of 16 helper calls left in this reply" for n in range(15, 1, -1)]
                          + ["budget: 1 helper call left in this reply — the last one: put everything you still need into it",
                             "budget: no helper calls left; write the final answer now"])
         self.assertEqual(text.count("batch limit reached"), 1)           # the 9th result is the limit message alone
         reasoning = joined(evs, "reasoning")
         self.assertEqual([x.rsplit(" · ", 1)[1] for x in reasoning.splitlines() if x.startswith("**🧮 Tools**")],
-                         [f"{n}/8 left" for n in range(7, -1, -1)] + ["0/8 left"])
+                         [f"{n}/16 left" for n in range(15, -1, -1)] + ["0/16 left"])
 
     def test_the_count_restarts_with_every_reply(self):
         svc, engine = service(["Once.\n" + frame(calc("a", "1")), "Done.</think>1", "Again.\n" + frame(calc("a", "2")), "Done.</think>2"])
         for _ in range(2):
             run(svc, [{"role": "user", "content": "Go."}], {"reasoning_effort": "high"})
         tails = [svc.tok.decode(p).split("budget:")[-1] for p, _ in engine.requests if "budget:" in svc.tok.decode(p)]
-        self.assertEqual(tails, [" 7 of 8 helper calls left in this reply\n<|im_end|>\n<|im_start|>assistant\n<think>"] * 2)
+        self.assertEqual(tails, [" 15 of 16 helper calls left in this reply\n<|im_end|>\n<|im_start|>assistant\n<think>"] * 2)
 
 
 class PythonHttp(unittest.TestCase):

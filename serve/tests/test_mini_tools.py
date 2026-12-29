@@ -466,7 +466,7 @@ class PromptSizeTests(unittest.TestCase):
         self.assertTrue(instructions.startswith(mini_batch._BASE_INSTRUCTIONS))     # one prefix for both variants
         for text in (instructions, mini_batch.INSTRUCTIONS):
             self.assertIn("minutes, hours, days, weeks, months or years", text)
-        self.assertEqual(mini_batch.MAX_BATCHES, 8)
+        self.assertEqual(mini_batch.MAX_BATCHES, 16)
 
 
 def trace(*frames, exc="ZeroDivisionError: division by zero"):
@@ -862,7 +862,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_the_trailer_after_the_rows(self):
         rows = run(calc("a", "1+1"))
-        for left, line in ((5, "budget: 5 of 8 helper calls left in this reply"),
+        for left, line in ((5, "budget: 5 of 16 helper calls left in this reply"),
                            (1, "budget: 1 helper call left in this reply — the last one: put everything you still need into it"),
                            (0, "budget: no helper calls left; write the final answer now")):
             with self.subTest(left=left):
@@ -881,19 +881,19 @@ class BudgetTests(unittest.TestCase):
             def encode(self, text, parse_special=False):
                 return [text]
         rows = [{"error": "batch limit reached"}]
-        self.assertIn("budget: 2 of 8", mini_batch.result_ids(Tok(), rows, False, False, 2)[1])
+        self.assertIn("budget: 2 of 16", mini_batch.result_ids(Tok(), rows, False, False, 2)[1])
         self.assertNotIn("budget", mini_batch.result_ids(Tok(), rows, False, True, 0)[1])      # the limit message stands alone
         self.assertNotIn("budget", mini_batch.result_ids(Tok(), rows, False)[1])
 
     def test_the_notice_header_shows_the_count(self):
         rows = run(calc("a", "1+1"), calc("b", "2+2"))
-        self.assertTrue(mini_batch.notice(rows, 5).startswith("\n\n**🧮 Tools** · 2/2 ok · 5/8 left\n"))
+        self.assertTrue(mini_batch.notice(rows, 5).startswith("\n\n**🧮 Tools** · 2/2 ok · 5/16 left\n"))
         self.assertTrue(mini_batch.notice(rows).startswith("\n\n**🧮 Tools** · 2/2 ok\n"))
-        self.assertIn("· 0/8 left\n", mini_batch.notice(rows, 0))
-        self.assertIn("· 0/8 left\n", mini_batch.notice(rows, -1))
+        self.assertIn("· 0/16 left\n", mini_batch.notice(rows, 0))
+        self.assertIn("· 0/16 left\n", mini_batch.notice(rows, -1))
         box = FakeSandbox({"stdout": "391\n"})
         text = mini_batch.notice(mini_batch.execute(batch(py("p", "print(17*23)")), "", 1, box), 5)
-        self.assertTrue(text.startswith("\n\n**🐍 Python** · ok · 0.42 s · 5/8 left\n```python\n"), text)
+        self.assertTrue(text.startswith("\n\n**🐍 Python** · ok · 0.42 s · 5/16 left\n```python\n"), text)
 
     def test_the_helper_text_tells_about_the_reminder_and_parallel_items(self):
         for text in (mini_batch.INSTRUCTIONS, mini_batch.INSTRUCTIONS_PYTHON):
@@ -967,7 +967,7 @@ class ParallelNoticeTests(unittest.TestCase):
         box = FakeSandbox(by_code={"print(1)": {"stdout": "1\n"}, "print(2)": {"stdout": "2\n"}})
         rows = mini_batch.execute(batch(py("a", "print(1)"), py("b", "print(2)")), "", 1, box)
         text = mini_batch.notice(rows, 5)
-        self.assertTrue(text.startswith("\n\n**🧮 Tools** · 2/2 ok · 2 python in parallel · 5/8 left  \n**🐍 Python** · ok"), text)   # hard break: one Markdown paragraph
+        self.assertTrue(text.startswith("\n\n**🧮 Tools** · 2/2 ok · 2 python in parallel · 5/16 left  \n**🐍 Python** · ok"), text)   # hard break: one Markdown paragraph
         self.assertLess(text.index("print(1)"), text.index("print(2)"))
         one = mini_batch.notice(mini_batch.execute(batch(py("a", "print(1)"), calc("c", "1")), "", 1, FakeSandbox(by_code={"print(1)": {}})))
         self.assertNotIn("in parallel", one)

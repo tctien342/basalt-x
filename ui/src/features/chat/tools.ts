@@ -128,6 +128,7 @@ const ALIAS: Obj = {
   auto_thinking: { type: "string", enum: ["decision", "model", "none"], description: "who picks a mode in auto. decision: a small model reads each message first, the reply waits for it. model: the model changes it itself, and it stays for the conversation. " +
     "It needs at least two thinking_modes and the alias's thinking_switch on. none: no auto" },
   auto_start: S("with auto_thinking: the mode a conversation begins with (model), or the one that runs when the choice is not sure (decision)"),
+  max_tool_calls: { type: "integer", description: "the most calls of the server's own internal_ tools in one reply, 1 to 256; 16 is the default" },
 }
 const PHASES: Obj = { type: "array", description: "the whole list, 1 to 6 (2 to 4 are best), with shares that sum to 1", items: { type: "object", properties: { text: S("the heading"), share: { type: "number" } }, required: ["text", "share"] } }
 const TARGET_TOKENS: Obj = { type: "integer", description: "tokens of thinking to aim for, over all phases: 50 to 64000" }
@@ -496,8 +497,8 @@ const noteWrite = (path: string, keys: string[]): Run => async (a, { signal }) =
 
 /** The alias as the server takes it, or why not. It takes `defaults` whole, so those that the alias has go back with the changed ones. */
 async function aliasSpec(a: Obj, signal?: AbortSignal): Promise<{ spec: Obj } | { refused: Obj }> {
-  const { thinking_template: lead, thinking_modes: modes, default_mode: usual, auto_thinking: by, auto_start: start, ...spec } = keep(a, Object.keys(ALIAS))
-  if ([lead, modes, usual, by, start].every((v) => v === undefined)) return { spec }
+  const { thinking_template: lead, thinking_modes: modes, default_mode: usual, auto_thinking: by, auto_start: start, max_tool_calls: calls, ...spec } = keep(a, Object.keys(ALIAS))
+  if ([lead, modes, usual, by, start, calls].every((v) => v === undefined)) return { spec }
   const r = await http("/v1/lora/aliases", undefined, signal)
   if (!r.ok) return { refused: bad(r) }
   const defaults: Obj = { ...obj(list(obj(r.data).aliases).map(obj).find((x) => x.name === a.name)?.defaults) }, put = (key: string, value: unknown) => { if (value) defaults[key] = value; else delete defaults[key] }
@@ -511,6 +512,7 @@ async function aliasSpec(a: Obj, signal?: AbortSignal): Promise<{ spec: Obj } | 
     put("auto_thinking", { by: by ?? was.by, start: start ?? was.start ?? fixed })
   }
   if (usual !== undefined) put("reasoning_effort", usual)
+  if (calls !== undefined) put("max_tool_calls", calls === 16 ? null : calls)
   return { spec: { ...spec, defaults } }       // what does not fit together the server refuses in words
 }
 const aliasPath = (name: string) => `/v1/lora/aliases/${encodeURIComponent(name)}`
@@ -555,7 +557,7 @@ const listAliases: Run = async (a, { signal }) => {
       return { name: x.name, adapters: x.adapters || [], weights: x.weights || {}, effective: x.effective || {}, status: x.status, hidden: !!x.hidden, served: !!x.served,
         prefill: x.prefill, looped: !!x.looped, protected: x.protected || "", instructions, skills: x.skills || [], ...(list(x.knowledge).length ? { knowledge: x.knowledge } : {}), ...(x.note_space ? { note_space: x.note_space } : {}), ...(obj(x.defaults).thinking_template ? { thinking_template: obj(x.defaults).thinking_template } : {}),
         ...(obj(x.defaults).thinking_modes ? { thinking_modes: obj(x.defaults).thinking_modes } : {}), ...(obj(x.defaults).reasoning_effort ? { default_mode: obj(x.defaults).reasoning_effort } : {}),
-        ...(obj(x.defaults).auto_thinking ? { auto_thinking: obj(obj(x.defaults).auto_thinking).by, auto_start: obj(obj(x.defaults).auto_thinking).start } : {}), ...(x.generated ? { auto_generated: true } : {}) }
+        ...(obj(x.defaults).auto_thinking ? { auto_thinking: obj(obj(x.defaults).auto_thinking).by, auto_start: obj(obj(x.defaults).auto_thinking).start } : {}), ...(obj(x.defaults).max_tool_calls ? { max_tool_calls: obj(x.defaults).max_tool_calls } : {}), ...(x.generated ? { auto_generated: true } : {}) }
     }),
   }
 }

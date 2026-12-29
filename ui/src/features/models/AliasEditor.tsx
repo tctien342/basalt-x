@@ -27,7 +27,7 @@ import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
 import { Closeness } from "./Closeness"
 import {
-  changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, protectedSentence,
+  changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
 } from "./domain"
 import { AdaptiveK, ExpertMode, MissedExperts, PromptMode } from "./ExpertMode"
@@ -98,6 +98,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Thinking modes", own.modes.map(titleOf).join(", ")],
     ["Auto thinking", own.auto ? `${BY[own.auto.by].title}, ${own.auto.by === "model" ? "beginning with" : "else"} ${titleOf(own.auto.start)}` : ""],
     ["Tools", changedTools(tools, row.tools)],
+    ["Most tool calls in one reply", row.defaults?.max_tool_calls as number | undefined],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
   ]
   return (
@@ -410,7 +411,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
 
           {part === "tools" && tools !== null ? <>
             <Panel><Explained art={<ToolsArt of={tools?.length ?? 5} on={tools ? tools.filter((t) => isOn(t, toolsOf(tools, draft))).length : 0} />}>While it writes, the model can call a tool, and goes on with what comes back.</Explained></Panel>
-            <ToolsSection tools={tools} own={toolsOf(tools, draft)} set={(own) => set(withTools(tools ?? [], own))}><Messages {...messages} section="tools" /></ToolsSection>
+            <ToolsSection tools={tools} own={toolsOf(tools, draft)} set={(own) => set(withTools(tools ?? [], own))} calls={draft.defaults.max_tool_calls as number | undefined}
+              setCalls={(n) => { const { max_tool_calls: _, ...rest } = draft.defaults; set({ defaults: n === TOOL_CALLS ? rest : { ...rest, max_tool_calls: n } }) }}><Messages {...messages} section="tools" /></ToolsSection>
           </> : null}
           </div></Swap>
 

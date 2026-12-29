@@ -36,7 +36,8 @@ import regex
 
 MAX_BODY = 98304            # characters of one call's body; a longer call is answered with an error
 MAX_CALL_TOKENS = 2048     # tokens of one call as the model writes it; past this (or into the answer's reserve) it is dropped
-MAX_BATCHES = 8             # batches per reply (python debug loops); later ones are answered with an error
+MAX_BATCHES = 16            # batches per reply (python debug loops) unless the alias says otherwise (its `defaults.max_tool_calls`); later ones are answered with an error
+MOST_BATCHES = 256          # what an alias may ask for
 MAX_ITEMS = 8
 MAX_CODE = 65536            # bytes of one python item's code (scripts that embed the user's data)
 PYTHON_BUDGET_S = 30.0      # a batch's wall deadline for its python items, which run in parallel
@@ -731,16 +732,16 @@ def execute(*args, **kw):
             return done.value
 
 
-def running(body, source, batch_number, sandbox=None, notes=None, context=None, skills=None, tools=None, cancel=None):
+def running(body, source, batch_number, sandbox=None, notes=None, context=None, skills=None, tools=None, cancel=None, most=MAX_BATCHES):
     """Run one batch, yielding ("ping", None) every BEAT_S while its items run. `body`: the call's arguments as JSON text, or None for a call too long to read; `source`: the
     request's user text, the regex tool's default input; `sandbox`: the python runner, None when python items are not
     offered; `notes`: the request's note store (serve.notes.Session), None when the tools are not offered; `context`:
     (tokens used, the request's max context) for a context item; `skills`: the request alias's skills (serve.skills.
     SkillSession), None when the skill tools are not offered; `tools`: the alias's switches and further tools (serve.
-    system_tools.Session), None for the defaults; `cancel` ends the wait and what `tools` started. One row per item: id plus value or error."""
+    system_tools.Session), None for the defaults; `cancel` ends the wait and what `tools` started; `most`: the batches this reply may have. One row per item: id plus value or error."""
     deadline = time.monotonic() + PYTHON_BUDGET_S
     try:
-        if batch_number > MAX_BATCHES:
+        if batch_number > most:
             raise ValueError("batch limit reached: no more helper calls; write the final answer now "
                              "from the results above")
         if body is None:
@@ -867,19 +868,19 @@ def ok_count(results) -> int:
 _HIDDEN = frozenset(("expr", "code", "head", "timed_out", "summary", "images", "found"))     # what only the notice reads
 
 
-def budget_line(left: int) -> str:
+def budget_line(left: int, most: int = MAX_BATCHES) -> str:
     """The model's reminder of the helper calls it has left in this reply (it starts again at every reply)."""
     if left <= 0:
         return "budget: no helper calls left; write the final answer now"
     if left == 1:
         return "budget: 1 helper call left in this reply — the last one: put everything you still need into it"
-    return f"budget: {left} of {MAX_BATCHES} helper calls left in this reply"
+    return f"budget: {left} of {most} helper calls left in this reply"
 
 
-def packed(results, left=None) -> str:
+def packed(results, left=None, most: int = MAX_BATCHES) -> str:
     """The results as the tool turn's text: compact JSON, angle brackets escaped, then (`left` given) the budget line."""
     rows = [{k: v for k, v in row.items() if k not in _HIDDEN} for row in results]
-    text = json.dumps(rows, ensure_ascii=False, separators=(",", ":")) + ("" if left is None else "\n" + budget_line(left))
+    text = json.dumps(rows, ensure_ascii=False, separators=(",", ":")) + ("" if left is None else "\n" + budget_line(left, most))
     return text.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
@@ -915,14 +916,14 @@ MUSEGLIMMER_TURNS = Turns(f'<|eot|><|start|>tool {TOOL_NAME}<|message|><tool_out
 
 
 def result_ids(tok, results, reasoning: bool, final: bool = False, left=None, turns: Turns = QWEN4_TURNS,
-               think_close: str = "</think>", pictures: list[int] = ()) -> list[int]:
+               think_close: str = "</think>", pictures: list[int] = (), most: int = MAX_BATCHES) -> list[int]:
     """The tokens that follow the model's `</tool_call>`: the end of its turn (closing its thinking first, with the
     dialect's `think_close`, when the call was written inside it), the results as a tool turn, and a new assistant turn
     that thinks; `final` (the call past the batch limit): that turn's thinking is closed, so the reply writes its answer
     instead of calling again. `left`: the batches the reply has left, told to the model after the results (not on that
     final turn, whose result is the limit message). `pictures`: the tokens of those that belong to the results."""
     before = (think_close if reasoning else "") + turns.open
-    return (tok.encode(before, parse_special=True) + tok.encode(packed(results, None if final else left), parse_special=False) + list(pictures)
+    return (tok.encode(before, parse_special=True) + tok.encode(packed(results, None if final else left, most), parse_special=False) + list(pictures)
             + tok.encode(turns.close + turns.answer if final else turns.close, parse_special=True))
 
 
@@ -1033,12 +1034,12 @@ def shown(results) -> list:
     return [row for row in results if row.get("expr") != THINKING_TOOL]
 
 
-def notice(results, left=None) -> str:
+def notice(results, left=None, most: int = MAX_BATCHES) -> str:
     """The reasoning text the client sees for a batch, Markdown that also reads as plain text: a header, then a
     fenced list of the calculator, datetime and regex results (label → value, aligned) and, for each python item, its
     code and its output (or error), for each search of the knowledge sources what it asked and found. `left`: the batches the reply has left, shown in the header."""
     parts, plain = [], []
-    count = "" if left is None else f" · {max(left, 0)}/{MAX_BATCHES} left"
+    count = "" if left is None else f" · {max(left, 0)}/{most} left"
 
     def flush():
         if plain:

@@ -436,7 +436,7 @@ class Tool(Sources):
         self.assertIn("newer date counts", row["note"])
         self.assertTrue(any(p["date"] == "2025-03-01" for p in row["passages"]))
         head, asked, *rows = self.shown.strip().split("\n")
-        self.assertRegex(head, r"^\*\*📚 Knowledge\*\* · \d passages? · \d+ ms · 7/8 left  $")
+        self.assertRegex(head, r"^\*\*📚 Knowledge\*\* · \d passages? · \d+ ms · 15/16 left  $")
         self.assertEqual(asked, "Searched “stop when \"a value\" changes”, “hardware watchpoint” in GDB manual")
         self.assertRegex(rows[0], r"^1\. .+ · GDB manual · 20\d\d-\d\d-\d\d$")
         self.assertRegex(rows[1], r"^   > .{10,160}$")

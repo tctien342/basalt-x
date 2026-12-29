@@ -1006,7 +1006,7 @@ class ClientSkillIntercept(unittest.TestCase):
                     reasoning = "".join(e.text or "" for e in events if e.kind == "reasoning")
                     self.assertIn("Final answer.", text)
                     self.assertIn("1/1 ok", reasoning)
-                    self.assertIn("7/8 left", reasoning)
+                    self.assertIn("15/16 left", reasoning)
                     self.assertEqual(len(engine.requests), 2)
                     second = svc.tok.decode(engine.requests[1][0])
                     self.assertIn("Alpha body.", second)
@@ -1083,7 +1083,7 @@ class ClientSkillIntercept(unittest.TestCase):
                 self.assertIn("Guide body", second)
                 reasoning = "".join(e.text or "" for e in events if e.kind == "reasoning")
                 self.assertIn("2/2 ok", reasoning)
-                self.assertIn("7/8 left", reasoning)
+                self.assertIn("15/16 left", reasoning)
                 self.assertIn("Done.", "".join(e.text or "" for e in events if e.kind == "content"))
 
     def test_call_tool_with_no_alias_skill_passes_through_unchanged(self):

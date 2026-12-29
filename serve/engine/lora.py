@@ -34,6 +34,7 @@ import numpy as np
 
 from serve.engine.errors import AdapterNoRoom
 from serve import expert_modes, thinking_modes, thinking_templates
+from serve.mini_batch import MOST_BATCHES
 from serve.engine.flags import MISSED_Q2, PROMPT_MODES, QUALITY_MODES
 
 FORMAT_VERSION = 1
@@ -109,8 +110,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, thinking_switch, thinking_modes and auto_thinking")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, thinking_switch, thinking_modes, auto_thinking and max_tool_calls")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -123,6 +124,9 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
                 getattr(expert_modes, k)(v)
             except ValueError as e:
                 raise AdapterError(f"aliases.{name}.defaults.{e}") from None
+        elif k == "max_tool_calls":
+            if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= MOST_BATCHES:
+                raise AdapterError(f"aliases.{name}.defaults.max_tool_calls: a whole number from 1 to {MOST_BATCHES}")
         elif k == "missed_q2":
             if not isinstance(v, str) or v not in MISSED_Q2:
                 raise AdapterError(f"aliases.{name}.defaults.missed_q2: one of {', '.join(MISSED_Q2)}")

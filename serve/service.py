@@ -80,6 +80,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             live.thinking = bool(thinking)
         spec = (sampling or {}).get(GRAMMAR_KEY)
         prepared = self.request_ctx.__dict__.pop("prepared", {})
+        most_calls = self.alias_defaults().get("max_tool_calls", mini_batch.MAX_BATCHES)     # of the server's own tools, in one reply
         ran, switcher = prepared.get("thinking_mode"), prepared.get("thinking_switcher")   # the alias's thinking mode, and what lets the model change it (serve/thinking_modes.py)
         if not thinking and self.grammar_engine and (self.dialect.thinks_in_blocks or (
                 (self.dialect.grammar_bans_thinking or (force and self.dialect.closes_message_for_call))
@@ -814,10 +815,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             # assistant turn that thinks, appended to exactly what the engine holds.
                             batches += 1
                             if switcher is not None:
-                                switcher.over = closed_by_server or batches > mini_batch.MAX_BATCHES
+                                switcher.over = closed_by_server or batches > most_calls
                             if mini_call.call is not None:
                                 print(f"[server] mini batch: native {mini_call.call.name} call read as a helper item", flush=True)
-                            if batches > mini_batch.MAX_BATCHES + 1:
+                            if batches > most_calls + 1:
                                 finish = "stop"
                                 break
                             ctx_now = self.request_context()     # the tokens the engine holds: the prompt and this pass's
@@ -825,7 +826,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             results = yield from mini_batch.running(mini_call.text, mini_input, batches,
                                                                     self.mini_sandbox if mini_python else None, mini_notes,
                                                                     (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None,
-                                                                    mini_skills, mini_tools, cancel)
+                                                                    mini_skills, mini_tools, cancel, most_calls)
                             if cancel.is_set():
                                 break
                             reasoning, turns = parser.mini_from == "reasoning", self.dialect.mini_turns
@@ -848,8 +849,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     live.thinking = thinking
                             # past the limit, or after the server closed the thinking: the reply answers now (a new
                             # thinking turn would think again with no budget left)
-                            final = batches == mini_batch.MAX_BATCHES + 1 or closed_by_server or not thinking
-                            left = max(mini_batch.MAX_BATCHES - batches, 0)
+                            final = batches == most_calls + 1 or closed_by_server or not thinking
+                            left = max(most_calls - batches, 0)
                             shown, emb_new = [], None
                             if new := [p for row in results for p in row.get("images", ())]:
                                 try:
@@ -858,7 +859,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     print(f"[server] warning: a closer look failed: {str(exc)[:160]}", flush=True)
                                     results = [{"id": row.get("id"), "error": "the picture could not be shown"} if "images" in row else row for row in results]
                             extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
-                                                          self.dialect.reasoning_close, shown)
+                                                          self.dialect.reasoning_close, shown, most_calls)
                             # the results take room of the context, not of the client's limit; they go in when the
                             # answer's reserve (at least its minimum) still fits behind them
                             held = prompt + seg
@@ -873,7 +874,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if not fits:
                                 results = [{"error": "the results do not fit in the room the context has left"}]
                                 extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
-                                                          self.dialect.reasoning_close)
+                                                          self.dialect.reasoning_close, most=most_calls)
                                 limit = self._limit_in_context(max_new, n, len(held) + len(extra))
                             if limit - n < 1:
                                 break                   # no room to go on: "length"
@@ -887,7 +888,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             parser.reopen_answer() if final else parser.reopen_thinking()
                             if steer is not None:
                                 steer.close() if final else steer.reopened()
-                            if final and batches <= mini_batch.MAX_BATCHES:
+                            if final and batches <= most_calls:
                                 parser.mini_ok = True   # after a server close: a further call in the answer runs, not dropped
                             gap = bool(said)            # answer text came before: what resumes is set apart
                             closed_early = False
@@ -897,7 +898,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if live is not None:
                                 live.state = "answering" if final else "thinking"
                             if thinking and (rows := mini_batch.shown(results)):      # a client that asked for no thinking is shown none
-                                yield "event", Event("reasoning", mini_batch.notice(rows, left))
+                                yield "event", Event("reasoning", mini_batch.notice(rows, left, most_calls))
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0

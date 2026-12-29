@@ -53,7 +53,9 @@ export type MissedQ2 = "off" | "drafts" | "all"
 /** What an alias sets for the requests that say nothing; `thinking_template` may be a list, `thinking_modes` is one, `auto_thinking` an object. */
 export type Defaults = Record<string, number | string | string[] | Auto>
 /** An alias's defaults that the Model tab has a control for. */
-export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "reasoning_effort"]
+export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "reasoning_effort", "max_tool_calls"]
+/** Calls of the server's own tools in one reply (serve/mini_batch.py MAX_BATCHES). */
+export const TOOL_CALLS = 16
 export interface ExpertModeRow { id: string; name: string; about: string; source: string; kept: number; of: number; fewest: number; most: number }
 
 export interface Adapter {
@@ -239,6 +241,7 @@ export type Section = "basics" | "model" | "adapters" | "instructions" | "skills
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
   if (/^(name|display|purpose|about|status)\b/.test(message)) return "basics"
+  if (/^(defaults\.)?max_tool_calls\b/.test(message)) return "tools"
   if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template|thinking_switch|thinking_modes|auto_thinking|reasoning_effort)\b/.test(message)) return "model"
   if (/^(notes|note_space)\b/.test(message)) return "notes"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
@@ -251,11 +254,13 @@ export function sectionOf(message: string): Section {
 
 const FIELDS: Record<Exclude<Section, "other">, readonly string[]> = {
   basics: ["name", "display", "purpose", "about", "status"], model: ["defaults", "looped"], adapters: ["adapters", "weights"],
-  instructions: ["instructions"], skills: ["skills"], knowledge: ["knowledge"], notes: ["notes", "note_space"], tools: ["tools"],
+  instructions: ["instructions"], skills: ["skills"], knowledge: ["knowledge"], notes: ["notes", "note_space"], tools: ["tools", "max_tool_calls"],
 }
 /** The parts of the form that a save would change. */
 export function changedSections(a: Draft, b: Draft, defaults?: Record<string, number>): Set<Section> {
-  const x = draftBody(a, defaults) as Record<string, unknown>, y = draftBody(b, defaults) as Record<string, unknown>
+  // one of the defaults is set among the tools
+  const parts = (d: Draft): Record<string, unknown> => { const body = draftBody(d, defaults) as Record<string, unknown>, { max_tool_calls, ...rest } = (body.defaults ?? {}) as Defaults; return { ...body, defaults: rest, max_tool_calls } }
+  const x = parts(a), y = parts(b)
   return new Set((Object.keys(FIELDS) as (keyof typeof FIELDS)[]).filter((k) => FIELDS[k].some((f) => JSON.stringify(x[f]) !== JSON.stringify(y[f]))))
 }
 

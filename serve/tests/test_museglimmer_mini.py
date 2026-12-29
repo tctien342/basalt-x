@@ -109,7 +109,7 @@ class Parser(unittest.TestCase):
 class Script(MockEngine):
     """One text a pass, then `<|eot|>`; keeps every prompt it was given."""
     def __init__(self, tok, passes):
-        super().__init__(tok, "x", max_context=16384)
+        super().__init__(tok, "x", max_context=65536)
         self.passes, self.prompts = list(passes), []
 
     def generate(self, ids, max_new, sampling, cancel, *a, **kw):
@@ -124,7 +124,7 @@ def reply(passes, tools=None):
     svc = Service(engine, tok, dialect.template(SOURCE), dialect=dialect)
     svc.mini_tools_helper, svc.answer_room = True, 0
     mini = svc.mini_tools_on(None, tools, HIGH)
-    ids, thinking, cap = svc.prepare([{"role": "user", "content": "Compute 6*7."}], tools, dict(HIGH), 4096, mini=mini)
+    ids, thinking, cap = svc.prepare([{"role": "user", "content": "Compute 6*7."}], tools, dict(HIGH), 16384, mini=mini)
     with contextlib.redirect_stdout(io.StringIO()):
         out = list(svc.run(ids, thinking, tools, cap, {}, threading.Event()))
     return engine, [x for kind, x in out if kind == "event"]

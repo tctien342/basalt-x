@@ -140,7 +140,7 @@ class Continuation(unittest.TestCase):
         (a, _), (b, _) = engine.requests[-2], engine.requests[-1]
         self.assertTrue(svc.tok.decode(b[len(a):]).endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
         text = svc.tok.decode(engine.requests[-1][0])
-        self.assertIn("budget: 7 of 8 helper calls left in this reply\n</tool_response>", text)
+        self.assertIn("budget: 15 of 16 helper calls left in this reply\n</tool_response>", text)
         self.assertEqual(joined(evs, "content"), "The answer is 1.")
         self.assertEqual(done["finish"], "stop")
 
