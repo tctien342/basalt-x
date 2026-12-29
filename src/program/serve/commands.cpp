@@ -206,6 +206,9 @@ bool Runtime::pin_ended_slots() {
     return true;
 }
 
+/// The wait between two steps of ModelSession::idle_step.
+static constexpr int kIdleStepMs = 20;
+
 Flow Runtime::dispatch() {
     struct EndRequest {
         Runtime& rt;
@@ -282,6 +285,12 @@ Flow Runtime::dispatch() {
         if (!got && !asleep && expire_idle_conversations()) stats_tick(true);   // after the read: a turn already waiting keeps its KV
         if (!got && !asleep) lora_tick();
         if (!got && !asleep) prefault_during_idle();
+        // what the model still has to finish, before anything below lends a slot or grows the cache; a line ends it
+        while (!asleep && !got && slot_session(0).idle_step()) {
+            const int r = next_idle_line(kIdleStepMs);
+            if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
+            got = r == 1 || try_next_line(line);
+        }
         std::string pe;
         while (!asleep && !got && (parking || park_wait_ms > 0)) {
             const int r = next_idle_line(park_wait_ms > 0 ? park_wait_ms : 1000);

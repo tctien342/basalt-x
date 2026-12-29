@@ -395,6 +395,9 @@ public:
     virtual Result prepare() { return {}; }
     /// Called once on the first session when a request finishes with no slot still decoding.
     virtual void between_requests() {}
+    /// Called on the first session while no request runs and no line waits: a short step of work the model still has to
+    /// finish, never a wait for it. True while more is left: called again a few milliseconds later, unless a line comes.
+    virtual bool idle_step() { return false; }
     /// Once on clean serving shutdown, after any split work has drained.
     virtual void end_serving() {}
     /// The prompt is read: workspaces a part kept with `more` go back.

@@ -1,11 +1,12 @@
 // tests/program/between_requests_test.cpp - what Runtime does between requests (CPU only):
 // dispatch's between_requests() hook fires once no batch slot is active after a solo request or final batch window,
 // and skips while decoding and on QUIT; with the disk tier on, the awake idle loop writes nothing, while a
-// conversation leaving RAM, a SLEEP and the exit still write.
+// conversation leaving RAM, a SLEEP and the exit still write; idle_step runs until the model is done or a line comes.
 #include "state.hpp"
 
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +26,13 @@ struct FakeSession final : basalt::model::ModelSession {
     basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
     void between_requests() override { ++between_calls; }
+    int idle_calls = 0, idle_left = 0;    // steps asked for; steps that still leave work
+    std::function<void()> on_idle_step;
+    bool idle_step() override {
+        ++idle_calls;
+        if (on_idle_step) on_idle_step();
+        return idle_left > 0 && idle_left-- > 0;
+    }
     std::string refill_error;   // why the RAM a deep SLEEP gave back could not be filled again ("": it was)
     int released = 0;
     uint64_t release_host_memory() override { return ++released; }
@@ -164,6 +172,42 @@ void test_pin_of_a_batch_slot() {
     CHECK(rt.pinned.empty());
 }
 
+void test_idle_step() {
+    basalt::program::CommonOptions opts{};
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    rt.bs.resize(1);
+
+    // 1. Quiet: every step is taken, all of them before the park step (which queues the line that ends the wait).
+    rt.sess.idle_left = 3;
+    rt.line_at_park = "BYIELD";
+    CHECK(rt.dispatch() == Flow::next);
+    CHECK(rt.sess.idle_calls == 4 && rt.sess.idle_left == 0 && rt.line_at_park.empty());
+
+    // 2. A line during the second step: no third one, and the park step is not reached.
+    rt.sess.idle_calls = 0;
+    rt.sess.idle_left = 1000;
+    rt.line_at_park = "BYIELD";
+    rt.sess.on_idle_step = [&] {
+        if (rt.sess.idle_calls != 2) return;
+        std::lock_guard<std::mutex> lk(rt.in_mu);
+        rt.in_lines.push_back("GEN 1 1,2");
+    };
+    CHECK(rt.dispatch() == Flow::next);
+    CHECK(rt.sess.idle_calls == 2 && !rt.line_at_park.empty());
+
+    // 3. A line that waits already: no step. Nor while a slot decodes.
+    rt.sess.on_idle_step = nullptr;
+    rt.sess.idle_calls = 0;
+    rt.in_lines.push_back("BYIELD");
+    CHECK(rt.dispatch() == Flow::next && rt.sess.idle_calls == 0);
+    rt.bs[0].active = true;
+    CHECK(rt.dispatch() == Flow::next && rt.sess.idle_calls == 0);
+}
+
 basalt::core::SavedConversation conversation(std::vector<int32_t> ids) {
     basalt::core::SavedConversation s;
     s.live.ids = std::move(ids);
@@ -282,6 +326,7 @@ void test_stop_dispatch() {
 int main() {
     test_between_requests_dispatch();
     test_pin_of_a_batch_slot();
+    test_idle_step();
     test_disk_writes();
     test_stop_dispatch();
     if (g_fail) return 1;
