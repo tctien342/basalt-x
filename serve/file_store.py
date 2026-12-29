@@ -2,6 +2,8 @@
 can guess, and the user gets a signed link that ends after some days. The bucket stays private, and nobody has to reach this server. The two keys are the owner's
 environment variables (serve/tool_env.py); the rest of the settings lies in the file of the tools. The server never deletes what it stored: the bucket's lifecycle does.
 
+With `days` 0 the link never ends: it is not signed, since S3 signs for 7 days at most, so the bucket has to let anybody read a file whose name they know, and should not list its files.
+
 The user's browser opens `public`, the server puts files to `endpoint`; they differ when the storage has another address from outside. A link is signed for the host in it, so a
 proxy between must pass the Host on. Signature: AWS Signature Version 4, path style. Stdlib only."""
 from __future__ import annotations
@@ -22,7 +24,7 @@ from serve.train.store import Invalid
 
 FIELDS = ("endpoint", "public", "bucket", "region", "prefix", "days", "access", "secret")
 MOST = 512 << 20                            # bytes of one file
-DAYS_MAX = 7                                # the longest a signed link may live
+DAYS_MAX = 7                                # the longest a signed link may live; 0: a plain link, which never ends
 SECONDS = 30.0                              # without a byte
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _PREFIX = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+")
@@ -49,8 +51,8 @@ def checked(spec: dict) -> dict:
         wrong["region"] = "such as us-east-1, which MinIO takes, or auto"
     if not isinstance(doc["prefix"], str) or doc["prefix"] and not _PREFIX.fullmatch(doc["prefix"]) or len(doc["prefix"]) > 100:
         wrong["prefix"] = "folders of letters, digits, _ and -, such as basalt/files"
-    if type(doc["days"]) is not int or not 1 <= doc["days"] <= DAYS_MAX:
-        wrong["days"] = f"1 to {DAYS_MAX}"
+    if type(doc["days"]) is not int or not 0 <= doc["days"] <= DAYS_MAX:
+        wrong["days"] = f"1 to {DAYS_MAX}, or 0 for links that never end"
     for k in ("access", "secret"):
         if not isinstance(doc[k], str) or not NAME.fullmatch(doc[k]):
             wrong[k] = "the name of a variable under Environment"
@@ -133,16 +135,25 @@ class FileStore:
             if status != 200 or body != text:
                 why = _failed(status, body)
         except RuntimeError as exc:
-            why = str(exc)
+            status, why = 0, str(exc)
         deleted = True
         try:
             deleted = self._send(doc, "DELETE", path, hashlib.sha256(b"").hexdigest())[0] in (200, 204)
         except RuntimeError:
             deleted = False
-        return {"link": why is None, "why": why, "deleted": deleted}
+        if not doc["days"] and status in (401, 403):
+            raise Invalid({"days": "links that never end need a bucket whose files anybody may read (s3:GetObject), and this one refuses"})
+        return {"link": why is None, "why": why, "deleted": deleted, "listed": not doc["days"] and self._listed(doc)}
+
+    def _listed(self, doc: dict) -> bool:
+        """Whether anybody can list the bucket, and so find every file in it."""
+        try:
+            return self._ask("GET", f"{doc['endpoint']}/{doc['bucket']}?list-type=2&max-keys=1")[0] == 200
+        except RuntimeError:
+            return False
 
     def put(self, name: str, file, size: int) -> tuple[str, int]:
-        """(a link to the file for the user, for how many days)."""
+        """(a link to the file for the user, for how many days; 0: it never ends)."""
         doc = self.kept()
         if doc is None or not self.ready():
             raise ValueError("no file storage is set up")
@@ -160,11 +171,14 @@ class FileStore:
         while part := file.read(1 << 20):
             sha.update(part)
         file.seek(0)
-        status, body = self._send(doc, "PUT", path, sha.hexdigest(), file, size, {"content-type": mimetypes.guess_type(plain)[0] or "application/octet-stream"})
+        saved_as = f"attachment; filename*=UTF-8''{quote(name, safe='')}"
+        status, body = self._send(doc, "PUT", path, sha.hexdigest(), file, size, {"content-type": mimetypes.guess_type(plain)[0] or "application/octet-stream", **({} if doc["days"] else {"content-disposition": saved_as})})
         if status not in (200, 201, 204):
             raise RuntimeError(_failed(status, body))
-        shown = {"response-content-disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"}
-        return path, signed_link(doc["public"] or doc["endpoint"], path, self.value(doc["access"]), self.value(doc["secret"]), doc["region"], doc["days"] * 86400, self._now(), shown)
+        base = doc["public"] or doc["endpoint"]
+        if not doc["days"]:
+            return path, base + path
+        return path, signed_link(base, path, self.value(doc["access"]), self.value(doc["secret"]), doc["region"], doc["days"] * 86400, self._now(), {"response-content-disposition": saved_as})
 
     def _now(self) -> str:
         return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))

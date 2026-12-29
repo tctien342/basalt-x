@@ -272,7 +272,7 @@ def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool
             note = "the server puts the link at the end of your answer: do not write it out again"
             if terminal or agent:
                 row["link"], note = link, f"{note}. To put the file on the user's machine, when you have tools that work there, load the link with them, in quotes, as it is"
-            return {**row, "note": note}, f"{'!' if kind and not terminal else '📎 '}[{re.sub(r'[^\w. -]', '_', name)}]({link}) ({_size(size)}, the link works for {days} day{'s' if days > 1 else ''})"
+            return {**row, "note": note}, f"{'!' if kind and not terminal else '📎 '}[{re.sub(r'[^\w. -]', '_', name)}]({link}) ({_size(size)}, {f'the link works for {days} day' + 's' * (days > 1) if days else 'the link does not end'})"
     if kind and terminal:
         raise ValueError(f"{path}: the user works in a terminal, which shows no picture, and no file storage is set up (Engine, Settings): tell the user what it shows")
     if not fits:
@@ -295,7 +295,7 @@ def _size(n: int) -> str:
 
 
 _BLOCK = re.compile(r"^📄 `(/tmp/[^`\n]+)`[ \t]*\n\s*^(`{3,})[^`\n]*\n(.*?)\n\2[ \t]*$", re.M | re.S)
-_LINK = re.compile(r"(?:📎 |!)\[([^\]\n]+)\]\(https?://[^)\s]+[?&]X-Amz-Signature=[0-9a-f]{64}\)(?: \([^)\n]*\))?")
+_LINK = re.compile(r"(?:📎 |!)\[([^\]\n]+)\]\(https?://[^)\s]+(?:[?&]X-Amz-Signature=[0-9a-f]{64}|/\d{8}/[0-9a-f]{32}/[A-Za-z0-9._-]+)\)(?: \([^)\n]*\))?")
 _DATA_PICTURE = re.compile(r"!\[([^\]\n]*)\]\(data:image/[a-z+]+;base64,([A-Za-z0-9+/=]{64,})\)")
 
 
@@ -341,7 +341,7 @@ def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
             value = _DATA_PICTURE.sub(picture, value)
         if not mine:
             return value
-        if "X-Amz-Signature=" in value:
+        if "](http" in value:
             value = _LINK.sub(link, value)
         if "📄" in value:
             value = _BLOCK.sub(block, value)

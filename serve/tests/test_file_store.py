@@ -37,12 +37,17 @@ class Bucket(http.server.BaseHTTPRequestHandler):
     def handle_one(self):
         srv, at = self.server, urlsplit(self.path)
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.command == "GET" and not at.query.startswith(("X-Amz", "response")):        # nobody signed it
+            if not srv.open or at.query and not srv.lists:
+                return self.say(403, b"<Error><Code>AccessDenied</Code></Error>")
+            return self.say(200, b"" if at.query else srv.held[at.path]) if at.query or at.path in srv.held else self.say(404)
         if self.command == "GET":
             q = {k: v[0] for k, v in parse_qs(at.query).items()}
             more = {k: v for k, v in q.items() if not k.startswith("X-Amz")}
             right = q and file_store.signed_link(f"http://{self.headers['Host']}", unquote(at.path), ACCESS, SECRET, "us-east-1", int(q["X-Amz-Expires"]), q["X-Amz-Date"], more).endswith(self.path)
         else:
-            more = {"content-type": self.headers["Content-Type"]} if self.command == "PUT" else {}
+            more = {k: self.headers[k] for k in ("content-type", "content-disposition") if self.headers[k]} if self.command == "PUT" else {}
+            srv.saved_as = self.headers["Content-Disposition"]
             want = file_store.signed_headers(self.command, self.headers["Host"], at.path, ACCESS, SECRET, "us-east-1", hashlib.sha256(body).hexdigest(), self.headers["x-amz-date"], more)
             right = self.headers["Authorization"] == want["Authorization"]
         if not right:
@@ -75,7 +80,7 @@ class Signatures(unittest.TestCase):
 class Store(unittest.TestCase):
     def setUp(self):
         self.far = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bucket)
-        self.far.held = {}
+        self.far.held, self.far.open, self.far.lists = {}, False, False
         threading.Thread(target=self.far.serve_forever, daemon=True).start()
         self.addCleanup(self.far.server_close)
         self.addCleanup(self.far.shutdown)
@@ -107,7 +112,7 @@ class Store(unittest.TestCase):
         self.assertEqual((code, "NoSuchBucket" in got["error"]["message"]), (502, True))
         self.assertIsNone(api.get(self.svc, "/v1/tools/storage", {})[1]["storage"])
         code, got = self.post(**self.doc)
-        self.assertEqual((code, got["tried"], self.far.held), (200, {"link": True, "why": None, "deleted": True}, {}))
+        self.assertEqual((code, got["tried"], self.far.held), (200, {"link": True, "why": None, "deleted": True, "listed": False}, {}))
         self.assertNotIn(SECRET, json.dumps(got))
         self.assertTrue(Tools(self.path).files.ready())                              # it stays over a restart
         self.assertEqual([u["kind"] for u in api.get(self.svc, "/v1/tools/env", {})[1]["entries"][0]["used_by"]], ["storage"])
@@ -122,7 +127,7 @@ class Store(unittest.TestCase):
         self.assertIsNone(self.post(endpoint=None)[1]["storage"])
 
     def test_what_is_refused(self):
-        for bad in ({"endpoint": "ftp://a"}, {"endpoint": "http://a/path"}, {"endpoint": "http://u:p@a"}, {"endpoint": "http://a\r\nX: 1"}, {"bucket": "A"}, {"bucket": "../x"}, {"days": 8}, {"days": True}, {"prefix": "../a"},
+        for bad in ({"endpoint": "ftp://a"}, {"endpoint": "http://a/path"}, {"endpoint": "http://u:p@a"}, {"endpoint": "http://a\r\nX: 1"}, {"bucket": "A"}, {"bucket": "../x"}, {"days": 8}, {"days": -1}, {"days": False}, {"days": True}, {"prefix": "../a"},
                     {"access": "NOPE"}, {"secret": ""}, {"region": "a b"}, {"extra": 1}, {"public": None}):
             self.assertEqual(self.post(**{**self.doc, **bad})[0], 400, bad)
 
@@ -141,6 +146,24 @@ class Store(unittest.TestCase):
         self.assertEqual(self.held(self.send("long.txt", b"line\n" * 100_000)[1])[1], b"line\n" * 100_000)
         (told,), files = workspace.seen([{"role": "assistant", "content": "Here.\n\n" + text + "\n"}], {})
         self.assertEqual((told["content"], told[workspace.AFTER], files), ("Here.", ["[The user was shown, below your last answer: b\u00e1o c\u00e1o _1_.zip (as a link).]"], {}))
+
+    def test_links_that_never_end(self):
+        """A plain link: the bucket must let anybody read a file, and the owner hears when it lists them too."""
+        doc = {**self.doc, "days": 0}
+        code, got = self.post(**doc)
+        self.assertEqual((code, "GetObject" in got["errors"]["days"], self.far.held, self.tools.files.ready()), (400, True, {}, False))
+        self.far.open = True
+        self.assertEqual(self.post(**doc)[1]["tried"], {"link": True, "why": None, "deleted": True, "listed": False})
+        self.far.lists = True
+        self.assertTrue(self.post("/test")[1]["tried"]["listed"])
+        _, text = self.send("b\u00e1o c\u00e1o.zip", b"PK\0\1")
+        link, body = self.held(text)
+        self.assertEqual((body, "?" in link, self.far.saved_as), (b"PK\0\1", False, "attachment; filename*=UTF-8''b%C3%A1o%20c%C3%A1o.zip"))
+        self.assertTrue(text.endswith("the link does not end)"), text)
+        (told,), _ = workspace.seen([{"role": "assistant", "content": "Here.\n\n" + text + "\n"}], {})
+        self.assertEqual((told["content"], len(told[workspace.AFTER])), ("Here.", 1))
+        plain = "See [the page](https://example.com/20261229/x)."                    # a link of the model's own stays
+        self.assertEqual(workspace.seen([{"role": "assistant", "content": plain}], {})[0][0]["content"], plain)
 
     def test_a_terminal_gets_a_link_for_everything_and_the_model_too(self):
         self.assertIn("```python", self.send("a.py", b"print(1)\n", terminal=True)[1])

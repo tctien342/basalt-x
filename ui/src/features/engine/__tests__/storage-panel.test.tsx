@@ -20,7 +20,7 @@ beforeEach(() => {
     if (body.bucket === "Bad") return say({ error: { message: "x" }, errors: { bucket: "small letters" } }, 400)
     if (body.bucket === "nope") return say({ error: { message: "the storage answered 404: NoSuchBucket" } }, 502)
     storage = body.endpoint === null ? null : { ...(storage ?? {}), ...body, tested: 1, missing: [] }
-    return say({ storage, limits, tried: { link: false, why: "nas.example does not answer", deleted: true } })
+    return say({ storage, limits, tried: { link: false, why: "nas.example does not answer", deleted: true, listed: body.days === 0 } })
   }) as typeof fetch
 })
 afterEach(() => { cleanup(); globalThis.fetch = real })
@@ -38,4 +38,9 @@ test("it is tried, refused at its field, kept, and says when the users' address 
   await screen.findByText(/could not open its link \(nas.example does not answer\)/)
   await screen.findByText(/^Set: files/)
   expect(sent.at(-1).body).toEqual({ endpoint: "http://192.168.1.10:9000", public: "", bucket: "files", region: "us-east-1", prefix: "", days: 7, access: "S3_KEY", secret: "S3_SECRET" })
+  expect(screen.queryByLabelText("Bucket policy")).toBeNull()
+  type("Links work for (days)", "0")
+  expect(screen.getByLabelText("Bucket policy").textContent).toContain("arn:aws:s3:::files/*")
+  await click("Test and save"); await screen.findByText(/Anybody can list this bucket/)
+  expect(sent.at(-1).body.days).toBe(0)
 })
