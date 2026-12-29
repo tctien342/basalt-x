@@ -375,7 +375,7 @@ bool MtpDrafter::chain_on_steps(const SlotDraft& d, int i, int j, int cap, int t
         h_step_[row * 4 + 1] = (int32_t) (cell + 1);
         h_step_[row * 4 + 2] = (int32_t) ((cell + 1) / 4);
         h_step_[row * 4 + 3] = (int32_t) (cell + 1);
-        for (int64_t h = 0; h < NH; ++h) h_pos_[row * NH + h] = rope_word((int32_t) cell + rope_off(), rope_prof());
+        for (int64_t h = 0; h < NH; ++h) h_pos_[row * NH + h] = (int32_t) cell + rope_off();
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
     for (int k = j; k < cap && keep_draft(pr, k - 1, d.cum_th, by_host); ++k) {
@@ -602,7 +602,6 @@ bool MtpDrafter::slot_pass(const SlotDraft* s, int n, const int* orig, const int
             int32_t* ps = stp + 4 * (int64_t) R;
             for (int i = 0; i < n; ++i) {
                 const int32_t off = (size_t) s[i].id < rope_off_.size() ? rope_off_[(size_t) s[i].id] : 0;
-                const int prof = (size_t) s[i].id < rope_prof_.size() ? rope_prof_[(size_t) s[i].id] : 0;
                 for (int t = 0; t < s[i].T; ++t) {
                     const int r = r0[(size_t) i] + t;
                     const int64_t cell = s[i].p + t;
@@ -611,7 +610,7 @@ bool MtpDrafter::slot_pass(const SlotDraft* s, int n, const int* orig, const int
                     stp[r * 4 + 1] = (int32_t) (cell + 1);
                     stp[r * 4 + 2] = (int32_t) ((cell + 1) / 4);
                     stp[r * 4 + 3] = (int32_t) (cell + 1);
-                    for (int64_t h = 0; h < NH; ++h) ps[r * NH + h] = rope_word((int32_t) cell + off, prof);
+                    for (int64_t h = 0; h < NH; ++h) ps[r * NH + h] = (int32_t) cell + off;
                 }
             }
             if (cudaMemcpyAsync(pb_.tok, tk, (size_t) R * 4, cudaMemcpyHostToDevice, cs) != cudaSuccess ||
