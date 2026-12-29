@@ -269,14 +269,13 @@ class Itself(unittest.TestCase):
                 self.assertIn(said, read(engine, svc, 1))
                 self.assertEqual([s["mode"] for s in done["thinking_mode"]["steps"]], ["medium"])
 
-    def test_two_changes_a_message_tool_rounds_included(self):
-        svc, engine = service(ITSELF, ["A.\n" + go("xhigh"), "B.</think>\n\n" + CLIENT, "C.\n" + go("low"), "D.\n" + go("xhigh"), "E.</think>\n\nF."])
+    def test_as_many_changes_as_the_work_needs_tool_rounds_included(self):
+        svc, _ = service(ITSELF, ["A.\n" + go("xhigh"), "B.\n" + go("low"), "C.\n" + go("xhigh"), "D.</think>\n\n" + CLIENT, "E.\n" + go("low"), "F.\n" + go("medium"), "G.</think>\n\nH."])
         evs, _ = reply(svc, self.ONE, tools=[TOOL])
         call = next(e.call for e in evs if e.kind == "tool_call")
         asked = [*self.ONE, assistant("", tool_calls=[{"id": "c", "type": "function", "function": {"name": call.name, "arguments": call.arguments}}]), {"role": "tool", "tool_call_id": "c", "content": "text"}]
         _, done = reply(svc, asked, tools=[TOOL])
-        self.assertEqual([s["mode"] for s in done["thinking_mode"]["steps"]], ["xhigh", "low"])            # it went on in xhigh
-        self.assertIn(f"changed {tm.CHANGES} times for this message already: go on with low", read(engine, svc, len(engine.requests) - 1))
+        self.assertEqual([s["mode"] for s in done["thinking_mode"]["steps"]], ["xhigh", "low", "medium"])            # it went on in xhigh
 
     def test_a_request_that_names_a_mode_wins_and_the_tool_says_so(self):
         svc, engine = service(ITSELF, ["A.\n" + go("xhigh"), "B.</think>\n\nC."])
@@ -291,7 +290,7 @@ class Itself(unittest.TestCase):
         chat = [*self.ONE, assistant("C."), user("second")]
         again, _ = service(ITSELF, notes=notes)                    # the bridge started anew; the client sends no trace of the private call
         ids, prepared = prepare(again, chat)
-        self.assertEqual((prepared["reasoning_effort"], prepared["thinking_switcher"].changes), ("xhigh", 0))
+        self.assertEqual(prepared["reasoning_effort"], "xhigh")
         self.assertIn("second\n\n" + THINKING_TOLD["xhigh"], ids.body)
         self.assertEqual(prepare(again, [*chat, assistant("x"), user("third")])[1]["reasoning_effort"], "xhigh")
         self.assertEqual(prepare(again, chat, {"reasoning_effort": "low"})[1]["reasoning_effort"], "low")

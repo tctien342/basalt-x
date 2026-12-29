@@ -7,7 +7,7 @@
 A request that names no mode, or one the alias has not, runs in the default (`ServicePrompt.thinking_kwargs`). `auto` by
 - "decision": the decision model picks a mode before the reply is read (serve/thinking_pick.py); `start` when it is not sure, late or away;
 - "model": the conversation begins in `start` and the model changes it with the private tool `internal_set_thinking` (Switcher). The mode
-  then stays until the model changes it again. After HINT_AFTER user messages without a change one line reminds it (`hint`).
+  then stays until the model changes it again, as often as the work needs it. After HINT_AFTER user messages without a change one line reminds it (`hint`).
 
 Both tell the model its level the way a change of level in a running chat does (`ServicePrompt._thinking_switch`), so both need
 `defaults.thinking_switch` on. What a conversation has lies in the note store's `notices`, by alias and by the fingerprint of its
@@ -22,7 +22,6 @@ from serve.mini_batch import THINKING_TOOL as TOOL
 MODES = ("off", "minimal", "low", "medium", "high", "xhigh", "max")      # lowest first
 KINDS = ("decision", "model")
 AUTO = "auto"
-CHANGES = 2                 # by the model, for one user message
 HINT_AFTER = 4              # user messages without a change before the model is reminded, and between two reminders
 SWITCH_FIRST = "auto thinking tells the model its level inside a running chat: turn on `thinking_switch` first"
 _OFF_NAMES = ("none", "off")
@@ -64,24 +63,25 @@ class AliasModes(NamedTuple):
 
 # ---- the model changes it itself ----
 
-_USE = {"off": "off: small talk, thanks, a plain yes or no", "minimal": "minimal: a trivial request", "low": "low: a known fact, a short translation, an edit that is spelled out",
+_USE = {"off": "off: small talk, thanks, a plain yes or no", "minimal": "minimal: a trivial request", "low": "low: a known fact, a short translation, an edit that is spelled out, routine steps of a plan that stands",
         "medium": "medium: ordinary work with a few steps", "high": "high: a cause that is unclear, parts that depend on each other",
         "xhigh": "xhigh: a cause that is unclear, parts that depend on each other", "max": "max: only a hard problem that xhigh did not settle"}
 
 
 def guide(levels, start: str) -> str:
     """What stands in the fixed part of the prompt about the tool: the same for every request of the alias."""
-    begin = "Thinking is off when a conversation begins: when a request needs it, call this before the first word of your answer, also without thinking. " if start == "off" else ""
-    return (f'{TOOL} (level: {", ".join(levels)}): sets how much you think from here on; it stays until you change it. A conversation begins with {start}. {begin}'
-            f'{"; ".join(_USE[level] for level in levels)}. Change it as soon as you see that the present request needs clearly more or clearly less, also down again after '
-            f'a hard one; otherwise leave it, most messages need no change. At most {CHANGES} changes for one user message. Never mention it to the user. ')
+    off = "While thinking is off and a request needs it, call this before the first word of your answer, also without thinking. " if "off" in levels else ""
+    return (f'{TOOL} (level: {", ".join(levels)}): sets how much you think from here on; it stays until you change it. A conversation begins with {start}. '
+            f'{"; ".join(_USE[level] for level in levels)}. Change it as soon as the work ahead needs clearly more or clearly less, as often as that happens, also in the middle '
+            f'of a long task between two tool calls: up when something fails for a reason you do not see, down again once the hard part is done. Otherwise leave it. '
+            f'{off}Never mention it to the user. ')
 
 
 class Switcher:
-    """The tool of one reply. `keep(mode, changes)` stores a change for the conversation."""
+    """The tool of one reply. `keep(mode)` stores a change for the conversation."""
 
-    def __init__(self, levels, mode: str, changes: int = 0, fixed: bool = False, keep=lambda mode, changes: None):
-        self.levels, self.mode, self.changes, self.fixed, self.keep = tuple(levels), mode, changes, fixed, keep
+    def __init__(self, levels, mode: str, fixed: bool = False, keep=lambda mode: None):
+        self.levels, self.mode, self.fixed, self.keep = tuple(levels), mode, fixed, keep
         self.over = False                       # the server closed this reply's thinking: it only answers now
         self.moved: str | None = None           # the mode before a change that the reply has not followed yet
         self.lock = threading.Lock()            # two items of one batch
@@ -100,11 +100,9 @@ class Switcher:
                 raise ValueError(f"level must be one of {', '.join(self.levels)}; it stays {self.mode}")
             if level == self.mode:
                 return {"value": f"it is {level} already"}
-            if self.changes >= CHANGES:
-                raise ValueError(f"changed {CHANGES} times for this message already: go on with {self.mode}")
-            self.keep(level, self.changes + 1)
+            self.keep(level)
             self.moved = self.moved or self.mode
-            self.mode, self.changes = level, self.changes + 1
+            self.mode = level
             return {"value": f"it is {level} from here on"}
 
     def take(self) -> str | None:
@@ -118,15 +116,14 @@ class Kept(NamedTuple):
     """What a conversation has where a request goes on from."""
     mode: str | None            # None: never changed
     at: int                     # the message whose reply changed it last, -1 for none
-    changes: int                # made for the present user message so far
 
 
 def _rows(kind: str, alias: str, keys) -> list[str]:
     return [f"thinking-{kind}:{alias}:{k}" for k in keys]
 
 
-def recall(store, alias: str, keys, asked_at: int) -> Kept:
-    """The last change before the end of `keys`; `asked_at`: the place of the present user message. A change that an earlier reply to these very messages made is
+def recall(store, alias: str, keys) -> Kept:
+    """The last change before the end of `keys`. A change that an earlier reply to these very messages made is
     forgotten: the reply is written anew from where the conversation stood."""
     names = _rows("mode", alias, keys)
     rows = store.notices(names)
@@ -134,13 +131,12 @@ def recall(store, alias: str, keys, asked_at: int) -> Kept:
         store.notice_put(names[-1], 0, "")
     at = next((i for i in range(len(names) - 2, -1, -1) if rows.get(names[i], (0, ""))[1]), -1)
     if at < 0:
-        return Kept(None, -1, 0)
-    changes, mode = rows[names[at]]
-    return Kept(mode, at, changes if at >= asked_at else 0)
+        return Kept(None, -1)
+    return Kept(rows[names[at]][1], at)
 
 
-def keep(store, alias: str, key: str, mode: str, changes: int) -> None:
-    store.notice_put(_rows("mode", alias, [key])[0], changes, mode)
+def keep(store, alias: str, key: str, mode: str) -> None:
+    store.notice_put(_rows("mode", alias, [key])[0], 0, mode)
 
 
 def hints(store, alias: str, keys, users: list[int], mode: str | None, since: int = -1) -> dict[int, str]:

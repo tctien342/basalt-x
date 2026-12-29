@@ -381,13 +381,13 @@ class ServicePrompt:
         keys, alias = conversation_keys(messages), self.request_model
         users = [i for i, m in enumerate(messages) if m.get("role") == "user" and not m.get("late_system") and thinking_pick.words(m)]
         try:
-            kept = thinking_modes.recall(self.notes, alias, keys, users[-1] if users else 0)
+            kept = thinking_modes.recall(self.notes, alias, keys)
             mode = kept.mode if kept.mode in modes.levels else mode
             hints = thinking_modes.hints(self.notes, alias, keys, users, mode if mini else None, kept.at)
         except (sqlite3.Error, IndexError) as exc:
             print(f"[server] thinking mode: not found again: {str(exc)[:160]}", flush=True)
             return _Mode(kwargs, thinking_modes.Ran(mode, asked, by, "error"), auto=True)
-        switcher = thinking_modes.Switcher(modes.levels, mode, kept.changes, keep=lambda to, n: thinking_modes.keep(self.notes, alias, keys[-1], to, n)) if mini else None
+        switcher = thinking_modes.Switcher(modes.levels, mode, keep=lambda to: thinking_modes.keep(self.notes, alias, keys[-1], to)) if mini else None
         return _Mode({**self._unasked(kwargs), **effort_kwargs(mode)}, thinking_modes.Ran(mode, asked, by, None if mini else "no_tool"), switcher, auto=True, hints=hints)
 
     def thinks_unasked(self) -> bool:
