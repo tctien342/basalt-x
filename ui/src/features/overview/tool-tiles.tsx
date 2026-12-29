@@ -1,4 +1,4 @@
-/** Behind a slot that waits for a tool: small squares that change places, as on its tile on the floor of the 3D picture. */
+/** Behind a slot that waits for a tool: small squares that change places, as the small cubes do in its sandbox in the 3D picture. */
 import type { CSSProperties } from "react"
 import { cn } from "cn"
 

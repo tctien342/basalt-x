@@ -13,6 +13,7 @@ from serve import mini_batch, scratch, tool_prompt, workspace
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.models.qwen import Qwen
 from serve.sandbox import NetSandbox, Sandbox
+from serve.magic_call import Runs
 from serve.system_tools import Tools
 from serve.tool_calls import Event, ToolCall
 from serve.tests.test_magic_call import Client, service
@@ -110,6 +111,10 @@ class Files(Base):
         self.assertEqual(workspace.seen(plain, {})[0], plain)
         self.assertEqual(files, {"/tmp/page.html": PAGE.encode(), "/tmp/a _b_.png": PNG})
         changed = {**answer, "content": page.replace("hi", "my own")}
+        kept = str(Path(self.root) / "k.sqlite")
+        for key in given:
+            workspace.Given(Runs(kept))[key] = None
+        self.assertEqual(workspace.seen([answer], workspace.Given(Runs(kept)))[0][0], got)       # the server started again
         self.assertEqual(workspace.seen([changed], given), ([changed], {}))                      # the user changed it: the model reads it
         self.assertEqual(workspace.seen([{"role": "user", "content": page}], given)[0][0]["content"], page)
         self.assertNotIn("base64", str(workspace.seen([{"role": "user", "content": [{"type": "text", "text": "ASSISTANT: " + picture}]}], {})[0]))
@@ -130,7 +135,7 @@ class Files(Base):
 
 class Prompt(unittest.TestCase):
     def test_off_until_it_is_switched_on_and_the_network_apart(self):
-        tools = Tools(scratch=object(), net=mock.Mock(problem=lambda: None))
+        tools = Tools(scratch=mock.Mock(), net=mock.Mock(problem=lambda: None))
         said = lambda **on: tool_prompt.helper(tools.chosen({"tools": on}, object()), True, False)
         self.assertNotIn(workspace.BASH, json.dumps(said()))
         self.assertNotIn(workspace.BASH, json.dumps(said(workspace_net=True)))

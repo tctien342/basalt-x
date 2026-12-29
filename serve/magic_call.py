@@ -177,6 +177,18 @@ class Runs:
             print(f"[server] warning: {NAME}: a run cannot be read ({exc})", flush=True)
             return None
 
+    def some(self, idents: list[str]) -> dict[str, dict]:
+        """Those of them that are kept, in one reading."""
+        out = {}
+        try:
+            with self._db() as db:
+                for i in range(0, len(idents), 500):
+                    part = idents[i:i + 500]
+                    out.update((ident, json.loads(zlib.decompress(doc))) for ident, doc in db.execute(f"SELECT id, doc FROM runs WHERE id IN ({','.join('?' * len(part))})", part))
+        except (sqlite3.Error, zlib.error, ValueError) as exc:
+            print(f"[server] warning: {NAME}: kept words cannot be read ({exc})", flush=True)
+        return out
+
     def put(self, run: dict) -> None:
         now = self.clock()
         if "row" in run:                                    # over: only what the prompt needs is kept

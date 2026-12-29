@@ -232,7 +232,9 @@ class Tools:
         self.sees = lambda: False                             # whether the model takes pictures
         self.scripts = magic_call.Runs(path.removesuffix(".tools.sqlite") + ".scripts.sqlite" if path else None)
         self.calls = magic_call.Runs(path.removesuffix(".tools.sqlite") + ".calls.sqlite" if path else None, most=private_calls.KEPT)
-        self.jobs = tool_jobs.Board()
+        self.jobs = tool_jobs.Board(self.calls)
+        if scratch is not None:
+            scratch.given = workspace.Given(self.calls)
         self.jails: dict[tuple, object] = {}          # (the server's jail, memory, cpus) -> it with these limits
         if path and os.path.exists(path):
             try:

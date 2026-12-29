@@ -1,4 +1,5 @@
 /** The shaders of the 3D picture (scene.ts). Colours leave them premultiplied: on the dark page light adds up, on the light one it covers. */
+import { LONG } from "./benches"
 import { SHIELD } from "./shield"
 import { GLOW, JUMP, SHAPES } from "./arcs"
 import { SHELL } from "./shell"
@@ -172,48 +173,51 @@ void main() {
 export const LINE_FS = `${HEAD} in float va; out vec4 o; uniform vec3 uColor; uniform float uAlpha, uLight;
 void main() { o = vec4(uColor, uLight) * va * uAlpha; }`
 
-/**
- * A sandbox: a large tile of the floor, on which small squares (`CELL_VS`) lie. While it works a light goes round its edge and a soft light stands over it (`uRise` 1: that light, a
- * sheet that faces the eye).
- */
-export const BENCH_VS = `${COMMON}
-layout(location=0) in vec2 q; layout(location=1) in vec4 at; layout(location=2) in vec4 hue; layout(location=3) in float flash;   // at: x, z, there, work; hue: colour, its own number
-uniform float uFloor, uRise; out vec2 vq; flat out vec4 vh; flat out vec3 vw;
+/** A sandbox (benches.ts): a cube of glass, and the small ones in it. */
+export const CUBE_VS = `${COMMON}
+layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec4 at; layout(location=3) in vec4 look; layout(location=4) in float work;   // at: middle, half its edge; look: colour, light
+uniform float uWall;   // 0: small cubes, 1: the walls of a large one that are behind them, 2: those before them
+out vec3 vl, vn, vw; flat out vec3 vk; flat out vec4 vc; flat out float vg;
 void main() {
-  vec3 p = uRise < .5 ? vec3(at.x + q.x * .93, uFloor + .02 + .16 * at.w, at.y + q.y * .93)
-    : vec3(at.x, uFloor + .18, at.y) + uRight * q.x * .8 + vec3(0., (q.y * .5 + .5) * 2.6, 0.);
-  vec3 v = view(p); vq = q; vh = hue; vw = vec3(at.zw, flash);
-  gl_Position = v.z > .5 && at.z > .005 && (uRise < .5 || at.w > .01) ? clip(screen(v), v.z) : OUT;
+  vec3 w = at.xyz + corner * at.w, v = view(w); float faces = dot(normal, uEye - w);
+  if (v.z < 1. || look.a < .005 || (abs(uWall - 1.) < .5 ? faces > 0. : faces < 0.)) { gl_Position = OUT; return; }
+  gl_Position = clip(screen(v), v.z); vl = corner; vn = vk = normal; vw = w; vc = look; vg = work;
 }`
-export const BENCH_FS = `${HEAD} in vec2 vq; flat in vec4 vh; flat in vec3 vw; out vec4 o; uniform float uTime, uRise, uLight, uLive;
-float luck(float n) { return fract(sin(n * 91.7 + vh.w * 311.3) * 43758.5453); }
+export const CUBE_FS = `${HEAD} in vec3 vl, vn, vw; flat in vec3 vk; flat in vec4 vc; flat in float vg; out vec4 o; uniform float uLight, uWall, uLive; uniform vec3 uEye;
 void main() {
-  float a;
-  if (uRise > .5) { float up = vq.y * .5 + .5; a = .16 * vw.y * (1. - up) * (1. - up) * max(0., 1. - vq.x * vq.x) * (.8 + .2 * sin(uTime * 5. + vh.w * 40.)); }
-  else {
-    vec2 d = abs(vq), w = fwidth(vq); float edge = max(d.x, d.y), wide = max(w.x, w.y);
-    float rim = smoothstep(1. - .035 - 1.5 * wide, 1. - .035, edge), corner = step(.72, min(d.x, d.y));
-    // the light that goes round the edge: the way along it, 0..1
-    float way = (d.x > d.y ? (vq.x > 0. ? 1. + vq.y : 5. - vq.y) : (vq.y > 0. ? 3. - vq.x : 7. + vq.x)) / 8., run = fract(way - uTime * .34 - vh.w);
-    a = rim * (.28 + .3 * corner + vw.y * (.12 + 1.1 * pow(run, 7.)));
-    a += (.045 + .08 * vw.y + .25 * vw.z) * (1. - rim);
+  vec3 q = abs(vl) * (1. - abs(vk)), n = vn, e = normalize(uEye - vw); float m = max(q.x, max(q.y, q.z)), aa = fwidth(m), lit = max(dot(n, normalize(vec3(-.35, .85, .5))), 0.), a; vec3 c;
+  if (uWall < .5) {
+    float edge = smoothstep(.72 - aa, .8 + aa, m);
+    c = uLight > .5 ? mix(vec3(1.), vc.rgb, .55 + .45 * vc.a) * (.72 + .3 * lit) : vc.rgb * (.38 + .6 * lit + .5 * edge) + vec3(.3) * vc.a * vg * (lit + .5 * edge); a = .3 + .68 * vc.a;
+  } else {
+    // thin glass: hardly anything but its edges, brighter at the corners, and a sheen on the walls that look up
+    float wide = uWall > 1.5 ? .035 : .025, edge = smoothstep(1. - wide - 1.5 * aa, 1. - wide, m), corner = smoothstep(.55, 1., min(max(q.x, q.y), max(max(q.y, q.z), min(q.x, q.z))) * min(1., (q.x + q.y + q.z) * .5));
+    float r = 1. - abs(dot(n, e)); r *= r * r;
+    a = uWall > 1.5 ? edge * (.5 + .3 * corner + .2 * vg) + (1. - edge) * (.05 + .16 * r + .05 * lit + .05 * vg) : edge * .3 + (1. - edge) * (.07 + .07 * vg);
+    c = mix(vc.rgb, vec3(1.), edge * .3 * vg * (1. - uLight));
   }
-  a *= vw.x * uLive; o = vec4(vh.rgb * a, a * uLight);
+  a *= (uWall < .5 ? min(1., vc.a * 1.6) : vc.a) * uLive; o = vec4(c * a, a);
 }`
 
-/** A small square of such a tile. Two that change places pass each other, one of them lifted. */
-export const CELL_VS = `${COMMON}
-layout(location=0) in vec2 q; layout(location=1) in vec4 at; layout(location=2) in vec3 hue;   // at: x, z, lift, light
-uniform float uFloor; out vec2 vq; flat out vec4 vc;
+/** The wind between a sandbox at work and the experts: a strand in a bow that turns about its way (`gustAt` in benches.ts). */
+export const GUST_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 from; layout(location=2) in vec4 to; layout(location=3) in vec4 look;   // from: its own number; to: how far its head is; look: colour, breadth
+uniform float uWidth, uTime; out vec2 vq; out vec4 vc;
+vec3 way(float u) {
+  vec3 d = to.xyz - from.xyz; float far = max(length(d), .001), flat_ = max(length(d.xz), .001), g = from.w * 6.283, bow = sin(3.14159 * u), turn = u * 8. + g * 3. - uTime * 1.4;
+  vec3 s = vec3(-d.z, 0., d.x) / flat_, t = cross(d, s) / far;
+  return from.xyz + d * u + s * bow * (cos(g) * .16 * far + cos(turn) * .16) + t * bow * (sin(g) * .16 * far + sin(turn) * .16);
+}
 void main() {
-  vec3 v = view(vec3(at.x + q.x * .17, uFloor + .03 + at.z, at.y + q.y * .17)); vq = q; vc = vec4(hue, at.w);
-  gl_Position = v.z > .5 && at.w > .005 ? clip(screen(v), v.z) : OUT;
+  float u = clamp(to.w - ${f(LONG)} * (1. - q.y), 0., 1.), u2 = u < .99 ? u + .01 : u - .01;
+  vec3 v = view(way(u)), v2 = view(way(u2)); vec2 p = screen(v), d = (screen(v2) - p) * (u < .99 ? 1. : -1.); d /= max(length(d), .001);
+  gl_Position = v.z > 2. ? clip(p + vec2(-d.y, d.x) * q.x * uWidth * look.w * clamp(uFocal / v.z / 34., .7, 2.4) * 3., v.z) : OUT;
+  vq = q; vc = vec4(look.rgb, (.55 + .45 * fract(from.w * 3.3)) * smoothstep(0., .05, u) * (1. - .6 * smoothstep(.93, 1., u)) * (1. - smoothstep(1., ${f(1 + LONG)}, to.w)));
 }`
-export const CELL_FS = `${HEAD} in vec2 vq; flat in vec4 vc; out vec4 o; uniform float uLight, uLive;
+export const GUST_FS = `${HEAD} in vec2 vq; in vec4 vc; out vec4 o; uniform float uLight, uLive;
 void main() {
-  vec2 d = abs(vq); float edge = max(d.x, d.y), w = max(fwidth(vq.x), fwidth(vq.y)), rim = smoothstep(.8 - w, .8, edge);
-  float a = (.62 + .38 * rim) * (1. - smoothstep(1. - w, 1., edge)) * vc.a * uLive;
-  o = vec4(mix(vc.rgb, vec3(1.), .22 * vc.a * vc.a * (1. - uLight)) * a, a * uLight);
+  float x = vq.x * vq.x, t = vq.y, core = exp(-x * 40.), a = (core + exp(-x * 6.) * .4 * (1. - uLight * .5)) * smoothstep(0., .6, t) * (1. - smoothstep(.85, 1., t)) * vc.a * uLive;
+  o = vec4(mix(vc.rgb, vec3(1.), core * .3 * (1. - uLight)) * a, a * uLight);
 }`
 
 /** A lookup in the n-gram table: a beam from its plate straight into a block. It is there at once and goes out. */

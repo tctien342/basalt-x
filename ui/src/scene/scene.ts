@@ -13,7 +13,8 @@
  * Around the blocks turns a thin shell of small tiles, the 2-bit copies of experts: as much of it stands as their memory is part of all experts, and what holds a copy has the
  * colour of RAM. While copies are used, waves leave it: a ripple runs over the skin, a soft front crosses the gap and lights the blocks of its layer. How much is used is
  * measured; the layers are derived (`copyLayers`), and the place on the ring is made up. Without use it only turns.
- * Tiles of the floor are sandboxes (`benches.ts`): one for each conversation whose tools the engine ran in the last five minutes, in the colour of its slot. While a tool runs, the small squares on it change places.
+ * The cubes of glass around the engine are sandboxes (`benches.ts`): one for each conversation whose tools the engine ran in the last five minutes, in the colour of its slot. While a tool runs, the small
+ * cubes in it slide from cell to cell, and wind goes to and fro between it and the experts near to it.
  * While search vectors are made and nobody asks (`vectors.ts`), rays of light shoot through all layers in volleys of eight. The blocks they go through light up in the layers that are computed for a vector. At the ring behind
  * the last layer a ray bursts into motes, which float there and go out. A request ends it at once.
  * What is throttled burns (`embers.ts`): the blocks of a card or of the RAM glow red like coal and embers rise from them, and with a hot SSD the bowl is red.
@@ -32,10 +33,10 @@
  *   which ripples. A learnt name flashes and its plate stays lit; one that opens again goes out. A finished round is a high ripple.
  *   Beside a running engine the wind of the slots and their lookups go on in the same picture.
  */
-import { BENCH_FS, BENCH_VS, BLUR_FS, CELL_FS, CELL_VS, COIL_FS, COIL_VS, DART_FS, DART_VS, EMBER_FS, EMBER_VS, SHIELD_FS, SHIELD_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, MOTE_FS, MOTE_VS, RAY_FS, RAY_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, ZAP_FS, ZAP_VS, blockFs, blockVs } from "./glsl"
+import { BLUR_FS, COIL_FS, COIL_VS, CUBE_FS, CUBE_VS, GUST_FS, GUST_VS, DART_FS, DART_VS, EMBER_FS, EMBER_VS, SHIELD_FS, SHIELD_VS, FRONT_FS, FRONT_VS, FULL_VS, HAZE_FS, BOLT_FS, BOLT_VS, LINE_FS, LINE_VS, MOTE_FS, MOTE_VS, RAY_FS, RAY_VS, SHELL_FS, SHELL_VS, SLOTS, VEIL_FS, WIND_FS, WIND_VS, ZAP_FS, ZAP_VS, blockFs, blockVs } from "./glsl"
 import { BOWL, blocks, LATE, LAYERS, LENGTH, heldPlates, lookups, pass, plates, seats, SIDE, spread, waves, type Training, type V3 } from "./training"
 import { arcs, GLOW, JUMP } from "./arcs"
-import { BENCH, CELL, createBenches, FLOOR, type Bench } from "./benches"
+import { AWAY, createBenches, CUBE, FLOOR, GUST, STAND, type Bench } from "./benches"
 import { createDarts, DART, DARTS, type Indexed } from "./vectors"
 import { coal, createEmbers, deep, EMBER, levels } from "./embers"
 import { createShield, opening, SHIELD } from "./shield"
@@ -82,7 +83,7 @@ const ZAPS = 192, OWN_K = 10, WIDE_FROM = 2 / 3   // jumps of the lightning; how
 const BOLTS = 64, BOLT = 10, PLATES = plates().length
 const COIL = 240   // pieces of a coil
 /** How the camera stands: turned, tilted, how near, and the height it looks at. */
-const VIEWS = { engine: [-0.62, 0.36, 0.86, -1.25], lora: [-0.5, 0.3, 1.08, 0] } as const
+const VIEWS = { engine: STAND, lora: [-0.5, 0.3, 1.08, 0] } as const
 
 /** Four corners a face: corner, normal. `FACES` makes two triangles of them. */
 function cube(): Float32Array {
@@ -146,7 +147,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     return !bad
   }
   const working = program(blockVs(false), blockFs(false)), moody = program(blockVs(true), blockFs(true)), wind = program(WIND_VS, WIND_FS), line = program(LINE_VS, LINE_FS), coil = program(COIL_VS, COIL_FS), bolt = program(BOLT_VS, BOLT_FS), zap = program(ZAP_VS, ZAP_FS), skin = program(SHELL_VS, SHELL_FS), gap = program(FRONT_VS, FRONT_FS), dart = program(DART_VS, DART_FS), mote = program(MOTE_VS, MOTE_FS), ember = program(EMBER_VS, EMBER_FS)
-  const guard = program(SHIELD_VS, SHIELD_FS), tile = program(BENCH_VS, BENCH_FS), cell = program(CELL_VS, CELL_FS), ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS), veil = program(FULL_VS, VEIL_FS)
+  const guard = program(SHIELD_VS, SHIELD_FS), glass = program(CUBE_VS, CUBE_FS), gust = program(GUST_VS, GUST_FS), ray = program(RAY_VS, RAY_FS), blur = program(FULL_VS, BLUR_FS), haze = program(FULL_VS, HAZE_FS), veil = program(FULL_VS, VEIL_FS)
   const buffer = (data?: Float32Array) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b }
   const attr = (b: WebGLBuffer | null, loc: number, size: number, each: number, stride = 0, offset = 0) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset); gl.vertexAttribDivisor(loc, each) }
   const vao = (fill: () => void) => { const v = gl.createVertexArray(); gl.bindVertexArray(v); fill(); return v }
@@ -201,10 +202,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const fever = [0, 0, 0, 0], embers = createEmbers(random, still), emberAt = buffer()
   const emberVao = vao(() => { attr(square, 0, 2, 0); attr(emberAt, 1, 4, 1, EMBER * 4); attr(emberAt, 2, 1, 1, EMBER * 4, 16) })
 
-  // the sandboxes on the floor
-  const benches = createBenches(still, random), benchAt = buffer(), cellAt = buffer()
-  const benchVao = vao(() => { attr(square, 0, 2, 0); attr(benchAt, 1, 4, 1, BENCH * 4); attr(benchAt, 2, 4, 1, BENCH * 4, 16); attr(benchAt, 3, 1, 1, BENCH * 4, 32) })
-  const cellVao = vao(() => { attr(square, 0, 2, 0); attr(cellAt, 1, 4, 1, CELL * 4); attr(cellAt, 2, 3, 1, CELL * 4, 16) })
+  // the sandboxes around the engine, and their wind
+  const benches = createBenches(still, random), cubeAt = buffer(), gustAt = buffer()
+  const cubeVao = vao(() => { faces(); attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(cubeAt, 2, 4, 1, CUBE * 4); attr(cubeAt, 3, 4, 1, CUBE * 4, 16); attr(cubeAt, 4, 1, 1, CUBE * 4, 32) })
+  const gustVao = vao(() => { attr(ribbon, 0, 2, 0); attr(gustAt, 1, 4, 1, GUST * 4); attr(gustAt, 2, 4, 1, GUST * 4, 16); attr(gustAt, 3, 4, 1, GUST * 4, 32) })
   // the device guard: its wall, and what strikes it
   const shield = createShield(still), struck = new Float32Array(SHIELD.hits * 4), shieldVao = vao(() => attr(square, 0, 2, 0))
 
@@ -442,7 +443,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     // the camera sways around the slabs; their size follows the free area
     const view = VIEWS[data.training?.kind === "lora" ? "lora" : "engine"]
     stand = stand.map((v, i) => v + (view[i] - v) * slow)
-    const y = stand[0] + yaw + (still ? 0 : Math.sin(now / 9000) * 0.1), tilt = stand[1] + pitch + (still ? 0 : Math.sin(now / 13000) * 0.03), D = 20
+    const y = stand[0] + yaw + (still ? 0 : Math.sin(now / 9000) * 0.1), tilt = stand[1] + pitch + (still ? 0 : Math.sin(now / 13000) * 0.03), D = AWAY
     const eye: V3 = [Math.sin(y) * Math.cos(tilt) * D, Math.sin(tilt) * D + stand[3], Math.cos(y) * Math.cos(tilt) * D]
     const fwd: V3 = [-eye[0] / D, -(eye[1] - stand[3]) / D, -eye[2] / D], right: V3 = [Math.cos(y), 0, -Math.sin(y)]
     const up: V3 = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]]
@@ -485,7 +486,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const burning = data.live ? data.hot : null
     for (const [n, to] of [...levels(burning), burning?.table ?? 0].entries()) fever[n] += (to - fever[n]) * slow
     embers.step(dt, data.tier, fever.slice(0, 3))
-    benches.step(dt, data.live ? data.benches ?? [] : [], hues, colours["fg-2"] ?? colours.fg, dim)
+    benches.step(dt, data.live ? data.benches ?? [] : [], hues, colours["fg-2"] ?? colours.fg, dim, at, (b, hue) => state.set([...hue.map((v) => v + (1 - v) * 0.25), 1.2], (count - 1 - b) * 4))
     shield.step(dt, data.live && !data.asleep ? data.guard ?? 0 : 0)
     choose(dt)
     look(dt, p)
@@ -600,6 +601,22 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.uniform1f(guard.u("uShow"), shield.show); gl.uniform1f(guard.u("uTime"), still ? 0 : time); gl.uniform3fv(guard.u("uWarn"), colours.warn); gl.uniform4fv(guard.u("uHit"), struck)
       gl.bindVertexArray(shieldVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     }
+    /** The sandboxes that stand farther away than the middle of the engine, or the others: the walls behind, what is in them, the walls before it. */
+    const drawBenches = (behind: boolean) => {
+      const depth = (p: V3 | readonly number[]) => p[0] * fwd[0] + (p[1] - stand[3]) * fwd[1] + p[2] * fwd[2], some = (p: readonly number[]) => depth(p) > 0 === behind, all = benches.large(some)
+      if (!all.length || coiled > 0.5) return
+      bind(glass); gl.uniform1f(glass.u("uLive"), live); gl.bindVertexArray(cubeVao); gl.bindBuffer(gl.ARRAY_BUFFER, cubeAt)
+      for (const wall of [1, 0, 2]) {
+        const now = wall ? all : benches.small(some, depth)
+        gl.uniform1f(glass.u("uWall"), wall); gl.bufferData(gl.ARRAY_BUFFER, now, gl.DYNAMIC_DRAW); gl.drawElementsInstanced(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0, now.length / CUBE)
+      }
+    }
+    const drawGusts = () => {
+      const all = benches.wind()
+      if (!all.length || coiled > 0.5) return
+      bind(gust); gl.uniform1f(gust.u("uWidth"), light ? 1.7 : 2); gl.uniform1f(gust.u("uTime"), still ? 0 : time); gl.uniform1f(gust.u("uLive"), live)
+      gl.bindBuffer(gl.ARRAY_BUFFER, gustAt); gl.bufferData(gl.ARRAY_BUFFER, all, gl.DYNAMIC_DRAW); gl.bindVertexArray(gustVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, all.length / GUST)
+    }
     // the ring's end of the pipe is behind the blocks, or before them once the picture is turned
     const beyond = fwd[0] > 0
 
@@ -620,7 +637,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)   // also at rest: a resize leaves the last sheet bound
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1); gl.clear(gl.COLOR_BUFFER_BIT)
-    cover(); if (coiled < 0.8) drawBlocks(true)
+    cover(); drawBenches(true); if (coiled < 0.8) drawBlocks(true)
     glow(); drawShield(beyond ? 1 : -1); drawRays(); drawShell(false); if (beyond) drawDarts("motes")
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
     glow(); drawShell(true); drawDarts("rays"); if (!beyond) drawDarts("motes")
@@ -651,17 +668,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) + Math.max(mouth[i], shield.show) * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
       gl.drawArrays(gl.LINES, lineData.rings + i * ring, ring)
     } }
-    const drawBenches = () => {
-      const all = benches.tiles()
-      if (!all.length || coiled > 0.5) return
-      bind(tile); gl.uniform1f(tile.u("uFloor"), FLOOR); gl.uniform1f(tile.u("uTime"), still ? 0.6 : time % 1000); gl.uniform1f(tile.u("uLive"), live)
-      gl.bindBuffer(gl.ARRAY_BUFFER, benchAt); gl.bufferData(gl.ARRAY_BUFFER, all, gl.DYNAMIC_DRAW); gl.bindVertexArray(benchVao)
-      for (const rise of benches.working ? [0, 1] : [0]) { gl.uniform1f(tile.u("uRise"), rise); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, all.length / BENCH) }
-      const small = benches.squares()
-      bind(cell); gl.uniform1f(cell.u("uFloor"), FLOOR); gl.uniform1f(cell.u("uLive"), live)
-      gl.bindBuffer(gl.ARRAY_BUFFER, cellAt); gl.bufferData(gl.ARRAY_BUFFER, small, gl.DYNAMIC_DRAW); gl.bindVertexArray(cellVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, small.length / CELL)
-    }
-    glow(); drawBenches()
+    cover(); drawBenches(false); glow(); drawGusts()
     drawRings()
     let many = 0
     for (let k = 0; k < SLOTS * STRANDS; k++) {
@@ -689,7 +696,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     if (spot === "table" || (spot === "training" && pack)) drawBlocks(true)
     glow()
     if (spot === "heat") drawEmbers()
-    if (spot === "benches") drawBenches()
+    if (spot === "benches") { cover(); drawBenches(true); drawBenches(false); glow(); drawGusts() }
     if (spot === "shield") { drawRings(); drawWind(); drawShield(-1); drawShield(1) }
     if (spot === "copies") { drawShell(false); drawShell(true) }
     if (spot === "vectors") { drawDarts("rays"); drawDarts("motes") }

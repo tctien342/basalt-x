@@ -27,7 +27,6 @@ READ_BYTES, EDIT_BYTES, PICTURE_BYTES, LISTED = 32 << 10, 2 << 20, 40 << 20, 200
 SIDE, PIXELS = 1536, 100_000_000            # a picture is shown with at most this many pixels on its longer side; a larger one than PIXELS is not opened
 FIELDS = {BASH: ({"command"}, {"timeout_s"}), READ: ({"path"}, {"offset"}), WRITE: ({"path", "text"}, set()), EDIT: ({"path", "old", "new"}, set()), SEND: ({"path"}, set())}
 SHOWN_BYTES, SHOWN_PICTURE = 256 << 10, 20 << 20        # of a text and of a picture in an answer; both go out as they are
-GIVEN_MAX = 20_000
 SEND_S = 600                                 # for a large file on its way to the storage
 _SHELLS = frozenset(("bash", "shell", "shell_command", "exec_command", "local_shell", "unified_exec"))
 _THERE = "it is in your working folder"
@@ -233,6 +232,19 @@ def _language(name: str) -> str:
     return _LANGUAGES.get(end, end if end in _AS_NAMED else "text")
 
 
+class Given:
+    """Which texts of files `send` put into answers: kept on the disk (magic_call.Runs), so that `seen` knows them after a restart too."""
+
+    def __init__(self, runs):
+        self.runs = runs
+
+    def __contains__(self, key: bytes) -> bool:
+        return self.runs.get(f"given-{key.hex()}") is not None
+
+    def __setitem__(self, key: bytes, _) -> None:
+        self.runs.put({"id": f"given-{key.hex()}"})
+
+
 def _text_key(path: str, body: str) -> bytes:
     return hashlib.sha256(f"{path}\0{''.join(body.split())}".encode("utf-8", "replace")).digest()
 
@@ -284,8 +296,6 @@ def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool
         ticks = "`" * max(3, 1 + max(map(len, re.findall("`+", body)), default=0))
         shown, text = "its text", f"📄 `{full}`\n\n{ticks}{_language(name)}\n{body}\n{ticks}"
         given[_text_key(full, body)] = None
-        while len(given) > GIVEN_MAX:
-            del given[next(iter(given))]
     note = "the server puts it at the end of your answer: do not write it out again"
     return {"given": full, "shown": shown, "note": note + (". To have it in the user's own folder, write it there with your own tools" if terminal else ""), "summary": f"{full} for the user"}, text
 

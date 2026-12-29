@@ -3,7 +3,7 @@
  * It shows the same data (`SceneData`) and every part of it: blocks, strands, the two rings, the bowl, the shell of copies, picks (dark blocks, lightning, braids),
  * search vectors, a training, and how the model is loaded or wakes. What is worked out without WebGL for the 3D picture is used here too. No React.
  */
-import { BENCH, CELL, createBenches, PITCH, SQUARES } from "./benches"
+import { BENCH, CELL, createBenches, PITCH, SQUARES } from "./tiles"
 import { arcs, glare, GLOW, JUMP, SHAPES, zigzag } from "./arcs"
 import { coal, createEmbers, levels } from "./embers"
 import type { SceneData } from "./scene"

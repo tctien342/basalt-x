@@ -53,7 +53,7 @@ class Base(unittest.TestCase):
         engine = MockEngine(tok, [*replies] or ["x"], max_context=65536)
         svc = Service(engine, tok, dialect.template((Path(__file__).parents[1] / "chat_template.jinja").read_text()), dialect=dialect)
         svc.mini_tools_helper, svc.answer_room, svc.mini_sandbox = True, 0, Box()
-        svc.system_tools = Tools(scratch=scratch.Scratch(self.home + "/s"))
+        svc.system_tools = Tools(self.home + "/a.tools.sqlite", scratch=scratch.Scratch(self.home + "/s"))
         svc.system_tools.save("internal_draw", {**DRAW, **spec})
         self.svc, self.engine, self.tok = svc, engine, tok
         return svc
@@ -134,6 +134,11 @@ class Replies(Base):
         self.turn([*chat, more, {"role": "tool", "content": "text", "tool_call_id": more["tool_calls"][0]["id"]}], [READ])
         self.assertTrue(self.read(3).startswith(told), self.read(3)[-1500:])
         self.assertEqual(self.read(3).count("cat after 0.7"), 1)
+        # the server starts again: the same words from the disk
+        long = [*chat, more, {"role": "tool", "content": "text", "tool_call_id": more["tool_calls"][0]["id"]}]
+        self.svc.system_tools = Tools(self.home + "/a.tools.sqlite", scratch=scratch.Scratch(self.home + "/s"))
+        self.turn(long, [READ])
+        self.assertEqual(self.read(4), self.read(3))
 
     def test_a_reply_that_is_stopped_ends_its_jobs(self):
         self.service("Hm.\n</think>\n\n" + frame(draw(30)), "It runs.\n</think>\n\nI draw.", "never")
@@ -193,7 +198,7 @@ class Parts(Base):
 
     def test_a_job_nobody_comes_back_for_ends(self):
         self.service()
-        board = tool_jobs.Board()
+        board = tool_jobs.Board(Runs())
         place = self.svc.system_tools.scratch.place("s", ASK)
         jobs = tool_jobs.Jobs(board, place)
         jobs.start("t", {}, lambda stop: (lambda: stop.wait(9) and {} or {}, time.monotonic() + 9, "", ""))

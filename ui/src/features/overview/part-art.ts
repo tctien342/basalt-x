@@ -2,6 +2,7 @@
 import type { Part, SceneData } from "@/scene/scene"
 import { CORNERS, HEXES, opening } from "@/scene/shield"
 import { arcs, glare, JUMP, SHAPES, zigzag } from "@/scene/arcs"
+import { createBenches, CUBE, GUST, gustAt, LONG } from "@/scene/benches"
 import { coal } from "@/scene/embers"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey } from "@/lib/slots"
 
@@ -9,17 +10,20 @@ const TAU = Math.PI * 2, SLABS = 5, SIDE = 3, INK = [...SLOT_KEYS, SYSTEM_KEY, "
 /** A number that looks random and stays the same for the same `i`. */
 const any = (i: number) => { const v = Math.sin(i * 127.1 + 11.7) * 43758.5453; return v - Math.floor(v) }
 type P = readonly [number, number]
+/** Where the sandboxes stand in their drawing, and half their edge. */
+const BESIDE = [[-3, -0.9, 1.5], [2.7, -1.5, 1.6], [-2.6, 1.7, -0.6], [0.4, -1.9, 2]], BOX = 0.5
 
 export function createArt(canvas: HTMLCanvasElement, part: Part) {
   const c = canvas.getContext("2d")
-  let ink: Record<string, string> = {}, time = any(part.length) * 9, last = 0
+  let ink: Record<string, string> = {}, time = any(part.length) * 9, last = 0, boxes: ReturnType<typeof createBenches> | null = null
   const theme = () => { const css = getComputedStyle(canvas); ink = Object.fromEntries(INK.map((n) => [n, css.getPropertyValue(`--${n}`)])) }
   theme()
 
   /** `on`: from the readings. Else as an example. */
   function draw(now: number, d: SceneData, on: boolean, still = false) {
     const w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(2, devicePixelRatio || 1)
-    if (!still) time += Math.min(0.1, (now - last) / 1000)
+    const dt = Math.min(0.1, (now - last) / 1000)
+    if (!still) time += dt
     last = now
     if (!c || !w || !h) return
     if (canvas.width !== Math.round(w * dpr)) canvas.width = Math.round(w * dpr)
@@ -142,19 +146,18 @@ export function createArt(canvas: HTMLCanvasElement, part: Part) {
       }
     } else if (part === "benches") {
       ghost(0.12)
-      const all = on && d.benches?.length ? d.benches.slice(0, 6) : [0, 1, 2].map((i) => ({ running: i < 2, busy: i < 2, slot: i, rest: 0.4 }))
-      for (const [n, b] of all.entries()) {
-        const x = ((n % 3) - 1) * 2.1, z = 2.4 + Math.floor(n / 3) * 1.9, y = -1.7, colour = b.busy && b.slot !== null ? ink[slotKey(b.slot)] : ink["fg-3"], much = b.running ? 1 : b.busy ? 0.7 : 0.3 + 0.4 * b.rest
-        line([at(x - 0.8, y, z - 0.8), at(x + 0.8, y, z - 0.8), at(x + 0.8, y, z + 0.8), at(x - 0.8, y, z + 0.8), at(x - 0.8, y, z - 0.8)], colour, much, 1.2)
-        // four by four small squares: two neighbours after the other change places
-        const turn = b.running && !still ? time * 1.4 + n * 0.37 : 0, k = Math.floor(turn), u = turn % 1, half = 0.13
-        const order = Array.from({ length: 16 }, (_, i) => i), pair = (j: number) => { const a = Math.floor(any(j + n * 31) * 3) + 4 * Math.floor(any(j + n * 31 + 7) * 4); return [a, a + 1] }
-        for (let j = 0; j < k % 24; j++) { const [p, q] = pair(j); [order[p], order[q]] = [order[q], order[p]] }
-        const [p, q] = pair(k % 24), ease = u * u * (3 - 2 * u)
-        order.forEach((own, i) => {
-          const move = b.running && !still ? (i === p ? ease : i === q ? -ease : 0) : 0, cx = x + ((i % 4) + move - 1.5) * 0.36, cz = z + (Math.floor(i / 4) - 1.5) * 0.36, cy = y + (i === p ? 0.3 * Math.sin(Math.PI * ease) * (move ? 1 : 0) : 0), light = any(own + n * 17) < 0.4 ? 1 : 0.28
-          line([at(cx - half, cy, cz), at(cx + half, cy, cz)], colour, much * light, 4)
-        })
+      const all = on && d.benches?.length ? d.benches.slice(0, BESIDE.length) : [0, 1, 2].map((i) => ({ id: `${i}`, running: i < 2, busy: i < 2, slot: i, rest: 0.4, ran: 1 })), own = (who: number) => (who > -0.5 ? ink[slotKey(Math.round(who))] : ink["fg-3"])
+      boxes ??= createBenches(still, Math.random, BESIDE, BOX)
+      boxes.step(still ? 0 : dt, all, SLOT_KEYS.flatMap((_, i) => [i, 0, 0]), [-1, 0, 0], 0, Array.from({ length: SLABS * SIDE * SIDE }, (_, i) => [X(Math.floor(i / 9)), 0.85 - 0.85 * (Math.floor(i / 3) % 3), ((i % 3) - 1) * 0.85]))
+      const large = boxes.large(), small = boxes.small(() => true, (p) => -near(p[0], p[2])), wind = boxes.wind(), CORNER = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+      for (let i = 0; i < small.length; i += CUBE) { const [x, y, z, half, who, , , light] = small.subarray(i, i + CUBE); line([at(x - half * 0.4, y, z), at(x + half * 0.4, y, z)], own(who), Math.min(1, 0.15 + light), half * 1.7 * size) }
+      for (let i = 0; i < large.length; i += CUBE) {
+        const [x, y, z, half, who, , , there, work] = large.subarray(i, i + CUBE), ring = (up: number) => [...CORNER, CORNER[0]].map(([a, b]) => at(x + a * half, y + up * half, z + b * half))
+        for (const way of [ring(-1), ring(1), ...CORNER.map(([a, b]) => [at(x + a * half, y - half, z + b * half), at(x + a * half, y + half, z + b * half)])]) line(way, own(who), there * (0.5 + 0.4 * work), 1)
+      }
+      for (let i = 0; i < wind.length; i += GUST) {
+        const g = wind.subarray(i, i + GUST), head = Math.min(1, g[7]), tail = Math.max(0, g[7] - LONG)
+        if (head > tail) line(Array.from({ length: 10 }, (_, n) => at(...gustAt(g.subarray(0, 3), g.subarray(4, 7), g[3], tail + (head - tail) * n / 9, time))), own(g[8]), 0.7, 1.1)
       }
     } else if (part === "vectors") {
       const depth = on && d.index ? d.index.depth : 0.6, beat = 2.2, volley = Math.floor(time / beat), age = still ? 0.4 : time % beat, x = (k: number) => -4.6 + (age - any(k) * 0.35) * 16

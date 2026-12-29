@@ -10,9 +10,9 @@ That line is for the reader alone: `restored` puts the system turn in its place 
 Jobs belong to the conversation (the folder of serve/scratch.py). They end with a reply that was stopped, and LEFT_S after one that nobody went on with."""
 from __future__ import annotations
 
-import collections
 import re
 import secrets
+import sqlite3
 import threading
 import time
 
@@ -23,7 +23,7 @@ from serve.uploads import AFTER
 
 GRACE_S, ASK_S = 5.0, 10.0          # seconds: a call that is over by then is no job; how long a question waits for the end
 LEFT_S = 900.0                      # what a job may go on without a request of its conversation
-MOST, HEARD = 8, 2000               # jobs of a conversation at a time; places in conversations where a job's end was told
+MOST = 8                            # jobs of a conversation at a time
 DOT_S, SAY_S = 2.0, 30.0
 _LINE = re.compile(r"\n*\[jobs? ([0-9a-f]{6})(?:, [0-9a-f]{6})* (?:is|are) running[^\]\n]*\]?\n*")
 
@@ -59,32 +59,37 @@ def said(done: list[Job], running: list[Job]) -> str:
 
 
 class Board:
-    """The jobs of all conversations."""
+    """The jobs of all conversations. `runs` (magic_call.Runs, on the disk) keeps what was told behind the messages after an answer, under the digest of the conversation
+    up to that answer: later requests read the same, also after a restart."""
 
-    def __init__(self):
-        self.lock, self.chats, self.timers = threading.RLock(), {}, {}
-        self.heard: collections.OrderedDict[str, str] = collections.OrderedDict()     # digest of a conversation up to an answer -> what was told behind the messages after it
+    def __init__(self, runs):
+        self.lock, self.chats, self.timers, self.runs = threading.RLock(), {}, {}, runs
 
     def told(self, place, messages: list) -> list:
         """The messages of a request with what ended since the last reply behind them, and what earlier requests were told in its place."""
         jobs = Jobs(self, place).open()
-        if not messages or not (self.heard or jobs):
+        if not messages:
             return messages
         ends: list[int] = []
         digests = scratch._digests(messages, ends)[1][::-1]
         news = Jobs(self, place).news() if jobs and digests and messages[-1].get("role") != "assistant" else None
-        with self.lock:
-            if news:
-                self.heard[digests[-1]] = "\n".join(filter(None, (self.heard.get(digests[-1]), news[1])))
-                while len(self.heard) > HEARD:
-                    self.heard.popitem(last=False)
-            out = list(messages)
-            for digest, end in zip(digests, ends):
-                at = end + 1
-                while at < len(out) and out[at].get("role") != "assistant":
-                    at += 1
-                if (text := self.heard.get(digest)) and at > end + 1:
-                    out[at - 1] = {**out[at - 1], AFTER: [*out[at - 1].get(AFTER, ()), text]}
+        heard = {ident: kept["said"] for ident, kept in self.runs.some([f"told-{d}" for d in digests]).items()}
+        if news:
+            ident = f"told-{digests[-1]}"
+            heard[ident] = "\n".join(filter(None, (heard.get(ident), news[1])))
+            try:
+                self.runs.put({"id": ident, "said": heard[ident]})
+            except sqlite3.Error as exc:        # this request is told all the same
+                print(f"[server] warning: the end of a job is not kept: {str(exc)[:120]}", flush=True)
+        if not heard:
+            return messages
+        out = list(messages)
+        for digest, end in zip(digests, ends):
+            at = end + 1
+            while at < len(out) and out[at].get("role") != "assistant":
+                at += 1
+            if (text := heard.get(f"told-{digest}")) and at > end + 1:
+                out[at - 1] = {**out[at - 1], AFTER: [*out[at - 1].get(AFTER, ()), text]}
         return out
 
     def end(self, ident: str) -> None:
@@ -177,7 +182,7 @@ class Jobs:
         ident = args.get("job")
         job = next((j for j in self.open() if j.id == ident), None)
         if job is None:
-            raise ValueError("no such job is open: the system told you its result already, or it was ended")
+            raise ValueError("no such job is open: the system told you its result already, or it was ended, as by a restart of the server. If you have no result of it, call the tool again")
 
         def work() -> dict:
             self._wait(job, ASK_S, stop)
