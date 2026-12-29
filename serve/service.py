@@ -184,7 +184,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             parser.skill_route = mini_skills.client_items
         wait = private_calls.Waiting()
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
-        told_to = len(ids)                              # up to where a record tells what the engine holds (private_calls.keep)
+        told_to = None                                  # up to where a record tells what the engine holds (private_calls.keep)
         if force and hasattr(parser, "set_forced_opening"):
             parser.set_forced_opening(force)
         self.dialect.configure_tool_calls(parser, force, parallel=parallel)
@@ -937,7 +937,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 if batches <= most_calls:
                                     goes_on = len(prompt) - len(lead)
                                     # a picture's tokens are no text, and answer text before the call stands in the client's message
-                                    whole = self.tok.decode(prompt[told_to:goes_on]) if lead and not shown and not said else None
+                                    whole = self.tok.decode(prompt[reply_at if told_to is None else told_to:goes_on]) if lead and not shown and not said else None
                                     told_to = goes_on
                                     record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results, whole)
                                 yield "event", Event("reasoning", wait.over() + record + (self.dialect.result_lead if lead else ""))

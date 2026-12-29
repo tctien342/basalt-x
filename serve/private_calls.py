@@ -103,7 +103,7 @@ def keep(runs, shown: str, body: str | None, results: list, held: str | None = N
         head, rest = shown.lstrip("\n").split("\n", 1)
         ident = uuid.uuid4().hex[:12]
         shown = shown[:len(shown) - len(shown.lstrip("\n"))] + f"{head.rstrip()} · {ident}{head[len(head.rstrip()):]}\n{rest}"
-        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **({"held": held} if held else {})})
+        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **({"whole": held} if held else {})})
     except Exception as exc:                    # noqa: BLE001 - the reply goes on without it
         print(f"[server] a private call is not kept: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
     return shown
@@ -157,8 +157,8 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False) -> 
             continue
         parts, rest = _parts(thought, runs) if offered else ([], thought)
         goes_on = bool(rest.strip() or m.get("content") or m.get("tool_calls"))
-        if whole and goes_on and parts and all(call.get("held") for _, call in parts):
-            out.append({"role": "assistant", "content": "", "reasoning_content": f"held-{secrets.token_hex(12)}", HELD: "".join(call["held"] for _, call in parts)})
+        if whole and goes_on and parts and all(call.get("whole") for _, call in parts):
+            out.append({"role": "assistant", "content": "", "reasoning_content": f"held-{secrets.token_hex(12)}", HELD: "".join(call["whole"] for _, call in parts)})
             out.append({**m, "reasoning_content": _RECORD.sub(_RAN, rest)})
             continue
         for before, call in parts:

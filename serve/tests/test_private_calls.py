@@ -1,4 +1,5 @@
 """Private calls that a client sends back in the thinking (serve/private_calls.py)."""
+import threading
 import unittest
 from pathlib import Path
 
@@ -6,6 +7,7 @@ from serve import private_calls
 from serve.magic_call import Runs
 from serve.mini_batch import TOOL_NAME, notice
 from serve.models.qwen import Qwen
+from serve.prompt import PromptText
 from serve.service import Service
 from serve.tests.test_thinking_batch import MockEngine, Tok, calc, frame, joined, run, service
 
@@ -51,24 +53,30 @@ class Restored(unittest.TestCase):
 class WordForWord(unittest.TestCase):
     """The next request begins with all that the engine holds of the reply before, so it reads none of it again."""
 
-    def go(self, *replies, ask="17*23?"):
+    def go(self, *replies, as_text=False):
         tok, dialect = Tok(), Qwen()
         source = (Path(__file__).parents[1] / "chat_template.jinja").read_text()
         engine = MockEngine(tok, [*replies, "Fine.\n</think>\n\nYes."], max_context=65536)
         svc = Service(engine, tok, dialect.template(source), dialect=dialect)
         svc.mini_tools_helper, svc.answer_room = True, 0
-        first = [{"role": "user", "content": ask}]
-        _, evs, _ = run(svc, first, {})
+        first = [{"role": "user", "content": "17*23?"}]
+        if as_text:                 # as a real engine gets it: it counts the tokens, the server only guesses
+            ids, thinking, cap = svc.prepare(first, None, {}, 2048, mini=True)
+            ids = PromptText(tok, tok.decode(ids))
+            evs = [x for kind, x in svc.run(ids, thinking, None, cap, {}, threading.Event()) if kind == "event"]
+        else:
+            _, evs, _ = run(svc, first, {})
         thought, said = joined(evs, "reasoning"), joined(evs, "content")
         run(svc, [*first, {"role": "assistant", "content": said, "reasoning_content": thought}, {"role": "user", "content": "Sure?"}], {})
-        held = tok.decode(engine.requests[len(replies) - 1][0]) + replies[-1]
+        held = tok.decode(list(engine.requests[len(replies) - 1][0])) + replies[-1]
         return held, tok.decode(engine.requests[len(replies)][0]), thought
 
     def test_a_call_after_the_thinking_and_one_inside_it(self):
         after, inside = "I look.\n</think>\n\n" + frame(calc("a", "17*23")), "So.\n\n" + frame(calc("b", "391+1"))
         for replies in ((after, " 391.\n</think>\n\n391"), (inside, " 392.\n</think>\n\n392"), (after, inside, " both.\n</think>\n\n391, 392")):
-            with self.subTest(calls=len(replies) - 1):
-                held, asked, thought = self.go(*replies)
+            for as_text in (False, True):
+              with self.subTest(calls=len(replies) - 1, as_text=as_text):
+                held, asked, thought = self.go(*replies, as_text=as_text)
                 self.assertTrue(asked.startswith(held + "<|im_end|>\n<|im_start|>user\nSure?"), asked[len(held) - 900:])
                 self.assertEqual(asked.count("<think>\nThe result:"), len(replies) - 1)
                 self.assertIn("The result:", thought)
