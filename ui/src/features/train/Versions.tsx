@@ -15,6 +15,7 @@ import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { ago, int, isNum, percent } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
+import { useNow } from "@/lib/useNow"
 import { ListVersion } from "./ExpertList"
 import { canSetUp, isActive, isList, loss, originText, partsText, settingsText, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
 
@@ -33,7 +34,7 @@ export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) 
 
 /** A pack goes into the library by itself when its run ends; the button is for when that failed, and for a run that was stopped. */
 function PackVersion({ job, version: { v, step, eval_loss, created, adapter_state: kept }, refresh }: { job: JobDetail; version: Version; refresh(): void }) {
-  const [busy, setBusy] = useState(false), made = when(created)
+  const [busy, setBusy] = useState(false), made = when(created), now = useNow()
   const keep = async () => {
     setBusy(true)
     try { await api.train.version(job.id, v, "publish"); toast("The pack is in the library"); refresh() } catch (e) { toast(`Could not put it there: ${errorText(e)}`, { tone: "err" }) }
@@ -41,7 +42,7 @@ function PackVersion({ job, version: { v, step, eval_loss, created, adapter_stat
   }
   return (
     <>
-      <p className="num text-sm text-fg-2">Version {v}{step != null ? `, step ${int(step)}` : ""}{eval_loss != null ? `, eval loss ${loss(eval_loss)}` : ""}{made ? `, made ${ago(made)}` : ""}</p>
+      <p className="num text-sm text-fg-2">Version {v}{step != null ? `, step ${int(step)}` : ""}{eval_loss != null ? `, eval loss ${loss(eval_loss)}` : ""}{made ? `, made ${ago(made, now)}` : ""}</p>
       <p className="mt-2 text-sm text-pretty text-fg-2">{!kept ? "It is not in the pack library." : <>It is in the <Link to={`/models/knowledge?pack=${encodeURIComponent(job.data?.of ?? "")}`} className="underline underline-offset-3 hover:text-fg">pack library</Link>, switched off until you switch it on for an alias. Nothing has tested it.</>}</p>
       {!kept ? <Button size="sm" className="mt-2" disabled={busy || isActive(job.state)} onClick={() => void keep()}>Put it into the library</Button> : null}
     </>
@@ -51,6 +52,7 @@ function PackVersion({ job, version: { v, step, eval_loss, created, adapter_stat
 function One({ job, version, refresh }: { job: JobDetail; version: Version; refresh(): void }) {
   const v = version.v, state = version.adapter_state, made = when(version.created)
   const older = v < (job.versions.find((x) => x.adapter_state)?.v ?? 0)      // than the one the library holds
+  const now = useNow()
   const feed = usePoll(`train-report-${job.id}-${v}`, async () => (await api.train.report(job.id, v)) as Report, { intervalMs: () => 15_000 })
   const report = feed.data ?? version.report
   const [busy, setBusy] = useState(false), [asking, setAsking] = useState<"rollback" | "delete" | null>(null), navigate = useNavigate()
@@ -68,7 +70,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <p className="num mr-auto text-sm text-fg-2">
-          Version {v}{version.step != null ? `, step ${int(version.step)}` : ""}{version.eval_loss != null ? `, eval loss ${loss(version.eval_loss)}` : ""}{made ? `, made ${ago(made)}` : ""}
+          Version {v}{version.step != null ? `, step ${int(version.step)}` : ""}{version.eval_loss != null ? `, eval loss ${loss(version.eval_loss)}` : ""}{made ? `, made ${ago(made, now)}` : ""}
           {state ? <Badge tone={state === "testing" ? "warn" : "ok"} className="ml-2">In the library: {state}</Badge> : null}
         </p>
         {!state && !job.adapter ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Publish as testing adapter</Button> : null}

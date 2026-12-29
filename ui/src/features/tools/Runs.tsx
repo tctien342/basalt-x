@@ -8,6 +8,7 @@ import { Select } from "@/components/ui/select"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
 import { ago } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { Ended, Text, took } from "./bits"
 import { argsText, argText, runKeys, type Run, type Tool } from "./domain"
 import { useRuns } from "./feed"
@@ -29,7 +30,7 @@ export function RunsView({ tools }: { tools: Tool[] | undefined }) {
 }
 
 function Row({ r, label }: { r: Run; label: string }) {
-  const args = argsText(r.args)
+  const args = argsText(r.args), now = useNow()
   return (
     <details className="group">
       <summary className="flex min-h-12 list-none items-start gap-2 rounded-sm py-2 -outline-offset-2 hover:bg-hover [&::-webkit-details-marker]:hidden">
@@ -37,7 +38,7 @@ function Row({ r, label }: { r: Run; label: string }) {
         <span className="grid min-w-0 flex-1 gap-x-4 gap-y-0.5 md:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_auto]">
           <span className="min-w-0"><span className="block font-medium [overflow-wrap:anywhere]">{label}</span><span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{r.alias ?? "no alias"}</span></span>
           <span className="min-w-0"><span className="block truncate font-mono text-sm text-fg-2">{args || "no parameters"}</span>{r.error ? <span className="block truncate text-sm text-err">{r.error}</span> : null}</span>
-          <span className="num flex items-baseline gap-x-3 text-sm text-fg-3 md:flex-col md:items-end"><Ended ok={r.ok} /><span>{took(r.ms)}, {ago(r.at)}</span></span>
+          <span className="num flex items-baseline gap-x-3 text-sm text-fg-3 md:flex-col md:items-end"><Ended ok={r.ok} /><span>{took(r.ms)}, {ago(r.at, now)}</span></span>
         </span>
       </summary>
       <div className="group-open:unfold"><div className="flex min-h-0 flex-col gap-3 pt-2 pb-3 pl-6">

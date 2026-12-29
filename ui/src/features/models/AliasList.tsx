@@ -10,10 +10,11 @@ import { SearchInput } from "@/components/ui/fields"
 import { Empty, Panel } from "@/components/ui/panel"
 import { ago, fixed } from "@/lib/format"
 import { slotColor } from "@/lib/slots"
+import { useNow } from "@/lib/useNow"
 import { CopyButton } from "./bits"
 import { groupAliases, matches, ownDisplay, shownWeight, splitName, weightText, type AliasRow, type AliasesData } from "./domain"
 import { Mix } from "./Mix"
-import { layersOf, useOf, type Use } from "./use"
+import { layersOf, usageOf, type Use } from "./use"
 
 export function AliasList({ data }: { data: AliasesData }) {
   const { frame } = useEngine(), [query, setQuery] = useState(""), [showOff, setShowOff] = useState(false)
@@ -32,7 +33,7 @@ export function AliasList({ data }: { data: AliasesData }) {
       ) : (
         <>
           <ul className="grid gap-4 md:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
-            {sections.flatMap((g) => g.rows.map((a) => <Plate key={a.name} a={a} data={data} kind={g.title === "Mixes" || g.title === "Not served" ? "" : g.title} use={useOf(a.name, frame?.slots, frame?.requests)} />))}
+            {sections.flatMap((g) => g.rows.map((a) => <Plate key={a.name} a={a} data={data} kind={g.title === "Mixes" || g.title === "Not served" ? "" : g.title} use={usageOf(a.name, frame?.slots, frame?.requests)} />))}
           </ul>
           {off.length && !query.trim() ? <Button variant="ghost" size="sm" className="self-start" aria-expanded={showOff} onClick={() => setShowOff(!showOff)}>{showOff ? "Hide planned and removed" : `Show ${off.length} planned or removed`}</Button> : null}
         </>
@@ -44,7 +45,7 @@ export function AliasList({ data }: { data: AliasesData }) {
 
 /** One alias: its slabs, the same from top to bottom in words, and whether it works now. */
 function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: string; use: Use }) {
-  const navigate = useNavigate(), to = `/models/aliases/${encodeURIComponent(a.name)}`
+  const navigate = useNavigate(), now = useNow(), to = `/models/aliases/${encodeURIComponent(a.name)}`
   const [stem, short] = splitName(a.name, data.base), display = ownDisplay(a, data.aliases, data.base), purpose = a.purpose || a.about
   const layers = layersOf(a, (id) => a.effective?.[id] ?? a.weights[id] ?? 1)
   return (
@@ -74,7 +75,7 @@ function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: s
         </div>
         <p className="num flex flex-wrap gap-x-3 border-t border-line pt-2 text-sm text-fg-3">
           {use.slots.length ? use.slots.map((s) => <Status key={s.at} live tone={s.reading ? "read" : "ember"} className="text-fg">{s.reading ? "Reading" : "Writing"} in slot {s.at + 1}{s.rate ? <span className="text-fg-3">{fixed(s.rate, 0)} tok/s</span> : null}</Status>)
-            : use.last ? `Last used ${ago(use.last)}, ${use.asked} of the last ${use.of} requests` : use.of ? `Not among the last ${use.of} requests` : "No requests since the start"}
+            : use.last ? `Last used ${ago(use.last, now)}, ${use.asked} of the last ${use.of} requests` : use.of ? `Not among the last ${use.of} requests` : "No requests since the start"}
         </p>
       </Panel>
     </li>

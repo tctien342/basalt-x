@@ -2,6 +2,8 @@
 import type { MetricsRequest, SlotRow } from "@/api/types"
 import { clientRequests } from "@/lib/requests"
 
+const NO_SLOTS: Use["slots"] = []
+
 export interface Use {
   /** The slots that answer for it now, by their place (0 = slot 1). */
   slots: { at: number; reading: boolean; rate: number | null }[]
@@ -9,10 +11,11 @@ export interface Use {
   asked: number; of: number; last: number | null
 }
 
-export function useOf(name: string, slots: readonly SlotRow[] | undefined, requests: readonly MetricsRequest[] | undefined): Use {
+export function usageOf(name: string, slots: readonly SlotRow[] | undefined, requests: readonly MetricsRequest[] | undefined): Use {
   const all = clientRequests(requests), mine = all.filter((r) => r.model === name)
+  const busy = (slots ?? []).flatMap((s, at) => (s.is_processing && s.model === name ? [{ at, reading: s.state === "prefill", rate: s.state === "prefill" ? null : s.tok_s ?? null }] : []))
   return {
-    slots: (slots ?? []).flatMap((s, at) => (s.is_processing && s.model === name ? [{ at, reading: s.state === "prefill", rate: s.state === "prefill" ? null : s.tok_s ?? null }] : [])),
+    slots: busy.length ? busy : NO_SLOTS,          // one list for all that rest, so their plates are not drawn again with each reading
     asked: mine.length, of: all.length, last: mine.reduce<number | null>((t, r) => Math.max(t ?? 0, r.time ?? 0) || null, null),
   }
 }

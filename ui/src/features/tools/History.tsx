@@ -10,6 +10,7 @@ import { ErrorNote, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { ago } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { Differences } from "./bits"
 import { draftOf, type Tool, type Version } from "./domain"
 import type { Put } from "./List"
@@ -17,7 +18,7 @@ import type { Put } from "./List"
 const REPLACES = "What you changed and did not save is lost."
 /** `tool`: as it is now, undefined for a deleted one. `unsaved`: the editor has text that a restore would replace. */
 export function Versions({ name, tool, put, unsaved = false, onRestored }: { name: string; tool?: Tool; put: Put; unsaved?: boolean; onRestored?(tool: Tool): void }) {
-  const [got, setGot] = useState<{ versions?: Version[]; error?: string }>({}), [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [asking, setAsking] = useState<Version | null>(null)
+  const [got, setGot] = useState<{ versions?: Version[]; error?: string }>({}), [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [asking, setAsking] = useState<Version | null>(null), when = useNow()
   useEffect(() => {
     let gone = false
     api.tools.history(name).then((r) => { if (!gone) setGot(r as { versions: Version[] }) }, (e) => { if (!gone) setGot({ error: errorText(e) }) })
@@ -43,7 +44,7 @@ export function Versions({ name, tool, put, unsaved = false, onRestored }: { nam
           return (
             <li key={v.rev} className="py-1">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="num flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-x-2">Version {v.rev}<span className="text-sm text-fg-3">{ago(v.at)}</span>{current ? <Badge tone="ok">In use</Badge> : v.deleted ? <Badge>Deleted</Badge> : null}</span>
+                <span className="num flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-x-2">Version {v.rev}<span className="text-sm text-fg-3">{ago(v.at, when)}</span>{current ? <Badge tone="ok">In use</Badge> : v.deleted ? <Badge>Deleted</Badge> : null}</span>
                 {current ? null : <Button size="sm" disabled={busy} onClick={() => (unsaved ? setAsking(v) : void restore(v))}>Restore version {v.rev}</Button>}
               </div>
               {current || !now ? null : (

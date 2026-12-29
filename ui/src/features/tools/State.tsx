@@ -13,6 +13,7 @@ import { errorText } from "@/features/models/domain"
 import { useUnsaved } from "@/features/train/unsaved"
 import { ago, bytes, int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
+import { useNow } from "@/lib/useNow"
 import { ALL, isExact, jsonOf, KEY_MAX, type Entry, type StateData, type Tool, type ToolsData } from "./domain"
 import { toolLink } from "./List"
 
@@ -83,7 +84,7 @@ function Add({ value, set, taken, save }: { value: { key: string; text: string }
 }
 
 function Row({ of, e, typed, type, save, remove }: { of: string; e: Entry; typed?: Typed; type(to: Typed | null): void; save(value: unknown): Promise<unknown>; remove(value: unknown): Promise<unknown> }) {
-  const [open, setOpen] = useState(false), [whole, setWhole] = useState<{ at: number; value: unknown } | null>(null), { busy, failed, setFailed, act } = useAct()
+  const now = useNow(), [open, setOpen] = useState(false), [whole, setWhole] = useState<{ at: number; value: unknown } | null>(null), { busy, failed, setFailed, act } = useAct()
   const gone = !e.at, asks = open && !!e.cut && whole?.at !== e.at
   useEffect(() => {
     if (!asks) return
@@ -100,7 +101,7 @@ function Row({ of, e, typed, type, save, remove }: { of: string; e: Entry; typed
         <span className="grid min-w-0 flex-1 gap-x-4 gap-y-0.5 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto]">
           <span className="font-mono text-sm [overflow-wrap:anywhere]">{e.key}</span>
           <span className="truncate font-mono text-sm text-fg-2 group-open:invisible max-sm:group-open:hidden">{gone ? "" : e.cut ? "a long value" : isExact(e.value) ? JSON.stringify(e.value) : "with a number too long to show exactly"}</span>
-          <span className="num text-sm text-fg-3">{typed ? <span className="text-warn">Not saved</span> : gone ? "Removed" : `${size(e.bytes)}, ${ago(e.at)}`}</span>
+          <span className="num text-sm text-fg-3">{typed ? <span className="text-warn">Not saved</span> : gone ? "Removed" : `${size(e.bytes)}, ${ago(e.at, now)}`}</span>
         </span>
       </summary>
       <div className="flex flex-col gap-2 pt-1 pb-3 sm:pl-6">
