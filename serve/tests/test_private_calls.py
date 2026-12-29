@@ -43,3 +43,56 @@ class Restored(unittest.TestCase):
         for text in (first, second):
             self.assertEqual(text.count("<function=" + TOOL_NAME), 1, text[-900:])
             self.assertIn('"value":"391"', text.replace(" ", ""))
+
+
+class Clock:
+    now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class WaitingLine(unittest.TestCase):
+    def test_one_line_that_goes_before_the_model_reads_it(self):
+        clock = Clock()
+        line, said = private_calls.Waiting(clock), []
+        for what, until in (("Writing a tool call", 4), ("Running bash: python3 bench.py", 40)):
+            while clock.now < until:
+                said.append(line.tick(what))
+                clock.now += 0.5
+        text = "".join(said) + line.over()
+        self.assertRegex(text, r"^\n\n⏳ Writing a tool call ·+ Running bash: python3 bench\.py ·+ 30 s ·+\n$")
+        kept = private_calls.keep(Runs(), notice(ROWS), BODY, ROWS)
+        (m,) = private_calls.restored([{"role": "assistant", "content": "", "reasoning_content": "Hm." + text + kept}], Runs(), False)
+        self.assertNotIn("⏳", m["reasoning_content"])
+        self.assertTrue(m["reasoning_content"].startswith("Hm.\n\n**🧮 Tools, run by the server"), m["reasoning_content"][:80])
+
+    def test_a_short_wait_says_nothing(self):
+        clock = Clock()
+        line = private_calls.Waiting(clock)
+        self.assertEqual(line.tick("Running a tool"), "")
+        clock.now = 0.9
+        self.assertEqual((line.tick("Running a tool"), line.over()), ("", ""))
+
+    def test_what_runs(self):
+        self.assertEqual(private_calls.running(BODY), "Running calculate: 6*7")
+        self.assertEqual(private_calls.running('{"calls":[{"tool":"internal_bash","command":"cat <<E\\n`x`\\nE"},{"tool":"internal_read","path":"a"}]}'), "Running 2 tools: bash, read")
+        self.assertEqual(private_calls.running("{"), "Running a tool")
+        self.assertNotIn("\n", private_calls.running('{"calls":[{"tool":"internal_bash","command":"a\\nb `c`"}]}'))
+
+    def test_pings_when_the_reader_is_shown_nothing(self):
+        clock = Clock()
+
+        def run():
+            for _ in range(25):
+                clock.now += 1
+                yield "ping", None
+            return "rows"
+        got, it = [], private_calls.told(run(), private_calls.Waiting(clock), "Running a tool", False, 10.0)
+        while True:
+            try:
+                got.append(next(it))
+            except StopIteration as over:
+                self.assertEqual(over.value, "rows")
+                break
+        self.assertEqual(got, [("ping", None)] * 2)

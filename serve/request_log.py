@@ -13,6 +13,8 @@ import zlib
 from contextlib import closing
 from pathlib import Path
 
+from serve import talks
+
 DAYS = 7                        # at least this long; older ones go once an hour
 MEDIA = 256                     # characters: a shorter string is never taken for a file
 WAITING = 1000                  # records that may wait for the disk; more are dropped, with a warning
@@ -38,6 +40,7 @@ class RequestLog:
     def __init__(self, path: str, clock=time.time):
         self.path, self.clock = Path(path), clock
         self.queue: queue.Queue = queue.Queue(WAITING)
+        self.talks = talks.Talks(self)                      # which of them are one conversation
         self.pruned, self.counted, self.changed = 0.0, None, 0      # `counted`: (changed, groups), so that a poll counts only after a write
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():                          # it holds what people asked
@@ -47,15 +50,17 @@ class RequestLog:
             db.execute("CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, started REAL NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL, "
                        "find TEXT NOT NULL, summary TEXT NOT NULL, doc BLOB NOT NULL) WITHOUT ROWID")
             db.execute("CREATE INDEX IF NOT EXISTS requests_started ON requests (started, kind, model, state)")
+            for sql in talks.TABLES:
+                db.execute(sql)
         threading.Thread(target=self._write, name="request-log", daemon=True).start()
 
     def _db(self):
         return closing(sqlite3.connect(self.path, timeout=10, isolation_level=None))
 
-    def add(self, summary: dict, detail: dict, saved) -> None:
-        """Keep one finished request; `saved()` is called once it is on the disk."""
+    def add(self, summary: dict, detail: dict, saved, said: str | None = None) -> None:
+        """Keep one finished request; `saved()` is called once it is on the disk. `said`: the digest of its conversation with this reply (serve/talks.py)."""
         try:
-            self.queue.put_nowait((summary, detail, saved))
+            self.queue.put_nowait((summary, detail, saved, said))
         except queue.Full:
             print("[server] warning: the request log is behind, one request is not kept", file=sys.stderr, flush=True)
 
@@ -64,7 +69,7 @@ class RequestLog:
 
     def _write(self) -> None:
         while True:
-            summary, detail, saved = self.queue.get()
+            summary, detail, saved, said = self.queue.get()
             try:
                 doc = zlib.compress(json.dumps(detail, ensure_ascii=False).encode("utf-8", "surrogatepass"), 1)
                 find = " ".join(str(summary.get(k) or "") for k in ("asked", "task", "model", "path", "id")).casefold()
@@ -72,7 +77,10 @@ class RequestLog:
                 with self._db() as db:
                     db.execute("INSERT OR REPLACE INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                                (summary["id"], summary["started_at"], summary["kind"], str(summary["model"]), summary["state"], find, json.dumps(summary), doc))
+                    if detail.get("session"):
+                        self.talks.write(db, said, summary, detail)
                     if now - self.pruned > 3600:
+                        self.talks.forget(db, now - DAYS * 86400)
                         db.execute("DELETE FROM requests WHERE started < ?", (now - DAYS * 86400,))
                         self.pruned = now
                 self.changed += 1
@@ -114,5 +122,6 @@ class RequestLog:
         self.flush()
         with self._db() as db:
             db.execute("DELETE FROM requests")
+            self.talks.clear(db)
             db.execute("VACUUM")
         self.changed += 1

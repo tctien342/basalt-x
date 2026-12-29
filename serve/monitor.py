@@ -7,6 +7,8 @@ are one call each, so a server update touches at most those few lines. The page 
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import re
 import threading
@@ -14,6 +16,7 @@ import time
 import uuid
 from collections import deque
 
+from serve import mini_batch, scratch, talks
 from serve.request_log import DAYS, text_only
 
 RECORDS = 100                  # requests kept in memory, per model and kind (`_kind`): a run of decisions pushes out no chat
@@ -24,6 +27,7 @@ TOOL_PARAMS = 64               # parameters kept per tool
 TOOL_TEXT = 240                # characters of a tool's or parameter's description, one line
 TOOL_PREVIEW = 2048           # last characters of an unfinished call, on a live detail poll only
 TOOL_CALLS = 64                # tool calls kept per request
+BENCH_S = 300                  # seconds: a conversation whose private tools ran, or that still goes on, is in the picture so long
 ASKED = 120                    # characters of the question in the list of requests
 
 
@@ -31,7 +35,7 @@ def _truncate(value: str) -> tuple[str, bool]:
     return value[:CHARS], len(value) > CHARS
 
 
-_SUMMARY_SKIP = frozenset(("input", "output", "reasoning", "response", "tools", "tool_calls"))
+_SUMMARY_SKIP = frozenset(("input", "output", "reasoning", "response", "tools", "tool_calls", "fresh", "before", "steps"))
 
 
 class _TextBuf:
@@ -182,6 +186,7 @@ class Monitor:
         self.records = deque()
         self.trace = threading.local()                  # .record: this request's record (thread per connection)
         self.lock = svc.status_lock
+        self._benches: dict[str, dict] = {}             # conversation -> {"at", "running", "tool", "ran"}: where private tools ran lately
 
     # ------------------------------------------------------------------ lifecycle
     def begin(self, path: str, req: dict, model: str | None = None):
@@ -210,7 +215,8 @@ class Monitor:
                   "tool_calls": [], "tool_calls_truncated": False, "_slots": {},
                   "error": None, "http_status": None, "usage": {}, "timings": {},
                   "wallclock_s": None, "first_token_s": None, "wrote_s": None, "engine": None,
-                  "_clock": time.perf_counter(), "_cleared": False,
+                  "session": "", "fresh": [], "before": 0, "steps": [],
+                  "_clock": time.perf_counter(), "_cleared": False, "_said": None, "_now": None,
                   "_raw": raw if cut and log is not None else None, "_saved": False,      # the log keeps the whole request
                   "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
         with self.lock:
@@ -255,6 +261,95 @@ class Monitor:
             if final:
                 record["_bufs"] = None
                 record["_slots"].clear()
+
+    # ------------------------------------------------------------------ conversations and private calls
+    def talk(self, messages: list, session: str | None, place=None) -> None:
+        """The request in flight has these messages: which conversation it goes on with, and what is new in it. `place`: hears the reply whole."""
+        record, log = getattr(self.trace, "record", None), getattr(self.svc, "request_log", None)
+        if record is None or record["background"] or record["kind"] != "chat" or record["session"]:
+            return
+        try:
+            now = None
+            if log is None:
+                ident = ""
+            elif session:
+                ident = log.talks.of([f"id:{session}"])
+                log.talks.said(f"id:{session}", ident)
+            else:
+                now, keys = scratch._digests(messages)
+                ident = log.talks.of(keys)
+            rows, before = talks.fresh(messages)
+        except Exception as exc:                        # noqa: BLE001 - the page misses a line, the request goes on
+            print(f"[server] a request is in no conversation: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
+            return
+        with self.lock:
+            record.update(session=ident, fresh=rows, before=before, _now=now, _said=f"id:{session}" if session and ident else None)
+        if place is not None and now is not None:
+            def heard(key):
+                record["_said"] = key
+                log.talks.said(key, ident)
+            place.heard = heard
+
+    @contextlib.contextmanager
+    def step(self, calls: list[dict]):
+        """Around the run of a private batch; yields its entry for `stepped`."""
+        record = getattr(self.trace, "record", None)
+        at = time.perf_counter()
+        entry = {"at_s": round(at - record["_clock"], 3) if record else 0.0, "ms": None, "from": None, "to": None, "calls": [
+            {"tool": str(c.get("tool") or "tool")[:80], "args": _argument_text({k: v for k, v in c.items() if k not in ("id", "tool")})[:talks.TEXT]} for c in calls[:32]] or [{"tool": "tool", "args": ""}]}
+        bench = None
+        with self.lock:
+            if record is not None:
+                record["steps"].append(entry)
+                bench = self._benches.setdefault(record["session"] or record["id"], {"at": 0.0, "running": 0, "ran": 0, "tool": ""})
+                bench.update(at=time.time(), running=bench["running"] + 1, ran=bench["ran"] + 1, tool=entry["calls"][0]["tool"].removeprefix("internal_"))
+        try:
+            yield entry
+        finally:
+            with self.lock:
+                entry["ms"] = int((time.perf_counter() - at) * 1000)
+                if bench is not None:
+                    bench.update(at=time.time(), running=bench["running"] - 1)
+
+    def stepped(self, entry: dict, rows: list, shown: str) -> None:
+        """What the batch gave, and the text of it that the client gets in the thinking."""
+        got = []
+        for row in rows[:32]:
+            text = str(row["error"]) if "error" in row else row["stdout"] if isinstance(row.get("stdout"), str) else mini_batch.packed([{k: v for k, v in row.items() if k != "id"}])[1:-1].replace("\\u003c", "<").replace("\\u003e", ">")
+            got.append({"ok": "error" not in row, "result": text[:talks.TEXT], **({"cut": len(text) - talks.TEXT} if len(text) > talks.TEXT else {})})
+        with self.lock:
+            if len(got) == len(entry["calls"]):
+                entry["calls"] = [{**c, **g} for c, g in zip(entry["calls"], got)]
+            elif got:
+                entry["calls"] = [{**c, **got[0]} for c in entry["calls"]]
+            entry["_shown"] = shown.strip()
+
+    @staticmethod
+    def _steps(record: dict, reasoning: str) -> list[dict]:
+        """The private batches, each with where its text stands in the thinking (JavaScript's counting). Lock held."""
+        at = end = 0
+        for s in record["steps"]:
+            if s["to"] is None and s.get("_shown") and (i := reasoning.find(s["_shown"], at)) >= 0:
+                s["from"] = end + talks.units(reasoning[at:i])
+                s["to"], s["_end"] = s["from"] + talks.units(s["_shown"]), i + len(s["_shown"])
+                s.pop("_shown")
+            if s["to"] is not None:
+                at, end = s["_end"], s["to"]
+        return [{k: v for k, v in s.items() if k[0] != "_"} for s in record["steps"]]
+
+    def benches(self) -> list[dict]:
+        """The conversations whose private tools ran in the last BENCH_S seconds, for the picture. Lock not held."""
+        now = time.time()
+        with self.lock:
+            busy = {r["session"] or r["id"] for r in self.records if r["finished_at"] is None}
+            for key in list(self._benches):
+                bench = self._benches[key]
+                if key in busy:
+                    bench["at"] = now
+                elif now - bench["at"] > BENCH_S and not bench["running"]:
+                    del self._benches[key]
+            return [{"id": hashlib.sha1(key.encode()).hexdigest()[:8], "tool": b["tool"], "ran": b["ran"], "running": b["running"] > 0, "busy": key in busy, "idle_s": int(now - b["at"])}
+                    for key, b in self._benches.items()]
 
     def settled(self, row: dict) -> None:
         """The engine's own account of this request (finish reason, slot, speed, drafts, experts), as in the status page's
@@ -306,10 +401,14 @@ class Monitor:
             log = None if record["_cleared"] or record["_saved"] else getattr(self.svc, "request_log", None)
             if log is not None:
                 summary, detail = self._summary(record), self._detail(record)
+                said = record["_said"]
+                if said is None and record["session"] and record["_now"] is not None and not record["output_truncated"]:
+                    said = scratch.after(record["_now"], record["output"], [c["name"] for c in record["tool_calls"]])
+                    log.talks.said(said, record["session"])
         if log is not None:
             if raw is not None:
                 detail["input"], detail["input_truncated"] = raw, False
-            log.add(summary, detail, lambda: record.__setitem__("_saved", True))
+            log.add(summary, detail, lambda: record.__setitem__("_saved", True), said)
         self.trace.record = None
 
     # ------------------------------------------------------------------ capture
@@ -516,6 +615,7 @@ class Monitor:
             out["usage"] = dict(out["usage"])
         if isinstance(out.get("error"), dict):
             out["error"] = dict(out["error"])
+        out["steps"] = Monitor._steps(record, out["reasoning"])
         timings = out.get("timings") or {}
         if isinstance(timings, dict):
             timings = dict(timings)
@@ -526,14 +626,14 @@ class Monitor:
         out["timings"] = timings
         return out
 
-    def more(self, request_id: str, output: int, reasoning: int) -> dict | None:
+    def more(self, request_id: str, output: int, reasoning: int, steps: int = 0) -> dict | None:
         """One record without what does not change while it runs (the request, its tools), and of the texts what follows
         the first `output` and `reasoning` characters: for a reader that has those, several times a second."""
         found = self.snapshot(request_id)
         if found is None:
             return None
         out = {k: v for k, v in found.items() if k not in ("input", "tools")}
-        return {**out, "output": found["output"][output:], "reasoning": found["reasoning"][reasoning:]}
+        return {**out, "output": found["output"][output:], "reasoning": found["reasoning"][reasoning:], "steps": found["steps"][steps:]}
 
     def summary(self, record: dict) -> dict:
         with self.lock:
@@ -567,8 +667,53 @@ def _log(services):
     return next((log for svc in services if (log := getattr(svc, "request_log", None)) is not None), None)
 
 
-def more(services, request_id: str, output: int, reasoning: int):
-    return next((r for svc in services if (r := svc.monitor.more(request_id, output, reasoning)) is not None), None)
+def more(services, request_id: str, output: int, reasoning: int, steps: int = 0):
+    return next((r for svc in services if (r := svc.monitor.more(request_id, output, reasoning, steps)) is not None), None)
+
+
+TURNS = 40                      # requests of a conversation at a time
+
+
+def _alive(services) -> list[tuple[dict, dict]]:
+    """(summary, detail) of the requests of conversations that the log does not have yet, the oldest first."""
+    rows = []
+    for svc in services:
+        with svc.monitor.lock:
+            rows += [(Monitor._summary(r), Monitor._detail(r)) for r in svc.monitor.records if r["session"] and not r["_saved"]]
+    return sorted(rows, key=lambda x: x[0]["started_at"])
+
+
+def conversations(services, limit: int = 60, find: str = "") -> dict:
+    """The conversations, the latest first. `kept`: whether the server keeps them at all."""
+    if (log := _log(services)) is None:
+        return {"sessions": [], "kept": False, "days": DAYS, "more": False}
+    limit, alive = min(limit, LISTED[1]), _alive(services)
+    rows = {t["id"]: t for t in log.talks.list(limit + 1, find)}
+    more, new = len(rows) > limit, {}
+    for summary, detail in alive:
+        ident = detail["session"]
+        new[ident] = talks.add(new.get(ident) or rows.get(ident) or log.talks.get(ident), summary, detail)
+        if summary["finished_at"] is None:
+            new[ident].update(now=(detail["steps"][-1]["calls"][0]["tool"] if detail["steps"] and detail["steps"][-1]["ms"] is None else ""), tail=summary.get("tail", ""))
+    rows.update({i: t for i, t in new.items() if i in rows or find.casefold() in " ".join([t["title"], *t["models"], i]).casefold()})
+    return {"sessions": sorted(rows.values(), key=lambda t: (t["running"] > 0, t["last"]), reverse=True)[:limit], "kept": True, "days": DAYS, "more": more and limit < LISTED[1]}
+
+
+def conversation(services, ident: str, after: float = 0.0, before: float = float("inf")) -> dict | None:
+    """One conversation: its row and its requests between these times, the newest TURNS of them; those that the log does not have yet always."""
+    if (log := _log(services)) is None:
+        return None
+    alive = [x for x in _alive(services) if x[1]["session"] == ident]
+    row = log.talks.get(ident)
+    if row is None and not alive:
+        return None
+    turns, more = log.talks.turns(ident, after, before, TURNS)
+    have = {t["id"] for t in turns}
+    for summary, detail in alive:
+        row = talks.add(row, summary, detail)
+        if summary["id"] not in have:
+            turns.append(talks.turn(detail))
+    return {"session": row, "turns": turns, "more": more}
 
 
 LISTED = (100, 1000)            # rows of the log in the list: when not asked otherwise, and at most

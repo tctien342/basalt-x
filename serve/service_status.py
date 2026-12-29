@@ -304,6 +304,7 @@ class ServiceStatus:
                 "table_rows": console.table_rows() if console is not None else None,
                 "expert_copies": console.expert_copies() if console is not None else None,
                 "gaps": console.gaps() if console is not None else None,
+                "sandboxes": self.monitor.benches(),
                 "started": int(self.started_at), "totals": totals,
                 # the configured tier sizes under the engine's reported figures: the panel shows a tier as off
                 # from the start, and the engine's CONV lines overwrite the figures when they arrive

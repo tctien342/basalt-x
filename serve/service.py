@@ -182,6 +182,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         if mini_skills is not None and self.dialect.mini_turns is not None:
             # a client skill tool call that addresses an attached alias skill runs as our own helper item instead
             parser.skill_route = mini_skills.client_items
+        wait = private_calls.Waiting()
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         if force and hasattr(parser, "set_forced_opening"):
             parser.set_forced_opening(force)
@@ -663,6 +664,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                         with self.status_lock:
                                             st["reused"] = min(int(run_last["reused"]), len(ids))
                                 last_print = self._progress(last_print, st=st)
+                                if evs and wait.open:
+                                    yield "event", Event("reasoning", wait.over())
+                                if thinking and parser.state == "mini" and mini_call is None and (text := wait.tick("Writing a tool call")):
+                                    yield "event", Event("reasoning", text)
+                                    last_out = time.monotonic()
                                 for ev in _coalesce(evs, not more_now):
                                     yield "event", ev
                                 if steer is not None and steer.events:
@@ -831,25 +837,27 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             ctx_now = self.request_context()     # the tokens the engine holds: the prompt and this pass's
                             # pings while its items run: a client's stream must not fall silent, and one that left ends them
                             script = magic_call.code_of(mini_call.text) if mini_tools is not None and magic_call.NAME in mini_tools.names and batches <= most_calls else None
-                            if script is not None:
-                                run_, scripts = magic_call.new(script, self.mini_sandbox), self.system_tools.scripts
-                                waiting = yield from magic_call.steps(scripts, run_, mini_tools.around(tools, mini_input, mini_skills, cancel))
-                                if waiting and not cancel.is_set():         # the reply ends in the script's calls; it goes on with their results (_scripts)
-                                    if thinking:
-                                        yield "event", Event("reasoning", magic_call.notice(run_, waiting))
-                                        scripts.put(run_)
-                                    print(f"[server] {magic_call.NAME}: a script asks the client for {len(waiting)} calls", flush=True)
-                                    for ev in cut([Event("tool_call", call=c) for c in (waiting if parallel else waiting[:1])]):
-                                        yield "event", ev
-                                    answered, finish = True, "stop"
-                                    break
-                                results = [run_.get("row") or {"id": "n1", "error": "stopped"}]
-                                mini_tools.ran([(magic_call.NAME, {"code": script}, results[0], run_.get("ms", 0))])
-                            else:
-                                results = yield from mini_batch.running(mini_call.text, mini_input, batches,
-                                                                        self.mini_sandbox if mini_python else None, mini_notes,
-                                                                        (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None,
-                                                                        mini_skills, mini_tools, cancel, most_calls)
+                            with self.monitor.step([{"tool": magic_call.NAME, "code": script}] if script is not None else private_calls.calls_of(mini_call.text)) as step:
+                                if script is not None:
+                                    run_, scripts = magic_call.new(script, self.mini_sandbox), self.system_tools.scripts
+                                    waiting = yield from private_calls.told(magic_call.steps(scripts, run_, mini_tools.around(tools, mini_input, mini_skills, cancel)), wait, "Running a script", thinking, KEEPALIVE_S)
+                                    if waiting and not cancel.is_set():         # the reply ends in the script's calls; it goes on with their results (_scripts)
+                                        if thinking:
+                                            yield "event", Event("reasoning", wait.over() + magic_call.notice(run_, waiting))
+                                            scripts.put(run_)
+                                        print(f"[server] {magic_call.NAME}: a script asks the client for {len(waiting)} calls", flush=True)
+                                        for ev in cut([Event("tool_call", call=c) for c in (waiting if parallel else waiting[:1])]):
+                                            yield "event", ev
+                                        answered, finish = True, "stop"
+                                        break
+                                    results = [run_.get("row") or {"id": "n1", "error": "stopped"}]
+                                    mini_tools.ran([(magic_call.NAME, {"code": script}, results[0], run_.get("ms", 0))])
+                                else:
+                                    results = yield from private_calls.told(mini_batch.running(mini_call.text, mini_input, batches,
+                                                                            self.mini_sandbox if mini_python else None, mini_notes,
+                                                                            (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None,
+                                                                            mini_skills, mini_tools, cancel, most_calls),
+                                                                              wait, private_calls.running(mini_call.text), thinking, KEEPALIVE_S)
                             if cancel.is_set():
                                 break
                             reasoning, turns = parser.mini_from == "reasoning", self.dialect.mini_turns
@@ -921,11 +929,13 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                   f"tokens, called in the {'thinking' if reasoning else 'answer'}", flush=True)
                             if live is not None:
                                 live.state = "answering" if final else "thinking"
-                            if thinking and (rows := mini_batch.shown(results)):      # a client that asked for no thinking is shown none
+                            rows, record = mini_batch.shown(results), ""
+                            if thinking and rows:       # a client that asked for no thinking is shown none
                                 record = mini_batch.notice(rows, left, most_calls)
                                 if batches <= most_calls:
                                     record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results)
-                                yield "event", Event("reasoning", record)
+                                yield "event", Event("reasoning", wait.over() + record)
+                            self.monitor.stepped(step, rows, record)
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0

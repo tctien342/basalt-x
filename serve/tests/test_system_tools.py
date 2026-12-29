@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve import helper as helper_mod
-from serve import mini_batch, system_tools, tool_prompt
+from serve import mini_batch, private_calls, system_tools, tool_prompt
 from serve.engine import lora_library as ll
 from serve.system_tools import ADVISOR, BUILTIN, Newer, Tools, checked, checked_args
 from serve.tests.test_knowledge import Assistant
@@ -425,14 +425,15 @@ class Reply(Base):
         far.hold = threading.Event()
         self.addCleanup(far.hold.set)
         call = frame({"id": "a", "tool": ADVISOR, "question": "Which way?"})
-        with mock.patch.object(mini_batch, "BEAT_S", 0.05), mock.patch.object(mini_batch, "PYTHON_BUDGET_S", 0.1), mock.patch.object(mini_batch, "JOIN_MARGIN_S", 0.0):
+        with mock.patch.object(mini_batch, "BEAT_S", 0.05), mock.patch.object(private_calls, "QUIET_S", 0.05), mock.patch.object(private_calls, "DOT_S", 0.05), \
+                mock.patch.object(mini_batch, "PYTHON_BUDGET_S", 0.1), mock.patch.object(mini_batch, "JOIN_MARGIN_S", 0.0):
             svc, _ = self.service([call, "</think>\n\ndone"])
             svc.request_ctx.model = "base"
             ids, thinking, cap = svc.prepare([USER], None, {"enable_thinking": True}, 2048, mini=svc.mini_tools_on(None, None, {"enable_thinking": True}))
             cancel, pings, out = threading.Event(), 0, []
             for kind, x in svc.run(ids, thinking, None, cap, {}, cancel):
                 out.append((kind, x))
-                pings += kind == "ping"
+                pings += kind == "event" and x.text.endswith("·")       # a dot of the waiting line
                 if pings == 8:
                     cancel.set()
         self.assertGreaterEqual(pings, 8)                         # 8 x 0.05 s: longer than the 0.1 s of the other items

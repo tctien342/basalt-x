@@ -964,6 +964,8 @@ class ServicePrompt:
         self.request_ctx.__dict__.pop("prepared", None)
         tmp = self.system_tools.scratch
         place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm else None
+        if not warm:
+            self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)
         messages, files = workspace.seen(messages, tmp.given if tmp is not None else {})
         if place is not None:
             place.back = files

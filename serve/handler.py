@@ -37,7 +37,7 @@ from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStar
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
                             peer_of, remote_reason)
 from serve.live import AnswerNowRefused
-from serve.monitor import clear as clear_monitor, gather, more as monitor_more
+from serve.monitor import clear as clear_monitor, gather, more as monitor_more, conversation, conversations
 from serve.prompt import ContextOverflow
 from serve.router import POOL_PREFIX_CHARS, Router
 from serve.session_dates import session_date_kw
@@ -587,8 +587,15 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if not self._authorized():
                     return
                 q = parse_qs(urlsplit(self.path).query)
+                if "sessions" in q:
+                    size = (q.get("limit") or [""])[0]
+                    return self._json(200, conversations(router.services, int(size) if re.fullmatch(r"[1-9]\d{0,5}", size) else 60, (q.get("find") or [""])[0]))
+                if "session" in q:
+                    at = {k: float(q[k][0]) for k in ("after", "before") if re.fullmatch(r"\d{1,12}(\.\d{1,9})?", (q.get(k) or [""])[0])}
+                    data = conversation(router.services, q["session"][0], **at)
+                    return self._json(200, data) if data is not None else self._json(404, {"error": {"message": "session not found"}})
                 rid = (q.get("id") or [None])[0]
-                at = [(q.get(k) or [""])[0] for k in ("output", "reasoning")]      # how much of the two texts the reader has
+                at = [(q.get(k) or ["0" if k == "steps" else ""])[0] for k in ("output", "reasoning", "steps")]      # how much of the two texts the reader has
                 data = monitor_more(router.services, rid, *map(int, at)) if rid and all(re.fullmatch(r"\d{1,7}", n) for n in at) else gather(
                     router.services, rid, **{k: q[k][0] for k in ("kind", "model", "state", "find") if k in q},
                     **({"limit": int(q["limit"][0])} if re.fullmatch(r"[1-9]\d{0,5}", (q.get("limit") or [""])[0]) else {}))

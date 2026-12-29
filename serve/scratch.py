@@ -62,6 +62,13 @@ def _digests(messages: list) -> tuple[object, list[str]]:
     return now, after[::-1]
 
 
+def after(now, text: str, called) -> str:
+    """The digest of a conversation that stood at `now` once this reply is in it."""
+    now = now.copy()
+    now.update(_turn("assistant", text, called))
+    return now.hexdigest()
+
+
 class Held:
     """One run's hold on the folder. `path`: None without one; `stop`: ends the run, also when the disk gets full; `note`: what the model has to know."""
 
@@ -76,6 +83,7 @@ class Place:
         self.store, self.session, self.messages, self.ident, self._now = store, session, messages, None, None
         self.back: dict[str, bytes] = {}     # files that earlier answers showed (workspace.seen)
         self.given: dict[str, str] = {}      # files for the user (serve/workspace.py `send`): path -> what the answer shows of it
+        self.heard = None                    # called with the digest of the conversation and this reply (Monitor.talk)
         self.lock = threading.Lock()
 
     def _find(self) -> str:
@@ -141,10 +149,12 @@ class Place:
                 yield item
         finally:
             reply.close()
-            if not self.session and (self.ident is not None or self.store.keys):
-                now = (self._now or _digests(self.messages)[0]).copy()
-                now.update(_turn("assistant", "".join(text), calls.values()))
-                self.store.note(now.hexdigest(), self.ident)
+            if not self.session and (self.heard or self.ident is not None or self.store.keys):
+                key = after((self._now or _digests(self.messages)[0]), "".join(text), calls.values())
+                if self.heard is not None:
+                    self.heard(key)
+                if self.ident is not None or self.store.keys:
+                    self.store.note(key, self.ident)
 
 
 class Scratch:
