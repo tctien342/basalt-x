@@ -499,12 +499,13 @@ bool Engine::loop_setup(std::string& e) {
         return false;
     }
     const size_t n_dev = bslot_ss.size();
+    loop_lent_ = !loop_p1_ && slot_lend_on && n_dev == 1 && bslot_ss[0][(size_t) o.batch].get_deleter().arena != nullptr;
     loop_devs_.assign(n_dev, basalt::kernels::LoopDev{});   // (no reallocation after: loop_dev points into it)
     loop_dev.clear();
     for (size_t k = 0; k < n_dev; ++k) {
         const basalt::core::OnDevice on(stage_device(k));
-        // (loop_p1: the header only; loop_wake loads the weights)
-        if (!basalt::kernels::loop_upload(file.data(), file.size(), loop_devs_[k], e, nullptr, loop_p1_)) {
+        // (the lazy loop: the header only; loop_wake loads the weights)
+        if (!basalt::kernels::loop_upload(file.data(), file.size(), loop_devs_[k], e, nullptr, loop_p1_ || loop_lent_)) {
             e = "CUDA" + std::to_string(stage_device(k)) + ": " + e;
             return false;
         }
@@ -554,6 +555,11 @@ bool Engine::loop_setup(std::string& e) {
                   (unsigned long long) basalt::core::conversation_store_hash(file.data(), file.size(), 1));
     loop_identity_ = id;
     loop_depth = o.loop_depth;
+    if (loop_lent_) {
+        loop_file_ = std::move(file);
+        basalt::log::info("basalt serve", "loop: in host memory until a looped request; its VRAM is the expert cache's again after %.0f s without one",
+                          basalt::core::exp_flag("loop_idle_s", 120));
+    }
     if (loop_p1_) {
         basalt::log::info("basalt serve", "loop: commit_p1 (no loop seats); lazy: %zu MiB of weights + the verifier's buffers taken by the "
                           "first looped request, given back after %.0f s without one", file.size() >> 20, basalt::core::exp_flag("loop_idle_s", 120));
@@ -575,12 +581,67 @@ bool Engine::loop_setup(std::string& e) {
     return true;
 }
 
+// The lazy loop with seats (loop_lent_, slot lending on): the first looped request maps the loop file's and the verifier's range and the loop
+// sessions' out of the expert cache's tail, as a lent slot wakes; loop_lend gives them back.  The addresses never move.  Refused (a prompt
+// read borrows the tail, or the cache is at its floor) nothing stays mapped and the request waits or ends (loop_short).
+bool Engine::loop_wake_lent(std::string& e) {
+    const auto t0 = Clock::now();
+    const basalt::core::OnDevice on(stage_device(0));
+    const int64_t before = xcache.slots();
+    loop_short = false;
+    loop_short_why.clear();
+    kv_short = false;
+    loop_awake_ = true;   // (slot_wake asks for it)
+    bool ok = true;
+    if (!loop_range_.valid()) {
+        ok = loop_range_.open({loop_file_.size(), ver.loop_mem_bytes()}, 1, 1, e);
+        loop_room_.max_cells = 1;
+        loop_room_.kv_extra = {&loop_range_};
+    }
+    ok = ok && kv_fit(loop_room_, 1, e, true) &&
+         basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], e, loop_range_.array(0)) &&
+         ver.loop_mem(loop_range_.array(1), e);
+    for (int i = o.batch; ok && i < (int) bslot_ss[0].size(); ++i) ok = slot_wake(i, e);
+    if (!ok) {
+        const bool room = kv_short;
+        std::string le;
+        if (!loop_lend(le) && !le.empty()) basalt::log::warn("basalt serve", "loop: %s", le.c_str());
+        kv_short = room;
+        e = loop_busy_refusal("the loop's memory on CUDA" + std::to_string(stage_device(0)), e);
+        loop_refuse(e);
+        basalt::log::warn("basalt serve", "%s", e.c_str());
+        return false;
+    }
+    basalt::log::info("basalt serve", "loop: loaded for a looped request in %.1f ms, the expert cache %lld -> %lld slots",
+                      std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), (long long) before, (long long) xcache.slots());
+    return true;
+}
+
+bool Engine::loop_lend(std::string& e) {
+    for (const PfPart& p : pf_parts)
+        if (!p.lent.empty()) return false;   // (the cache cannot move now: loop_tick comes again)
+    if (!kv_drain(e)) return false;
+    loop_awake_ = false;   // (from here the next looped request puts back whatever went)
+    for (int i = o.batch; i < (int) bslot_ss[0].size(); ++i) {
+        const basalt::core::SessionState& u = slot_state(i);
+        const int64_t backed = basalt::core::session_kv_cells(u);
+        if (backed <= 0) continue;
+        const int64_t held = u.host_lease ? (int64_t) u.host_lease->pages().size() * basalt::core::SharedKvPages::cells_per_page : 0;
+        if (!slot_lend(i, std::min(held, backed), e)) return false;
+    }
+    ver.loop_unload();   // (its graphs too)
+    if (!kv_release(loop_room_, 0, e, false, true)) return false;
+    regrow_due_ = true;
+    return true;
+}
+
 // --exp loop_p1 (lazy): the loop's device memory is taken by the first looped request (loop_bind, a looped window, a looped read) and
 // given back by loop_tick after --exp loop_idle_s seconds without one: the weights on the stage's card and the verifier's buffers (its
 // looped graphs go with them).  The prompt path's snapshot scratch is taken by its first looped read and given back here too.
 bool Engine::loop_wake(std::string& e) {
     loop_used_ = Clock::now();
-    if (!loop_p1_ || loop_awake_) return true;
+    if (loop_awake_ || !(loop_p1_ || loop_lent_)) return true;
+    if (loop_lent_) return loop_wake_lent(e);
     const auto t0 = Clock::now();
     const int dev = stage_device(0);
     const basalt::core::OnDevice on(dev);
@@ -648,7 +709,19 @@ bool Engine::loop_wake(std::string& e) {
 }
 
 void Engine::loop_sleep(const char* why) {
-    if (!loop_awake_) return;
+    if (!loop_held()) return;
+    if (loop_lent_) {
+        const auto t0 = Clock::now();
+        std::string le;
+        if (loop_lend(le))
+            basalt::log::info("basalt serve", "loop: unloaded (%s) in %.1f ms, the expert cache takes its VRAM", why,
+                              std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+        else if (!le.empty()) {
+            loop_used_ = Clock::now();   // (once more after the idle time)
+            basalt::log::warn("basalt serve", "loop: not unloaded: %s", le.c_str());
+        }
+        return;
+    }
     const int dev = stage_device(0);
     const basalt::core::OnDevice on(dev);
     (void) cudaDeviceSynchronize();
@@ -666,11 +739,12 @@ void Engine::loop_sleep(const char* why) {
 }
 
 void Engine::loop_tick() {
-    if (loop_awake_ && Clock::now() - loop_used_ > std::chrono::duration<double>(basalt::core::exp_flag("loop_idle_s", 120))) loop_sleep("idle");
+    if (loop_held() && Clock::now() - loop_used_ > std::chrono::duration<double>(basalt::core::exp_flag("loop_idle_s", 120))) loop_sleep("idle");
 }
 
 void Engine::loop_free() {
-    loop_sleep("stop");
+    if (loop_lent_) ver.loop_unload();   // (its ranges go with the engine)
+    else loop_sleep("stop");
     (void) ver.lp_drop_kept();   // (the graphs' charge the sleep kept)
     for (size_t k = 0; k < loop_devs_.size(); ++k) {
         const basalt::core::OnDevice on(stage_device(k));

@@ -811,7 +811,8 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     // stage holding the core's first layer gives them their host leases (the pass's K/V pages, from the same pool as the slots'; a
     // looped token takes `depth` cells of that pool, the real session's and one per extra pass); the later stages' tables follow.
     // What they take is logged per device; one that does not fit is a start error (nothing else shrinks for it).  They are carved before
-    // the expert cache is sized, so their VRAM is the cache's.
+    // the expert cache is sized, so their VRAM is the cache's.  With slot lending on they are lent ranges like the slots' and nothing of the
+    // loop is on the card until a looped request (Engine::loop_wake): the cache is sized without it.
     if (o.loop_depth > 1) {
         if (o.batch < 1 || bslot_ss.empty())
             return fatal_start_error("--loop-depth " + std::to_string(o.loop_depth) + " needs the batch slots, and they are off");
@@ -820,6 +821,12 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         const int seats = o.loop_seats > 0 ? o.loop_seats : o.loop_version == 2 ? 1 : passes == 3 ? 2 : 4;   // (Qwen4: four loop sessions per stage, measured fit with f16 indexer keys, 512K)
         const bool loop_p1 = basalt::core::exp_flag("loop_p1", 0) != 0;   // commit_p1: no loop sessions at all (the cache gets their VRAM)
         const size_t n_loop = loop_p1 ? 0 : (size_t) seats * (size_t) (passes - 1);
+        const bool loop_lent = slot_lend_on && !loop_p1;
+        if (loop_lent && o.lora_lazy) o.loop_late_bytes = 0;   // (the file and the buffers come with loop_wake; the hidden adapters lie in the LoRA arena)
+        struct LoopPooled {   // (--exp slot_sparse=1: their pooled keys by cells too, as the lent slots')
+            explicit LoopPooled(bool on) { basalt::core::qsa_set_kv_slot_pooled(on); }
+            ~LoopPooled() { basalt::core::qsa_set_kv_slot_pooled(false); }
+        } loop_pooled(loop_lent && basalt::core::exp_flag("slot_sparse", 0) != 0);
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int64_t lo = k == 0 ? 0 : stages[k - 1]->lb;
             const int64_t hi = k == 0 ? (multi_gpu ? split_at[0] : g.n_layers) : stages[k - 1]->le;
@@ -838,10 +845,11 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                 SlotSession u(new basalt::core::SessionState(), SlotDelete{true, dev, nullptr});
                 void* buf = nullptr;
                 basalt::core::KvArena* lazy = nullptr;   // (an elastic KV: its first cells are mapped on demand, as a slot's)
-                if (kv_floor > 0 && k == 0) {
+                if ((kv_floor > 0 || loop_lent) && k == 0) {
                     lazy = new basalt::core::KvArena();
                     std::string ae;
-                    if (!lazy->open({bytes}, 1, cap, ae)) { delete lazy; lazy = nullptr; }
+                    // (a lent one is initialized in place, then given back)
+                    if (!lazy->open({bytes}, 1, cap, ae) || (loop_lent && !lazy->map(1, ae))) { delete lazy; lazy = nullptr; }
                     else buf = lazy->array(0);
                 }
                 basalt::core::qsa_set_kv_lazy(lazy != nullptr);
@@ -861,8 +869,9 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                 basalt::core::qsa_set_kv_lazy(false);
                 if (lazy != nullptr) {
                     u.get_deleter().arena = lazy;
-                    u->kv_extra.push_back(lazy);
+                    u->kv_extra.insert(u->kv_extra.begin(), lazy);   // (the state's range first, a pooled range after it, as a slot's)
                     u->ple_prev[0] = u->ple_prev[1] = u->ple_token = -1;
+                    if (std::string ue; loop_lent && !lazy->unmap(0, ue)) return fatal_start_error("--loop-depth: cannot lend a loop session's range: " + ue);
                 } else {
                     u.get_deleter().buf = buf;
                     basalt::core::slot_state_zero(*u, g, nullptr);
@@ -880,7 +889,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             if (k == 0 && shared_pages != nullptr)
                 basalt::log::info("basalt generate", "loop: a looped token takes %d cells of the shared KV pool (the slot's and one per extra pass; "
                                   "the loop sessions' layers share the cell's page ids, no second pool)", passes);
-            if (k == 0) slot_kv_cuda0 += bytes * n_loop;
+            if (k == 0 && !loop_lent) slot_kv_cuda0 += bytes * n_loop;
         }
     }
 

@@ -93,6 +93,7 @@ bool Engine::loop_bind(int b, bool on) {
         seat_of_[(size_t) b] = 0;
         return true;
     }
+    if (std::string e; loop_lent_ && !loop_wake(e)) return false;
     if (seat_of_[(size_t) b] < 0) {
         const auto free_seat = std::find(seat_holder_.begin(), seat_holder_.end(), -1);
         if (free_seat == seat_holder_.end()) {
@@ -800,13 +801,16 @@ static bool slot_ranges(const basalt::core::SessionState& u) {
 }
 
 // slot b is one lazy range with nothing mapped: it is lent (or never used)
+// (a loop session is a range like a slot's; the loop lends and wakes its sessions as a whole, loop_wake)
 bool Engine::slot_lent(int b) {
+    if (loop_session(b)) return basalt::core::session_kv_cells(slot_state(b)) == 0;
     if (!slot_lend_on || b < 1 || b >= o.batch) return false;
     const basalt::core::SessionState& u = slot_state(b);
     return slot_ranges(u) && basalt::core::session_kv_cells(u) == 0;
 }
 
 bool Engine::slot_lendable(int b) {
+    if (loop_session(b)) return basalt::core::session_kv_cells(slot_state(b)) > 0;
     if (!slot_lend_on || b < 1 || b >= o.batch || slot_looped(b)) return false;
     const basalt::core::SessionState& u = slot_state(b);
     return slot_ranges(u) && basalt::core::session_kv_cells(u) > 0;
@@ -867,7 +871,8 @@ bool Engine::slot_unshelve(int b, std::string& e) {
             return false;
         }
     }
-    if (!restore_spare_row(b, sh.pos, e)) return false;
+    // (a loop session is shelved to the end of its last page, not of its conversation: its spare row is among the rows above)
+    if (!loop_session(b) && !restore_spare_row(b, sh.pos, e)) return false;
     sh.release();
     return true;
 }
@@ -900,6 +905,7 @@ bool Engine::slot_lend(int b, int64_t positions, std::string& e) {
 // Slot b's range is mapped again (kv_fit: the cache's tail shrinks, the experts there move or go back to RAM) and its state restored: from the
 // shelf, or as a new sequence's.  A no-op unless lent.  kv_short is set when there is no room for it.
 bool Engine::slot_wake(int b, std::string& e) {
+    if (loop_lent_ && (loop_session(b) || slot_looped(b)) && !loop_wake(e)) return false;   // (a looped slot is used with its loop sessions)
     if (!slot_lent(b)) return true;
     const auto t0 = Clock::now();
     basalt::core::SessionState& u = slot_state(b);
@@ -933,6 +939,10 @@ bool Engine::slot_wake(int b, std::string& e) {
 
 // A conversation left slot b (its cells trimmed to 0): a backed slot is lent at once with nothing to keep; a lent one drops its shelf.
 void Engine::slot_trimmed(int b, int64_t positions) {
+    if (loop_session(b)) {   // (its range goes with the loop, loop_lend)
+        if (positions <= 0 && shelves_) shelves_[(size_t) b].release();
+        return;
+    }
     if (positions > 0 || !slot_lend_on || b < 0 || b >= o.batch) return;
     if (b == 0) {   // slot 0 stays backed: with --exp slot_sparse=1 its pooled keys go back to their first cells
         basalt::core::SessionState& u = slot_state(0);

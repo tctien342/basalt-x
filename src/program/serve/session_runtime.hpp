@@ -468,8 +468,14 @@ private:
             std::printf("ERR loop: this engine was started without --loop-depth >= 2\n");
             return Flow::next;
         }
-        // (lazy loop: the loop's device memory is taken before anything moves for the request; refused, only it ends)
+        // (lazy loop: the loop's device memory is taken before anything moves for the request; refused, it waits for a running slot's end)
         if (std::string le; !runtime_.slot_session(b).loop_wake(le)) {
+            if (runtime_.admit_slot >= 0 && rt_.slots_taken()) {
+                basalt::log::info("basalt serve", "a looped request waits for slot %d: %s", b, le.c_str());
+                std::printf("BWAIT %d\n", b);
+                runtime_.admit_slot = -1;
+                return Flow::next;
+            }
             std::printf("ERR %s\n", le.c_str());
             return Flow::next;
         }
