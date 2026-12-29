@@ -874,8 +874,7 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     while (!done.load(std::memory_order_acquire)) {
         if (basalt::model::beside_free().load(std::memory_order_acquire)) {   // unpaced (model/beside.hpp): a window whenever one is ready
             if (!failed && rt_.batch_can_run() && rt_.read_window_ready() && !basalt::model::beside_want().load(std::memory_order_acquire)) {
-                const std::lock_guard<std::mutex> lk(basalt::model::beside_mutex());
-                if (!rt_.next_batch_window()) failed = true;
+                if (!basalt::model::beside_window([&] { return rt_.next_batch_window(); })) failed = true;
                 basalt::model::beside_turns().fetch_add(1, std::memory_order_acq_rel);
                 basalt::core::progress_beat();
             } else {
@@ -896,7 +895,7 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
                 continue;
             }
             const auto t0 = Clock::now();
-            if (!rt_.next_batch_window()) failed = true;
+            if (!basalt::model::beside_window([&] { return rt_.next_batch_window(); })) failed = true;
             const auto t1 = Clock::now();
             const int64_t round_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
             baseline_round_us = basalt::model::beside_update_round_us(baseline_round_us, round_us);
