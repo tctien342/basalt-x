@@ -24,3 +24,5 @@ A "System" tool runs commands on the server as the low-privilege user the server
 The chat beside the page works on the open tool (`tool_read`, `tool_write`, `tool_try`, `tool_save` in `features/chat/tools.ts`, through `useOpenPage`). A new tool is seen filling in while the assistant writes it, and stands in the editor itself; with *Create tool* or a request for a repair the person takes it. Any later change is shown as the lines that went and came, with Accept and Undo. The error of a failed try reaches the assistant through `tool_read`, not in the user's words: it may hold a stranger's text. Each save, and each try of System code, needs a yes in *Ask* and in *Auto*.
 
 Without a server that has them: `/dev/tools.html#/tools` on the preview; `dev/tools-server.ts` makes the answers up, for the tests too (`__tests__`, `features/models/__tests__/tools.test.tsx`, `features/chat/__tests__/server-tools.test.ts`).
+
+`Environment.tsx`: the button and dialog of the owner's environment variables (`/v1/tools/env`), also on the Skills page and in both editors. A hidden value is read from the server only when it is shown or copied.

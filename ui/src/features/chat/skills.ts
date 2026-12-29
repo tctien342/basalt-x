@@ -73,7 +73,7 @@ export const SKILLS: Record<string, Skill> = {
     title: "Tools page", when: "write, repair, try and save one of the server's own tools, which the user has open on the Tools page",
     how: "The user may have one of the server's own tools open in its editor, and the end of their message then says so. tool_read reads it, tool_write puts a change into the editor, where they accept or undo it, tool_try runs it once, tool_save " +
       "asks them to approve saving it. Read first, change little, try it, correct it. A new tool is written whole, in one tool_write. Take kind sandbox unless the tool needs the network, files or commands of the machine; never write a password " +
-      "or token into the code.",
+      "or token into the code: read it from the environment (os.environ[\"EXAMPLE_API_KEY\"]) and tell the user to add it under Environment on the Tools page. Its value is hidden from you.",
     tools: ["tool_read", "tool_write", "tool_try", "tool_save"],
   },
   skill_studio: {
@@ -104,7 +104,7 @@ Give a script what must be exact, is repeated, or talks to a service; leave judg
 - Print only what the model needs, short text or compact JSON: 12 KiB of output and 4 KiB of errors are read, the middle of more is cut. Write large results to a file and print its path and a summary.
 - Fail loudly: a message on stderr that says what is wrong and what to do, and an exit code other than 0. A timeout on every network call. Never hide an error behind an empty result.
 - One conversation keeps its folder and /tmp between commands, for six hours without use; another conversation has its own. So keep a download and look for it before loading it again, but never rely on it being there.
-- Never write a password, token or key into a file: it would be saved and shown. Say what is missing instead.
+- Never write a password, token or key into a file, and never ask the user to put one into the chat. The user keeps them under Environment, a button on this page: every script gets them as environment variables (os.environ["EXAMPLE_API_KEY"], process.env.EXAMPLE_API_KEY, $EXAMPLE_API_KEY). compgen -e in a try lists the names that are there; values are hidden in what you read. When one is missing the script says its name and ends with an exit code other than 0, and you tell the user which name to add. SKILL.md names the variables the skill needs.
 
 ## Where it runs (run)
 Take the first that is enough: none; sandbox (Python with numpy, sympy and mpmath, no network, no files of the machine); net (the same with the internet, and Python with requests, httpx, bs4, lxml, trafilatura and yaml, besides fetch URL, curl, git, jq, rg, ffmpeg, node, npx, bun, uvx; it reaches the local network too, so tell the user that when you choose it); system (the machine's own files and programs, as a low-privilege user: only when the task is about this machine). For net and system set timeout_s, 60 to 300.

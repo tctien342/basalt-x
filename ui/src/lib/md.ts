@@ -676,6 +676,14 @@ function blockDom(doc: MdDoc, b: Block, f?: Fences): HTMLElement {
   }
 }
 
+/** The text without a picture at its end that is not all there yet: its megabytes would be read again with every piece. */
+function settled(text: string): string {
+  const at = text.lastIndexOf("](data:image/")
+  if (at < 0 || text.includes(")", at)) return text
+  const from = text.lastIndexOf("![", at)
+  return from < 0 ? text : `${text.slice(0, from)}*Loading a picture…*`
+}
+
 /** A view keeps the blocks that did not change between two updates (a growing
  *  reply re-renders only its tail). With `fence` the fenced blocks are drawn by
  *  the caller; one inside a list or a quote settles only when the text is `done`,
@@ -685,7 +693,7 @@ export function createView(container: HTMLElement, doc?: MdDoc, fence?: Fence): 
   let prev: { key: string; el: HTMLElement; own: Own[]; /** Of a list: its kind, and each item. */ list?: string; items?: string[] }[] = [], over = false
   return {
     update(text: string, done = false): void {
-      const blocks = parse(text)
+      const blocks = parse(done ? text : settled(text))
       const lists = blocks.map((b) => (b.t === "ul" || b.t === "ol" ? b.items.map((it) => JSON.stringify(it)) : undefined))
       const keys = blocks.map((b, i) => (b.t === "ul" || b.t === "ol" ? `${b.t} ${b.start} ${lists[i]!.join()}` : JSON.stringify(b)))
       let k = 0

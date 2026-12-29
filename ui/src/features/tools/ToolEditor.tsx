@@ -17,6 +17,7 @@ import { Editor } from "@/features/script/Code"
 import { useOpenPage } from "@/features/script/open"
 import { useUnsaved } from "@/features/train/unsaved"
 import { AssistantLine, openAssistant, Says, useAssistant, useAway } from "./assistant"
+import { EnvironmentButton } from "./Environment"
 import { Differences, toTools } from "./bits"
 import { DeleteTool } from "./DeleteTool"
 import {
@@ -157,6 +158,7 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
   const has = base && !gone ? <WhoHasIt tool={tool ?? base} put={put} fresh={made} /> : null
   return (
     <Page title={isNew ? draft.label || "New tool" : base?.label || name} note={toTools} actions={<>
+      <EnvironmentButton />
       <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Go to the try</Button>
       {base && !gone ? <>
         <Button className="max-sm:hidden" onClick={() => void navigate(`/tools/runs?name=${encodeURIComponent(name)}`)}><IconListDetails />Runs</Button>

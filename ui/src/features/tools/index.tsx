@@ -12,6 +12,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ALL, isOwn, OWN_MAX } from "./domain"
 import { useTools } from "./feed"
+import { EnvironmentButton } from "./Environment"
 import { ToolList } from "./List"
 import { RunsView } from "./Runs"
 import { SharedView } from "./State"
@@ -29,7 +30,7 @@ export default function ToolsPage() {
   }
   const full = (data?.tools.filter(isOwn).length ?? 0) >= OWN_MAX
   return (
-    <Page title="Tools" note="What the server runs for a model while it writes" actions={<Button variant="primary" disabled={!data || full} title={full ? `There are ${OWN_MAX} already, the most there can be` : undefined} onClick={() => void navigate("/tools/new")}><IconPlus />New tool</Button>}>
+    <Page title="Tools" note="What the server runs for a model while it writes" actions={<><EnvironmentButton /><Button variant="primary" disabled={!data || full} title={full ? `There are ${OWN_MAX} already, the most there can be` : undefined} onClick={() => void navigate("/tools/new")}><IconPlus />New tool</Button></>}>
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Segmented label="Tools view" value={view} onChange={(v) => void navigate(v === "tools" ? "/tools" : `/tools/${v}`)} options={[{ value: "tools", label: "Tools", count: data?.tools.length }, { value: "runs", label: "Runs" }, { value: ALL, label: "Shared state" }]} />
         {view === "tools" ? <SearchInput label="Search tools" className="min-w-48 flex-1 sm:max-w-80" value={query} onChange={(e) => setQuery(e.target.value)} /> : null}

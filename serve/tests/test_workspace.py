@@ -1,5 +1,6 @@
 """The working folder (serve/workspace.py): what is read, written and given to a user, that no path leads out of the folder, and a whole reply with it. Commands need root
 and the installed jail."""
+import base64
 import json
 import os
 import tempfile
@@ -107,15 +108,13 @@ class Files(Base):
         self.assertEqual(workspace.seen([{"role": "user", "content": page}], given)[0][0]["content"], page)
         self.assertNotIn("base64", str(workspace.seen([{"role": "user", "content": [{"type": "text", "text": "ASSISTANT: " + picture}]}], {})[0]))
 
-    def test_a_large_picture_gets_smaller(self):
-        try:
-            from PIL import Image
-        except ImportError:
-            self.skipTest("needs Pillow")
-        Image.effect_noise((1800, 1800), 90).convert("RGB").save(self.root + "/n.png")
+    def test_a_picture_goes_out_as_it_is_up_to_the_most(self):
+        big = PNG + b"\1" * (3 << 20)
+        Path(self.root, "n.png").write_bytes(big)
         _, text = workspace.send(self.root, "n.png", {})
-        self.assertIn("data:image/webp", text)
-        self.assertLess(len(text), os.path.getsize(self.root + "/n.png"))
+        self.assertEqual(base64.b64decode(text.split("base64,")[1][:-1]), big)
+        with mock.patch.object(workspace, "SHOWN_PICTURE", 1 << 20):
+            self.refused("at most 1 MiB", workspace.send, self.root, "n.png", {})
 
     def test_what_is_missing_is_brought_back_and_what_is_there_stays(self):
         workspace.write(self.root, "b.txt", "newer")

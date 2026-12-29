@@ -278,6 +278,11 @@ export interface Api {
     state(name: string, key?: string): Promise<unknown>
     /** Answers like `state`. */
     setState(name: string, body: { set?: Record<string, unknown>; remove?: string[]; clear?: true }): Promise<unknown>
+    /** The owner's environment variables, a hidden one without its value; `name`: that one with it. */
+    env(name?: string): Promise<unknown>
+    /** Both answer like `env()`. What is not said of a known one stays. */
+    setEnv(body: { name: string; value?: string; hidden?: boolean; about?: string }): Promise<unknown>
+    dropEnv(name: string): Promise<unknown>
     /** Runs code that need not be saved; an abort ends the run too. */
     try(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
     runs(query?: { name?: string; limit?: number }): Promise<unknown>
@@ -648,6 +653,9 @@ export function createApi(options: ApiClientOptions = {}): Api {
       restore: (name, rev) => post(url.tools.restore(name), { rev }),
       state: (name, key) => get(url.tools.state(name, key)),
       setState: (name, body) => request(url.tools.state(name), { method: "PUT", body }),
+      env: (name) => get(url.tools.env(name)),
+      setEnv: (body) => request(url.tools.env(), { method: "PUT", body }),
+      dropEnv: (name) => request(url.tools.env(), { method: "DELETE", body: { name } }),
       try: (body, signal) => request(url.tools.try(), { method: "POST", body, signal }),
       runs: (query) => get(url.tools.runs(query)),
     },

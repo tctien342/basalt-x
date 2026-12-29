@@ -148,6 +148,7 @@ export const url = {
     history: (name: string) => `/v1/tools/${encodeURIComponent(name)}/history`,
     restore: (name: string) => `/v1/tools/${encodeURIComponent(name)}/restore`,
     /** What a tool keeps between its runs; "shared": what all of them keep together. */
+    env: (name?: string) => withQuery("/v1/tools/env", { name }),
     state: (name: string, key?: string) => withQuery(`/v1/tools/${encodeURIComponent(name)}/state`, { key }),
     try: () => "/v1/tools/try",
     runs: (query: { name?: string; limit?: number } = {}) => withQuery("/v1/tools/runs", { name: query.name, limit: query.limit }),

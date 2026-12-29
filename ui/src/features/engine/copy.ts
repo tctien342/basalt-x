@@ -10,7 +10,7 @@ export async function copyText(text: string, done: string): Promise<void> {
     const field = document.createElement("textarea")
     field.value = text
     field.style.cssText = "position:fixed;opacity:0"
-    document.body.append(field)
+    ;(document.activeElement?.closest("[role=dialog]") ?? document.body).append(field)        // a dialog takes the focus back from what is outside it
     field.select()
     try { ok = document.execCommand("copy") } catch { ok = false }
     field.remove()

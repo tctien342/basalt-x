@@ -242,3 +242,12 @@ test("a picture in the text itself is shown, one from an address is not loaded",
   const root = html("![/tmp/a.png](data:image/png;base64,iVBORw0KGgo=)\n\n![x](https://evil.example/a.png?q=chat) ![y](data:image/svg+xml;base64,PHN2Zz4=) ![z](data:text/html;base64,PHN2Zz4=)")
   expect(tags(root, "img").map((e) => [e.getAttribute("src"), e.getAttribute("alt")])).toEqual([["data:image/png;base64,iVBORw0KGgo=", "a.png"]])
 })
+
+test("a picture that is still coming is a word, then the picture", () => {
+  const box = document.createElement("div"), view = createView(box), start = "Here.\n\n![/tmp/a.png](data:image/png;base64,iVBO"
+  view.update(start)
+  expect(box.textContent).toContain("Loading a picture")
+  expect(box.textContent).not.toContain("iVBO")
+  view.update(start + "Rw0KGgo=)", true)
+  expect(box.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=")
+})

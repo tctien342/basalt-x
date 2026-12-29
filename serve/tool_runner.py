@@ -84,17 +84,17 @@ def main(code, args, keep, shell, stores):
 '''
 
 
-def script(code: str, args: dict, keep: int, shell: bool, stores: dict | None = None) -> str:
-    """`stores`: name in the code -> (what it holds as JSON text, whether the tool may change it, the most bytes)."""
-    return f"{_HARNESS}main({code!r}, {args!r}, {keep}, {shell}, {stores or {}!r})\n"
+def script(code: str, args: dict, keep: int, shell: bool, stores: dict | None = None, env: dict[str, str] | None = None) -> str:
+    """`stores`: name in the code -> (what it holds as JSON text, whether the tool may change it, the most bytes). `env`: added to the environment, also of what the tool starts."""
+    return f"{_HARNESS}{f'os.environ.update({env!r}){chr(10)}' if env else ''}main({code!r}, {args!r}, {keep}, {shell}, {stores or {}!r})\n"
 
 
 def run_tool(runner, code: str, args: dict, timeout: float | None, stop: threading.Event | None = None, memory_mib: int | None = None, cpus: float | None = None,
-             stores: dict | None = None, keep: int = RESULT_MAX, tmp: str | None = None) -> dict:
+             stores: dict | None = None, keep: int = RESULT_MAX, tmp: str | None = None, env: dict[str, str] | None = None) -> dict:
     """`run(**args)` of `code` by `runner`, a HostRunner or a Sandbox with these limits already (None: no limit) -> {"ok", "result", "stdout": what it printed, "error", "line", "ms", "cut": bytes left out,
     "kept": {name: {"set": {key: value}, "gone": [key]} or None} of `stores` after a run that ended well}."""
     host = isinstance(runner, HostRunner)
-    text = script(code, args, keep, runner.shell, stores)
+    text = script(code, args, keep, runner.shell, stores, env)
     got = runner.run(text, timeout, stop, memory_mib, cpus) if host else runner.run(text, timeout=timeout, stop=stop, **({"tmp": tmp} if tmp else {}))
     first, _, rest = (got.get("stdout") or "").partition("\n")
     try:

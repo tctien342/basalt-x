@@ -6,6 +6,7 @@ import { IconArrowLeft, IconMessageCircle, IconPlayerStopFilled, IconTrash } fro
 import { cn } from "cn"
 
 import { ApiError, api } from "@/api/client"
+import { EnvironmentButton } from "@/features/tools/Environment"
 import { Page } from "@/app/page"
 import { Outcome, Progress } from "@/components/motion"
 import { Button } from "@/components/ui/button"
@@ -135,6 +136,7 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
   return (
     <Page title={isNew ? "New skill" : base?.name ?? id} note={back} actions={<>
       <Button disabled={!!away} title={away ? `The assistant is away (engine: ${away})` : undefined} onClick={() => void openAssistant()}><IconMessageCircle />Ask the assistant</Button>
+      <EnvironmentButton />
       <Button onClick={toTry}>Go to the try</Button>
       {base && !gone ? <Button variant="danger" disabled={users.length > 0} title={users.length ? "Take it from its aliases first" : undefined} onClick={() => setRemove(true)}><IconTrash />Delete skill</Button> : null}
     </>}>

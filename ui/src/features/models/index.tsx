@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from "react-router"
 import { IconPencil, IconPlus, IconStack2 } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
+import { EnvironmentButton } from "@/features/tools/Environment"
 import { Page } from "@/app/page"
 import { Swap } from "@/components/motion"
 import { Button } from "@/components/ui/button"
@@ -63,7 +64,7 @@ export default function ModelsPage() {
   const feed: UsePollResult<unknown> = view === "adapters" ? adapters : view === "skills" ? skills : aliases
   const action = view === "aliases" ? <Button variant="primary" disabled={!aliases.data} onClick={() => void navigate("/models/aliases/new")}><IconPlus />New alias</Button>
     : view === "adapters" ? <Button variant="primary" disabled={!adapters.data} onClick={() => setAdding(true)}><IconPlus />Add adapter</Button>
-    : view === "skills" ? <><Button disabled={!skills.data} onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button><Button variant="primary" disabled={!skills.data} onClick={() => void navigate("/models/skills/new")}><IconPencil />New skill</Button></>
+    : view === "skills" ? <><EnvironmentButton /><Button disabled={!skills.data} onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button><Button variant="primary" disabled={!skills.data} onClick={() => void navigate("/models/skills/new")}><IconPencil />New skill</Button></>
     : view === "knowledge" ? <AddSource /> : <NewTraining />
   const own = view === "training" || view === "knowledge"             // these read their own feeds
   let body: ReactNode = view === "training" ? <TrainingList /> : view === "knowledge" ? <KnowledgeList /> : <Waiting feed={feed} />

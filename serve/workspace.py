@@ -22,7 +22,7 @@ BASH_S, BASH_MOST_S = 120, 3600
 READ_BYTES, EDIT_BYTES, PICTURE_BYTES, LISTED = 32 << 10, 2 << 20, 40 << 20, 200
 SIDE, PIXELS = 1536, 100_000_000            # a picture is shown with at most this many pixels on its longer side; a larger one than PIXELS is not opened
 FIELDS = {BASH: ({"command"}, {"timeout_s"}), READ: ({"path"}, {"offset"}), WRITE: ({"path", "text"}, set()), EDIT: ({"path", "old", "new"}, set()), SEND: ({"path"}, set())}
-SHOWN_BYTES, SHOWN_PICTURE = 256 << 10, 400 << 10      # of a text, and of a picture that goes out as it is, in an answer
+SHOWN_BYTES, SHOWN_PICTURE = 256 << 10, 20 << 20        # of a text and of a picture in an answer; both go out as they are
 GIVEN_MAX = 20_000
 _THERE = "it is in your working folder"
 _LANGUAGES = {"htm": "html", "md": "markdown", "js": "javascript", "mjs": "javascript", "ts": "typescript", "py": "python", "sh": "bash", "yml": "yaml", "txt": "text", "rs": "rust", "kt": "kotlin", "cs": "csharp", "h": "c", "hpp": "cpp", "cc": "cpp"}
@@ -227,39 +227,21 @@ def _language(name: str) -> str:
     return _LANGUAGES.get(end, end if end in _AS_NAMED else "text")
 
 
-def _shown_picture(data: bytes) -> tuple[str, bytes]:
-    """(type, bytes) of a picture as it goes into an answer: as it is when it is small, else smaller."""
-    kind = kind_of(data)
-    if len(data) <= SHOWN_PICTURE:
-        return kind, data
-    from PIL import Image
-    try:
-        with Image.open(io.BytesIO(data)) as im:
-            if im.size[0] * im.size[1] > PIXELS:
-                raise ValueError
-            whole = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB")
-        whole.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
-        out = io.BytesIO()
-        whole.save(out, format="WEBP", quality=85)
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-        raise ValueError("it could not be read as a picture") from None
-    return "image/webp", out.getvalue()
-
-
 def _text_key(path: str, body: str) -> bytes:
     return hashlib.sha256(f"{path}\0{''.join(body.split())}".encode("utf-8", "replace")).digest()
 
 
-def send(root: str, path: str, given: dict) -> tuple[dict, str]:
+def send(root: str, path: str, given: dict, hide=str) -> tuple[dict, str]:
     """(what the model is told, what the client gets at the end of the answer): a picture as such, a text whole in a block of code, which chat programs show and
     preview. The server writes it, so the user has the file as it is, nobody needs to reach this server for it, and the model does not write it a second time.
-    `given`: notes what went out, for `seen`."""
+    `given`: notes what went out, for `seen`; `hide`: takes the owner's keys out of a text (serve/tool_env.py)."""
     full = "/tmp/" + "/".join(_parts(path))
     with opened(root, path) as f:
         data = f.read(PICTURE_BYTES + 1)
-    if kind_of(data) and len(data) <= PICTURE_BYTES:
-        kind, small = _shown_picture(data)
-        shown, text = "the picture", f"![{re.sub(r'[^\w./ -]', '_', full)}](data:{kind};base64,{base64.b64encode(small).decode()})"
+    if kind := kind_of(data):
+        if len(data) > SHOWN_PICTURE:
+            raise ValueError(f"{path}: a picture of at most {SHOWN_PICTURE >> 20} MiB can be given: make it smaller first")
+        shown, text = "the picture", f"![{re.sub(r'[^\w./ -]', '_', full)}](data:{kind};base64,{base64.b64encode(data).decode()})"
     else:
         try:
             body = data.decode("utf-8") if len(data) <= SHOWN_BYTES and b"\0" not in data else ""
@@ -267,7 +249,7 @@ def send(root: str, path: str, given: dict) -> tuple[dict, str]:
             body = ""
         if not body.strip() or "`" in full or "\n" in full:
             raise ValueError(f"{path}: only a picture or a text of at most {SHOWN_BYTES >> 10} KiB can be given" + ("" if body else "; tell the user what is in it, or make a text or a picture of it"))
-        body = body.replace("\r\n", "\n").rstrip("\n")
+        body = hide(body.replace("\r\n", "\n").rstrip("\n"))
         ticks = "`" * max(3, 1 + max(map(len, re.findall("`+", body)), default=0))
         shown, text = "its text", f"📄 `{full}`\n\n{ticks}{_language(full.rsplit('/', 1)[-1])}\n{body}\n{ticks}"
         given[_text_key(full, body)] = None
