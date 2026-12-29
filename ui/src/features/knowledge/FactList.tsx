@@ -11,6 +11,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
 import { fieldErrors } from "@/features/train/domain"
 import { ago, int } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
 import type { useDo } from "./bits"
 import { byText, type FactRow, type FactsAnswer, type FactState, type SourceDetail } from "./domain"
@@ -28,7 +29,7 @@ const STATES: { value: FactState; label: string; about: string }[] = [
 const STEP = 100         // as many as the server gives at once
 
 export function FactList({ source: s, run }: { source: SourceDetail; run: ReturnType<typeof useDo>["run"] }) {
-  const [picked, setState] = useState<FactState | null>(null), [start, setStart] = useState(0), [editing, setEditing] = useState<FactRow | null>(null)
+  const [picked, setState] = useState<FactState | null>(null), [start, setStart] = useState(0), [editing, setEditing] = useState<FactRow | null>(null), now = useNow(10)
   // none for the pack: the tab with the most of them tells why
   const l = s.learnt, why = ([["weak", l?.weak], ["refused", l?.refused], ["known", l?.known], ["look", l?.out]] as const).reduce((a, x) => ((x[1] ?? 0) > (a[1] ?? 0) ? x : a))
   const state: FactState = picked ?? (l?.facts || !why[1] ? "in" : why[0])
@@ -51,7 +52,7 @@ export function FactList({ source: s, run }: { source: SourceDetail; run: Return
               {f.why ? <p className="mt-0.5 text-sm text-pretty text-warn [overflow-wrap:anywhere]">{f.why[0].toUpperCase() + f.why.slice(1)}.</p> : null}
               <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-pretty whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{f.quote}</blockquote>
               <p className="mt-1 text-sm text-fg-3 [overflow-wrap:anywhere]">
-                {f.subject ? `About: ${f.subject}. ` : ""}Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}. {f.url ? <a href={f.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3">{f.page}</a> : f.page}. {f.edited ? `Put right by you ${ago(f.edited)}.` : f.by ? `Found by ${byText(f.by, "reader")}.` : ""}{f.answered ? ` Your script had it from ${f.answered}.` : ""}
+                {f.subject ? `About: ${f.subject}. ` : ""}Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}. {f.url ? <a href={f.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3">{f.page}</a> : f.page}. {f.edited ? `Put right by you ${ago(f.edited, now)}.` : f.by ? `Found by ${byText(f.by, "reader")}.` : ""}{f.answered ? ` Your script had it from ${f.answered}.` : ""}
               </p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {state === "look" || state === "refused" ? <Button size="sm" onClick={() => void change(f, "take it", { do: "take" }, "It goes into the pack")}>It holds</Button>

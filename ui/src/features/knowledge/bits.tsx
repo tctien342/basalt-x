@@ -8,6 +8,7 @@ import { useIndexing } from "@/app/engine"
 import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { int } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
 import type { AliasRow } from "@/features/models/domain"
 import { canLookUp, makingOf, type Making } from "./lookUp"
@@ -41,7 +42,7 @@ export function useSource(id: string) {
 }
 
 export function SourceState({ source, className }: { source: Source; className?: string }) {
-  const { text, tone, live } = stateText(source)
+  const { text, tone, live } = stateText(source, useNow(10))
   return <Status tone={tone} live={live} className={className}>{text}</Status>
 }
 
@@ -67,18 +68,19 @@ export function EdgeBar({ source: s, making, className }: { source: Source; maki
 export function useDo(refresh: () => void) {
   const [busy, setBusy] = useState(false)
   const run = async (what: string, go: () => Promise<unknown>, done?: string): Promise<boolean> => {
+    let ok = true
     setBusy(true)
+    // no `finally`: the compiler cannot take one, and `run` has to stay the same or the rows draw their buttons anew with every reading
     try {
       await go()
       if (done) toast(done)
-      return true
     } catch (e) {
+      ok = false
       toast(`Could not ${what}: ${errorText(e)}`, { tone: "err" })
-      return false
-    } finally {
-      setBusy(false)
-      refresh()
     }
+    setBusy(false)
+    refresh()
+    return ok
   }
   return { run, busy }
 }

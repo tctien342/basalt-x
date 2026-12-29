@@ -6,6 +6,7 @@ import { Status } from "@/components/ui/badge"
 import { Panel } from "@/components/ui/panel"
 import { doing, readings } from "@/features/overview/readings"
 import { duration, gib, int } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { Sketch } from "@/scene/sketch-view"
 import type { Phase } from "./status"
 import { useChat } from "./threads"
@@ -25,8 +26,7 @@ const Bar = ({ part, className }: { part: number; className: string }) => (
 
 /** The way of the reply through its parts, with the time each took. `strip`: in one row over the message field. */
 export function Way({ strip = false }: { strip?: boolean }) {
-  useEngine()   // its reading comes once a second and moves the time on: a clock of its own would be one more drawing beside the text
-  const way = useChat((s) => s.way), now = Date.now(), at = way?.at
+  const way = useChat((s) => s.way), at = way?.at, now = useNow(at ? 1 : 3600) * 1000      // no part runs: nothing to move
   if (!way) return null
   return (
     <ol aria-label="Way of the reply" className={cn("grid", strip ? "grid-cols-4 gap-x-1.5" : "gap-y-3")}>

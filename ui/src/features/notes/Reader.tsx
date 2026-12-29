@@ -9,6 +9,7 @@ import { Field, Input } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { ago } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { Around } from "./Around"
 import { message } from "./data"
 import { Followed } from "./Follow"
@@ -32,8 +33,8 @@ interface Props {
 const link = "rounded-sm text-fg underline underline-offset-3 hover:opacity-75"
 
 export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore, onRevert, onDecide }: Props) {
-  const [deleting, setDeleting] = useState(false)
-  const facts = [n.id, `updated ${ago(n.updated)}`, `created ${dateTime(n.created)}`, `used ${plural(n.hits ?? 0, "time")}`]
+  const [deleting, setDeleting] = useState(false), now = useNow(10)
+  const facts = [n.id, `updated ${ago(n.updated, now)}`, `created ${dateTime(n.created)}`, `used ${plural(n.hits ?? 0, "time")}`]
   return (
     <article className="@container">
       <div className={cn("grid gap-x-10 gap-y-6", n.around?.length && "@4xl:grid-cols-[minmax(0,70ch)_minmax(15rem,20rem)] @4xl:grid-rows-[auto_1fr]")}>
@@ -52,13 +53,13 @@ export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore
           <div className="mt-2 flex flex-wrap items-center gap-x-3"><Chips kind={n.kind} tags={n.tags} onFilter={onFilter} /></div>
           {n.deleted ? (
             <p className="mt-3 text-sm text-err">
-              Deleted {ago(n.deleted)}{n.replaced_by ? <>, replaced by <Link className={link} to={href(n.replaced_by)}>{n.replaced_by}</Link></> : null}.
+              Deleted {ago(n.deleted, now)}{n.replaced_by ? <>, replaced by <Link className={link} to={href(n.replaced_by)}>{n.replaced_by}</Link></> : null}.
             </p>
           ) : null}
           <p className="mt-4 text-base leading-7 break-words whitespace-pre-wrap"><Marked text={n.text ?? ""} q={q} /></p>
           <Followed note={n} onDecide={onDecide} />
           <p className="num mt-4 flex flex-wrap gap-x-4 text-sm text-fg-3" title={`Updated ${dateTime(n.updated)}`}>{facts.map((f) => <span key={f}>{f}</span>)}</p>
-          {isStale(n) ? <p className="mt-2 text-sm text-warn">No agent has used this note in {STALE_DAYS} days or more. Is it still right?</p> : null}
+          {isStale(n, now) ? <p className="mt-2 text-sm text-warn">No agent has used this note in {STALE_DAYS} days or more. Is it still right?</p> : null}
         </div>
         {n.around?.length ? <Around around={n.around} similar={n.near?.id} href={href} className="border-t border-line pt-4 @4xl:row-span-2 @4xl:border-0 @4xl:pt-0" /> : null}
         {n.history?.length ? <div className="min-w-0 max-w-[70ch] border-t border-line pt-4"><Life key={n.history[0].rev} revisions={n.history} alias={n.alias} onRevert={onRevert} /></div> : null}

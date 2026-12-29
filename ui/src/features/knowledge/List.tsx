@@ -9,6 +9,7 @@ import { Failure } from "@/components/ui/failure"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, percent } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { EdgeBar, SourceState, useDo, useMaking, useOverview } from "./bits"
 import { WhoDoes } from "@/features/engine/helper-panel"
 import { SmallWay } from "@/features/script"
@@ -47,7 +48,7 @@ export function KnowledgeList() {
 }
 
 function Row({ source: s, pack, refresh }: { source: Source; pack?: Pack; refresh(): void }) {
-  const navigate = useNavigate(), to = `/models/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh), making = useMaking(s, refresh)
+  const navigate = useNavigate(), to = `/models/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh), making = useMaking(s, refresh), now = useNow(10)
   const failed = s.last && !s.last.ok
   return (
     <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }}
@@ -60,7 +61,7 @@ function Row({ source: s, pack, refresh }: { source: Source; pack?: Pack; refres
         <p className="truncate text-sm text-fg-2" title={s.link ?? undefined}>{s.link ?? "Uploaded files"}</p>
         {canLookUp(s) ? <SmallUses source={s} pack={pack} /> : <div className="my-1"><SmallWay stages={wayOf(s, pack && onFor(pack), () => undefined)} /></div>}
         <p className="num text-sm text-fg-3">
-          {[count(s.pages, things(s)), s.version ? `version ${s.version}` : "", s.changed ? `changed ${ago(s.changed)}` : "", nextText(s)].filter(Boolean).join(", ")}
+          {[count(s.pages, things(s)), s.version ? `version ${s.version}` : "", s.changed ? `changed ${ago(s.changed, now)}` : "", nextText(s, now)].filter(Boolean).join(", ")}
           {s.last?.ok && s.state === "idle" && s.kind !== "upload" ? <span className="max-md:hidden">. Last check: {foundText(s.last)}</span> : null}
         </p>
         {failed ? <p className={cn("text-sm [overflow-wrap:anywhere]", s.last!.limit ? "text-warn" : "text-err")}><Failure {...s.last!} /></p> : null}

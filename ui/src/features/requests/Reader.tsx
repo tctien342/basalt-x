@@ -17,6 +17,7 @@ import { ranFacts, ranShort, type RanIn } from "@/features/thinking/modes"
 import { Odds } from "@/features/thinking/Odds"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
+import { useNow } from "@/lib/useNow"
 import { Journey } from "./Journey"
 import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ledOf, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
@@ -82,7 +83,7 @@ function Stat({ label, value, note, tone }: { label: string; value: ReactNode; n
 }
 
 function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; state: ReturnType<typeof rowState> }) {
-  const c = counts(d), live = isLive(d), elapsed = took(d, Date.now() / 1000)
+  const c = counts(d), live = isLive(d), now = useNow(d.wallclock_s == null ? 1 : 3600), elapsed = took(d, now)
   const prompt = c.prompt ?? slot?.prompt_tokens ?? null
   const cached = c.prompt !== null ? c.cached : slot?.reused ?? null
   const rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
@@ -106,7 +107,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
       ) : (
         <>
           {/* a decision writes nothing: the engine reads the prompt and looks at the odds of two words */}
-          {decides ? null : <Journey r={d} slot={slot} seen={seen} now={Date.now() / 1000} />}
+          {decides ? null : <Journey r={d} slot={slot} seen={seen} now={now} />}
           <dl className="mt-2.5 grid grid-cols-3 gap-x-3 gap-y-2.5 @xl:grid-cols-5">
             <Stat label="Prompt" value={int(prompt)} note={isNum(prompt) ? "tokens" : undefined} />
             {/* a tenth near the top: 99.6% must not read as all of it */}

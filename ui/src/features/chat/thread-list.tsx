@@ -6,20 +6,21 @@ import { cn } from "cn"
 
 import { Button, IconButton } from "@/components/ui/button"
 import { ago } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { ORB_WORDS, type OrbState } from "./status"
 import { threads, useThreads, type Row } from "./threads"
 
 const DOT: Partial<Record<OrbState, string>> = { approval: "bg-warn", failed: "bg-err", done: "bg-ok" }
 
 function Line({ row, on, then }: { row: Row; on: boolean; then?(): void }) {
-  const opening = useThreads((t) => t.opening === row.id), busy = row.state !== "idle"
+  const opening = useThreads((t) => t.opening === row.id), busy = row.state !== "idle", now = useNow(10)
   return (
     <li className="group relative">
       <button type="button" aria-current={on || undefined} onClick={() => { void threads.open(row.id); then?.() }} className={cn("w-full rounded-md py-1.5 pr-9 pl-2.5 text-left transition-colors hover:bg-raised", on && "bg-raised")}>
         <span className="block truncate text-base">{row.title}</span>
         <span className="flex items-center gap-1.5 text-sm text-fg-3">
           {busy ? <i aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", DOT[row.state] ?? "animate-pulse bg-read")} /> : null}
-          {opening ? "Opening" : busy ? ORB_WORDS[row.state] : ago(row.updated)}
+          {opening ? "Opening" : busy ? ORB_WORDS[row.state] : ago(row.updated, now)}
         </span>
       </button>
       <IconButton label={`Delete ${row.title}`} size="sm" className="absolute top-2 right-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100" onClick={() => void threads.remove(row.id)}><IconTrash /></IconButton>

@@ -7,6 +7,7 @@ import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Confirm } from "@/components/ui/overlay"
 import { ago } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { Chips } from "./List"
 import { canRestore, catLabel, curated, dateTime, inboxStatus, rawVersion, type Version } from "./model"
 
@@ -32,12 +33,12 @@ function Column({ heading, version, changed, sameText }: { heading: string; vers
 
 export function InboxNote({ item, href, onRestore, onDismiss }: Props) {
   const [dismissing, setDismissing] = useState(false)
-  const s = inboxStatus(item.status), made = curated(item)
+  const s = inboxStatus(item.status), made = curated(item), now = useNow(10)
   const final = item.note ? <Link className={link} to={href(item.note)}>{item.note}</Link> : null
   const outcome = item.status === "processing" ? "The curator has not decided yet."
     : item.status === "rejected" ? "The curator rejected it, so agents do not see it."
     : item.status === "merged" ? "The curator merged it into" : item.status === "accepted" ? "The curator saved it as" : ""
-  const facts = [item.id, `written ${ago(item.created)}`, item.alias ? `by ${item.alias}` : "", item.conv ? `conversation ${item.conv}` : "", item.replaces ? `meant to replace ${item.replaces}` : "", item.tries ? `${item.tries} ${item.tries === 1 ? "try" : "tries"}` : ""].filter(Boolean)
+  const facts = [item.id, `written ${ago(item.created, now)}`, item.alias ? `by ${item.alias}` : "", item.conv ? `conversation ${item.conv}` : "", item.replaces ? `meant to replace ${item.replaces}` : "", item.tries ? `${item.tries} ${item.tries === 1 ? "try" : "tries"}` : ""].filter(Boolean)
   return (
     <article className="@container">
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">

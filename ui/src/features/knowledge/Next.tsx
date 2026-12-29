@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Meter } from "@/components/ui/meter"
 import { Panel } from "@/components/ui/panel"
 import { int } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import type { useDo } from "./bits"
 import { choiceText, chosenText, count, doneBy, isRows, learntText, nextText, things, type Learn, type Overview, type SourceDetail } from "./domain"
 import { byAlias, trainSays, writeTime, type Step } from "./due"
@@ -21,10 +22,10 @@ export function Next({ source: s, overview, step, pack, run, busy }: { source: S
   const learn: Learn = s.learn ?? { languages: overview.trained ?? ["en"], facts: overview.facts?.default ?? 300, night: true, subject: s.subject, ...(overview.wordings ? { wordings: overview.wordings.default } : {}) }
   const write = (body: Learn) => run("start the writing", () => api.knowledge.act(s.id, "write", { ...body }))
   const train = (night: boolean) => void run(night ? "queue the training" : "start the training", () => api.knowledge.act(s.id, "train", { night }), night ? "In the night queue" : "The training starts when the engine is free")
-  const again = !!s.learnt?.v, tonight = s.pack?.night
+  const again = !!s.learnt?.v, tonight = s.pack?.night, next = nextText(s, useNow(10))
   const shown: { title: string; about?: string; says?: [string, string][]; buttons?: React.ReactNode; more?: React.ReactNode } =
     step === "read" ? { title: "The source is being read", more: <Progress label="Read" done={s.progress?.done ?? 0} total={s.progress?.total ?? 0} />, about: "What comes next is offered as soon as it is here." }
-    : step === "empty" ? { title: s.kind === "upload" ? "Add the first file" : "Nothing could be read yet", about: s.kind === "upload" ? canLookUp(s) ? "On the right. Things can be looked up in it soon after." : "On the right. A model picks the facts from it." : `The reason stands on the right. ${upper(nextText(s) || "check it again when the link is right")}.` }
+    : step === "empty" ? { title: s.kind === "upload" ? "Add the first file" : "Nothing could be read yet", about: s.kind === "upload" ? canLookUp(s) ? "On the right. Things can be looked up in it soon after." : "On the right. A model picks the facts from it." : `The reason stands on the right. ${upper(next || "check it again when the link is right")}.` }
     : step === "writing" ? {
       title: "The learning text is being written", more: <><p role="status" className="num text-pretty">{upper(learntText(s))}.</p>{w!.total ? <Progress label={w!.step} done={w!.done} total={w!.total} quiet /> : null}</>,
       buttons: <><Button onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop writing</Button>{w!.auto ? <Button variant="ghost" onClick={() => setOpen(true)}>Change</Button> : null}</>,
@@ -45,7 +46,7 @@ export function Next({ source: s, overview, step, pack, run, busy }: { source: S
     }
     : step === "training" ? { title: job!.state === "queued" && job!.mode === "night" ? "Its pack is in the night queue" : "Its pack is being trained", about: job!.why ? `${upper(job!.why)}.` : "It lands in the library, switched off everywhere.", buttons: <Go to={`/models/training/${encodeURIComponent(job!.id)}`}>Show the training</Go> }
     : step === "use" ? { title: "Switch the pack on for an alias", about: "It is in the library and on for no alias yet. Switch it on, then ask about some of the names below.", buttons: <Go primary to={`/models/knowledge?pack=${encodeURIComponent(pack![0])}`}>Open the pack</Go> }
-    : step === "used" ? { title: `In use: ${byAlias(pack![1])}`, about: `Nothing is due. ${s.kind === "upload" ? "Files that you add are read at once." : `The source is ${nextText(s) || "being read"}.`}`, buttons: <Go to={`/models/knowledge?pack=${encodeURIComponent(pack![0])}`}>Show the pack</Go> }
+    : step === "used" ? { title: `In use: ${byAlias(pack![1])}`, about: `Nothing is due. ${s.kind === "upload" ? "Files that you add are read at once." : `The source is ${next || "being read"}.`}`, buttons: <Go to={`/models/knowledge?pack=${encodeURIComponent(pack![0])}`}>Show the pack</Go> }
     : step === "none" ? {
       title: "No fact is left to teach", about: `${l.found ? `${chosenText(l)}. The tabs below show which, and why. Say of one that it holds, or pin it, and write again.` : "The model picked none from these pages."}`,
       buttons: <><Button variant="primary" disabled={busy} onClick={() => void write(learn)}>Write again</Button><Button onClick={() => setOpen(true)}>Settings</Button></>,

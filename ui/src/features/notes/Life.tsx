@@ -5,6 +5,7 @@ import { cn } from "cn"
 import type { NoteRevision } from "@/api/types"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { changes, dateTime, wordDiff, type Change } from "./model"
 
 const WHO: Record<string, { name: string; icon: ReactNode }> = {
@@ -46,7 +47,7 @@ const SHOWN = 8
 
 /** A note's life as a line, from the day it was written to now. One step is open: the last change, until another is chosen. */
 export function Life({ revisions, alias, onRevert }: { revisions: NoteRevision[]; /** The alias of the agent that wrote it. */ alias?: string | null; onRevert(rev: number): void }) {
-  const steps = revisions.toReversed(), newest = revisions[0]
+  const steps = revisions.toReversed(), newest = revisions[0], now = useNow(10)
   const [open, setOpen] = useState<number | null>(newest && newest.op !== "add" ? newest.rev ?? null : null), [all, setAll] = useState(false)
   if (!steps.length) return null
   const line = all || steps.length <= SHOWN ? steps : steps.slice(-SHOWN), step = steps.find((r) => r.rev === open), list = changes(step?.before, step?.after)
@@ -66,7 +67,7 @@ export function Life({ revisions, alias, onRevert }: { revisions: NoteRevision[]
                 <span aria-hidden="true" className={cn("flex size-8 items-center justify-center rounded-full border bg-surface transition-colors [&_svg]:size-4", on ? "border-ember text-ember" : "border-fg-3/60 text-fg-2 group-hover:border-fg-2 group-hover:text-fg")}>{who?.icon ?? <IconRobot />}</span>
                 <span className="mt-1.5 block text-sm font-medium">{OPS[r.op ?? ""] ?? r.op}</span>
                 <span className="block text-sm text-fg-3">by {r.op === "add" && r.source !== "ui" && alias ? alias : who?.name ?? r.source}</span>
-                <span className="num block text-sm text-fg-3">{ago(r.at)}</span>
+                <span className="num block text-sm text-fg-3">{ago(r.at, now)}</span>
               </button>
             </li>
           )
