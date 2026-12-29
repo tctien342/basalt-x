@@ -398,6 +398,12 @@ int cache_size(Context& context) {
                              "%d slots",
                      (double) free_b / 1073741824.0, o.vram_reserve_mib, (long long) (draft_bind >> 20),
                      (long long) ((late_b - first_b) >> 20), (long long) (first_b >> 20), o.expert_cache);
+        if (o.serve)
+            basalt::log::info("basalt generate", "loaded after the cache, MiB: windows %llu, their graphs %llu, solo graphs %llu, draft graphs %llu, runtime and "
+                                 "peer prompt %llu, checkpoint %llu, pin map %llu, loop files and mixer split %lld",
+                         (unsigned long long) (lb.windows >> 20), (unsigned long long) (lb.batch_graphs >> 20), (unsigned long long) (lb.solo_graphs >> 20),
+                         (unsigned long long) (lb.draft_graphs >> 20), (unsigned long long) (lb.runtime >> 20), (unsigned long long) (lb.checkpoint >> 20),
+                         (unsigned long long) (lb.pin_map >> 20), (long long) (gs_b >> 20));
         // The batch slots' sessions came out of the same VRAM: say when that leaves the cache short of the expert set
         // (experts then swap in and out per token) or of half of what it would hold without them.
         if (slot_kv_cuda0 > 0) {
