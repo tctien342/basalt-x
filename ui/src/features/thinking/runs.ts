@@ -1,6 +1,7 @@
 /** The comparisons of this session: each asks the same question without a template and with a draft. They last until the page is loaded anew. */
 import { useSyncExternalStore } from "react"
 
+import { paced } from "@/lib/paced"
 import type { Template } from "./domain"
 import { ask, isOver, NEW_REPLY, type Reply } from "./stream"
 
@@ -31,10 +32,10 @@ export async function startRun({ times, ...of }: Order, signal?: AbortSignal): P
   set([run, ...runs].slice(0, KEEP))
   const change = (f: (r: Run) => Run) => { ended = f(ended); set(runs.map((r) => (r.id === run.id ? ended : r))) }
   const one = (n: number, side: keyof Side) => {
-    let last = NEW_REPLY, timer: ReturnType<typeof setTimeout> | undefined
-    const put = () => { clearTimeout(timer); timer = undefined; change((r) => ({ ...r, rounds: r.rounds.map((x, i) => (i === n ? { ...x, [side]: last } : x)) })) }
+    let last = NEW_REPLY
+    const put = () => change((r) => ({ ...r, rounds: r.rounds.map((x, i) => (i === n ? { ...x, [side]: last } : x)) })), drawn = paced(put, 66)
     // fifteen pictures a second are enough to read along
-    return ask({ ...of, template: side === "led" ? of.template : null }, mine.signal, (r) => { last = r; if (isOver(r)) put(); else timer ??= setTimeout(put, 66) })
+    return ask({ ...of, template: side === "led" ? of.template : null }, mine.signal, (r) => { last = r; if (isOver(r)) { drawn.stop(); put() } else drawn.ask() })
   }
   if (times === 1) await Promise.all([one(0, "plain"), one(0, "led")])
   else for (let n = 0; n < times && !mine.signal.aborted; n++) for (const side of n % 2 ? (["led", "plain"] as const) : (["plain", "led"] as const)) if (!mine.signal.aborted) await one(n, side)

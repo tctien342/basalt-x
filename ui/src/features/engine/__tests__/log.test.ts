@@ -2,7 +2,7 @@ import { describe, expect, it, test } from "bun:test"
 
 import { createApi } from "@/api/client"
 import type { LogStreamFrame } from "@/api/types"
-import { addFrame, asText, errorFeed, filterLines, followLog, recentErrors, toLine, foldLines, moments, troubles, wordsOf } from "../log-data"
+import { addFrame, addFrames, asText, errorFeed, filterLines, followLog, recentErrors, toLine, foldLines, moments, troubles, wordsOf } from "../log-data"
 
 const raw = (id: number, over: object = {}) => ({ id, t: 1000 + id, src: "srv", lvl: "info", msg: `line ${id}`, ...over })
 
@@ -80,4 +80,9 @@ test("a traceback is one error, told by its last line", () => {
   const texts = ["Traceback (most recent call last):", '  File "a.py", line 1, in <module>', "    f()", "NameError: name 'f' is not defined", "error: another one"]
   const lines = texts.map((text, id) => ({ id, t: 100, src: "server", level: "err" as const, text }))
   expect(recentErrors(lines, [], 200).map((p) => p.text).sort()).toEqual([texts[3], texts[4]])
+})
+
+test("many frames together give what they give one after the other", () => {
+  const line = (id: number) => ({ id, t: id, src: "eng", lvl: "info", msg: `line ${id}` }), frames = [{ lines: [line(1), line(2)] }, { lines: [line(3)] }, { lines: [line(9)], dropped: true }, { lines: [line(10)] }, { reset: true, lines: [line(1)] }, { lines: [line(2)] }] as unknown as Parameters<typeof addFrames>[1]
+  for (let n = 1; n <= frames.length; n++) expect(addFrames([], frames.slice(0, n))).toEqual(frames.slice(0, n).reduce((all, f) => addFrame(all, f), [] as ReturnType<typeof addFrame>))
 })

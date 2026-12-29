@@ -14,10 +14,12 @@ import { QuickChat } from "@/features/chat/quick"
 import { getSidebar, setSidebar } from "@/lib/storage"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { watchSystemTheme } from "@/lib/theme"
+import { perf } from "@/lib/perf"
 import { Backdrop } from "@/scene/backdrop"
 import { EngineProvider, engineState, useEngine } from "./engine"
 import { LockScreen } from "./lock"
 import { Palette } from "./palette"
+import { PerfPanel } from "./perf-panel"
 import { NAV } from "./routes"
 import { ThemeButton } from "./theme"
 
@@ -108,6 +110,7 @@ function Frame() {
     </div>
     {/* not in the box above: it has to stand over a dialog that leaves it usable */}
     <QuickChat />
+    {perf.on ? <PerfPanel /> : null}
     </>
   )
 }

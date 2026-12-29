@@ -17,6 +17,7 @@
 import { url } from "@/api/endpoints"
 import type { Metrics } from "@/api/types"
 import { getSessionKey } from "@/lib/storage"
+import { perf } from "@/lib/perf"
 
 export type StreamStatus = "connecting" | "live" | "locked" | "offline"
 
@@ -52,7 +53,10 @@ export interface StateStream {
  * `data:` lines joined, one JSON frame per block. An oversized buffer throws
  * (the caller treats it as a failed connection and retries).
  */
-export function createFrameParser(accept: (frame: Metrics) => void): (chunk: string) => void {
+export const createFrameParser = (accept: (frame: Metrics) => void): ((chunk: string) => void) => createBlockParser((data) => accept(JSON.parse(data) as Metrics))
+
+/** The same, with each frame still as text. */
+function createBlockParser(accept: (data: string) => void): (chunk: string) => void {
   let pending = ""
   return (chunk: string) => {
     pending += chunk
@@ -66,10 +70,13 @@ export function createFrameParser(accept: (frame: Metrics) => void): (chunk: str
         .filter((line) => line.startsWith("data: "))
         .map((line) => line.slice(6))
         .join("\n")
-      if (data) accept(JSON.parse(data) as Metrics)
+      if (data) accept(data)
     }
   }
 }
+
+/** The least time between two readings that are passed on, in ms. The server sends one a second. */
+const APART = 200
 
 export function createStateStream(options: StateStreamOptions): StateStream {
   const target = options.url ?? url.stateStream()
@@ -101,6 +108,16 @@ export function createStateStream(options: StateStreamOptions): StateStream {
     // A superseded connect (stop, hide, reopen, unmount) stops delivering here.
     const alive = () => gen === generation && !own.signal.aborted
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+    // Each reading says all there is to say, so of several that come together (the line was held up) only the newest counts.
+    let newest: string | null = null, waits: ReturnType<typeof setTimeout> | undefined, passed = -Infinity
+    const pass = () => {
+      clearTimeout(waits); waits = undefined
+      if (newest === null || !alive()) return
+      const frame = JSON.parse(newest) as Metrics
+      newest = null; passed = performance.now(); perf.used++
+      options.onState(frame)
+      options.onStatus("live")
+    }
     try {
       options.onStatus("connecting")
       const key = getKey()
@@ -117,17 +134,18 @@ export function createStateStream(options: StateStreamOptions): StateStream {
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
       reader = response.body.getReader()
       const decoder = new TextDecoder()
-      const parse = createFrameParser((frame) => {
-        if (!alive()) return
-        options.onState(frame)
-        options.onStatus("live")
-      })
+      const parse = createBlockParser((data) => { newest = data; perf.came++ })
       while (alive()) {
         const { value, done } = await reader.read()
-        if (done) throw new Error("Connection closed")
+        if (done) { pass(); throw new Error("Connection closed") }
         parse(decoder.decode(value, { stream: true }))
+        if (newest === null) continue
+        const left = passed + APART - performance.now()
+        if (left <= 0) pass()
+        else waits ??= setTimeout(() => { try { pass() } catch { void reader?.cancel() } }, left)
       }
     } catch {
+      clearTimeout(waits)
       if (!alive()) return
       options.onStatus("offline")
       retry = setTimeout(() => void connect(), retryMs)

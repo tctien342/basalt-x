@@ -29,6 +29,17 @@ export function addFrame(lines: Line[], f: LogStreamFrame, keep = KEEP): Line[] 
   return [...lines, ...gap, ...add].slice(-keep)
 }
 
+/** Many frames at once, as after a pause: those that only bring lines go on as one. */
+export function addFrames(lines: Line[], frames: LogStreamFrame[], keep = KEEP): Line[] {
+  const joined: LogStreamFrame[] = []
+  for (const f of frames) {
+    const last = joined.at(-1)
+    if (last && !f.reset && !f.dropped) last.lines!.push(...(f.lines ?? []))
+    else joined.push({ ...f, lines: [...(f.lines ?? [])] })
+  }
+  return joined.reduce((all, f) => addFrame(all, f, keep), lines)
+}
+
 export function filterLines(lines: Line[], show: Show, query: string): Line[] {
   const q = query.trim().toLowerCase()
   if (show === "all" && !q) return lines
@@ -41,6 +52,9 @@ export const asText = (lines: Line[]) => lines.map((l) => [clock(l.t), l.src, LE
 
 /** The line without its figures: lines of one shape say the same about something else. */
 export const shapeOf = (text: string): string => text.replace(/\[[=> ]+\]/g, "[]").replace(/\d[\d.,]*/g, "0")
+const known = new WeakMap<Line, string>()
+/** The shape of a held line, worked out once. */
+const shaped = (l: Line): string => { let s = known.get(l); if (s === undefined) known.set(l, (s = shapeOf(l.text))); return s }
 /** A line about one request of one slot ("s2 done ..."). It is news each time, however alike it looks. */
 const REQUEST = /^s\d+ (read|done)\b/
 
@@ -48,7 +62,7 @@ export interface Entry { key: number; /** One line, or several of a few shapes i
 
 /** Progress and other lines that keep coming in the same few shapes become one entry. Warnings and errors never do. */
 export function foldLines(lines: Line[], near = 8, least = 5): Entry[] {
-  const shapes = lines.map((l) => (l.level === "info" && !REQUEST.test(l.text) ? shapeOf(l.text) : ""))
+  const shapes = lines.map((l) => (l.level === "info" && !REQUEST.test(l.text) ? shaped(l) : ""))
   const again = shapes.map((s, i) => {
     if (!s) return false
     let n = 0

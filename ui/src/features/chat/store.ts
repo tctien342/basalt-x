@@ -4,6 +4,7 @@ import { api, ApiError } from "@/api/client"
 import { url } from "@/api/endpoints"
 import { changed, openPage } from "@/features/script/open"
 import { getChat, setChat, type ChatV1 } from "@/lib/storage"
+import { paced } from "@/lib/paced"
 import { toast } from "@/components/ui/toast"
 import { chatStatus, type Phase, type Status } from "./status"
 import { give, Given, HEAD, openSkill, skillText, SKILL_LINES } from "./skills"
@@ -277,14 +278,13 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
   async function round(signal: AbortSignal, draft: Live) {
     const calls: ToolCall[] = []
     let finish = "", tokens = 0, ms = 0, began = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
     const show = () => {
-      clearTimeout(timer); timer = undefined
       set({ live: { ...draft } })
       at(draft.content || calls.length ? "writing" : draft.reasoning ? "thinking" : "reading")
       const write = calls.at(-1)
       if (write?.function.name === "tool_write") openPage()?.tool?.arriving?.(write.function.arguments)
     }
+    const drawn = paced(show, RENDER_MS)
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     const stream = await api.chat.stream({
       ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : { tool_choice: "none" }), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}),
@@ -311,11 +311,11 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
           c.function.arguments += p.function?.arguments ?? ""
         }
         if (choice.finish_reason) finish = choice.finish_reason
-        timer ??= setTimeout(show, RENDER_MS)
+        drawn.ask()
       }
     } finally {
       thought()
-      clearTimeout(timer)
+      drawn.stop()
       stream.close()
     }
     if (!finish && !signal.aborted) throw new Error("The connection closed before the reply was finished.")

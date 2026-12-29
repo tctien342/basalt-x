@@ -41,6 +41,7 @@ import { createShell, FRONT, TILES, type Copies } from "./shell"
 import { toBeat } from "@/components/motion/clock"
 import type { Hot } from "@/lib/heat"
 import { SLOT_KEYS, SYSTEM_KEY, slotKey, threadKey } from "@/lib/slots"
+import { gpuClock } from "@/lib/perf"
 
 export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number; /** The slot of the engine's own decisions: its colour, and a beat through the bowl while it decides. */ system?: boolean; /** 0..1, the share of the experts it may pick. */ keep?: number; /** A token uses between `least` and `most` experts, `mean` lately. */ k?: { least: number; most: number; mean?: number | null }; /** How many LoRA adapters it runs with. */ loras?: number }
 export interface SceneData {
@@ -114,6 +115,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   // opaque, on the page's own colour: on a see-through canvas some systems cut off light that covers nothing
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: false, powerPreference: "low-power" })
   if (!gl) return null
+  const timing = gpuClock(gl)
   // The browser compiles beside the page where it can: nothing here asks how it went, which would hold the page until it is done. `built` does.
   const beside = gl.getExtension("KHR_parallel_shader_compile"), programs: { p: WebGLProgram; parts: WebGLShader[] }[] = []
   const program = (vs: string, fs: string) => {
@@ -693,7 +695,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     while (sending.length && (gl.getSyncParameter(sending[0].fence, gl.SYNC_STATUS) !== gl.UNSIGNALED || now - sending[0].at > 1000)) gl.deleteSync(sending.shift()!.fence)
     const due = () => (off ? EVERY.off : every), now60 = due() === EVERY.full
     if (sending.length < (every >= EVERY.dim ? 1 : 3) && now >= held && now - last > due() * (now60 ? 1 : 0.7)) {
-      draw(now)
+      timing?.begin(); draw(now); timing?.end()
       const fence = off ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
       if (fence) sending.push({ fence, at: now })
     }

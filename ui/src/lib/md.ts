@@ -608,6 +608,12 @@ function fenceDom(b: CodeBlock, f: Fences): HTMLElement {
   return view.el
 }
 
+function itemDom(doc: MdDoc, item: Block[], f?: Fences): HTMLElement {
+  const li = mk(doc, "li")
+  for (const x of item) li.append(blockDom(doc, x, f))
+  return li
+}
+
 function blockDom(doc: MdDoc, b: Block, f?: Fences): HTMLElement {
   switch (b.t) {
     case "p":
@@ -627,11 +633,7 @@ function blockDom(doc: MdDoc, b: Block, f?: Fences): HTMLElement {
     case "ol": {
       const l = mk(doc, b.t)
       if (b.start != null) l.setAttribute("start", String(b.start))
-      for (const it of b.items) {
-        const li = mk(doc, "li")
-        for (const x of it) li.append(blockDom(doc, x, f))
-        l.append(li)
-      }
+      for (const it of b.items) l.append(itemDom(doc, it, f))
       return l
     }
     case "table": {
@@ -666,11 +668,12 @@ function blockDom(doc: MdDoc, b: Block, f?: Fences): HTMLElement {
  *  as the part around it is drawn anew until then. */
 export function createView(container: HTMLElement, doc?: MdDoc, fence?: Fence): { update(text: string, done?: boolean): void } {
   const d = doc ?? defaultDoc()
-  let prev: { key: string; el: HTMLElement; own: Own[] }[] = [], over = false
+  let prev: { key: string; el: HTMLElement; own: Own[]; /** Of a list: its kind, and each item. */ list?: string; items?: string[] }[] = [], over = false
   return {
     update(text: string, done = false): void {
       const blocks = parse(text)
-      const keys = blocks.map((b) => JSON.stringify(b))
+      const lists = blocks.map((b) => (b.t === "ul" || b.t === "ol" ? b.items.map((it) => JSON.stringify(it)) : undefined))
+      const keys = blocks.map((b, i) => (b.t === "ul" || b.t === "ol" ? `${b.t} ${b.start} ${lists[i]!.join()}` : JSON.stringify(b)))
       let k = 0
       while (k < prev.length && k < keys.length && prev[k].key === keys[k]) k++
       if (done && !over && fence) for (const p of prev.slice(0, k)) for (const o of p.own) o.view.update(o.b, true)
@@ -679,10 +682,19 @@ export function createView(container: HTMLElement, doc?: MdDoc, fence?: Fence): 
       for (let j = k; j < blocks.length; j++) {
         const b = blocks[j], was = prev[j] as (typeof prev)[number] | undefined
         const f: Fences | undefined = fence && { make: fence, old: was?.own ?? [], now: [], settled: (c) => done || (c === b && !c.open) }
-        const el = blockDom(d, b, f)
+        const items = lists[j], list = items && (b.t === "ul" || b.t === "ol") ? `${b.t} ${b.start}` : undefined
+        let el: HTMLElement
+        if (items && (b.t === "ul" || b.t === "ol") && was?.items && was.list === list && !was.own.length) {
+          // a list that grows, however long: only the items that changed are made anew
+          el = was.el
+          let same = 0
+          while (same < items.length && items[same] === was.items[same]) same++
+          while (el.children.length > same) el.lastElementChild!.remove()
+          for (const it of b.items.slice(same)) el.append(itemDom(d, it, f))
+        } else el = blockDom(d, b, f)
         if (!was) container.append(el)
         else if (was.el !== el) { container.insertBefore(el, was.el); was.el.remove() }
-        prev[j] = { key: keys[j], el, own: f?.now ?? [] }
+        prev[j] = { key: keys[j], el, own: f?.now ?? [], list, items }
       }
     },
   }

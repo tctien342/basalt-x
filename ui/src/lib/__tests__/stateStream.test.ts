@@ -96,6 +96,19 @@ describe("createStateStream", () => {
     jest.useRealTimers()
   })
 
+  it("passes on the newest of many readings that come together", async () => {
+    const got: string[] = []
+    const { fetchImpl } = trackingFetch(() => sseResponse([frameEvent({ n: 0 }), ...Array.from({ length: 50 }, (_, i) => frameEvent({ n: i + 1 }))], true))
+    const s = createStateStream({ url: "/s", getKey: () => "", fetchImpl, onState: (f) => got.push(String((f as unknown as { n: number }).n)), onStatus: () => {} })
+    void s.open()
+    await flush()
+    for (let i = 0; i < 60; i++) await Promise.resolve()
+    jest.advanceTimersByTime(250)
+    await flush()
+    expect([got[0], got.at(-1), got.length]).toEqual(["0", "50", 2])
+    s.close()
+  })
+
   it("delivers frames and reports live", async () => {
     const statuses: StreamStatus[] = []
     const frames: Metrics[] = []
@@ -109,6 +122,7 @@ describe("createStateStream", () => {
     })
     void stream.open() // keep-open: open() settles only when the stream ends
     await flush()
+    jest.advanceTimersByTime(200)     // the second came at once: it waits its turn
     expect(frames).toHaveLength(2)
     expect(frames[1]).toMatchObject({ started: 2 })
     expect(statuses[0]).toBe("connecting")

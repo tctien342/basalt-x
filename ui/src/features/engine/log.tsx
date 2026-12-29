@@ -4,6 +4,7 @@ import { IconArrowDown, IconChevronRight, IconCopy, IconFileText } from "@tabler
 import { cn } from "cn"
 
 import { api } from "@/api/client"
+import type { LogStreamFrame } from "@/api/types"
 import { Rows } from "@/components/motion"
 import { still } from "@/components/motion/clock"
 import { Badge, Status } from "@/components/ui/badge"
@@ -12,18 +13,22 @@ import { SearchInput } from "@/components/ui/fields"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { clock, int } from "@/lib/format"
+import { paced } from "@/lib/paced"
 import { slotBg } from "@/lib/slots"
 import { copyText } from "./copy"
-import { addFrame, asText, filterLines, foldLines, followLog, LEVEL, moments, troubles, wordsOf, type Entry, type Kind, type Line, type Show } from "./log-data"
+import { addFrames, asText, filterLines, foldLines, followLog, LEVEL, moments, troubles, wordsOf, type Entry, type Kind, type Line, type Show } from "./log-data"
 
-const PAGE = 1000
+/** Lines drawn at once: a thousand held the page up for as long as it takes to notice. */
+const PAGE = 300
 
 export default function LogView() {
   const [lines, setLines] = useState<Line[]>([]), [status, setStatus] = useState<"connecting" | "live" | "lost">("connecting")
   useEffect(() => {
     const stop = new AbortController()
-    void followLog(api, (f) => setLines((v) => addFrame(v, f)), (live) => setStatus(live ? "live" : "lost"), stop.signal)
-    return () => stop.abort()
+    let came: LogStreamFrame[] = []
+    const drawn = paced(() => { const all = came; came = []; setLines((v) => addFrames(v, all)) }, 100)
+    void followLog(api, (f) => { came.push(f); drawn.ask() }, (live) => setStatus(live ? "live" : "lost"), stop.signal)
+    return () => { stop.abort(); drawn.stop() }
   }, [])
 
   // the filter is in the address, so a link can open the errors
@@ -67,7 +72,7 @@ export default function LogView() {
           options={[{ value: "all", label: "Everything" }, { value: "warn", label: "Warnings", count: counts.warn }, { value: "err", label: "Errors", count: counts.err }]} />
         <span className="ml-auto flex items-center gap-3">
           <span role="status" className="text-sm"><Status tone={status === "lost" ? "err" : held ? "neutral" : status === "live" ? "ok" : "neutral"} live={status === "live" && !held}>{status === "lost" ? "Not connected" : status === "connecting" ? "Connecting" : held ? "Standing still" : "Following"}</Status></span>
-          <Button disabled={!shown.length} onClick={() => void copyText(asText(shown), `${int(shown.length)} lines copied`)}><IconCopy />Copy</Button>
+          <Button disabled={!matched.length} onClick={() => void copyText(asText(matched), `${int(matched.length)} lines copied`)}><IconCopy />Copy</Button>
         </span>
       </div>
       {status === "lost" ? <ErrorNote>The log stream dropped. {lines.length ? "These are the lines read so far. " : ""}Trying again every 2 seconds.</ErrorNote> : null}

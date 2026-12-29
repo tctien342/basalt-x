@@ -37,3 +37,16 @@ test("no break inside a fence, or where a list could go on", () => {
   expect(lastBreak("a\n\n```\n\nb", 0)).toBe(3)
   expect(lastBreak("- a\n\n- b\n\n  c\n\n1", 0)).toBe(0)
 })
+
+test("a list that grows keeps the items it has", () => {
+  const box = document.createElement("div"), stream = createStream(box)
+  const text = `1. one\n2. **two**\n${Array.from({ length: 200 }, (_, i) => `${i + 3}. item`).join("\n")}\n`
+  stream.update(text)
+  const [first, last] = [box.querySelector("li")!, [...box.querySelectorAll("li")].at(-1)!]
+  stream.update(`${text}   goes on\n203. new`)
+  const items = [...box.querySelectorAll("li")]
+  expect([items[0] === first, items[201] === last, items.length]).toEqual([true, false, 203])
+  expect(box.innerHTML).toBe(renderMarkdown(`${text}   goes on\n203. new`).innerHTML)
+  stream.update(text.replace("1. one", "- one"))
+  expect(box.innerHTML).toBe(renderMarkdown(text.replace("1. one", "- one")).innerHTML)
+})
