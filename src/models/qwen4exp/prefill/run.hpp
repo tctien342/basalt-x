@@ -84,8 +84,8 @@ struct Prefill::Run {
     // rows, the staged MMQ walk, whose buffers every layout holds (expert_xlora.cpp); an NVFP4 pack's layouts hold them below FP4_MIN_TOKENS
     const bool xl_on = owner.lora_ != 0 && (owner.lora_ & xl_mask(0, g.n_layers)) != 0;
     const bool two_chunks = m.pp && m.peer_share && m.link_cost > 0 && !looped && !multi() && !owner.decision_moe_ && !basalt::model::beside_worker() &&
-                            n >= stream_all_min() && n <= std::min(m.T, kTwoChunksMax) && (n + 1) / 2 <= m.pp->T_max;
-    const int64_t tcap = xl_on ? std::min<int64_t>(m.T, (fp4_pack() ? std::min(FP4_MIN_TOKENS, stream_all_min()) : stream_all_min()) - 1) : two_chunks ? (n + 1) / 2 : m.T;
+                            n >= m.stream_from && n <= std::min(m.T, kTwoChunksMax) && (n + 1) / 2 <= m.pp->T_max;
+    const int64_t tcap = xl_on ? std::min<int64_t>(m.T, (fp4_pack() ? std::min(FP4_MIN_TOKENS, m.stream_from) : m.stream_from) - 1) : two_chunks ? (n + 1) / 2 : m.T;
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
     const int remote_device = m.ring_peer ? m.ring_peer->device() : m.remote_dev;
     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
@@ -244,7 +244,7 @@ struct Prefill::Run::Chunk {
     // k lands in ring slot k % ring); a copy is issued once the entry `ring` before it is consumed (its slot's
     // `used` event recorded), so the copy stream never waits on an event that is not queued yet
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
-    const bool stream_all = (m.tp_sync != nullptr || m.ring > STAGE) && T >= stream_all_min() && m.src != nullptr;
+    const bool stream_all = (m.tp_sync != nullptr || m.ring > STAGE) && T >= m.stream_from && m.src != nullptr;
     bool overlaps = basalt::model::beside_worker() && !basalt::model::beside_held();   // decode windows run while the layers do (execute clears it once none does)
     // the peer takes a balanced share of a routed-only chunk up to its buffers' size (never under stream_all, TP, or adapted
     // experts); past kPeerSlowRows not while decode windows run

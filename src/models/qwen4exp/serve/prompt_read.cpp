@@ -590,6 +590,12 @@ std::optional<uint64_t> Engine::own_chunk_shortfall(int64_t chunk) {
 // rounded up to 256), laid out in the last of the slots it may borrow - per participant, out of that
 // participant's own cache, and marking only that participant's own layers
 // `chunk` > 0: that chunk (a split read's), its first one `head` tokens (0: none)
+int64_t PromptRead::routed_chunk_max() const {
+    if (loop_slot_ >= 0 || !rt_.stages.empty() || basalt::model::beside_worker() || rt_.peer.asleep()) return 0;
+    const int64_t most = rt_.sp.peer_chunk_max();
+    return most >= basalt::prefill::Prefill::stream_all_from() ? most : 0;
+}
+
 bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head, int64_t end) {
     // As at the chunk boundaries: the latch is drained so an error is named where it was first seen, and the
     // read fails on it.
@@ -613,6 +619,11 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     // the full depth is restored on the way out for the sizing done elsewhere
     basalt::prefill::Prefill::set_ring_depth(beside_ ? rt_.kRingDecoding : kFullRing);
     struct RingReset { ~RingReset() { basalt::prefill::Prefill::set_ring_depth(kFullRing); } } ring_reset;
+    // so does the chunk size from which every expert streams: a read that is not split may be laid out routed-only (below)
+    struct StreamReset {
+        int64_t from = basalt::prefill::Prefill::stream_all_from();
+        ~StreamReset() { basalt::prefill::Prefill::set_stream_all_min(from); }
+    } stream_reset;
     int64_t cap = rt_.read_cap();
     // Loan limits beside decoding slots: the loan stays within kLendCapDecoding slots (they keep their experts in
     // the cache) and takes only slots whose expert has a RAM copy (a lent slot is refilled from RAM, never read
@@ -666,6 +677,13 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     // layout, and its entries (kNotResident until published) are in no loan list - publishing them after this read's
     // buffers overwrote the slots would advertise prompt-buffer bytes as expert weights
     if (!(rt_.pf_parts.size() == 1 ? rt_.take_over_loan_return(rt_.pf_parts[0], e) : rt_.finish_loan_return(true, e))) return false;
+    if (const int64_t routed = chunk > 0 ? 0 : routed_chunk_max(); routed >= want) {
+        basalt::prefill::Prefill::set_stream_all_min(routed + 1);
+        const PfPart& p0 = rt_.pf_parts[0];   // (its buffers must fit the slots the prompt path may take)
+        if (p0.first >= 0 && rt_.part_slots(p0, want) > p0.cache->slots() - p0.first)
+            basalt::prefill::Prefill::set_stream_all_min(stream_reset.from);
+    }
+    const int64_t streams_now = basalt::prefill::Prefill::stream_all_from();
     const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
     // --exp stage_cells=N (default 0: off): the layout stages the pages of the read's end rounded up to N cells, so a short
     // context's loan (or own buffers) is smaller; a read past what the layout stages lays it out again
@@ -723,7 +741,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
                     if (!refill_one(p, e)) return false;
                     rt_.res_upload();
                 }
-                if (!p.own_now || want != p.sp->chunk() || p.sp->ring_depth() != ring_now || !p.stage_covers()) {
+                if (!p.own_now || want != p.sp->chunk() || p.sp->ring_depth() != ring_now || p.sp->streams_from() != streams_now || !p.stage_covers()) {
                     p.stage_now = p.stage_end;   // (a failed relayout frees the region: the loan path below lays out again)
                     if (!p.sp->relayout(want, p.own, need, e, p.stage_end)) {
                         // the layout did not bind on the region: the read lends cache slots below
@@ -753,7 +771,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
         std::vector<serve_loans::LentEntry> again;   // taken again: their slots hold no expert
         if (!p.lent.empty()) {
             // a re-plan (relend: the cache shrank or grew) leaves first_now at -1: the old layout may sit in unmapped slots
-            if (want <= p.lent_chunk && p.sp->ring_depth() == ring_now && !ov_copied && p.first_now == first && p.stage_covers() &&
+            if (want <= p.lent_chunk && p.sp->ring_depth() == ring_now && p.sp->streams_from() == streams_now && !ov_copied && p.first_now == first && p.stage_covers() &&
                 (fixed_chunk <= 0 || want == p.sp->chunk()))
                 continue;   // its loan covers this (a fixed chunk must be the layout's)
             // the slots the new loan takes again are not refilled first (their experts would be
@@ -782,7 +800,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             if (!rt_.move_routed_below(first, "prompt loan", e, &again)) return false;
             any = true;
         }
-        if (want != p.sp->chunk() || first != p.first_now || p.sp->ring_depth() != ring_now || !p.stage_covers()) {
+        if (want != p.sp->chunk() || first != p.first_now || p.sp->ring_depth() != ring_now || p.sp->streams_from() != streams_now || !p.stage_covers()) {
             // the layout straddles [device_slot(first), +part_bytes): the cache's mapped extent must
             // cover the whole span - a shrunk tail's slots keep their addresses but hold no segments
             const uint64_t off = (uint64_t) p.cache->bytes_of(first);

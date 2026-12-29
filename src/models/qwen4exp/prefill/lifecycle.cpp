@@ -206,8 +206,8 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         if (!m.ple_go && cudaEventCreateWithFlags(&m.ple_go, cudaEventDisableTiming) != cudaSuccess) ok = false;
         m.ple_rows[b].resize(T * basalt::kernels::PLE_N_HEADS);
     }
-    if (m.guess_host == nullptr) {   // the routing guess of a chunk below stream_all_min(), outside the loan
-        const int64_t rows = std::min<int64_t>(chunk, stream_all_min() - 1) * K;
+    if (m.guess_host == nullptr) {   // the routing guess of a routed-only chunk, outside the loan
+        const int64_t rows = std::min<int64_t>(chunk, std::max(stream_all_min() - 1, kPeerChunkMax)) * K;
         void* hd = nullptr;
         bool got = rows > 0 && cudaMalloc((void**) &m.guess_ids, (size_t) rows * 4) == cudaSuccess;
         if (got) m.owned.push_back(m.guess_ids);

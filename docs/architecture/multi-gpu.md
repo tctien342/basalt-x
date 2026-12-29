@@ -199,7 +199,7 @@ Model-specific peer behaviour worth knowing when extending:
 
 - **Flash-Next** takes its prompt stage cuts over layers 2..n and splits a part into stages only while no other slot decodes; a
   peer computes a per-layer balanced share of a routed-only prompt chunk's experts (up to `kStreamAllMinPeer - 1` tokens, with
-  prompt-split deferral kept at `kPeerSplitDeferMax`; every routed-only chunk with `--prefill-link-cost`), using hardware-derived throughput rates and measured host links (driver-only
+  prompt-split deferral kept at `kPeerSplitDeferMax`; with `--prefill-link-cost` every chunk up to `kPeerChunkMax` tokens of a read that is not split, and parts up to `kRoutedReadMax` tokens are not), using hardware-derived throughput rates and measured host links (driver-only
   link rates under `--reproducible`). The peer prompt share preallocates an FP32 reduction buffer (`PeerShare::Dims::reduce_tokens`)
   counted in the peer's prompt budget; per layer, the balancer keeps its baseline raw-return expert prefix unchanged and enables
   peer-side weighted FP32 reduction (`PeerShare::Reduce`) only when it strictly lowers modeled layer time at that fixed assignment
