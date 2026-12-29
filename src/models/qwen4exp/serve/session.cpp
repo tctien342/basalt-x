@@ -551,7 +551,8 @@ Result Session::draft_batch(basalt::model::ModelSession* const* peers, const int
     if (Rw == nullptr) return {Status::Error, err};
     const int64_t HCN = (int64_t) rt.g.hc * rt.g.n_embd;
     // More than two slots: one draft per slot.  At three or four slots a second draft step costs more than it returns
-    // (measured 2026-12-06 with mtp-max-t 3: 4 slots -8%, 2+2 looped/plain -3%; 1-2 slots +2..+8%)
+    // (measured 2026-12-06 with mtp-max-t 3: 4 slots -8%, 2+2 looped/plain -3%; 1-2 slots +2..+8%); again 2026-12-30 with
+    // three drafts or no cap: 4 slots -1..-3% on sampled prose, -5..-7% on thinking, though a set of easy greedy texts gave +7%
     struct DraftCap {
         basalt::core::MtpDrafter& m;
         const int saved;
