@@ -82,7 +82,7 @@ export function explained(f: Frame, show: Show | null): Explained[] {
     },
     {
       id: "benches", name: "Tiles on the floor: sandboxes", on: boxes.length > 0, rests: !boxes.length ? "No tool of the engine ran in the last 5 minutes" : boxes.some((b) => b.running) ? undefined : "No tool runs this moment",
-      means: "A tile for every conversation in which the engine ran tools of its own, such as bash or Python in its sandbox. Lines run over it while a tool works. It has the colour of its slot as long as its chat goes on, then it fades and is gone 5 minutes after the last use.",
+      means: "A tile for every conversation in which the engine ran tools of its own, such as bash or Python in its sandbox. The small squares on it change places while a tool works. It has the colour of its slot as long as its chat goes on, then it fades and is gone 5 minutes after the last use.",
       figures: boxes.length ? [{ label: "Running a tool", value: boxes.filter((b) => b.running).map((b) => b.tool).join(", ") || "none" }, { label: "In a chat that goes on", value: int(boxes.filter((b) => b.busy).length) }, { label: "Resting", value: int(boxes.filter((b) => !b.busy).length) }] : [],
     },
     {

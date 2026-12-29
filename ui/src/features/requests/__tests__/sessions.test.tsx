@@ -36,11 +36,13 @@ it("opens the latest conversation with its steps, and a call shows what it was g
   expect(where()).toBe("/requests/sessions/s1")
   expect(screen.getByText("answer s1")).toBeTruthy()
   expect(screen.queryByText("chart.png")).toBeNull()
-  fireEvent.click(screen.getByRole("button", { name: /bash/ }))
+  fireEvent.click(screen.getByRole("button", { name: /^bash/ }))
   expect(screen.getByText("chart.png")).toBeTruthy()
   expect(screen.queryByText(/\[X\]/)).toBeNull()                 // the client's text of the call is not shown twice
   fireEvent.click(screen.getByRole("button", { name: "Messages" }))
-  expect(screen.queryByRole("button", { name: /bash/ })).toBeNull()
+  expect(screen.queryByRole("button", { name: /^bash/ })).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "On the engine: bash ls /tmp" }))          // its square brings the hidden step back
+  expect(screen.getByRole("button", { name: /^bash/ })).toBeTruthy()
   fireEvent.keyDown(document.body, { key: "j" }); await settle()
   expect(where()).toBe("/requests/sessions/s2")
   expect(screen.getByRole("link", { name: /question s2/ }).getAttribute("aria-current")).toBe("true")

@@ -84,6 +84,31 @@ export function stepsOf(turns: readonly SessionTurn[], last = true): Step[] {
   return out
 }
 
+/** A square of the strip over the steps. `ids`: the steps it stands for, the one it goes to first. `read`: the prompt was read right before. */
+export interface Mark { key: string; ids: string[]; lane: 0 | 1 | 2; look: "user" | "read" | "thinking" | "answer" | "own" | "client" | "failed"; read: boolean; live: boolean; label: string }
+export function marksOf(steps: readonly Step[]): Mark[] {
+  const out: Mark[] = [], short = (s: string) => { const line = s.trim().replace(/\s+/g, " "); return line.length > 90 ? `${line.slice(0, 90)}…` : line }
+  let read: string | null = null
+  const add = (s: Step, lane: Mark["lane"], look: Mark["look"], label: string, n = 0) => {
+    const takes = read !== null && lane === 1
+    if (read !== null && !takes) out.push({ key: read, ids: [read], lane: 1, look: "read", read: false, live: false, label: "Prompt read" })
+    out.push({ key: `${s.id}${n || ""}`, ids: takes ? [s.id, read!] : [s.id], lane, look, read: takes, live: "live" in s && s.live, label })
+    read = null
+  }
+  for (const s of steps) {
+    if (s.kind === "read") { read = s.id; continue }
+    if (s.kind === "user") add(s, 0, "user", `User: ${short(spoken(s.text).said)}`)
+    else if (s.kind === "thinking") add(s, 1, "thinking", `Thinking: ${short(s.text.slice(0, 300))}`)
+    else if (s.kind === "answer") add(s, 1, "answer", `Answer: ${short(s.text.slice(0, 300))}`)
+    else if (s.kind === "error") add(s, 1, "failed", `Failed: ${short(s.text)}`)
+    else if (s.kind === "own") s.step.calls.forEach((c, n) => add(s, 2, c.ok === false ? "failed" : "own", `On the engine: ${toolName(c.tool)} ${short(gist(c.args))}${c.ok === false ? ", failed" : ""}`, n))
+    else if (s.kind === "client") add(s, 2, "client", `On the client: ${s.call.name || "tool"} ${short(gist(s.call.arguments ?? ""))}`)
+    else add(s, 2, "client", "Result from the client")
+  }
+  if (read !== null) out.push({ key: read, ids: [read], lane: 1, look: "read", read: false, live: true, label: "Reading the prompt" })
+  return out
+}
+
 export type View = "all" | "tools" | "talk"
 /** The steps of a view; the reading of a prompt belongs to "all". */
 export const inView = (s: Step, view: View): boolean => view === "all" || s.kind === "user" || s.kind === "error" || (view === "tools" ? s.kind === "own" || s.kind === "client" || s.kind === "result" : s.kind === "answer")

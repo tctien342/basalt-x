@@ -3,6 +3,7 @@ import { memo, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 
 import type { CodeBlock } from "@/lib/md"
+import "./chat.css"
 import { Block } from "./block"
 import { createStream } from "./stream"
 

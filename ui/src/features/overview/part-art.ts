@@ -146,8 +146,15 @@ export function createArt(canvas: HTMLCanvasElement, part: Part) {
       for (const [n, b] of all.entries()) {
         const x = ((n % 3) - 1) * 2.1, z = 2.4 + Math.floor(n / 3) * 1.9, y = -1.7, colour = b.busy && b.slot !== null ? ink[slotKey(b.slot)] : ink["fg-3"], much = b.running ? 1 : b.busy ? 0.7 : 0.3 + 0.4 * b.rest
         line([at(x - 0.8, y, z - 0.8), at(x + 0.8, y, z - 0.8), at(x + 0.8, y, z + 0.8), at(x - 0.8, y, z + 0.8), at(x - 0.8, y, z - 0.8)], colour, much, 1.2)
-        const roll = b.running && !still ? time * 2.4 : 0
-        for (let r = 0; r < 4; r++) { const long = 0.3 + 0.9 * any(Math.floor(roll) + r + n * 17), up = z - 0.5 + (r - (roll % 1)) * 0.34; if (up > z - 0.7) line([at(x - 0.6, y, up), at(x - 0.6 + long, y, up)], colour, much * 0.9, 1.3) }
+        // four by four small squares: two neighbours after the other change places
+        const turn = b.running && !still ? time * 1.4 + n * 0.37 : 0, k = Math.floor(turn), u = turn % 1, half = 0.13
+        const order = Array.from({ length: 16 }, (_, i) => i), pair = (j: number) => { const a = Math.floor(any(j + n * 31) * 3) + 4 * Math.floor(any(j + n * 31 + 7) * 4); return [a, a + 1] }
+        for (let j = 0; j < k % 24; j++) { const [p, q] = pair(j); [order[p], order[q]] = [order[q], order[p]] }
+        const [p, q] = pair(k % 24), ease = u * u * (3 - 2 * u)
+        order.forEach((own, i) => {
+          const move = b.running && !still ? (i === p ? ease : i === q ? -ease : 0) : 0, cx = x + ((i % 4) + move - 1.5) * 0.36, cz = z + (Math.floor(i / 4) - 1.5) * 0.36, cy = y + (i === p ? 0.3 * Math.sin(Math.PI * ease) * (move ? 1 : 0) : 0), light = any(own + n * 17) < 0.4 ? 1 : 0.28
+          line([at(cx - half, cy, cz), at(cx + half, cy, cz)], colour, much * light, 4)
+        })
       }
     } else if (part === "vectors") {
       const depth = on && d.index ? d.index.depth : 0.6, beat = 2.2, volley = Math.floor(time / beat), age = still ? 0.4 : time % beat, x = (k: number) => -4.6 + (age - any(k) * 0.35) * 16

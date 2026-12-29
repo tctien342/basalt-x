@@ -173,8 +173,8 @@ export const LINE_FS = `${HEAD} in float va; out vec4 o; uniform vec3 uColor; un
 void main() { o = vec4(uColor, uLight) * va * uAlpha; }`
 
 /**
- * A sandbox: a tile of the floor as a small terminal. While it works lines of output run over it, a light goes round its edge and a soft light stands over it (`uRise` 1: that light, a
- * sheet that faces the eye); at rest its last lines stay, dim.
+ * A sandbox: a large tile of the floor, on which small squares (`CELL_VS`) lie. While it works a light goes round its edge and a soft light stands over it (`uRise` 1: that light, a
+ * sheet that faces the eye).
  */
 export const BENCH_VS = `${COMMON}
 layout(location=0) in vec2 q; layout(location=1) in vec4 at; layout(location=2) in vec4 hue; layout(location=3) in float flash;   // at: x, z, there, work; hue: colour, its own number
@@ -196,17 +196,24 @@ void main() {
     // the light that goes round the edge: the way along it, 0..1
     float way = (d.x > d.y ? (vq.x > 0. ? 1. + vq.y : 5. - vq.y) : (vq.y > 0. ? 3. - vq.x : 7. + vq.x)) / 8., run = fract(way - uTime * .34 - vh.w);
     a = rim * (.28 + .3 * corner + vw.y * (.12 + 1.1 * pow(run, 7.)));
-    // six lines, written from the left; while it works they go up and a new one comes at the bottom
-    float row = (vq.y + .74) / 1.48 * 6., roll = uTime * 1.7 * step(.35, vw.y), n = floor(row + roll), part = fract(row + roll), x = (vq.x + .74) / 1.48;
-    if (row > 0. && row < 6. && x > 0. && x < 1.) {
-      float len = .22 + .7 * luck(n), last = 6. - row, typed = vw.y > .35 ? min(1., last * 1.4) : 1., gap = step(.1, fract(x * 7. + luck(n + 9.) * 5.));
-      float bar = smoothstep(.28, .36, part) * smoothstep(.74, .66, part) * step(x, len * typed) * gap;
-      float head = vw.y * smoothstep(.2, .3, part) * smoothstep(.8, .7, part) * step(abs(x - len * typed - .035), .03) * step(last, 1.);
-      a += bar * (.2 + .5 * vw.y) + head * .9;
-    }
     a += (.045 + .08 * vw.y + .25 * vw.z) * (1. - rim);
   }
   a *= vw.x * uLive; o = vec4(vh.rgb * a, a * uLight);
+}`
+
+/** A small square of such a tile. Two that change places pass each other, one of them lifted. */
+export const CELL_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 at; layout(location=2) in vec3 hue;   // at: x, z, lift, light
+uniform float uFloor; out vec2 vq; flat out vec4 vc;
+void main() {
+  vec3 v = view(vec3(at.x + q.x * .17, uFloor + .03 + at.z, at.y + q.y * .17)); vq = q; vc = vec4(hue, at.w);
+  gl_Position = v.z > .5 && at.w > .005 ? clip(screen(v), v.z) : OUT;
+}`
+export const CELL_FS = `${HEAD} in vec2 vq; flat in vec4 vc; out vec4 o; uniform float uLight, uLive;
+void main() {
+  vec2 d = abs(vq); float edge = max(d.x, d.y), w = max(fwidth(vq.x), fwidth(vq.y)), rim = smoothstep(.8 - w, .8, edge);
+  float a = (.62 + .38 * rim) * (1. - smoothstep(1. - w, 1., edge)) * vc.a * uLive;
+  o = vec4(mix(vc.rgb, vec3(1.), .22 * vc.a * vc.a * (1. - uLight)) * a, a * uLight);
 }`
 
 /** A lookup in the n-gram table: a beam from its plate straight into a block. It is there at once and goes out. */

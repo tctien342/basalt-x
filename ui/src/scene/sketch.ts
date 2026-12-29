@@ -3,7 +3,7 @@
  * It shows the same data (`SceneData`) and every part of it: blocks, strands, the two rings, the bowl, the shell of copies, picks (dark blocks, lightning, braids),
  * search vectors, a training, and how the model is loaded or wakes. What is worked out without WebGL for the 3D picture is used here too. No React.
  */
-import { BENCH, createBenches } from "./benches"
+import { BENCH, CELL, createBenches, PITCH, SQUARES } from "./benches"
 import { arcs, glare, GLOW, JUMP, SHAPES, zigzag } from "./arcs"
 import { coal, createEmbers, levels } from "./embers"
 import type { SceneData } from "./scene"
@@ -278,13 +278,13 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       }
     }
     gate(-1, 1); gate(1, 1)
-    // the sandboxes: small terminals along the foot
+    // the sandboxes: tiles with small squares along the foot
     benches.step(dt, data.live ? data.benches ?? [] : [], SLOT_KEYS.flatMap((_, i) => [i, 0, 0]), [-1, 0, 0], data.asleep ? 1 : 0)
-    const foot = benches.tiles(), each = foot.length / BENCH, size = Math.min(15, w / 16)
+    const foot = benches.tiles(), small = benches.squares(), each = foot.length / BENCH, size = Math.min(15, w / 16)
     for (let n = 0; n < Math.min(each, 12); n++) {
-      const [, , there, work, who, , , own] = foot.subarray(n * BENCH), x = w / 2 + (n - (Math.min(each, 12) - 1) / 2) * size * 1.5, y = h - size * 0.62, colour = who > -0.5 ? ink[slotKey(Math.round(who))] : ink["fg-2"]
+      const [px, pz, there, work, who] = foot.subarray(n * BENCH), x = w / 2 + (n - (Math.min(each, 12) - 1) / 2) * size * 1.5, y = h - size * 0.62, colour = who > -0.5 ? ink[slotKey(Math.round(who))] : ink["fg-2"]
       c.globalAlpha = there * (0.45 + 0.5 * work); c.strokeStyle = colour; c.lineWidth = 1; c.strokeRect(x - size / 2, y - size * 0.4, size, size * 0.8)
-      for (let r = 0; r < 3; r++) { const k = Math.floor((still ? 0 : time) * 3 * (work > 0.35 ? 1 : 0)) + r, long = 0.25 + 0.55 * Math.abs(Math.sin(k * 12.9 + own * 78)); block(x - size * 0.36 + (long * size * 0.72) / 2, y + (r - 1) * size * 0.22, long * size * 0.72, 1, colour, there * (0.35 + 0.6 * work)) }
+      for (let i = 0; i < SQUARES; i++) { const [sx, sz, , light] = small.subarray((n * SQUARES + i) * CELL), part = size * 0.215; block(x + ((sx - px) / PITCH) * part, y + ((sz - pz) / PITCH) * part * 0.8, part * 0.72, part * 0.6, colour, Math.min(1, light)) }
     }
     busy ||= benches.working
     c.globalAlpha = 1

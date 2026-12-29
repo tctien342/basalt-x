@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test"
 
 import type { Frame } from "@/app/engine"
-import { BENCH, createBenches, PLACES, type Bench } from "../benches"
+import { beside, BENCH, CELL, createBenches, PLACES, SQUARES, type Bench } from "../benches"
 import { benches } from "../feed"
 
 const box = (id: string, more: Partial<Bench> = {}): Bench => ({ id, running: false, busy: false, slot: null, rest: 1, ran: 1, ...more })
@@ -37,4 +37,16 @@ it("knows the slot by when its request began", () => {
     { id: "a", tool: "bash", ran: 3, running: true, busy: true, idle_s: 0, started: 205 }, { id: "b", tool: "read", ran: 1, running: false, busy: false, idle_s: 150, started: null }, { id: "c", tool: "read", ran: 1, running: false, busy: true, idle_s: 0, started: 300 }] } as unknown as Frame
   expect(benches(f).map((x) => [x.slot, x.rest])).toEqual([[1, 1], [null, 0.5], [null, 1]])
   expect(benches({} as Frame)).toEqual([])
+})
+
+it("lets small squares change places only while a tool runs, two neighbours at a time, and none is lost", () => {
+  const b = createBenches(false), at = () => { const d = b.squares(); return Array.from({ length: SQUARES }, (_, i) => `${d[i * CELL].toFixed(2)} ${d[i * CELL + 1].toFixed(2)}`) }
+  run(b, [box("a")], 3)
+  const before = at()
+  run(b, [box("a")], 3)
+  expect(at()).toEqual(before)
+  run(b, [box("a", { running: true, busy: true })], 6); run(b, [box("a")], 6)
+  expect(at()).not.toEqual(before)
+  expect([...at()].sort()).toEqual([...before].sort())
+  for (let i = 0; i < SQUARES; i++) for (const c of [0, 0.3, 0.6, 0.99]) { const n = beside(i, c); expect(Math.abs((n % 4) - (i % 4)) + Math.abs(Math.floor(n / 4) - Math.floor(i / 4))).toBe(1) }
 })

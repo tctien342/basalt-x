@@ -1,5 +1,5 @@
 /** The conversations (`#/requests/sessions/:session?`): each with everything the model did in it, step by step. */
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 import { IconAlertTriangle, IconArrowLeft, IconBrain, IconDeviceDesktop, IconFileImport, IconMessage, IconServer, IconUser } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -26,6 +26,7 @@ import { counts, isLive, when } from "./model"
 import { CallLine, Given, OwnCalls, Output } from "./OwnCalls"
 import { Follow } from "./Reader"
 import { gist, inView, merged, since, spent, spoken, stepsOf, titleOf, toolName, type Step, type View } from "./trace"
+import { Strip } from "./Strip"
 import { Views } from "./Views"
 
 const PAGE = 60, MOST = 1000
@@ -134,14 +135,21 @@ function Reader({ d, base, stale, onEarlier }: { d: Detail & { session: Session 
   const [view, setView] = useState<View>("all"), [open, setOpen] = useState<boolean | undefined>(undefined), [asks, setAsks] = useState(false), [failed, setFailed] = useState(false)
   const { turns, session: s } = d, steps = useMemo(() => stepsOf(turns), [turns]), shown = steps.filter((x) => inView(x, view)), live = turns.some(isLive)
   const earlier = async () => { setAsks(true); setFailed(false); try { await onEarlier() } catch { setFailed(true) } finally { setAsks(false) } }
+  // a step that the view hides brings all of them back first
+  const box = useRef<HTMLElement>(null), [goal, setGoal] = useState<{ id: string } | null>(null)
+  const go = useCallback((id: string) => { setView((v) => { const s = steps.find((x) => x.id === id); return s && !inView(s, v) ? "all" : v }); setGoal({ id }) }, [steps])
+  useEffect(() => { if (goal) box.current?.querySelector(`[data-step="${CSS.escape(goal.id)}"]`)?.scrollIntoView({ block: "start" }) }, [goal])
   const own = steps.filter((x) => x.kind === "own").length, client = steps.filter((x) => x.kind === "client").length
   return (
-    <article aria-label="Conversation" className="arrive flex min-h-0 flex-1 flex-col">
+    <article ref={box} aria-label="Conversation" className="arrive flex min-h-0 flex-1 flex-col">
       <Follow live={live}>
         <Head s={s} turns={turns} whole={!d.more} base={base} live={live} />
-        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
+        <div className="sticky top-0 z-10 border-y border-line bg-surface">
+        <Strip steps={steps} live={live} more={d.more} onEarlier={() => void earlier()} onGo={go} />
+        <div className="flex flex-wrap items-center gap-2 border-t border-line px-2 py-2 sm:px-4">
           <Segmented label="What is shown" value={view} onChange={(v) => setView(v)} options={[{ value: "all" as View, label: "Every step" }, { value: "tools", label: "Tools", count: own + client || null }, { value: "talk", label: "Messages" }]} />
           <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setOpen(!open)}>{open ? "Close all" : "Open all"}</Button>
+        </div>
         </div>
         <div className="px-4 pt-4 pb-20">
           {stale ? <div className="mb-3"><ErrorNote>Connection lost. This is the last copy of the conversation.</ErrorNote></div> : null}
@@ -190,7 +198,7 @@ const LOOK: Record<Step["kind"], { icon: ReactNode; className?: string }> = {
 const StepRow = memo(function StepRow({ s, open, last }: { s: Step; open?: boolean; last: boolean }) {
   const live = "live" in s && s.live, look = LOOK[s.kind]
   return (
-    <li className={cn("relative grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3", s.kind === "user" && "[&:not(:first-child)]:mt-5", s.kind === "read" ? "pb-1.5" : "pb-3")}>
+    <li data-step={s.id} className={cn("relative grid scroll-mt-36 grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3", s.kind === "user" && "[&:not(:first-child)]:mt-5", s.kind === "read" ? "pb-1.5" : "pb-3")}>
       {last ? null : <i aria-hidden="true" className="absolute top-6 bottom-0 left-3 w-px -translate-x-1/2 bg-line" />}
       <span aria-hidden="true" className={cn("mt-0.5 grid size-6 place-items-center rounded-full [&_svg]:size-4", live ? "text-ember" : look.className ?? "text-fg-3")}>{look.icon}</span>
       <div className="min-w-0 pt-0.5"><StepBody s={s} open={open} /></div>

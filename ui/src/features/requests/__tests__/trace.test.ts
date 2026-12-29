@@ -3,7 +3,7 @@ import { expect, it } from "bun:test"
 import type { PrivateStep, SessionTurn } from "@/api/types"
 import { waitingOf } from "@/lib/waiting"
 import { done } from "../model"
-import { gist, inView, merged, pieces, since, spent, spoken, stepsOf } from "../trace"
+import { gist, inView, marksOf, merged, pieces, since, spent, spoken, stepsOf } from "../trace"
 
 const step = (at_s: number, ms: number | null, from: number | null, to: number | null, more: object = {}): PrivateStep => ({ at_s, ms, from, to, calls: [{ tool: "internal_bash", args: '{"command":"ls"}', ok: true, result: "a" }], ...more })
 const turn = (id: string, started_at: number, more: Partial<SessionTurn> = {}): SessionTurn => ({ id, model: "m", path: "/v1/chat/completions", state: "completed", started_at, finished_at: started_at + 5, wallclock_s: 5, first_token_s: 1, wrote_s: 4,
@@ -56,4 +56,12 @@ it("says in a few words what a call was asked, and what a person wrote", () => {
   expect(gist("not json")).toBe("not json")
   expect(spoken("<system-reminder>x</system-reminder>\nFix it")).toEqual({ said: "Fix it", added: "<system-reminder>x</system-reminder>" })
   expect(spoken("<system-reminder>x</system-reminder>").said).toContain("x")
+})
+
+it("has a square for every step and call, and the reading of a prompt in that of the model", () => {
+  const two = step(2, 5, null, null, { calls: [{ tool: "internal_bash", args: '{"command":"ls"}', ok: true }, { tool: "internal_read", args: "{}", ok: false }] })
+  const got = marksOf(stepsOf([turn("a", 1, { fresh: [{ role: "user", text: "Hi" }], reasoning: "hm", steps: [two], output: "Yes" }), turn("b", 9, { tool_calls: [{ id: "1", name: "edit", arguments: "{}" }] }), turn("c", 20, { state: "generating" })]))
+  expect(got.map((m) => [m.lane, m.look, m.read])).toEqual([[0, "user", false], [1, "thinking", true], [2, "own", false], [2, "failed", false], [1, "answer", false], [1, "read", false], [2, "client", false], [1, "read", false]])
+  expect(new Set(got.map((m) => m.key)).size).toBe(got.length)
+  expect(got[2]).toMatchObject({ label: "On the engine: bash ls", ids: got[3].ids })
 })
