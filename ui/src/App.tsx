@@ -19,7 +19,7 @@ function later(load: () => Promise<{ default: ComponentType }>) {
   return { fetch, element: <Later /> }
 }
 const PAGES = {
-  requests: later(() => import("@/features/requests")), notes: later(() => import("@/features/notes")), models: later(() => import("@/features/models")), tools: later(() => import("@/features/tools")),
+  requests: later(() => import("@/features/requests")), sessions: later(() => import("@/features/requests/Sessions")), notes: later(() => import("@/features/notes")), models: later(() => import("@/features/models")), tools: later(() => import("@/features/tools")),
   thinking: later(() => import("@/features/thinking")), chat: later(() => import("@/features/chat")), engine: later(() => import("@/features/engine")), cache: later(() => import("@/features/cache")),
 }
 
@@ -54,6 +54,7 @@ const router = createHashRouter([{
   // an error stays in its page: the menu around it goes on working
   children: [{ errorElement: <Broken />, children: [
     { index: true, element: <OverviewPage /> },
+    { path: "requests/sessions/:session?", element: PAGES.sessions.element },
     { path: "requests/:id?", element: PAGES.requests.element },
     { path: "notes/:category?/:note?", element: PAGES.notes.element },
     { path: "models/:section?/:name?", element: PAGES.models.element },

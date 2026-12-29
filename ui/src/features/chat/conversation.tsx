@@ -255,7 +255,7 @@ function useSeconds(on: boolean): number {
 /** Folded once the thinking is over; open while it runs, until the reader chooses. */
 function Thinking({ text, seconds, running = false }: { text: string; seconds?: number; running?: boolean }) {
   const [choice, setChoice] = useState<boolean | null>(null), box = useRef<HTMLDivElement>(null)
-  const open = choice ?? running, so = useSeconds(running), { calls, rest } = useLookedUp(text)
+  const open = choice ?? running, so = useSeconds(running), { calls, rest, now } = useLookedUp(text)
   useLayoutEffect(() => {
     const el = box.current
     if (!running || !el) return
@@ -266,7 +266,7 @@ function Thinking({ text, seconds, running = false }: { text: string; seconds?: 
     <div>
       <button type="button" aria-expanded={open} onClick={() => setChoice(!open)} className={cn(fold, running && "text-fg-2")}>
         {running ? <Orb state="thinking" size={18} className="-ml-px" /> : <IconBrain aria-hidden="true" />}
-        <span className="num">{running ? `Thinking${so > 1 ? `, ${so} s` : "…"}` : took}</span>
+        <span className="num min-w-0 truncate">{running ? `${now ?? "Thinking"}${so > 1 ? `, ${so} s` : "…"}` : took}</span>
         <IconChevronRight aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
       </button>
       <Fold open={open} className="pl-6">

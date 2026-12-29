@@ -29,7 +29,9 @@ export const url = {
   health: () => "/health",
   models: () => "/v1/models",
   props: () => "/props",
-  monitor: (query: { id?: string | number; output?: number; reasoning?: number; limit?: number; kind?: string; model?: string; state?: string; find?: string } = {}) => withQuery("/api/monitor", query),
+  monitor: (query: { id?: string | number; output?: number; reasoning?: number; steps?: number; limit?: number; kind?: string; model?: string; state?: string; find?: string } = {}) => withQuery("/api/monitor", query),
+  sessions: (query: { limit?: number; find?: string } = {}) => withQuery("/api/monitor", { sessions: 1, ...query }),
+  session: (session: string, query: { after?: number; before?: number } = {}) => withQuery("/api/monitor", { session, ...query }),
   monitorClear: () => "/api/monitor/clear",
   stateStream: () => "/api/state/stream",
   logsStream: (query: { after?: number; instance?: string | number } = {}) =>

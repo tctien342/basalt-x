@@ -22,10 +22,12 @@ import { aliasName, duration, fixed, int, isNum, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
+import { waitingOf } from "@/lib/waiting"
 import { Spans } from "./Journey"
 import { ranShort } from "@/features/thinking/modes"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
+import { copyable, copyText, counts, done, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
+import { Views } from "./Views"
 
 /** Rows asked for at first, and more at each "Show older"; the server sends 1,000 at most. */
 const PAGE = 100, MOST = 1000
@@ -75,7 +77,7 @@ export default function RequestsPage() {
     try {
       const before = last.current?.id === rid ? last.current : null, had = before?.rec, seen = before?.seen
       // while it is written only what is new is asked for; the last look brings the whole of it
-      let rec = (had && isLive(had) ? await api.monitorMore(rid, had.output?.length ?? 0, had.reasoning?.length ?? 0) : await api.monitorDetail(rid)) as Rec | null
+      let rec = (had && isLive(had) ? await api.monitorMore(rid, had.output?.length ?? 0, had.reasoning?.length ?? 0, done(had.steps).length) : await api.monitorDetail(rid)) as Rec | null
       if (rec && had && isLive(had)) rec = isLive(rec) ? readOn(had, rec) : (await api.monitorDetail(rid)) as Rec | null
       last.current = { id: rid, rec, seen: rec ? watch(seen, rec, slotOf(rec, now), Date.now() / 1000, !!now && Date.now() - at < FRESH) : undefined }
     }
@@ -130,6 +132,7 @@ export default function RequestsPage() {
     <Page title="Requests" fill
       note={feed.data && wide ? `${kept.running ? `${kept.running} running, ` : ""}${int(kept.all)} kept${feed.data.days ? `, for ${feed.data.days} days` : ` in memory, the last ${int(feed.data.capacity)} of each kind`}` : undefined}
       actions={<>
+        <Views at="requests" />
         <span className="hidden md:block"><Shortcuts /></span>
         {wide || !id ? <Button disabled={!finished} onClick={() => setClearing(true)}>Clear list</Button> : null}
       </>}>
@@ -247,7 +250,7 @@ function Row({ r, base, slot, ended, started, now }: RowProps) {
         {led ? <span className="inline-flex min-w-0 items-center gap-1 text-fg-2"><IconBulb aria-hidden="true" className="size-3.5 shrink-0" /><span className="sr-only">Thinking template: </span><span className="truncate">{ledShort(led)}</span></span> : null}
         {facts.map((f) => <span key={f}>{f}</span>)}
       </span>
-      {live && r.tail ? <span className="block truncate text-sm text-fg-2 [direction:rtl]"><bdi>{r.tail}</bdi></span> : null}
+      {live && r.tail ? <span className="block truncate text-sm text-left text-fg-2 [direction:rtl]"><bdi>{waitingOf(r.tail).rest}</bdi></span> : null}
       <Spans r={r} slot={slot} now={now} />
     </>
   )

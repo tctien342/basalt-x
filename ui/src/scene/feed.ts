@@ -7,6 +7,7 @@ import { indexing } from "@/lib/indexing"
 import { computes, type JobDetail, type Overview, type Runner, type Summary } from "@/features/train/domain"
 import type { SceneData, Stream } from "./scene"
 import { copyLayers, type Copies } from "./shell"
+import type { Bench } from "./benches"
 import type { Training, TrainingMode } from "./training"
 import { DARTS, type Indexed } from "./vectors"
 
@@ -120,8 +121,16 @@ export function copies(f: Frame, tier: readonly number[]): Copies | null {
   return c && c.experts > 0 ? { room: Math.min(1, c.room / c.experts), held: Math.min(1, c.held / c.experts), used: copiesASecond(f.copies_lately), layers: copyLayers(tier, f.experts_map?.recent) } : null
 }
 
+/** Seconds a sandbox stays in the picture after its last use, as `BENCH_S` in serve/monitor.py. */
+const STAYS = 300
+/** The sandboxes, each with the slot that writes for it: the one whose request began at the same moment. */
+export const benches = (f: Frame): Bench[] => (f.sandboxes ?? []).map((b) => {
+  const slot = b.started === null ? -1 : (f.slots ?? []).findIndex((s) => s.is_processing && s.started != null && Math.abs(s.started - b.started!) < 1)
+  return { id: b.id, running: b.running, busy: b.busy, slot: slot < 0 ? null : slot, rest: 1 - b.idle_s / STAYS, ran: b.ran }
+})
+
 /** All that the picture shows, from one frame. `tier`: from `places`. */
 export function sceneData(f: Frame, show: Show | null, trainer: JobDetail["trainer"] | undefined, live: boolean, tier: number[]): SceneData {
   const asleep = rests(show) || f.live.state === "asleep"
-  return { tier, heat: heat(asleep ? [] : f.experts_map?.recent, tier.length), streams: asleep ? [] : streams(f), live, training: training(show, trainer), asleep, filled: filled(f), waking: f.live.state === "loading" && f.live.load?.kind === "wake", table: tableRows(f), copies: copies(f, tier), index: indexed(f), hot: hot(slowed(f.hardware)), guard: wall(f.hardware) }
+  return { tier, heat: heat(asleep ? [] : f.experts_map?.recent, tier.length), streams: asleep ? [] : streams(f), live, training: training(show, trainer), asleep, filled: filled(f), waking: f.live.state === "loading" && f.live.load?.kind === "wake", table: tableRows(f), copies: copies(f, tier), index: indexed(f), hot: hot(slowed(f.hardware)), guard: wall(f.hardware), benches: benches(f) }
 }

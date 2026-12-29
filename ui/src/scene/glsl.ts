@@ -172,6 +172,43 @@ void main() {
 export const LINE_FS = `${HEAD} in float va; out vec4 o; uniform vec3 uColor; uniform float uAlpha, uLight;
 void main() { o = vec4(uColor, uLight) * va * uAlpha; }`
 
+/**
+ * A sandbox: a tile of the floor as a small terminal. While it works lines of output run over it, a light goes round its edge and a soft light stands over it (`uRise` 1: that light, a
+ * sheet that faces the eye); at rest its last lines stay, dim.
+ */
+export const BENCH_VS = `${COMMON}
+layout(location=0) in vec2 q; layout(location=1) in vec4 at; layout(location=2) in vec4 hue; layout(location=3) in float flash;   // at: x, z, there, work; hue: colour, its own number
+uniform float uFloor, uRise; out vec2 vq; flat out vec4 vh; flat out vec3 vw;
+void main() {
+  vec3 p = uRise < .5 ? vec3(at.x + q.x * .93, uFloor + .02 + .16 * at.w, at.y + q.y * .93)
+    : vec3(at.x, uFloor + .18, at.y) + uRight * q.x * .8 + vec3(0., (q.y * .5 + .5) * 2.6, 0.);
+  vec3 v = view(p); vq = q; vh = hue; vw = vec3(at.zw, flash);
+  gl_Position = v.z > .5 && at.z > .005 && (uRise < .5 || at.w > .01) ? clip(screen(v), v.z) : OUT;
+}`
+export const BENCH_FS = `${HEAD} in vec2 vq; flat in vec4 vh; flat in vec3 vw; out vec4 o; uniform float uTime, uRise, uLight, uLive;
+float luck(float n) { return fract(sin(n * 91.7 + vh.w * 311.3) * 43758.5453); }
+void main() {
+  float a;
+  if (uRise > .5) { float up = vq.y * .5 + .5; a = .16 * vw.y * (1. - up) * (1. - up) * max(0., 1. - vq.x * vq.x) * (.8 + .2 * sin(uTime * 5. + vh.w * 40.)); }
+  else {
+    vec2 d = abs(vq), w = fwidth(vq); float edge = max(d.x, d.y), wide = max(w.x, w.y);
+    float rim = smoothstep(1. - .035 - 1.5 * wide, 1. - .035, edge), corner = step(.72, min(d.x, d.y));
+    // the light that goes round the edge: the way along it, 0..1
+    float way = (d.x > d.y ? (vq.x > 0. ? 1. + vq.y : 5. - vq.y) : (vq.y > 0. ? 3. - vq.x : 7. + vq.x)) / 8., run = fract(way - uTime * .34 - vh.w);
+    a = rim * (.28 + .3 * corner + vw.y * (.12 + 1.1 * pow(run, 7.)));
+    // six lines, written from the left; while it works they go up and a new one comes at the bottom
+    float row = (vq.y + .74) / 1.48 * 6., roll = uTime * 1.7 * step(.35, vw.y), n = floor(row + roll), part = fract(row + roll), x = (vq.x + .74) / 1.48;
+    if (row > 0. && row < 6. && x > 0. && x < 1.) {
+      float len = .22 + .7 * luck(n), last = 6. - row, typed = vw.y > .35 ? min(1., last * 1.4) : 1., gap = step(.1, fract(x * 7. + luck(n + 9.) * 5.));
+      float bar = smoothstep(.28, .36, part) * smoothstep(.74, .66, part) * step(x, len * typed) * gap;
+      float head = vw.y * smoothstep(.2, .3, part) * smoothstep(.8, .7, part) * step(abs(x - len * typed - .035), .03) * step(last, 1.);
+      a += bar * (.2 + .5 * vw.y) + head * .9;
+    }
+    a += (.045 + .08 * vw.y + .25 * vw.z) * (1. - rim);
+  }
+  a *= vw.x * uLive; o = vec4(vh.rgb * a, a * uLight);
+}`
+
 /** A lookup in the n-gram table: a beam from its plate straight into a block. It is there at once and goes out. */
 export const BOLT_VS = `${COMMON}
 layout(location=0) in vec2 q; layout(location=1) in vec4 from; layout(location=2) in vec3 to; layout(location=3) in vec3 hue;   // from: the plate, and how old it is, 0..1

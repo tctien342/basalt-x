@@ -19,6 +19,8 @@ import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/for
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { useNow } from "@/lib/useNow"
 import { Journey } from "./Journey"
+import { OwnCalls } from "./OwnCalls"
+import { pieces } from "./trace"
 import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ledOf, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
@@ -59,7 +61,7 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
 }
 
 /** The scroll area. A running request opens at its end, where it is being written; a reader left at the bottom stays there. */
-function Follow({ live, children }: { live: boolean; children: ReactNode }) {
+export function Follow({ live, children }: { live: boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null), stick = useRef(live)
   useLayoutEffect(() => { if (live && stick.current && box.current) box.current.scrollTop = box.current.scrollHeight })
   return (
@@ -101,6 +103,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
         <span className="font-mono break-all">POST {d.path}</span>
         <span>{[isNum(d.http_status) ? `HTTP ${d.http_status}` : "", d.stream ? "streamed" : "one reply"].filter(Boolean).join(", ")}</span>
         <span>id <span className="font-mono select-all">{d.id}</span></span>
+        {d.session ? <Link to={`/requests/sessions/${d.session}`} className="rounded-sm underline underline-offset-3 hover:text-fg">Whole conversation</Link> : null}
       </p>
       {d.state === "error" ? (
         <div className="mt-3"><ErrorNote>{(d.error?.message ?? "The request failed").replace(/[.!?]?$/, (end) => end || ".")} It was refused after {duration(elapsed)}.</ErrorNote></div>
@@ -245,6 +248,21 @@ function Row({ who, sub, tone, id, children }: { who: string; sub?: string; tone
   )
 }
 
+/** The thinking with the engine's own tool calls where they were made. */
+function Traced({ d, generating }: { d: Rec; generating: boolean }) {
+  const list = useMemo(() => pieces(d), [d])
+  return (
+    <ol className="grid gap-2.5">
+      {list.map((p, i) => {
+        const now = generating && i === list.length - 1
+        return <li key={i} className="min-w-0">{p.kind === "own" ? <OwnCalls step={p.step} record={p.record} live={now && p.step.ms === null} began={d.started_at + p.step.at_s} /> : now
+          ? <div className="border-l-2 border-ember/50 pl-3 text-fg-2"><p className="break-words whitespace-pre-wrap">{p.text.length > 1500 ? "…" : ""}{p.text.slice(-1500)}</p><Caret /></div>
+          : <Thinking text={p.text} note={p.seconds !== null ? duration(p.seconds) : size(p.text.length)} />}</li>
+      })}
+    </ol>
+  )
+}
+
 /** Thinking, and under it what was looked up in it: that is shown without a click. */
 function Thought({ text, note }: { text: string; note: string }) {
   const { calls, rest } = useLookedUp(text)
@@ -298,7 +316,7 @@ function Transcript({ d, led, writing }: { d: Rec; led: Led | null; writing: boo
         {conv?.cut ? <li className="py-3 text-sm text-fg-3">The stored request is cut off here.</li> : null}
         {d.reasoning ? (
           <Row id={at("thinking")} who="Thinking" tone={generating && !d.output ? "text-ember" : undefined}>
-            {generating && !d.output
+            {d.steps?.length ? <>{led && !led.pending ? <LedBy led={led} /> : null}<Traced d={d} generating={generating && !d.output && !calls.length} /></> : generating && !d.output
               ? <>{led && !led.pending ? <LedBy led={led} /> : null}<div className="border-l-2 border-ember/50 pl-3 text-fg-2"><p className="break-words whitespace-pre-wrap">{d.reasoning.length > 1500 ? "…" : ""}{d.reasoning.slice(-1500)}</p><Caret /></div></>
               : <>{led ? <LedBy led={led} /> : null}<Thought text={d.reasoning} note={c.thinking ? `${int(c.thinking)} tokens` : size(d.reasoning.length)} /></>}
           </Row>

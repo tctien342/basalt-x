@@ -2,7 +2,7 @@
  * The request monitor's data as the page shows it: states in words, token counts under either API's names, the
  * conversation read out of a request body (whole or cut short) and the match of a running request to its slot.
  */
-import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, SlotRow } from "@/api/types"
+import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, PrivateStep, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
 import { ledName, type Led } from "@/features/thinking/domain"
 import type { RanIn } from "@/features/thinking/modes"
@@ -41,6 +41,10 @@ export type Rec = MonitorRequestRecord & {
   tool_calls_truncated?: boolean
   tools?: MonitorToolDef[]
   tool_calls?: MonitorToolCall[]
+  /** The tools that the engine ran inside the thinking. */
+  steps?: PrivateStep[]
+  /** The conversation it belongs to. */
+  session?: string
 }
 
 export type Kind = "chat" | "completion" | "background" | "decision"
@@ -52,7 +56,9 @@ export const kindOf = (r: Pick<Rec, "kind" | "background">): Kind => (r.kind && 
 
 /** What came since, put behind what is there. An older server's whole record (it has the request in it) stands for itself. */
 export const readOn = (had: Rec, more: Rec): Rec => (more.input !== undefined ? more
-  : { ...had, ...more, output: (had.output ?? "") + (more.output ?? ""), reasoning: (had.reasoning ?? "") + (more.reasoning ?? "") })
+  : { ...had, ...more, output: (had.output ?? "") + (more.output ?? ""), reasoning: (had.reasoning ?? "") + (more.reasoning ?? ""), steps: [...done(had.steps), ...(more.steps ?? [])] })
+/** The private calls that change no more: over, and found in the text. */
+export const done = (steps: PrivateStep[] = []): PrivateStep[] => { const open = steps.findIndex((s) => s.ms === null || s.to === null); return open < 0 ? steps : steps.slice(0, open) }
 
 /* ---------- a decision ---------- */
 

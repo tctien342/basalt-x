@@ -25,6 +25,7 @@ export function lookedUp(f: Frame): { place: number; share: number }[] | null {
 }
 
 export function explained(f: Frame, show: Show | null): Explained[] {
+  const boxes = f.sandboxes ?? []
   const slots = f.slots ?? [], at = slots.map((s, i) => ({ s, i })).filter(({ s }) => s.is_processing || s.held), l = f.live, up = !["asleep", "loading", "unloaded"].includes(l.state ?? "")
   const reads = at.filter(({ s }) => s.state === "prefill" && !s.system && !s.held).length, writes = at.filter(({ s }) => s.state === "decoding" && !s.held).length
   const r = room(f), n = f.experts_map?.tier?.length ?? 0, used = lookedUp(f), t = f.table_rows, c = f.expert_copies, hits = c ? copyHits(f.copies_lately ?? c).all.rate : null, x = indexing(f)
@@ -78,6 +79,11 @@ export function explained(f: Frame, show: Show | null): Explained[] {
       id: "picks", name: "Dark blocks, lightning and braids", on: picks.length > 0, rests: picks.length ? undefined : "No slot at work has such a setting",
       means: "With an expert list a slot picks among some experts only, and the others go dark. Lightning in a slab is a word that takes as many experts as it needs: it jumps from one to the next. A strand wound from several threads runs with LoRA adapters. How many is measured, which blocks is not.",
       figures: picks,
+    },
+    {
+      id: "benches", name: "Tiles on the floor: sandboxes", on: boxes.length > 0, rests: !boxes.length ? "No tool of the engine ran in the last 5 minutes" : boxes.some((b) => b.running) ? undefined : "No tool runs this moment",
+      means: "A tile for every conversation in which the engine ran tools of its own, such as bash or Python in its sandbox. Lines run over it while a tool works. It has the colour of its slot as long as its chat goes on, then it fades and is gone 5 minutes after the last use.",
+      figures: boxes.length ? [{ label: "Running a tool", value: boxes.filter((b) => b.running).map((b) => b.tool).join(", ") || "none" }, { label: "In a chat that goes on", value: int(boxes.filter((b) => b.busy).length) }, { label: "Resting", value: int(boxes.filter((b) => !b.busy).length) }] : [],
     },
     {
       id: "vectors", name: "Rays of light: search vectors", on: !!x, rests: x ? undefined : l.indexing ? "They wait until nobody asks" : "Nothing is being indexed",

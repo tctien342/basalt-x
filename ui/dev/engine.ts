@@ -56,7 +56,7 @@ export function world(play: Play, at: At, t: number) {
   }
   const slot = (i: number) => {
     const on = play === "chat" ? i < 2 : busy && i === 0, reads = play === "chat" && i === 1
-    return { id: i, n_ctx: 131072, is_processing: on, state: on ? (reads ? "prefill" : "decoding") : "idle", model: "flash-next", tok_s: on && !reads ? 71 + 4 * Math.sin(t) : null, generated: on && !reads ? Math.floor(t * 71) : null, prompt_tokens: 24000, prefill_done: reads ? (t * 2300) % 24000 : 24000, ctx_used: on ? 38000 : i === 2 ? 12400 : 0 }
+    return { id: i, started: 1000 + i * 10, n_ctx: 131072, is_processing: on, state: on ? (reads ? "prefill" : "decoding") : "idle", model: "flash-next", tok_s: on && !reads ? 71 + 4 * Math.sin(t) : null, generated: on && !reads ? Math.floor(t * 71) : null, prompt_tokens: 24000, prefill_done: reads ? (t * 2300) % 24000 : 24000, ctx_used: on ? 38000 : i === 2 ? 12400 : 0 }
   }
   const count = 576, tier = Array.from({ length: count }, (_, i) => (noise(i + 300) < 0.05 + 0.3 * noise(Math.floor(i / 36) + 70) ** 2 ? 2 : noise(i + 900) < 0.47 ? 0 : 1))   // some layers have more in RAM than others
   const line = (v: number, wave: number) => Array.from({ length: 60 }, (_, i) => Math.max(0, v + wave * Math.sin((t + i) / 3) + wave * (noise(Math.floor(t) + i) - 0.5)))
@@ -65,6 +65,7 @@ export function world(play: Play, at: At, t: number) {
     engine: { model: "flash-next", expert_slots: 10703, expert_slots_primary: 4676, expert_total: 10240, conversation_cache_mib: 32768 },
     live: { state: asleep ? "asleep" : busy ? "generating" : "idle", tok_s: rate, prefill_tok_s_mean: play === "chat" ? 2300 : 0, slots: { active: play === "chat" ? 2 : busy ? 1 : 0, total: 4 }, queued: 0 },
     slots: play === "experts" ? [0, 1, 2, 3, 4].map(other) : [0, 1, 2, 3].map(slot), gaps: null, totals: { prompt: 41_000_000, reused: 37_300_000 },
+    sandboxes: Array.from({ length: Number(new URLSearchParams(globalThis.location?.search ?? "").get("boxes") ?? 0) }, (_, i) => ({ id: `b${i}`, tool: ["bash", "python", "read"][i % 3], ran: Math.floor(t / 4), running: i < 2 || (i < 4 && Math.floor(t / 5 + i) % 2 === 0), busy: i < 4, idle_s: i < 4 ? 0 : i * 40, started: i < 4 ? 1000 + (i % 2) * 10 : null })),
     requests: Array.from({ length: 9 }, (_, i) => ({ id: `r${i}`, model: "flash-next", prompt_tokens: 24000 + i * 3100, reused: 21000 + i * 2900, prompt_ms: 1500, output_tokens: 700 + i * 90, decode_tok_s: 78 - i, ttft_s: 1.2, time: Date.now() / 1000 - 700 - i * 340 })),
     experts_map: { total: 10240, tier, routed: Array(count).fill(90), recent: Array.from({ length: count }, (_, i) => (asleep ? 0 : noise(i + 40 + (busy ? Math.floor(t / 3) : 0)) ** 2)) },
     table_rows: { held: 3_300_000, room: 7_864_320, bytes: 297_000_000, ssd_share: busy ? 0.12 : null },

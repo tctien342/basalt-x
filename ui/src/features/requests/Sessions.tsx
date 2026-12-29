@@ -1,0 +1,262 @@
+/** The conversations (`#/requests/sessions/:session?`): each with everything the model did in it, step by step. */
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Link, useNavigate, useParams } from "react-router"
+import { IconAlertTriangle, IconArrowLeft, IconBrain, IconDeviceDesktop, IconFileImport, IconMessage, IconServer, IconUser } from "@tabler/icons-react"
+import { cn } from "cn"
+
+import { api, ApiError } from "@/api/client"
+import type { Session, SessionTurn } from "@/api/types"
+import { useEngine } from "@/app/engine"
+import { Page } from "@/app/page"
+import { Rows } from "@/components/motion"
+import { Badge, Status } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { SearchInput } from "@/components/ui/fields"
+import { Legend, Meter } from "@/components/ui/meter"
+import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { Segmented } from "@/components/ui/segmented"
+import { Markdown } from "@/features/chat/markdown"
+import { ago, aliasName, duration, int, percent, tokens } from "@/lib/format"
+import { useMediaQuery } from "@/lib/useMediaQuery"
+import { useNow } from "@/lib/useNow"
+import { usePoll } from "@/lib/usePoll"
+import { useShortcuts } from "@/lib/useShortcuts"
+import { waitingOf } from "@/lib/waiting"
+import { counts, isLive, when } from "./model"
+import { CallLine, Given, OwnCalls, Output } from "./OwnCalls"
+import { Follow } from "./Reader"
+import { gist, inView, merged, since, spent, spoken, stepsOf, titleOf, toolName, type Step, type View } from "./trace"
+import { Views } from "./Views"
+
+const PAGE = 60, MOST = 1000
+
+interface Detail { id: string; session: Session | null; turns: SessionTurn[]; more: boolean }
+
+export default function SessionsPage() {
+  const { session: id } = useParams(), navigate = useNavigate(), wide = useMediaQuery("(min-width: 48rem)"), { frame } = useEngine(), base = frame?.engine.model
+  const [query, setQuery] = useState(""), find = query.trim(), [older, setOlder] = useState({ find, limit: PAGE }), limit = older.find === find ? older.limit : PAGE
+  const running = useRef(false)
+  const feed = usePoll("sessions", async () => {
+    const got = await api.sessions({ limit, find: find || undefined })
+    running.current = got.sessions.some((s) => s.running)
+    return got
+  }, { intervalMs: () => (running.current ? 1000 : 3000), key: `${find} ${limit}` })
+  const list = feed.data?.sessions ?? [], newest = list[0]?.id
+  useEffect(() => { if (wide && !id && newest) void navigate(`/requests/sessions/${newest}`, { replace: true }) }, [wide, id, newest, navigate])
+
+  const last = useRef<Detail | null>(null)
+  const detail = usePoll<Detail>("session", async () => {
+    const ident = id as string, had = last.current?.id === ident ? last.current : null
+    try {
+      const got = await api.session(ident, had?.turns.length ? { after: since(had.turns) } : {})
+      last.current = { id: ident, session: got.session, turns: merged(had?.turns ?? [], got.turns), more: had ? had.more : got.more }
+    } catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: ident, session: null, turns: had?.turns ?? [], more: false } }
+    return last.current
+  }, { key: id, active: !!id, intervalMs: () => (last.current?.turns.some(isLive) ? 600 : 3000) })
+  const got = id && detail.data?.id === id ? detail.data : undefined
+  const before = async () => {
+    const had = last.current
+    if (!had?.turns.length) return
+    const more = await api.session(had.id, { before: had.turns[0].started_at })
+    if (last.current?.id !== had.id) return
+    last.current = { ...last.current, turns: merged(more.turns, last.current.turns), more: more.more }
+    detail.refresh()
+  }
+
+  const move = (step: number) => (e: KeyboardEvent) => {
+    if (e.key.startsWith("Arrow") && (e.target as Element).closest("[data-reader]")) return
+    e.preventDefault()
+    const i = list.findIndex((s) => s.id === id), next = list[i < 0 ? 0 : Math.max(0, Math.min(list.length - 1, i + step))]
+    if (next) void navigate(`/requests/sessions/${next.id}`, { replace: true })
+  }
+  const back = () => void navigate("/requests/sessions")
+  useShortcuts({ j: move(1), ArrowDown: move(1), k: move(-1), ArrowUp: move(-1), "/": (e) => { e.preventDefault(); document.getElementById("session-filter")?.focus() }, Escape: () => { if (!wide && id) back() } })
+  useEffect(() => { document.querySelector(`[data-session="${CSS.escape(id ?? "")}"]`)?.scrollIntoView({ block: "nearest" }) }, [id])
+  const problem = feed.error ? (feed.error instanceof Error ? feed.error.message : String(feed.error)) : ""
+
+  return (
+    <Page title="Requests" fill note={feed.data && wide ? `Conversations of the last ${feed.data.days} days` : undefined} actions={<Views at="sessions" />}>
+      <div className="grid h-full min-h-0 grid-cols-1 grid-rows-1 gap-4 md:grid-cols-[18.5rem_minmax(0,1fr)] lg:grid-cols-[23.75rem_minmax(0,1fr)]">
+        {wide || !id ? (
+          <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
+            <div className="flex flex-col gap-2 border-b border-line p-3">
+              <SearchInput id="session-filter" label="Filter by question, alias or id" value={query} onChange={(e) => setQuery(e.target.value)} />
+              {problem && feed.data ? <ErrorNote>Connection lost. This is the last list; trying again.</ErrorNote> : null}
+            </div>
+            {!feed.data ? (
+              problem ? <div className="p-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>The list did not load: {problem}.</ErrorNote></div>
+                : <div className="grid gap-3 p-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-11" />)}</div>
+            ) : list.length ? (
+              <Rows className="min-h-0 flex-1 divide-y divide-line overflow-y-auto pb-16" label="Conversations, the latest first">
+                {list.map((s) => <Item key={s.id} s={s} on={s.id === id} base={base} wide={wide} last={ago(s.last)} />)}
+                {feed.data.more && limit < MOST ? <li className="p-3 text-center"><Button size="sm" onClick={() => setOlder({ find, limit: limit + PAGE })}>Show older</Button></li> : null}
+              </Rows>
+            ) : find ? <Empty title="No conversation matches" action={<Button size="sm" onClick={() => setQuery("")}>Show all conversations</Button>}>Nothing here contains “{find}”.</Empty>
+              : <Empty title="No conversations yet">{feed.data.kept ? "Chats that were asked before this view existed are not in it. New ones appear as they happen." : "This server keeps no requests on its disk, so it cannot put them together."}</Empty>}
+          </Panel>
+        ) : null}
+        {wide || id ? (
+          <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
+            {!wide ? <div className="border-b border-line py-1 pl-2"><Button variant="ghost" onClick={back}><IconArrowLeft />All conversations</Button></div> : null}
+            {got?.session ? <Reader key={id} d={{ ...got, session: got.session }} base={base} stale={detail.stale} onEarlier={before} />
+              : got ? <Empty title="This conversation is no longer kept">Conversations are kept as long as their requests: {feed.data?.days ?? 7} days, or until the list is cleared.</Empty>
+              : id && detail.error ? <div className="p-4"><ErrorNote action={<Button size="sm" onClick={detail.refresh}>Try again</Button>}>The conversation did not load.</ErrorNote></div>
+              : id || (!feed.data && !problem) ? <div className="grid gap-4 p-4"><Skeleton className="h-6 w-60" /><Skeleton className="h-16" /><Skeleton className="h-64" /></div>
+              : <Empty title="No conversation selected">The latest one opens here.</Empty>}
+          </Panel>
+        ) : null}
+      </div>
+    </Page>
+  )
+}
+
+const many = (n: number, one: string, more = `${one}s`) => `${int(n)} ${n === 1 ? one : more}`
+
+const Item = memo(function Item({ s, on, base, wide, last }: { s: Session; on: boolean; base?: string | null; wide: boolean; last: string }) {
+  const facts = [aliasName(s.models[0] ?? "", base) + (s.models.length > 1 ? ` +${s.models.length - 1}` : ""), many(s.requests, "request"), s.own + s.client ? many(s.own + s.client, "tool call") : "", s.failed ? `${int(s.failed)} failed` : ""].filter(Boolean)
+  return (
+    <li className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]">
+      <Link data-session={s.id} to={`/requests/sessions/${s.id}`} replace={wide} aria-current={on ? "true" : undefined} className={cn("block px-3 py-2 -outline-offset-2", on ? "bg-raised" : "hover:bg-hover")}>
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="min-w-0 truncate font-medium">{titleOf(s)}</span>
+          {s.running ? <Status tone="ember" live className="shrink-0 text-sm text-ember">{s.now ? `Running ${toolName(s.now)}` : "Working"}</Status> : <span className="num shrink-0 text-sm text-fg-3">{last}</span>}
+        </span>
+        <span className="num flex flex-wrap gap-x-3 text-sm text-fg-3">{facts.map((f) => <span key={f} className={f.endsWith("failed") ? "text-err" : undefined}>{f}</span>)}</span>
+        {s.running && s.tail ? <span className="block truncate text-sm text-left text-fg-2 [direction:rtl]"><bdi>{waitingOf(s.tail).rest}</bdi></span> : null}
+      </Link>
+    </li>
+  )
+})
+
+/* ---------- one conversation ---------- */
+
+function Reader({ d, base, stale, onEarlier }: { d: Detail & { session: Session }; base?: string | null; stale: boolean; onEarlier(): Promise<void> }) {
+  const [view, setView] = useState<View>("all"), [open, setOpen] = useState<boolean | undefined>(undefined), [asks, setAsks] = useState(false), [failed, setFailed] = useState(false)
+  const { turns, session: s } = d, steps = useMemo(() => stepsOf(turns), [turns]), shown = steps.filter((x) => inView(x, view)), live = turns.some(isLive)
+  const earlier = async () => { setAsks(true); setFailed(false); try { await onEarlier() } catch { setFailed(true) } finally { setAsks(false) } }
+  const own = steps.filter((x) => x.kind === "own").length, client = steps.filter((x) => x.kind === "client").length
+  return (
+    <article aria-label="Conversation" className="arrive flex min-h-0 flex-1 flex-col">
+      <Follow live={live}>
+        <Head s={s} turns={turns} whole={!d.more} base={base} live={live} />
+        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
+          <Segmented label="What is shown" value={view} onChange={(v) => setView(v)} options={[{ value: "all" as View, label: "Every step" }, { value: "tools", label: "Tools", count: own + client || null }, { value: "talk", label: "Messages" }]} />
+          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setOpen(!open)}>{open ? "Close all" : "Open all"}</Button>
+        </div>
+        <div className="px-4 pt-4 pb-20">
+          {stale ? <div className="mb-3"><ErrorNote>Connection lost. This is the last copy of the conversation.</ErrorNote></div> : null}
+          {d.more ? <div className="mb-3"><Button size="sm" disabled={asks} onClick={() => void earlier()}>{asks ? "Loading…" : "Show earlier steps"}</Button></div>
+            : turns[0]?.before ? <p className="mb-3 text-sm text-fg-3">{many(turns[0].before, "earlier message")} came with the first request; what the model did for them is not kept.</p> : null}
+          {failed ? <div className="mb-3"><ErrorNote>The earlier steps did not load.</ErrorNote></div> : null}
+          <ol key={String(open)} className="min-w-0">{shown.map((x, i) => <StepRow key={x.id} s={x} open={open} last={i === shown.length - 1} />)}</ol>
+          {!shown.some((x) => x.kind !== "user") ? <p className="pl-9 text-sm text-fg-3">{live ? "The model has begun." : view === "tools" ? "No tool was used." : "Nothing was answered."}</p> : null}
+        </div>
+      </Follow>
+    </article>
+  )
+}
+
+const PARTS = [["read", "Reading prompts", "bg-read"], ["wrote", "Model", "bg-ember"], ["own", "Engine's tools", "bg-fg-2"], ["client", "Client's tools", "bg-line-strong"], ["waited", "Waiting for a slot", "bg-warn"]] as const
+
+function Head({ s, turns, whole, base, live }: { s: Session; turns: readonly SessionTurn[]; whole: boolean; base?: string | null; live: boolean }) {
+  const now = useNow(live ? 1 : 3600), time = useMemo(() => spent(turns, now), [turns, now]), total = Object.values(time).reduce((a, b) => a + b, 0), parts = PARTS.filter(([k]) => time[k] >= 0.05)
+  return (
+    <div className="px-4 pt-3 pb-3.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="min-w-0 text-lg font-semibold text-pretty [overflow-wrap:anywhere]">{titleOf(s)}</h2>
+        {live ? <Status tone="ember" live className="font-medium text-ember">{s.now ? `Running ${toolName(s.now)}` : "Working"}</Status> : null}
+      </div>
+      <p className="num mt-0.5 flex flex-wrap gap-x-4 text-sm text-fg-3">
+        <span>{s.models.map((m) => aliasName(m, base)).join(", ")}</span><span>Began {when(s.first, false)}</span><span>{many(s.requests, "request")}</span>
+        {s.out ? <span>{tokens(s.out)} tokens written</span> : null}<span>id <span className="font-mono select-all">{s.id}</span></span>
+      </p>
+      {total > 0.1 ? (
+        <div className="mt-3 grid gap-2">
+          <Meter total={total} label={parts.map(([k, name]) => `${name} ${duration(time[k])}`).join(", ")} parts={parts.map(([k, name, colour]) => ({ label: name, value: time[k], className: colour }))} />
+          <Legend items={parts.map(([k, name, colour]) => ({ label: name, value: duration(time[k]), className: colour }))} />
+          {whole ? null : <p className="text-sm text-fg-3">Of the steps that are shown.</p>}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+const LOOK: Record<Step["kind"], { icon: ReactNode; className?: string }> = {
+  user: { icon: <IconUser />, className: "bg-solid text-on-solid" }, read: { icon: <IconFileImport /> }, thinking: { icon: <IconBrain /> }, own: { icon: <IconServer />, className: "bg-raised text-fg" },
+  client: { icon: <IconDeviceDesktop />, className: "bg-raised text-fg" }, result: { icon: <IconDeviceDesktop /> }, answer: { icon: <IconMessage />, className: "bg-raised text-fg" }, error: { icon: <IconAlertTriangle />, className: "text-err" },
+}
+
+/** A step on the line that runs down through all of them. */
+const StepRow = memo(function StepRow({ s, open, last }: { s: Step; open?: boolean; last: boolean }) {
+  const live = "live" in s && s.live, look = LOOK[s.kind]
+  return (
+    <li className={cn("relative grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3", s.kind === "user" && "[&:not(:first-child)]:mt-5", s.kind === "read" ? "pb-1.5" : "pb-3")}>
+      {last ? null : <i aria-hidden="true" className="absolute top-6 bottom-0 left-3 w-px -translate-x-1/2 bg-line" />}
+      <span aria-hidden="true" className={cn("mt-0.5 grid size-6 place-items-center rounded-full [&_svg]:size-4", live ? "text-ember" : look.className ?? "text-fg-3")}>{look.icon}</span>
+      <div className="min-w-0 pt-0.5"><StepBody s={s} open={open} /></div>
+    </li>
+  )
+}, (a, b) => a.open === b.open && a.last === b.last && JSON.stringify(a.s) === JSON.stringify(b.s))
+
+const Name = ({ children, tone }: { children: ReactNode; tone?: string }) => <span className={cn("text-sm font-medium", tone)}>{children}</span>
+
+function StepBody({ s, open }: { s: Step; open?: boolean }) {
+  switch (s.kind) {
+    case "user": return <Said s={s} />
+    case "read": return <ReadLine t={s.turn} />
+    case "thinking": return <Thinks s={s} open={open} />
+    case "own": return <><p className="flex items-center gap-2"><Name>On the engine</Name></p><OwnCalls step={s.step} record={s.record} live={s.live} began={s.began} open={open} /></>
+    case "client": return <ClientCall s={s} open={open} />
+    case "result": return <><Name>Result from the client</Name><div className="mt-1"><Output text={s.text} cut={s.cut} /></div></>
+    case "answer": return <><Name tone={s.live ? "text-ember" : undefined}>Answer</Name><div className="mt-1 max-w-192"><Markdown text={s.text} writing={s.live} drawn={false} /></div></>
+    case "error": return <ErrorNote>{s.text}</ErrorNote>
+  }
+}
+
+function Said({ s }: { s: Extract<Step, { kind: "user" }> }) {
+  const { said, added } = useMemo(() => spoken(s.text), [s.text]), [all, setAll] = useState(false), long = said.length > 1500
+  return (
+    <>
+      <p className="num flex items-baseline gap-2"><Name>User</Name><span className="text-sm text-fg-3">{when(s.at)}</span></p>
+      <p className="mt-1 max-w-192 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{long && !all ? `${said.slice(0, 1200)}…` : said}</p>
+      {long ? <Button size="sm" variant="ghost" className="mt-1 -ml-2.5" onClick={() => setAll(!all)}>{all ? "Show less" : `Show all ${int(said.length)} characters`}</Button> : null}
+      {added ? <details className="mt-1 text-sm text-fg-3"><summary className="cursor-pointer rounded-sm hover:text-fg">Added by the client, {int(added.length)} characters</summary><div className="mt-1.5"><Output text={added} /></div></details> : null}
+    </>
+  )
+}
+
+function ReadLine({ t }: { t: SessionTurn }) {
+  const c = counts(t), live = isLive(t), waits = live && t.first_token_s == null
+  return (
+    <p className="num flex flex-wrap items-baseline gap-x-2 text-sm text-fg-3">
+      {waits ? <Status tone="read" live className="text-read">Reading the prompt</Status> : c.prompt !== null ? <span>Read {tokens(c.prompt)} tokens{c.cached ? `, ${percent(c.cached, c.prompt)} from the cache` : ""}</span> : <span>Read the prompt</span>}
+      {c.read !== null ? <span>in {duration(c.read)}</span> : null}
+      <Link to={`/requests/${t.id}`} className="rounded-sm underline underline-offset-3 hover:text-fg">request</Link>
+    </p>
+  )
+}
+
+function Thinks({ s, open: opened }: { s: Extract<Step, { kind: "thinking" }>; open?: boolean }) {
+  const [open, setOpen] = useState<boolean | null>(null), shown = open ?? opened ?? false, long = s.text.length > 260, took = s.seconds !== null && !s.live ? <span className="num text-sm text-fg-3">{duration(s.seconds)}</span> : null
+  if (s.live) return <><p className="flex items-baseline gap-2"><Name tone="text-ember">Thinking</Name></p><p className="mt-1 max-w-192 text-fg-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{s.text.length > 700 ? "…" : ""}{s.text.slice(-700)}</p></>
+  return (
+    <>
+      <p className="flex items-baseline gap-2"><Name>Thinking</Name>{took}</p>
+      {shown || !long ? <div className="mt-1 max-w-192 text-fg-2"><Markdown text={s.text} drawn={false} /></div> : <p className="mt-1 line-clamp-2 max-w-192 text-fg-2 [overflow-wrap:anywhere]">{s.text.slice(0, 400)}</p>}
+      {long ? <Button size="sm" variant="ghost" className="mt-0.5 -ml-2.5" aria-expanded={shown} onClick={() => setOpen(!shown)}>{shown ? "Show less" : `Show all ${int(s.text.length)} characters`}</Button> : null}
+    </>
+  )
+}
+
+function ClientCall({ s, open: opened }: { s: Extract<Step, { kind: "client" }>; open?: boolean }) {
+  const [open, setOpen] = useState<boolean | null>(null), shown = open ?? opened ?? false
+  return (
+    <>
+      <p className="flex items-center gap-2"><Name>On the client</Name>{s.waits ? <Badge>no result came back</Badge> : null}</p>
+      <CallLine name={s.call.name || "tool"} about={gist(s.call.arguments ?? "")} open={shown} onOpen={() => setOpen(!shown)} end={s.seconds !== null ? <span className="num shrink-0 text-sm text-fg-3">{duration(s.seconds)}</span> : null}>
+        <Given raw={s.call.arguments ?? ""} />
+        {s.result ? <Output label="Result" text={s.result.text} cut={s.result.cut} /> : null}
+      </CallLine>
+    </>
+  )
+}

@@ -1,4 +1,4 @@
-# Requests page (`#/requests/:id?`)
+# Requests page (`#/requests/:id?`, `#/requests/sessions/:session?`)
 
 What the engine was asked and what it answered: the list of recent requests and a reader for one of them.
 
@@ -26,4 +26,9 @@ What the engine was asked and what it answered: the list of recent requests and 
 - The thinking mode (`ranInOf`: `thinking_mode` of the slot, then of `engine`), only when it was chosen here or is not the one asked for: "auto: xhigh" with how sure, "auto: medium, then xhigh" with after how many tokens, "low" with what was asked for.
 - Which template leads the thinking (`ledOf`: the slot's `thinking_template` while the request runs, `engine.thinking_template` afterwards): the row has its name behind a bulb, while it runs with the phase ("dev-build, 2 of 3"),
   "picking a template" or "no template picked". The summary says the same with a link to the template, how sure the pick was or why there is none. Nothing stands there for a request without one, nor for a running one on a server whose slots do not say it. The conversation has the odds and the time of the decision, and shows the tokens of each phase against its budget, and how many headings were put in or put off.
+- The tools that the engine ran itself (`steps` of a request) stand in the thinking where they were made: `pieces` in `trace.ts` cuts the text at their offsets, `OwnCalls.tsx` shows what ran, how long, and on a click what it was given and gave.
+  The line that the server writes while one runs ("⏳ Running …") is taken out by `src/lib/waiting.ts`, also in the chat, where it becomes the words over the thinking.
+- Sessions (`Sessions.tsx`, `Views.tsx` switches): one row a conversation, `GET /api/monitor?sessions=1` every second while one runs, else 3 s. The reader is one list of steps (`stepsOf`): question, prompt read, thinking, tools on the engine,
+  tools on the client with the result that came with the next request, answer. `spent` says who took the time; what a person took to ask again is in none of it. Running, only the requests from the first open one on are fetched (`after=`); "Show earlier steps" asks `before=`.
+  The server puts requests together (`serve/talks.py`) by the client's session header, else by what was said. Requests from before that are in no conversation.
 - Tests: `__tests__/`, run with `bash scripts/test-ram.sh 512 45 <file>`.

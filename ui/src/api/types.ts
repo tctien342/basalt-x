@@ -271,6 +271,8 @@ export interface ExpertCopies {
   read_used: number
 }
 
+export interface Sandbox { id: string; tool: string; ran: number; running: boolean; busy: boolean; idle_s: number; started: number | null }
+
 export interface Metrics {
   engine: MetricsEngineInfo
   live: MetricsLive
@@ -281,6 +283,8 @@ export interface Metrics {
   table_rows?: { held: number; room: number; bytes: number; ssd_share: number | null } | null
   /** Null or absent: an engine without copies. */
   expert_copies?: ExpertCopies | null
+  /** The conversations in which the engine ran tools of its own in the last five minutes. `started`: when the request began that goes on in it. */
+  sandboxes?: Sandbox[]
   gaps: { engine_start?: number; [key: string]: unknown } | null
   started?: number
   totals?: MetricsTotals
@@ -437,6 +441,21 @@ export interface MonitorRequestRecord {
   json?: unknown
   [key: string]: unknown
 }
+
+/** A private batch: tools that the engine ran inside the thinking. `at_s` after the request began; `ms` null while it runs; `from`, `to`: where its text stands in the thinking. */
+export interface PrivateCall { tool: string; args: string; ok?: boolean; result?: string; cut?: number }
+export interface PrivateStep { at_s: number; ms: number | null; from: number | null; to: number | null; calls: PrivateCall[] }
+
+/** A conversation: `own` and `client` count tool calls, `now` is the private tool that runs. */
+export interface Session { id: string; title: string; models: string[]; first: number; last: number; requests: number; failed: number; busy_s: number; out: number; own: number; client: number; running: number; now?: string; tail?: string }
+export interface SessionTurn extends MonitorRequestRecord {
+  id: string; model: string; path: string; state: string; started_at: number; finished_at?: number | null
+  first_token_s?: number | null; wrote_s?: number | null; error?: { message?: string } | null
+  /** What came since the model's last turn, and how many messages stand before it. */
+  fresh: { role: string; text: string; cut?: number; id?: string }[]; before: number
+  steps: PrivateStep[]; reasoning?: string; output?: string; tool_calls?: MonitorToolCall[]
+}
+export interface SessionsResponse { sessions: Session[]; /** The server keeps them at all. */ kept: boolean; days: number; more: boolean }
 
 export interface MonitorResponse {
   requests?: MonitorRequestRecord[]

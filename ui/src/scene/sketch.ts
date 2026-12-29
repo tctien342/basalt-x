@@ -3,6 +3,7 @@
  * It shows the same data (`SceneData`) and every part of it: blocks, strands, the two rings, the bowl, the shell of copies, picks (dark blocks, lightning, braids),
  * search vectors, a training, and how the model is loaded or wakes. What is worked out without WebGL for the 3D picture is used here too. No React.
  */
+import { BENCH, createBenches } from "./benches"
 import { arcs, glare, GLOW, JUMP, SHAPES, zigzag } from "./arcs"
 import { coal, createEmbers, levels } from "./embers"
 import type { SceneData } from "./scene"
@@ -44,12 +45,12 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
   const on = zero(), way = zero(), due = zero(), burst = zero(), keep = zero().map(() => 1), lone = zero()
   const shown: number[] = [], shade = new Array<number>(CELLS).fill(1), struck = Array.from({ length: CELLS }, () => ({ much: 0, hue: "" })), hot = Array.from({ length: PLATES }, () => ({ much: 0, hue: "" }))
   const tiles = spread(TILES, TILES).map((order, i) => ({ order, x: Math.floor(i / 4) + (i % 2 ? 0.25 : -0.25), up: i % 4 < 2, much: 0 }))
-  const darts = createDarts(Math.random, still), mouth = [0, 0], embers = createEmbers(Math.random, still), shield = createShield(still), fever = [0, 0, 0, 0]
+  const darts = createDarts(Math.random, still), mouth = [0, 0], embers = createEmbers(Math.random, still), shield = createShield(still), benches = createBenches(still), fever = [0, 0, 0, 0]
   let bolts: Going[] = [], sparks: Going[] = [], zaps: Going[] = []   // of `zaps` the age in seconds, below 0 while it waits
   let room = 0, stored = 0, copying = 0, asked = 0, beat = 0, depth = 1, wound = 0, done = 0, clock = 0, trained = 0, full = -1, ready = -1, busy = true
   const theme = () => {
     const css = getComputedStyle(canvas); light = document.documentElement.dataset.theme === "light"
-    ink = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "ok", "warn", "read", "ember", "fg", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)]))
+    ink = Object.fromEntries([...SLOT_KEYS, SYSTEM_KEY, "gpu0", "gpu1", "ram", "err", "ok", "warn", "read", "ember", "fg", "fg-2", "fg-3"].map((n) => [n, css.getPropertyValue(`--${n}`)]))
   }
   theme()
 
@@ -277,6 +278,15 @@ export function createSketch(canvas: HTMLCanvasElement, still = false) {
       }
     }
     gate(-1, 1); gate(1, 1)
+    // the sandboxes: small terminals along the foot
+    benches.step(dt, data.live ? data.benches ?? [] : [], SLOT_KEYS.flatMap((_, i) => [i, 0, 0]), [-1, 0, 0], data.asleep ? 1 : 0)
+    const foot = benches.tiles(), each = foot.length / BENCH, size = Math.min(15, w / 16)
+    for (let n = 0; n < Math.min(each, 12); n++) {
+      const [, , there, work, who, , , own] = foot.subarray(n * BENCH), x = w / 2 + (n - (Math.min(each, 12) - 1) / 2) * size * 1.5, y = h - size * 0.62, colour = who > -0.5 ? ink[slotKey(Math.round(who))] : ink["fg-2"]
+      c.globalAlpha = there * (0.45 + 0.5 * work); c.strokeStyle = colour; c.lineWidth = 1; c.strokeRect(x - size / 2, y - size * 0.4, size, size * 0.8)
+      for (let r = 0; r < 3; r++) { const k = Math.floor((still ? 0 : time) * 3 * (work > 0.35 ? 1 : 0)) + r, long = 0.25 + 0.55 * Math.abs(Math.sin(k * 12.9 + own * 78)); block(x - size * 0.36 + (long * size * 0.72) / 2, y + (r - 1) * size * 0.22, long * size * 0.72, 1, colour, there * (0.35 + 0.6 * work)) }
+    }
+    busy ||= benches.working
     c.globalAlpha = 1
   }
   return { draw, theme, /** Something goes on; else only a stray strand moves. */ get busy() { return busy }, update(d: SceneData) { data = d; cells = squares(d.tier, d.heat) } }

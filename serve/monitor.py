@@ -341,14 +341,14 @@ class Monitor:
         """The conversations whose private tools ran in the last BENCH_S seconds, for the picture. Lock not held."""
         now = time.time()
         with self.lock:
-            busy = {r["session"] or r["id"] for r in self.records if r["finished_at"] is None}
+            busy = {r["session"] or r["id"]: r["started_at"] for r in self.records if r["finished_at"] is None}
             for key in list(self._benches):
                 bench = self._benches[key]
                 if key in busy:
                     bench["at"] = now
                 elif now - bench["at"] > BENCH_S and not bench["running"]:
                     del self._benches[key]
-            return [{"id": hashlib.sha1(key.encode()).hexdigest()[:8], "tool": b["tool"], "ran": b["ran"], "running": b["running"] > 0, "busy": key in busy, "idle_s": int(now - b["at"])}
+            return [{"id": hashlib.sha1(key.encode()).hexdigest()[:8], "tool": b["tool"], "ran": b["ran"], "running": b["running"] > 0, "busy": key in busy, "idle_s": int(now - b["at"]), "started": busy.get(key)}
                     for key, b in self._benches.items()]
 
     def settled(self, row: dict) -> None:

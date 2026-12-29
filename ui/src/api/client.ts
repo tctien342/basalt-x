@@ -26,6 +26,9 @@ import type {
   ModelEntry,
   MonitorRequestRecord,
   MonitorResponse,
+  Session,
+  SessionsResponse,
+  SessionTurn,
   NoteDetail,
   DreamLogResponse,
   EngineSettingsResponse,
@@ -119,7 +122,11 @@ export interface Api {
   /** GET /api/monitor?id= — one request's detail; null when it left the kept list. */
   monitorDetail(id: string): Promise<MonitorRequestRecord | null>
   /** The same without the request itself, its two texts from these offsets on. An older server sends the whole record. */
-  monitorMore(id: string, output: number, reasoning: number): Promise<MonitorRequestRecord | null>
+  monitorMore(id: string, output: number, reasoning: number, steps?: number): Promise<MonitorRequestRecord | null>
+  /** GET /api/monitor?sessions= — the conversations, the latest first. */
+  sessions(query?: { limit?: number; find?: string }): Promise<SessionsResponse>
+  /** GET /api/monitor?session= — one conversation with its newest requests, or those between two times. */
+  session(id: string, query?: { after?: number; before?: number }): Promise<{ session: Session; turns: SessionTurn[]; more: boolean }>
   /** GET /api/logs/stream — the server log SSE; `after` resumes past a line id. */
   logsStream(query?: { after?: number; instance?: string | number }, signal?: AbortSignal): Promise<ChatStream>
 
@@ -525,7 +532,9 @@ export function createApi(options: ApiClientOptions = {}): Api {
     props: () => get<Props>(url.props()),
     monitor: (query) => get<MonitorResponse>(url.monitor(query)),
     monitorDetail: (id) => get<MonitorRequestRecord | null>(url.monitor({ id })),
-    monitorMore: (id, output, reasoning) => get<MonitorRequestRecord | null>(url.monitor({ id, output, reasoning })),
+    monitorMore: (id, output, reasoning, steps) => get<MonitorRequestRecord | null>(url.monitor({ id, output, reasoning, steps })),
+    sessions: (query) => get<SessionsResponse>(url.sessions(query)),
+    session: (id, query) => get<{ session: Session; turns: SessionTurn[]; more: boolean }>(url.session(id, query)),
     logsStream: async (query, signal) => {
       const headers: Record<string, string> = { Accept: "text/event-stream" }
       const key = getKey()

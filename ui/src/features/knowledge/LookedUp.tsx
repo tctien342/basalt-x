@@ -3,10 +3,11 @@ import { useMemo } from "react"
 import { IconSearch } from "@tabler/icons-react"
 import { cn } from "cn"
 
+import { waitingOf } from "@/lib/waiting"
 import { lookedUp, lookedUpText, plain, type LookedUp } from "./lookUp"
 
-/** The calls in a thinking and the text without them. */
-export const useLookedUp = (text: string) => useMemo(() => lookedUp(text), [text])
+/** The calls in a thinking and the text without them, and what it waits for now. */
+export const useLookedUp = (text: string) => useMemo(() => { const { rest, now } = waitingOf(text); return { ...lookedUp(rest), now } }, [text])
 
 export interface PassageLine { heading: string; link: string; source: string; date: string; text: string }
 /** Passages as a list; the texts are a stranger's: plain text. */
