@@ -1,10 +1,13 @@
 """Private calls that a client sends back in the thinking (serve/private_calls.py)."""
 import unittest
+from pathlib import Path
 
 from serve import private_calls
 from serve.magic_call import Runs
 from serve.mini_batch import TOOL_NAME, notice
-from serve.tests.test_thinking_batch import calc, frame, joined, run, service
+from serve.models.qwen import Qwen
+from serve.service import Service
+from serve.tests.test_thinking_batch import MockEngine, Tok, calc, frame, joined, run, service
 
 ROWS = [{"id": "a", "expr": "6*7", "value": "42"}]
 BODY = '{"calls":[{"id":"a","tool":"internal_calculate","expr":"6*7"}]}'
@@ -43,6 +46,42 @@ class Restored(unittest.TestCase):
         for text in (first, second):
             self.assertEqual(text.count("<function=" + TOOL_NAME), 1, text[-900:])
             self.assertIn('"value":"391"', text.replace(" ", ""))
+
+
+class WordForWord(unittest.TestCase):
+    """The next request begins with all that the engine holds of the reply before, so it reads none of it again."""
+
+    def go(self, *replies, ask="17*23?"):
+        tok, dialect = Tok(), Qwen()
+        source = (Path(__file__).parents[1] / "chat_template.jinja").read_text()
+        engine = MockEngine(tok, [*replies, "Fine.\n</think>\n\nYes."], max_context=65536)
+        svc = Service(engine, tok, dialect.template(source), dialect=dialect)
+        svc.mini_tools_helper, svc.answer_room = True, 0
+        first = [{"role": "user", "content": ask}]
+        _, evs, _ = run(svc, first, {})
+        thought, said = joined(evs, "reasoning"), joined(evs, "content")
+        run(svc, [*first, {"role": "assistant", "content": said, "reasoning_content": thought}, {"role": "user", "content": "Sure?"}], {})
+        held = tok.decode(engine.requests[len(replies) - 1][0]) + replies[-1]
+        return held, tok.decode(engine.requests[len(replies)][0]), thought
+
+    def test_a_call_after_the_thinking_and_one_inside_it(self):
+        after, inside = "I look.\n</think>\n\n" + frame(calc("a", "17*23")), "So.\n\n" + frame(calc("b", "391+1"))
+        for replies in ((after, " 391.\n</think>\n\n391"), (inside, " 392.\n</think>\n\n392"), (after, inside, " both.\n</think>\n\n391, 392")):
+            with self.subTest(calls=len(replies) - 1):
+                held, asked, thought = self.go(*replies)
+                self.assertTrue(asked.startswith(held + "<|im_end|>\n<|im_start|>user\nSure?"), asked[len(held) - 900:])
+                self.assertEqual(asked.count("<think>\nThe result:"), len(replies) - 1)
+                self.assertIn("The result:", thought)
+                self.assertNotIn("held-", asked)
+
+    def test_answer_text_before_the_call_is_not_said_twice(self):
+        _, asked, _ = self.go("Hm.\n</think>\n\nOne moment.\n\n" + frame(calc("a", "17*23")), " 391.\n</think>\n\n391")
+        self.assertEqual(asked.count("One moment."), 1)
+        self.assertIn('"value":"391"', asked.replace(" ", ""))
+
+    def test_spans_behind_the_mark_move(self):
+        m = {"reasoning_content": "held-1", private_calls.HELD: "longer text"}
+        self.assertEqual(private_calls.put_back("ab held-1|cd", [(0, 1), (10, 12)], [10], [m], "|"), ("ab longer textcd", [(0, 1), (14, 16)], [14]))
 
 
 class Clock:

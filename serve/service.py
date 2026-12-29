@@ -184,6 +184,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             parser.skill_route = mini_skills.client_items
         wait = private_calls.Waiting()
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
+        told_to = len(ids)                              # up to where a record tells what the engine holds (private_calls.keep)
         if force and hasattr(parser, "set_forced_opening"):
             parser.set_forced_opening(force)
         self.dialect.configure_tool_calls(parser, force, parallel=parallel)
@@ -883,6 +884,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             final = batches == most_calls + 1 or closed_by_server or not thinking
                             left = max(most_calls - batches, 0)
                             shown, emb_new = [], None
+                            lead = self.tok.encode(self.dialect.result_lead, parse_special=False) if thinking and not final and self.dialect.result_lead and mini_batch.shown(results) else []
                             if new := [p for row in results for p in row.get("images", ())]:
                                 try:
                                     emb_new, shown = self.more_pictures(pictures, new)
@@ -890,7 +892,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     print(f"[server] warning: a closer look failed: {str(exc)[:160]}", flush=True)
                                     results = [{"id": row.get("id"), "error": "the picture could not be shown"} if "images" in row else row for row in results]
                             extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
-                                                          self.dialect.reasoning_close, shown, most_calls)
+                                                          self.dialect.reasoning_close, shown, most_calls) + lead
                             # the results take room of the context, not of the client's limit; they go in when the
                             # answer's reserve (at least its minimum) still fits behind them
                             held = prompt + seg
@@ -906,7 +908,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if not fits:
                                 results = [{"error": "the results do not fit in the room the context has left"}]
                                 extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
-                                                          self.dialect.reasoning_close, most=most_calls)
+                                                          self.dialect.reasoning_close, most=most_calls) + lead
                                 limit = self._limit_in_context(max_new, n, len(held) + len(extra))
                             if limit - n < 1:
                                 break                   # no room to go on: "length"
@@ -933,8 +935,12 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if thinking and rows:       # a client that asked for no thinking is shown none
                                 record = mini_batch.notice(rows, left, most_calls)
                                 if batches <= most_calls:
-                                    record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results)
-                                yield "event", Event("reasoning", wait.over() + record)
+                                    goes_on = len(prompt) - len(lead)
+                                    # a picture's tokens are no text, and answer text before the call stands in the client's message
+                                    whole = self.tok.decode(prompt[told_to:goes_on]) if lead and not shown and not said else None
+                                    told_to = goes_on
+                                    record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results, whole)
+                                yield "event", Event("reasoning", wait.over() + record + (self.dialect.result_lead if lead else ""))
                             self.monitor.stepped(step, rows, record)
                             continue
                         long_call = call_long and not cancel.is_set()

@@ -34,6 +34,8 @@ class Qwen(Dialect):
     video_marker = "<|vision_start|><|video_pad|><|vision_end|>"
     grammar_bans_thinking = True        # a prompt with thinking off already holds its <think></think>
     own_part_before = "# Tools\n\nYou have access to the following functions:\n\n<tools>\n"
+    # with nothing left to think about, the model invented another question here in 10 of 54 short replies, with these words in 1 of 42 (2026-12-29)
+    result_lead = "The result:"
     mini_turns = mini_batch.QWEN_TURNS  # --mini-tools-helper: the private internal_mini_batch tool
     own_xhigh = True                    # a client's xhigh stays xhigh (the template's level); only max is max thinking
     loop_guard = True

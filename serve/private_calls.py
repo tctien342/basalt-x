@@ -3,9 +3,11 @@
 A reply's calls of `internal_mini_batch` run inside it; the client sees a record of each in the thinking (mini_batch.notice). A client that sends the thinking back
 (pi, Claude Code, Codex) sends that record as if the model had written it, and the model then takes its own results for an invention, says so to the user and does the
 work again. So each record carries an id, the call and its result are kept under it (magic_call.Runs, `<config>.calls.sqlite`), and the next prompt has the call and
-its result in the record's place, as the model saw them. A record without them is marked as run by the server."""
+its result in the record's place, as the model saw them: word for word what the engine holds of this part of the reply (`held`), so that nothing of it is read again,
+or else the call and its result as messages of their own. A record without them is marked as run by the server."""
 import json
 import re
+import secrets
 import time
 import uuid
 
@@ -93,14 +95,15 @@ def told(run, line: Waiting, what: str, shown: bool, quiet: float):
             yield "ping", None
 
 
-def keep(runs, shown: str, body: str | None, results: list) -> str:
-    """The record `shown` with an id under which the call (its arguments as JSON text) and its results are kept; as it was when they cannot be."""
+def keep(runs, shown: str, body: str | None, results: list, held: str | None = None) -> str:
+    """The record `shown` with an id under which the call (its arguments as JSON text) and its results are kept; as it was when they cannot be. `held`: the reply's text from the record
+    before (or its start) to where the thinking goes on after the result, control tokens and all."""
     try:
         args = json.loads(body or "")
         head, rest = shown.lstrip("\n").split("\n", 1)
         ident = uuid.uuid4().hex[:12]
         shown = shown[:len(shown) - len(shown.lstrip("\n"))] + f"{head.rstrip()} · {ident}{head[len(head.rstrip()):]}\n{rest}"
-        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results)})
+        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **({"held": held} if held else {})})
     except Exception as exc:                    # noqa: BLE001 - the reply goes on without it
         print(f"[server] a private call is not kept: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
     return shown
@@ -119,8 +122,30 @@ def _parts(thought: str, runs) -> tuple[list, str]:
     return parts, thought[begin:].lstrip("\n") if parts else thought
 
 
-def restored(messages: list[dict], runs, offered: bool) -> list[dict]:
-    """The messages with the kept calls in the place of their records. `offered`: this prompt has the tool; else, and for a call that is gone, the record says that it ran."""
+HELD = "_held"
+
+
+def put_back(prompt: str, plain: list, cuts: list, messages: list[dict], between: str) -> tuple[str, list, list]:
+    """The rendered prompt with each `held` text in the place of its mark. `between`: what the template writes from there to the thinking of the next message, which
+    the text has already. The plain spans and cuts behind move with it."""
+    for m in messages:
+        if not isinstance(m, dict) or HELD not in m:
+            continue
+        mark, text = m["reasoning_content"], m[HELD]
+        at = prompt.find(mark)
+        if at < 0:                              # the template leaves old thinking out
+            continue
+        end = at + len(mark)
+        end += len(between) if prompt.startswith(between, end) else 0
+        prompt, by = prompt[:at] + text + prompt[end:], len(text) - (end - at)
+        plain = [(a + by, b + by) if a >= end else (a, b) for a, b in plain]
+        cuts = [c + by if c >= end else c for c in cuts]
+    return prompt, plain, cuts
+
+
+def restored(messages: list[dict], runs, offered: bool, whole: bool = False) -> list[dict]:
+    """The messages with the kept calls in the place of their records. `offered`: this prompt has the tool; else, and for a call that is gone, the record says that it ran.
+    `whole`: the template writes a thinking as the engine holds it, so a call may stand as `held`: a message with a mark for a thinking, which `put_back` replaces."""
     out = []
     for m in messages:
         thought = m.get("reasoning_content") if isinstance(m, dict) and m.get("role") == "assistant" else None
@@ -131,9 +156,14 @@ def restored(messages: list[dict], runs, offered: bool) -> list[dict]:
             out.append(m)
             continue
         parts, rest = _parts(thought, runs) if offered else ([], thought)
+        goes_on = bool(rest.strip() or m.get("content") or m.get("tool_calls"))
+        if whole and goes_on and parts and all(call.get("held") for _, call in parts):
+            out.append({"role": "assistant", "content": "", "reasoning_content": f"held-{secrets.token_hex(12)}", HELD: "".join(call["held"] for _, call in parts)})
+            out.append({**m, "reasoning_content": _RECORD.sub(_RAN, rest)})
+            continue
         for before, call in parts:
             out += [{"role": "assistant", "content": "", "reasoning_content": _RECORD.sub(_RAN, before), "tool_calls": [{"function": {"name": mini_batch.TOOL_NAME, "arguments": call["args"]}}]},
                     {"role": "tool", "content": call["result"]}]
-        if not parts or rest.strip() or m.get("content") or m.get("tool_calls"):
+        if not parts or goes_on:
             out.append({**m, "reasoning_content": _RECORD.sub(_RAN, rest)})
     return out

@@ -78,7 +78,7 @@ class Http(unittest.TestCase):
         code, m = self.call("/metrics")
         self.assertEqual(code, 200)
         self.assertEqual(set(m), {"engine", "live", "requests", "best", "totals", "conversation", "experts_map", "table_rows", "expert_copies", "hardware", "hardware_static",
-                                 "history", "gaps", "models", "swap", "started", "build"})
+                                 "history", "gaps", "models", "swap", "started", "build", "sandboxes"})
         self.assertEqual(m["build"], {"version": "1.2.3", "commit": "4503d9a78a"})
         self.assertEqual(m["started"], int(self.svc.started_at))
         self.assertEqual(m["best"], {})

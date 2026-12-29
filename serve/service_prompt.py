@@ -305,6 +305,8 @@ class ServicePrompt:
                 prompt = _IN_RESULT.sub(r"\2\n\1", prompt).replace(_NOTICE[0], "").replace(_NOTICE[1], "")
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
+        if self.dialect.result_lead:
+            prompt, plain, cuts = private_calls.put_back(prompt, plain, cuts, messages, self.dialect.reasoning_close + "<|im_end|>\n" + self.dialect.gen_prompt)
         if not lead:
             return prompt, plain, cuts
         start = len(prompt)
@@ -1018,7 +1020,7 @@ class ServicePrompt:
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
-        messages = private_calls.restored(messages, self.system_tools.calls, bool(batch))
+        messages = private_calls.restored(messages, self.system_tools.calls, bool(batch), bool(self.dialect.result_lead) and kwargs.get("preserve_thinking") is not False)
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
                                    max_thinking=max_thinking, report=prepared)
