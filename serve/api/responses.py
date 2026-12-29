@@ -35,7 +35,7 @@ import time
 import uuid
 
 from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPROBS_KEY
-from serve.frontend import (IMAGE_PARTS, VIDEO_OPTIONS, VIDEO_PARTS, Event, _parts_of, effort_kwargs, place_late_system,
+from serve.frontend import (IMAGE_PARTS, VIDEO_OPTIONS, VIDEO_PARTS, Event, _parts_of, drop_call_ids, effort_kwargs, place_late_system,
                             stable_tool_order)
 
 ENCRYPTED_PREFIX = "basalt.r1:"                   # our own reasoning replay strings; others' are ignored
@@ -376,10 +376,7 @@ def _order_tool_results(messages):
             key=lambda m: rank.get(m.get("_call_id"), len(order)) if isinstance(m.get("_call_id"), str) else len(order),
         )
         i = j
-    for m in messages:
-        m.pop("_call_id", None)
-        for c in m.get("tool_calls") or []:
-            c.pop("_call_id", None)
+    drop_call_ids(messages)
 
 
 def request_tools(req: dict):

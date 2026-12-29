@@ -21,10 +21,10 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve import image_view, mini_batch, thinking_modes
+from serve import image_view, magic_call, mini_batch, thinking_modes
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
-from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet
+from serve.tool_prompt import ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, scripted
 from serve.tool_runner import RESULT_MAX, TALK_MAX, USER, run_tool
 from serve.train.store import Invalid
 
@@ -40,6 +40,7 @@ BUILTIN = {
     SEARCH: ("Web search", f"Searches the web with the address set on the Engine page, at most {WEB_CALLS} times in a reply.", (SEARCH,)),
     FETCH: ("Read web pages", f"Reads a public page, a PDF or a YouTube video's transcript, at most {WEB_CALLS} times in a reply. Passages that give orders to AI are cut out.", (FETCH,)),
     VIEW: ("Look closer at pictures", "Cuts a picture of the conversation into a grid or an area and shows the enlarged parts to the model.", (VIEW,)),
+    MAGIC: ("Magic call", "One script of the model calls many tools, the client's too, and only what it prints is read. The model prefers a client's own code mode.", (MAGIC,)),
     ADVISOR: ("Ask the advisor", "Asks the advisor's model for advice, with only what the model writes to it.", (ADVISOR,)),
 }
 SWITCH = {item: name for name, (_, _, items) in BUILTIN.items() for item in items}
@@ -220,6 +221,7 @@ class Tools:
         self.web = self.guard = None                          # serve/web_tools.py and serve/web_guard.py, given by the server
         self.knowledge = None                                 # serve/knowledge/center.py, likewise
         self.sees = lambda: False                             # whether the model takes pictures
+        self.scripts = magic_call.Runs(path.removesuffix(".tools.sqlite") + ".scripts.sqlite" if path else None)
         self.jails: dict[tuple, object] = {}          # (the server's jail, memory, cpus) -> it with these limits
         if path and os.path.exists(path):
             try:
@@ -407,7 +409,7 @@ class Tools:
     def chosen(self, meta: dict, sandbox) -> ToolSet:
         """What an alias has now; a tool that cannot run here is not offered. The switch of the skills says nothing to an alias without any: its prompt stays."""
         off = frozenset(n for n in BUILTIN if n not in EXTRA and not self.has(n, meta) and (n != "skills" or meta.get("skills")))
-        own = [{"name": n, **({"sources": self._search()["sources"]} if n == SEARCH else {})} for n in EXTRA if self.has(n, meta) and self.why_no(n) is None]
+        own = [{"name": n, **({"sources": self._search()["sources"]} if n == SEARCH else {})} for n in EXTRA if self.has(n, meta) and self.why_no(n, sandbox) is None]
         if sets := self.sets(meta):
             own.append({"name": KNOWLEDGE, "sets": sets})
         own += [t for name, t in self.own.items() if self.has(name, meta) and self.why_not(t["kind"], sandbox) is None]
@@ -423,8 +425,10 @@ class Tools:
     def _search(self) -> dict | None:
         return self.web.state()["search"] if self.web is not None else None
 
-    def why_no(self, name: str) -> str | None:
+    def why_no(self, name: str, sandbox) -> str | None:
         """Why this one of EXTRA cannot work here now."""
+        if name == MAGIC:
+            return self.why_not("sandbox", sandbox)
         if name == ADVISOR:
             return None if self.helper.saved.get("advisor") else "no advisor is set up: Engine, Settings, Helper"
         if name == SEARCH:
@@ -461,7 +465,7 @@ class Tools:
             elif name == "notes" and svc is not None and svc.notes is None:
                 why = "this server keeps no notes: it was started without --mini-tools-notes"
             elif name in EXTRA:
-                why, far = self.why_no(name), self.helper.endpoint(ENDPOINT) if name == ADVISOR else None
+                why, far = self.why_no(name, sandbox), self.helper.endpoint(ENDPOINT) if name == ADVISOR else None
                 out["leaves"] = far.public() if far else name in (SEARCH, FETCH)
                 if name == FETCH and (self.guard is None or not self.guard.on()):
                     out["about"] = about.replace(" Passages that give orders to AI are cut out.", " Pages are not checked for orders to AI until somebody does the job \"Web pages: guard\" (Engine, Settings, Helper).")
@@ -501,14 +505,18 @@ class Tools:
         if "shared" in code and tool["shared"] != "none":
             stores["shared"] = (self._held(ALL), tool["shared"] == "write", STATE_MIB << 20)
         if kind == "sandbox":
-            key = (id(sandbox), memory, cpus)
-            sandbox = self.jails.get(key) or self.jails.setdefault(key, sandbox.limited(memory, cpus, TALK_MAX, TALK_MAX))
+            sandbox = self.jail(sandbox, memory, cpus)
             if why := sandbox.problem():
                 return {"ok": False, "result": None, "stdout": "", "error": why, "line": None, "ms": 0, "cut": 0}
         got = run_tool(sandbox if kind == "sandbox" else self.system, code, args, seconds, stop, memory, cpus, stores)
         if not stores.get("shared", (None, False))[1]:
             got["kept"].pop("shared", None)
         return got
+
+    def jail(self, sandbox, memory: int | None, cpus: float | None):
+        """The server's jail with these limits, for long scripts."""
+        key = (id(sandbox), memory, cpus)
+        return self.jails.get(key) or self.jails.setdefault(key, sandbox.limited(memory, cpus, TALK_MAX, TALK_MAX))
 
     def try_it(self, spec: dict, sandbox, stop=None) -> dict:
         """Run code that need not be saved, until `stop`: whoever asked has left."""
@@ -563,6 +571,8 @@ class Session:
                 raise ValueError("not in this reply: go on as you are")
             row = self.thinking.change(args)
             return lambda: row, deadline, "", ""
+        if tool == MAGIC:
+            raise ValueError(f"call {MAGIC} by itself, not beside other items")
         if tool == ADVISOR:
             question, context = self._question(args)
             self._count(tool, 1, ADVISOR_CALLS, f"the advisor was asked {ADVISOR_CALLS} times in this reply already; go on without it")
@@ -585,6 +595,19 @@ class Session:
         given = checked_args(entry["params"], args.get("args", args) or {})      # a model that calls the tool by its own name writes them side by side
         until = time.monotonic() + entry["timeout_s"] + mini_batch.JOIN_MARGIN_S if entry["timeout_s"] else float("inf")     # its own time, not the batch's
         return lambda: self._run(entry, given, stop), until, f"{tool} failed", f"{tool} did not finish in time"
+
+    def around(self, client: list[dict] | None, text, skills, cancel=None) -> magic_call.Around:
+        """What a script of `magic_call` reaches in this reply. `text`: the reply's user text, for the items that read it."""
+        def rows(items):
+            done = []
+            for i in range(0, len(items), mini_batch.MAX_ITEMS):
+                calls = [{**item, "id": f"c{n}"} for n, item in enumerate(items[i:i + mini_batch.MAX_ITEMS])]
+                got = yield from mini_batch.running(json.dumps({"calls": calls}), text, 1, skills=skills, tools=self, cancel=cancel)
+                done += got if len(got) == len(calls) else [got[0]] * len(calls)
+            return [{k: v for k, v in row.items() if k != "id" and k not in mini_batch._HIDDEN} for row in done]
+        own = scripted(ToolSet(self.off, tuple(self.own.values())), skills is not None)
+        return magic_call.Around(self.tools.jail(self.sandbox, magic_call.MEMORY_MIB, magic_call.CPUS), {t["name"]: t.get("parameters") or t.get("input_schema") or {} for t in client or [] if t.get("name")},
+                                 frozenset(own), rows, cancel)
 
     def _run(self, entry: dict, args: dict, stop: threading.Event) -> dict:
         got = self.tools.run(entry["name"], entry, args, self.sandbox, stop)

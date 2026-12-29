@@ -20,6 +20,7 @@ from jinja2 import nodes
 from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
+from serve import magic_call
 from serve.api.documents import expand_documents, has_document
 from serve.output_parser import CodeTracker, JsonPrefix, OutputParser, ends_in_a_quote  # noqa: F401
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
@@ -680,10 +681,15 @@ def _order_chat_tool_results(messages: list[dict]) -> None:
                 rank = {cid: n for n, cid in enumerate(calls)}
                 messages[i:j] = sorted(messages[i:j], key=lambda m: rank[m["_call_id"]])
         i = j
+    drop_call_ids(messages)
+
+
+def drop_call_ids(messages: list[dict]) -> None:
+    """The template needs none; those of a script's calls stay until the prompt is made (serve/magic_call.py)."""
     for message in messages:
-        message.pop("_call_id", None)
-        for call in message.get("tool_calls") or []:
-            call.pop("_call_id", None)
+        for one in (message, *(message.get("tool_calls") or [])):
+            if not magic_call.keeps(one.get("_call_id")):
+                one.pop("_call_id", None)
 
 
 def _checked_tool_call(call: dict, label: str = "each tool call") -> dict:

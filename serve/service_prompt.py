@@ -14,7 +14,7 @@ from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import mini_batch, thinking_modes, thinking_pick, thinking_templates, tool_prompt
+from serve import magic_call, mini_batch, thinking_modes, thinking_pick, thinking_templates, tool_prompt
 from serve import skills as skills_mod
 from serve.frontend import (EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
@@ -834,6 +834,30 @@ class ServicePrompt:
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
 
+    def alias_skill_session(self):
+        """What the reply reads its alias's skills with (serve/skills.py), None without any."""
+        attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
+        lib = self._skills_library()
+        return lib.session(attached) if lib is not None and attached else None
+
+    def _scripts(self, messages, tools) -> tuple[list, list]:
+        """(the messages with every script of `magic_call` in the place of the client's calls it made, the calls that a script still waits for). A script
+        whose answers came with this request goes on here, before the prompt is made: the reply begins with its result, or is its next calls alone."""
+        messages, run, at = magic_call.folded(messages, self.system_tools.scripts)
+        if run is None:
+            return messages, []
+        if self.mini_sandbox is None:
+            run["row"] = {"id": "n1", "error": "this server runs no scripts now; use the tools one by one"}
+            waiting = []
+        else:
+            session = self.system_tools.session(self.system_tools.chosen(self._alias_meta(), self.mini_sandbox), self.request_model, self.mini_sandbox)
+            session.asked.update(c["name"] for c in run["calls"])
+            skills = self.alias_skill_session() if self.alias_skills_requested() else None
+            waiting = mini_batch.ended(magic_call.steps(self.system_tools.scripts, run, session.around(tools, mini_batch.user_text(messages), skills)))
+        got = {"role": "tool", "content": "waiting"} if waiting else magic_call.result(run)
+        print(f"[server] {magic_call.NAME}: the script goes on: " + (f"{len(waiting)} calls for the client" if waiting else f"over after {len(run['calls'])} calls"), flush=True)
+        return [*messages[:at], got, *messages[at:]], waiting
+
     def _alias_meta(self) -> dict:
         """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills, notes, knowledge, tools}."""
         lora, meta = getattr(self, "lora_library", None), None
@@ -893,11 +917,13 @@ class ServicePrompt:
         return len(prompt.body[:i].encode("utf-8"))
 
     def _own_end(self, prompt) -> int:
-        """The character where the server's own part of a text prompt ends: behind the line of the private tool, the first
+        """The character where the server's own part of a text prompt ends: behind the lines of the private tools, the first
         of the tool list. Everything before it is the same for every client (serve/warm.py). 0: it has none."""
         before = self.dialect.own_part_before
         tools = prompt.body.find(before) if isinstance(prompt, PromptText) else -1
-        return prompt.body.find("\n", tools + len(before)) + 1 if tools >= 0 else 0
+        end = prompt.body.find("\n", tools + len(before)) + 1 if tools >= 0 else 0
+        more = prompt.body.find("\n", end) + 1 if end else 0
+        return more if more and f'"name": "{magic_call.NAME}"' in prompt.body[end:more] else end
 
     def cut_to_part(self, prompt, part: int):
         """(the prompt whose system turn ends `part` characters into the client's part, the mark there), for serve/warm.py."""
@@ -924,6 +950,7 @@ class ServicePrompt:
         (thinking_template): what leads the thinking, or what it is picked from, if the reply thinks."""
         self.embeddings.path = self.embeddings.pictures = None
         self.request_ctx.__dict__.pop("prepared", None)
+        messages, waiting = self._scripts(messages, tools)
         sent = messages
         mode = _Mode(self.thinking_kwargs(kwargs)) if warm else self._thinking_mode(messages, kwargs, mini, template)
         kwargs = mode.kwargs
@@ -931,7 +958,7 @@ class ServicePrompt:
         if warm and self.switches_thinking() and not self.thinking_on(effective):
             kwargs = effective = self._unasked(effective)      # a chat that begins without thinking has the opening of one with it
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
-        prepared, client = {"reasoning_effort": effort}, None
+        prepared, client = {"reasoning_effort": effort, **({"script_calls": waiting} if waiting else {})}, None
         if mode.ran is not None:
             prepared.update(thinking_mode=mode.ran, thinking_switcher=mode.switcher)
         switch = self._thinking_switch(messages, effective, mode.auto, mode.hints) if (mini or prefs or mode.auto) and not warm and self.switches_thinking() else None
@@ -953,13 +980,13 @@ class ServicePrompt:
             if self.dialect.own_part_before:
                 own = "\n\n".join([instructions, *([ALIAS_FIRST, alias] if alias else []), *([preferences] if preferences else [])]).strip()
                 messages = [{"role": "system", "content": own, "own_part": True}, *messages]
-                tools = [tool, *(tools or ())]
+                tools = [*tool_prompt.private(tool, offers["mini_tools"]), *(tools or ())]
                 if self.warm is not None and not warm:
                     client = self.warm.used(self.request_model, (switch[0] or None) if switch else effective.get("reasoning_effort"), mini == "python", asked, asked_tools)
             else:
                 # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
                 messages = [{"role": "system", "content": instructions}, *self._with_alias(messages, alias)]
-                tools = [*(tools or ()), tool]
+                tools = [*(tools or ()), *tool_prompt.private(tool, offers["mini_tools"])]
         else:
             preferences = ""
             if prefs and self.dialect.own_part_before and not self.thinking_on(effective) and self.uses_notes():

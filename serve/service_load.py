@@ -10,7 +10,7 @@ from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBu
 from serve.util import vram
 from serve.api.grammar import grammar_spec, unenforced
 from serve.config import more_samplers_on
-from serve import mini_batch
+from serve import mini_batch, tool_prompt
 from serve.frontend import tool_choice_of
 from serve.service_core import Outcome, RamShort
 from serve.util.lazy import Lazy
@@ -337,7 +337,7 @@ class ServiceLoad:
         spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format, parallel)
         if mini and isinstance(spec, dict) and spec.get("tools"):
             batch = self.batch_tool(mini == "python")
-            spec = grammar_spec(self.grammar, [*tools, *([batch[1]] if batch else [])], tool_choice, raw_tools, response_format, parallel)
+            spec = grammar_spec(self.grammar, [*tools, *(tool_prompt.private(batch[1], batch[2]["mini_tools"]) if batch else [])], tool_choice, raw_tools, response_format, parallel)
         return spec
 
     EMBED_ROWS = 256     # the most token rows of one EMB call for notes and questions: a chat waits for no more

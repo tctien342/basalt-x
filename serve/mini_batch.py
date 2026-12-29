@@ -724,7 +724,11 @@ def _context_row(context) -> dict:
 
 def execute(*args, **kw):
     """`running` to its end: the rows."""
-    steps = running(*args, **kw)
+    return ended(running(*args, **kw))
+
+
+def ended(steps):
+    """What the generator returns, its pings left out."""
     while True:
         try:
             next(steps)

@@ -12,8 +12,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, mini_batch, thinking_templates
-from serve import skills as skills_mod
+from serve import expert_modes, magic_call, mini_batch, thinking_templates
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -80,6 +79,17 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             live.thinking = bool(thinking)
         spec = (sampling or {}).get(GRAMMAR_KEY)
         prepared = self.request_ctx.__dict__.pop("prepared", {})
+        parallel = (sampling or {}).get("parallel_tool_calls") is not False
+        if parallel and isinstance(spec, dict) and spec.get("parallel") is False:
+            parallel = False
+        if waiting := prepared.get("script_calls"):         # a script goes on and needs more of the client's tools: the model has nothing to read yet
+            self.drop_embeddings()
+            for call in waiting if parallel else waiting[:1]:
+                yield "event", Event("tool_call", call=call)
+            if live is not None:
+                live.state = "finished"
+            yield "done", {"finish": "stop", "completion_tokens": 0, "reused": 0, "timings": None, "reasoning_tokens": 0}
+            return
         most_calls = self.alias_defaults().get("max_tool_calls", mini_batch.MAX_BATCHES)     # of the server's own tools, in one reply
         ran, switcher = prepared.get("thinking_mode"), prepared.get("thinking_switcher")   # the alias's thinking mode, and what lets the model change it (serve/thinking_modes.py)
         if not thinking and self.grammar_engine and (self.dialect.thinks_in_blocks or (
@@ -155,12 +165,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         pictures = getattr(self.embeddings, "pictures", None) or []
         if mini_tools is not None:
             mini_tools.pictures, mini_tools.thinking = list(pictures), switcher
-        mini_skills = None
-        if prepared.get("mini_skills"):
-            skill_lib = self._skills_library()
-            attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
-            if skill_lib is not None and attached:
-                mini_skills = skill_lib.session(attached)
+        mini_skills = self.alias_skill_session() if prepared.get("mini_skills") else None
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
             parser.mini_items = (*(t for t in mini_batch.CORE_TOOLS if mini_tools is None or t not in mini_tools.off),
@@ -175,9 +180,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         if force and hasattr(parser, "set_forced_opening"):
             parser.set_forced_opening(force)
-        parallel = (sampling or {}).get("parallel_tool_calls") is not False
-        if parallel and isinstance(spec, dict) and spec.get("parallel") is False:
-            parallel = False
         self.dialect.configure_tool_calls(parser, force, parallel=parallel)
         declared = [t.get("name") for t in tools or [] if t.get("name")]
         # The answer's text from a call opener at the start of a line is held until the reply shows whether it was a
@@ -823,10 +825,26 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 break
                             ctx_now = self.request_context()     # the tokens the engine holds: the prompt and this pass's
                             # pings while its items run: a client's stream must not fall silent, and one that left ends them
-                            results = yield from mini_batch.running(mini_call.text, mini_input, batches,
-                                                                    self.mini_sandbox if mini_python else None, mini_notes,
-                                                                    (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None,
-                                                                    mini_skills, mini_tools, cancel, most_calls)
+                            script = magic_call.code_of(mini_call.text) if mini_tools is not None and magic_call.NAME in mini_tools.names and batches <= most_calls else None
+                            if script is not None:
+                                run_, scripts = magic_call.new(script, self.mini_sandbox), self.system_tools.scripts
+                                waiting = yield from magic_call.steps(scripts, run_, mini_tools.around(tools, mini_input, mini_skills, cancel))
+                                if waiting and not cancel.is_set():         # the reply ends in the script's calls; it goes on with their results (_scripts)
+                                    if thinking:
+                                        yield "event", Event("reasoning", magic_call.notice(run_, waiting))
+                                        scripts.put(run_)
+                                    print(f"[server] {magic_call.NAME}: a script asks the client for {len(waiting)} calls", flush=True)
+                                    for ev in cut([Event("tool_call", call=c) for c in (waiting if parallel else waiting[:1])]):
+                                        yield "event", ev
+                                    answered, finish = True, "stop"
+                                    break
+                                results = [run_.get("row") or {"id": "n1", "error": "stopped"}]
+                                mini_tools.ran([(magic_call.NAME, {"code": script}, results[0], run_.get("ms", 0))])
+                            else:
+                                results = yield from mini_batch.running(mini_call.text, mini_input, batches,
+                                                                        self.mini_sandbox if mini_python else None, mini_notes,
+                                                                        (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None,
+                                                                        mini_skills, mini_tools, cancel, most_calls)
                             if cancel.is_set():
                                 break
                             reasoning, turns = parser.mini_from == "reasoning", self.dialect.mini_turns
