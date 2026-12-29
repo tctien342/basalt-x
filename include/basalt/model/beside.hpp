@@ -160,6 +160,14 @@ inline std::mutex& beside_mutex() {
     static std::mutex mu;
     return mu;
 }
+/// A window of the serving thread while a chunk is on its worker: always under the lock.  Whether the chunk is unpaced
+/// (beside_free) is only known once its worker has started, so the first window can come before that; without the lock it
+/// ran beside the read's set-up.  A chunk that never takes the lock leaves it free.
+template <class Window>
+bool beside_window(Window&& window) {
+    const std::lock_guard<std::mutex> lk(beside_mutex());
+    return window();
+}
 /// Set by a model's chunk that reads unpaced beside the windows (cleared by read_beside at the end).
 inline std::atomic<bool>& beside_free() {
     static std::atomic<bool> f{false};
