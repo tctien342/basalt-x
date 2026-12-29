@@ -746,7 +746,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._end_request()
                 return
             try:
-                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else chats_api.BODY_MAX if chats_api.owns(path) else tools_api.BODY_MAX if tools_api.owns(path) else CONTROL_BODY_MAX
+                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else chats_api.BODY_MAX if chats_api.owns(path) else tools_api.BODY_MAX if tools_api.owns(path) else skills_api.BODY_MAX if skills_api.owns(path) else CONTROL_BODY_MAX
                 if path == "/v1/completions/stream":
                     req, stream_lines = stream_request(self)     # the first NDJSON line; the rest streams in
                 else:
@@ -795,7 +795,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if ple_api.owns(path):
                     return self._json(*ple_api.post(router.shown(), path, req))
                 if skills_api.owns(path):
-                    return self._json(*skills_api.post(router.shown(), path, req))
+                    return self._json(*skills_api.post(router.shown(), path, req, self._client_cancel))
                 if path in ("/sleep", "/wake"):
                     if req and set(req) != {"model"}:
                         raise ValueError('send an empty JSON object, or {"model": NAME}')

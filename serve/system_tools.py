@@ -36,7 +36,8 @@ BUILTIN = {
     "internal_context": ("Context used", "How much of its context window the conversation has used.", ("internal_context",)),
     "internal_python": ("Python", "Short scripts in a jail without network and files.", ("internal_python",)),
     "notes": ("Notes", "Writes, reads and searches the saved notes. Off, the alias gets no notes in its prompt either.", (*mini_batch.NOTE_TOOLS, mini_batch.SEARCH_TOOL)),
-    "skills": ("Skills", "Loads the skills attached to the alias. Skills that are always in the prompt stay there.", mini_batch.SKILL_TOOLS),
+    "skills": ("Skills", "Loads the skills attached to the alias and runs the scripts of those that may run. Skills that are always in the prompt stay there.",
+               (*mini_batch.SKILL_TOOLS, mini_batch.RUN_SKILL)),
     SEARCH: ("Web search", f"Searches the web with the address set on the Engine page, at most {WEB_CALLS} times in a reply.", (SEARCH,)),
     FETCH: ("Read web pages", f"Reads a public page, a PDF or a YouTube video's transcript, at most {WEB_CALLS} times in a reply. Passages that give orders to AI are cut out.", (FETCH,)),
     VIEW: ("Look closer at pictures", "Cuts a picture of the conversation into a grid or an area and shows the enlarged parts to the model.", (VIEW,)),
@@ -492,7 +493,7 @@ class Tools:
             "ok": ok, "ms": ms, "result": None if error else _head(result, HEAD), "error": error and error[:HEAD]})
 
     # ---- runs ----
-    def run(self, name: str | None, tool: dict, args: dict, sandbox, stop=None) -> dict:
+    def run(self, name: str | None, tool: dict, args: dict, sandbox, stop=None, keep: int = RESULT_MAX) -> dict:
         """One run of `tool` with the state it has as `name`, or none. The run's `kept` is what it changed; it is for the caller to `keep`."""
         kind, code = tool["kind"], tool["code"]
         why = self.why_not(kind, sandbox)
@@ -508,7 +509,7 @@ class Tools:
             sandbox = self.jail(sandbox, memory, cpus)
             if why := sandbox.problem():
                 return {"ok": False, "result": None, "stdout": "", "error": why, "line": None, "ms": 0, "cut": 0}
-        got = run_tool(sandbox if kind == "sandbox" else self.system, code, args, seconds, stop, memory, cpus, stores)
+        got = run_tool(sandbox if kind == "sandbox" else self.system, code, args, seconds, stop, memory, cpus, stores, keep)
         if not stores.get("shared", (None, False))[1]:
             got["kept"].pop("shared", None)
         return got
@@ -563,6 +564,7 @@ class Session:
         self.own = {t["name"]: t for t in chosen.own}
         self.names = tuple(self.own)
         self.thinking = None                    # the reply's thinking_modes.Switcher
+        self.skills = None                      # the reply's serve.skills.SkillSession
 
     def start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
         """(the work, until when it is waited for, what to say when it fails, and when it is late). ValueError: the call is not right."""
@@ -589,6 +591,10 @@ class Session:
             ask = lookup.checked(args, self.own[tool]["sets"])
             self._count(tool, 1, KNOWLEDGE_CALLS, f"the knowledge was searched {KNOWLEDGE_CALLS} times in this reply already; go on with what you have")
             return lambda: lookup.run(self.tools.knowledge, self.tools.guard, ask, stop), time.monotonic() + KNOWLEDGE_S, "the search failed", f"no answer in {KNOWLEDGE_S:.0f} s; go on without it"
+        if tool == mini_batch.RUN_SKILL:
+            if self.skills is None:
+                raise ValueError("no skill can be run in this reply")
+            return self.skills.start(self.tools, self.sandbox, args, stop)
         entry = self.own[tool]
         if "args" in args and len(args) > 1:
             raise ValueError("put every argument into args")

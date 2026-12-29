@@ -185,6 +185,29 @@ class WithTheClient(unittest.TestCase):
         self.assertIn("a.txt 1\\nc.txt 2", svc.tok.decode(engine.requests[1][0]))
 
 
+    def test_a_script_can_run_a_skill_before_and_after_the_client_s_calls(self):
+        class Skills:
+            client_items = staticmethod(lambda *_: None)
+            asked = []
+
+            def start(self, tools, sandbox, args, stop):
+                self.asked.append(args)
+                return lambda: {"output": args["command"].upper()}, time.monotonic() + 5, "failed", "late"
+        run_it = 'print(tools.internal_run_skill(name="rep", command="%s")["output"])\n'
+        svc, engine = made([call(run_it % "one" + 'tools.read(path="a.txt")\n' + run_it % "two"), "</think>\n\nDone."])
+        svc.alias_skills_requested, svc.alias_skill_runs, svc.alias_skill_session = lambda: True, lambda: [{"name": "rep"}], Skills
+        was = svc.prepare
+        def prepare(*args, **kw):
+            got = was(*args, **kw)
+            svc.request_ctx.prepared["mini_skills"] = True
+            return got
+        svc.prepare = prepare
+        client = Client(svc)
+        client.results(client.send())
+        self.assertEqual(client.send(), [])
+        self.assertEqual([a["command"] for a in Skills.asked], ["one", "two"])
+        self.assertIn("ONE\\nTWO", svc.tok.decode(engine.requests[1][0]))
+
     def test_the_responses_api_keeps_the_ids_for_the_script(self):
         from serve.api.responses import input_messages
         runs, run = magic_call.Runs(), magic_call.new("print(1)")

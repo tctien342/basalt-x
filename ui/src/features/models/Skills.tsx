@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react"
-import { Link } from "react-router"
-import { IconBook2, IconDots, IconDownload, IconPlus, IconTrash } from "@tabler/icons-react"
+import { Link, useNavigate } from "react-router"
+import { IconBook2, IconCopyPlus, IconDots, IconDownload, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
@@ -14,6 +14,7 @@ import { toast } from "@/components/ui/toast"
 import { bytes, int } from "@/lib/format"
 import { Clamp, Markdown } from "./bits"
 import { errorText, packs, pickNames, skillState, type Skill, type SkillChoice } from "./domain"
+import { RUN_NAMES } from "./skillDraft"
 
 interface Added { added?: Skill[]; skill?: Skill; choices?: SkillChoice[]; truncated?: boolean; total?: number }
 
@@ -80,7 +81,15 @@ export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; 
 }
 
 export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Skill[]; onChange(): void; adding: boolean; setAdding(v: boolean): void }) {
-  const [busy, setBusy] = useState(""), [remove, setRemove] = useState<Skill | null>(null), [read, setRead] = useState<Skill | null>(null)
+  const [busy, setBusy] = useState(""), [remove, setRemove] = useState<Skill | null>(null), [read, setRead] = useState<Skill | null>(null), navigate = useNavigate()
+  const edit = (id: string) => void navigate(`/models/skills/${encodeURIComponent(id)}`)
+  const copy = async (s: Skill) => {
+    setBusy(s.id)
+    const made = (got: { skill: Skill }) => { toast(`Copied as ${got.skill.name ?? got.skill.id}. Its scripts do not run until you choose where.`); onChange(); edit(got.skill.id) }
+    const failed = (e: unknown) => toast(`Not copied: ${errorText(e)}`, { tone: "err" })
+    try { made((await api.skills.copy(s.id)) as { skill: Skill }) } catch (e) { failed(e) }
+    setBusy("")
+  }
   const update = async (s: Skill, pack: boolean) => {
     setBusy(s.id)
     try {
@@ -99,7 +108,7 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
   return (
     <>
       {skills.length === 0 ? (
-        <Panel><Empty icon={<IconBook2 />} title="No skills in the library" action={<Button onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button>}>Skills are instructions an alias can load: add one, then attach it on the alias.</Empty></Panel>
+        <Panel><Empty icon={<IconBook2 />} title="No skills in the library" action={<div className="flex flex-wrap justify-center gap-2"><Button onClick={() => edit("new")}><IconPencil />New skill</Button><Button onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button></div>}>Skills are instructions an alias can load, with scripts if you like: write one or add one, then attach it on the alias.</Empty></Panel>
       ) : (
         <div className="flex flex-col gap-6">
           {groups.map((g) => (
@@ -107,17 +116,18 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
               <h2 className="mb-2 text-sm font-medium text-fg-2">{g.title} <span className="num font-normal text-fg-3">{g.rows.length}</span></h2>
               <ul className="grid gap-4 md:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
                 {g.rows.map((s) => {
-                  const state = skillState(s), users = s.users ?? [], name = s.name || s.id, siblings = skills.filter((x) => s.pack && x.pack === s.pack)
+                  const state = skillState(s), users = s.users ?? [], name = s.name || s.id, own = !!s.source?.own, open = () => (own ? edit(s.id) : setRead(s)), siblings = skills.filter((x) => s.pack && x.pack === s.pack)
                   return (
                     <li key={s.id} className="flex min-w-0">
                       <Panel className="w-full" bodyClassName="flex flex-col gap-2 pt-3" signal={s.source?.commit} light="var(--ok)">
                         <div>
                           <div className="flex items-start gap-2">
-                            <button type="button" title="Read SKILL.md" onClick={() => setRead(s)} className="min-w-0 rounded-sm text-left text-lg/6 font-semibold underline-offset-3 [overflow-wrap:anywhere] hover:underline">{name}</button>
+                            <button type="button" title={own ? "Edit" : "Read SKILL.md"} onClick={open} className="min-w-0 rounded-sm text-left text-lg/6 font-semibold underline-offset-3 [overflow-wrap:anywhere] hover:underline">{name}</button>
                             <span className="ml-auto flex shrink-0 items-center gap-1.5">
                               {s.update?.available ? <Button size="sm" disabled={!!busy} onClick={() => void update(s, false)}>{busy === s.id ? "Updating…" : "Update"}</Button> : null}
                               <Menu trigger={<IconButton label={`Actions for ${name}`} size="sm"><IconDots /></IconButton>} items={[
-                                { label: "Read SKILL.md", icon: <IconBook2 />, onSelect: () => setRead(s) },
+                                ...(own ? [{ label: "Edit", icon: <IconPencil />, onSelect: () => edit(s.id) }]
+                                  : [{ label: "Read SKILL.md", icon: <IconBook2 />, onSelect: () => setRead(s) }, { label: "Copy as my own", icon: <IconCopyPlus />, disabled: !!busy, onSelect: () => void copy(s) }]),
                                 ...(s.update?.available ? [{ label: "Update", icon: <IconDownload />, disabled: !!busy, onSelect: () => void update(s, false) }] : []),
                                 ...(siblings.length > 1 && siblings.some((x) => x.update?.available) ? [{ label: `Update all ${siblings.length} of ${s.pack}`, icon: <IconDownload />, disabled: !!busy, onSelect: () => void update(s, true) }] : []),
                                 null,
@@ -125,7 +135,8 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
                               ]} />
                             </span>
                           </div>
-                          {s.pack ? <p className="text-sm text-fg-3 [overflow-wrap:anywhere]">{s.pack}</p> : null}
+                          {own ? <p className="flex flex-wrap items-center gap-1.5 text-sm text-fg-3">Yours{s.run && s.run !== "none" ? <Badge tone={s.run === "system" ? "warn" : "neutral"}>Runs: {RUN_NAMES[s.run]}</Badge> : null}</p>
+                            : s.pack ? <p className="text-sm text-fg-3 [overflow-wrap:anywhere]">{s.pack}</p> : null}
                         </div>
                         {s.description ? <Clamp>{s.description}</Clamp> : null}
                         {s.update?.error ? <p className={cn("flex flex-wrap items-center gap-x-2 text-sm", s.update.limit ? "text-warn" : "text-err")}><Badge tone={state.tone}>{state.word}</Badge><span><Failure {...s.update} /></span></p> : null}
@@ -142,7 +153,7 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
       )}
       <AddSkillSheet open={adding} onOpenChange={setAdding} onAdded={onChange} />
       {read ? <ReadSheet skill={read} onClose={() => setRead(null)} /> : null}
-      {remove ? <Confirm open onOpenChange={(o) => { if (!o) setRemove(null) }} title={`Remove ${remove.name || remove.id}?`} description="Its stored files are deleted. You can add it again from the same source." action="Remove skill"
+      {remove ? <Confirm open onOpenChange={(o) => { if (!o) setRemove(null) }} title={`Remove ${remove.name || remove.id}?`} description={remove.source?.own ? "Its files are deleted for good." : "Its stored files are deleted. You can add it again from the same source."} action="Remove skill"
         onConfirm={async () => { await api.skills.remove(remove.id); toast(`Removed ${remove.name || remove.id}`); onChange() }} /> : null}
     </>
   )

@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react"
-import { useNavigate, useParams } from "react-router"
-import { IconPlus, IconStack2 } from "@tabler/icons-react"
+import { useLocation, useNavigate, useParams } from "react-router"
+import { IconPencil, IconPlus, IconStack2 } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
 import { Page } from "@/app/page"
@@ -18,13 +18,14 @@ import { AliasList } from "./AliasList"
 import { AutoDialog, AutoStrip } from "./AutoAlias"
 import { errorText, isMissing, isRunning, type AdaptersData, type AliasesData, type AutoJob, type SkillsData } from "./domain"
 import { SkillsView } from "./Skills"
+import { SkillStudio } from "./SkillStudio"
 
 type View = "aliases" | "adapters" | "knowledge" | "skills" | "training"
 
 const VIEWS: View[] = ["aliases", "adapters", "knowledge", "skills", "training"]
 
 export default function ModelsPage() {
-  const { section, name } = useParams(), navigate = useNavigate()
+  const { section, name } = useParams(), navigate = useNavigate(), location = useLocation()
   const view: View = section === "adapters" || section === "knowledge" || section === "skills" || section === "training" ? section : "aliases"
   const running = useRef(false), [adding, setAdding] = useState(false), [retry, setRetry] = useState<string | null>(null)
   const aliases = usePoll("models-aliases", async () => (await api.lora.aliases()) as unknown as AliasesData, { intervalMs: 10_000 })
@@ -50,6 +51,10 @@ export default function ModelsPage() {
 
   if (section === "knowledge" && name) return <SourcePage key={name} id={name} />
   if (section === "training" && name) return <TrainingRoute name={name} />
+  if (section === "skills" && name) {
+    if (!skills.data) return <Page title={name === "new" ? "New skill" : name}><Waiting feed={skills} /></Page>
+    return <SkillStudio key={(location.state as { kept?: boolean } | null)?.kept ? "new" : name} id={name} data={skills.data} aliases={aliases.data} onChange={refresh} />
+  }
   if (section === "aliases" && name) {
     if (!aliases.data) return <Page title={name === "new" ? "New alias" : name}><Waiting feed={aliases} /></Page>
     return <AliasEditor key={name} name={name} data={aliases.data} adapters={adapters.data?.adapters} skills={skills.data?.skills} tools={catalog} onSaved={refresh} canGenerate={auto.data !== undefined} />
@@ -58,7 +63,7 @@ export default function ModelsPage() {
   const feed: UsePollResult<unknown> = view === "adapters" ? adapters : view === "skills" ? skills : aliases
   const action = view === "aliases" ? <Button variant="primary" disabled={!aliases.data} onClick={() => void navigate("/models/aliases/new")}><IconPlus />New alias</Button>
     : view === "adapters" ? <Button variant="primary" disabled={!adapters.data} onClick={() => setAdding(true)}><IconPlus />Add adapter</Button>
-    : view === "skills" ? <Button variant="primary" disabled={!skills.data} onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button>
+    : view === "skills" ? <><Button disabled={!skills.data} onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button><Button variant="primary" disabled={!skills.data} onClick={() => void navigate("/models/skills/new")}><IconPencil />New skill</Button></>
     : view === "knowledge" ? <AddSource /> : <NewTraining />
   const own = view === "training" || view === "knowledge"             // these read their own feeds
   let body: ReactNode = view === "training" ? <TrainingList /> : view === "knowledge" ? <KnowledgeList /> : <Waiting feed={feed} />
