@@ -7,6 +7,10 @@
 
 namespace basalt::models::qwen4exp::serve {
 
+/// The cells of pooled indexer keys slot 0 keeps mapped with --exp slot_sparse=1 while it holds no conversation (about 4 MiB): enough for the
+/// start's warm-up reads, so the first grow, which notes the VRAM the start left free (Engine::kv_fit), comes after the start.
+inline constexpr int64_t kSlot0Cells = 4096;
+
 /// The pooled indexer rows a slot holds for `pos` positions: one per idx_block cells, and the spare row of the partial block, at most
 /// `max_rows` (the layer's allocation).
 inline int64_t shelf_pooled_rows(int64_t pos, int64_t idx_block, int64_t max_rows) {

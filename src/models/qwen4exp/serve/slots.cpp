@@ -933,7 +933,16 @@ bool Engine::slot_wake(int b, std::string& e) {
 
 // A conversation left slot b (its cells trimmed to 0): a backed slot is lent at once with nothing to keep; a lent one drops its shelf.
 void Engine::slot_trimmed(int b, int64_t positions) {
-    if (positions > 0 || !slot_lend_on || b < 1 || b >= o.batch) return;
+    if (positions > 0 || !slot_lend_on || b < 0 || b >= o.batch) return;
+    if (b == 0) {   // slot 0 stays backed: with --exp slot_sparse=1 its pooled keys go back to their first cells
+        basalt::core::SessionState& u = slot_state(0);
+        if (u.kv_group == nullptr || basalt::core::session_kv_unmap_bytes(u, kSlot0Cells) == 0) return;
+        for (const PfPart& p : pf_parts)
+            if (!p.lent.empty()) return;   // (kv_drain would refuse: the next conversation that leaves gives them back)
+        if (std::string e; !kv_release(u, kSlot0Cells, e, false)) basalt::log::warn("basalt serve", "%s", e.c_str());
+        else regrow_due_ = true;
+        return;
+    }
     if (shelves_) shelves_[(size_t) b].release();
     if (std::string e; !slot_lend(b, 0, e) && !e.empty()) basalt::log::warn("basalt serve", "%s", e.c_str());
 }
@@ -963,7 +972,7 @@ void Engine::trims_due_apply() {
 void Engine::sparse_cells_ahead() {
     static const int64_t ahead = basalt::core::exp_flag("slot_ahead", 4096);
     if (ahead <= 0 || !slot_lend_on || bslot_ss.empty()) return;
-    for (int b = 1; b < (int) bslot_ss[0].size(); ++b) {
+    for (int b = 0; b < (int) bslot_ss[0].size(); ++b) {
         basalt::core::SessionState& u = slot_state(b);
         if (u.kv_group == nullptr || !u.host_lease || slot_lent(b)) continue;
         const int64_t written = (int64_t) u.host_lease->pages().size() * basalt::core::SharedKvPages::cells_per_page;
