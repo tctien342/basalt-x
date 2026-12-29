@@ -332,6 +332,7 @@ class Profile(unittest.TestCase):
         self.engine.info = {"profile": 1}
         self.addCleanup(lambda: self.svc.engine_settings.windows._watch(self.svc, False))
         self.assertEqual([self.ask(n)[0] for n in (-1, 257, True, "8")], [400] * 4)
+        self.svc.slot_table = lambda: ([{"state": "decoding", "model": "m"}], [])
         status, body = self.ask(8)
         self.assertEqual((status, body["state"], body["want"], body["result"]), (200, "waiting", 8, None))
         self.assertEqual((self.ask()[1]["state"], self.ask()[1]["state"]), ("running", "off"))
@@ -340,6 +341,34 @@ class Profile(unittest.TestCase):
         self.assertEqual(self.ask(4)[1]["result"], body["result"])   # a new one runs: the last whole one stays
         self.engine.asleep = True
         self.assertEqual(self.ask()[0], 503)
+
+    def test_a_reply_that_ends_early_or_a_stop_gives_what_was_measured(self):
+        self.engine.info = {"profile": 1}
+        windows, now = self.svc.engine_settings.windows, {"on": False, "want": 0, "done": 0}
+        self.addCleanup(lambda: windows._watch(self.svc, False))
+        rows = [{"state": "decoding", "model": "m"}]
+        self.svc.slot_table = lambda: (rows, [])
+
+        def command(line, timeout=0):
+            words = line.split()
+            if len(words) > 1:
+                n = int(words[1])
+                now.update({"on": True, "want": n, "done": 0} if n else {"on": False, "want": 0})
+            result = {"windows": now["done"], "ms": 20.0, "lanes": []} if now["done"] else None
+            return json.dumps({"layers": 2, **now, "result": result})
+        self.engine.set_command = command
+        self.ask(64)
+        now["done"] = 35
+        self.assertEqual([self.ask()[1][k] for k in ("state", "result")], ["running", None])
+        rows.clear()                                                 # the reply is over
+        body = self.ask()[1]
+        self.assertEqual((body["state"], body["result"]["windows"], body["result"]["model"]), ("off", 35, "m"))
+        self.ask(64)
+        self.assertEqual(self.ask()[1]["state"], "waiting")          # nothing measured yet: it waits for a reply
+        self.assertEqual(self.ask(0)[1]["result"]["windows"], 35)    # stopped before the first window: the last result stays
+        self.ask(64)
+        now["done"] = 12
+        self.assertEqual(self.ask(0)[1]["result"]["windows"], 12)
 
 
 class Command(unittest.TestCase):

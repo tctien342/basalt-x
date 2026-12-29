@@ -2,6 +2,7 @@
  * The benchmark: four fixed prompts, one pass for each chosen alias, the same payloads as the earlier console
  * (and tools/bench.sh), so figures stay comparable. The order is fixed: the drafter carries state across requests.
  * A few tokens nobody measures go before each alias, so that loading its adapters is not in its figures.
+ * With several requests at once each prompt is sent that many times together, and its figure is what they wrote or read as one.
  * The run lives outside React so that it goes on while the operator looks at another page; the server keeps the results.
  */
 import { api, type Api } from "@/api/client"
@@ -63,10 +64,12 @@ export interface Row {
   /** Drafts accepted, percent, and tokens per step. */
   acc?: number | null
   len?: number | null
+  /** The mean speed of one request, when several ran at once. */
+  each?: number
 }
 
 interface Answer {
-  timings?: { predicted_n?: number; predicted_per_second?: number; prompt_n?: number; prompt_per_second?: number; draft_n?: number; draft_n_accepted?: number } | null
+  timings?: { predicted_n?: number; predicted_per_second?: number; predicted_ms?: number; prompt_n?: number; prompt_ms?: number; prompt_per_second?: number; draft_n?: number; draft_n_accepted?: number } | null
   usage?: { completion_tokens?: number; prompt_tokens?: number } | null
 }
 
@@ -80,6 +83,22 @@ export function figures(id: Fixture, answer: Answer | null | undefined, wallMs: 
   const row: Row = { tps: ok(rate) ? rate : s > 0 ? count / s : 0, n: count, est: !ok(rate) }
   if (id !== "prefill") {
     const offered = t.draft_n ?? 0, accepted = t.draft_n_accepted ?? 0, drafted = offered > 0 && n > accepted
+    row.acc = drafted ? (100 * accepted) / offered : null
+    row.len = drafted ? n / (n - accepted) : null
+  }
+  return row
+}
+
+/** Several answers as one: all tokens over the time from the first request's first token (reading: its first piece) to the last one's end. `end`: when each came, on the clock of `since`. */
+export function together(id: Fixture, got: { answer: Answer; end: number }[], since: number): Row | null {
+  const rows = got.map((g) => figures(id, g.answer, g.end - since))
+  if (rows.some((r) => !r)) return null
+  const each = rows as Row[], n = each.reduce((s, r) => s + r.n, 0), t = got.map((g) => g.answer.timings ?? {}), known = t.every((x) => isNum(x.predicted_ms) && (id !== "prefill" || isNum(x.prompt_ms)))
+  const ends = got.map((g, i) => (known && id === "prefill" ? g.end - t[i].predicted_ms! : g.end)), from = known ? Math.min(...ends.map((e, i) => e - (id === "prefill" ? t[i].prompt_ms! : t[i].predicted_ms!))) : since
+  const s = (Math.max(...ends) - from) / 1000, sum = (k: "draft_n" | "draft_n_accepted") => t.reduce((a, x) => a + (x[k] ?? 0), 0)
+  const row: Row = { tps: s > 0 ? n / s : 0, n, est: !known, each: each.reduce((a, r) => a + r.tps, 0) / each.length }
+  if (id !== "prefill") {
+    const offered = sum("draft_n"), accepted = sum("draft_n_accepted"), drafted = offered > 0 && n > accepted
     row.acc = drafted ? (100 * accepted) / offered : null
     row.len = drafted ? n / (n - accepted) : null
   }
@@ -102,13 +121,19 @@ export interface Result extends Rig {
   pack?: string
   /** Other requests ran at the same time: not to be compared with a quiet run. */
   shared?: boolean
+  /** Requests at once; absent in runs from before 2026-12-29: 1. */
+  parallel?: number
 }
+export const PARALLEL = [1, 2, 4] as const
+export const atOnce = (r: Result) => r.parallel ?? 1
 export interface Plan { model: string; setup: string[] }
 export type Step = { state: "waiting" } | { state: "running"; since: number } | { state: "done"; row: Row }
 export interface BenchState {
   running: boolean
   /** The aliases of this run and which one is at work. */
   plans: Plan[]
+  /** Requests at once. */
+  parallel: number
   at: number
   steps: Record<Fixture, Step> | null
   /** Why the last run ended early, or what went wrong with a result. */
@@ -122,19 +147,19 @@ export interface BenchState {
 const waiting = () => Object.fromEntries(ORDER.map((id) => [id, { state: "waiting" }])) as Record<Fixture, Step>
 const complete = (r: Result) => ORDER.every((id) => isNum(r.rows?.[id]?.tps))
 
-/** The run of the same alias on the same pack before this one. */
-export const before = (runs: readonly Result[], r: Result): Result | undefined => runs.slice(runs.indexOf(r) + 1).find((x) => x.model === r.model && x.pack === r.pack)
-/** The newest run of each alias on each pack, the fastest conversation first. */
+/** The run of the same alias on the same pack, with as many requests at once, before this one. */
+export const before = (runs: readonly Result[], r: Result): Result | undefined => runs.slice(runs.indexOf(r) + 1).find((x) => x.model === r.model && x.pack === r.pack && atOnce(x) === atOnce(r))
+/** The newest run of each alias on each pack with each number of requests at once, the fastest conversation first. */
 export function newest(runs: readonly Result[]): Result[] {
   const seen = new Set<string>()
-  const key = (r: Result) => `${r.model} ${r.pack ?? ""}`
+  const key = (r: Result) => `${r.model} ${r.pack ?? ""} ${atOnce(r)}`
   return runs.filter((r) => !seen.has(key(r)) && seen.add(key(r))).sort((a, b) => b.rows.conv.tps - a.rows.conv.tps)
 }
 /** The highest figure of each prompt: the full length of its bars. */
 export const highest = (runs: readonly Result[]) => Object.fromEntries(ORDER.map((id) => [id, Math.max(1, ...runs.map((r) => r.rows[id].tps))])) as Record<Fixture, number>
 
 export function createBench(client: Api) {
-  let state: BenchState = { running: false, plans: [], at: 0, steps: null, note: "", runs: null, runsError: "" }
+  let state: BenchState = { running: false, plans: [], parallel: 1, at: 0, steps: null, note: "", runs: null, runsError: "" }
   let abort: AbortController | null = null, shared = false
   const listeners = new Set<() => void>()
   const set = (v: Partial<BenchState>) => { state = { ...state, ...v }; for (const f of listeners) f() }
@@ -155,10 +180,10 @@ export function createBench(client: Api) {
     set({ runs: [kept, ...(state.runs ?? [])] })
   }
 
-  async function start(rig: Omit<Rig, "model">, plans: Plan[], busy: boolean): Promise<void> {
+  async function start(rig: Omit<Rig, "model">, plans: Plan[], busy: boolean, parallel = 1): Promise<void> {
     if (state.running || !plans.length) return
-    const own = (abort = new AbortController()), ask = (b: object) => client.chat.completions(b as Parameters<Api["chat"]["completions"]>[0], own.signal) as Promise<Answer>
-    set({ running: true, plans, at: 0, steps: waiting(), note: "" })
+    const own = (abort = new AbortController()), ask = (b: object, signal = own.signal) => client.chat.completions(b as Parameters<Api["chat"]["completions"]>[0], signal) as Promise<Answer>
+    set({ running: true, plans, parallel, at: 0, steps: waiting(), note: "" })
     for (const [at, plan] of plans.entries()) {
       const rows = {} as Record<Fixture, Row>
       let steps = waiting()
@@ -170,7 +195,11 @@ export function createBench(client: Api) {
           if (own.signal.aborted) return
           const since = performance.now()
           set({ steps: (steps = { ...steps, [id]: { state: "running", since } }) })
-          const row = figures(id, await ask(body(id, plan.model, Date.now())), performance.now() - since)
+          // one that fails takes the others of its step along
+          const group = new AbortController(), nonce = Date.now()
+          const got = await Promise.all(Array.from({ length: parallel }, (_, i) => ask(body(id, plan.model, nonce + i), AbortSignal.any([own.signal, group.signal])).then((answer) => ({ answer, end: performance.now() }))))
+            .catch((e) => { group.abort(); throw e })
+          const row = parallel > 1 ? together(id, got, since) : figures(id, got[0].answer, got[0].end - since)
           if (own.signal.aborted) return
           if (!row) throw new Error("the answer was empty")
           rows[id] = row
@@ -180,7 +209,7 @@ export function createBench(client: Api) {
         if (!own.signal.aborted) set({ running: false, steps: null, note: `The benchmark stopped at ${plan.model}: ${message(e)}` })
         return
       }
-      await keep({ ...rig, ...plan, rows, at: Date.now() / 1000, shared })
+      await keep({ ...rig, ...plan, rows, at: Date.now() / 1000, shared, ...(parallel > 1 && { parallel }) })
       if (own.signal.aborted) return
     }
     set({ running: false, steps: null })

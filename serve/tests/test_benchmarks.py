@@ -21,8 +21,8 @@ class Runs(Base):
         self.assertEqual(self.request("POST", "/v1/benchmarks", RUN)[0], 404)
         self.svc.benchmarks = benchmarks.Benchmarks(self.path, clock=lambda: 100.0)
         status, first = self.request("POST", "/v1/benchmarks", RUN)
-        self.assertEqual((status, first), (200, {**RUN, "shared": False, "base": "", "pack": "", "id": 1, "at": 100.0}))
-        self.request("POST", "/v1/benchmarks", {**RUN, "model": "assistant", "shared": True})
+        self.assertEqual((status, first), (200, {**RUN, "shared": False, "parallel": 1, "base": "", "pack": "", "id": 1, "at": 100.0}))
+        self.request("POST", "/v1/benchmarks", {**RUN, "model": "assistant", "shared": True, "parallel": 4, "rows": {**RUN["rows"], "conv": {**ROW, "each": 20.5}}})
         self.svc.benchmarks = benchmarks.Benchmarks(self.path)              # after a restart
         self.assertEqual([(r["id"], r["model"], r["shared"]) for r in self.request("GET", "/v1/benchmarks")[1]["runs"]], [(2, "assistant", True), (1, "code-lead", False)])
         self.assertEqual([self.request("POST", "/v1/benchmarks/1/delete", {})[0] for _ in range(2)], [200, 404])
@@ -40,7 +40,7 @@ class Runs(Base):
 
     def test_what_is_refused(self):
         self.svc.benchmarks = benchmarks.Benchmarks(self.path)
-        bad = [{"model": " "}, {"gpu": 1}, {"setup": "x"}, {"setup": ["x" * 200]}, {"rows": {}}, {"rows": {**RUN["rows"], "conv": {**ROW, "tps": -1}}}, {"rows": {**RUN["rows"], "conv": {**ROW, "est": 1}}}, {"shared": 1}, {"more": 1}]
+        bad = [{"model": " "}, {"parallel": 3}, {"parallel": True}, {"rows": {**RUN["rows"], "conv": {**ROW, "each": "x"}}}, {"gpu": 1}, {"setup": "x"}, {"setup": ["x" * 200]}, {"rows": {}}, {"rows": {**RUN["rows"], "conv": {**ROW, "tps": -1}}}, {"rows": {**RUN["rows"], "conv": {**ROW, "est": 1}}}, {"shared": 1}, {"more": 1}]
         for change in bad:
             self.assertEqual(self.request("POST", "/v1/benchmarks", {**RUN, **change})[0], 400, change)
         self.assertEqual(self.request("POST", "/v1/benchmarks", RUN, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})[0], 403)

@@ -27,7 +27,7 @@ export function useGlide(ref: RefObject<HTMLElement | null>): void {
     const me = ref.current, on = me?.parentElement!.querySelector<HTMLElement>("[data-on]")
     if (!me) return   // the observer may call once more after the mark has gone
     const to = on && { transform: `translate(${on.offsetLeft}px, ${on.offsetTop}px)`, width: `${on.offsetWidth}px`, height: `${on.offsetHeight}px` }, now = to ? Object.values(to).join() : ""
-    // it is asked at every reading of the page: writing the same again would have the page laid out once more
+    // writing the same again would have the page laid out once more
     if (now === at.current) return
     at.current = now
     me.style.opacity = on ? "1" : "0"
@@ -36,7 +36,13 @@ export function useGlide(ref: RefObject<HTMLElement | null>): void {
     Object.assign(me.style, to)
     if (on.offsetWidth) placed.current = true
   }, [ref])
-  useLayoutEffect(() => put(true))   // whatever was drawn anew may have moved it
+  // It looks for itself: under the React Compiler a mark whose own props stay the same is not drawn again when the choice beside it changes.
+  useLayoutEffect(() => {
+    put(false)
+    const box = ref.current!.parentElement!, moved = new MutationObserver(() => put(true))
+    moved.observe(box, { subtree: true, childList: true, characterData: true, attributeFilter: ["data-on"] })
+    return () => moved.disconnect()
+  }, [ref, put])
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return
     let first = true   // it calls once at the beginning

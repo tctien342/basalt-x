@@ -19,7 +19,7 @@ beforeEach(() => {
     if (path === "/v1/lora/aliases") return Response.json({ base: "m", aliases: [{ name: "m-code", served: true, status: "live" }] })
     if (path === "/v1/chat/completions") return onChat(init!.signal!)
     if (path !== "/v1/engine/profile") return error(404, "not found")
-    if (init?.method === "POST") return refuse ? error(409, refuse) : Response.json({})
+    if (init?.method === "POST") return refuse ? error(409, refuse) : Response.json(answer)
     return Array.isArray(answer) ? error(...answer) : Response.json(answer)
   }) as unknown as typeof fetch
 })
@@ -71,7 +71,7 @@ test("measuring the next reply: it is switched on, waits, counts, and can be sto
   expect(container.textContent).toContain("it begins when the next reply is written")
   answer = off({ state: "running", want: 32, done: 12 })
   await tick(560)
-  expect(container.textContent).toContain("Window 12 of 32")
+  expect(container.textContent).toContain("Window 12 of at most 32")
   answer = off()
   await press("Stop"); await tick()
   expect(posts.at(-1)!.body).toEqual({ windows: 0 })
@@ -95,8 +95,10 @@ test("a test prompt: one plain request with room for all windows, let go of when
   expect(container.querySelector("[role=alert]")).toBeNull()
 
   onChat = () => new Response('data: {"choices":[{"delta":{"content":"a"}}]}\n\ndata: [DONE]\n\n', { headers: { "Content-Type": "text/event-stream" } })
-  answer = off({ state: "running", done: 40, result: resultOf(1) })
+  answer = off({ result: resultOf(2, { at: 9000, windows: 40 }) })          // ended early: the server gives what was measured
   await press("Measure"); await tick(30)
-  expect(container.textContent).toContain("The reply ended after 40 of 64 windows")
+  expect(container.querySelector("[role=alert]")).toBeNull()
+  await press("Measure"); await tick(30)         // nothing new came of it
+  expect(container.textContent).toContain("too short to measure even one window")
   expect(posts.at(-1)!.body).toEqual({ windows: 0 })
 })

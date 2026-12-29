@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 
 import type { Api } from "@/api/client"
 import type { AliasRow } from "@/features/models/domain"
-import { before, body, createBench, figures, filler, newest, ORDER, type Result } from "../bench"
+import { before, body, createBench, figures, filler, newest, ORDER, together, type Result } from "../bench"
 import { setupOf } from "../setup-of"
 
 const rig = { gpu: "g", cpu: "c", build: "v1" }, plan = (...names: string[]) => names.map((model) => ({ model, setup: [`of ${model}`] }))
@@ -94,4 +94,28 @@ test("what was set for an alias, in words", () => {
     .toEqual(["Adapters ucen, swift", "Auto 256 to 512 experts", "2-bit copies for drafts", "Short prompts in Performance", "Quality mode"])
   expect(setupOf(alias([], { expert_mode: "code", adaptive_k: 16 }), { expert_modes: [{ id: "code", name: "Code" }] as never })).toEqual(["Code experts", "Adaptive K up to 16"])
   expect([setupOf(alias([], {})), setupOf(undefined)]).toEqual([[], []])
+})
+
+test("several at once: all tokens over the time they took together, and the mean of one", () => {
+  const one = (predicted_ms: number, prompt_ms = 0) => ({ timings: { predicted_n: 100, predicted_ms, predicted_per_second: 1e5 / predicted_ms, prompt_n: 1000, prompt_ms, prompt_per_second: 1e6 / (prompt_ms || 1), draft_n: 40, draft_n_accepted: 20 } })
+  // the first writes from 1 s to 3 s, the second from 2 s to 6 s: 200 tokens in 5 s
+  expect(together("conv", [{ answer: one(2000), end: 3000 }, { answer: one(4000), end: 6000 }], 0)).toEqual({ tps: 40, n: 200, est: false, each: 37.5, acc: 50, len: 1.25 })
+  // read from 1 s to 2 s and from 2 s to 4 s, then written for 0.5 s
+  expect(together("prefill", [{ answer: one(500, 1000), end: 2500 }, { answer: one(500, 2000), end: 4500 }], 0)).toEqual({ tps: 2000 / 3, n: 2000, est: false, each: 750 })
+  expect(together("prose", [{ answer: { usage: { completion_tokens: 50 } }, end: 3000 }, { answer: { usage: { completion_tokens: 50 } }, end: 3000 }], 1000)).toMatchObject({ tps: 50, n: 100, est: true })
+  expect(together("prose", [{ answer: {}, end: 1 }], 0)).toBeNull()
+})
+test("four at once send each prompt four times, documents that differ, and are held against runs of four", async () => {
+  const c = client((n) => answer(n)), b = createBench(c.api)
+  await b.start(rig, plan("a"), false)
+  await b.start(rig, plan("a"), false, 4)
+  expect([c.sent.length, new Set(c.sent.slice(-4).map((s) => JSON.stringify(s))).size]).toEqual([20, 4])
+  const runs = b.snapshot().runs!
+  expect([runs.map((r) => r.parallel), before(runs, runs[0]), newest(runs).length]).toEqual([[4, undefined], undefined, 2])
+})
+test("one of several that fails ends the others", async () => {
+  let gone = 0
+  const b = createBench(client((n, signal) => { if (n === 2) throw new Error("full"); return new Promise((_, no) => signal!.addEventListener("abort", () => { gone++; no(new Error("aborted")) })) }).api)
+  await b.start(rig, plan("a"), false, 4)
+  expect([gone, b.snapshot().note]).toEqual([3, "The benchmark stopped at a: full"])
 })

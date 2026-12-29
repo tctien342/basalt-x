@@ -1,6 +1,7 @@
 """Where the time of a decode window goes (`GET|POST /v1/engine/profile`, the Engine page's Profile view): the engine's
 `PROFILE` lines (src/models/qwen4exp/serve/window_profile.hpp), with what the server knows about them: the model that
-answered, its experts and adapters, and the names of the cards. The last whole measurement stays until the next is whole."""
+answered, its experts and adapters, and the names of the cards. The number of windows is the most: a measurement that is ended, or whose reply
+ends before, gives what it has. The last result stays until the next."""
 from __future__ import annotations
 
 import json
@@ -36,13 +37,15 @@ class EngineProfile:
                 return error(503, str(e))
             if not got.get("layers"):
                 return error(404, "this model has no profile")
-            if words is not None:
-                self.open, self.seen = words > 0, {}
+            if words:
+                self.open, self.seen = True, {}
+            elif self.open and got["on"] and got["done"] and not self._note_request(svc):
+                got = self._ask(svc, 0)      # the reply is over: it is not mixed with the next one
             self._watch(svc, bool(got["on"]))
             if self.open:
                 self._note_request(svc)
-                if not got["on"] and got["result"]:
-                    self.result, self.open = self._named(svc, got["result"]), False
+                if not got["on"]:
+                    self.result, self.open = self._named(svc, got["result"]) if got["result"] else self.result, False
             return 200, {"available": True, "state": "off" if not got["on"] else "running" if got["done"] else "waiting",
                          "want": got["want"], "done": got["done"], "result": self.result}
 
@@ -65,10 +68,12 @@ class EngineProfile:
         except (EngineDied, TimeoutError, ValueError):
             pass                      # a stopped engine measures nothing
 
-    def _note_request(self, svc) -> None:
+    def _note_request(self, svc) -> bool:
+        """Whether a reply is being written; keeps whose it is."""
         rows = [r for r in svc.slot_table()[0] if r["state"] == "decoding"]
         if rows:
             self.seen = {"model": rows[0]["model"], "expert_mode": rows[0].get("expert_mode"), "adapters": rows[0].get("loras") or []}
+        return bool(rows)
 
     def _named(self, svc, result: dict) -> dict:
         telemetry = getattr(svc, "telemetry", None)

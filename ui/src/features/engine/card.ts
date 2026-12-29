@@ -1,6 +1,6 @@
 /** The 1200 x 630 picture to share: the last benchmark, or the best speeds since the engine started. */
 import { fixed } from "@/lib/format"
-import { FIXTURES, ORDER, type Result } from "./bench"
+import { atOnce, FIXTURES, ORDER, type Result } from "./bench"
 
 export interface CardData {
   title: string
@@ -13,7 +13,7 @@ export interface CardData {
 }
 
 export const benchCard = (r: Result): CardData => ({
-  title: "Benchmark", model: r.model, gpu: r.gpu, cpu: r.cpu, build: r.build, at: r.at * 1000,
+  title: atOnce(r) > 1 ? `Benchmark, ${atOnce(r)} at once` : "Benchmark", model: r.model, gpu: r.gpu, cpu: r.cpu, build: r.build, at: r.at * 1000,
   figures: ORDER.map((id) => ({ label: FIXTURES[id].label, value: fixed(r.rows[id].tps, id === "prefill" ? 0 : 1), reading: id === "prefill" })),
 })
 

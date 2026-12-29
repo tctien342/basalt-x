@@ -74,3 +74,13 @@ test("a gliding mark that has gone does not mind a late call of its observer", (
     expect(calls[0]).not.toThrow()
   } finally { globalThis.ResizeObserver = old }
 })
+
+test("a gliding mark follows the choice without being drawn again itself", async () => {
+  const mark = <Glider className="x" />     // the same element each time, as the React Compiler keeps it
+  const Two = ({ on }: { on: number }) => <div>{mark}{[0, 1].map((i) => <b key={i} data-on={on === i ? "" : undefined} ref={(e) => { if (e) Object.defineProperty(e, "offsetLeft", { value: i * 40, configurable: true }) }} />)}</div>
+  const { container, rerender } = render(<Two on={0} />), at = () => container.querySelector("i")!.style.transform
+  expect(at()).toBe("translate(0px, 0px)")
+  rerender(<Two on={1} />)
+  await new Promise((r) => setTimeout(r, 5))
+  expect(at()).toBe("translate(40px, 0px)")
+})

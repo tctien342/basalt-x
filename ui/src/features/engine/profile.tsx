@@ -100,8 +100,9 @@ function Measure({ state, want, done, last, refresh }: { state: "off" | "waiting
     let ended = ""
     try {
       await streamReply(alias, [{ role: "user", content: PROMPT }], 0, own.signal, () => {}, { max_tokens: n * TOKENS_A_WINDOW, tool_choice: "none" })
-      const now = await api.control.profile()
-      if (now.state !== "off" && now.state) ended = `The reply ended after ${now.done ?? 0} of ${n} windows, so the measurement was stopped. Choose fewer windows.`
+      // the number of windows is the most: a reply that ends before gives what there is
+      const now = await api.control.setProfile(0)
+      if (!now.result || now.result.at === before.current) ended = "The reply was too short to measure even one window."
     } catch (e) { if (!own.signal.aborted) ended = `The test prompt failed, so the measurement was stopped: ${message(e)}` }
     // else it would go on with the reply of somebody else
     if (ended) { setNote(ended); await api.control.setProfile(0).catch(() => {}) }
@@ -117,18 +118,18 @@ function Measure({ state, want, done, last, refresh }: { state: "off" | "waiting
       <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <Field label="What to measure" className="w-full sm:w-72">{(c) => <Select {...c} className="w-full" value={alias} onChange={setAlias} disabled={on || busy || !!test} options={options} />}</Field>
         <div className="flex min-w-0 flex-col gap-1.5">
-          <span className="text-sm font-medium text-fg-2">Windows</span>
+          <span className="text-sm font-medium text-fg-2">Windows at most</span>
           <Segmented<(typeof WINDOWS)[number]> label="How many windows" className="h-9 items-center" value={windows} onChange={setWindows} options={WINDOWS.map((v) => ({ value: v, label: v }))} />
         </div>
         {on || test ? <Button onClick={() => void cancel()}><IconPlayerStopFilled />Stop</Button> : <Button variant="primary" disabled={busy} onClick={() => void start()}><IconPlayerPlay />Measure</Button>}
         {on ? (
           <div className="min-w-48 flex-1 pb-1">
-            <p role="status" className="num mb-1.5 text-sm text-fg-2">{state === "waiting" ? (test ? "The test prompt is being read" : "Waiting: it begins when the next reply is written") : `Window ${int(done)} of ${int(want)}`}</p>
+            <p role="status" className="num mb-1.5 text-sm text-fg-2">{state === "waiting" ? (test ? "The test prompt is being read" : "Waiting: it begins when the next reply is written") : `Window ${int(done)} of at most ${int(want)}`}</p>
             <Progress value={state === "running" && want > 0 ? done / want : null} label="Windows measured" />
           </div>
         ) : null}
       </div>
-      <p className="mt-3 text-sm text-pretty text-fg-3">Replies are a little slower while it measures; it ends by itself. A window is one pass through the model for one or more tokens at once.</p>
+      <p className="mt-3 text-sm text-pretty text-fg-3">Replies are a little slower while it measures; it ends by itself, or with the reply. A window is one pass through the model for one or more tokens at once.</p>
       {note ? <div className="mt-3"><ErrorNote>{note}</ErrorNote></div> : null}
     </Panel>
   )
