@@ -9,6 +9,7 @@ export const STORAGE_KEYS = {
   notesSort: "basalt.notes.sort",
   sidebar: "basalt.sidebar",
   profile: "basalt.profile",
+  errorsRead: "basalt.errors.read",
 } as const
 
 export type ThemeChoice = "auto" | "light" | "dark"
@@ -119,4 +120,12 @@ export function getProfiles(): unknown[] {
 }
 export function setProfiles(list: readonly unknown[]): void {
   write(local(), STORAGE_KEYS.profile, JSON.stringify(list))
+}
+
+/* basalt.errors.read: the time of the newest error the reader has opened the log for, in seconds; 0 for none. */
+export function getErrorsRead(): number {
+  return Number(read(local(), STORAGE_KEYS.errorsRead)) || 0
+}
+export function setErrorsRead(t: number): void {
+  write(local(), STORAGE_KEYS.errorsRead, String(t))
 }
