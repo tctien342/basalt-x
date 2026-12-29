@@ -22,12 +22,14 @@ void Session::between_requests() {
 // done - its expert is resident once the copy lands.  `why`: for the log.
 void Engine::save_profile(const char* why) {
     q2_.save();
+    std::string e;
+    if (const std::string rows = ngram_rows_file(); !rows.empty() && !ple_table.save_rows(rows, e))
+        basalt::log::warn("basalt serve", "the n-gram table's rows were not saved: %s", e.c_str());
     if (heat.empty()) return;
     if (!drive.d.heat_counts.empty()) fold_heat_counts(heat, drive.d.heat_counts);   // --exp heat_only
     const std::vector<uint8_t> resident = profile_reset ? std::vector<uint8_t>{} :
         profile_residency(g.n_expert, host_res, pending, xq_stage, xq, xq_copy_ok,
                           loan_return_.state.entries, loan_return_.state.published);
-    std::string e;
     const auto ranked = basalt::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat,
                                                            profile_loaded);
     if (basalt::core::write_expert_profile(o.expert_profile_save, o.model, g.n_layers, g.n_expert, ranked, e))

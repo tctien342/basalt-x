@@ -792,6 +792,9 @@ bool PleTable::row_counts(uint64_t& held, uint64_t& capacity, uint64_t& asked, u
 }
 
 void PleTable::drop_rows() { impl_->reader.drop_rows(); }
+bool PleTable::save_rows(const std::string& path, std::string& err) { return impl_->reader.save_rows(path, err); }
+void PleTable::fill_rows(const std::string& path, std::function<bool()> busy) { impl_->reader.fill_rows(path, std::move(busy)); }
+void PleTable::end_fill() { impl_->reader.end_fill(); }
 
 void PleTable::set_injected_delay_us(double us) { impl_->reader.set_injected_delay_us(us); }
 void PleTable::read_spans(bool on, std::vector<std::pair<double, double>>* out) { impl_->reader.read_spans(on, out); }

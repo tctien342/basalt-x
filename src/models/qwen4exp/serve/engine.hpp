@@ -641,6 +641,8 @@ private:
     bool xq_advance(bool wait);
     bool xq_drain();
     void save_profile(const char* why);
+    /// Beside the learned profile: which rows of the n-gram table the row cache held (empty: not kept).
+    std::string ngram_rows_file() const { return o.expert_profile_save.empty() ? "" : o.expert_profile_save + ".ngram"; }
     /// Back to --expert-profile as shipped, between requests (caches.cpp).  Empty, or why it is refused.
     std::string reset_profile();
     void set_profile_rank(const std::vector<std::pair<int32_t, int32_t>>& profile);

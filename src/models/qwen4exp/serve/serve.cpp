@@ -410,6 +410,8 @@ int Engine::serve() {
         return rc;
     }
     loan_return_ready_ = true;
+    if (const std::string rows = ngram_rows_file(); !rows.empty())   // the replies' rows go first, then the 2-bit copies, then these
+        ple_table.fill_rows(rows, [this] { return q2_.stats().loading > 0; });
     const int code = basalt::program::serve::run_session(o, model_file, *adapter, started);
     at_exit();
     return code;

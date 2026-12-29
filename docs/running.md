@@ -395,7 +395,7 @@ curl -X POST -H 'Content-Type: application/json' -d '{"key": "expert-profile"}' 
 ```
 
 `expert-profile` is the learned list of which experts lie on the cards: a reset goes back to the list of `--expert-profile` at once and deletes the
-file of `--expert-profile-save`. It and `expert-copies` are refused with `409` while a request runs; the others wait for a gap. Notes, knowledge sources,
+file of `--expert-profile-save`. `ngram-rows` also deletes `<that file>.ngram`, the list of rows the next start would bring back. The first and `expert-copies` are refused with `409` while a request runs; the others wait for a gap. Notes, knowledge sources,
 chats, adapters and settings are not caches and are never touched.
 
 ## Memory floors
