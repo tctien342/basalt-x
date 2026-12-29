@@ -31,8 +31,14 @@ export function shape(text: string): Shape | null {
   const [raw] = found[0], at = found[0].index
   return { before: text.slice(0, at), value: Number(raw.replaceAll(",", "")), after: text.slice(at + raw.length), decimals: raw.split(".")[1]?.length ?? 0, grouped: raw.includes(",") }
 }
-export const write = (s: Shape, value: number): string =>
-  s.before + value.toLocaleString("en-US", { minimumFractionDigits: s.decimals, maximumFractionDigits: s.decimals, useGrouping: s.grouped || Math.abs(value) >= 10_000 }) + s.after
+// a rolling figure is written at every frame: the formatters are kept, `toLocaleString` with options makes a new one at each call
+const FORMS = new Map<string, Intl.NumberFormat>()
+export function write(s: Shape, value: number): string {
+  const useGrouping = s.grouped || Math.abs(value) >= 10_000, key = `${s.decimals} ${useGrouping}`
+  let form = FORMS.get(key)
+  if (!form) FORMS.set(key, form = new Intl.NumberFormat("en-US", { minimumFractionDigits: s.decimals, maximumFractionDigits: s.decimals, useGrouping }))
+  return s.before + form.format(value) + s.after
+}
 
 /** By how many places a line of readings moved on, 0 when it did not or when that cannot be told. */
 export function shifted(before: readonly (number | null)[], now: readonly (number | null)[], most = 4): number {

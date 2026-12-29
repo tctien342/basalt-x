@@ -16,6 +16,7 @@ import { Tip } from "@/components/ui/tooltip"
 import type { AliasesData } from "@/features/models/domain"
 import { streamReply } from "@/features/models/stream"
 import { ago, aliasName, fixed, int, isNum, percent } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
 import { copyText, message } from "./copy"
 import { byRows, compare, cost, drafts, idle, inShort, keep, KEEP, kindWord, laneName, LAYER_PARTS, layerMs, loadKept, mainPoint, perWords, setOf, signedMs, split, stageWords, textOf, waits, when, type Change, type Per } from "./profile-data"
@@ -35,16 +36,14 @@ const PARTS: Record<(typeof LAYER_PARTS)[number], string> = { mixer: "bg-gpu0", 
 
 export default function ProfileView() {
   const pace = useRef(HOUR)   // it is read again and again only while something is measured
-  const feed = usePoll("engine-profile", async () => {
-    try {
-      const r = await api.control.profile()
-      pace.current = r.available && r.state && r.state !== "off" ? 500 : HOUR
-      return r
-    } catch (e) {
-      if (pace.current < HOUR) pace.current = 2000
-      throw e
-    }
-  }, { intervalMs: () => pace.current })
+  // no try around it: the React Compiler leaves a component with such a block as it is, and this one has 48 layers to draw
+  const feed = usePoll("engine-profile", () => api.control.profile().then((r) => {
+    pace.current = r.available && r.state && r.state !== "off" ? 500 : HOUR
+    return r
+  }, (e) => {
+    if (pace.current < HOUR) pace.current = 2000
+    throw e
+  }), { intervalMs: () => pace.current })
   const { data, error } = feed, result = data?.result ?? null
   const [per, setPer] = useState<Per>("token"), [jump, setJump] = useState<{ layer: number } | null>(null)
   const [kept, setKept] = useState(loadKept), [against, setAgainst] = useState<string | null>(null)
@@ -145,9 +144,9 @@ const Fact = ({ name, value, children }: { name: string; value: string; children
 
 /** The main figure: what one output token costs, and what the drafts do for it. */
 function Token({ r, actions }: { r: ProfileResult; actions: ReactNode }) {
-  const token = cost(r, r.ms, "token"), d = drafts(r), rows = byRows(r), top = Math.max(...rows.map((x) => x.ms))
+  const token = cost(r, r.ms, "token"), d = drafts(r), rows = byRows(r), top = Math.max(...rows.map((x) => x.ms)), now = useNow(10)
   return (
-    <Panel title="One output token" note={`${setOf(r)}. Mean of ${int(r.windows)} windows, ${ago(r.at)}`} actions={actions} signal={r.at}>
+    <Panel title="One output token" note={`${setOf(r)}. Mean of ${int(r.windows)} windows, ${ago(r.at, now)}`} actions={actions} signal={r.at}>
       <div className={cn("grid gap-x-10 gap-y-6", rows.length && "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
         <div className="min-w-0">
           <p className="flex flex-wrap items-baseline gap-x-6 gap-y-1">

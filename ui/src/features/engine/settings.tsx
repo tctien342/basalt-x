@@ -123,7 +123,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
 
   const groups = GROUPS.map((g) => {
     const mine = settings.filter((s) => groupOf(s) === g.id), named = found(words, `${g.title} ${g.words ?? ""}`)
-    const hits = mine.filter((s) => (!onlyChanged || (s.hot && s.changed)) && (found(words, haystack(s)) || (named && !!words.length)))
+    const hits = mine.filter((s) => (!onlyChanged || (s.hot && s.changed)) && (!words.length || named || found(words, haystack(s))))
     const extra = g.id === "helper" ? !(helper.error instanceof ApiError && helper.error.status === 404) : g.id === "access" || (g.id === "cards" && !!frame) || (g.id === "guard" && !!frame?.hardware?.guard)
     return { ...g, mine, hits, extra: extra && !onlyChanged && named, there: narrowed ? hits.length > 0 || (extra && !onlyChanged && named) : mine.length > 0 || extra }
   }).filter((g) => g.there)

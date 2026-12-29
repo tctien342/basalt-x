@@ -98,7 +98,8 @@ describe("who does which job", () => {
   })
   it("says that the helper is away, why, and that the address is public", async () => {
     now = state({ helper: { ...FAR, public: true }, away: true })
-    now.jobs[0] = { ...now.jobs[0], choice: "@helper", trouble: { at: Date.now() / 1000 - 120, why: "it does not answer" } }
+    // not on the minute: the panel's clock moves in steps of 10 s
+    now.jobs[0] = { ...now.jobs[0], choice: "@helper", trouble: { at: Date.now() / 1000 - 135, why: "it does not answer" } }
     open()
     await screen.findByText("It did not answer. This engine does its jobs until it is back.")
     screen.getByText(/address is public: the notes and documents/)
