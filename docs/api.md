@@ -11,7 +11,8 @@ check that both pages still render.
   `/v1/messages` and `/v1/messages/count_tokens`, `/v1/responses`), the model list (`/v1/models`, `/v1/models/{model}`), the
   tokenizer (`/tokenize`, `/detokenize`), the server's own figures (`/health`, `/metrics`, `/props`, `/slots`,
   `/status`, `/v1/status`) and the controls (`/v1/load`, `/v1/unload`, `/sleep`, `/wake`, `/pause`, `/v1/vram`, `/v1/trace`,
-  `/v1/cache/clear`, `/v1/answer_now`), the server's own tools (`/v1/tools` and what is under it), with the llama.cpp and KoboldCpp compatibility routes (`/apply-template`,
+  `/v1/cache/clear`, `/v1/answer_now`), the server's own tools (`/v1/tools` and what is under it), decisions (`/v1/systemone`), the
+  look-up in knowledge sources (`/v1/knowledge/search`, `/v1/knowledge/passage`) and the thinking templates (`/v1/thinking/templates`), with the llama.cpp and KoboldCpp compatibility routes (`/apply-template`,
   `/api/v1/generate`, `/api/extra/generate/stream`, `/api/extra/tokencount`).
 - On `/v1/responses`, replayed `compaction` or `context_compaction` snapshots leave one
   `[Compacted context unavailable]` notice in the system prompt. Send readable conversation items too.
@@ -39,6 +40,11 @@ check that both pages still render.
 - A session identifier also pins Muse Glimmer's `Current date:` line: the date of the session's first render is
   kept for the session, so the prompt prefix survives midnight. An explicit `chat_template_kwargs.current_date`
   wins and becomes the pin; a request with no session identity uses the current date each render.
+- The console's own routes are not in the document: `/v1/model-choice`, `/v1/caches`, `/v1/benchmarks`, `/v1/alias-check`, `/v1/engine/settings`,
+  `/v1/engine/profile`, `/v1/engine/guard`, `/v1/engine/experts`, `/v1/skills`, `/v1/lora`, `/v1/train` and others. They may change with the page; [the server's README](../serve/README.md) describes them.
+- An alias may run tools on the server while it thinks. The client sees a record of each call in the thinking. Send that thinking back with the
+  conversation: the server then puts the call and its result into the prompt as they were. The record is only text; nothing has to be run for it.
+- A request that names a thinking level (`reasoning_effort`) which its alias does not have runs in the alias's default. An alias with Auto also takes `"auto"`.
 - Streaming is described per route: `stream: true` answers `text/event-stream`, each API in its own event shape.
 - `POST /v1/completions/stream` is a streaming-input session: its NDJSON body's first line is the request
   object, and every line after is one input chunk (`{"prompt": text}` or `{"prompt_tokens": [ids]}`, optionally
