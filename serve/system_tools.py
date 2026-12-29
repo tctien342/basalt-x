@@ -587,7 +587,7 @@ class Tools:
             if why := runner.problem():
                 return {"ok": False, "result": None, "stdout": "", "error": why, "line": None, "ms": 0, "cut": 0}
         hide = self.hide
-        got = run_tool(runner, code, args, seconds, stop, memory, cpus, stores, keep, tmp, {n: self.env[n]["value"] for n in tool.get("env") or () if n in self.env})
+        got = run_tool(runner, code, args, seconds, stop, memory, cpus, stores, keep, tmp, {n: v if tool["kind"] == "system" else tool_env.in_jail(n, v) for n in tool.get("env") or () if n in self.env and (v := self.env[n]["value"])})
         got.update({k: hide(got[k]) for k in ("result", "stdout", "error")})
         got["unset"] = [n for n in tool.get("env") or () if n not in self.env]
         if got["error"] and got["unset"]:

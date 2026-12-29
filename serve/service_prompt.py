@@ -14,7 +14,7 @@ from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_prompt, workspace
+from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_prompt, uploads, workspace
 from serve import skills as skills_mod
 from serve.frontend import (EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
@@ -845,6 +845,11 @@ class ServicePrompt:
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
 
+    def _runs_in_tmp(self) -> bool:
+        """Whether this request's alias has something that runs in the conversation's /tmp."""
+        batch = self.batch_tool(True)
+        return batch is not None and tool_prompt.jailed(batch[2]["mini_tools"])
+
     def alias_skill_session(self):
         """What the reply reads its alias's skills with (serve/skills.py), None without any."""
         attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
@@ -969,8 +974,9 @@ class ServicePrompt:
         if not warm:
             self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)
         messages, files = workspace.seen(messages, tmp.given if tmp is not None else {})
+        messages, sent_files = uploads.named(messages, lambda: place is not None and self._runs_in_tmp())
         if place is not None:
-            place.back = files
+            place.back = {**sent_files, **files}
         messages, waiting = self._scripts(messages, tools, place)
         sent = messages
         mode = _Mode(self.thinking_kwargs(kwargs)) if warm else self._thinking_mode(messages, kwargs, mini, template)
@@ -1092,7 +1098,7 @@ class ServicePrompt:
         """Count even an over-context prompt. No generation will consume the embeddings."""
         self.embeddings.path = None
         try:
-            return len(self._prompt_ids(workspace.seen(messages, {})[0], tools, self.thinking_kwargs(kwargs), force, image_access, media))
+            return len(self._prompt_ids(uploads.named(workspace.seen(messages, {})[0], lambda: False)[0], tools, self.thinking_kwargs(kwargs), force, image_access, media))
         finally:
             self.drop_embeddings()
 

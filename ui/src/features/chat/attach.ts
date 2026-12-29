@@ -71,7 +71,7 @@ export const textOf = (a: Attachment): string => new TextDecoder().decode(Uint8A
 /** As the engine takes it. */
 export const partOf = (a: Attachment): object =>
   !a.url ? { type: "text", text: `[The file ${a.name} is not kept any more.]\n` }
-  : isPicture(a) ? { type: "image_url", image_url: { url: a.url } }
+  : isPicture(a) ? { type: "image_url", image_url: { url: a.url }, filename: a.name }
   : { type: "file", file: { filename: a.name, file_data: a.url } }
 
 export const sizeWords = (n: number): string => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`)

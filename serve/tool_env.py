@@ -12,6 +12,9 @@ from serve.train.store import Invalid
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 OWN = re.compile(r"PATH|HOME|PWD|USER|LOGNAME|SHELL|IFS|ENV|TMPDIR|BASH.*|LD_.*|PYTHON.*")        # what the run itself needs as it is
+FOLDER = re.compile(r"(?:^|_)(?:DIR|DIRECTORY|FOLDER)$", re.I)
+_PLACE = re.compile(r"/[^/\0\n][^\0\n]*")
+_SYSTEM = re.compile(r"/(?:tmp|usr|etc|proc|sys|dev|bin|sbin|lib|lib64)(?:/|$)")
 MOST, VALUE_MAX, ABOUT_MAX = 64, 16 << 10, 200
 HIDDEN_MIN = 8                              # a shorter value would be cut out of ordinary words
 
@@ -36,6 +39,14 @@ def checked(spec: dict, was: dict | None) -> dict:
     if wrong:
         raise Invalid(wrong)
     return now
+
+
+def in_jail(name: str, value: str) -> str:
+    """The value as a run in the jail gets it: a variable that names a folder (IMAGE_DIR=/image) names one below /tmp there, as nothing else can be written.
+    The system's own folders stay. The page says the same beside the field (Environment.tsx, `inSandbox`)."""
+    if not FOLDER.search(name) or not _PLACE.fullmatch(value) or _SYSTEM.match(value):
+        return value
+    return "/tmp/" + value.strip("/")
 
 
 def pick_error(names) -> str | None:

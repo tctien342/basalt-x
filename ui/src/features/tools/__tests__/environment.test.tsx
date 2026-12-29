@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { fromDotenv } from "../dotenv"
-import { EnvField, EnvironmentButton } from "../Environment"
+import { EnvField, EnvironmentButton, inSandbox } from "../Environment"
 
 const real = globalThis.fetch
 let all: Record<string, any>, sent: { method: string; body: any }[]
@@ -99,4 +99,9 @@ test("a field picks from the store and says what is not there any more", async (
   await act(async () => { fireEvent.click(screen.getByLabelText("Environment variables")) })
   await act(async () => { fireEvent.click(await screen.findByRole("option", { name: /IMAGE_KEY/ })) })
   expect(now).toEqual(["GONE", "IMAGE_KEY"])
+})
+
+test("a folder that a variable names is told as the sandbox has it", () => {
+  expect([["OMNI_IMAGE_DIR", "/image"], ["OUT_FOLDER", "/a/b/"], ["X_DIR", "/tmp/x"], ["X_DIR", "/usr/share"], ["X_DIR", "out"], ["API_PATH", "/v1"], ["X_DIR", "/"]].map(([n, v]) => inSandbox(n, v)))
+    .toEqual(["/tmp/image", "/tmp/a/b", null, null, null, null, null])
 })

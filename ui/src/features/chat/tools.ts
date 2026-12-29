@@ -1062,7 +1062,7 @@ const NO_OPEN_SKILL = { error: "no skill is open: the user opens the Skill studi
 const SKILL_CHARS = 24_000
 const skillWrong = (d: SkillDraft, at: OpenSkill): string[] => [...Object.entries(skillProblems(d, at.taken)).map(([k, v]) => `${k}: ${v}`), ...d.files.flatMap((f) => { const why = pathError(f.path, d.files.filter((x) => x !== f).map((x) => x.path)); return why ? [`${f.path}: ${why}`] : [] }),
   ...(d.body.trim() ? [] : ["SKILL.md is empty."]), ...(d.run !== "none" && at.kinds?.[d.run] ? [`run: ${d.run} cannot run here: ${at.kinds[d.run]}`] : [])]
-const skillTriedSaid = ({ command, got }: { command: string; got: SkillTried }): Obj => ({ command, ok: got.ok, exit: got.exit, output: got.output, errors: got.errors || undefined, error: got.error ?? undefined, ms: got.ms, cut_bytes: got.cut || undefined })
+const skillTriedSaid = ({ command, got }: { command: string; got: SkillTried }): Obj => ({ command, ok: got.ok, exit: got.exit, output: got.output, errors: got.errors || undefined, error: got.error ?? undefined, note: got.note, ms: got.ms, cut_bytes: got.cut || undefined })
 const skillRead: Run = async (a, { signal }) => {
   const at = openPage()?.skill
   if (!at) return NO_OPEN_SKILL

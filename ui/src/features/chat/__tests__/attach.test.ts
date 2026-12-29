@@ -18,6 +18,7 @@ test("text of any name is read, and what is no text is refused", async () => {
 })
 test("a document keeps its kind, and one that is not kept any more is said to be gone", async () => {
   expect(partOf(await readFile(new File(["%PDF"], "r.PDF")))).toMatchObject({ file: { filename: "r.PDF", file_data: expect.stringMatching(/^data:application\/pdf;base64,/) } })
+  expect(partOf({ name: "y.png", type: "image/png", size: 1, url: "data:image/png;base64,AA==" })).toMatchObject({ type: "image_url", filename: "y.png" })
   expect(partOf({ name: "x.png", type: "image/png", size: 1, url: "" })).toMatchObject({ type: "text", text: expect.stringContaining("x.png is not kept") })
 })
 test("a question with files, with engine work off: no tools, only what the page can draw", async () => {

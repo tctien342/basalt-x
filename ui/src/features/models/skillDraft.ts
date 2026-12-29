@@ -10,7 +10,7 @@ export interface SkillFile { path: string; text: string }
 export interface SkillDraft { name: string; description: string; /** SKILL.md without its frontmatter. */ body: string; files: SkillFile[]; run: RunKind; /** The variables its commands get, by name. */ env: string[]; /** As typed; empty: none. */ limits: Record<RunLimit, string> }
 /** An own skill read alone: with its texts. */
 export type OwnSkill = Skill & { body: string; texts: Record<string, string>; rev: number; env?: string[] }
-export interface SkillTried { ok: boolean; exit: number | null; output: string; errors: string; error: string | null; ms: number; cut: number }
+export interface SkillTried { ok: boolean; exit: number | null; output: string; errors: string; error: string | null; ms: number; cut: number; /** What the server says of the run, such as where it can write. */ note?: string }
 
 export const MD = "SKILL.md", DESCRIPTION_MAX = 200, NEW = "new"
 

@@ -81,7 +81,8 @@ class Place:
 
     def __init__(self, store: "Scratch", session: str | None, messages: list):
         self.store, self.session, self.messages, self.ident, self._now = store, session, messages, None, None
-        self.back: dict[str, bytes] = {}     # files that earlier answers showed (workspace.seen)
+        self.back: dict = {}                 # path -> bytes, or what reads them: files that earlier answers showed (workspace.seen) and the user attached (serve/uploads.py)
+        self._brought = set()                # the folders that have them
         self.given: dict[str, str] = {}      # files for the user (serve/workspace.py `send`): path -> what the answer shows of it
         self.heard = None                    # called with the digest of the conversation and this reply (Monitor.talk)
         self.lock = threading.Lock()
@@ -117,13 +118,15 @@ class Place:
         threading.Thread(target=watch, daemon=True, name="scratch").start()
         held = Held(path, ends)
         with self.lock:
-            back, self.back = self.back, {}
-            workspace.bring_back(path, back)
+            if path not in self._brought:
+                self._brought.add(path)
+                workspace.bring_back(path, self.back)
         try:
             yield held
         finally:
             over.set()
             if store.give(ident, path):
+                self._brought.discard(path)
                 held.note = f"/tmp held more than {EACH >> 30} GiB and was emptied: load what you need again"
 
     def following(self, reply):

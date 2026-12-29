@@ -24,6 +24,10 @@ interface EnvData { entries: Variable[]; limits: { entries: number; value: numbe
 interface Draft { was?: Variable; name: string; value: string | null; hidden: boolean; about: string }
 type Show = "all" | "hidden" | "open" | "unused"
 
+/** Where the sandbox puts the folder that a variable names, when not where it says (serve/tool_env.py `in_jail`). */
+export const inSandbox = (name: string, value: string): string | null =>
+  /(?:^|_)(?:DIR|DIRECTORY|FOLDER)$/i.test(name) && /^\/[^/\n][^\n]*$/.test(value) && !/^\/(?:tmp|usr|etc|proc|sys|dev|bin|sbin|lib|lib64)(?:\/|$)/.test(value) ? `/tmp/${value.replace(/^\/+|\/+$/g, "")}` : null
+
 const valueOf = async (name: string) => ((await api.tools.env(name)) as { value: string }).value
 export const useEnv = () => usePoll("tools-env", async () => (await api.tools.env()) as EnvData, { intervalMs: 60_000 })
 const linkOf = (u: User): string => (u.kind === "tool" ? `/tools/${encodeURIComponent(u.id)}` : u.kind === "skill" ? `/models/skills/${encodeURIComponent(u.id)}` : u.kind === "storage" ? "/engine/settings" : "/tools")
@@ -154,6 +158,7 @@ function Row({ e, edit, remove, leave }: { e: Variable; edit(): void; remove(): 
 
 function Editor({ draft: d, set, limits, taken, saved }: { draft: Draft; set(d: Draft | null): void; limits: EnvData["limits"]; taken: string[]; saved(now: unknown): void }) {
   const [wrong, setWrong] = useState<Record<string, string>>({}), [failed, setFailed] = useState(""), [busy, setBusy] = useState(false)
+  const there = inSandbox(d.name, d.value ?? "")
   const type = (to: Partial<Draft>) => { set({ ...d, ...to }); setWrong({}); setFailed("") }
   const save = async (ev: FormEvent) => {
     ev.preventDefault(); ev.stopPropagation()             // the page below may be a form too
@@ -173,7 +178,7 @@ function Editor({ draft: d, set, limits, taken, saved }: { draft: Draft; set(d: 
       <Field label="Name" error={wrong.name} hint={d.was ? undefined : "As scripts read it, such as OPENAI_API_KEY."}>
         {(c) => <Input {...c} autoFocus={!d.was} className="font-mono" spellCheck={false} disabled={!!d.was} value={d.name} onChange={(e) => type({ name: e.target.value.trim() })} />}
       </Field>
-      <Field label="Value" error={wrong.value} hint={d.value === null ? "Leave it empty to keep the value it has." : undefined}>
+      <Field label="Value" error={wrong.value} hint={d.value === null ? "Leave it empty to keep the value it has." : there ? `In the sandbox this is ${there}: scripts can write only below /tmp there, and it is cleared after hours without use.` : undefined}>
         {(c) => <Textarea {...c} rows={2} className="font-mono" spellCheck={false} autoComplete="off" value={d.value ?? ""} placeholder={d.value === null ? "••••••••••••" : undefined} onChange={(e) => type({ value: e.target.value || (d.was?.hidden ? null : "") })} />}
       </Field>
       <Field label="What it is for" error={wrong.about} hint="Only for you.">{(c) => <Input {...c} maxLength={limits.about} value={d.about} onChange={(e) => type({ about: e.target.value })} />}</Field>

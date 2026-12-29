@@ -1,0 +1,114 @@
+"""What a user attached, in the working folder (serve/uploads.py)."""
+import base64
+import os
+import tempfile
+import unittest
+
+from serve import scratch, tool_env, uploads, workspace
+from serve.api.responses import input_messages
+from serve.frontend import _decode_param, anthropic_to_messages, openai_to_messages
+from serve.tests.test_thinking_batch import frame
+from serve.tests.test_workspace import READY, Replies as Working
+
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+B64 = base64.b64encode(PNG).decode()
+
+
+def data(raw: bytes, media: str) -> str:
+    return f"data:{media};base64,{base64.b64encode(raw).decode()}"
+
+
+def picture(name=None, raw=PNG):
+    return {"type": "image_url", "image_url": {"url": data(raw, "image/png")}, **({"filename": name} if name else {})}
+
+
+def paths(messages) -> tuple[list, dict]:
+    msgs, _, _ = openai_to_messages({"messages": messages})
+    return uploads.named(msgs, lambda: True)
+
+
+class Named(unittest.TestCase):
+    def test_each_file_gets_one_path_that_stays_and_the_message_says_it(self):
+        text = {"type": "file", "file": {"filename": "../bán hàng.csv", "file_data": data(b"a,b\n", "text/csv")}}
+        first = {"role": "user", "content": [picture("Ảnh nhà.jpg"), text, {"type": "text", "text": "look"}]}
+        told, files = paths([first])
+        self.assertEqual({p: f() for p, f in files.items()}, {"/tmp/upload/Ảnh_nhà.png": PNG, "/tmp/upload/bán_hàng.csv": b"a,b\n"})
+        self.assertTrue(told[0]["content"][-1]["text"].endswith("as: /tmp/upload/Ảnh_nhà.png, /tmp/upload/bán_hàng.csv]"))
+        later, more = paths([first, {"role": "assistant", "content": "ok"}, {"role": "user", "content": [picture("Ảnh nhà.jpg", PNG + b"x"), picture("Ảnh nhà.jpg"), picture()]}])
+        self.assertEqual(later[0], told[0])                       # or the prompt would be read again
+        self.assertEqual(list(more), [*files, "/tmp/upload/Ảnh_nhà-2.png", "/tmp/upload/image-5.png"])
+
+    def test_links_answers_and_tools_bring_none_and_untold_nothing_changes(self):
+        plain = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}, {"role": "assistant", "content": [picture()]}]
+        self.assertEqual(paths(plain)[1], {})
+        msgs, _, _ = openai_to_messages({"messages": [{"role": "user", "content": [picture()]}]})
+        out, files = uploads.named(msgs, lambda: False)
+        self.assertEqual((files, [len(m["content"]) for m in out], uploads.KEY in out[0]), ({}, [1], False))
+
+    def test_the_messages_api(self):
+        doc = {"type": "document", "title": "notes", "source": {"type": "text", "media_type": "text/plain", "data": "50%25 ü"}}
+        msgs, _, _ = anthropic_to_messages({"messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": B64}}, doc]}]})
+        self.assertEqual({p: f() for p, f in uploads.named(msgs, lambda: True)[1].items()}, {"/tmp/upload/image-1.png": PNG, "/tmp/upload/notes.txt": "50%25 ü".encode()})
+
+    def test_the_responses_api(self):
+        parts = [{"type": "input_image", "image_url": data(PNG, "image/png")}, {"type": "input_file", "filename": "a.csv", "file_data": data(b"1,2", "text/csv")}]
+        self.assertEqual(list(uploads.named(input_messages({"input": [{"role": "user", "content": parts}]}), lambda: True)[1]), ["/tmp/upload/image-1.png", "/tmp/upload/a.csv"])
+
+    def test_names_that_are_none(self):
+        for name in ("", "..", "/", "$(rm -rf x)", "a" * 400 + ".png", "🙂" * 90, "x\n]y.png", None, 7):
+            got = uploads._file_name(name, "image/png", 1)
+            self.assertRegex(got, r"\A[\w][\w.\-]*\.png\Z")
+            self.assertLess(len(got.encode()), 255)
+
+
+class Folder(unittest.TestCase):
+    def test_every_folder_of_a_reply_gets_them_and_what_was_changed_stays(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as root:
+            place = scratch.Scratch(root).place("s", [])
+            place.back = {"/tmp/upload/a.txt": lambda: b"one"}
+            for user in ("root", "nobody"):
+                with place.using(user) as held:
+                    self.assertEqual(open(held.path + "/upload/a.txt").read(), "one")
+                    workspace.write(held.path, "/tmp/upload/a.txt", "two")
+                with place.using(user) as held:
+                    self.assertEqual(open(held.path + "/upload/a.txt").read(), "two")
+
+
+@unittest.skipUnless(READY, "needs root and the jail")
+class Reply(Working):
+    def test_a_command_reads_the_file_itself_and_a_folder_outside_is_explained(self):
+        client, engine = self.client(["Look.\n" + frame({"id": "a", "tool": workspace.BASH, "command": "wc -c < /tmp/upload/sales.csv; mkdir /image"}), "</think>\n\nSeven.",
+                                      "Again.\n" + frame({"id": "b", "tool": workspace.BASH, "command": "cat /tmp/upload/sales.csv"}), "</think>\n\nThere."])
+        client.messages[0]["content"] = [{"type": "file", "file": {"filename": "sales.csv", "file_data": data(b"a,b\r\n77", "text/csv")}}, {"type": "text", "text": "How long is it?"}]
+        client.send()
+        read = lambda i: client.svc.tok.decode(list(engine.requests[i][0]))
+        self.assertIn("saved for your internal_ tools as: /tmp/upload/sales.csv]", read(0))
+        self.assertIn('"output":"7\\n"', read(1))
+        self.assertIn("only /tmp can be written here", read(1))
+        client.svc.system_tools.scratch.clean(-1)               # hours later
+        client.messages.append({"role": "user", "content": "show it"})
+        client.send()
+        self.assertEqual(read(2).count("saved for your internal_"), 1)
+        self.assertIn("a,b\\r\\n77", read(3))
+
+
+for name in [n for n in dir(Working) if n.startswith("test")]:
+    setattr(Reply, name, None)                                  # those run in test_workspace
+
+
+class Env(unittest.TestCase):
+    def test_a_folder_of_a_variable_lies_below_tmp_in_the_jail(self):
+        for name, value, want in (("OMNI_IMAGE_DIR", "/image", "/tmp/image"), ("out_folder", "/a/b/", "/tmp/a/b"), ("X_DIR", "/tmp/x", "/tmp/x"), ("X_DIR", "/usr/share/fonts", "/usr/share/fonts"),
+                                  ("X_DIR", "out", "out"), ("API_PATH", "/v1", "/v1"), ("REDIR", "/x", "/x"), ("X_DIR", "/", "/")):
+            self.assertEqual(tool_env.in_jail(name, value), want)
+
+
+class Python(unittest.TestCase):
+    def test_a_boolean_as_python_writes_it(self):
+        self.assertIs(_decode_param("True", {"type": "boolean"}), True)
+        self.assertIs(_decode_param("False", {"type": ["boolean", "null"]}), False)
+        self.assertEqual([_decode_param("True", s) for s in ({"type": "string"}, None, {"type": "integer"})], ["True"] * 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

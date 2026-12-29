@@ -20,7 +20,7 @@ from jinja2 import nodes
 from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
-from serve import magic_call
+from serve import magic_call, uploads
 from serve.api.documents import expand_documents, has_document
 from serve.output_parser import CodeTracker, JsonPrefix, OutputParser, ends_in_a_quote  # noqa: F401
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
@@ -716,7 +716,7 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
             raise ValueError("each message must have a string role")
         if role == "developer":
             role = "system"
-        out = {"role": role, "content": _parts_of(m.get("content"))}
+        out = uploads.keep({"role": role, "content": _parts_of(m.get("content"))}, m.get("content"))
         if role == "tool":
             out["_call_id"] = m.get("tool_call_id")
         # an earlier turn's thinking: clients and gateways send it under either name
@@ -901,7 +901,7 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True,
                 messages.append({"role": "tool", "content": tool_result(block.get("content")),
                                  "_call_id": block.get("tool_use_id")})
         if parts or calls or reasoning:
-            out = {"role": role, "content": _parts_of(parts)}
+            out = uploads.keep({"role": role, "content": _parts_of(parts)}, parts)
             if reasoning:
                 out["reasoning_content"] = "".join(reasoning)
             if calls:

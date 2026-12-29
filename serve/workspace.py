@@ -338,8 +338,8 @@ def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
     return [message(m) for m in messages], files
 
 
-def bring_back(root: str, files: dict[str, bytes]) -> None:
-    """Puts files that an earlier answer showed into the folder again, where they are missing: it was cleared since."""
+def bring_back(root: str, files: dict) -> None:
+    """Puts files that an earlier answer showed or the user attached into the folder where they are missing: new, or it was cleared since."""
     for path, data in files.items():
         try:
             with opened(root, path):
@@ -347,6 +347,6 @@ def bring_back(root: str, files: dict[str, bytes]) -> None:
         except ValueError:
             pass
         try:
-            write(root, path, data)
-        except ValueError:
-            continue
+            write(root, path, data() if callable(data) else data)
+        except ValueError as exc:
+            print(f"[server] working folder: a file was not put back: {exc}", flush=True)

@@ -61,6 +61,9 @@ _CODE = '''def run(folder, below, command, files, out_max, err_max, stays, tmp):
 '''
 
 
+_LOCKED = re.compile(r"\bEROFS\b|Read-only file system", re.I)
+
+
 def setting_errors(doc: dict) -> dict:
     """What is wrong with `run` and the limits of a skill, by field."""
     why = tool_env.pick_error(doc.get("env") or [])
@@ -117,10 +120,12 @@ def execute(tools, sandbox, settings: dict, files: dict[str, str], command: str,
     said = [held.note] if held.note else []
     if got.get("unset"):
         said.append(f"not set, the user has to add it under Environment: {', '.join(got['unset'])}")
+    ran = got["result"] if got["ok"] else {"errors": got["stdout"], "output": ""}
+    if kind != "system" and _LOCKED.search(ran["errors"] + ran["output"]):
+        said.append("only /tmp can be written here: make files and folders below it; a folder that comes from an environment variable must be below it too")
     noted = {"note": "; ".join(said)} if said else {}
     if not got["ok"]:
         return {"ok": False, "exit": None, "output": "", "errors": got["stdout"][-ERR_MAX:], "error": got["error"], "ms": got["ms"], "cut": 0, **noted}
-    ran = got["result"]
     code = ran["exit"]
     error = None if code == 0 else f"exit code {code}" if code > 0 else f"ended by signal {-code}"
     return {"ok": code == 0, "exit": code, "output": ran["output"], "errors": ran["errors"], "error": error, "ms": got["ms"], "cut": ran["cut"], **noted}

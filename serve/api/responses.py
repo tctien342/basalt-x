@@ -34,6 +34,7 @@ import json
 import time
 import uuid
 
+from serve import uploads
 from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPROBS_KEY
 from serve.frontend import (IMAGE_PARTS, VIDEO_OPTIONS, VIDEO_PARTS, Event, _parts_of, drop_call_ids, effort_kwargs, place_late_system,
                             stable_tool_order)
@@ -260,7 +261,7 @@ def input_messages(req: dict, late_system: bool = False) -> list[dict]:
             else:
                 open_turn = None
                 thinking.clear()
-                messages.append({"role": "system" if role == "developer" else role, "content": content})
+                messages.append(uploads.keep({"role": "system" if role == "developer" else role, "content": content}, item.get("content")))
         elif kind == "reasoning":
             text = _reasoning_text(item, param)
             if text:

@@ -319,6 +319,9 @@ def _decode_param(value: str, schema) -> object:
     try:
         decoded = json.loads(value)
     except ValueError:
+        kinds = schema.get("type") if isinstance(schema, dict) else None
+        if value.strip() in ("True", "False") and "boolean" in (kinds if isinstance(kinds, list) else [kinds]):
+            return value.strip() == "True"            # as Python writes it
         return value
     if _string_object_union(schema) and not isinstance(decoded, (dict, str)):
         # Only a JSON object or quoted string has a typed interpretation in this mixed form.

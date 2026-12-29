@@ -514,7 +514,7 @@ class TextDocuments(unittest.TestCase):
         self.assertEqual(plain[0]["content"], '<document name="notes.md">\nline one\nline two\n\nend\n</document>')
         coded, _, _ = anthropic_to_messages({"messages": [{"role": "user", "content": [
             anthropic_doc(b"line one\r\nline two\n\n\n\nend", "notes.md", "text/plain")]}]})
-        self.assertEqual(coded, plain)
+        self.assertEqual([m["content"] for m in coded], [m["content"] for m in plain])
 
     def test_content_source_keeps_its_blocks(self):
         messages, _, _ = anthropic_to_messages({"messages": [{"role": "user", "content": [
