@@ -83,10 +83,11 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
   /** Its change is dealt with, and so are its words, unless it goes on. */
   const taken = () => { setBefore(null); if (!asked?.running) forget() }
   const showTry = (of: ToolDraft, args: Record<string, unknown>, got: Tried) => { setValues(valuesOf(args)); setMissing({}); setNotTried(""); setShown({ got, of: of.code, as: running(of), args }) }
+  const onPage = edited ?? saved, triedIt = shown?.as === running(onPage)          // worked out here: the compiler cannot read a `??` inside a choice's test
   useOpenPage({
     name: isNew ? "the editor of a new tool" : `the editor of the tool ${name}`,
     tool: {
-      draft: edited ?? saved, saved: gone ? null : base, system, waits: !!before, tried: shown?.as === running(edited ?? saved) ? { ...shown.got, args: shown.args } : null, showTry, showSaved: takeSaved,
+      draft: edited ?? saved, saved: gone ? null : base, system, waits: !!before, tried: triedIt ? { ...shown!.got, args: shown!.args } : null, showTry, showSaved: takeSaved,
       // at once, so that the chat's next call finds it
       change: (to) => flushSync(() => { setBefore((b) => b ?? edited ?? saved); setEdited(to); setArriving(null); setDone(false); setFailed("") }),
       arriving: (json) => {
@@ -105,18 +106,21 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
     if (count) requestAnimationFrame(() => document.querySelector<HTMLElement>('#tool [aria-invalid="true"]')?.focus())
     if (busy || (before && !first) || count) return
     setBusy(true); setDone(false); setFailed("")
-    const of = draft, from = over ? tool ?? null : base
-    try {
-      const { tool: now } = (await api.tools.save(PREFIX + of.name.trim(), bodyOf(of, gone ? null : from))) as { tool: Tool }
-      toast(`Saved ${now.label || now.name}`)
-      takeSaved(of, now)
-    } catch (e) {
+    const of = draft, from = over ? tool ?? null : base, body = bodyOf(of, gone ? null : from)
+    // no `finally` and no choice inside `try`: the compiler reads neither, and would leave the whole editor uncompiled
+    const stored = (now: Tool) => { toast(`Saved ${now.label || now.name}`); takeSaved(of, now) }
+    const refused = (e: unknown) => {
       const other = e instanceof ApiError && e.status === 409 ? (e.data as { tool?: Tool | null } | null)?.tool : undefined
       if (other !== undefined && !isNew) put(name, other)
       else setFailed(other ? "There is a tool with this name already. Give yours another one." : errorText(e))
-    } finally {
-      setBusy(false)
     }
+    try {
+      const got = (await api.tools.save(PREFIX + of.name.trim(), body)) as { tool: Tool }
+      stored(got.tool)
+    } catch (e) {
+      refused(e)
+    }
+    setBusy(false)
   }
   const tryIt = async () => {
     const { args, errors } = argsOf(params, values), of = draft, ctl = new AbortController(), began = Date.now()
@@ -124,9 +128,11 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
     if (Object.keys(errors).length) return
     trying.current = ctl
     setSince(began); setNotTried("")
-    try { showTry(of, args, (await api.tools.try({ ...tryBody(of, gone ? null : base), args }, ctl.signal)) as Tried) }
-    catch (e) { setNotTried(ctl.signal.aborted ? `Stopped after ${((Date.now() - began) / 1000).toFixed(1)} s.` : `It could not be tried: ${errorText(e)}`) }
-    finally { setSince(null); requestAnimationFrame(() => document.getElementById("outcome")?.scrollIntoView({ block: "nearest" })) }
+    const body = { ...tryBody(of, gone ? null : base), args }
+    const lost = (e: unknown) => setNotTried(ctl.signal.aborted ? `Stopped after ${((Date.now() - began) / 1000).toFixed(1)} s.` : `It could not be tried: ${errorText(e)}`)
+    try { showTry(of, args, (await api.tools.try(body, ctl.signal)) as Tried) }
+    catch (e) { lost(e) }
+    setSince(null); requestAnimationFrame(() => document.getElementById("outcome")?.scrollIntoView({ block: "nearest" }))
   }
   const pick = (s: Start | null) => {
     forget(); setBefore(null); setPressed(false); setShown(null); setNotTried(""); setValues(s?.values ?? {})

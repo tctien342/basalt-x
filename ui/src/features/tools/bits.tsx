@@ -6,13 +6,17 @@ import { cn } from "cn"
 import { Badge, Status } from "@/components/ui/badge"
 import { Lines } from "@/features/script/Code"
 import { ago, duration, int } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { differences, type LastRun, type Tool, type ToolDraft } from "./domain"
 
 export const KindBadge = ({ kind }: { kind: Tool["kind"] }) => (kind === "builtin" ? null : <Badge title={kind === "system" ? "Runs commands on this machine" : "No network and no files"}>{kind === "system" ? "System" : "Sandbox"}</Badge>)
 export const took = (ms: number): string => (ms < 1000 ? `${int(ms)} ms` : duration(ms / 1000))
 export const Ended = ({ ok, children }: { ok: boolean; children?: ReactNode }) => <Status tone={ok ? "ok" : "err"} className={cn(!ok && "text-err")}>{ok ? "Worked" : "Failed"}{children}</Status>
 /** "Last run 5 min ago, 412 ms" */
-export const LastRunLine = ({ last, none }: { last?: LastRun | null; none: string }) => (last ? <>Last run {ago(last.at)}, {last.ok ? took(last.ms) : <span className="text-err">failed</span>}</> : <>{none}</>)
+export function LastRunLine({ last, none }: { last?: LastRun | null; none: string }) {
+  const now = useNow()
+  return last ? <>Last run {ago(last.at, now)}, {last.ok ? took(last.ms) : <span className="text-err">failed</span>}</> : <>{none}</>
+}
 
 export const Text = ({ label, children, tone }: { label: string; children: string; tone?: "err" }) => (
   <div>

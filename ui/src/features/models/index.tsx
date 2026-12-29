@@ -44,7 +44,9 @@ export default function ModelsPage() {
   const skills = usePoll("models-skills", async () => (await api.skills.list()) as unknown as SkillsData, { intervalMs: 10_000 })
   // undefined while it is read, null on a server without them
   const tools = useTools(), catalog = isMissing(tools.error) ? null : tools.data && (tools.data.available ? tools.data.tools : null)
-  const refresh = () => { tools.refresh(); aliases.refresh(); adapters.refresh(); skills.refresh(); auto.refresh() }
+  // of the functions, not the feeds: they stay the same, so a reading of one feed does not hand every row a new callback
+  const { refresh: readTools } = tools, { refresh: readAliases } = aliases, { refresh: readAdapters } = adapters, { refresh: readSkills } = skills, { refresh: readAuto } = auto
+  const refresh = () => { readTools(); readAliases(); readAdapters(); readSkills(); readAuto() }
 
   if (section === "knowledge" && name) return <SourcePage key={name} id={name} />
   if (section === "training" && name) return <TrainingRoute name={name} />

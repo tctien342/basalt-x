@@ -66,7 +66,7 @@ test("no verdict without proof, and a refusal is said", async () => {
 })
 
 test("a quick test shows both together alone and says what it stands on", async () => {
-  server.now = state({ results: { fast: result({ quick: true, original_at: Date.now() / 1000 - 7200, paths: { alias: path({ tokens: 120 }) } }) } })
+  server.now = state({ results: { fast: result({ quick: true, original_at: Date.now() / 1000 - 7500, paths: { alias: path({ tokens: 120 }) } }) } })
   render(<Closeness name="fast" defaults={{ missed_q2: "all" }} />)
   fireEvent.click(await screen.findByRole("button", { name: "Quick test" }))
   expect(server.start).toHaveBeenCalledWith("fast", { missed_q2: "all" }, true)

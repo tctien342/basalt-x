@@ -2,16 +2,16 @@ import { describe, expect, it } from "bun:test"
 
 import type { SlotRow } from "@/api/types"
 import { roomOf, type Adapter } from "../domain"
-import { layersOf, useOf } from "../use"
+import { layersOf, usageOf } from "../use"
 
 describe("an alias in the list", () => {
   it("names the slots that answer for it and how often it was asked for", () => {
     const slots = [{ is_processing: true, model: "a", state: "decoding", tok_s: 70 }, { is_processing: false, model: "a" }, { is_processing: true, model: "b" }, { is_processing: true, model: "a", state: "prefill", tok_s: 9 }] as unknown as SlotRow[]
-    expect(useOf("a", slots, [{ model: "a", time: 5 }, { model: "b", time: 9 }, { model: "a", time: 7 }])).toEqual({
+    expect(usageOf("a", slots, [{ model: "a", time: 5 }, { model: "b", time: 9 }, { model: "a", time: 7 }])).toEqual({
       slots: [{ at: 0, reading: false, rate: 70 }, { at: 3, reading: true, rate: null }], asked: 2, of: 3, last: 7,
     })
-    expect(useOf("a", [], [{ model: "a", time: 9, path: null }, { model: "a", time: 5, path: "/v1/messages" }])).toEqual({ slots: [], asked: 1, of: 1, last: 5 })
-    expect(useOf("c", undefined, undefined)).toEqual({ slots: [], asked: 0, of: 0, last: null })
+    expect(usageOf("a", [], [{ model: "a", time: 9, path: null }, { model: "a", time: 5, path: "/v1/messages" }])).toEqual({ slots: [], asked: 1, of: 1, last: 5 })
+    expect(usageOf("c", undefined, undefined)).toEqual({ slots: [], asked: 0, of: 0, last: null })
   })
   it("is built from the model up, an adapter as thick as it is strong", () => {
     const layers = layersOf({ adapters: ["x", "y"], instructions: "Be short.", skills: ["s", { id: "t" }] }, (id) => (id === "x" ? 1 : 9))

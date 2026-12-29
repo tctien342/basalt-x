@@ -13,6 +13,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { ago, int } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { countsOf, hasRun, isActive, listProgress, outside, setName, speedText, timeLeft, when, type Found, type JobDetail, type Version } from "./domain"
 import { ReportView } from "./Versions"
 
@@ -40,7 +41,7 @@ export function ListRun({ job }: { job: JobDetail }) {
 }
 
 export function ListVersion({ job, version, refresh }: { job: JobDetail; version: Version; refresh(): void }) {
-  const v = version.v, found = version.found, used = job.list?.v === v ? job.list : null, made = when(version.created), counts = countsOf(found)
+  const v = version.v, found = version.found, used = job.list?.v === v ? job.list : null, made = when(version.created), counts = countsOf(found), now = useNow()
   const [picked, setPicked] = useState<number | null>(null), count = picked ?? used?.count ?? found?.proposed ?? counts[0]
   const [asking, setAsking] = useState<"use" | "remove" | "delete" | null>(null), [busy, setBusy] = useState(false)
   if (!found) return <p className="text-sm text-fg-3">Its table could not be read.</p>
@@ -60,7 +61,7 @@ export function ListVersion({ job, version, refresh }: { job: JobDetail; version
       <div>
         <p className="font-medium text-pretty">{found.proposed ? `Proposed: ${found.proposed} of ${int(found.n_expert ?? 512)} experts in each layer.` : "No list of these sizes stays close enough to the full model, so none is proposed."}</p>
         {found.why ? <p className="mt-1 text-sm text-pretty text-fg-2 [overflow-wrap:anywhere]">{found.why}</p> : null}
-        <p className="num mt-1 text-sm text-fg-3">Version {v}{made ? `, made ${ago(made)}` : ""}</p>
+        <p className="num mt-1 text-sm text-fg-3">Version {v}{made ? `, made ${ago(made, now)}` : ""}</p>
       </div>
       <FoundTable found={found} proposed={found.proposed} />
       <div className="flex flex-col gap-3 border-t border-line pt-4">

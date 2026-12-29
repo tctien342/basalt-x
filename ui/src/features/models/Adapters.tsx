@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from "react"
+import { Fragment, useMemo, useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router"
 import { IconAdjustmentsHorizontal, IconBinary, IconCheck, IconDots, IconDownload, IconExternalLink, IconLayersLinked, IconPencil, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -18,6 +18,7 @@ import {
   addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, MAX_ABOUT, newAliasWith, NO_ADD, operationTitle, roomOf, seatsLine, shortRev, showOperation, tableBytes,
   targetsSummary, undescribed, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
+import { useNow } from "@/lib/useNow"
 import { Clamp, useMarkLive } from "./bits"
 import { Strength } from "./Strength"
 import { BITS_SENTENCE, BitsChoice, TableBits } from "./TableBits"
@@ -28,22 +29,26 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
   const [mode, setMode] = useState<"used" | "all">("used"), [update, setUpdate] = useState<Adapter | null>(null), [dismissed, setDismissed] = useState<number | null>(null)
   const [weigh, setWeigh] = useState<Adapter | null>(null), [drop, setDrop] = useState<Adapter | null>(null)
   const live = useMarkLive(aliases?.aliases, data.adapters, onChange)
+  // the hooks stand before the rows are made: the compiler keeps nothing that a hook call stands in the middle of
+  // the names as one text: the set, and with it every plate, is only made again when another model is at work, not with each reading
+  const { frame } = useEngine(), now = useNow(), atWork = (frame?.slots ?? []).flatMap((s) => (s.is_processing && s.model ? [s.model] : [])).join("\n")
+  const working = useMemo(() => new Set(atWork.split("\n")), [atWork])
   const [word, setWord] = useState<string | null>(null), worded = data.adapters.find((a) => a.id === word)
   const writing = data.describing ?? null, blank = writing ? undescribed(data.adapters) : []
   // by id: the dialog follows the readings while the engine converts
   const [sizing, setSizing] = useState<string | null>(null), sized = data.adapters.find((a) => a.id === sizing)
   const seats = seatsLine(data.seats)
   const busy = isRunning(data.operation), used = data.adapters.filter(inUse), rows = mode === "all" ? data.adapters : used
-  const { frame } = useEngine(), working = new Set((frame?.slots ?? []).flatMap((s) => (s.is_processing && s.model ? [s.model] : [])))
   const room = data.engine_up ? roomOf(data.adapters, aliases?.arena) : null
   // one scale for all plates, so that a longer bar is a larger adapter
   const top = Math.max(1, ...rows.map((a) => { const z = bitsSizes(a); return z ? Math.max(z[16], z[8]) : tableBytes(a) ?? 0 }))
   const updates = data.adapters.filter(hasUpdate).length, checked = data.checked_at ? Date.parse(data.checked_at) / 1000 : null
 
   const act = async (a: Adapter, verb: "load" | "unload") => {
+    const done = verb === "load" ? `Loaded ${a.id}` : `Unloaded ${a.id}`
     try {
       await api.lora.adapter(a.id, verb)
-      toast(verb === "load" ? `Loaded ${a.id}` : `Unloaded ${a.id}`)
+      toast(done)
       onChange()
     } catch (e) {
       toast(`Could not ${verb} ${a.id}: ${errorText(e)}`, { tone: "err" })
@@ -59,10 +64,10 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
   return (
     <div className="flex flex-col gap-4">
       {data.engine_up ? null : <ErrorNote>The engine is not up, so what is on the cards is unknown.</ErrorNote>}
-      {data.operation && data.operation.id !== dismissed && showOperation(data.operation) ? <OperationStrip op={data.operation} onClose={() => setDismissed(data.operation!.id)} /> : null}
+      {data.operation && data.operation.id !== dismissed && showOperation(data.operation, now * 1000) ? <OperationStrip op={data.operation} onClose={() => setDismissed(data.operation!.id)} /> : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Segmented<"used" | "all"> label="Which adapters" value={mode} onChange={setMode} options={[{ value: "used", label: "In use", count: used.length }, { value: "all", label: "All", count: data.adapters.length }]} />
-        <p className="text-sm text-fg-3">{[seats, updates ? `${updates} ${updates === 1 ? "update" : "updates"} available` : "", checked ? `checked ${ago(checked)}` : "never checked for updates"].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())}</p>
+        <p className="text-sm text-fg-3">{[seats, updates ? `${updates} ${updates === 1 ? "update" : "updates"} available` : "", checked ? `checked ${ago(checked, now)}` : "never checked for updates"].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())}</p>
         {blank.length || writing?.length ? (
           <Button size="sm" className="ml-auto" disabled={!!writing?.length} onClick={() => void describe()}>
             {writing?.length ? `Writing ${writing.length} ${writing.length === 1 ? "description" : "descriptions"}…` : `Describe ${blank.length} ${blank.length === 1 ? "adapter" : "adapters"}`}
@@ -171,7 +176,7 @@ function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; 
 function Plate({ a, busy, base, hidden, top, atWork, writing, failed, onWords, onStatus, onUpdate, onStrength, onBits, onRemove, onAct }: {
   a: Adapter; busy: boolean; base: string | null | undefined; hidden: boolean; top: number; atWork: boolean; writing: boolean; failed: string | undefined; onWords(): void; onStatus(status: "testing" | "live"): void; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
 }) {
-  const state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = familyStem(base)
+  const now = useNow(), state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = familyStem(base)
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
   const navigate = useNavigate()
   const items: (MenuItem | null)[] = [
@@ -206,7 +211,7 @@ function Plate({ a, busy, base, hidden, top, atWork, writing, failed, onWords, o
         <div className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
           <Sizes a={a} top={top} onBits={onBits} />
           <div className="min-w-0 text-sm">
-            <p className="mb-1.5 text-fg-3">{a.aliases.length ? `In ${a.aliases.length} ${a.aliases.length === 1 ? "alias" : "aliases"}` : "No alias"}{a.engine.last_used && !(atWork && loaded) ? <span className="num">, last used {ago(a.engine.last_used)}</span> : null}</p>
+            <p className="mb-1.5 text-fg-3">{a.aliases.length ? `In ${a.aliases.length} ${a.aliases.length === 1 ? "alias" : "aliases"}` : "No alias"}{a.engine.last_used && !(atWork && loaded) ? <span className="num">, last used {ago(a.engine.last_used, now)}</span> : null}</p>
             {a.aliases.length ? <p className="flex flex-wrap gap-1">{a.aliases.map((name) => (
               <Link key={name} to={`/models/aliases/${encodeURIComponent(name)}`} title={name} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{stem && name.startsWith(stem) ? name.slice(stem.length) : name}</Link>
             ))}</p> : inUse(a) ? <Link to={newAliasWith(a.id)} className="rounded-sm underline underline-offset-3">Make an alias with it</Link> : null}

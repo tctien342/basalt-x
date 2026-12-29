@@ -7,6 +7,7 @@ import { Badge, type Tone } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ago, int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
+import { useNow } from "@/lib/useNow"
 import { SideBySide } from "./SideBySide"
 import { errorText, keepBounds, type Defaults } from "./domain"
 
@@ -114,7 +115,7 @@ function Changes({ of, running }: { of: Examples; running?: boolean }) {
 
 /** How far an alias's speed settings move the model from the full one, measured on the server: the form's settings, saved or not. Nothing on a server without the test. */
 export function Closeness({ name, defaults, disabled }: { /** The saved alias; "" for a new one. */ name: string; defaults: Defaults; /** Why it cannot run now. */ disabled?: string }) {
-  const busy = useRef(false), [trying, setTrying] = useState(false), [refused, setRefused] = useState<string | null>(null)
+  const now = useNow(), busy = useRef(false), [trying, setTrying] = useState(false), [refused, setRefused] = useState<string | null>(null)
   const feed = usePoll("alias-check", async () => {
     const got = (await api.aliasCheck.state()) as CheckState
     busy.current = got.running !== null
@@ -164,7 +165,7 @@ export function Closeness({ name, defaults, disabled }: { /** The saved alias; "
         <Table paths={result.paths} quick={result.quick} />
         {alias.examples ? <Changes of={alias.examples} /> : null}
         <p className="num text-sm text-pretty text-fg-3">
-          {int(alias.tokens)} tokens of {alias.texts} texts, {ago(result.at)}, in {int(result.seconds)} s. Noise is the full model against itself{result.quick && result.original_at ? `, measured ${ago(result.original_at)}` : " in the same run"}. The divergence is a lower bound: the likeliest tokens of each place, {pct(alias.covered)} of the probability, are compared one by one and all others as one. At the worst single token it is {alias.worst.toFixed(2)}.
+          {int(alias.tokens)} tokens of {alias.texts} texts, {ago(result.at, now)}, in {int(result.seconds)} s. Noise is the full model against itself{result.quick && result.original_at ? `, measured ${ago(result.original_at, now)}` : " in the same run"}. The divergence is a lower bound: the likeliest tokens of each place, {pct(alias.covered)} of the probability, are compared one by one and all others as one. At the worst single token it is {alias.worst.toFixed(2)}.
           {result.upper ? " Drafted tokens only was measured as All tokens, so the real distance is smaller." : ""}
           {keepBounds(String(result.settings.expert_mode)) ? " The moving list stayed at its first size; in a long reply it can grow." : ""}
           {alias.copies ? ` 2-bit copies used: ${int(alias.copies.read_used)} while reading, ${int(alias.copies.used)} while writing.` : ""}
