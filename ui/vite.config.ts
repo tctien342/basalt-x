@@ -1,7 +1,8 @@
 import path from "node:path"
 
 import tailwindcss from "@tailwindcss/vite"
-import react from "@vitejs/plugin-react"
+import babel from "@rolldown/plugin-babel"
+import react, { reactCompilerPreset } from "@vitejs/plugin-react"
 import { defineConfig, type ProxyOptions } from "vite"
 
 // Dev server: the engine at UI_ENGINE (default: the live one) answers everything that is not a source file. Reads and
@@ -29,7 +30,7 @@ const proxy: ProxyOptions = {
 // Build: flat files with hashed names under /web/, because the bridge serves only flat names there (serve/handler.py)
 // and fonts from /fonts/. The app is one page with hash routes, so no server route is needed.
 export default defineConfig(({ command }) => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss()],
   base: command === "build" ? "/web/" : "/",
   build: { assetsDir: "", assetsInlineLimit: 0 },
   // public files get the /web/ base too, but the bridge has the fonts at /fonts/
