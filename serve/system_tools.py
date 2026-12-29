@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve import file_store, image_view, magic_call, mini_batch, scratch, thinking_modes, tool_env, workspace
+from serve import file_store, image_view, magic_call, mini_batch, private_calls, scratch, thinking_modes, tool_env, workspace
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
 from serve.sandbox import USER as JAILED
@@ -230,6 +230,7 @@ class Tools:
         self.knowledge = None                                 # serve/knowledge/center.py, likewise
         self.sees = lambda: False                             # whether the model takes pictures
         self.scripts = magic_call.Runs(path.removesuffix(".tools.sqlite") + ".scripts.sqlite" if path else None)
+        self.calls = magic_call.Runs(path.removesuffix(".tools.sqlite") + ".calls.sqlite" if path else None, most=private_calls.KEPT)
         self.jails: dict[tuple, object] = {}          # (the server's jail, memory, cpus) -> it with these limits
         if path and os.path.exists(path):
             try:

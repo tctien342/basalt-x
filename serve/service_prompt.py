@@ -14,7 +14,7 @@ from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import magic_call, mini_batch, thinking_modes, thinking_pick, thinking_templates, tool_prompt, workspace
+from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_prompt, workspace
 from serve import skills as skills_mod
 from serve.frontend import (EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
@@ -1016,6 +1016,7 @@ class ServicePrompt:
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
+        messages = private_calls.restored(messages, self.system_tools.calls, bool(batch))
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
                                    max_thinking=max_thinking, report=prepared)

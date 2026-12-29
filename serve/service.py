@@ -12,7 +12,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, magic_call, mini_batch, scratch, thinking_templates, workspace
+from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, thinking_templates, workspace
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -922,7 +922,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if live is not None:
                                 live.state = "answering" if final else "thinking"
                             if thinking and (rows := mini_batch.shown(results)):      # a client that asked for no thinking is shown none
-                                yield "event", Event("reasoning", mini_batch.notice(rows, left, most_calls))
+                                record = mini_batch.notice(rows, left, most_calls)
+                                if batches <= most_calls:
+                                    record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results)
+                                yield "event", Event("reasoning", record)
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0

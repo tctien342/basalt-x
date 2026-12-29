@@ -6,6 +6,7 @@ never reach the client, which sees a reasoning notice instead; client calls pass
 """
 from __future__ import annotations
 
+import re
 import contextlib
 import http.client
 import io
@@ -30,6 +31,8 @@ from serve.service import Service
 from serve.util.text import ByteTokenizer
 
 WIDTHS = (1, 2, 3, 7, 100_000)
+
+IDS = re.compile(r" · [0-9a-f]{12}(?=\s*\n)")          # of a kept call (serve/private_calls.py)
 
 
 class Tok(ByteTokenizer):
@@ -604,6 +607,7 @@ class PythonItems(unittest.TestCase):
         self.assertIn('[{"id":"p","stdout":"391\\n","exit":0,"ms":420}]', suffix)
         self.assertNotIn("print(17*23)", suffix)                      # the model's own code is not echoed back
         reasoning = joined(evs, "reasoning")
+        reasoning = IDS.sub("", reasoning)
         self.assertIn("**🐍 Python** · ok · 0.42 s · 15/16 left\n```python\nprint(17*23)\n```\n```text\n391\n```", reasoning)
         self.assertNotIn(mini_batch.TOOL_NAME, reasoning)
         self.assertTrue(reasoning.endswith("Matches."))
@@ -646,7 +650,7 @@ class PythonItems(unittest.TestCase):
                             "budget: no helper calls left; write the final answer now"])
         self.assertEqual(text.count("batch limit reached"), 1)           # the 9th result is the limit message alone
         reasoning = joined(evs, "reasoning")
-        self.assertEqual([x.rsplit(" · ", 1)[1] for x in reasoning.splitlines() if x.startswith("**🧮 Tools**")],
+        self.assertEqual([x.rsplit(" · ", 1)[1] for x in IDS.sub("", reasoning).splitlines() if x.startswith("**🧮 Tools**")],
                          [f"{n}/16 left" for n in range(15, -1, -1)] + ["0/16 left"])
 
     def test_the_count_restarts_with_every_reply(self):

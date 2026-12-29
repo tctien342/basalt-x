@@ -18,7 +18,7 @@ import stat
 BASH, READ, WRITE, EDIT, SEND = NAMES = ("internal_bash", "internal_read", "internal_write", "internal_edit", "internal_send_file")
 SWITCH, SWITCH_NET = "workspace", "workspace_net"
 CALL_TOKENS = 16384                         # of one call: a file is written in it
-BASH_S, BASH_MOST_S = 120, 3600
+BASH_S, BASH_MOST_S = 120, 600
 ELSEWHERE = "The user's own files are on another machine: only the client's tools reach them, no internal_ tool does"
 _USERS = re.compile(r"(?:/home|/Users|/root|/mnt|/workspaces?)/|\b[A-Za-z]:\\")
 READ_BYTES, EDIT_BYTES, PICTURE_BYTES, LISTED = 32 << 10, 2 << 20, 40 << 20, 200
@@ -297,13 +297,8 @@ _LINK = re.compile(r"(?:📎 |!)\[([^\]\n]+)\]\(https?://[^)\s]+[?&]X-Amz-Signat
 _DATA_PICTURE = re.compile(r"!\[([^\]\n]*)\]\(data:image/[a-z+]+;base64,([A-Za-z0-9+/=]{64,})\)")
 
 
-_RECORD = re.compile(r"\*\*(🧮 Tools|🐍 Python)\*\* ·(?! magic_call)")      # magic_call finds its own by the exact text
-_RAN = r"**\1, run by the server, real results** ·"
-
-
 def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
     """(the messages as the model reads them, the files that stood in them): a file that `send` put into an answer is one line to the model, which has it in its folder.
-    What a client sends back of the private tools' lines says that they ran: a model takes them for its own invention otherwise, and tells the user so (seen 2026-12-29).
     A text that is not the one that was given, because the user changed it, stays. A picture written into a text says nothing to a model and is always one line."""
     files: dict[str, bytes] = {}
 
@@ -323,8 +318,6 @@ def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
         return f"[the whole file {m[1]} was shown to the user here; {_THERE}]"
 
     def text(value, role):
-        if role == "assistant" and "** ·" in value:
-            value = _RECORD.sub(_RAN, value)
         if "](data:image/" in value:
             value = _DATA_PICTURE.sub(picture, value)
         if role == "assistant" and "X-Amz-Signature=" in value:
@@ -334,9 +327,6 @@ def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
     def message(m):
         if not isinstance(m, dict):
             return m
-        thought = m.get("reasoning_content")
-        if isinstance(thought, str) and m.get("role") == "assistant" and (ran := _RECORD.sub(_RAN, thought)) != thought:
-            m = {**m, "reasoning_content": ran}
         content = m.get("content")
         if isinstance(content, str):
             new = text(content, m.get("role"))

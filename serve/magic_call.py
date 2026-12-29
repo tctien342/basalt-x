@@ -148,8 +148,8 @@ class Around(NamedTuple):
 class Runs:
     """The scripts of the last days. A run: {"code", "at", "calls": [{"name", "args", "ok"?, "value"?}] in the order they were asked for, "row"?: its end, "shown"}."""
 
-    def __init__(self, path: str | None = None, clock=time.time):
-        self.path, self.clock, self.lock, self._memory = path, clock, threading.RLock(), None
+    def __init__(self, path: str | None = None, clock=time.time, most: int = KEPT_MAX):
+        self.path, self.clock, self.lock, self._memory, self.most = path, clock, threading.RLock(), None, most
 
     @contextlib.contextmanager
     def _db(self):
@@ -183,7 +183,7 @@ class Runs:
             run = {**run, "calls": [{"name": c["name"]} for c in run["calls"]]}
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO runs VALUES (?, ?, ?)", (run["id"], now, zlib.compress(json.dumps(run).encode(), 3)))
-            db.execute("DELETE FROM runs WHERE at < ? OR id IN (SELECT id FROM runs ORDER BY at DESC LIMIT -1 OFFSET ?)", (now - KEPT_S, KEPT_MAX))
+            db.execute("DELETE FROM runs WHERE at < ? OR id IN (SELECT id FROM runs ORDER BY at DESC LIMIT -1 OFFSET ?)", (now - KEPT_S, self.most))
 
 
 def _once(box, run: dict) -> dict:
