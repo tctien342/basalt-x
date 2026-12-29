@@ -165,6 +165,14 @@ export interface Api {
     search(query: { q: string; limit?: number }): Promise<unknown>
     update(id: string, body: Record<string, unknown>): Promise<unknown>
     remove(id: string): Promise<unknown>
+    /** A new skill of one's own, with all its files. */
+    make(body: Record<string, unknown>): Promise<unknown>
+    /** All of it, with the `rev` it was made from; 409 with {skill} when that is not the newest. */
+    save(id: string, body: Record<string, unknown>): Promise<unknown>
+    copy(id: string): Promise<unknown>
+    /** One command with the files as they are sent; nothing is saved, and an abort ends the run too. */
+    try(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
+    tokens(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
   }
 
   control: {
@@ -557,6 +565,11 @@ export function createApi(options: ApiClientOptions = {}): Api {
       search: (query) => get(url.skills.search(query)),
       update: (id, body) => post(url.skills.update(id), body),
       remove: (id) => post(url.skills.remove(id)),
+      make: (body) => post(url.skills.make(), body),
+      save: (id, body) => post(url.skills.save(id), body),
+      copy: (id) => post(url.skills.copy(id)),
+      try: (body, signal) => request(url.skills.try(), { method: "POST", body, signal }),
+      tokens: (body, signal) => request(url.skills.tokens(), { method: "POST", body, signal }),
     },
 
     control: {

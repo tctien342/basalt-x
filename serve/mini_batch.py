@@ -133,6 +133,7 @@ def _tool(python: bool, notes: bool = False, skills: bool = False, search: bool 
 NOTE_TOOLS = ("internal_take_notes", "internal_get_note", "internal_get_note_status", "internal_find_project")
 SEARCH_TOOL = "internal_search_notes"
 SKILL_TOOLS = ("internal_load_skill", "internal_read_skill_file")
+RUN_SKILL = "internal_run_skill"                     # serve/skill_run.py, through serve/system_tools.py: there for an alias with a skill that can run
 CTX_MILESTONES = (30, 45, 65, 80, 90)   # percent of the request's context at which the thinking gets a [context: ...] line
 _TOOLS = {on: _tool(*on) for on in itertools.product((False, True), repeat=4)}      # by python, notes, skills, search
 TOOL, TOOL_PYTHON = _TOOLS[False, False, False, False], _TOOLS[True, False, False, False]

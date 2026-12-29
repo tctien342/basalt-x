@@ -109,7 +109,14 @@ export interface Skill {
   id: string
   name?: string
   description?: string
-  source?: { commit?: string; url?: string }
+  /** `own`: made or copied here, so it can be changed. */
+  source?: { commit?: string; url?: string; own?: boolean }
+  /** Own skills: the version, where the scripts run and their limits (null: none). */
+  rev?: number
+  run?: "none" | "sandbox" | "system"
+  timeout_s?: number | null
+  memory_mib?: number | null
+  cpus?: number | null
   files?: { path: string; size: number }[]
   pack?: string
   bytes?: number
@@ -120,7 +127,8 @@ export interface Skill {
   update?: { available?: boolean; checked_at?: string | null; error?: string | null; limit?: Limit }
   users?: string[]
 }
-export interface SkillsData { skills: Skill[] }
+/** `kinds`: why a way of running cannot be used here, null when it can; `user`: whom "system" runs as. */
+export interface SkillsData { skills: Skill[]; kinds?: { sandbox: string | null; system: string | null }; user?: string }
 
 /* ---- the alias list ---- */
 

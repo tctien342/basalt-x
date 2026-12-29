@@ -96,6 +96,11 @@ export const url = {
     search: (query: { q: string; limit?: number }) => withQuery("/v1/skills/search", { q: query.q, limit: query.limit }),
     update: (id: string) => `/v1/skills/${encodeURIComponent(id)}/update`,
     remove: (id: string) => `/v1/skills/${encodeURIComponent(id)}/delete`,
+    make: () => "/v1/skills/own",
+    save: (id: string) => `/v1/skills/${encodeURIComponent(id)}/save`,
+    copy: (id: string) => `/v1/skills/${encodeURIComponent(id)}/copy`,
+    try: () => "/v1/skills/try",
+    tokens: () => "/v1/skills/tokens",
   },
 
   control: {

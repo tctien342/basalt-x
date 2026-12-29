@@ -160,7 +160,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             skill_lib = self._skills_library()
             attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
             if skill_lib is not None and attached:
-                mini_skills = skill_lib.session(attached)
+                mini_skills = skill_lib.session(attached, self.alias_skill_runs())
+        if mini_tools is not None:
+            mini_tools.skills = mini_skills
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
             parser.mini_items = (*(t for t in mini_batch.CORE_TOOLS if mini_tools is None or t not in mini_tools.off),

@@ -1,7 +1,7 @@
 # Models page
 
 Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?from=` starts a copy, `?adapter=` one with that adapter in it: `newAliasWith` in `domain.ts` makes the link), `/models/adapters`,
-`/models/skills`.
+`/models/skills`, `/models/skills/:id` (the Skill studio for an own skill, or `new`).
 
 - `index.tsx`: the page, its three views and the polls (aliases and skills 10 s, adapters 5 s, 1 s during an operation).
 - `domain.ts`: types and rules without React (grouping, the alias form, server message sections, adapter states, add form).
@@ -16,6 +16,8 @@ An adapter is switched between Testing and Live in the list, and its description
 An adapter's default strength is saved without asking, with Undo; an alias stores a weight only where it differs from it.
 Switching an adapter's table bits is an operation of the engine (the old file serves until the new one passed), so it is chosen in a dialog that shows its progress; the list tags an 8-bit one.
 The server's rules are in `serve/engine/lora_library.py` and `serve/skills.py`.
+
+`SkillStudio.tsx` (rules in `skillDraft.ts`, without React): an own skill's name, description, files (SKILL.md is `body`, edited as text with a preview; other files in the Tools page's code editor), where its commands run, the limits, "Try a command" with the files as they are on the page (`/v1/skills/try`, nothing saved, Stop aborts the run), its tokens, and the aliases that have it (a switch each, saved at once). A new one starts from a small working template. Save sends the whole skill with its `rev`; a 409 offers to take the newer one or to save over it. After "Create" the same studio stays (`state.kept` keeps the route's key). Fetched skills are read in a sheet and can be copied to an own one.
 
 "Uses the notes" (on unless turned off) decides whether an alias gets the notes block, the followed preferences and the note tools.
 "Notes of its own" (`note_space`) names a store that only the aliases with that name use; shown when the server knows the field.

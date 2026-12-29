@@ -813,6 +813,13 @@ class ServicePrompt:
         meta = self._alias_meta()
         return bool(skills_mod.normalize_attached(meta.get("skills"))) and self._skills_library() is not None and self.system_tools.has("skills", meta)
 
+    def alias_skill_runs(self) -> list[dict]:
+        """The alias's attached skills whose scripts can be run here: the owner's own, set to run, where that kind can run."""
+        lib = self._skills_library()
+        if lib is None:
+            return []
+        return lib.runnable(self._alias_meta().get("skills"), lambda kind: self.system_tools.why_not(kind, self.mini_sandbox) is None)
+
     def uses_notes(self) -> bool:
         """Whether this request's alias uses the saved notes: its switch and the tool's, on unless the owner turned one off."""
         return self.system_tools.has("notes", self._alias_meta()) and self.note_store() is not None
@@ -831,6 +838,8 @@ class ServicePrompt:
             chosen = chosen._replace(own=({"name": thinking_modes.TOOL, "levels": modes.levels, "start": modes.start}, *chosen.own))
         notes, skills = self.uses_notes(), self.alias_skills_requested()
         got = {"mini_python": python and "internal_python" not in chosen.off, "mini_notes": notes, "mini_search": notes and self.notes_searched(), "mini_tools": chosen}
+        if skills and (runs := self.alias_skill_runs()):
+            chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, {"name": mini_batch.RUN_SKILL, "skills": [e["name"] for e in runs]}))
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
 
@@ -867,7 +876,8 @@ class ServicePrompt:
         if (isinstance(instructions, str) and instructions.strip()) or attached:
             if lib is not None:
                 try:
-                    block = lib.prompt_block(instructions if isinstance(instructions, str) else "", attached, catalogue)
+                    block = lib.prompt_block(instructions if isinstance(instructions, str) else "", attached, catalogue,
+                                             self.alias_skill_runs() if catalogue and attached else ())
                 except Exception as exc:            # noqa: BLE001 - never fails a request
                     print(f"[server] alias: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
                     block = ""
