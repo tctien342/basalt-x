@@ -593,6 +593,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         stage_cells_ = pages * s.page_size;
     }
     m.T = (int64_t) T;
+    m.stream_from = stream_all_min();
     return ok;
 }
 

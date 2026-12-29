@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
         qs.kv_int8 = true;
         qs.n_pages = 1024;
         ss.qsa_states = &qs;
-        for (int64_t stream_min : {int64_t{1024}, int64_t{6144}}) {
+        for (int64_t stream_min : {int64_t{1024}, int64_t{6144}, int64_t{16385}}) {   // (16385: a read laid out routed-only)
             Prefill::set_stream_all_min(stream_min);
             for (int ring : {9, 40, 256, 384}) {
                 Prefill::set_ring_depth(ring);

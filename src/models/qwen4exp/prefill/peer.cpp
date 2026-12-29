@@ -51,6 +51,11 @@ void Prefill::set_ring_remote(const int32_t* res, const core::ExpertCache* cache
 }
 
 void Prefill::set_peer_share(bool on) { impl_->peer_share = on; }
+int64_t Prefill::peer_chunk_max() const {
+    const Impl& m = *impl_;
+    return m.pp && m.peer_share && m.link_cost > 0 && !decision_moe_ && !adapted_experts() ? m.pp->T_max : 0;
+}
+int64_t Prefill::streams_from() const { return impl_->stream_from; }
 int64_t Prefill::peer_split_defer_max() const {
     return impl_->pp ? std::min<int64_t>(impl_->pp->T_max, kPeerSplitDeferMax) : 0;
 }
@@ -87,10 +92,10 @@ static PeerShare::Dims share_dims(const core::ModelGeometry& g, int64_t Tp, int6
     return d;
 }
 
-// Every routed-only chunk below `kStreamAllMinPeer` can send a balanced share of peer-resident experts; capping
-// per-launch rows at `kPeerLaunchRowsMax` bounds peer scratch memory across all routed-only chunk sizes.
-static int64_t peer_tokens(int64_t chunk) {
-    return std::min<int64_t>(chunk, Prefill::kStreamAllMinPeer - 1);
+// Every routed-only chunk can send a balanced share of peer-resident experts: those below `kStreamAllMinPeer`, and with
+// `streams` up to `kPeerChunkMax`; capping per-launch rows at `kPeerLaunchRowsMax` bounds peer scratch memory across them.
+static int64_t peer_tokens(int64_t chunk, bool streams) {
+    return std::min<int64_t>(chunk, streams ? kPeerChunkMax : Prefill::kStreamAllMinPeer - 1);
 }
 
 static int64_t peer_launch_rows(int64_t Tp) {
@@ -100,7 +105,7 @@ static int64_t peer_launch_rows(int64_t Tp) {
 // `streams` (--prefill-link-cost): the peer's link takes part of the misses, with a second group buffer.
 Prefill::PeerMemory Prefill::peer_memory(const core::ModelGeometry& g, int64_t chunk, bool streams) {
     if (!mmq_plan().any || chunk <= 0) return {};
-    const int64_t Tp = peer_tokens(chunk);
+    const int64_t Tp = peer_tokens(chunk, streams);
     const auto dims = share_dims(g, Tp, peer_launch_rows(Tp), mmq_plan(), streams);
     const uint64_t host = PeerShare::host_bytes(dims);
     const uint64_t mappings = core::pin_mapping_bytes(host);
@@ -122,7 +127,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err, PeerOptions op
 
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = peer;
-    pp->T_max = peer_tokens(m.T_max);
+    pp->T_max = peer_tokens(m.T_max, streams);
     pp->G = peer_launch_rows(pp->T_max);
     pp->cap_rows = pp->T_max * K;
     pp->dev = peer->device();

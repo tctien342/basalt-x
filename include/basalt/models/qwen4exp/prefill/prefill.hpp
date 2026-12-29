@@ -340,6 +340,11 @@ public:
     /// Off: the peer card's share (set_peer) is skipped, every expert of a chunk stays on this card - while the peer
     /// card runs a stage of the same prompt.
     void set_peer_share(bool on);
+    /// The longest chunk the peer card takes a share of with --prefill-link-cost, whatever stream_all_min() says (serve lays
+    /// a read out with it); 0: none now.
+    int64_t peer_chunk_max() const;
+    /// The chunk size from which the current layout's chunks stream every expert (stream_all_min() when it was laid out).
+    int64_t streams_from() const;
     /// The adapter the next runs' tokens are read with (an index into the geometry's bank), -1: the base model.
     void set_adapter(int adapter) { adapter_ = adapter; }
     bool adapted_experts() const;

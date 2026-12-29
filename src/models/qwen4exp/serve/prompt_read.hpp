@@ -47,6 +47,9 @@ private:
     bool refill(std::string& e);
     bool read_part(int64_t a0, int64_t b0, std::string& e);
     bool lend(int64_t tokens, std::string& e, int64_t chunk = 0, int64_t head = 0, int64_t end = 0);   ///< end: the read's last position + 1
+    /// The longest chunk a read of the main card alone brings only the routed experts for, the second card and both links beside
+    /// it (--prefill-link-cost); 0: none (no such card, or it is lent; a layer split; a loop; a read beside the windows).
+    int64_t routed_chunk_max() const;
     SplitPlan split_plan(int64_t a0, int64_t b0, const char* no_split);
     bool read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool& ran, std::string& e);
     int64_t loop_chunk(int64_t tokens) const;

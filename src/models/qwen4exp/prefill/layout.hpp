@@ -70,12 +70,15 @@ constexpr int64_t kPeerSlowRows = 2559;
 // With a second card and the link cost, a read of stream_all_min() to kTwoChunksMax tokens is cut in two routed-only chunks
 // (the CPU, both links and both cards share their experts) instead of one that streams every expert over one link.
 constexpr int64_t kTwoChunksMax = 12286;   // two of the longest routed-only chunks
+// The longest chunk the peer card's buffers hold with --prefill-link-cost: a read that serve lays out for it stays routed-only
+// up to here (serve/prompt_read.cpp, routed_chunk_max).  A longer read is cut in chunks below it, or read across the cards.
+constexpr int64_t kPeerChunkMax = 16384;
 // An NVFP4 pack on a peer without FP4 tensor cores (sm_89): the peer computes its experts with MMQ's integer
 // per-16-scale dot, and past this size its share binds the chunk.  On an RTX 5090 with an RTX 4080 peer the share is
 // x1.26 at 256 tokens, x1.13 at 512, x1.00 at 768 and x0.85 at 1,000 against the main card alone.
 constexpr int64_t kPeerNoFp4Rows = 767;
 // Launch row cap for PeerShare's intermediate buffers on the peer card: capping per-launch rows bounds peer scratch
-// VRAM even when T_max spans all routed-only chunk sizes up to kStreamAllMinPeer - 1.
+// VRAM even when T_max spans all routed-only chunk sizes.
 constexpr int64_t kPeerLaunchRowsMax = 1024;
 // Longest chunk size for which prompt-split defers to CUDA0 + PeerShare instead of splitting layers across cards
 // (kept below kSplitMinChunk so layer-split prompt pipelining is unchanged).

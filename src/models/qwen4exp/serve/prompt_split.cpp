@@ -9,6 +9,10 @@
 
 namespace basalt::models::qwen4exp::serve {
 
+// The longest read left to the main card with routed-only chunks: two chunks of 11K took 13 and 20 % less time than the split
+// (Flash-Next, two PCIe 3.0 x8 cards), 36K and 38K tokens were no faster.
+constexpr int64_t kRoutedReadMax = 23552;
+
 PromptRead::SplitPlan PromptRead::split_plan(int64_t a0, int64_t b0, const char* no_split) {
     SplitPlan plan;
     if (!rt_.split_ready) return plan;   // (the start line said why)
@@ -26,6 +30,10 @@ PromptRead::SplitPlan PromptRead::split_plan(int64_t a0, int64_t b0, const char*
     const engine_local::SplitPart pr = rt_.split_part(a0, b0, last);
     if (!pr.why.empty()) decline(pr.why);
     if (pr.chunk <= 0) return plan;   // (no reason: the part is one chunk, not longer than one)
+    if (b0 - a0 <= kRoutedReadMax && pr.chunk <= routed_chunk_max()) {
+        decline("chunks of " + std::to_string(pr.chunk) + " tokens: both cards share their routed experts");
+        return plan;
+    }
     if (pr.chunk > rt_.split_chunk_max) {
         decline("chunks of " + std::to_string(pr.chunk) + " tokens, above the stages' " +
                 std::to_string(rt_.split_chunk_max));
