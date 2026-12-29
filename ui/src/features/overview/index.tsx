@@ -27,6 +27,7 @@ import { Explain } from "./explain"
 import { FirstRequest, neverAsked } from "./first"
 import { FloatLog } from "./float-log"
 import { SlotExperts } from "./slot-experts"
+import { ToolTiles } from "./tool-tiles"
 import { cardName, last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
 import { StageLine, StatusPanel } from "./stage-status"
 import { RamHeat, Slow } from "./throttle"
@@ -147,7 +148,8 @@ function Slots({ frame, narrow, rest }: { frame: Frame; narrow?: boolean; rest?:
         {slots.map((s, i) => {
           const st = slotState(s), run = s.is_processing ? s : s.last, used = s.ctx_used ?? 0, limit = s.n_ctx ?? 0
           return (
-            <li key={s.id ?? i} className="relative px-4 py-2.5">
+            <li key={s.id ?? i} className="relative isolate px-4 py-2.5">
+              <ToolTiles on={!!s.tool && s.state === "decoding" && !s.held} color={slotColor(i, s.system)} />
               {/* the light of a slot at work: it stays as long as the slot does */}
               <i aria-hidden="true" className={cn("pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-700", s.is_processing && !s.held && !s.background && "opacity-100")} style={{ background: `linear-gradient(90deg, color-mix(in oklab, ${slotColor(i, frame.slots?.[i]?.system)} 13%, transparent), transparent 70%)` }} />
               <p className="flex items-center justify-between gap-3"><span className="flex items-center gap-2 font-medium"><i aria-hidden="true" className={cn("h-3.5 w-1 rounded-full transition-[opacity,transform] duration-500", slotBg(i, frame.slots?.[i]?.system), (!s.is_processing || s.background) && "scale-y-60 opacity-40")} /><span className="whitespace-nowrap" title={s.system ? "Kept for the engine's own yes or no questions, so they never wait behind a chat" : undefined}>{slotName(i, s.system)}</span><Status tone={st.tone} live={st.busy} className="text-sm font-normal whitespace-nowrap text-fg-2">{s.background && !s.held ? <span title="The server's own work. It pauses when you ask something, and gives its slot up when all are taken.">Background</span> : st.word}</Status></span><span className="num whitespace-nowrap">{rest ? <span className="text-sm text-fg-3">{used ? "Keeps its context" : "Free"}</span> : slotRate(s)}</span></p>

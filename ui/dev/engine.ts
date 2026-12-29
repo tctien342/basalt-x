@@ -54,9 +54,10 @@ export function world(play: Play, at: At, t: number) {
     const reads = (i === 1 || i === 2) && round < 6
     return { id: i, n_ctx: 131072, is_processing: true, state: reads ? "prefill" : "decoding", model: ["code-lead", "assistant", "coordinator", "flash-next", "story-teller"][i], tok_s: reads ? null : 38 + 3 * i, generated: reads ? null : Math.floor(t * 38), prompt_tokens: 24000, prefill_done: reads ? 4000 * round : 24000, ctx_used: 24000, experts: kinds[i], loras: i === 4 ? ["old-letters", "vietnamese-natural-3"] : [] }
   }
+  const asked = new URLSearchParams(globalThis.location?.search ?? "").get("tool")
   const slot = (i: number) => {
     const on = play === "chat" ? i < 2 : busy && i === 0, reads = play === "chat" && i === 1
-    return { id: i, started: 1000 + i * 10, n_ctx: 131072, is_processing: on, state: on ? (reads ? "prefill" : "decoding") : "idle", model: "flash-next", tok_s: on && !reads ? 71 + 4 * Math.sin(t) : null, generated: on && !reads ? Math.floor(t * 71) : null, prompt_tokens: 24000, prefill_done: reads ? (t * 2300) % 24000 : 24000, ctx_used: on ? 38000 : i === 2 ? 12400 : 0 }
+    return { id: i, started: 1000 + i * 10, n_ctx: 131072, is_processing: on, state: on ? (reads ? "prefill" : "decoding") : "idle", model: "flash-next", tok_s: on && !reads ? 71 + 4 * Math.sin(t) : null, generated: on && !reads ? Math.floor(t * 71) : null, prompt_tokens: 24000, prefill_done: reads ? (t * 2300) % 24000 : 24000, ctx_used: on ? 38000 : i === 2 ? 12400 : 0, tool: on && !reads && asked ? { name: asked, calls: 1, s: t % 60 } : null }
   }
   const count = 576, tier = Array.from({ length: count }, (_, i) => (noise(i + 300) < 0.05 + 0.3 * noise(Math.floor(i / 36) + 70) ** 2 ? 2 : noise(i + 900) < 0.47 ? 0 : 1))   // some layers have more in RAM than others
   const line = (v: number, wave: number) => Array.from({ length: 60 }, (_, i) => Math.max(0, v + wave * Math.sin((t + i) / 3) + wave * (noise(Math.floor(t) + i) - 0.5)))

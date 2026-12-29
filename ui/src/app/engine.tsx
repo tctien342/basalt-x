@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import type { Indexing, Metrics, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
-import { aliasName, fixed, int, isNum, percent } from "@/lib/format"
+import { aliasName, duration, fixed, int, isNum, percent } from "@/lib/format"
 import { indexing } from "@/lib/indexing"
 import { createCopiesMeter, type CopiesLately } from "./copies-meter"
 import { createLoadMeter } from "./load-meter"
@@ -95,6 +95,7 @@ export const waiting = (l: Frame["live"]): number => Math.max(0, (l.queued ?? 0)
 export function slotState(s: SlotRow): { word: string; tone: Tone; busy: boolean } {
   if (s.held) return { word: "Paused for you", tone: "warn", busy: false }
   if (s.system) return s.is_processing ? { word: "Deciding", tone: "read", busy: true } : { word: "Idle", tone: "neutral", busy: false }
+  if (s.tool && s.state === "decoding") return { word: s.tool.calls > 1 ? `Running ${s.tool.calls} tools` : s.tool.name.length > 16 ? "Running a tool" : `Running ${s.tool.name}`, tone: "index", busy: true }
   switch (s.state) {
     case "prefill": return { word: "Reading", tone: "read", busy: true }
     case "decoding": return { word: "Generating", tone: "ember", busy: true }
@@ -103,7 +104,7 @@ export function slotState(s: SlotRow): { word: string; tone: Tone; busy: boolean
   }
 }
 
-export const slotRate = (s: SlotRow): string => (s.held ? "" : s.state === "decoding" ? `${fixed(s.tok_s)} tok/s` : s.state === "prefill" && isNum(s.prompt_tokens) && s.prompt_tokens > 0 ? `${int(((s.prefill_done ?? 0) / s.prompt_tokens) * 100)}% read` : "")
+export const slotRate = (s: SlotRow): string => (s.held ? "" : s.state === "decoding" && s.tool ? s.tool.s < 60 ? `${Math.floor(s.tool.s)} s` : duration(s.tool.s) : s.state === "decoding" ? `${fixed(s.tok_s)} tok/s` : s.state === "prefill" && isNum(s.prompt_tokens) && s.prompt_tokens > 0 ? `${int(((s.prefill_done ?? 0) / s.prompt_tokens) * 100)}% read` : "")
 export const slotAlias = (s: SlotRow, frame: Frame | null): string => aliasName(s.model, frame?.engine.model)
 
 /** True for a few seconds after the engine went from loading or waking to up, while this page watched. */

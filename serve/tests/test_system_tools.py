@@ -32,11 +32,11 @@ SPEC = {"label": "List", "about": "Lists a folder.", "kind": "system", "descript
                    {"name": "depth", "type": "integer", "about": "", "required": False, "choices": [1, 2, 3]}]}
 NAME = "internal_list"
 # sha256 of (instructions, tool) before the switches existed, by python, notes, skills, search, context: every prompt and every cached prefix starts with them
-GOLDEN = {"00000": "089a30afb8ecd0dc", "00001": "3c552f1bf851f2e1", "00100": "159856f7172cc597", "00101": "22fcc742e3b97ffc", "01000": "27deb04e49279dbe",
-          "01001": "603b189af3adceb0", "01010": "02aafa46854888b2", "01011": "ea35e5562f4c87c7", "01100": "0a03f35d531152a8", "01101": "9723059f780d5fad",
-          "01110": "11561dda918df19d", "01111": "b61535348a9f8eef", "10000": "4706f97be23b9457", "10001": "76ab06caf722b69c", "10100": "81cc4437543456c3",
-          "10101": "88d004855cf923e8", "11000": "c65ceb5a30365648", "11001": "54b6f1e3a303c1d7", "11010": "06494ef80e17d94f", "11011": "1245e71ba1da5a4a",
-          "11100": "b85a4dfbf1b87a35", "11101": "440aabc035b568d0", "11110": "b639596d491a0081", "11111": "a4fb9f66402973c4"}
+GOLDEN = {"00000": "089a30afb8ecd0dc", "00001": "696e2094e9a8ba64", "00100": "159856f7172cc597", "00101": "11525a8b6be64f3b", "01000": "27deb04e49279dbe",
+          "01001": "2c6c66398a2667b4", "01010": "02aafa46854888b2", "01011": "17e98d7387436f94", "01100": "0a03f35d531152a8", "01101": "4aa8a59ce72f310c",
+          "01110": "11561dda918df19d", "01111": "38679f05ede64b01", "10000": "4706f97be23b9457", "10001": "bc79a052d59053de", "10100": "81cc4437543456c3",
+          "10101": "a615094e6f48f5ac", "11000": "c65ceb5a30365648", "11001": "4d04cc4d254a15aa", "11010": "06494ef80e17d94f", "11011": "989cda94fe662f6e",
+          "11100": "b85a4dfbf1b87a35", "11101": "6cfcd45cb8c52678", "11110": "b639596d491a0081", "11111": "9e5736a10dec5619"}
 
 
 class Lib:

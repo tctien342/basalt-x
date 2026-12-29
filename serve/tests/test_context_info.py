@@ -157,7 +157,7 @@ class Sentence(unittest.TestCase):
     def test_the_sentence_says_what_the_model_can_use(self):
         text = mini_batch.context_sentence(524288)
         self.assertEqual(text, "Your context window is 524,288 tokens. An internal_context item (no other fields) gives the exact "
-                               "tokens used and left, and a [context: ...] line at the start of your thinking reports a "
+                               "tokens used and left, and a [context: ...] line reports a "
                                "milestone; use these and never guess or estimate your context usage.")
 
     def test_prepare_puts_it_at_the_end_of_the_helper_text(self):
@@ -464,6 +464,58 @@ class Echo(unittest.TestCase):
         got = text_of(prep(svc, messages))
         self.assertIn("plain thought", got)
         self.assertEqual(LINE.findall(got), [])
+
+
+class SystemTurn(unittest.TestCase):
+    """The template as the server loads it takes a system turn inside a conversation: the line has one, before the thinking opens and not in it."""
+
+    def make(self, text, scripts=("ok",)):
+        svc, engine = make(text, scripts=scripts)
+        svc.template = svc.dialect.template(TEMPLATE.read_text(encoding="utf-8"))
+        self.assertTrue(svc.dialect.late_system)
+        return svc, engine
+
+    def test_the_line_stands_before_the_thinking_and_the_next_prompt_starts_with_what_was_read(self):
+        for text in (True, False):
+            with self.subTest(text=text):
+                svc, _ = self.make(text)
+                first = grow([user("q")], 35, text)
+                p = prep(svc, first)
+                (line,), read = lines_of(p), text_of(p)
+                self.assertTrue(read.endswith("<|im_end|>\n<|im_start|>system\n" + line + "<|im_end|>\n" + GEN_PROMPT), read[-200:])
+                self.assertEqual(text_of(prep(svc, first)), read)                    # the same messages again
+                out = [x for kind, x in svc.run(p, True, None, 64, {}, threading.Event()) if kind == "event"]
+                self.assertFalse(any("[context:" in (e.text or "") for e in out))
+                for thought in ("I will check.", None):                             # a client that sends no thinking back has the turn too
+                    reply = assistant("Fine.", **({"reasoning_content": thought} if thought else {}))
+                    got = text_of(prep(svc, [*first, reply, user("And now?")]))
+                    self.assertEqual(got.count(line), 1)
+                    self.assertTrue(got.startswith(read[:-len(GEN_PROMPT)]))
+                self.assertTrue(text_of(prep(svc, [*first, assistant("Fine.", reasoning_content="I will check."), user("And now?")])).startswith(read + "I will check.\n</think>\n\nFine."))
+
+    def test_it_follows_what_else_the_server_says_there(self):
+        svc, _ = self.make(True)
+        first = grow([user("q")], 35)
+        said = [*first[:-1], svc._told(first[-1], "[Note]")]
+        line = lines_of(prep(svc, first))[0]
+        got = svc.render_text([*said[:-1], {**said[-1], "_context": line}], None, dict(HIGH))[0]
+        self.assertIn("<|im_start|>system\n[Note]<|im_end|>\n<|im_start|>system\n" + line + "<|im_end|>\n", got)
+
+    def test_an_older_reply_that_starts_with_the_line_stays(self):
+        svc, _ = self.make(True)
+        first = grow([user("q")], 35)
+        line = lines_of(prep(svc, first))[0]
+        got = text_of(prep(svc, [*first, assistant("Fine.", reasoning_content=line + "\nI will check."), user("And now?")]))
+        self.assertEqual((got.count(line), "<think>\n" + line in got), (1, True))
+
+    def test_the_anchor_count_equals_the_full_count(self):
+        svc, _ = self.make(True)
+        first = grow([user("q")], 32)
+        p = prep(svc, first)
+        list(svc.run(p, True, None, 64, {}, threading.Event()))
+        row = svc.notes.ctx_get(conversation_keys(first))[0]
+        self.assertTrue(p.body[row["k"]:].startswith("<|im_start|>system\n[context:"))
+        self.assertEqual(row["n"], len(Tok().encode(p.body[:row["k"]], parse_special=True)))
 
 
 class Failures(unittest.TestCase):

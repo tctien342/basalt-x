@@ -32,6 +32,7 @@ ALIAS_FIRST = ("The alias instructions below come from the owner of this server.
 
 # Around a notice (`_with_notices`) in a tool message until the prompt is rendered: it then goes behind the result, for what
 # stands inside one is foreign text that a model does not follow. Drawn anew by each process, so no page or file can hold it.
+CONTEXT = "_context"          # of a message: the context line that follows it (`_context_echo`)
 _NOTICE = tuple(f"{edge}{secrets.token_hex(8)}{edge}" for edge in "\ue0f0\ue0f1")
 _IN_RESULT = re.compile(rf"\n{_NOTICE[0]}(.*?){_NOTICE[1]}(\n</tool_response>)", re.S)
 # What a running conversation is told when its thinking level changes (`_thinking_switch`), by the level as the template has it: the
@@ -305,7 +306,7 @@ class ServicePrompt:
                 prompt = _IN_RESULT.sub(r"\2\n\1", prompt).replace(_NOTICE[0], "").replace(_NOTICE[1], "")
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
-        if self.dialect.result_lead:
+        if self.dialect.whole_calls:
             prompt, plain, cuts = private_calls.put_back(prompt, plain, cuts, messages, self.dialect.reasoning_close + "<|im_end|>\n" + self.dialect.gen_prompt)
         if not lead:
             return prompt, plain, cuts
@@ -538,13 +539,15 @@ class ServicePrompt:
         model: it takes them for its own and writes them itself (5 of 5 answers after two such, 0 of 5 with a system turn, 2026-12-29)."""
         out, held = [], []
         for i, m in enumerate(messages):
-            said = m.get(AFTER) if isinstance(m, dict) else None
-            if said:
-                m = {k: v for k, v in m.items() if k != AFTER}
+            said, line = (m.get(AFTER), m.get(CONTEXT)) if isinstance(m, dict) else (None, None)
+            if said or line:
+                m = {k: v for k, v in m.items() if k not in (AFTER, CONTEXT)}
             if self.dialect.late_system:
                 out.append(m)
                 if said and not (m.get("role") == "assistant" and i == len(messages) - 1):       # that one goes on
                     out.append({"role": "system", "content": "\n\n".join(said)})
+                if line:
+                    out.append({"role": "system", "content": line})
                 continue
             if m.get("role") == "assistant":
                 held, said = [*held, *(said or ())], None
@@ -610,7 +613,8 @@ class ServicePrompt:
         return top[1], told
 
     def _context_echo(self, messages, keys, prepared):
-        """The milestone line (`_context_line`) a turn's thinking started with is part of the reasoning of that reply: a
+        """The milestone line (`_context_line`) goes back where the model read it. With `late_system`: a system turn of its own behind the message it
+        followed (CONTEXT; a reasoning of an older server that starts with it stays). Else it is part of the reasoning of that reply: a
         client that sends the reasoning back gets the line put in front of it again when it is missing, so the template
         renders what the model read; no reasoning sent, nothing to put back. Also reads the conversation's milestone row
         for `_context_line` (`prepared["ctx"]`). Never fails the request."""
@@ -620,7 +624,10 @@ class ServicePrompt:
             for i in range(len(messages) - 1):
                 line, nxt = lines.get(keys[i]), messages[i + 1]
                 reasoning = nxt.get("reasoning_content")
-                if line and nxt.get("role") == "assistant" and isinstance(reasoning, str) and reasoning.strip() \
+                if line and self.dialect.late_system:
+                    if not (isinstance(reasoning, str) and reasoning.lstrip().startswith(line)):
+                        out[i] = {**out[i], CONTEXT: line}
+                elif line and nxt.get("role") == "assistant" and isinstance(reasoning, str) and reasoning.strip() \
                         and not reasoning.lstrip().startswith(line):
                     out[i + 1] = {**nxt, "reasoning_content": line + "\n" + reasoning}
             prepared["ctx"] = (keys, row)
@@ -660,7 +667,8 @@ class ServicePrompt:
 
     def _context_line(self, prompt, prepared):
         """The context milestone (mini_batch.CTX_MILESTONES): when the prompt has reached a percent of the request's context
-        that this conversation has not been told, the line `[context: ...]` goes after the generation prompt, as plain
+        that this conversation has not been told, the line `[context: ...]` goes before the generation prompt as a system turn of its own
+        (`late_system`), so nothing stands in the model's thinking that it did not write; for another template after it, as plain
         text, where the thinking starts; every later request of the conversation carries the level, so a threshold is
         announced once, and a regenerate of the same messages gets the same line. Only a prompt that ends with the dialect's
         `gen_prompt` (thinking on, which opens the thinking; no forced call) is touched. Sets prepared["ctx_line"] and, for a text prompt,
@@ -703,6 +711,8 @@ class ServicePrompt:
                 prepared["ctx_anchor"] = (key, k0)
             if line is None:
                 return prompt
+            if self.dialect.late_system:
+                return self._before_open(prompt, self.dialect.system_turn.format(line), k0 if text else len(prompt) - len(gen))
             prepared["ctx_line"] = line
             return self._longer(prompt, line + "\n")
         except Exception as exc:
@@ -710,6 +720,14 @@ class ServicePrompt:
             prepared.pop("ctx_anchor", None)
             print(f"[server] context: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
             return prompt
+
+    def _before_open(self, prompt, turn: str, at: int):
+        """The prompt with a turn of the server before its generation prompt, which starts at `at`."""
+        if not isinstance(prompt, PromptText):
+            return type(prompt)([*prompt[:at], *self.tok.encode(turn, parse_special=True), *prompt[at:]])
+        more = type(prompt)(self.tok, prompt.body[:at] + turn + prompt.body[at:], plain=prompt.plain, clip=prompt.clip, cuts=prompt.cuts)
+        more.max_new = prompt.max_new
+        return more
 
     def _longer(self, prompt, text: str):
         """The prompt with plain text behind it, where the reply's thinking starts."""
@@ -1049,7 +1067,7 @@ class ServicePrompt:
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
-        messages = private_calls.restored(messages, self.system_tools.calls, bool(batch), bool(self.dialect.result_lead) and kwargs.get("preserve_thinking") is not False)
+        messages = private_calls.restored(messages, self.system_tools.calls, bool(batch), self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False)
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
                                    max_thinking=max_thinking, report=prepared)

@@ -331,6 +331,8 @@ export interface SlotRow {
   thinking_template?: unknown
   /** The thinking mode it runs in, when there is more to say than its effort (`RanIn` in features/thinking/modes.ts). */
   thinking_mode?: unknown
+  /** The engine's own tool that runs now, how many calls with it, and for how long: the slot waits for it. Absent from older servers. */
+  tool?: { name: string; calls: number; s: number } | null
   id?: number
   n_ctx?: number
   is_processing?: boolean

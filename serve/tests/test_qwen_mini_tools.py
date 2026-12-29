@@ -104,7 +104,7 @@ class Continuation(unittest.TestCase):
                 suffix = svc.tok.decode(b[len(expected):])
                 self.assertTrue(suffix.startswith("\n</think>\n\n<|im_end|>\n<|im_start|>user\n<tool_response>\n[{"), suffix)
                 self.assertIn('"value":"10"', suffix)
-                self.assertTrue(suffix.endswith("\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\nThe result:"), suffix)
+                self.assertTrue(suffix.endswith("\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n"), suffix)
                 self.assertEqual(sampling[REPLY_KEY], len(a))
                 # only max asks for the wide expert routing; xhigh is the template's own level
                 wide = svc.tok.encode("</think>", parse_special=True)

@@ -88,6 +88,21 @@ def run(svc, messages, kwargs, tools=None, cap=2048, sampling=None, session=None
     return ids, [x for kind, x in out if kind == "event"], out[-1][1]
 
 
+class SlotWaits(unittest.TestCase):
+    def test_the_slot_says_which_tool_runs(self):
+        """While the private calls run and not after them: what the page shows of a slot that waits."""
+        svc, _ = service(["Hm.\n" + frame(calc("a", "6*7")), "So 42.</think>42"])
+        seen, step = [], svc.monitor.step
+        def looked(calls):
+            seen.append(svc.slot_table()[0][0]["tool"])
+            return step(calls)
+        svc.monitor.step = looked
+        _, evs, _ = run(svc, [{"role": "user", "content": "6*7?"}], {"reasoning_effort": "high"})
+        self.assertEqual([(t["name"], t["calls"], t["s"] < 5) for t in seen], [("calculate", 1, True)])
+        self.assertEqual(joined(evs, "content"), "42")
+        self.assertIsNone(svc.slot_table()[0][0]["tool"])
+
+
 class Parser(unittest.TestCase):
     def test_a_call_in_the_thinking_is_private_at_every_split(self):
         text = "Checking.\n" + frame(calc("a", "6*7"))

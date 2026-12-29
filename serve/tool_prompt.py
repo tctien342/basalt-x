@@ -166,6 +166,6 @@ def helper(tools: ToolSet, python: bool, notes: bool, ctx: int | None = None, sk
     if ctx:
         said = mini_batch.context_sentence(ctx)
         if "internal_context" in tools.off:
-            said = f"Your context window is {ctx:,} tokens. A [context: ...] line at the start of your thinking reports a milestone; never guess or estimate your context usage."
+            said = f"Your context window is {ctx:,} tokens. A [context: ...] line reports a milestone; never guess or estimate your context usage."
         text += " " + said
     return text, tool

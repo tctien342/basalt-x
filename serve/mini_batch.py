@@ -229,7 +229,7 @@ def resume_gap(before: str, after: str) -> str:
 def context_sentence(ctx: int) -> str:
     """The one sentence about the context window the helper text ends with (fixed per server and alias)."""
     return (f"Your context window is {ctx:,} tokens. An internal_context item (no other fields) gives the exact tokens used and "
-            "left, and a [context: ...] line at the start of your thinking reports a milestone; use these and never "
+            "left, and a [context: ...] line reports a milestone; use these and never "
             "guess or estimate your context usage.")
 
 

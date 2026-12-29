@@ -1,6 +1,7 @@
 """What the service reports: rates, slots, /metrics, the Prometheus snapshot and /v1/status."""
 from __future__ import annotations
 
+import contextlib
 import time
 
 from serve import expert_modes
@@ -85,6 +86,18 @@ class ServiceStatus:
         view = view() if callable(view) else None
         return view if isinstance(view, list) and len(view) == total else None
 
+    @contextlib.contextmanager
+    def at_tool(self, st: dict, calls: list[dict]):
+        """While a request's private calls run its slot writes nothing: the status says which tool, of how many calls."""
+        name = str(calls[0].get("tool") or "tool").removeprefix("internal_")[:40] if calls else "tool"
+        with self.status_lock:
+            st["at_tool"] = {"name": name, "calls": max(len(calls), 1), "since": time.time()}
+        try:
+            yield
+        finally:
+            with self.status_lock:
+                st["at_tool"] = None
+
     def slot_table(self) -> tuple[list[dict], list[dict]]:
         """Per-slot rows and the waiting requests. Row N is the engine's slot N when the engine says which request
         runs where (an idle row then shows what its slot holds for the next turn); otherwise the oldest running
@@ -156,6 +169,7 @@ class ServiceStatus:
                    "ctx_used": held.get("ctx", 0), "drafts_offered": held.get("offered"),
                    "drafts_accepted": held.get("accepted"),       # draft counts are the slot's last finished request's
                    "started": None, "path": None, "prompt_ms": None,
+                   "tool": None,           # the private tool that runs now, {"name", "calls", "s"}: the slot waits for it
                    "background": None,     # the server's own work in it, by its job's name
                    "system": i == own,     # kept for the server's decisions: no chat runs there
                    "held": False,          # a background answer that stands still while the owner's request runs
@@ -189,6 +203,8 @@ class ServiceStatus:
                            # a running request's own drafts (the engine's XSLOT counts), none before its first window
                            drafts_offered=row.get("drafts_offered") if console is None or "drafts_offered" in cons else None,
                            drafts_accepted=row.get("drafts_accepted") if console is None or "drafts_accepted" in cons else None)
+                if at := st.get("at_tool"):
+                    row["tool"] = {"name": at["name"], "calls": at["calls"], "s": round(max(0.0, time.time() - at["since"]), 1)}
             if i in preempted:                          # its cells wait in RAM for the KV pool's room
                 row["state"] = "preempted"
             rows.append(row)

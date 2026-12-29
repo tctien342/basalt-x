@@ -51,7 +51,8 @@ class Dialect:
     none_effort = False                     # the template has a `none` level that still opens a short thinking block
     own_xhigh = False                       # the template's xhigh is a level of its own (else a client's xhigh is max)
     own_part_before = ""                    # the template's text the server's own part of the prompt goes before (its tool comes right after it); "": the old order
-    result_lead = ""                        # how the thinking after a private call's result begins (also: a kept call goes back into the prompt word for word)
+    whole_calls = False                     # a kept private call goes back into the prompt word for word: the template writes a thinking as the engine holds it
+    system_turn = ""                        # how the template writes a system turn inside the conversation, where `late_system`
     mini_turns = None                       # serve.mini_batch.Turns: the text around a tool result; None: no private helper tools
     call_open = "<tool_call>"               # the token that opens a call, also a private one (banned once the server closed the thinking)
     call_close = "</tool_call>"             # the token that closes a call ("": none)

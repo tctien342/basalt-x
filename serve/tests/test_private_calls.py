@@ -73,13 +73,12 @@ class WordForWord(unittest.TestCase):
 
     def test_a_call_after_the_thinking_and_one_inside_it(self):
         after, inside = "I look.\n</think>\n\n" + frame(calc("a", "17*23")), "So.\n\n" + frame(calc("b", "391+1"))
-        for replies in ((after, " 391.\n</think>\n\n391"), (inside, " 392.\n</think>\n\n392"), (after, inside, " both.\n</think>\n\n391, 392")):
+        for replies in ((after, "391.\n</think>\n\n391"), (inside, "392.\n</think>\n\n392"), (after, inside, "Both.\n</think>\n\n391, 392")):
             for as_text in (False, True):
               with self.subTest(calls=len(replies) - 1, as_text=as_text):
                 held, asked, thought = self.go(*replies, as_text=as_text)
                 self.assertTrue(asked.startswith(held + "<|im_end|>\n<|im_start|>user\nSure?"), asked[len(held) - 900:])
-                self.assertEqual(asked.count("<think>\nThe result:"), len(replies) - 1)
-                self.assertIn("The result:", thought)
+                self.assertEqual(asked.count("The result:"), 0)                  # the model goes on in its own words
                 self.assertNotIn("held-", asked)
 
     def test_answer_text_before_the_call_is_not_said_twice(self):
