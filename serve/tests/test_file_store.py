@@ -140,7 +140,7 @@ class Store(unittest.TestCase):
         self.assertNotIn("link", row)                                               # the model need not read it
         self.assertEqual(self.held(self.send("long.txt", b"line\n" * 100_000)[1])[1], b"line\n" * 100_000)
         (told,), files = workspace.seen([{"role": "assistant", "content": "Here.\n\n" + text + "\n"}], {})
-        self.assertEqual((told["content"], files), ("Here.\n\n[the file b\u00e1o c\u00e1o _1_.zip was given to the user here, as a link]\n", {}))
+        self.assertEqual((told["content"], told[workspace.AFTER], files), ("Here.", ["[The user was shown, below your last answer: b\u00e1o c\u00e1o _1_.zip (as a link).]"], {}))
 
     def test_a_terminal_gets_a_link_for_everything_and_the_model_too(self):
         self.assertIn("```python", self.send("a.py", b"print(1)\n", terminal=True)[1])

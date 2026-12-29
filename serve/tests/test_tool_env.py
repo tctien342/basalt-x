@@ -133,7 +133,7 @@ class Env(unittest.TestCase):
         row, text = workspace.send(root, "c.env", given, self.tools.hide)
         self.assertIn("KEY=[API_KEY hidden]", text)
         (told,), _ = workspace.seen([{"role": "assistant", "content": text}], given)
-        self.assertIn("the whole file", told["content"])
+        self.assertIn("/tmp/c.env", told[workspace.AFTER][0])
 
 
 if __name__ == "__main__":

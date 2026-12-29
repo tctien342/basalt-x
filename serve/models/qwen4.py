@@ -213,6 +213,7 @@ class Qwen4(Qwen):
     effort_turn = ""
     marked_controls = MARKED
     own_part_before = ""        # Qwen4-35B keeps the old order
+    late_system = False                 # its encoder has its own rule for a later system message
     result_lead = ""                    # not measured on this model
     mini_turns = mini_batch.QWEN4_TURNS
     video_max_tokens = 12288    # the video processor's own budget (video_preprocessor_config.json's longest_edge)

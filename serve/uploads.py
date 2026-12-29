@@ -1,6 +1,6 @@
 """The files a user attached to a message, for the working folder of the conversation: /tmp/upload. A picture or document goes into the prompt as pixels or text; a command that
 needs the file itself finds it there. `keep` holds on to the parts where a request's messages are read (they are text afterwards), `named` gives each its path, the same in
-every request of the conversation, and tells it at the end of the message. The bytes are written when something runs there (serve/scratch.py, workspace.bring_back)."""
+every request of the conversation, and tells it behind the message. The bytes are written when something runs there (serve/scratch.py, workspace.bring_back)."""
 from __future__ import annotations
 
 import base64
@@ -11,6 +11,7 @@ import unicodedata
 import urllib.parse
 
 KEY = "_uploads"
+AFTER = "_after"                             # of a message: what the server says behind it (serve/service_prompt.py, `_server_turns`)
 FOLDER = "/tmp/upload"
 NAME_MAX = 100
 _EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "application/pdf": ".pdf", "text/plain": ".txt", "text/markdown": ".md"}
@@ -86,7 +87,7 @@ def _bytes(data: str, coded: bool | None):
 
 
 def named(messages: list, told) -> tuple[list, dict]:
-    """(the messages without the kept parts; if `told()` each says at its end where its files are, {path: what reads its bytes})."""
+    """(the messages without the kept parts; if `told()` each is followed by where its files are, {path: what reads its bytes})."""
     if not any(isinstance(m, dict) and KEY in m for m in messages):
         return messages, {}
     tell = told()
@@ -109,8 +110,6 @@ def named(messages: list, told) -> tuple[list, dict]:
             if path not in paths:
                 paths.append(path)
         if tell:
-            text = f"\n\n[Attached here, and saved for your internal_ tools as: {', '.join(paths)}]"
-            was = m.get("content")
-            m["content"] = [*was, {"type": "text", "text": text}] if isinstance(was, list) else f"{was or ''}{text}"
+            m[AFTER] = [*m.get(AFTER, ()), f"[Attached here, and saved for your internal_ tools as: {', '.join(paths)}]"]
         out.append(m)
     return out, files if tell else {}

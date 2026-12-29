@@ -39,7 +39,7 @@ class Switch(unittest.TestCase):
         for was, now in ((one, two), (two, three), (three, four), (four, five)):
             self.assertTrue(now.startswith(before_reply(was)))
             self.assertTrue(now.endswith(OPEN))
-        self.assertIn("second\n\n" + THINKING_TOLD["low"], two)
+        self.assertIn("second<|im_end|>\n<|im_start|>system\n" + THINKING_TOLD["low"], two)
         self.assertEqual([five.count(THINKING_TOLD[k]) for k in ("low", "medium", "xhigh")], [1, 1, 2])
 
     def test_off_and_on_again_keeps_the_helper_in_the_prompt(self):
@@ -49,8 +49,8 @@ class Switch(unittest.TestCase):
         self.assertTrue(two.startswith(before_reply(one)) and two.endswith(SHUT))
         self.assertTrue(three.startswith(before_reply(two)) and three.endswith(OPEN))
         self.assertIn(mini_batch.TOOL_NAME, two)
-        self.assertIn("second\n\n" + THINKING_TOLD["off"], two)
-        self.assertIn("third\n\nThinking is on again. " + THINKING_TOLD["xhigh"], three)
+        self.assertIn("second<|im_end|>\n<|im_start|>system\n" + THINKING_TOLD["off"], two)
+        self.assertIn("third<|im_end|>\n<|im_start|>system\nThinking is on again. " + THINKING_TOLD["xhigh"], three)
 
     def test_a_chat_that_begins_without_thinking_has_the_opening_of_one_with_it(self):
         one = self.text(self.ONE, OFF)
@@ -69,7 +69,7 @@ class Switch(unittest.TestCase):
         self.assertEqual((max_.body, type(max_).__name__), (again, "_MaxThinkingText"))
         call = {"id": "c", "type": "function", "function": {"name": "read_file", "arguments": {"path": "x"}}}
         chat = [*self.TWO, {"role": "assistant", "content": "", "tool_calls": [call]}, {"role": "tool", "tool_call_id": "c", "content": "a result"}]
-        self.assertIn("a result\n</tool_response>\n" + THINKING_TOLD["low"], self.text(chat, LOW))
+        self.assertIn("a result\n</tool_response><|im_end|>\n<|im_start|>system\n" + THINKING_TOLD["low"], self.text(chat, LOW))
 
     def test_a_level_from_the_start_is_at_the_top_alone(self):
         text = self.text([user("quick")], LOW)

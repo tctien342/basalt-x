@@ -924,7 +924,9 @@ def prompt_side(files: dict, cfg: dict):
     source = files["chat_template.jinja"].decode("utf-8") if "chat_template.jinja" in files else \
         (ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8")
     dialect = dialect_for(cfg.get("arch"), source, cfg.get("chat_protocol"))
-    return dialect, Lazy(lambda: dialect.template(source))
+    template = Lazy(lambda: dialect.template(source))
+    dialect.load_template = template.get
+    return dialect, template
 
 
 def put_pack(a, cfg: dict, svc, known, logs) -> None:

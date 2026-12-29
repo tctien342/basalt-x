@@ -16,7 +16,7 @@ from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_prompt, uploads, workspace
 from serve import skills as skills_mod
-from serve.frontend import (EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
+from serve.frontend import (AFTER, EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
 from serve.prompt_prefix_cache import PromptPrefixCache
@@ -278,7 +278,7 @@ class ServicePrompt:
         prompt is tokenized whole.
         A reply the request has begun (continued_reply) follows the reply's header as plain text, tokenized afresh from
         its start as the model's own reply would be: the model goes on writing it."""
-        messages, lead = continued_reply(messages, self.thinking_on(kwargs))
+        messages, lead = continued_reply(self._server_turns(messages), self.thinking_on(kwargs))
         own = bool(messages) and messages[0].get("own_part") is True       # the server's own part (`_own_part`)
         disabled = isinstance(tools, _DisabledTools)
         if disabled:
@@ -529,10 +529,33 @@ class ServicePrompt:
 
     @staticmethod
     def _told(message: dict, text: str) -> dict:
-        """The message with a notice of the server at its end; behind a tool's result, not in it (`_NOTICE`)."""
-        was = message.get("content")
-        text = f"\n{_NOTICE[0]}{text}{_NOTICE[1]}" if message.get("role") == "tool" else "\n\n" + text
-        return {**message, "content": [*was, {"type": "text", "text": text}] if isinstance(was, list) else f"{was or ''}{text}"}
+        """The message with words of the server behind it (`frontend.AFTER`), which are nobody's in the conversation; `_server_turns` gives them their place."""
+        return {**message, AFTER: [*message.get(AFTER, ()), text]}
+
+    def _server_turns(self, messages) -> list:
+        """The messages with what the server says behind them (`_told`): a system turn of its own where the template takes one. Else at the end of the user's
+        message, behind a tool's result and not in it (`_NOTICE`), and what follows an answer goes to the user's next message. Never in the words of the
+        model: it takes them for its own and writes them itself (5 of 5 answers after two such, 0 of 5 with a system turn, 2026-12-29)."""
+        out, held = [], []
+        for i, m in enumerate(messages):
+            said = m.get(AFTER) if isinstance(m, dict) else None
+            if said:
+                m = {k: v for k, v in m.items() if k != AFTER}
+            if self.dialect.late_system:
+                out.append(m)
+                if said and not (m.get("role") == "assistant" and i == len(messages) - 1):       # that one goes on
+                    out.append({"role": "system", "content": "\n\n".join(said)})
+                continue
+            if m.get("role") == "assistant":
+                held, said = [*held, *(said or ())], None
+            elif m.get("role") == "user":
+                held, said = [], [*held, *(said or ())]
+            for text in said or ():
+                was = m.get("content")
+                text = f"\n{_NOTICE[0]}{text}{_NOTICE[1]}" if m.get("role") == "tool" else "\n\n" + text
+                m = {**m, "content": [*was, {"type": "text", "text": text}] if isinstance(was, list) else f"{was or ''}{text}"}
+            out.append(m)
+        return out
 
     def can_switch_thinking(self) -> bool:
         """Whether a conversation can keep the top of its prompt when its thinking level changes: a model with a sentence for its

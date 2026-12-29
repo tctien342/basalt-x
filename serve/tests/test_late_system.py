@@ -12,6 +12,8 @@ from serve.api.responses import input_messages  # noqa: E402
 from serve.frontend import ChatTemplate, TemplateRequestError, anthropic_to_messages, openai_to_messages  # noqa: E402
 from serve.models.mistral5 import Mistral5  # noqa: E402
 from serve.models.museglimmer import MuseGlimmer  # noqa: E402
+from serve.models.qwen import Qwen  # noqa: E402
+from serve.server import prompt_side  # noqa: E402
 
 TEMPLATE = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
 MUSE = Path(__file__).resolve().parent / "fixtures" / "museglimmer_chat_template.jinja"
@@ -21,9 +23,19 @@ LATE = {"role": "developer", "content": "Start every answer with OK."}
 
 
 class LateSystem(unittest.TestCase):
-    def test_the_template_refuses_a_late_system_message(self):
+    def test_qwen_s_own_template_refuses_one_and_the_server_s_writes_it(self):
+        ours = Path(__file__).resolve().parents[1].joinpath("chat_template.jinja").read_text(encoding="utf-8")
+        refusing = ours.replace("{{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}", "{{- raise_exception('System message must be at the beginning.') }}")
+        self.assertNotEqual(refusing, ours)
+        talk = HISTORY + [{"role": "system", "content": "x"}, {"role": "user", "content": "3+3?"}]
         with self.assertRaises(TemplateRequestError):
-            TEMPLATE.render(HISTORY + [{"role": "system", "content": "x"}, {"role": "user", "content": "3+3?"}])
+            ChatTemplate(refusing).render(talk)
+        self.assertIn("4<|im_end|>\n<|im_start|>system\nx<|im_end|>\n<|im_start|>user\n3+3?", TEMPLATE.render(talk))
+        for source, takes in ((ours, True), (refusing, True), (refusing.replace("resolved_reasoning_effort", "effort_"), False)):       # the last: another model's, which stays as it is
+            dialect = Qwen()
+            self.assertEqual((dialect.template(source).source == ours, dialect.late_system), (takes, takes))
+        dialect, template = prompt_side({}, {})                                     # as the server has it: built on first use
+        self.assertEqual((template.built, dialect.late_system, template.built), (False, True, True))
 
     def test_chat_sends_it_as_a_user_turn_in_place(self):
         messages, tools, kw = openai_to_messages({"messages": HISTORY + [LATE, {"role": "user", "content": "3+3?"}]})

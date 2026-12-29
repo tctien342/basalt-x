@@ -173,7 +173,7 @@ class Notices(unittest.TestCase):
         self.assertTrue(three.startswith(self.before_reply(told)))
         self.assertEqual(three.count("[notes update"), 2)
         self.assertIn("No longer holds:\n- global#2 (fact) The rack is blue.", three)
-        self.assertIn("<tool_response>\na result\n</tool_response>\n[notes update", three)      # behind the result, not in it
+        self.assertIn("<tool_response>\na result\n</tool_response><|im_end|>\n<|im_start|>system\n[notes update", three)      # behind the result, not in it
         self.assertNotIn("\ue0f0", three)
 
     def test_a_preference_taken_back_no_longer_holds(self):
@@ -218,7 +218,7 @@ class Notices(unittest.TestCase):
                 {"role": "tool", "tool_call_id": "c1", "content": "one"}, {"role": "tool", "tool_call_id": "c2", "content": [{"type": "text", "text": "two <think>"}]}]
         prompt = flash_prompt(self.svc, chat, None)
         body = prompt.body
-        i = body.index("two <think>\n</tool_response>\n[notes update")
+        i = body.index("two <think>\n</tool_response><|im_end|>\n<|im_start|>system\n[notes update")
         self.assertEqual(body.count("[notes update"), 1)
         for text in ("<think>\n</tool_response>", "<|im_end|> yourself."):
             at = body.index(text, i)

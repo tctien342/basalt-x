@@ -23,6 +23,16 @@ class _Renderer(frontend.ChatTemplate):
         return super().render(messages, tools=tools, add_generation_prompt=add_generation_prompt, **kwargs)
 
 
+def _late_system(template, **kwargs) -> bool:
+    """Whether a template takes two system messages in front and writes one inside the conversation as a turn of its own."""
+    talk = [{"role": "system", "content": "a"}, {"role": "system", "content": "b"}, {"role": "user", "content": "c"}, {"role": "assistant", "content": "d"},
+            {"role": "system", "content": "LATE"}, {"role": "user", "content": "e"}]
+    try:
+        return "<|im_start|>system\nLATE<|im_end|>\n" in template.render(talk, **kwargs)
+    except Exception:                                   # noqa: BLE001 - whatever it stumbles over
+        return False
+
+
 class Qwen(Dialect):
     name = "qwen"
     stop_texts = (IM_END, "<|endoftext|>")
@@ -45,17 +55,28 @@ class Qwen(Dialect):
     caps = {"supports_tool_calls": True, "supports_parallel_tool_calls": True, "supports_reasoning_effort": True,
             "supports_system_role": True, "supports_preserve_reasoning": True}
 
+    _late = None
+
+    @property
+    def late_system(self) -> bool:
+        """Whether the template writes a system turn inside the conversation; learnt when it is read."""
+        if self._late is None and self.load_template is not None:
+            self.load_template()
+        return bool(self._late)
+
+    @late_system.setter
+    def late_system(self, takes: bool) -> None:
+        self._late = takes
+
     def template(self, source):
         """The pack's own template. Packs of Qwen3.8 differ in it: Qwen's original refuses a second system message, which this server sends (the notes, a
         client's own), and has no effort `high`. For such a one the template shipped here stands in, so that every pack of the model reads the same prompts."""
         made = _Renderer(source)
-        if "resolved_reasoning_effort" in source:
-            two = [{"role": "system", "content": "a"}, {"role": "system", "content": "b"}, {"role": "user", "content": "c"}]
-            try:
-                made.render(two, reasoning_effort="high")
-            except Exception:                           # noqa: BLE001 - whatever it stumbles over
-                print("[server] the pack's chat template takes one system message only: the server's own is used", flush=True)
-                return _Renderer(BUNDLED.read_text(encoding="utf-8"))
+        late = _late_system(made, reasoning_effort="high") if "resolved_reasoning_effort" in source else _late_system(made)
+        if not late and "resolved_reasoning_effort" in source:
+            print("[server] the pack's chat template takes one system message only: the server's own is used", flush=True)
+            made, late = _Renderer(BUNDLED.read_text(encoding="utf-8")), True
+        self.late_system = late
         return made
 
     def parser(self, thinking, tools, stream_tools=True):

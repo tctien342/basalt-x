@@ -15,6 +15,8 @@ import re
 import secrets
 import stat
 
+from serve.uploads import AFTER
+
 BASH, READ, WRITE, EDIT, SEND = NAMES = ("internal_bash", "internal_read", "internal_write", "internal_edit", "internal_send_file")
 SWITCH, SWITCH_NET = "workspace", "workspace_net"
 CALL_TOKENS = 16384                         # of one call: a file is written in it
@@ -297,44 +299,70 @@ _LINK = re.compile(r"(?:📎 |!)\[([^\]\n]+)\]\(https?://[^)\s]+[?&]X-Amz-Signat
 _DATA_PICTURE = re.compile(r"!\[([^\]\n]*)\]\(data:image/[a-z+]+;base64,([A-Za-z0-9+/=]{64,})\)")
 
 
+_GONE = "\0"
+# what stood in the place of a file in the prompts until 2026-12-29, and what the model then wrote into its answers itself
+_COPIED = re.compile(rf"\[(?:the picture [^\]\n]+ was shown to the user here; {_THERE}|the whole file [^\]\n]+ was shown to the user here; {_THERE}|the file [^\]\n]+ was given to the user here, as a link)\]")
+
+
 def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
-    """(the messages as the model reads them, the files that stood in them): a file that `send` put into an answer is one line to the model, which has it in its folder.
-    A text that is not the one that was given, because the user changed it, stays. A picture written into a text says nothing to a model and is always one line."""
+    """(the messages as the model reads them, the files that stood in them): a file that `send` put into an answer is taken out of it, so that the answer has the model's own
+    words alone, and the server says behind it what the user was shown (uploads.AFTER). A text that is not the one that was given, because the user changed it, stays. A
+    picture written into a text says nothing to a model: in a user's message one line stands for it."""
     files: dict[str, bytes] = {}
 
-    def picture(m):
-        path = m[1] if m[1].startswith("/tmp/") else ""
-        if path:
-            try:
-                files[path] = base64.b64decode(m[2])
-            except ValueError:
-                path = ""
-        return f"[the picture {path} was shown to the user here; {_THERE}]" if path else f"[a picture was shown here{': ' + m[1] if m[1] else ''}]"
+    def text(value, role, shown):
+        mine = role == "assistant"
 
-    def block(m):
-        if _text_key(m[1], m[3]) not in given:
-            return m[0]
-        files[m[1]] = (m[3] + "\n").encode("utf-8", "replace")
-        return f"[the whole file {m[1]} was shown to the user here; {_THERE}]"
+        def picture(m):
+            path = m[1] if m[1].startswith("/tmp/") else ""
+            if path:
+                try:
+                    files[path] = base64.b64decode(m[2])
+                except ValueError:
+                    path = ""
+            if mine:
+                shown.append(path or f"a picture{': ' + m[1] if m[1] else ''}")
+                return _GONE
+            return f"[a picture was shown here{': ' + m[1] if m[1] else ''}]"
 
-    def text(value, role):
+        def block(m):
+            if _text_key(m[1], m[3]) not in given:
+                return m[0]
+            files[m[1]] = (m[3] + "\n").encode("utf-8", "replace")
+            shown.append(m[1])
+            return _GONE
+
+        def link(m):
+            shown.append(f"{m[1]} (as a link)")
+            return _GONE
+
+        was = value
         if "](data:image/" in value:
             value = _DATA_PICTURE.sub(picture, value)
-        if role == "assistant" and "X-Amz-Signature=" in value:
-            value = _LINK.sub(lambda m: f"[the file {m[1]} was given to the user here, as a link]", value)
-        return _BLOCK.sub(block, value) if role == "assistant" and "📄" in value else value
+        if not mine:
+            return value
+        if "X-Amz-Signature=" in value:
+            value = _LINK.sub(link, value)
+        if "📄" in value:
+            value = _BLOCK.sub(block, value)
+        if " to the user here" in value:
+            value = _COPIED.sub(_GONE, value)
+        if value == was:
+            return was
+        return re.sub(rf"\s*{_GONE}\s*", "\n\n", re.sub(rf"\A(?:\s*{_GONE})+\s*|(?:\s*{_GONE})+\s*\Z", "", re.sub(rf"{_GONE}(?:\s*{_GONE})+", _GONE, value)))
 
     def message(m):
         if not isinstance(m, dict):
             return m
-        content = m.get("content")
+        content, shown = m.get("content"), []
         if isinstance(content, str):
-            new = text(content, m.get("role"))
+            new = text(content, m.get("role"), shown)
         elif isinstance(content, list):
-            new = [{**p, "text": text(p["text"], m.get("role"))} if isinstance(p, dict) and isinstance(p.get("text"), str) else p for p in content]
+            new = [{**p, "text": text(p["text"], m.get("role"), shown)} if isinstance(p, dict) and isinstance(p.get("text"), str) else p for p in content]
         else:
             return m
-        return m if new == content else {**m, "content": new}
+        said = f"[The user was shown, below your last answer: {', '.join(dict.fromkeys(shown))}." + (" What is in /tmp is still there.]" if any(s.startswith("/tmp/") for s in shown) else "]") if shown else ""
+        return m if new == content else {**m, "content": new, **({AFTER: [*m.get(AFTER, ()), said]} if said else {})}
     return [message(m) for m in messages], files
 
 

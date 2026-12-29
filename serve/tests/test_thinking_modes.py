@@ -161,7 +161,7 @@ class Decided(unittest.TestCase):
             one, prepared = prepare(svc, self.TWO[:2])
             row = mode_of(prepared)[1]
         self.assertEqual({k: row[k] for k in ("mode", "asked", "auto", "why", "p", "model")}, {"mode": "low", "asked": None, "auto": "decision", "why": None, "p": 0.9, "model": "base"})
-        self.assertIn("first\n\n" + THINKING_TOLD["low"], one.body)
+        self.assertIn("first<|im_end|>\n<|im_start|>system\n" + THINKING_TOLD["low"], one.body)
         self.assertNotIn("Reasoning effort is", one.body[:one.body.index("<|im_start|>user")])          # the template says nothing for medium
         patch, _ = odds(off=0.95)
         with patch:
@@ -307,7 +307,7 @@ class Itself(unittest.TestCase):
         again, _ = service(ITSELF, notes=notes)                    # the bridge started anew; the client sends no trace of the private call
         ids, prepared = prepare(again, chat)
         self.assertEqual(prepared["reasoning_effort"], "xhigh")
-        self.assertIn("second\n\n" + THINKING_TOLD["xhigh"], ids.body)
+        self.assertIn("second<|im_end|>\n<|im_start|>system\n" + THINKING_TOLD["xhigh"], ids.body)
         self.assertEqual(prepare(again, [*chat, assistant("x"), user("third")])[1]["reasoning_effort"], "xhigh")
         self.assertEqual(prepare(again, chat, {"reasoning_effort": "low"})[1]["reasoning_effort"], "low")
         self.assertEqual(prepare(again, chat)[1]["reasoning_effort"], "xhigh")                             # a named one was for that request alone
@@ -388,7 +388,7 @@ class Reminder(unittest.TestCase):
         self.assertEqual(counts, [0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2])
         for was, now in zip(texts, texts[1:]):
             self.assertTrue(now.startswith(was[:was.rindex("<|im_start|>assistant")]))
-        self.assertIn("q5\n\n[Note of the server, not of the user: thinking has been medium for the last 4 messages.", texts[4])
+        self.assertIn("q5<|im_end|>\n<|im_start|>system\n[Note of the server, not of the user: thinking has been medium for the last 4 messages.", texts[4])
 
     def test_a_change_starts_the_count_again_and_tool_rounds_do_not_count(self):
         svc, _ = service(ITSELF, ["A.\n" + go("low"), "B.</think>\n\na3"])

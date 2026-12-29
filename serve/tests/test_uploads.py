@@ -7,6 +7,8 @@ import unittest
 from serve import scratch, tool_env, uploads, workspace
 from serve.api.responses import input_messages
 from serve.frontend import _decode_param, anthropic_to_messages, openai_to_messages
+from serve.models.qwen import Qwen
+from serve.tests.test_magic_call import service
 from serve.tests.test_thinking_batch import frame
 from serve.tests.test_workspace import READY, Replies as Working
 
@@ -33,7 +35,7 @@ class Named(unittest.TestCase):
         first = {"role": "user", "content": [picture("Ảnh nhà.jpg"), text, {"type": "text", "text": "look"}]}
         told, files = paths([first])
         self.assertEqual({p: f() for p, f in files.items()}, {"/tmp/upload/Ảnh_nhà.png": PNG, "/tmp/upload/bán_hàng.csv": b"a,b\n"})
-        self.assertTrue(told[0]["content"][-1]["text"].endswith("as: /tmp/upload/Ảnh_nhà.png, /tmp/upload/bán_hàng.csv]"))
+        self.assertEqual(told[0][uploads.AFTER], ["[Attached here, and saved for your internal_ tools as: /tmp/upload/Ảnh_nhà.png, /tmp/upload/bán_hàng.csv]"])
         later, more = paths([first, {"role": "assistant", "content": "ok"}, {"role": "user", "content": [picture("Ảnh nhà.jpg", PNG + b"x"), picture("Ảnh nhà.jpg"), picture()]}])
         self.assertEqual(later[0], told[0])                       # or the prompt would be read again
         self.assertEqual(list(more), [*files, "/tmp/upload/Ảnh_nhà-2.png", "/tmp/upload/image-5.png"])
@@ -61,6 +63,25 @@ class Named(unittest.TestCase):
             self.assertLess(len(got.encode()), 255)
 
 
+class Turns(unittest.TestCase):
+    def test_the_words_of_the_server_have_a_turn_or_go_to_the_user_never_to_the_model(self):
+        svc, _ = service(["ok"])
+        svc.dialect = Qwen()
+        told = svc._told
+        talk = [told({"role": "user", "content": "a"}, "[one]"), told({"role": "assistant", "content": "b"}, "[two]"), told({"role": "user", "content": [{"type": "text", "text": "c"}]}, "[three]"),
+                {"role": "assistant", "content": "d", "tool_calls": []}, told({"role": "tool", "content": "e"}, "[four]"), told({"role": "assistant", "content": "f"}, "[five]")]
+        svc.dialect.late_system = True
+        self.assertEqual([(m["role"], m["content"]) for m in svc._server_turns(talk)], [("user", "a"), ("system", "[one]"), ("assistant", "b"), ("system", "[two]"), ("user", [{"type": "text", "text": "c"}]),
+                         ("system", "[three]"), ("assistant", "d"), ("tool", "e"), ("system", "[four]"), ("assistant", "f")])
+        svc.dialect.late_system = False
+        got = svc._server_turns(talk)
+        self.assertEqual([m["role"] for m in got], [m["role"] for m in talk])
+        self.assertEqual([got[i]["content"] for i in (0, 1, 3, 5)], ["a\n\n[one]", "b", "d", "f"])
+        self.assertEqual([p["text"] for p in got[2]["content"]], ["c", "\n\n[two]", "\n\n[three]"])
+        self.assertIn("[four]", got[4]["content"])
+        self.assertFalse(any(uploads.AFTER in m for m in got))
+
+
 class Folder(unittest.TestCase):
     def test_every_folder_of_a_reply_gets_them_and_what_was_changed_stays(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as root:
@@ -82,7 +103,7 @@ class Reply(Working):
         client.messages[0]["content"] = [{"type": "file", "file": {"filename": "sales.csv", "file_data": data(b"a,b\r\n77", "text/csv")}}, {"type": "text", "text": "How long is it?"}]
         client.send()
         read = lambda i: client.svc.tok.decode(list(engine.requests[i][0]))
-        self.assertIn("saved for your internal_ tools as: /tmp/upload/sales.csv]", read(0))
+        self.assertIn("How long is it?<|im_end|>\n<|im_start|>system\n[Attached here, and saved for your internal_ tools as: /tmp/upload/sales.csv]<|im_end|>\n<|im_start|>assistant", read(0))
         self.assertIn('"output":"7\\n"', read(1))
         self.assertIn("only /tmp can be written here", read(1))
         client.svc.system_tools.scratch.clean(-1)               # hours later

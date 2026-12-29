@@ -57,6 +57,7 @@ class Dialect:
     call_close = "</tool_call>"             # the token that closes a call ("": none)
     loop_guard = False                      # the engine watches a reply for repeats: the thinking closes with one token, a call opens with <tool_call>
     max_thinking = False                    # max effort thinks with the engine's wide expert count (`think_wide`) and keeps answer room
+    load_template = None                    # reads the template now, for what a dialect learns from it (serve/server.py builds it on first use)
     late_system = False                     # a system message after the first keeps its role (else it is sent as the user's)
     capped_finish = False                   # the parser's finish() takes `capped`: the token cap ended the output
     cancel_capped_finish = False            # a cancelled generation also passes `capped=True` to finish()

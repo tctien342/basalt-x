@@ -11,6 +11,7 @@ from unittest import mock
 
 from serve import mini_batch, scratch, tool_prompt, workspace
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
+from serve.models.qwen import Qwen
 from serve.sandbox import NetSandbox, Sandbox
 from serve.system_tools import Tools
 from serve.tool_calls import Event, ToolCall
@@ -102,8 +103,11 @@ class Files(Base):
             self.refused("only a picture or a text", send, path, data)
         answer = {"role": "assistant", "content": f"Here.\n\n{page}\n\n{picture}\n"}
         (got,), files = workspace.seen([answer], given)
-        self.assertEqual(got["content"], "Here.\n\n[the whole file /tmp/page.html was shown to the user here; it is in your working folder]\n\n"
-                                         "[the picture /tmp/a _b_.png was shown to the user here; it is in your working folder]\n")
+        self.assertEqual((got["content"], got[workspace.AFTER]), ("Here.", ["[The user was shown, below your last answer: /tmp/a _b_.png, /tmp/page.html. What is in /tmp is still there.]"]))
+        copied = "[the picture /tmp/x.png was shown to the user here; it is in your working folder]"           # the model's own, of before 2026-12-29
+        self.assertEqual(workspace.seen([{"role": "assistant", "content": f"A.\n\n{copied}\n\nB.\n\n{copied}\n\n{picture}"}], {})[0][0]["content"], "A.\n\nB.")
+        plain = [{"role": "assistant", "content": "  Kept as it is.\n\n\n"}]
+        self.assertEqual(workspace.seen(plain, {})[0], plain)
         self.assertEqual(files, {"/tmp/page.html": PAGE.encode(), "/tmp/a _b_.png": PNG})
         changed = {**answer, "content": page.replace("hi", "my own")}
         self.assertEqual(workspace.seen([changed], given), ([changed], {}))                      # the user changed it: the model reads it
@@ -142,6 +146,8 @@ class Prompt(unittest.TestCase):
 class Replies(Base):
     def client(self, scripts):
         svc, engine = service(scripts)
+        svc.dialect = Qwen()
+        svc.template = svc.dialect.template(svc.template.source)            # as serve/server.py does it: the template says whether it takes system turns inside
         svc.mini_sandbox = Sandbox()
         svc.system_tools = Tools(scratch=scratch.Scratch(str(self.home / "s")), net=NetSandbox())
         svc.system_tools.save("workspace", {"default": True})
@@ -160,7 +166,8 @@ class Replies(Base):
         client.send()
         prompt = client.svc.tok.decode(engine.requests[3][0])
         self.assertIn("p.html (", prompt)                    # the next request found the folder
-        self.assertIn("the whole file /tmp/p.html was shown", prompt)
+        self.assertIn("Here it is.<|im_end|>\n<|im_start|>system\n[The user was shown, below your last answer: /tmp/p.html. What is in /tmp is still there.]<|im_end|>\n<|im_start|>user\nand now?", prompt)
+        self.assertTrue(prompt.startswith(client.svc.tok.decode(list(engine.requests[1][0]))))                # all that the engine holds is found again
         self.assertNotIn("📄", prompt)
         self.assertEqual(prompt.count("doctype"), 1)          # in the call that wrote it, which the engine still holds
         client.svc.system_tools.scratch.clean(-1)                                # hours later: the folder is gone, the client still has the answer
