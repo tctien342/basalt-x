@@ -9,8 +9,8 @@
 
 namespace basalt::models::qwen4exp::serve {
 
-// The longest read left to the main card with routed-only chunks: 8K to 23K tokens in one or two of them took 14 to 35 % less
-// time than today's way, 36K and 38K were no faster than the split.
+// The longest read left to the main card with routed-only chunks: two chunks of 11K took 13 and 20 % less time than the split
+// (Flash-Next, two PCIe 3.0 x8 cards), 36K and 38K tokens were no faster.
 constexpr int64_t kRoutedReadMax = 23552;
 
 PromptRead::SplitPlan PromptRead::split_plan(int64_t a0, int64_t b0, const char* no_split) {
