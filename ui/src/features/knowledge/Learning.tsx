@@ -7,6 +7,7 @@ import { Field, Input, Switch } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { ago, int } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { Names, type useDo } from "./bits"
 import { byText, chosenText, count, doneBy, isRows, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
 import { trainSays, underWay, type Step } from "./due"
@@ -14,7 +15,7 @@ import { trainSays, underWay, type Step } from "./due"
 const LEFT_SHOWN = 50
 
 export function Learning({ source: s, overview, step, run, change }: { source: SourceDetail; overview: Overview; step: Step; run: ReturnType<typeof useDo>["run"]; /** Opens the blocks behind the facts. */ change(): void }) {
-  const [open, setOpen] = useState(false), [training, setTraining] = useState(false), names = overview.languages ?? {}, l = s.learnt
+  const [open, setOpen] = useState(false), [training, setTraining] = useState(false), names = overview.languages ?? {}, l = s.learnt, now = useNow(10)
   if (!l?.v || s.writing) return null
   const test = l.test ? Object.values(l.test).reduce((a, b) => a + b, 0) : 0
   return (
@@ -25,7 +26,7 @@ export function Learning({ source: s, overview, step, run, change }: { source: S
     </>}>
       <p className="num text-sm text-pretty">{learntText(s)[0].toUpperCase() + learntText(s).slice(1)}.</p>
       <p className="num mt-1 text-sm text-pretty text-fg-3">
-        {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}{l.by ? ` by ${byText(l.by)}` : ""}.
+        {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at, now)}{l.by ? ` by ${byText(l.by)}` : ""}.
         {s.learn?.night ? " Written again when the source or its blocks change." : ""}
       </p>
       {chosenText(l) ? <p className="num mt-1 text-sm text-pretty text-fg-3">{chosenText(l)}.{l.unread ? ` ${count(l.unread, "section")} could not be read: write again to try them.` : ""}</p> : null}
@@ -113,6 +114,7 @@ function Languages({ legend, names, picked, onChange, hint }: { legend: string; 
 }
 
 export function Facts({ page }: { page: PageText }) {
+  const now = useNow(10)
   return (
     <>
       <ol aria-label="Facts" className="divide-y divide-line">
@@ -122,7 +124,7 @@ export function Facts({ page }: { page: PageText }) {
             <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-pretty text-fg-2">{f.quote}</blockquote>
             <details className="mt-1.5 text-sm">
               <summary className="cursor-pointer text-fg-3 hover:text-fg">Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}{f.version ? `, version ${f.version}` : ""}. Show the wordings</summary>
-              {f.by ? <p className="mt-1.5 text-fg-3">Written by {byText(f.by)}{f.by.date ? `, ${ago(f.by.date)}` : ""}.</p> : null}
+              {f.by ? <p className="mt-1.5 text-fg-3">Written by {byText(f.by)}{f.by.date ? `, ${ago(f.by.date, now)}` : ""}.</p> : null}
               {Object.entries(f.forms).map(([lang, w]) => (
                 <ul key={lang} lang={lang} className="mt-2 list-disc space-y-1 pl-5 text-fg-2">
                   {w ? [...w.statements, ...w.questions, ...(w.chat ?? []), ...w.free].map((t, j) => <li key={j}>{t}</li>) : <li className="text-warn">No usable wording in this language ({lang}), so the fact is left out.</li>}

@@ -16,6 +16,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { Markdown } from "@/features/models/bits"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, duration, int, tokens } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
 import { askedText, countsText, FlowSheet, sent, useOpenPage, Way } from "@/features/script"
 import { AdvisorButton } from "@/features/train/Advisor"
@@ -95,7 +96,7 @@ export function SourcePage({ id }: { id: string }) {
 type Run = ReturnType<typeof useDo>["run"]
 
 function Current({ source: s, run, change }: { source: SourceDetail; run: Run; change(): void }) {
-  const made = s.prepared, waits = (made?.sha ?? "") !== (s.script?.sha ?? "")
+  const made = s.prepared, waits = (made?.sha ?? "") !== (s.script?.sha ?? ""), next = nextText(s, useNow(10))
   const facts: [string, React.ReactNode][] = [
     ...(s.link ? [["Link", <a href={s.link} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3 [overflow-wrap:anywhere]">{s.link}</a>] as [string, React.ReactNode]] : []),
     ["Holds", <span className="num">{count(s.pages, things(s))}, {tokens(s.chars)} characters</span>],
@@ -120,7 +121,7 @@ function Current({ source: s, run, change }: { source: SourceDetail; run: Run; c
       {made && !s.dataset && leftOut(made) ? <p className="num mt-2 text-sm text-pretty text-fg-3">Left out: {leftOut(made)}.</p> : null}
       {s.pages || s.script ? <Button size="sm" className="mt-3" onClick={change}>{s.script ? "Change the blocks" : "Prepare with blocks"}</Button> : null}
       {s.kind !== "upload" ? (
-        <Field label="Read it again" className="mt-4" hint={nextText(s) ? nextText(s)[0].toUpperCase() + nextText(s).slice(1) : undefined}>
+        <Field label="Read it again" className="mt-4" hint={next ? next[0].toUpperCase() + next.slice(1) : undefined}>
           {(c) => <Select {...c} className="min-w-56 self-start" value={String(s.every_h)} onChange={(h) => void run("change it", () => api.knowledge.act(s.id, "edit", { every_h: Number(h) }))} options={intervals(s.every_h).map((i) => ({ value: String(i.h), title: i.label[0].toUpperCase() + i.label.slice(1), about: i.h ? undefined : "It stays as it is until you press the button." }))} />}
         </Field>
       ) : null}
@@ -135,12 +136,12 @@ function MoreFiles({ source, accepted, refresh }: { source: SourceDetail; accept
 }
 
 function Versions({ source: s }: { source: SourceDetail }) {
-  const fails = s.checks.filter((c) => !c.ok).length
+  const fails = s.checks.filter((c) => !c.ok).length, now = useNow(10)
   return (
     <Panel title="Changes" note="Each time something changed">
       {s.versions.length ? (
         <ol aria-label="Versions" className="divide-y divide-line text-sm">
-          {s.versions.map((v) => <li key={v.v} className="num flex flex-wrap justify-between gap-x-3 py-1.5"><span>Version {v.v}: {foundText(v)}</span><span className="text-fg-3">{ago(v.at)}</span></li>)}
+          {s.versions.map((v) => <li key={v.v} className="num flex flex-wrap justify-between gap-x-3 py-1.5"><span>Version {v.v}: {foundText(v)}</span><span className="text-fg-3">{ago(v.at, now)}</span></li>)}
         </ol>
       ) : <p className="text-sm text-fg-3">Nothing has been read yet.</p>}
       {s.checks.length && s.kind !== "upload" ? (
@@ -186,9 +187,9 @@ function Pages({ source: s, run }: { source: SourceDetail; run: Run }) {
 /** What was read of a page: what the model would learn from, not the page as its site draws it. */
 function Reader({ id, page, onClose }: { id: string; page: PageRow; onClose(): void }) {
   const got = usePoll(`knowledge-page-${id}`, async () => (await api.knowledge.page(id, page.sha!)) as PageText, { key: page.sha!, intervalMs: 3_600_000 })
-  const [view, setView] = useState<"page" | "facts">("page"), facts = got.data?.facts ?? []
+  const [view, setView] = useState<"page" | "facts">("page"), facts = got.data?.facts ?? [], now = useNow(10)
   return (
-    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={page.title || page.key} description={`As it was read${page.fetched ? ` ${ago(page.fetched)}` : ""}`} className="max-w-180">
+    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={page.title || page.key} description={`As it was read${page.fetched ? ` ${ago(page.fetched, now)}` : ""}`} className="max-w-180">
       {page.url ? <p className="mb-3 text-sm"><a href={page.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-fg-2 underline underline-offset-3 [overflow-wrap:anywhere]">{page.url}<IconExternalLink aria-hidden="true" className="size-4 shrink-0" /></a></p> : null}
       {facts.length ? <Segmented<"page" | "facts"> label="What to show" className="mb-3" value={view} onChange={setView} options={[{ value: "page", label: "Page" }, { value: "facts", label: "Facts", count: facts.length }]} /> : null}
       {got.data ? view === "facts" && facts.length ? <Facts page={got.data} /> : <Markdown text={got.data.text} /> : got.error ? <ErrorNote>{errorText(got.error)}</ErrorNote> : <Skeleton className="h-96" />}

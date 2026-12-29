@@ -9,6 +9,7 @@ import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/panel"
 import { ago, int } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
 import { catLabel, dateTime, inboxStatus, isStale, kindLabel, marks, snippet } from "./model"
 
 /** Text with the search words marked. Everything is data, so it is only ever text. */
@@ -55,12 +56,13 @@ function Row({ to, on, title, text, q, age, ageTitle, changed, children }: { cha
 const meta = "text-sm text-fg-3"
 
 export function NoteRow({ note: n, on, to, q, showProject, dreamed, onFilter }: { note: NoteSummary; /** The last dream changed it. */ dreamed?: boolean; on: boolean; to: string; q: string; showProject: boolean; onFilter(f: Filter): void }) {
+  const now = useNow(10)
   return (
-    <Row to={to} on={on} q={q} changed={n.updated} title={n.title || "(untitled)"} text={n.text ?? ""} age={ago(n.updated)} ageTitle={`Updated ${dateTime(n.updated)}, used ${int(n.hits ?? 0)} times`}>
+    <Row to={to} on={on} q={q} changed={n.updated} title={n.title || "(untitled)"} text={n.text ?? ""} age={ago(n.updated, now)} ageTitle={`Updated ${dateTime(n.updated)}, used ${int(n.hits ?? 0)} times`}>
       <Chips kind={n.kind} tags={n.tags} onFilter={onFilter} />
       {showProject ? <span className={meta}>in {catLabel(n.category)}</span> : null}
       {n.deleted && showProject ? <Badge tone="err">Deleted</Badge> : null}
-      {isStale(n) ? <Badge tone="warn" title="Never used in 14 days or more">Unused</Badge> : null}
+      {isStale(n, now) ? <Badge tone="warn" title="Never used in 14 days or more">Unused</Badge> : null}
       {dreamed ? <Badge title="Changed by the last dream"><IconMoon aria-hidden="true" className="size-3" />Dreamed</Badge> : null}
       {n.near ? <Badge title={`Similar to ${n.near.id}`}>Similar</Badge> : null}
     </Row>
@@ -69,9 +71,9 @@ export function NoteRow({ note: n, on, to, q, showProject, dreamed, onFilter }: 
 
 /** `checking`: it stands among the notes, where it has to say what it is. */
 export function InboxRow({ item, on, to, checking }: { item: InboxItem; on: boolean; to: string; checking?: boolean }) {
-  const s = inboxStatus(item.status)
+  const s = inboxStatus(item.status), now = useNow(10)
   return (
-    <Row to={to} on={on} q="" changed={item.status} title={item.title || (item.text ?? "").split("\n")[0]} text={item.text ?? ""} age={ago(item.created)} ageTitle={`Written ${dateTime(item.created)}`}>
+    <Row to={to} on={on} q="" changed={item.status} title={item.title || (item.text ?? "").split("\n")[0]} text={item.text ?? ""} age={ago(item.created, now)} ageTitle={`Written ${dateTime(item.created)}`}>
       {item.status === "processing" ? <Status tone="ember" live>{checking ? "The curator is checking it" : s.word}</Status> : <Badge tone={s.tone}>{s.word}</Badge>}
       {checking ? null : <><span className={meta}>{catLabel(item.category)}</span><Chips kind={item.kind} tags={item.tags} /></>}
     </Row>
