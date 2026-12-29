@@ -845,10 +845,10 @@ class ServicePrompt:
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
 
-    def _runs_in_tmp(self) -> bool:
-        """Whether this request's alias has something that runs in the conversation's /tmp."""
-        batch = self.batch_tool(True)
-        return batch is not None and tool_prompt.jailed(batch[2]["mini_tools"])
+    def _runs_in_tmp(self, python: bool) -> bool:
+        """Whether this request's alias has something that reaches the files in the conversation's /tmp."""
+        batch = self.batch_tool(python)
+        return batch is not None and (batch[2]["mini_python"] or tool_prompt.jailed(batch[2]["mini_tools"]))
 
     def alias_skill_session(self):
         """What the reply reads its alias's skills with (serve/skills.py), None without any."""
@@ -974,7 +974,7 @@ class ServicePrompt:
         if not warm:
             self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)
         messages, files = workspace.seen(messages, tmp.given if tmp is not None else {})
-        messages, sent_files = uploads.named(messages, lambda: place is not None and self._runs_in_tmp())
+        messages, sent_files = uploads.named(messages, lambda: place is not None and self._runs_in_tmp(mini == "python"))
         if place is not None:
             place.back = {**sent_files, **files}
         messages, waiting = self._scripts(messages, tools, place)

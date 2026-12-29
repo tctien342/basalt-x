@@ -91,6 +91,16 @@ class Reply(Working):
         self.assertEqual(read(2).count("saved for your internal_"), 1)
         self.assertIn("a,b\\r\\n77", read(3))
 
+    def test_python_alone_reads_it_too_and_has_no_folder_without_a_file(self):
+        for attached in (True, False):
+            client, engine = self.client(["Look.\n" + frame({"id": "a", "tool": "internal_python", "code": "import os\nprint(os.path.exists('/tmp/upload/a.csv'), 40 + 2)"}), "</think>\n\nYes."])
+            client.svc.system_tools.save("workspace", {"default": False})
+            if attached:
+                client.messages[0]["content"] = [{"type": "file", "file": {"filename": "a.csv", "file_data": data(b"1", "text/csv")}}, {"type": "text", "text": "Is it there?"}]
+            client.send()
+            self.assertIn(f"{attached} 42", client.svc.tok.decode(list(engine.requests[1][0])))
+            self.assertEqual("saved for your internal_" in client.svc.tok.decode(list(engine.requests[0][0])), attached)
+
 
 for name in [n for n in dir(Working) if n.startswith("test")]:
     setattr(Reply, name, None)                                  # those run in test_workspace

@@ -756,8 +756,8 @@ class Session:
                                  frozenset(own), rows, cancel)
 
     def python(self, sandbox, code: str, seconds: float) -> dict:
-        """An `internal_python` item: with the conversation's /tmp when something made here can leave files there."""
-        with scratch.using(self.place if self.jailed else None, JAILED, None) as held:
+        """An `internal_python` item: with the conversation's /tmp when something made here can leave files there, or files are attached."""
+        with scratch.using(self.place if self.jailed or self.place is not None and self.place.back else None, JAILED, None) as held:
             got = sandbox.run(code, timeout=seconds, **({"stop": held.stop, "tmp": held.path} if held.path else {}))
             return self.tools.hide(got) if held.path else got       # a command may have written a value into a file there
 
