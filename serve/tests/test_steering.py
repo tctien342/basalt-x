@@ -10,7 +10,7 @@ from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
-from serve import mini_batch, scratch, steering
+from serve import mini_batch, scratch, steering, thinking_templates
 from serve.api.openai import openai_chunks
 from serve.engine.mock import MockEngine
 from serve.frontend import anthropic_to_messages, openai_to_messages
@@ -19,6 +19,7 @@ from serve.live import STEERS_WAITING, LiveRequests, SteerRefused, words
 from serve.models.qwen import Qwen
 from serve.service import Service
 from serve.system_tools import Tools
+from serve.tests import test_tool_jobs
 from serve.tests.test_magic_call import Box
 from serve.tests.test_thinking_batch import CLIENT, Tok, calc, frame
 from serve.util.text import IM_END
@@ -30,6 +31,13 @@ THOUGHT = P1 + P2 + "So it is four."
 ANSWER = "It is four, and here is why it is so."
 
 
+PUT_IN = re.compile(r"(?s)<user_message id.*?" + re.escape(steering.INSIDE) + r"|Then decide\.\n")       # what the server writes into a thinking
+
+
+def bare(text):
+    return re.sub(r"\s", "", text)
+
+
 class Writer(MockEngine):
     """Writes the scripts one after the other, the next one where the server opened a new turn or closed the thinking; one script goes on over several passes.
     `at` maps a text to what is done once it is written. A set `stop_soon` ends a pass WINDOW tokens later, `_think_hold` at the end of a paragraph, both as the engine does."""
@@ -39,7 +47,7 @@ class Writer(MockEngine):
         super().__init__(tok, "x", max_context=max_context, batch=batch)
         self.info = {"think_hold": 1} if hold else {}
         self.play = [tok.encode(s + IM_END, parse_special=True) for s in scripts]
-        self.at, self.reading, self.left, self.wrote, self.turns, self.last = {}, None, None, [], 0, None
+        self.at, self.reading, self.left, self.wrote, self.turns, self.last = {}, None, [], [], 0, None
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None):
         ids = ids.ids() if hasattr(ids, "ids") else list(ids)
@@ -49,10 +57,12 @@ class Writer(MockEngine):
             self.reading = None
         text = self.tok.decode(ids)
         turns, closed = text.count("<|im_start|>assistant"), text.endswith("</think>\n\n") and not self.tok.decode(self.wrote).endswith("</think>\n\n")
+        if turns == self.turns and not closed:
+            own = bare(PUT_IN.sub("", text).rpartition("<|im_start|>assistant")[2]).removeprefix("<think>")
+            while own and self.wrote and not own.endswith(bare(self.tok.decode(self.wrote))):       # its last tokens were not taken
+                self.left.insert(0, self.wrote.pop())
         if not self.left or turns != self.turns or closed:
             self.left, self.wrote, self.turns = list(self.play.pop(0)), [], turns
-        elif self.wrote and self.tok.decode(self.wrote[-20:]) not in text:        # its last token was not taken
-            self.left.insert(0, self.wrote.pop())
         hold, soft, why, held, self.passed = (sampling or {}).get("_think_hold"), None, "stop", None, []
         while self.left:
             if len(self.passed) >= max_new:
@@ -179,6 +189,28 @@ class InTheThinking(Base):
         self.assertEqual((self.said[0]["state"], x["at"], m["content"]), ("prompt", "thinking", ANSWER))
         self.assertTrue(m["reasoning_content"].startswith(P1 + "<user_message"))
 
+    def test_beside_a_heading_of_a_template(self):
+        """A thinking template's heading is due at the same paragraph's end as the message (serve/thinking_templates.py)."""
+        self.addCleanup(setattr, thinking_templates, "LIBRARY", thinking_templates.LIBRARY)
+        thinking_templates.LIBRARY = thinking_templates.Library(self.enterContext(tempfile.TemporaryDirectory()) + "/t")
+        thinking_templates.LIBRARY.save("two", {"target_tokens": 100, "phases": [{"text": "Look first.", "share": 0.4}, {"text": "Then decide.", "share": 0.6}]})
+        script = "I read the code of it, line by line.\n\nIt has two parts, and one of them fails.\n\nThe second part is fine as it stands.\n\nSo I change the first."
+        for hold in (True, False):
+            for at in ("I read", "It has two", "The second"):
+                with self.subTest(hold=hold, at=at):
+                    self.service(f"{script}\n</think>\n\n{ANSWER}", hold=hold)
+                    self.engine.at, self.said, self.engine.requests = {at: lambda: self.say("WORDS")}, [], []
+                    ids, thinking, cap = self.svc.prepare([Q], None, {}, 4096, mini=True, template=self.svc.thinking_template({"thinking_template": "two"}))
+                    live = self.live.open("r")
+                    live.no_steer = ""
+                    chunks = [c for c in openai_chunks(self.svc, {"stream": True}, ids, thinking, None, cap, threading.Event(), live=live) if c]
+                    self.live.close(live)
+                    (m,), (x,) = self.reply(chunks)
+                    text = m["reasoning_content"]
+                    self.assertEqual((x["at"], m["content"]), ("thinking", ANSWER))
+                    self.assertEqual((text.count("WORDS"), text.count("Then decide.\n")), (1, 1), text)
+                    self.assertEqual(PUT_IN.sub("", text).strip(), script)
+
     def test_before_the_server_closes_the_thinking(self):
         long = "I think on and on, " * 40
         for now, req in ((True, {}), (False, {"reasoning_budget_tokens": 60})):
@@ -242,6 +274,15 @@ class BehindTheAnswer(Base):
         rows, (x,) = self.reply(self.chat([Q], {"word word": lambda: self.say("Again.")}, cap=100))
         self.assertEqual(len(rows[-1]["reasoning_content"] + "\n</think>\n\n" + rows[-1]["content"]) // 10, 10)
 
+    def test_stop_words(self):
+        self.service(f"A.\n</think>\n\n{ANSWER}", "B.\n</think>\n\nFive STOP six.")
+        chunks = self.chat([Q], {"It is f": lambda: self.say("Again.")}, req={"stop": ["STOP", "here is"]})
+        rows, (x,) = self.reply(chunks)
+        self.assertEqual((x["at"], rows[-1]["content"], [f for c in chunks for x in c["choices"] if (f := x["finish_reason"])]), ("answer", "Five ", ["stop"]))
+        self.service(f"A.\n</think>\n\n{ANSWER}")
+        (m,), (x,) = self.reply(self.chat([Q], {"It is f": lambda: self.say("Again.", "next")}, req={"stop": ["here is"]}))
+        self.assertEqual((x["state"], m["content"]), ("returned", "It is four, and "))
+
     def test_too_late(self):
         self.service(f"A.\n</think>\n\n{ANSWER}")
         chunks = self.chat([Q], {"it is so": lambda: self.say("Late.")}, cap=len(self.tok.encode(f"A.\n</think>\n\n{ANSWER}", parse_special=True)) - 1)
@@ -288,6 +329,14 @@ def iter_into(got, items):
     for x in items:
         got.append(x)
     return ()
+
+
+class OnASlot(InTheThinking):
+    batch = 2
+
+
+class BehindTheAnswerOnASlot(BehindTheAnswer):
+    batch = 2
 
 
 class BehindATool(Base):
@@ -391,6 +440,32 @@ class NextRequest(Base):
             rows, _ = self.reply(self.chat([Q], {"It is f": lambda: self.say("WORDS")}))
         for sent in ([Q, *rows], [Q, {"role": "assistant", "content": rows[0]["content"] + rows[2]["content"]}]):
             self.assertIn(scratch._digests(sent)[1][0], keys)
+
+
+class WithAJob(Base):
+    """A slow private call runs on beside the reply (serve/tool_jobs.py)."""
+    setUp = test_tool_jobs.Base.setUp
+
+    def test_beside_a_job(self):
+        def later(mode):
+            threading.Timer(0.5, lambda: self.say("WORDS", mode)).start()       # the answer is written, the reply waits for the job
+        for name, at, how in (("in the thinking", "It runs", lambda: self.say("WORDS")), ("in the answer", "I draw", lambda: self.say("WORDS")),
+                              ("behind the answer", "I draw", lambda: self.say("WORDS", "next")), ("while it waits", "draw it now.", lambda: later("instant")),
+                              ("while it waits, next", "draw it now.", lambda: later("next"))):
+            with self.subTest(name):
+                self.service("Hm.\n</think>\n\n" + frame(test_tool_jobs.draw(1)), "It runs.\n\nSo I say it.\n</think>\n\nI draw it now.", *["Good.\n</think>\n\nHere it is."] * 4)
+                self.svc.system_tools.save("internal_draw", test_tool_jobs.DRAW)
+                rows, xs = self.reply(self.chat([Q], {at: how}))
+                self.assertEqual([(x["state"], x.get("messages")) for x in xs], [("applied", ["WORDS"])])
+                self.assertIn("cat after 1", self.last())
+                self.assertEqual(self.last().count("WORDS"), 1)
+                self.assertFalse(self.svc.system_tools.jobs.chats)
+                held = self.held()
+                self.engine.play = [self.tok.encode("Hm.\n</think>\n\nBye." + IM_END, parse_special=True)]
+                self.engine.left, self.engine.turns = [], 0
+                self.chat([Q, *rows, {"role": "user", "content": "And now?"}])
+                same = next((i for i, (a, b) in enumerate(zip(held, self.prompt)) if a != b), min(len(held), len(self.prompt)))
+                self.assertEqual(same, len(held), f"{self.tok.decode(held[same - 200:same + 80])!r}\n---\n{self.tok.decode(self.prompt[same - 200:same + 80])!r}")
 
 
 class Unsteered(Base):

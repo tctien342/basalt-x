@@ -364,6 +364,12 @@ def _schemas() -> dict:
         "ControlRequest": {"type": "object", "properties": {
             "model": {"type": "string", "description": "the model the control names; one loaded: any name"}},
             "additionalProperties": True},
+        "SteerRequest": {"type": "object", "properties": {
+            "previous_response_id": {"type": "string", "description": "the running reply, any of the three APIs; or `session_id`, or a session header: the session's newest"},
+            "session_id": {"type": "string"},
+            "input": {"description": "a text, or a list of user messages with text", "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "object"}}]},
+            "mode": {"type": "string", "enum": ["instant", "next"], "default": "instant"},
+            "cancel": {"type": "string", "description": "in place of `input`: the id of a message that still waits, taken back"}}},
         "ToolParam": {"type": "object", "required": ["name", "type"], "properties": {
             "name": {"type": "string"}, "type": {"type": "string", "enum": ["string", "integer", "number", "boolean"]}, "about": {"type": "string"},
             "required": {"type": "boolean", "default": True}, "choices": {"type": ["array", "null"], "items": {}}}},
@@ -475,7 +481,14 @@ def _paths() -> dict:
                                {"responses": {"200": {"description": "the answers by question; the headers `X-Decision-Model` and `X-Decision-Calibrated` say who decided and "
                                                                      "whether a calibration was applied"}, "400": _err(), "401": _err(), "503": _err()}})}
            for path, op, req in (("/v1/systemone", "decide", "DecisionRequest"), ("/v1beta/decisions", "decideBeta", "BetaDecisionRequest"))},
-        "/v1/responses": {"post": post("Responses", "createResponse", "one stateless response, streamed or not",
+        "/v1/responses/steer": {"post": post("Responses", "steerResponse", "a message of the user to a running, streamed reply; the stream says what became of it", "SteerRequest",
+                                             {"responses": {"200": {"description": "`{type: response.steer.accepted, steer: {id, previous_response_id}, state: thinking|answering|tool|prompt|queued}`"},
+                                                            **{code: {"description": f"`{{type: response.steer.failed, steer, error: {{code, message}}}}`: {why}"} for code, why in (
+                                                                ("400", "invalid_input, steering_not_supported"), ("404", "response_not_found"),
+                                                                ("409", "response_not_found (it is over), already_applied (cancel)"), ("429", "too_many_pending_steers"))}, "401": _err()}})},
+        "/v1/responses": {"get": {"tags": ["Responses"], "summary": "the Responses API over a WebSocket: response.create and response.steer in, the stream's events out", "operationId": "connectResponses",
+                                  "responses": {"101": {"description": "the connection"}, "401": _err(), "403": _err(), "405": {"description": "no WebSocket handshake"}, "426": _err()}},
+                          "post": post("Responses", "createResponse", "one stateless response, streamed or not",
                                        "ResponsesRequest",
                                        {"parameters": [image_session_parameter],
                                         "responses": {"200": {"description": "the response object, or `text/event-stream` events under `stream`",

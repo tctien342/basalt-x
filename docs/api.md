@@ -11,9 +11,11 @@ check that both pages still render.
   `/v1/messages` and `/v1/messages/count_tokens`, `/v1/responses`), the model list (`/v1/models`, `/v1/models/{model}`), the
   tokenizer (`/tokenize`, `/detokenize`), the server's own figures (`/health`, `/metrics`, `/props`, `/slots`,
   `/status`, `/v1/status`) and the controls (`/v1/load`, `/v1/unload`, `/sleep`, `/wake`, `/pause`, `/v1/vram`, `/v1/trace`,
-  `/v1/cache/clear`, `/v1/answer_now`), the server's own tools (`/v1/tools` and what is under it), decisions (`/v1/systemone`), the
+  `/v1/cache/clear`, `/v1/answer_now`), messages to a running reply (`/v1/responses/steer`), the server's own tools (`/v1/tools` and what is under it), decisions (`/v1/systemone`), the
   look-up in knowledge sources (`/v1/knowledge/search`, `/v1/knowledge/passage`) and the thinking templates (`/v1/thinking/templates`), with the llama.cpp and KoboldCpp compatibility routes (`/apply-template`,
   `/api/v1/generate`, `/api/extra/generate/stream`, `/api/extra/tokencount`).
+- `GET /v1/responses` with a WebSocket handshake is the Responses API over one connection
+  ([messages to a running reply](configuration/sampling.md#messages-to-a-running-reply)).
 - On `/v1/responses`, replayed `compaction` or `context_compaction` snapshots leave one
   `[Compacted context unavailable]` notice in the system prompt. Send readable conversation items too.
   A snapshot alone returns HTTP 400.

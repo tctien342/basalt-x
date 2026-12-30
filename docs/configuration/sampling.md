@@ -141,6 +141,42 @@ curl -s localhost:8080/v1/answer_now -H 'Content-Type: application/json' -d '{"r
 
 The call takes the API key like every `/v1` route. A page on another origin reads `X-Request-Id` through `--cors-origin`.
 
+## Messages to a running reply
+
+A client can send the user's next message while a reply still runs, and the reply takes it in: `POST /v1/responses/steer` for a
+streamed reply of `/v1/chat/completions`, `/v1/messages` or `/v1/responses`. The engine keeps all it holds and reads only the message.
+A request that gets none runs unchanged.
+
+```sh
+curl -s localhost:8080/v1/responses/steer -H 'Content-Type: application/json' \
+  -d '{"previous_response_id": "chatcmpl-...", "input": "Only the last step, please."}'
+```
+
+- **Naming the reply:** `previous_response_id`, or the session, as for answer now. `input` is a text or a list of user messages with text.
+- **`mode`:** `instant` (the default) goes into the thinking at the end of its paragraph, stops an answer and starts a new one, or waits
+  for the result of a private tool call. `next` waits for the end of the answer or of that call; several go in together.
+- **Reply:** `200 {"type": "response.steer.accepted", "steer": {"id": "steer_...", "previous_response_id": "..."}, "state": "thinking"}`;
+  `state` is also `answering`, `tool`, `prompt` or `queued`. Refused: `{"type": "response.steer.failed", "steer": {...}, "error": {"code": ...}}` with
+  `invalid_input` (400), `steering_not_supported` (400: a reply that is not streamed, structured output, logprobs, raw completions, pictures in
+  the input, a model without it), `response_not_found` (404, 409 when it is over) or `too_many_pending_steers` (429).
+- **In the stream:** one event for each time messages went in, `{"id", "ids", "state": "applied", "at": "thinking" | "answer" | "tool",
+  "messages": [...]}`, or for each that found no place `{"id", "state": "returned", "input": ...}`, to be sent as the next request. It is
+  `basalt_steer` on a chat chunk without choices, the event `basalt_steer` of `/v1/messages`, `response.basalt_steer` of `/v1/responses`. At `answer` what follows
+  is a new answer: a client that keeps the history puts the messages as a user message between the two.
+- **Taking back:** `{"previous_response_id": "...", "cancel": "steer_..."}` while it waits; afterwards `409 already_applied`.
+- **The next request:** the server puts the words back where the model read them, also for a client that keeps no thinking. It
+  remembers them for some days beside the private calls.
+
+### Over a WebSocket
+
+`GET /v1/responses` with a WebSocket handshake follows OpenAI's WebSocket mode, e.g. `client.responses.connect()` of their SDK, with the same
+API key and origin rules as the POST. The client sends `response.create` (the body of the POST) and `response.steer`; the events are those of the stream.
+
+- `previous_response_id` works within the connection: the last 32 responses, in memory. `instructions` and `tools` are sent each time.
+- A message that goes in ends the response as `response.incomplete` with the reason `steered`, and `response.created` begins its successor. When the reply
+  ends in calls to the client's tools, `response.steer.pending` says so and the message goes in with the `response.create` that brings the results.
+- Requests run one after the other, also those of several `stream_id`s; 8 may wait. `generate: false` and `background` are refused.
+
 ### Detecting Basalt
 
 `/props` (llama.cpp's route, unchanged for its clients) carries one extra key, `basalt`: `{"version": "...", "capabilities":
