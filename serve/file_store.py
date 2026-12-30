@@ -8,6 +8,7 @@ The user's browser opens `public`, the server puts files to `endpoint`; they dif
 proxy between must pass the Host on. Signature: AWS Signature Version 4, path style. Stdlib only."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -26,7 +27,7 @@ FIELDS = ("endpoint", "public", "bucket", "region", "prefix", "days", "access", 
 MOST = 512 << 20                            # bytes of one file
 DAYS_MAX = 7                                # the longest a signed link may live; 0: a plain link, which never ends
 SECONDS = 30.0                              # without a byte
-_KEPT = re.compile(r"(?:[A-Za-z0-9_-]+/)*\d{8}/[0-9a-f]{32}/[A-Za-z0-9._-]+")      # what `_put` names a file
+_KEPT = re.compile(r"(?:[A-Za-z0-9_-]+/)*\d{8}/[0-9a-f]{32}/(?!\.\.?$)[A-Za-z0-9._-]+")      # what `_put` names a file
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _PREFIX = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+")
 
@@ -169,16 +170,39 @@ class FileStore:
         """Files can be stored, and their links never end: a conversation can hold them in the place of the files."""
         return self.ready() and not self.kept()["days"]
 
+    @staticmethod
+    def _path(doc: dict, link: str) -> str | None:
+        """Where the file of a link of this storage lies in it; None for any other address, which nobody asked the server to open."""
+        base = f"{doc['public'] or doc['endpoint']}/{doc['bucket']}/"
+        return f"/{doc['bucket']}/{link[len(base):]}" if link.startswith(base) and _KEPT.fullmatch(link[len(base):]) else None
+
+    @contextlib.contextmanager
+    def opened(self, link, most: int):
+        """(bytes, read(n)) of the file of a link that this storage gave out, also of a signed one that has ended: the server asks with its own keys. KeyError for any other address
+        and for a file that is gone, ValueError for one of more than `most` bytes, RuntimeError when the storage fails."""
+        doc = self.kept() if self.ready() else None
+        path = self._path(doc, re.split(r"[?#]", link)[0]) if doc and isinstance(link, str) else None
+        if path is None:
+            raise KeyError("this is not a file of the file storage")
+        with self._answer("GET", doc["endpoint"] + path, None, self._heads(doc, "GET", path, hashlib.sha256(b"").hexdigest())) as got:
+            if got.status == 404:
+                raise KeyError("the file is not in the storage any more")
+            if got.status != 200 or got.length is None:
+                raise RuntimeError(_failed(got.status, got.read(2000)) if got.status != 200 else "the storage does not say how large the file is")
+            if got.length > most:
+                raise ValueError(f"the file has {got.length / (1 << 20):.1f} MiB, more than the {most >> 20} MiB that can be read here")
+            yield got.length, got.read
+
     def reader(self, link: str, most: int):
-        """What reads the file of a lasting link of this storage; None for any other address, which nobody asked the server to open."""
+        """What reads the file of a lasting link of this storage; None for any other address."""
         doc = self.kept() if self.lasting() else None
-        base = f"{doc['public'] or doc['endpoint']}/{doc['bucket']}/" if doc else ""
-        if not doc or not link.startswith(base) or not _KEPT.fullmatch(link[len(base):]):
+        path = self._path(doc, link) if doc else None
+        if path is None:
             return None
 
         def read() -> bytes:
             try:
-                status, body = self._send(doc, "GET", f"/{doc['bucket']}/{link[len(base):]}", hashlib.sha256(b"").hexdigest(), most=most + 1)
+                status, body = self._send(doc, "GET", path, hashlib.sha256(b"").hexdigest(), most=most + 1)
             except RuntimeError as exc:
                 raise ValueError(f"the file storage failed: {exc}") from None
             if status != 200 or len(body) > most:
@@ -205,18 +229,26 @@ class FileStore:
     def _now(self) -> str:
         return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
 
+    def _heads(self, doc: dict, method: str, path: str, sha: str, size: int = 0, more: dict | None = None) -> dict:
+        return {**signed_headers(method, urlsplit(doc["endpoint"]).netloc, path, self.value(doc["access"]), self.value(doc["secret"]), doc["region"], sha, self._now(), more), "content-length": str(size)}
+
     def _send(self, doc: dict, method: str, path: str, sha: str, body=None, size: int = 0, more: dict | None = None, most: int = 64 << 10) -> tuple[int, bytes]:
-        heads = signed_headers(method, urlsplit(doc["endpoint"]).netloc, path, self.value(doc["access"]), self.value(doc["secret"]), doc["region"], sha, self._now(), more)
-        return self._ask(method, doc["endpoint"] + path, body, {**heads, "content-length": str(size)}, most)
+        return self._ask(method, doc["endpoint"] + path, body, self._heads(doc, method, path, sha, size, more), most)
+
+    @classmethod
+    def _ask(cls, method: str, url: str, body=None, heads: dict | None = None, most: int = 64 << 10) -> tuple[int, bytes]:
+        with cls._answer(method, url, body, heads) as got:
+            return got.status, got.read(most)
 
     @staticmethod
-    def _ask(method: str, url: str, body=None, heads: dict | None = None, most: int = 64 << 10) -> tuple[int, bytes]:
+    @contextlib.contextmanager
+    def _answer(method: str, url: str, body=None, heads: dict | None = None):
+        """What the storage answers, to be read. No other address is followed. RuntimeError when it does not answer or stops."""
         at = urlsplit(url)
         line = (http.client.HTTPSConnection if at.scheme == "https" else http.client.HTTPConnection)(at.netloc, timeout=SECONDS)
         try:
             line.request(method, at.path + (f"?{at.query}" if at.query else ""), body, heads or {})
-            got = line.getresponse()
-            return got.status, got.read(most)
+            yield line.getresponse()
         except (OSError, http.client.HTTPException) as exc:
             raise RuntimeError(f"{at.netloc} does not answer: {str(exc)[:120] or type(exc).__name__}") from None
         finally:

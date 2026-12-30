@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import gzip
+import http.client
 import json
 import math
 import os
@@ -16,7 +17,7 @@ from serve.api import systemone
 from serve.adapted import base_of, on_replica
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
-from serve import ROOT, background, expert_modes, notes_api
+from serve import ROOT, background, expert_modes, file_store, notes_api
 from serve.api import lora as lora_api
 from serve.api import ple as ple_api
 from serve.api import skills as skills_api
@@ -795,6 +796,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*scripts_api.post(router.shown(), path, req))
                 if helper_api.owns(path):
                     return self._json(*helper_api.post(router.shown(), path, req))
+                if path == tools_api.FILE:
+                    return self._stored_file(req.get("link"))
                 if tools_api.owns(path):
                     return self._json(*tools_api.change(router.shown(), self.command, path, req, self._client_cancel))
                 if thinking_api.owns(path):
@@ -1112,6 +1115,25 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             except BadBody as e:
                 status, body = e.status, {"error": {"message": str(e)}}
             self._json(status, body)
+
+        def _stored_file(self, link):
+            """POST /v1/tools/storage/file: a file of the owner's storage, passed on as it comes. Never as a page or a picture of this server: only what asked for it makes something of it."""
+            def send():
+                with router.shown().system_tools.files.opened(link, file_store.MOST) as (size, read):
+                    try:
+                        self.send_response(200)
+                        for k, v in (("Content-Type", "application/octet-stream"), ("Content-Disposition", "attachment"), ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"), ("Content-Length", str(size))):
+                            self.send_header(k, v)
+                        self._cors()
+                        self.end_headers()
+                        while part := read(256 << 10):
+                            self.wfile.write(part)
+                    except (OSError, http.client.HTTPException):    # one of both sides left: the client sees that bytes are missing
+                        self.close_connection = True
+                return 200, None
+            status, why = tools_api.stored(send)
+            if why is not None:
+                self._json(status, why)
 
         def _decisions(self, path, req, served):
             """POST /v1/systemone and /v1beta/decisions (serve/api/systemone.py): each question is one engine request that

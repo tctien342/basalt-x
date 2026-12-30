@@ -599,6 +599,14 @@ def _office_kind(data: bytes) -> str | None:
     return None
 
 
+def office_text(data: bytes) -> str:
+    """The text of a Word, PowerPoint or Excel file."""
+    kind = _office_kind(data)
+    if kind is None:
+        raise ValueError("this is not a Word (.docx), PowerPoint (.pptx) or Excel (.xlsx) file")
+    return _clean(_read_office(data, "file", kind)[0])
+
+
 def _read_office(data: bytes, name: str, kind: str) -> tuple[str, str]:
     """(text, the frame's count attribute) of a Word, PowerPoint or Excel file."""
     try:
