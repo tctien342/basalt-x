@@ -73,9 +73,9 @@ function Batch({ step, record, live, began }: { step: PrivateStep; record: strin
 /** So many of the last ones stay in sight once a long reply is done. */
 const LAST = 6
 
-/** The thinking of a reply and its tools in their order. `thinks` draws a piece of the thinking; `running`: the reply has not begun its answer; `open`: it is still being written, so a job may run on. */
-export function Worked({ reasoning, steps, running, open, thinks }: { reasoning: string; steps: PrivateStep[]; running: boolean; open: boolean; thinks(p: { text: string; seconds?: number; running: boolean }): ReactNode }) {
-  const list = useMemo(() => pieces({ reasoning, steps }), [reasoning, steps]), [all, setAll] = useState(false), [seen] = useState(() => new Map<PrivateStep["at_s"], number>())
+/** The thinking of a reply and its tools in their order. `thinks` draws a piece of the thinking; `running`: the reply has not begun its answer; `open`: it is still being written, so a job may run on; `from`, `to`: when this part of it began and ended, on the clock of the steps, where that is known. */
+export function Worked({ reasoning, steps, from, to, running, open, thinks }: { reasoning: string; steps: PrivateStep[]; from?: number; to?: number; running: boolean; open: boolean; thinks(p: { text: string; seconds?: number; running: boolean }): ReactNode }) {
+  const list = useMemo(() => pieces({ reasoning, steps, first_token_s: from, wrote_s: to }), [reasoning, steps, from, to]), [all, setAll] = useState(false), [seen] = useState(() => new Map<PrivateStep["at_s"], number>())
   const end = list.at(-1), hide = !all && !running && list.length > LAST + 3 ? list.length - LAST : 0
   // the clock of the page: the server's step says only when it began in the reply
   for (const s of steps) if (!seen.has(s.at_s)) seen.set(s.at_s, Date.now() / 1000)

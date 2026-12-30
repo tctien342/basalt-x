@@ -16,6 +16,7 @@ import { HELD_BACK, screen, type Screened } from "./screen"
 import { CHAT_MAX, FILES_MAX, partOf, readFile, type Attachment } from "./attach"
 import { doubt, PERMIT_NOTES, PERMITS, type Permit } from "./permit"
 import { parse, toolLine } from "./words"
+import { noted, type Stretch } from "./stretches"
 import { step, type Way } from "./way"
 
 /** Highest first. `max` is the engine's own level over the model's `xhigh`: it also lets more experts answer. */
@@ -52,10 +53,10 @@ export const SYSTEM =
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } }
 /** `meta` is for the console only and is not sent to the engine. */
-export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[] }
+export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Where thinking and tools went on behind text of the reply (stretches.ts). */ order?: Stretch[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[] }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta; /** What goes with a question. */ files?: Attachment[] }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
-export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; fold?: ContextFold; tool?: ToolCall; nth?: number; of?: number }
+export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; tool?: ToolCall; nth?: number; of?: number }
 export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean }
 /** What the composer offers for a model. Without modes of its own `max` is there too, which the model's list does not name: it is the server's. */
 export const effortsOf = (m: Model | undefined, now: string): string[] => EFFORTS.filter((e) => (m?.own ? m.efforts?.includes(e) : e !== "auto" && (!m?.efforts?.length || m.efforts.includes(e) || e === "max" || e === now)))
@@ -289,10 +290,11 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
   /** One request: streams into `live`, then returns what the reply was. */
   async function round(signal: AbortSignal, draft: Live) {
     const calls: ToolCall[] = []
-    let finish = "", tokens = 0, ms = 0, began = 0
+    const asked = Date.now(), order = noted(() => (Date.now() - asked) / 1000)
+    let finish = "", tokens = 0, ms = 0, began = 0, now: Phase = "reading"
     const show = () => {
       set({ live: { ...draft } })
-      at(draft.content || calls.length ? "writing" : draft.reasoning ? "thinking" : "reading")
+      at(now)
       const write = calls.at(-1)
       if (write?.function.name === "tool_write") openPage()?.tool?.arriving?.(write.function.arguments)
     }
@@ -314,6 +316,8 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
         ms += j.timings?.predicted_ms ?? 0
         if (j.private_step) {
           const { index, ...step } = j.private_step
+          if (!draft.steps?.[index]) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); now = "thinking" }
+          draft.order = order.all()
           draft.steps = [...(draft.steps ?? [])]
           draft.steps[index] = step
         }
@@ -322,8 +326,14 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
         if (!choice) continue
         const delta = choice.delta ?? {}, reasoning = String(delta.reasoning_content ?? delta.reasoning ?? ""), content = String(delta.content ?? "")
         const parts = (delta.tool_calls ?? []) as { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]
-        if (reasoning) { began ||= Date.now(); draft.reasoning += reasoning }
+        if (reasoning) {
+          began ||= Date.now()
+          if (reasoning.trim()) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); now = "thinking" }
+          draft.reasoning += reasoning
+        }
         if (content || parts.length) thought()
+        if (content.trim() || parts.length) { order.said(); now = "writing" }
+        draft.order = order.all()
         draft.content += content
         for (const p of parts) {
           const c = (calls[p.index ?? 0] ??= { id: "", type: "function", function: { name: "", arguments: "" } })
@@ -336,6 +346,8 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
       }
     } finally {
       thought()
+      order.said()
+      draft.order = order.all()
       drawn.stop()
       stream.close()
     }
@@ -345,7 +357,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
 
   const reply = (draft: Live, extra: Partial<Message> = {}): Message => ({
     role: "assistant", content: draft.content, ...(draft.reasoning ? { reasoning_content: draft.reasoning } : {}), ...extra,
-    ...(draft.reasoning || draft.steps || draft.fold ? { meta: { thought: draft.thought, ...(draft.steps ? { steps: draft.steps.filter(Boolean) } : {}), ...(draft.fold ? { fold: draft.fold } : {}), ...extra.meta } } : extra.meta ? { meta: extra.meta } : {}),
+    ...(draft.reasoning || draft.steps || draft.fold ? { meta: { thought: draft.thought, ...(draft.steps ? { steps: draft.steps.filter(Boolean) } : {}), ...(draft.order ? { order: draft.order } : {}), ...(draft.fold ? { fold: draft.fold } : {}), ...extra.meta } } : extra.meta ? { meta: extra.meta } : {}),
   })
 
   /** Answers the conversation as it stands: up to MAX_ROUNDS requests with their tool calls. */
