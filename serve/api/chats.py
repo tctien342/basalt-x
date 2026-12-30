@@ -2,7 +2,9 @@
 
     GET  /v1/chats                {available, chats: [{id, title, rev, updated, messages: how many}]}, the newest first
     GET  /v1/chats/<id>           {id, title, rev, updated, settings, messages}
-    POST /v1/chats/<id>           {rev, title, settings, messages} -> {id, rev, updated}; `rev`: the one it was made from, 0 for a new one
+    GET  /v1/chats/<id>/last      the same with the last messages only, `before`: how many come before them; files of some size without `url`, with `later`
+    POST /v1/chats/<id>           {rev, title, settings, messages} -> {id, rev, updated}; `rev`: the one it was made from, 0 for a new one; with
+                                  `keep`: so many of the first messages of that revision stay, `messages` come behind them
     POST /v1/chats/<id>/delete
     GET  /v1/context/<id>         what the model has of it when its alias folds old parts (serve/folds.py): {budget, used, nodes, archived}
 
@@ -17,7 +19,7 @@ from serve.chats import BODY_MAX, Newer
 PREFIX = "/v1/chats"
 CONTEXT = "/v1/context/"
 OWN_WHAT = "the conversations of the console can be read and changed"
-ONE = re.compile(r"/v1/chats/([a-z0-9-]+)(/delete)?")
+ONE = re.compile(r"/v1/chats/([a-z0-9-]+)(/delete|/last)?")
 OFF = "this server keeps no conversations"
 __all__ = ["BODY_MAX", "CONTEXT", "OWN_WHAT", "PREFIX", "get", "owns", "post"]
 
@@ -35,7 +37,9 @@ def get(svc, path: str) -> tuple[int, dict]:
     if path.startswith(CONTEXT):
         return _call(lambda: _folded(svc, chats.get(path.removeprefix(CONTEXT))))
     m = ONE.fullmatch(path)
-    return _call(lambda: (200, chats.get(m[1]))) if m and not m[2] else _error(404, "not found")
+    if not m or m[2] == "/delete":
+        return _error(404, "not found")
+    return _call(lambda: (200, chats.last(m[1]) if m[2] else chats.get(m[1])))
 
 
 def _folded(svc, chat: dict) -> tuple[int, dict]:
@@ -56,7 +60,7 @@ def _delete(svc, ident: str) -> dict:
 
 def post(svc, path: str, req: dict) -> tuple[int, dict]:
     chats, m = getattr(svc, "chats", None), ONE.fullmatch(path)
-    if chats is None or not m:
+    if chats is None or not m or m[2] == "/last":
         return _error(404, OFF if chats is None else "not found")
     try:
         return _call(lambda: (200, _delete(svc, m[1]) if m[2] else chats.save(m[1], req)))

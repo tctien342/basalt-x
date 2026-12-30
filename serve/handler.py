@@ -403,12 +403,14 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self._drain_body()
             self._json(503, {"error": {"type": "server_error", "message": str(e)}}, {"Retry-After": str(RETRY_AFTER_S)})
 
-        def _json(self, code, obj, headers=None):
+        def _json(self, code, obj, headers=None, packed=False):
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.json(code, obj)
             if self.sse_open:
                 return self._stream_error(obj)
             body = json.dumps(obj, ensure_ascii=False).encode()
+            if packed and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                body, headers = gzip.compress(body, 1), {**(headers or {}), "Content-Encoding": "gzip"}
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self._cors()
@@ -571,7 +573,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return
             if chats_api.owns(path):                        # the console's conversations: a key is needed
                 if self._authorized():
-                    self._json(*chats_api.get(router.shown(), path))
+                    self._json(*chats_api.get(router.shown(), path), packed=True)
                 return
             if benchmarks_api.owns(path):                   # the benchmark's past runs: a key is needed
                 if self._authorized():

@@ -15,7 +15,9 @@ from pathlib import Path
 from serve.train.store import Invalid
 
 CHAT_ID = re.compile(r"[a-z0-9][a-z0-9-]{7,39}")
-BODY_MAX = 32 << 20                 # one conversation: 200 messages, pages and dataset rows that tools read among them
+BODY_MAX = 32 << 20                 # one conversation with all its messages, pages and dataset rows that tools read among them
+LAST, LAST_CHARS = 30, 300_000      # what `last` gives at most: enough for the first view
+FILE_LATER = 20_000                 # characters of a file from which on `last` leaves it out
 TITLE_MAX = 120
 CHATS_MAX = 2000
 
@@ -53,8 +55,23 @@ class Chats:
             raise KeyError("there is no such conversation")
         return {"id": ident, "title": row[0], "rev": row[1], "updated": row[2], **json.loads(zlib.decompress(row[3]))}
 
+    def last(self, ident: str) -> dict:
+        """`get` with the end of the messages only, to show it at once. `before`: how many come before them. A large file is there without its `url` and says `later`."""
+        chat = self.get(ident)
+        messages, at, size = chat["messages"], len(chat["messages"]), 0
+        for m in messages[::-1][:LAST]:
+            files = [{**f, "url": "", "later": True} if isinstance(f, dict) and len(str(f.get("url", ""))) > FILE_LATER else f for f in m.get("files") or []]
+            m = {**m, "files": files} if files else m
+            size += len(json.dumps(m, ensure_ascii=False))
+            if size > LAST_CHARS and at < len(messages):
+                break
+            at -= 1
+            messages[at] = m
+        return {**chat, "messages": messages[at:], "before": at}
+
     def save(self, ident: str, spec: dict) -> dict:
-        """{"rev": the one it was made from, 0 for a new one, "title", "settings": {}, "messages": []} -> {"id", "rev", "updated"}."""
+        """{"rev": the one it was made from, 0 for a new one, "title", "settings": {}, "messages": []} -> {"id", "rev", "updated"}. With `keep` so many of the
+        first messages of that revision stay as they are, and `messages` come behind them."""
         errors = {}
         if not CHAT_ID.fullmatch(ident):
             errors["id"] = "8 to 40 small letters, digits and -"
@@ -66,11 +83,28 @@ class Chats:
             errors["settings"] = "an object"
         if not isinstance(spec.get("messages"), list) or not all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in spec["messages"]):
             errors["messages"] = "a list of messages"
-        if set(spec) - {"rev", "title", "settings", "messages"}:
-            errors["body"] = "rev, title, settings, messages"
+        keep = spec.get("keep", 0)
+        if type(keep) is not int or keep < 0:
+            errors["keep"] = "how many of the first messages stay"
+        if set(spec) - {"rev", "title", "settings", "messages", "keep"}:
+            errors["body"] = "rev, title, settings, messages, keep"
         if errors:
             raise Invalid(errors)
-        doc = zlib.compress(json.dumps({"settings": spec["settings"], "messages": spec["messages"]}, ensure_ascii=False).encode("utf-8", "surrogatepass"), 6)
+        messages = spec["messages"]
+        if keep:
+            try:
+                had = self.get(ident)
+            except KeyError:
+                raise Newer(0) from None
+            if had["rev"] != spec["rev"]:
+                raise Newer(had["rev"])
+            if keep > len(had["messages"]):
+                raise Invalid({"keep": f"revision {had['rev']} has {len(had['messages'])} messages"})
+            messages = had["messages"][:keep] + messages
+        text = json.dumps({"settings": spec["settings"], "messages": messages}, ensure_ascii=False).encode("utf-8", "surrogatepass")
+        if len(text) > BODY_MAX:
+            raise Invalid({"messages": f"a conversation is kept up to {BODY_MAX >> 20} MiB"})
+        doc = zlib.compress(text, 6)
         with self.lock, self._db() as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT rev, created FROM chats WHERE id = ?", (ident,)).fetchone()
@@ -79,7 +113,7 @@ class Chats:
             if row is None and db.execute("SELECT count(*) FROM chats").fetchone()[0] >= CHATS_MAX:
                 raise Invalid({"chats": f"{CHATS_MAX:,} conversations are kept: delete some first"})
             now, rev = self.clock(), spec["rev"] + 1
-            db.execute("INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?, ?, ?)", (ident, spec["title"].strip()[:TITLE_MAX], rev, row[1] if row else now, now, len(spec["messages"]), doc))
+            db.execute("INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?, ?, ?)", (ident, spec["title"].strip()[:TITLE_MAX], rev, row[1] if row else now, now, len(messages), doc))
         return {"id": ident, "rev": rev, "updated": now}
 
     def delete(self, ident: str) -> dict:

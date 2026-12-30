@@ -1,4 +1,7 @@
 """The console's conversations (serve/chats.py, serve/api/chats.py)."""
+import gzip
+import http.client
+import json
 import os
 import stat
 import tempfile
@@ -54,6 +57,40 @@ class Store(unittest.TestCase):
         [t.start() for t in threads], [t.join() for t in threads]
         self.assertEqual((len(won), len(lost)), (1, 7))
 
+    def test_the_end_first(self):
+        rows = [{"role": "user", "content": str(i)} for i in range(100)]
+        big, small = "data:image/png;base64," + "A" * chats.FILE_LATER, "data:text/plain;base64,QQ=="
+        rows[98] = {"role": "user", "content": "98", "files": [{"name": "a", "url": big}, {"name": "b", "url": small}]}
+        self.chats.save(ID, {**DOC, "messages": rows})
+        got = self.chats.last(ID)
+        self.assertEqual((got["before"], [m["content"] for m in got["messages"]], got["rev"], got["settings"]), (70, [str(i) for i in range(70, 100)], 1, DOC["settings"]))
+        self.assertEqual(got["messages"][28]["files"], [{"name": "a", "url": "", "later": True}, {"name": "b", "url": small}])
+        self.assertEqual(self.chats.get(ID)["messages"], rows)
+        self.chats.save(ID, {**DOC, "rev": 1, "messages": [*rows, {"role": "tool", "content": "x" * chats.LAST_CHARS}, {"role": "tool", "content": "y" * chats.LAST_CHARS}]})
+        self.assertEqual((self.chats.last(ID)["before"], len(self.chats.last(ID)["messages"])), (101, 1))      # never nothing
+        self.chats.save(ID, {**DOC, "rev": 2, "messages": []})
+        self.assertEqual((self.chats.last(ID)["before"], self.chats.last(ID)["messages"]), (0, []))
+
+    def test_only_the_new_end_is_sent(self):
+        a, b, c = ({"role": "user", "content": x} for x in "abc")
+        self.chats.save(ID, {**DOC, "messages": [a, b]})
+        self.chats.save(ID, {**DOC, "rev": 1, "keep": 2, "messages": [c]})
+        self.assertEqual((self.chats.get(ID)["messages"], self.chats.list()["chats"][0]["messages"]), ([a, b, c], 3))
+        self.chats.save(ID, {**DOC, "rev": 2, "keep": 1, "messages": [c]})                                   # an edit in the middle
+        self.assertEqual(self.chats.get(ID)["messages"], [a, c])
+        self.chats.save(ID, {**DOC, "rev": 3, "keep": 2, "title": "t", "messages": []})                      # settings or title only
+        self.assertEqual((self.chats.get(ID)["messages"], self.chats.get(ID)["title"]), ([a, c], "t"))
+        for ident, rev, at in ((ID, 3, 4), ("c-87654321", 1, 0)):
+            with self.assertRaises(chats.Newer) as err:
+                self.chats.save(ident, {**DOC, "rev": rev, "keep": 1, "messages": [b]})
+            self.assertEqual(err.exception.rev, at)
+        for keep in (3, -1, True, "1"):
+            with self.assertRaises(chats.Invalid):
+                self.chats.save(ID, {**DOC, "rev": 4, "keep": keep, "messages": [b]})
+        with mock.patch.object(chats, "BODY_MAX", 100), self.assertRaises(chats.Invalid):
+            self.chats.save(ID, {**DOC, "rev": 4, "keep": 1, "messages": [{"role": "user", "content": "x" * 100}]})
+        self.assertEqual(self.chats.get(ID)["messages"], [a, c])
+
     def test_what_is_refused(self):
         for ident, spec in (("short", DOC), (ID, {**DOC, "rev": "1"}), (ID, {**DOC, "rev": True}), (ID, {**DOC, "title": " "}), (ID, {**DOC, "messages": [1]}), (ID, {**DOC, "settings": []}), (ID, {**DOC, "x": 1}), (ID, {})):
             with self.assertRaises(chats.Invalid, msg=(ident, spec)):
@@ -73,6 +110,15 @@ class Http(Base):
         big = {**DOC, "messages": [{"role": "tool", "content": "y" * 6_000_000}]}
         self.assertEqual(self.request("POST", f"/v1/chats/{ID}", big)[1]["rev"], 1)
         self.assertEqual(self.request("GET", f"/v1/chats/{ID}")[1]["messages"], big["messages"])
+        raw = http.client.HTTPConnection("127.0.0.1", self.port)
+        raw.request("GET", f"/v1/chats/{ID}", headers={"Accept-Encoding": "gzip"})
+        got = raw.getresponse()
+        packed = got.read()
+        raw.close()
+        self.assertEqual((got.getheader("Content-Encoding"), len(packed) < 100_000, json.loads(gzip.decompress(packed))["messages"]), ("gzip", True, big["messages"]))
+        self.assertEqual(self.request("GET", f"/v1/chats/{ID}/last")[1]["before"], 0)
+        self.assertEqual(self.request("GET", "/v1/chats/c-87654321/last")[0], 404)
+        self.assertEqual(self.request("POST", f"/v1/chats/{ID}/last", {})[0], 404)
         status, got = self.request("POST", f"/v1/chats/{ID}", DOC)
         self.assertEqual((status, got["rev"]), (409, 1))
         self.assertEqual(self.request("POST", f"/v1/chats/{ID}", {"rev": 1})[0], 400)
