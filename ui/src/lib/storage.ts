@@ -35,6 +35,8 @@ export interface ChatV1 {
   temp?: number
   /** false: plain chat, without the engine's tools. */
   work?: boolean
+  /** Messages that were not sent yet (features/chat/steer.ts). */
+  waiting?: unknown[]
   messages: ChatV1Message[]
 }
 

@@ -457,7 +457,7 @@ export interface ContextLoad { pins: number; facts: number; flow: number; tail: 
 export interface ContextNode { id: string | number; level: number; status: "verified" | "claimed" | "failed" | "open" | "paused"; title: string; tokens: number; lo: number; hi: number }
 /** GET /v1/context/<conversation>. */
 export interface ContextView { budget: ContextLoad; used: ContextLoad; nodes: ContextNode[]; archived: number }
-export interface PrivateStep { at_s: number; ms: number | null; from: number | null; to: number | null; calls: PrivateCall[] }
+export interface PrivateStep { at_s: number; ms: number | null; from: number | null; to: number | null; calls: PrivateCall[]; /** No tool: here the user said this while the reply ran (features/chat/steer.ts). Only the chat has it. */ user?: string[] }
 
 /** A conversation: `own` and `client` count tool calls, `now` is the private tool that runs. */
 export interface Session { id: string; title: string; models: string[]; first: number; last: number; requests: number; failed: number; busy_s: number; out: number; own: number; client: number; running: number; now?: string; tail?: string }

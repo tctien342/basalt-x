@@ -23,6 +23,8 @@ const SAVE_MS = 400, AGAIN_MS = 5000, TITLE = 60
 const IDLE: Status = { working: false, approval: false, failed: false, phase: "reading", done: false }
 const newId = () => `c-${Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")}`
 const now = () => Date.now() / 1000
+/** For another chat set like this one: nothing that was written in it. */
+const bare = ({ messages: _, waiting: __, ...settings }: Kept): Kept => ({ ...settings, messages: [] })
 
 export function titleOf(messages: State["messages"]): string {
   const asked = messages.find((m) => m.role === "user"), first = asked?.content.replace(/\s+/g, " ").trim() || asked?.files?.[0]?.name || ""
@@ -76,9 +78,10 @@ export function createThreads() {
         const said = k.messages !== t.last.messages, first = !t.last.messages.length
         // the start of a chat that grew too long was cut off
         if (t.fork && said && !first && k.messages[0] !== t.last.messages[0]) t.fork = { ...t.fork, at: Math.max(0, k.messages.indexOf(t.last.messages[t.fork.at])) }
+        const typed = k.waiting?.some((w) => !t.last.waiting?.some((x) => x.id === w.id))
         t.last = k
         if (said) { t.updated = now(); if (first) t.title = titleOf(k.messages); list() }
-        store(t)
+        store(t, typed ? 0 : SAVE_MS)      // only this page has what was just written
       },
       status: { set(patch) { t.status = { ...t.status, ...patch }; if (viewers && t.id === state.current) seen(t); report(); list() } },
     })
@@ -89,12 +92,13 @@ export function createThreads() {
 
   /** What the browser itself keeps: which one was open and how it was set, and all of it while no server does or answers. */
   // files are left out there: a browser keeps 5 MB
-  const local = () => { const t = here(); setChat({ ...t.last, thread: t.id, messages: (state.kept && !state.unsaved) || t.chat.get().before !== null ? [] : (t.last.messages.map((m) => (m.files ? { ...m, files: m.files.map((a) => ({ ...a, url: "" })) } : m)) as unknown as ChatV1["messages"]) }) }
-  function store(t: Thread) {
+  const light = <T extends { files?: { url: string }[] }>(list: T[]) => list.map((m) => (m.files ? { ...m, files: m.files.map((a) => ({ ...a, url: "" })) } : m))
+  const local = () => { const t = here(), away = (state.kept && !state.unsaved) || t.chat.get().before !== null; setChat({ ...bare(t.last), thread: t.id, messages: away ? [] : (light(t.last.messages) as unknown as ChatV1["messages"]), ...(!away && t.last.waiting ? { waiting: light(t.last.waiting) } : {}) }) }
+  function store(t: Thread, ms = SAVE_MS) {
     if (t.id === state.current) local()
     if (!t.last.messages.length && !t.rev) return
     t.dirty = true
-    if (state.kept) later(t, SAVE_MS)
+    if (state.kept) later(t, ms)
   }
   function later(t: Thread, ms: number) {
     clearTimeout(t.timer)
@@ -206,7 +210,7 @@ export function createThreads() {
     if (!r?.ok || !isObj(r.data)) {
       if (r?.status !== 404) return void setTimeout(() => void rest(t), AGAIN_MS)
       live.delete(t.id)
-      if (state.current === t.id) { const { messages: _, ...settings } = t.last; show(add(newId(), { ...settings, messages: [] }).id) }
+      if (state.current === t.id) show(add(newId(), bare(t.last)).id)
       toast("There is no such chat on this server. It may have been deleted", { tone: "err" })
       return void refresh()
     }
@@ -229,12 +233,11 @@ export function createThreads() {
   /** An empty conversation, set like the current one. The others stay as they are, at work too. */
   function fresh() {
     if (!here().last.messages.length && !here().status.working) return
-    const { messages: _, ...settings } = here().last
-    show(add(newId(), { ...settings, messages: [] }).id)
+    show(add(newId(), bare(here().last)).id)
   }
   /** Chooses the conversation for a question that comes from the open page: this one when it was about the same thing, else a new one. A reply about it that still runs gives way. */
   function choose() {
-    const note = openNote(), about = (t: Thread) => t.chat.get().messages.findLast((m) => m.role === "user")?.meta?.open === note, busy = here().chat.get().busy
+    const note = openNote(), about = (t: Thread) => t.chat.get().messages.findLast((m) => m.role === "user" && (!m.meta?.waited || m.meta.open))?.meta?.open === note, busy = here().chat.get().busy
     for (const t of live.values()) if (t.chat.get().busy && about(t)) t.chat.stop()
     if (busy || !about(here())) fresh()
   }
@@ -257,7 +260,7 @@ export function createThreads() {
     const { messages } = from.chat.get(), asked = messages[at], files = asked?.files ?? []
     if (here() !== from || text === was || (!text.trim() && !files.length)) return
     if (asked?.role !== "user" || asked.content !== was) return void toast("This chat was changed on another page. Edit the question again", { tone: "err" })
-    const t = add(newId(), { ...from.last, messages: messages.slice(0, at) })
+    const t = add(newId(), { ...bare(from.last), messages: messages.slice(0, at) })
     Object.assign(t, { title: text.trim() ? forkTitle(was, text) : titleOf([asked]), from, fork: { main: from.fork?.main ?? from.id, at: Math.min(at, from.fork?.at ?? at) } })
     show(t.id)
     await t.chat.send(text, files)
@@ -278,7 +281,7 @@ export function createThreads() {
     }
     known = known.filter((k) => k.id !== id && !forks.includes(k.id))
     for (const i of forks) if (i !== state.current) live.delete(i)
-    if (state.current === id || forks.includes(state.current)) { live.delete(state.current); const { messages: _, ...settings } = doc ?? kept(null); show(add(newId(), { ...settings, messages: [] }).id) }
+    if (state.current === id || forks.includes(state.current)) { live.delete(state.current); show(add(newId(), bare(doc ?? kept(null))).id) }
     live.delete(id)
     report()
     list()

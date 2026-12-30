@@ -2,7 +2,7 @@
 import { answerLines } from "./ask"
 import { BUILT_IN, chance } from "./screen"
 import { http, isObj, type Change, type Obj } from "./tools"
-import { strangers } from "./web"
+import { heard, strangers } from "./web"
 import type { Message } from "./store"
 
 export const PERMITS = ["ask", "auto", "full"] as const
@@ -42,7 +42,7 @@ const parsed = (json: string): Obj => { try { const v: unknown = JSON.parse(json
 export function caseText(change: Change, messages: Message[]): string {
   const cut = (s: string) => (s.length > CHARS ? `${s.slice(0, CHARS)} ...` : s)
   const asked = new Set(messages.flatMap((m) => m.tool_calls ?? []).filter((c) => c.function.name === "ask_user").map((c) => c.id))
-  const own = (m: Message) => (m.role === "user" ? [m.content + (m.meta?.open ? ` [${m.meta.open}]` : "")] : m.role === "tool" && asked.has(m.tool_call_id ?? "") ? answerLines(parsed(m.content)) : [])
+  const own = (m: Message) => (m.role === "user" ? [m.content + (m.meta?.open ? ` [${m.meta.open}]` : "")] : m.role === "tool" && asked.has(m.tool_call_id ?? "") ? answerLines(parsed(m.content)) : heard(m))
   const at = messages.findLastIndex((m) => m.role === "user")
   const before = strangers(messages, true) ? undefined : messages.slice(0, Math.max(0, at)).findLast((m) => m.role === "assistant" && m.content)
   const said = [...messages.slice(0, at).flatMap(own).map((t) => `- ${cut(t)}`), ...(before ? [`(the assistant had said: ${cut(before.content)})`] : []), ...messages.slice(at).flatMap(own).map((t) => `- ${cut(t)}`)].slice(-MESSAGES)

@@ -1,7 +1,7 @@
 // Which addresses the agent reads without asking. Any public one, until a stranger's text stands in the conversation: such a text could
 // talk the model into an address that carries notes or secrets out of the house. From then on: those that the owner wrote, a search found
 // or a page shows, the owner's sites, and the front page of a site; for any other one the owner is asked.
-export interface Said { role: string; content: string; meta?: { screened?: string; /** The agent's skills whose text went with it (skills.ts). */ skills?: string[] }; tool_calls?: { id: string; function: { name: string } }[]; tool_call_id?: string }
+export interface Said { role: string; content: string; meta?: { screened?: string; steps?: { user?: string[] }[]; /** The agent's skills whose text went with it (skills.ts). */ skills?: string[] }; tool_calls?: { id: string; function: { name: string } }[]; tool_call_id?: string }
 
 export const NOT_READ = "This page was not read: do not name it as a page you read. If you use a search's excerpt of it, say that it is the excerpt."
 
@@ -44,6 +44,9 @@ export const STRANGERS: ReadonlySet<string> = new Set(["web_search", "web_fetch"
 /** The server's or the page's own refusal (tools.ts, NOT_READ): nothing of the site is in it. */
 const unread = (content: string) => { try { const got = JSON.parse(content); return typeof got?.error === "string" && got.note === NOT_READ } catch { return false } }
 
+/** What the user wrote in a message: a question, or what they said while the assistant worked (steer.ts), which stands in its reply. */
+export const heard = (m: Said): string[] => (m.role === "user" ? [m.content] : m.role === "assistant" ? (m.meta?.steps ?? []).flatMap((s) => s?.user ?? []) : [])
+
 /** Whether a stranger's text stands in the conversation: it may try to have something written. `trust`: what the engine found clean, or kept from the model, does not count (screen.ts; only in Auto).
  * A call that only got the text of its skill (`meta.skills`) did not run: that text is ours. */
 export function strangers(said: Said[], trust = false): boolean {
@@ -59,7 +62,7 @@ export function reading(raw: string, said: Said[]): { url: string; ask: boolean 
   const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)
   // a name of two labels has to be registered before anything can be sent to it, so a front page carries nothing out
   const front = u.pathname === "/" && !u.search && /^(www\.)?[^.]+\.[^.]+$/.test(u.host)
-  const owners = said.some((m) => m.role === "user" && written(m.content, true).some((w) => same(w).split(/[/?]/)[0] === u.host))
+  const owners = said.some((m) => heard(m).some((t) => written(t, true).some((w) => same(w).split(/[/?]/)[0] === u.host)))
   return { url: `https://${u.host}${u.pathname}${u.search}`, ask: !front && !owners && !OPEN.has(u.host) && strangers(said) }
 }
 
@@ -75,7 +78,7 @@ export function known(said: Said[]): Map<string, string> {
   const add = (u: unknown) => { const key = typeof u === "string" ? same(u) : ""; if (key && !out.has(key)) out.set(key, String(u)) }
   for (const m of said) {
     for (const c of m.tool_calls ?? []) tools.set(c.id, c.function.name)
-    if (m.role === "user") written(m.content, true).forEach(add)
+    for (const t of heard(m)) written(t, true).forEach(add)
     const tool = m.role === "tool" ? tools.get(m.tool_call_id ?? "") : undefined
     if (tool !== "web_search" && tool !== "web_fetch") continue
     let got: { url?: unknown; text?: unknown; links?: unknown; results?: unknown }

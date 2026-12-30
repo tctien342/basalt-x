@@ -10,7 +10,7 @@ import { defineConfig, type ProxyOptions } from "vite"
 // production notes, aliases or the model.
 const engine = process.env.UI_ENGINE ?? "http://127.0.0.1:8080"
 const READS = new Set(["GET", "HEAD", "OPTIONS"])
-const POST_OK = ["/v1/chat/completions", "/v1/lora/aliases/validate", "/v1/lora/aliases/test-prompts"]
+const POST_OK = ["/v1/chat/completions", "/v1/responses/steer", "/v1/lora/aliases/validate", "/v1/lora/aliases/test-prompts"]
 
 const proxy: ProxyOptions = {
   target: engine,
