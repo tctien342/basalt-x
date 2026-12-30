@@ -19,7 +19,7 @@ if turn.work:                                         # a fold is due, or one wh
 - A full disk ends no chat: `turn` goes on with the notes that are there and says so in `notice`; only when the messages no longer fit is it a `problem`.
 - `look(messages, base=None)` gives the same lanes for a saved chat and writes nothing; None: never folded. The chat may be ahead of the folded state or behind it.
 - What the console puts behind a question (`[Open on the user's page: ...`) is in no digest, since the saved chat has it not.
-- `search(messages, query)`, `open(messages, id, limit)`: the two tools (the id comes as `ref`: `id` is the call's own in the server's helper). `TOOLS` are their definitions and `NOTE` the lines for the system text; both must be there from the first request on, or adding them costs the cache.
+- `search(messages, query)`, `open(messages, id, limit)`: the two tools (the id comes as `ref`: `id` is the call's own in the server's helper). `TOOLS` are their definitions and `NOTE` the lines for the system text; both must be there from the first request on, or adding them costs the cache. A request without them says so (`turn(…, tools=False)`): then the notes name no tool and ask to say what is not in them. The fold keeps that choice for its reading ahead.
 - `forget(messages)` deletes a conversation; `Store.tidy()` the old ones (30 days, 4 GiB), to be called now and then.
 
 ## How it works
@@ -40,6 +40,7 @@ if turn.work:                                         # a fold is due, or one wh
 - **Labels of joined notes are written by code** from the titles and the failed directions of the tasks in them. The model is asked once per piece, never about its own notes.
 - **Messages are clipped only in a folded conversation**: a tool's result over `spill`, any other over the budget of the end, with the head, the end and the id. When one round of calls alone is too large, the limits go down until it fits.
 - **Notes from the log keep the user's words**: the oldest and the newest messages of the piece in turn, each clipped, as far as one note has room.
+- **What the user set stays also when the model leaves it out**: their sentences with a number or a decision that no field of the model's notes says go into the facts word for word, the oldest first, at most 16 of a piece.
 - **The question is in English and every text of the answer is bounded** by the schema, so no answer runs on to its limit; the notes are in the language of the user's messages. The ranges of tasks that overlap or leave a gap (work that goes to and fro) are put right by code.
 - **Rules** come from the model as quotes and must stand in what the user wrote outside every tagged block. Without a model, sentences that forbid or demand something are taken. Only a quote of the user ends one. They are never dropped.
 - **Two conversations with one beginning share its notes.** All that is stored comes from the text under the digest: what a client put into tagged blocks is in no note and not in the file. `open` shows a message as the asking client sent it.

@@ -1,6 +1,7 @@
 """What the model gets of a folded conversation: `State` (what a fold made), `ledger` (its text) and `view` (the messages). Pure: the same state gives the same bytes."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
@@ -17,6 +18,10 @@ _LEAD = ("The start of this conversation is kept here as notes, not word for wor
          "[#m12-40 …] names the messages it is about: ✓ proven, ~ said to be done, ✗ failed, … open, ‖ paused, → went on later.")
 
 _ASK = f"A value or a decision of the earlier part that is not written here: look it up with {SEARCH} before you answer, never guess it."
+_SAY = "A value or a decision of the earlier part that is not written here: say that it is not in your notes, never guess it."
+_NAMED = re.compile(rf"(the middle is left out|\d+ older (?:open tasks|facts)|not shown(?:, \d+ failed directions)?): (?:{SEARCH}|{OPEN} #m\d+)|, open #m[\d-]+(?=\))")
+USER = "the user said"      # the name of a fact in the user's own words
+MANY = ("file", "command", "error", "commit", USER)     # facts of which many hold at one time
 
 
 class Fact(NamedTuple):
@@ -30,7 +35,7 @@ class Fact(NamedTuple):
     @property
     def slot(self) -> tuple:
         """What a newer fact takes the place of: of some kinds there are many at one time."""
-        return self.name.casefold(), self.value if self.name in ("file", "command", "error", "commit") else None
+        return self.name.casefold(), self.value if self.name in MANY else None
 
 
 class Pin(NamedTuple):
@@ -101,6 +106,15 @@ def ledger(state: State, count) -> str:
 def clean(text: str) -> str:
     """Nothing in a note ends the ledger."""
     return text.replace(f"</{TAG}", f"<\\/{TAG}")
+
+
+def unnamed(said):
+    """The notes or a clipped message for a request that has the two tools not: none is named, or the model writes a call as its reply."""
+    if isinstance(said, str):
+        return _NAMED.sub(lambda m: m[1] or "", said).replace(_ASK, _SAY)
+    if isinstance(said, dict):
+        return {k: unnamed(v) for k, v in said.items()}
+    return [unnamed(v) for v in said] if isinstance(said, list) else said
 
 
 def clip(text: str, limit: int, name: str, count) -> str:

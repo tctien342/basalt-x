@@ -158,6 +158,22 @@ class FromTheLog(unittest.TestCase):
         self.assertIn("The port is 7001 now.", state.flow[0].detail)
         self.assertEqual(summary.from_log(rows[1:2], 1, 2, count, 1400)["tasks"][0]["why"], "")
 
+    def test_what_the_user_set_and_the_model_left_out(self):
+        said = lambda ledger=(), *texts: [(f["value"], f["src_seq"]) for f in summary.user_facts(history.turns([x for t in texts for x in (U(t), A("ok 77 is set"))])[1], 10, {**REPLY, "tasks": [TASK], **dict(ledger)})]
+        limit = "The retry limit has to be 46."
+        texts = (f"{limit} We tried a second index last week: it made the leak worse.", "Step 3: look at cache.py and make the retry stream right.", "2) weiter", "Is 9 enough?",
+                 "Thanks, looks fine.", "Từ nay chỉ dùng pool mới.", "```\nx = 5555\n```\n<file-content>timeout 123</file-content>")
+        self.assertEqual(said((), *texts), [(limit, 10), ("Từ nay chỉ dùng pool mới.", 20)])
+        for there in ({"facts": [{"key": "retry limit", "value": "46", "quote": "46", "src_seq": 10}]}, {"tasks": [{**TASK, "outcome": "limit set to 46"}]}, {"rules": [{"quote": limit, "src_seq": 10}]}):
+            self.assertEqual(said(there, limit), [], there)
+        self.assertEqual(said({"facts": [{"key": "tests", "value": "46 passed", "quote": "46 passed", "src_seq": 11}]}, limit), [(limit, 10)])      # the number of something else
+        many = said((), *(f"Value {chr(97 + i % 26) * 4} is {i + 100}. And {i + 500} for it. Then {i + 900} too. Also {i + 1300} here. Or {i + 1700} there." for i in range(30)))
+        self.assertEqual((len(many), many[0], many[-1][1]), (summary.USER_FACTS, ("Value aaaa is 100.", 10), 16))           # the oldest first, and one message has not all of it
+        rows = history.turns([U(limit), A("ok"), U("The port has to be 7001."), A("ok")])[1]
+        ledger = {"tasks": [{**TASK, "src": [0, 4]}], "facts": summary.user_facts(rows, 0, {**REPLY, "tasks": []}), "rules": [], "revoked": []}
+        text = render.ledger(fold.build(None, [ledger], rows, 4, (8000, 50000), budget(262144, 1000), count), count)
+        self.assertIn(f"- the user said: {limit} (m0)\n- the user said: The port has to be 7001. (m2)", text)              # one does not take the place of the other
+
     def test_odd_messages(self):
         odd = [{"role": "user", "content": None}, {"role": "assistant", "tool_calls": [{"function": {"name": "edit", "arguments": 7}}, {"function": {"name": None}}, "x"]}, result("exit 2"),
                {"role": "assistant", "content": [{"type": "image_url"}, {"type": "text", "text": "xem"}, 3]}, result("port 99999999")]

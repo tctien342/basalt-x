@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 from . import history, tree
-from .render import OPEN, SEARCH
+from .render import MANY, OPEN, SEARCH
 from .store import Store, plain
 
 NOTE = (f"The start of a long conversation may be a ledger, not the words themselves. A value or a decision of the earlier part that is not written there: look it up before you answer, never "
@@ -44,7 +44,7 @@ def context_search(store: Store, keys: list[str], query: str, hide=str, most: in
         elif kind == "fact":
             seq, name, value, _ = store.row(kind, ident)
             text = f"{name}: {value}"
-            new = None if name in ("file", "command", "error", "commit") else store.newer(keys, seq, name)
+            new = None if name in MANY else store.newer(keys, seq, name)
             row = {"id": f"m{seq}", "kind": kind, "status": "valid" if new is None else "replaced", **({"now": hide(new)} if new is not None else {})}
         else:
             seq, role, text = store.row(kind, ident)

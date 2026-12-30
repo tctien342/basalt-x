@@ -38,6 +38,7 @@ class _Talk:
     keys: list
     sizes: list = field(default_factory=list)       # tokens of each turn with what goes along with it
     tail: int = 0                                   # of `rest`
+    tools: bool = True                              # whether the request has the two tools: else nothing names them
 
 
 class Infinity:
@@ -68,22 +69,22 @@ class Infinity:
     def _size(self, message: dict) -> int:
         return self._once(self._sizes, self._key(message), lambda: sum(render.message_size(m, self.count) for m in self.read(message)), KNOWN)
 
-    def _clipped(self, message: dict, seq: int, limits: tuple) -> dict:
+    def _clipped(self, message: dict, seq: int, limits: tuple, tools: bool = True) -> dict:
         if self._size(message) <= min(limits):
             return message
-        got = self._once(self._clips, (self._key(message), seq, limits), lambda: (render.clipped(message, seq, limits, self.count),), 1000)[0]
+        got = self._once(self._clips, (self._key(message), seq, limits, tools), lambda: ((got if tools else render.unnamed(got)) if (got := render.clipped(message, seq, limits, self.count)) is not message else got,), 1000)[0]
         return message if got == message else got
 
-    def _text(self, state: render.State) -> tuple[str, int, dict]:
+    def _text(self, state: render.State, tools: bool = True) -> tuple[str, int, dict]:
         """(the notes, their tokens, the tokens of each lane)"""
         def make():
-            text = render.ledger(state, self.count)
+            text = render.ledger(state, self.count) if tools else render.unnamed(render.ledger(state, self.count))
             return text, self.count(text) + render.MESSAGE, {k: render.lines_size(v, self.count) for k, v in render.parts(state, self.count).items()}, state
-        return self._once(self._texts, id(state), make, 32)[:3]
+        return self._once(self._texts, (id(state), tools), make, 32)[:3]
 
-    def _talk(self, messages: list) -> _Talk:
+    def _talk(self, messages: list, tools: bool = True) -> _Talk:
         lead, rows, rest = history.turns(messages)
-        talk = _Talk(lead, rows, rest, history.digests(rows))
+        talk = _Talk(lead, rows, rest, history.digests(rows), tools=tools)
         talk.sizes = [sum(map(self._size, (*t.before, t.message))) for t in rows]
         talk.tail = sum(map(self._size, rest))
         return talk
@@ -122,20 +123,21 @@ class Infinity:
         """(tokens of the notes, of what is there word for word)."""
         if state is None or not any(state.limits):
             return 0, sum(talk.sizes) + talk.tail
-        kept = sum(sum(self._size(self._clipped(m, i, state.limits)) for m in (*t.before, t.message)) if talk.sizes[i] > min(state.limits) else talk.sizes[i]
+        kept = sum(sum(self._size(self._clipped(m, i, state.limits, talk.tools)) for m in (*t.before, t.message)) if talk.sizes[i] > min(state.limits) else talk.sizes[i]
                    for i, t in enumerate(talk.rows[state.cut:], state.cut))
-        return self._text(state)[1] if state.cut else 0, kept + talk.tail
+        return self._text(state, talk.tools)[1] if state.cut else 0, kept + talk.tail
 
     def _view(self, talk: _Talk, state: render.State) -> list:
-        return render.view(talk.lead, talk.rows, talk.rest, state, self._text(state)[0], self._clipped)
+        return render.view(talk.lead, talk.rows, talk.rest, state, self._text(state, talk.tools)[0], lambda m, seq, limits: self._clipped(m, seq, limits, talk.tools))
 
-    def turn(self, messages: list, base: int, fixed: int) -> Turn:
-        """`messages`: a request's whole history in the form of serve/prepare.py, `fixed`: tokens of the system text and the tools."""
+    def turn(self, messages: list, base: int, fixed: int, tools: bool = True) -> Turn:
+        """`messages`: a request's whole history in the form of serve/prepare.py, `fixed`: tokens of the system text and the tools. `tools`: whether
+        `TOOLS` are among them; the fold that is due reads ahead what a next request of the same kind gets."""
         try:
             b = budget(base, fixed)
         except ValueError as exc:
             return Turn(messages, problem=str(exc))
-        talk = self._talk(messages)
+        talk = self._talk(messages, tools)
         if not talk.rows:
             return Turn(messages)
         broken = ""
@@ -196,10 +198,10 @@ class Infinity:
         job = {"lo": lo, "limits": limits, "ends": fold.pieces(talk.rows, talk.sizes, lo, cut, b), "ledgers": [], "tries": 0, "from_log": 0, "fixed": b.fixed}
         return Work(self, talk, state, b, shown, size, self.store.begin(talk.keys, cut if cut and plain else len(talk.rows), cut, b.base, self.owner, job))
 
-    def settle(self, messages: list, base: int, fixed: int, model=None) -> Turn:
+    def settle(self, messages: list, base: int, fixed: int, model=None, tools: bool = True) -> Turn:
         """`turn`, with the folds done first that it cannot do without. Without a `model` the notes come from the log at once."""
         for _ in range(4):
-            turn = self.turn(messages, base, fixed)
+            turn = self.turn(messages, base, fixed, tools)
             if not turn.sync or turn.work is None:
                 return turn
             turn.work.run(model)
@@ -341,6 +343,5 @@ class Work:
                 if isinstance(exc, TimeoutError):
                     raise
                 return self.state
-            log = summary.log_facts(rows, lo)
-            ledger["facts"] = [*log, *ledger["facts"]]
+            ledger["facts"] = [*summary.log_facts(rows, lo), *summary.user_facts(rows, lo, ledger), *ledger["facts"]]
         return self._go("summarize", job={**job, "ledgers": [*job["ledgers"], ledger], "tries": 0})

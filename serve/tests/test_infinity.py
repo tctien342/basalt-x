@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from concurrent.futures import ProcessPoolExecutor
 from unittest import mock
 
@@ -240,6 +241,42 @@ class Folded(unittest.TestCase):
 
 
 class Entry(Folded):
+    def test_a_request_without_the_tools_reads_of_none(self):
+        """In every fold of a chat that goes on, and the fold reads ahead what comes next."""
+        r, messages, named = random.Random(3), [], 0
+        for i in range(260):
+            messages += [U(f"việc {i}: " + prose(r, 60)), A("", call("edit", f"c{i}", path=f"src/deep/m{i}.py")), result(prose(r, 4000 if i % 9 == 4 else 200) + f"\nerror {i}\nexit code {i % 3}", f"c{i}"), A(prose(r, 60))]
+            if i % 4 == 3:
+                turn = self.inf.settle(messages, self.base, self.fixed, tools=False)
+                self.assertNotIn("internal_context", json.dumps(turn.messages))
+                if turn.work:
+                    warm = []
+                    self.assertEqual(turn.work.run(None, warm.append), "ready")
+                    self.assertNotIn("internal_context", json.dumps(warm))
+                    now = self.inf.turn(messages, self.base, self.fixed, tools=False).messages
+                    self.assertEqual(now, warm[0])
+                    text = json.dumps(self.inf.turn(messages, self.base, self.fixed).messages)
+                    named += "internal_context_search before you answer" in text
+        self.assertGreater(named, 3)
+
+    def test_each_place_that_names_a_tool_has_words_without_it(self):
+        task = lambda i, **more: {"title": f"task {i}", "status": "open", "outcome": "", "why": "", "avoid": [], "src": [i, i + 1], **more}
+        rows = history.turns([U(f"q {i}") for i in range(40)])[1]
+        b = budget(262144, 1000)
+        state = fold.build(None, [{"tasks": [task(i, avoid=["x"] * (i < 2)) for i in range(30)], "facts": [], "rules": [], "revoked": []}], rows, 30, (b.spill, b.tail), b, count)
+        for store in (state.flow[2:4], state.flow[:2]):                     # with and without failed directions
+            far = replace(state, store=store, stowed=7, ask=(29, render.clip("word " * 9000, 300, "m29", count)))
+            text = render.ledger(far, count)
+            for said in ("not shown", "older open tasks: internal_context_search", "7 older facts: internal_context_search", "left out: internal_context_open #m29", "look it up with internal_context_search"):
+                self.assertIn(said, text)
+            bare = render.unnamed(text)
+            self.assertNotIn("internal_context", bare)
+            for said in ("not shown", "20 older open tasks\n", "- 7 older facts\n", "the middle is left out …]", "say that it is not in your notes, never guess it."):
+                self.assertIn(said, bare)
+        self.assertEqual(render.unnamed("[#m0-9 ✗ a | avoid: x; y (+3 more, open #m0-9)]"), "[#m0-9 ✗ a | avoid: x; y (+3 more)]")
+        odd = {"content": [{"type": "text", "text": "a: internal_context_search"}], "n": 3, "x": None}
+        self.assertEqual(render.unnamed(odd), odd)                          # only what the package writes itself
+
     def test_nothing_changes_before_the_first_fold(self):
         messages = [{"role": "system", "content": "s"}, U("chào"), {"role": "system", "content": "late"}, A("chào bạn"), U("<system-reminder>x</system-reminder>")]
         turn = self.turn(messages)

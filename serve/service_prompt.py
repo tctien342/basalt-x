@@ -1093,7 +1093,7 @@ class ServicePrompt:
         due = None                                         # a fold of the conversation's old part, to be worked on beside the reply
         if not warm and self.folds_chats() and getattr(self.request_ctx, "keep", True) and getattr(self.request_ctx, "decides", None) is None:      # not for the server's own calls
             prepared["past"] = self.folds.look_up(self, sent) if batch else None
-            messages, max_new, prepared["context_fold"], due = self.folds.fit(self, messages, tools, kwargs, restored, image_access or self.image_sources, max_thinking, max_new)
+            messages, max_new, prepared["context_fold"], due = self.folds.fit(self, messages, tools, kwargs, restored, image_access or self.image_sources, max_thinking, max_new, bool(batch))
         messages = restored(messages)
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,

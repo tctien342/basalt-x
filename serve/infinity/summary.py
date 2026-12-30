@@ -8,10 +8,12 @@ import json
 import re
 
 from . import history
+from .render import USER
 
 STATUSES = ("verified", "claimed", "failed", "open")
 MAX_TASKS, MAX_AVOID, MAX_FACTS, MAX_RULES = 4, 3, 8, 6
 LOG_FACTS = 24                      # of one piece
+USER_FACTS, USER_EACH = 16, 4       # the user's sentences that a piece adds, and one message of it
 VALUE, QUOTE = 120, 240             # characters
 TITLE, SAID, TRIED = 160, 500, 200  # characters of a title, of an outcome or a why, of a failed direction
 NOW = ("doing", "next", "blockers")
@@ -301,6 +303,40 @@ def _title(rows: list) -> str:
 def _rules(rows: list, lo: int) -> list[dict]:
     """Sentences of the user that forbid or demand something, word for word."""
     return [{"quote": m[0].strip(), "src_seq": seq} for seq, t in enumerate(rows, lo) for m in _SENTENCE.finditer(history.spoken(t.message)) if len(m[0]) <= QUOTE and _RULE.search(m[0])][:MAX_RULES]
+
+
+_FENCED = re.compile(r"```.*?(?:```|\Z)", re.S)
+_COUNTED = re.compile(r"^\W*(?:\w+\s+)?\d+\s*[:.)](?!\d)")        # `Step 3: ...`, `2) ...`: that number is no value
+_DECIDED = re.compile(r"\b(?:must|has to|have to|had to|should be|decided|agreed|from now on|instead of|phải|quyết định|chốt|thống nhất|từ giờ|từ nay|thay vì)\b", re.I)
+_WORD = re.compile(r"[^\W\d_]{3,}")
+
+
+def _there(said: str, numbers: set, fields: list[str]) -> bool:
+    """Whether one field of the notes says this sentence: word for word, or its numbers with a word of it, or, when it has none, most of its words."""
+    words = set(_WORD.findall(said.casefold()))
+    for f in fields:
+        if said in f:
+            return True
+        same = len(words & set(_WORD.findall(f.casefold())))
+        if numbers and same and numbers <= set(_NUMBER.findall(f)) or not numbers and same * 2 > len(words):
+            return True
+    return False
+
+
+def user_facts(rows: list, lo: int, ledger: dict) -> list[dict]:
+    """The sentences of the user with a number or a decision that the model's notes leave out, word for word, the oldest first. A question sets nothing."""
+    fields = [*(x for t in ledger["tasks"] for x in (t["title"], t["outcome"], t["why"], *t["avoid"], *t.get("now", {}).values())),
+              *(f"{f['key']} {f['value']} {f['quote']}" for f in ledger["facts"]), *(r["quote"] for r in ledger["rules"])]
+    out = []
+    for seq, t in enumerate(rows, lo):
+        found = []
+        for m in _SENTENCE.finditer(_FENCED.sub("\n", history.spoken(t.message))):
+            said = m[0].strip()
+            numbers = set(_NUMBER.findall(_COUNTED.sub("", said)))
+            if (numbers or _DECIDED.search(said) or _RULE.search(said)) and _WORD.search(said) and not said.endswith("?") and not _there(said, numbers, fields):
+                found.append({"key": USER, "value": said[:QUOTE], "quote": said[:QUOTE], "src_seq": seq})
+        out += found[:USER_EACH]
+    return out[:USER_FACTS]
 
 
 def _words(rows: list, lo: int, count, limit: int) -> str:

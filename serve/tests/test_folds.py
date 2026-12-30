@@ -173,6 +173,9 @@ class Beside(Base):
         code, rows = self.ask(messages, stream=True, console=True)
         told = [r["context_fold"] for r in rows if "context_fold" in r]
         self.assertEqual([t["state"] for t in told], ["swapped"])
+        for text in (warm, self.asked()[-1]):                               # no private tools here: neither names one
+            self.assertIn("say that it is not in your notes, never guess it.", text)
+            self.assertNotIn("internal_context", text)
         self.assertLess(told[0]["after"], told[0]["before"])
         prompt = self.asked()[-1]
         self.assertIn("leak found", prompt)
@@ -254,6 +257,9 @@ class Ahead(Base):
                 self.assertEqual(self.ask([*sent, A("ok, done.", reasoning_content="ok, done."), U("and now?")], model, **more)[0], 200)
                 whole = self.asked()[-1]
                 self.assertIn("leak found", whole)
+                for text in (warm, whole):                                  # what is read ahead names the tools just as the next request does
+                    self.assertIn("internal_mini_batch", text)
+                    self.assertIn("look it up with internal_context_search before you answer", text)
             self.assertGreater(len(head), 20_000)
             self.assertEqual(whole[:len(head)], head)
         return first, warm
@@ -320,7 +326,8 @@ class Waits(Base):
         self.assertNotIn("could not be used", one)
         self.assertIn("could not be used: there is no task. Answer once more, shorter", two)
         self.assertIn("leak found", self.asked()[-1])
-        self.assertIn("look it up with internal_context_search before you answer, never guess it.\nFrom m", self.asked()[-1])
+        self.assertIn("say that it is not in your notes, never guess it.\nFrom m", self.asked()[-1])
+        self.assertNotIn("internal_context", self.asked()[-1])              # this server offers no private tools
 
     def test_what_cannot_work_is_a_400_with_the_reason(self):
         code, body = self.ask([{"role": "system", "content": "rule " * 50_000}, *talk(60_000)[:-1]])

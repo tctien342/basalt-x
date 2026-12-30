@@ -100,13 +100,13 @@ class Folds:
 
     # ---- a request ----
 
-    def fit(self, svc, messages: list, tools, kwargs: dict, restored, images, max_thinking: bool, max_new) -> tuple:
-        """(the messages to send, the answer's limit, what the console is told or None, the fold that is due or None). ValueError: Infinity cannot work with this request."""
+    def fit(self, svc, messages: list, tools, kwargs: dict, restored, images, max_thinking: bool, max_new, offered: bool) -> tuple:
+        """(the messages to send, the answer's limit, what the console is told or None, the fold that is due or None). `offered`: the request has the two private tools. ValueError: Infinity cannot work with this request."""
         base, fixed = svc.request_context(), self._fixed(svc, messages, tools, kwargs)
         asked = Asked(svc, svc.request_model, tools, kwargs, restored, images, max_thinking)
-        turn = self.past.turn(messages, base, fixed)
+        turn = self.past.turn(messages, base, fixed, offered)
         if waited := turn.sync and turn.work is not None:
-            turn = self._first(asked, messages, base, fixed)
+            turn = self._first(asked, messages, base, fixed, offered)
         if turn.problem:
             raise ValueError(f"context size Infinity: {turn.problem}")
         if turn.notice:
@@ -125,7 +125,7 @@ class Folds:
                 self.sizes.popitem(last=False)
         return n
 
-    def _first(self, asked: Asked, messages: list, base: int, fixed: int):
+    def _first(self, asked: Asked, messages: list, base: int, fixed: int, offered: bool):
         """The folds that a request cannot do without. When the model gives no notes in time they come from the log."""
         waiting = getattr(asked.svc.request_ctx, "waiting", None)
         beat, until, cancel = waiting() if waiting else lambda: None, time.monotonic() + CALL_S, threading.Event()
@@ -136,12 +136,12 @@ class Folds:
                 raise TimeoutError(f"no notes in {CALL_S:.0f} s")
         call = Call(asked.svc.background, cancel, WHAT)             # in nobody's books: the request that waits for it is the owner's
         try:
-            return self.past.settle(messages, base, fixed, lambda req: self._ask(asked, req, call, tick))
+            return self.past.settle(messages, base, fixed, lambda req: self._ask(asked, req, call, tick), offered)
         except ClientGone:
             raise
         except Exception as exc:                                    # noqa: BLE001 - the reply goes on without the model's notes
             print(f"[server] infinity: {type(exc).__name__}: {str(exc)[:160]}; the notes come from the log", flush=True)
-            return self.past.settle(messages, base, fixed)
+            return self.past.settle(messages, base, fixed, tools=offered)
 
     def _ask(self, asked: Asked, req: dict, call: Call, tick) -> str:
         """The model's answer to a question of serve/infinity/summary.py."""
