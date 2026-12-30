@@ -6,6 +6,7 @@ import json
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from serve.api import lora as lora_api
@@ -343,6 +344,33 @@ class AliasExtras(Base):
         # no extras: the row still carries the empty defaults
         row = self.lib.aliases()["aliases"][0]
         self.assertEqual((row["instructions"], row["skills"]), ("", []))
+
+    def test_an_avatar_is_kept_checked_and_listed(self):
+        def stored():
+            return self.lib.registry()["aliases"]["fam-multi"].get("avatar")
+        self.assertEqual(self.lib.update_alias("fam-multi", {"avatar": "watering-can/teal"})["avatar"], "watering-can/teal")
+        self.lib.update_alias("fam-multi", {"purpose": "a form that does not know it leaves it"})
+        self.assertEqual((stored(), self.lib.avatars()), ("watering-can/teal", {"fam-multi": "watering-can/teal"}))
+        for bad in ("mug", "mug/", "/teal", "Mug/teal", "mug/teal/x", "mug/teal\n", "<svg/onload>", "a" * 25 + "/teal", "mug/" + "a" * 25, 3, 0, False, None, [], {"shape": "mug"}):
+            with self.subTest(bad=bad):
+                self.assertIn("avatar: ", " ".join(self.lib.validate_alias({"name": "fam-multi", "avatar": bad}, creating=False)["errors"]))
+                with self.assertRaises(ll.Refused):
+                    self.lib.update_alias("fam-multi", {"avatar": bad})
+        self.assertEqual(self.lib.create_alias({"name": "fam-new", "adapters": [], "avatar": "dragon/plaid"})["avatar"], "dragon/plaid")      # which ones there are the page knows
+        self.assertEqual(self.lib.update_alias("fam-multi", {"avatar": ""})["avatar"], "")
+        self.assertIsNone(stored())
+
+    def test_the_model_list_has_the_avatar_that_was_picked(self):
+        from serve.router import Router
+        from serve.tests.test_thinking_modes import service
+        svc, _ = service({}, **{"m-a": {}, "m-a:looped": {}, "m-b": {}})
+        plain = Router([svc]).api_models()
+        svc.lora_library = self.lib
+        self.assertEqual(Router([svc]).api_models(), plain)
+        with unittest.mock.patch.object(self.lib, "avatars", return_value={"m-a": "mug/teal"}):
+            rows = Router([svc]).api_models()
+        self.assertEqual({r["id"]: r.pop("avatar", None) for r in rows}, {svc.model: None, "m": None, "m-a": "mug/teal", "m-a:looped": "mug/teal", "m-b": None})
+        self.assertEqual(rows, plain)
 
     def test_skills_requires_known_ids(self):
         from serve import skills as skills_mod

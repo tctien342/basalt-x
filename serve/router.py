@@ -33,6 +33,7 @@ import time
 
 from serve.engine.errors import (EngineDied, EngineStuck, GpuBusy, ModelUnavailable, QueueFull,
                                  QueueTimeout, ServerPaused, ServerStarting)
+from serve.engine.lora import LOOPED
 from serve.adapted import base_of
 from serve.live import LiveRequests
 from serve.parking import ModelCache
@@ -257,10 +258,12 @@ class Router(RouterQueue, RouterStatus):
         for svc in list(self.services):
             if svc.model not in by_name or not hasattr(svc, "variants"):
                 continue
+            library = getattr(svc, "lora_library", None)
+            avatars = library.avatars() if library is not None else {}
             for v in svc.variants().values():
                 if v.name != svc.model and not v.hidden and v.refused is None:
                     rows.append({**by_name[svc.model], "id": v.name, **svc.context_entry(v), "adapters": list(v.adapters), "reasoning": svc.reasoning_entry(v.name),
-                                 **({"loop": v.loop} if v.loop else {})})
+                                 **({"loop": v.loop} if v.loop else {}), **({"avatar": a} if (a := avatars.get(v.name.removesuffix(LOOPED))) else {})})
         return rows
 
     def _row(self, svc) -> dict:
