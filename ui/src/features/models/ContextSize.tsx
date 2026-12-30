@@ -12,7 +12,7 @@ const ABOUT: Record<Size, string> = {
   131072: "For a long document or a small project.",
   262144: "As far as the model was made for.",
   524288: "The default. Twice what the model was made for.",
-  1048576: "Four times what the model was made for. Not measured yet.",
+  1048576: "Four times what the model was made for. A first question about 1M tokens takes about 8 minutes to read, the next ones start at once.",
   infinity: "A conversation of any length. Its old part is folded, and looked up when it is needed.",
 }
 
@@ -51,7 +51,7 @@ export function ContextSize({ model, value, can, onChange }: { model: string; va
           <Switch label={`Stretched RoPE ×${stretch}`} checked={value.rope === stretch} disabled={!!noStretch && !value.rope} onCheckedChange={(on) => onChange({ size: value.size, base: value.base, ...(on ? { rope: stretch } : {}) })} />
           <span>Stretched RoPE ×{stretch}<span className="block text-sm text-pretty text-fg-3">{noStretch || (stretch === 2
             ? "Measured on 9 December with 300K to 500K of text: ×2 found 33 of 36 hidden codes, the model's own RoPE 36 of 36. Questions over several texts showed no clear difference."
-            : "Neither ×4 nor the model's own RoPE has been measured at 1M yet.")}</span></span>
+            : "Measured on 30 December: with 1M tokens ×4 found 16 of 16 hidden values, the model's own RoPE 15 of 16. With 548K both found all, but ×4 joined a number wrong once.")}</span></span>
         </label>
       ) : null}
       {endless ? <>
