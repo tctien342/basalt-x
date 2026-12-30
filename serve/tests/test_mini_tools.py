@@ -385,7 +385,8 @@ class BatchSemanticsTests(unittest.TestCase):
                 error = rows[0]["error"]
                 self.assertIn("calls must be a JSON array of objects", error)
                 self.assertIn("not valid JSON", error)
-                self.assertLessEqual(len(error), 200)
+                self.assertIn("None of its calls ran", error)
+                self.assertLessEqual(len(error), 260)       # with the place, of which it shows at most 100 characters
         error = mini_batch.execute(json.dumps({"calls": json.dumps([calc("a", "1")])}), "", 1)[0]["error"]
         self.assertIn("calls must be a JSON array of objects", error)
         self.assertIn("string", error)
