@@ -85,18 +85,19 @@ class Rows(unittest.TestCase):
         text = "The Orion service listens on `7081` under /srv/orion, since March."
         good = {**row(answer="listens on 7081"), "quote": "Orion service listens on 7081"}
         self.assertIsNone(facts.grounded(good, "Orion", text))
-        for change, why in (({"quote": "Orion listens to 7081"}, "quote"), ({"name": "Orion Prime"}, "name"), ({"answer": "listens on 7082"}, "number"),
+        for change, why in (({"quote": "Orion listens to 7081"}, "quote"), ({"answer": "orion"}, "its name"), ({"name": "Orion Prime"}, "name"), ({"answer": "listens on 7082"}, "number"),
                             ({"answer": "is under /srv/orion2/x"}, "number"), ({"answer": "is under /opt/orion"}, "path"), ({"answer": "quick, small and friendly"}, "other words")):
             self.assertIn(why, facts.grounded({**good, **change}, "Orion", text) or "", change)
 
     def test_split_drops_what_does_not_hold(self):
         n = {"title": "Orion", "text": "Orion listens on 7081. Vega listens on 7082.", "kind": "fact", "category": "ops"}
-        replies = [{"facts": [{**row(names=["server"]), "quote": "Orion listens on 7081"}, {**row("Vega", "listens on 7082"), "quote": "Vega listens on 7082"},
-                              {**row("Vega", "listens on 7083"), "quote": "Vega listens on 7082"}, {**row("server"), "quote": "Orion listens on"}]}, {"good": [2]}]
+        replies = [{"facts": [{**row(names=["server"]), "quote": "Orion listens on 7081"}, {**row("Vega", "listens on 7082", names=["Vega two", "listener"]), "quote": "Vega listens on 7082"},
+                              {**row("Vega", "listens on 7083"), "quote": "Vega listens on 7082"}, {**row("server"), "quote": "Orion listens on"}]}, {"good": [2], "bad_names": ["Listener"]}]
         asked = []
         rows, dropped = facts.split(*[lambda m, schema, cancel: asked.append(m) or {"content": json.dumps(replies[len(asked) - 1])}] * 2, n)
-        self.assertEqual([r["name"] for r in rows], ["Vega"])
+        self.assertEqual([(r["name"], r["names"]) for r in rows], [("Vega", ["Vega two"])])
         self.assertEqual(len(dropped), 3)
+        self.assertIn("2. Vega (also Vega two, listener), an amount", asked[1][1]["content"])
         self.assertIn("1. Orion, an amount", asked[1][1]["content"])
 
 
@@ -159,7 +160,7 @@ class Reading(unittest.TestCase):
     def test_the_splitter_reads_one_note_at_a_time(self):
         s = store()
         add(s, "Orion listens on 7081"), add(s, "Vega listens on 7082")
-        ask = lambda m, schema, cancel: json.dumps({"good": [1]} if "good" in schema["properties"] else {"facts": [{**row(), "quote": "Orion listens on 7081"}]})
+        ask = lambda m, schema, cancel: json.dumps({"good": [1], "bad_names": []} if "good" in schema["properties"] else {"facts": [{**row(), "quote": "Orion listens on 7081"}]})
         work = facts.Splitter(ask, ask, lambda: [s])
         self.assertEqual([work.step(), said(s, "port of orion"), work.step(), work.step()], [True, ["listens on 7081"], True, False])
         self.assertFalse(facts.Splitter(ask, ask, lambda: []).step())
