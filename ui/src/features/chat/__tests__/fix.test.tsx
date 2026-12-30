@@ -44,6 +44,7 @@ const raw = (part: any) => atob(part.file.file_data.split(",")[1])
 /** The open chat with a reply. */
 async function talk(...content: string[]) {
   render(<EngineProvider><TooltipProvider><Stacks onEdit={() => {}} /><Conversation /></TooltipProvider></EngineProvider>)
+  await act(() => chat().loadModels())       // as the page does when it opens: an empty chat that another test file left has its models still
   void chat().send("draw", [])
   await until(() => replies.length === 1)
   replies[0].end(...content.map(say))
