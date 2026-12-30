@@ -1,30 +1,53 @@
 /** The list of conversations: a column beside the open one on a very wide window, else behind a button. */
 import { useEffect, useState } from "react"
 import { Popover } from "radix-ui"
-import { IconMessages, IconPlus, IconTrash } from "@tabler/icons-react"
+import { IconChevronRight, IconMessages, IconPlus, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { Button, IconButton } from "@/components/ui/button"
+import { Confirm } from "@/components/ui/overlay"
 import { ago } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { ORB_WORDS, type OrbState } from "./status"
-import { threads, useThreads, type Row } from "./threads"
+import { families, threads, useThreads, type Row } from "./threads"
 
 const DOT: Partial<Record<OrbState, string>> = { approval: "bg-warn", failed: "bg-err", done: "bg-ok" }
 
-function Line({ row, on, then }: { row: Row; on: boolean; then?(): void }) {
-  const opening = useThreads((t) => t.opening === row.id), busy = row.state !== "idle", now = useNow(10)
+/** So many forks of a chat stand under it, the newest. */
+const FORKS = 5
+
+function Family({ row, forks, current, then }: { row: Row; forks: Row[]; current: string; then?(): void }) {
+  const [all, setAll] = useState(false)
+  // one that is open or at work is never hidden
+  const near = forks.filter((f, i) => i < FORKS || f.id === current || f.state !== "idle"), older = forks.length - near.length
   return (
-    <li className="group relative">
-      <button type="button" aria-current={on || undefined} onClick={() => { void threads.open(row.id); then?.() }} className={cn("w-full rounded-md py-1.5 pr-9 pl-2.5 text-left transition-colors hover:bg-raised", on && "bg-raised")}>
-        <span className="block truncate text-base">{row.title}</span>
-        <span className="flex items-center gap-1.5 text-sm text-fg-3">
+    <li>
+      <Line row={row} on={row.id === current} forks={forks.length} then={then} />
+      {forks.length ? (
+        <ul aria-label={`Forks of ${row.title}`} className="mb-1.5 ml-4 border-l border-line pl-1.5">
+          {(all ? forks : near).map((f) => <li key={f.id}><Line row={f} on={f.id === current} fork then={then} /></li>)}
+          {older ? <li><button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="flex min-h-7 w-full items-center gap-1 rounded-md pl-2 text-left text-sm text-fg-3 transition-colors hover:bg-raised hover:text-fg-2"><span className="num">{older}</span> older<IconChevronRight aria-hidden="true" className={cn("size-3.5 transition-transform", all && "rotate-90")} /></button></li> : null}
+        </ul>
+      ) : null}
+    </li>
+  )
+}
+
+/** `forks`: so many go with it when it is deleted. */
+function Line({ row, on, fork = false, forks = 0, then }: { row: Row; on: boolean; fork?: boolean; forks?: number; then?(): void }) {
+  const opening = useThreads((t) => t.opening === row.id), busy = row.state !== "idle", now = useNow(10), [sure, setSure] = useState(false)
+  return (
+    <div className="group relative">
+      <button type="button" aria-current={on || undefined} title={row.title} onClick={() => { void threads.open(row.id); then?.() }} className={cn("w-full rounded-md text-left transition-colors hover:bg-raised", fork ? "min-h-8 py-1 pr-8 pl-2" : "py-1.5 pr-9 pl-2.5", on && "bg-raised")}>
+        <span className={cn("block truncate", !fork ? "text-base" : on ? "text-sm" : "text-sm text-fg-2")}>{row.title}</span>
+        <span className={cn("flex items-center gap-1.5 text-sm text-fg-3", fork && !busy && !opening && "sr-only")}>
           {busy ? <i aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", DOT[row.state] ?? "animate-pulse bg-read")} /> : null}
           {opening ? "Opening" : busy ? ORB_WORDS[row.state] : ago(row.updated, now)}
         </span>
       </button>
-      <IconButton label={`Delete ${row.title}`} size="sm" className="absolute top-2 right-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100" onClick={() => void threads.remove(row.id)}><IconTrash /></IconButton>
-    </li>
+      <IconButton label={`Delete ${row.title}`} size="sm" className={cn("absolute right-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100", fork ? "top-0.5" : "top-2")} onClick={() => (forks ? setSure(true) : void threads.remove(row.id))}><IconTrash /></IconButton>
+      {forks ? <Confirm open={sure} onOpenChange={setSure} title={`Delete “${row.title}”?`} description={`Its ${forks === 1 ? "fork goes" : `${forks} forks go`} with it. They cannot be brought back.`} action="Delete" onConfirm={() => threads.remove(row.id)} /> : null}
+    </div>
   )
 }
 
@@ -33,7 +56,7 @@ function List({ then }: { then?(): void }) {
   useEffect(() => { void threads.load() }, [])
   return (
     <>
-      {rows.length ? <ul className="min-h-0 flex-1 overflow-y-auto">{rows.map((r) => <Line key={r.id} row={r} on={r.id === current} then={then} />)}</ul> : <p className="px-2.5 py-2 text-sm text-fg-3">No chats yet.</p>}
+      {rows.length ? <ul className="min-h-0 flex-1 overflow-y-auto">{families(rows).map((f) => <Family key={f.row.id} {...f} current={current} then={then} />)}</ul> : <p className="px-2.5 py-2 text-sm text-fg-3">No chats yet.</p>}
       {unsaved ? <p role="status" className="px-2.5 pt-2 text-sm text-pretty text-warn">Not all is saved: the server does not answer. It is tried again.</p>
         : none ? <p className="px-2.5 pt-2 text-sm text-pretty text-fg-3">This server keeps no chats: only the open one stays, in this browser.</p> : null}
     </>

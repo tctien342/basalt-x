@@ -10,12 +10,14 @@ import { createChat, kept, type Kept, type State } from "./store"
 import { http, isObj, openNote } from "./tools"
 
 export type Chat = ReturnType<typeof createChat>
-/** A line of the list. `updated`: seconds; `open`: it runs in this page or was opened in it. */
-export interface Row { id: string; title: string; updated: number; state: OrbState }
-interface Doc { rev: number; title: string; updated: number; settings: object; messages: State["messages"]; /** With the end of the messages only: how many come before. */ before?: number }
-interface Known { id: string; title: string; rev: number; updated: number }
-interface Thread { id: string; rev: number; title: string; updated: number; chat: Chat; status: Status; last: Kept; /** The messages as the server has them at `rev`. */ stored: State["messages"]; dirty: boolean; saving: boolean; timer?: ReturnType<typeof setTimeout> }
-export interface Threads { current: string; rows: Row[]; /** null: not known yet; false: this server keeps none. */ kept: boolean | null; /** What is not saved because the server did not answer. */ unsaved: boolean; opening: string | null }
+/** A line of the list. `updated`: seconds; `main`: the chat it is a fork of. */
+export interface Row { id: string; title: string; updated: number; state: OrbState; main?: string }
+/** Where a chat left its main chat: at the question that was edited. A fork of a fork belongs to the same main chat. */
+export interface Fork { main: string; at: number }
+interface Doc { rev: number; title: string; updated: number; settings: object; messages: State["messages"]; /** With the end of the messages only: how many come before. */ before?: number; fork?: Fork }
+interface Known { id: string; title: string; rev: number; updated: number; main?: string }
+interface Thread { id: string; rev: number; title: string; updated: number; chat: Chat; status: Status; last: Kept; /** The messages as the server has them at `rev`. */ stored: State["messages"]; fork?: Fork; /** Until a fork is saved: the chat whose messages it begins with. */ from?: Thread; dirty: boolean; saving: boolean; timer?: ReturnType<typeof setTimeout> }
+export interface Threads { current: string; rows: Row[]; /** null: not known yet; false: this server keeps none. */ kept: boolean | null; /** What is not saved because the server did not answer. */ unsaved: boolean; opening: string | null; /** Of the open one. */ fork?: Fork }
 
 const SAVE_MS = 400, AGAIN_MS = 5000, TITLE = 60
 const IDLE: Status = { working: false, approval: false, failed: false, phase: "reading", done: false }
@@ -27,6 +29,24 @@ export function titleOf(messages: State["messages"]): string {
   return first.length > TITLE ? `${first.slice(0, TITLE).replace(/\s\S*$/, "")}…` : first || "New chat"
 }
 
+/** A fork is called by its question; when that begins like the one it was, by the part that changed. */
+export function forkTitle(was: string, text: string): string {
+  const of = (content: string) => titleOf([{ role: "user", content }])
+  if (of(was) !== of(text)) return of(text)
+  let at = 0
+  while (at < text.length && text[at] === was[at]) at++
+  const from = text.lastIndexOf(" ", at - 1) + 1
+  return from > 0 && from < text.length ? `…${of(text.slice(from))}` : of(text)
+}
+
+/** The main chats, each with its forks, by when one of them was used last. */
+export function families(rows: Row[]): { row: Row; forks: Row[] }[] {
+  const at = new Map(rows.filter((r) => !r.main || !rows.some((m) => m.id === r.main)).map((row) => [row.id, { row, forks: [] as Row[] }]))
+  for (const r of rows) if (!at.has(r.id)) at.get(r.main!)!.forks.push(r)
+  const used = (f: { row: Row; forks: Row[] }) => Math.max(f.row.updated, ...f.forks.map((r) => r.updated))
+  return [...at.values()].map((f) => ({ ...f, row: { ...f.row, updated: used(f) }, forks: f.forks.sort((a, b) => b.updated - a.updated) })).sort((a, b) => b.row.updated - a.row.updated)
+}
+
 export function createThreads() {
   const live = new Map<string, Thread>(), listeners = new Set<() => void>()
   let parts = true        // the server takes the end of a chat alone; an older one says no once
@@ -36,8 +56,8 @@ export function createThreads() {
   const here = () => live.get(state.current)!
   /** The list anew: what the server has, with what this page knows better. */
   function list(patch: Partial<Threads> = {}) {
-    const next = { ...state, ...patch }, at = new Map<string, Row>(known.map((k) => [k.id, { id: k.id, title: k.title, updated: k.updated, state: "idle" }]))
-    for (const t of live.values()) if (t.last.messages.length) at.set(t.id, { id: t.id, title: t.title, updated: t.updated, state: t.id === next.current && !t.status.working && !t.status.approval ? "idle" : orbState(t.status) })
+    const next = { ...state, ...patch, fork: live.get(state.current)?.fork }, at = new Map<string, Row>(known.map((k) => [k.id, { id: k.id, title: k.title, updated: k.updated, state: "idle", main: k.main }]))
+    for (const t of live.values()) if (t.last.messages.length) at.set(t.id, { id: t.id, title: t.title, updated: t.updated, state: t.id === next.current && !t.status.working && !t.status.approval ? "idle" : orbState(t.status), main: t.fork?.main })
     state = { ...next, rows: [...at.values()].sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id)) }
     tell()
   }
@@ -54,6 +74,8 @@ export function createThreads() {
       before,
       save(k) {
         const said = k.messages !== t.last.messages, first = !t.last.messages.length
+        // the start of a chat that grew too long was cut off
+        if (t.fork && said && !first && k.messages[0] !== t.last.messages[0]) t.fork = { ...t.fork, at: Math.max(0, k.messages.indexOf(t.last.messages[t.fork.at])) }
         t.last = k
         if (said) { t.updated = now(); if (first) t.title = titleOf(k.messages); list() }
         store(t)
@@ -84,23 +106,30 @@ export function createThreads() {
     t.dirty = false
     const { messages, ...settings } = t.last
     // a message that changed is another object: what stands before the first such one, the server has
+    const base = t.from ?? t, from = [base.id, base.rev]
     let keep = 0
-    while (parts && keep < messages.length && messages[keep] === t.stored[keep]) keep++
-    const send = (keep: number) => http(url.chats.one(t.id), { rev: t.rev, title: t.title, settings, ...(keep ? { keep } : {}), messages: messages.slice(keep) }).catch(() => null)
-    let r = await send(keep)
-    if (keep && r?.status === 400 && isObj(r.data) && isObj(r.data.errors) && "body" in r.data.errors) { parts = false; r = await send(0) }
+    while (parts && keep < messages.length && messages[keep] === base.stored[keep]) keep++
+    const send = () => http(url.chats.one(t.id), { rev: t.rev, title: t.title, settings, ...(keep ? { keep } : {}), messages: messages.slice(keep),
+      ...(parts && t.fork ? { fork: { ...t.fork, ...(keep && t.from ? { from } : {}) } } : {}) }).catch(() => null)
+    let r = await send()
+    if ((keep || (parts && t.fork)) && r?.status === 400 && isObj(r.data)) {      // an older server, or the main chat is not what it was: all of it
+      if (isObj(r.data.errors) && "body" in r.data.errors) parts = false
+      keep = 0
+      r = await send()
+    }
     t.saving = false
     if (live.get(t.id) !== t) return
     if (r?.ok && isObj(r.data)) {
       t.rev = Number(r.data.rev)
       t.stored = messages
-      known = [{ id: t.id, title: t.title, rev: t.rev, updated: t.updated }, ...known.filter((k) => k.id !== t.id)]
+      t.from = undefined
+      known = [{ id: t.id, title: t.title, rev: t.rev, updated: t.updated, main: t.fork?.main }, ...known.filter((k) => k.id !== t.id)]
       if (t.dirty) later(t, SAVE_MS)
     } else if (r?.status === 409) {
       // another page went on with it: nothing is lost, this one goes on as a conversation of its own
       const was = t.id
       live.delete(was)
-      Object.assign(t, { id: newId(), rev: 0, stored: [], title: `${t.title} (this page)`, dirty: true })
+      Object.assign(t, { id: newId(), rev: 0, stored: [], from: undefined, title: `${t.title} (this page)`, dirty: true })
       live.set(t.id, t)
       if (state.current === was) { state = { ...state, current: t.id }; local() }
       later(t, 0)
@@ -118,7 +147,7 @@ export function createThreads() {
     const r = await http(url.chats.list()).catch(() => null)
     if (!r?.ok || !isObj(r.data)) { if (r?.status === 404) list({ kept: false }); return }
     if (r.data.available !== true) return list({ kept: false })
-    known = (Array.isArray(r.data.chats) ? r.data.chats : []).filter(isObj).map((c) => ({ id: String(c.id), title: String(c.title), rev: Number(c.rev), updated: Number(c.updated) }))
+    known = (Array.isArray(r.data.chats) ? r.data.chats : []).filter(isObj).map((c) => ({ id: String(c.id), title: String(c.title), rev: Number(c.rev), updated: Number(c.updated), main: typeof c.main === "string" ? c.main : undefined }))
     const first = state.kept !== true
     list({ kept: true })
     if (!first) return
@@ -165,6 +194,7 @@ export function createThreads() {
     const doc = r.data as unknown as Doc, part = !!doc.before || doc.messages.some((m) => m.files?.some((f) => f.later))
     const now = add(id, part ? { ...read({ ...doc, messages: [] }), messages: doc.messages } : read(doc), doc.rev, doc.updated, doc.messages, part ? doc.before! : null)
     now.title = doc.title
+    now.fork = doc.fork
     show(id)
     if (part) void rest(now)
   }
@@ -183,7 +213,7 @@ export function createThreads() {
     const doc = r.data as unknown as Doc, before = t.chat.get().before!
     if (doc.rev === t.rev) doc.messages = [...doc.messages.slice(0, before), ...t.stored.map((m, i) => (m.files ? Object.assign(m, { files: doc.messages[before + i].files }) : m))]
     const all = read(doc), now = t.dirty ? { ...t.last, messages: all.messages } : all
-    Object.assign(t, { rev: doc.rev, title: doc.title, updated: doc.updated, stored: doc.messages, last: now })
+    Object.assign(t, { rev: doc.rev, title: doc.title, fork: doc.fork, updated: doc.updated, stored: doc.messages, last: now })
     t.chat.fill(now)
     if (t.dirty) later(t, 0)
     list()
@@ -220,23 +250,40 @@ export function createThreads() {
     list()
     return { said: last?.role === "assistant" ? last.content : "", failed: notice?.text ?? "" }
   }
+  /** The question of the open chat that stands at `at` anew, with another text: it goes on as a chat of its own from there, and this one stays as it is. */
+  async function fork(at: number, was: string, text: string) {
+    const from = here()
+    await from.chat.whole
+    const { messages } = from.chat.get(), asked = messages[at], files = asked?.files ?? []
+    if (here() !== from || text === was || (!text.trim() && !files.length)) return
+    if (asked?.role !== "user" || asked.content !== was) return void toast("This chat was changed on another page. Edit the question again", { tone: "err" })
+    const t = add(newId(), { ...from.last, messages: messages.slice(0, at) })
+    Object.assign(t, { title: text.trim() ? forkTitle(was, text) : titleOf([asked]), from, fork: { main: from.fork?.main ?? from.id, at: Math.min(at, from.fork?.at ?? at) } })
+    show(t.id)
+    await t.chat.send(text, files)
+  }
+  /** With its forks. */
   async function remove(id: string) {
-    const t = live.get(id)
-    t?.chat.stop()
-    clearTimeout(t?.timer)
+    const t = live.get(id), forks = state.rows.filter((r) => r.main === id).map((r) => r.id)
+    for (const i of [id, ...forks]) { live.get(i)?.chat.stop(); clearTimeout(live.get(i)?.timer) }
     const r = state.kept && known.some((k) => k.id === id) ? await http(url.chats.one(id)).catch(() => null) : null
     const doc = (t?.chat.get().before === null ? t.last : null) ?? (r?.ok && isObj(r.data) ? kept({ ...(r.data.settings as object), messages: r.data.messages } as Partial<ChatV1>) : null)
+    const left = t ? t.fork : isObj(r?.data) ? (r.data as unknown as Doc).fork : undefined
     const title = t?.title ?? known.find((k) => k.id === id)?.title ?? "", updated = t?.updated ?? now()
     if (known.some((k) => k.id === id)) {
-      const gone = await http(url.chats.remove(id), {}).catch(() => null)
+      const gone = await http(url.chats.remove(id), { forks: forks.length }).catch(() => null)
+      if (!gone?.ok && gone?.status !== 404) for (const i of [id, ...forks]) { const x = live.get(i); if (x?.dirty) later(x, SAVE_MS) }
+      if (gone?.status === 409) { toast("This chat has got more forks on another page. Delete it again to delete them too", { tone: "err" }); return void refresh() }
       if (!gone?.ok && gone?.status !== 404) return void toast("Could not delete the chat", { tone: "err" })
     }
-    known = known.filter((k) => k.id !== id)
-    if (state.current === id) { live.delete(id); const { messages: _, ...settings } = doc ?? kept(null); show(add(newId(), { ...settings, messages: [] }).id) }
+    known = known.filter((k) => k.id !== id && !forks.includes(k.id))
+    for (const i of forks) if (i !== state.current) live.delete(i)
+    if (state.current === id || forks.includes(state.current)) { live.delete(state.current); const { messages: _, ...settings } = doc ?? kept(null); show(add(newId(), { ...settings, messages: [] }).id) }
     live.delete(id)
     report()
     list()
-    if (doc?.messages.length) toast(`Deleted “${title}”`, { action: { label: "Undo", run: () => { const back = add(id, doc, 0, updated); store(back); list() } } })
+    if (forks.length) return toast(`Deleted “${title}” and its ${forks.length === 1 ? "fork" : `${forks.length} forks`}`)
+    if (doc?.messages.length) toast(`Deleted “${title}”`, { action: { label: "Undo", run: () => { const back = add(id, doc, 0, updated); Object.assign(back, { title, fork: left }); store(back); list() } } })
   }
 
   const start = kept(), id = getChat()?.thread
@@ -250,7 +297,7 @@ export function createThreads() {
     subscribe(f: () => void) { listeners.add(f); return () => { listeners.delete(f) } },
     status: () => here().status,
     /** The list from the server; asked again whenever it is shown. */
-    load, go, open, fresh, choose, ask, remove, watch,
+    load, go, open, fresh, choose, ask, fork, remove, watch,
   }
 }
 

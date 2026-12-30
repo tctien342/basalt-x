@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type F
 import { flushSync } from "react-dom"
 import {
   IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconCheck,
-  IconChartBar, IconChevronRight, IconCode, IconCopy, IconCpu, IconFileText, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconSitemap, IconStack2, IconTool, IconWorld,
+  IconChartBar, IconChevronRight, IconCode, IconCopy, IconCpu, IconFileText, IconGitFork, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconSitemap, IconStack2, IconTool, IconWorld,
 } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -32,7 +32,7 @@ import { Files } from "./files"
 import { Markdown } from "./markdown"
 import { PERMIT_WORDS } from "./permit"
 import { lastUser, type Message, type ToolCall } from "./store"
-import { chat, threads, useChat } from "./threads"
+import { chat, threads, useChat, useThreads } from "./threads"
 import { INVERSE, isObj, type Obj } from "./tools"
 import { running, waiting } from "./waiting"
 import { SKILLS } from "./skills"
@@ -149,9 +149,14 @@ function Rows({ atEnd }: { atEnd: boolean }) {
     const call = m.role === "tool" ? calls.get(m.tool_call_id ?? "") : undefined
     return { m, i, call }
   })
-  const changed = rows.some(({ m, i, call }) => i > at && !!call && !m.meta?.skills && changedSomething(call.function.name, m.content))
   // asking again after a change could make the change twice
-  const again = (go: () => void) => (changed ? setConfirm({ run: go }) : go())
+  const again = useCallback((at: number, go: () => void) => {
+    const { messages, before } = chat().get(), calls = new Map(messages.flatMap((m) => m.tool_calls ?? []).map((c) => [c.id, c.function.name]))
+    const changed = messages.slice(Math.max(0, at - (before ?? 0) + 1)).some((m) => m.role === "tool" && !m.meta?.skills && calls.has(m.tool_call_id ?? "") && changedSomething(calls.get(m.tool_call_id ?? "")!, m.content))
+    if (changed) setConfirm({ run: go })
+    else go()
+  }, [])
+  const left = useThreads((t) => t.fork?.at)
   useEffect(() => {
     if (!atEnd) return
     const box = top.current!.closest(".chat-scroll")!, t = requestAnimationFrame(() => { if (box.scrollTop > FAR * box.clientHeight) setStart(end - DRAWN) })
@@ -174,29 +179,45 @@ function Rows({ atEnd }: { atEnd: boolean }) {
     <>
       <div ref={top}>{missing && from === before ? <p className="py-1.5 text-center text-sm text-fg-3">Loading earlier messages…</p> : null}</div>
       {[
-        ...rows.slice(from - before).map(({ m, i, call }) =>
-          m.role === "user" ? <Question key={i} text={m.content} files={m.files} fresh={i >= first} again={i === at && !busy ? again : undefined} />
+        ...rows.slice(from - before).flatMap(({ m, i, call }) => [
+          i === left ? <ForkSign key="fork" /> : null,
+          m.role === "user" ? <Question key={i} at={i} text={m.content} files={m.files} fresh={i >= first} again={again} />
           : m.role === "tool" ? (m.meta?.skills ? <LoadedRow key={i} skills={m.meta.skills} /> : call ? <ToolRow key={i} message={m} call={call} fresh={i >= first} /> : null)
-          : <Reply key={i} message={m} last={i === answer && !busy} again={i === answer && !busy ? again : undefined} />),
+          : <Reply key={i} message={m} last={i === answer && !busy} at={at} again={i === answer && !busy ? again : undefined} />]),
         live === "tool" ? <ToolRow key={end} fresh /> : live ? <Reply key={end} last={false} /> : null,
       ]}
       <Confirm open={!!confirm} onOpenChange={(o) => { if (!o) setConfirm(null) }} title="Ask again?" danger={false} action="Ask again"
-        description="This answer made changes. They stay in place, and asking again may make them a second time." onConfirm={() => { confirm?.run() }} />
+        description="What came after this question made changes. They stay in place, and asking again may make them a second time." onConfirm={() => { confirm?.run() }} />
     </>
   )
 }
 
-type Again = (run: () => void) => void
+/** `at`: the question's place. */
+type Again = (at: number, run: () => void) => void
 const quiet = "opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
 
-/** The last question can be edited and sent again. */
-const Question = memo(function Question({ text, files, fresh, again }: { text: string; files?: Attachment[]; fresh: boolean; again?: Again }) {
+/** The place where a fork left its main chat. */
+function ForkSign() {
+  const main = useThreads((t) => t.fork?.main ?? ""), title = useThreads((t) => t.rows.find((r) => r.id === main)?.title)
+  if (!title) return null
+  return (
+    <p className="flex items-center gap-2 py-1.5 text-sm text-fg-3">
+      <IconGitFork aria-hidden="true" className="size-4 shrink-0" /><span className="shrink-0">Forked from</span>
+      <a href={`#/chat/${main}`} title={title} onClick={(e) => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); void threads.open(main) }} className="truncate rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{title}</a>
+      <i aria-hidden="true" className="h-px min-w-4 flex-1 bg-line" />
+    </p>
+  )
+}
+
+/** Any question can be edited: it is asked in a new chat that forks off there. */
+const Question = memo(function Question({ at, text, files, fresh, again }: { at: number; text: string; files?: Attachment[]; fresh: boolean; again: Again }) {
   const [edit, setEdit] = useState<string | null>(null)
-  if (edit !== null && again) {
+  if (edit !== null) {
     const submit = (e?: FormEvent) => {
       e?.preventDefault()
       if (!edit.trim() && !files) return
-      again(() => { setEdit(null); void chat().editLast(edit) })
+      if (edit === text) return setEdit(null)
+      again(at, () => { setEdit(null); void threads.fork(at, text, edit) })
     }
     return (
       <form onSubmit={submit} className="flex flex-col gap-2">
@@ -206,7 +227,7 @@ const Question = memo(function Question({ text, files, fresh, again }: { text: s
             if (e.key === "Escape") { e.preventDefault(); setEdit(null) }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() }
           }} />
-        <div className="flex justify-end gap-2"><Button size="sm" onClick={() => setEdit(null)}>Cancel</Button><Button size="sm" type="submit" variant="primary" disabled={!edit.trim() && !files}>Send</Button></div>
+        <div className="flex flex-wrap items-center justify-end gap-2"><span className="mr-auto text-sm text-fg-3">Asked in a fork; this chat stays as it is.</span><Button size="sm" onClick={() => setEdit(null)}>Cancel</Button><Button size="sm" type="submit" variant="primary" disabled={!edit.trim() && !files}>Send</Button></div>
       </form>
     )
   }
@@ -214,7 +235,7 @@ const Question = memo(function Question({ text, files, fresh, again }: { text: s
     <div className={cn("group flex items-start justify-end gap-1 py-1.5", fresh && "arrive")}>
       <div className={cn("flex shrink-0 pt-1.5", quiet)}>
         {text ? <IconButton label="Copy question" size="sm" onClick={() => void copy(text)}><IconCopy /></IconButton> : null}
-        {again ? <IconButton label="Edit question" size="sm" onClick={() => setEdit(text)}><IconPencil /></IconButton> : null}
+        <IconButton label="Edit question" size="sm" onClick={() => setEdit(text)}><IconPencil /></IconButton>
       </div>
       <div className="flex max-w-[80%] min-w-0 flex-col items-end gap-2">
         {files ? <Files files={files} className="justify-end" /> : null}
@@ -225,7 +246,7 @@ const Question = memo(function Question({ text, files, fresh, again }: { text: s
 })
 
 /** A reply: a finished message, or without one the reply that is being written. */
-const Reply = memo(function Reply({ message, last, again }: { message?: Message; last: boolean; again?: Again }) {
+const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: Message; last: boolean; /** Of its question. */ at?: number; again?: Again }) {
   const live = useChat((s) => (message ? null : s.live))
   const { content = "", reasoning_content: reasoning = "", tool_calls, meta }: Partial<Message> = message ?? { content: live?.content, reasoning_content: live?.reasoning, meta: { thought: live?.thought, steps: live?.steps, fold: live?.fold } }
   const steps = meta?.steps, thinking = !message && meta?.thought === undefined && !content
@@ -240,7 +261,7 @@ const Reply = memo(function Reply({ message, last, again }: { message?: Message;
         <div className={cn("flex min-h-7.5 flex-wrap items-center gap-x-3", !last && quiet)}>
           <div className="-ml-1.5 flex">
             <IconButton label="Copy reply" size="sm" onClick={() => void copy(content)}><IconCopy /></IconButton>
-            {again ? <IconButton label="Ask again" size="sm" onClick={() => again(() => void chat().retry())}><IconRefresh /></IconButton> : null}
+            {again ? <IconButton label="Ask again" size="sm" onClick={() => again(at, () => void chat().retry())}><IconRefresh /></IconButton> : null}
           </div>
           {meta?.tokens ? <p className="num text-sm text-fg-3">{int(meta.tokens)} tokens{meta.speed ? ` at ${fixed(meta.speed, 0)} tok/s` : ""}</p> : null}
         </div>

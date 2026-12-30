@@ -7,11 +7,11 @@ import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useOpenPage } from "@/features/script/open"
 import { chatStatus, orbState } from "../status"
-import { createThreads, titleOf } from "../threads"
+import { createThreads, families, forkTitle, titleOf } from "../threads"
 
 const real = globalThis.fetch
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status })
-type Doc = { rev: number; title: string; settings: any; messages: any[]; updated: number }
+type Doc = { fork?: { main: string; at: number }; rev: number; title: string; settings: any; messages: any[]; updated: number }
 let kept: Map<string, Doc>, on: boolean, down: boolean, clock: number
 /** A server from before the end of a chat came first. Its whole chats wait for `held`. What was sent to be saved. */
 let old: boolean, held: Promise<unknown> | null, saves: any[]
@@ -34,7 +34,7 @@ beforeEach(() => {
         waiting.push({ ask: body.messages.at(-1).content, say(t) { c.enqueue(line({ choices: [{ delta: { content: t }, finish_reason: null }] })); c.enqueue(line({ choices: [{ delta: {}, finish_reason: "stop" }] })); c.enqueue(new TextEncoder().encode("data: [DONE]\n\n")); c.close() } })
       } }))
     }
-    if (url === "/v1/chats") return down ? json({}, 502) : json({ available: on, chats: [...kept].map(([id, d]) => ({ id, title: d.title, rev: d.rev, updated: d.updated, messages: d.messages.length })) })
+    if (url === "/v1/chats") return down ? json({}, 502) : json({ available: on, chats: [...kept].map(([id, d]) => ({ id, title: d.title, rev: d.rev, updated: d.updated, messages: d.messages.length, ...(d.fork && kept.has(d.fork.main) ? { main: d.fork.main } : {}) })) })
     const m = (old ? /^\/v1\/chats\/([^/]+)(\/delete)?$/ : /^\/v1\/chats\/([^/]+)(\/delete|\/last)?$/).exec(url)
     if (!m) return url === "/v1/models" ? json({ data: [] }) : json({}, 404)
     if (down) return json({}, 502)
@@ -44,13 +44,20 @@ beforeEach(() => {
       const before = Math.max(0, d.messages.length - LAST)
       return json({ id: m[1], ...d, before, messages: d.messages.slice(before).map((x) => (x.files ? { ...x, files: x.files.map((f: any) => (f.url.length > 50 ? { ...f, url: "", later: true } : f)) } : x)) })
     }
-    if (m[2]) return kept.delete(m[1]) ? json({}) : json({}, 404)
+    if (m[2]) {
+      const forks = [...kept].filter(([, x]) => x.fork?.main === m[1]).map(([id]) => id)
+      if (forks.length > (body.forks ?? 0)) return json({ forks: forks.length }, 409)
+      for (const id of forks) kept.delete(id)
+      return kept.delete(m[1]) ? json({}) : json({}, 404)
+    }
     if (!body) { await held; return down ? json({}, 502) : kept.has(m[1]) ? json({ id: m[1], ...kept.get(m[1]) }) : json({}, 404) }
     saves.push(body)
-    if (old && "keep" in body) return json({ errors: { body: "rev, title, settings, messages" } }, 400)
+    if (old && ("keep" in body || "fork" in body)) return json({ errors: { body: "rev, title, settings, messages" } }, 400)
     if ((d?.rev ?? 0) !== body.rev) return json({ error: { message: "changed" }, rev: d?.rev ?? 0 }, 409)
-    const { keep = 0, ...doc } = body
-    kept.set(m[1], { ...doc, messages: [...(keep ? d!.messages.slice(0, keep) : []), ...doc.messages], rev: body.rev + 1, updated: clock++ })
+    const { keep = 0, ...doc } = body, [of, at] = doc.fork?.from ?? [m[1], body.rev]
+    if (keep && kept.get(of)?.rev !== at) return json({ errors: { keep: "another revision" } }, 400)
+    if (doc.fork) delete doc.fork.from
+    kept.set(m[1], { ...(d?.fork ? { fork: d.fork } : {}), ...doc, messages: [...(keep ? kept.get(of)!.messages.slice(0, keep) : []), ...doc.messages], rev: body.rev + 1, updated: clock++ })
     return json({ id: m[1], rev: body.rev + 1, updated: clock })
   }) as typeof fetch
 })
@@ -219,7 +226,6 @@ test("while a part is missing nothing is asked, changed or saved; then the quest
   const { t, come } = await opened(long(10)), asked: any[] = [], to = globalThis.fetch
   globalThis.fetch = ((url: string, init: RequestInit) => { if (url === "/v1/chat/completions") asked.push(JSON.parse(init.body as string)); return to(url, init) }) as typeof fetch
   void t.chat().retry()
-  void t.chat().editLast("other")
   t.chat().setEffort("high")
   const turn = t.chat().send("new")
   await new Promise((r) => setTimeout(r, 500))
@@ -233,7 +239,7 @@ test("while a part is missing nothing is asked, changed or saved; then the quest
   expect([kept.get(ID)!.settings.effort, words(t)]).toEqual(["high", kept.get(ID)!.messages.map((m) => m.content)])
 })
 
-test("only what changed is sent, also after an edit", async () => {
+test("only what changed is sent, also when a reply is asked for again", async () => {
   const { t, come } = await opened(long(10))
   await come()
   const turn = t.chat().send("new")
@@ -242,13 +248,13 @@ test("only what changed is sent, also after an edit", async () => {
   await turn
   await until(() => kept.get(ID)!.messages.length === 12)
   expect(saves.reduce((n, s) => n + s.messages.length, 0) <= 3 && saves.every((s) => s.keep >= 10)).toBe(true)
-  const edit = t.chat().editLast("edited")
+  const edit = t.chat().retry()
   await until(() => waiting.length === 2)
   waiting[1].say("yes")
   await edit
   await until(() => kept.get(ID)!.messages.at(-1).content === "yes")
   expect([saves.at(-1).keep >= 10, kept.get(ID)!.messages.map((m) => m.content)]).toEqual([true, words(t)])
-  expect(words(t).slice(9)).toEqual(["m9", "edited", "yes"])
+  expect(words(t).slice(9)).toEqual(["m9", "new", "yes"])
 })
 
 test("an older server gets the whole chat, and gives it whole", async () => {
@@ -304,4 +310,122 @@ test("a page closed while the rest is on its way leaves the chat as it was; dele
   fireEvent.click(getAllByText("Undo").at(-1)!)
   cleanup()
   await until(() => kept.get(ID)?.messages.length === 10)
+})
+
+/** The questions the engine was asked so far, whole. */
+function asking() {
+  const all: any[] = [], to = globalThis.fetch
+  globalThis.fetch = ((url: string, init: RequestInit) => { if (url === "/v1/chat/completions") all.push(init.body); return to(url, init) }) as typeof fetch
+  return all as string[]
+}
+const settled = (id: string, n: number) => until(() => kept.get(id)?.messages.length === n)
+
+test("an edit of a question in the middle is a fork from there; the chat stays as it is, with a reply that runs in it", async () => {
+  const { t, come } = await opened(long(10, { files: [{ name: "a.txt", type: "text/plain", size: 75, url: `data:text/plain;base64,${"A".repeat(100)}` }] })), asked = asking()
+  const own = t.chat().send("goes on")                            // it waits for the rest, as the edit does
+  const fork = t.fork(8, "m8", "m8 anew")
+  await new Promise((r) => setTimeout(r, 30))
+  expect([t.get().current, asked.length]).toEqual([ID, 0])
+  await come()
+  await until(() => waiting.length === 2)
+  const at = t.get().current
+  expect([at === ID, words(t).slice(-2), t.chat().get().messages.at(-1)!.files!.length, t.get().fork, t.get().rows.find((r) => r.id === at)]).toMatchObject([false, ["m7", "m8 anew"], 1, { main: ID, at: 8 }, { main: ID, title: "m8 anew" }])
+  waiting.find((w) => w.ask === "goes on")!.say("main")
+  await own
+  waiting.find((w) => w.ask !== "goes on")!.say("fork")
+  await fork
+  await settled(ID, 12)
+  await settled(at, 10)
+  expect(kept.get(ID)!.messages.slice(0, 10)).toEqual(long(10, { files: kept.get(ID)!.messages[8].files }).messages)
+  expect([kept.get(ID)!.fork, kept.get(at)!.fork, kept.get(at)!.settings.effort, kept.get(at)!.messages.map((m) => m.content)]).toEqual([undefined, { main: ID, at: 8 }, "low", [...long(8).messages.map((m) => m.content), "m8 anew", "fork"]])
+  // the engine's cache serves the start: the same bytes up to the question
+  const [a, b] = asked, same = a.indexOf('"m8"') < 0 ? a.length : a.indexOf('{"role":"user","content":[')
+  expect(same > 100 && a.slice(0, same) === b.slice(0, same) && a.slice(0, same).includes('"m7"')).toBe(true)
+  expect(saves.every((s) => s.messages.length <= 3)).toBe(true)          // its start is not sent
+  const again = createThreads()                                         // a reload
+  await again.load()
+  await again.go(at)
+  await again.chat().whole
+  expect([again.get().fork, words(again).at(-1)]).toEqual([{ main: ID, at: 8 }, "fork"])
+})
+
+test("nothing changed makes nothing; a fork of a fork belongs to the main chat", async () => {
+  const { t, come } = await opened(long(10))
+  await come()
+  await t.fork(8, "m8", "m8")
+  await t.fork(8, "m8", " ")
+  await t.fork(9, "m9", "a reply is no question")
+  await t.fork(8, "other words", "it was changed elsewhere")
+  expect([kept.size, t.get().current]).toEqual([1, ID])
+  const one = t.fork(4, "m4", "one")
+  await until(() => waiting.length === 1); waiting[0].say("1"); await one
+  const first = t.get().current
+  const two = t.fork(4, "one", "two")
+  await until(() => waiting.length === 2); waiting[1].say("2"); await two
+  const three = t.fork(2, "m2", "three")
+  await until(() => waiting.length === 3); waiting[2].say("3"); await three
+  await until(() => kept.size === 4 && [...kept.values()].every((d) => d.messages.length % 2 === 0))
+  expect([...kept.values()].map((d) => d.fork)).toEqual([undefined, { main: ID, at: 4 }, { main: ID, at: 4 }, { main: ID, at: 2 }])
+  await t.open(first)
+  expect(words(t)).toEqual(["m0", "m1", "m2", "m3", "one", "1"])
+})
+
+test("a reload during the first reply of a fork, and another page that goes on with it", async () => {
+  const { t, come } = await opened(long(10))
+  await come()
+  void t.fork(8, "m8", "new")
+  const at = t.get().current
+  await until(() => waiting.length)
+  await settled(t.get().current, 9)
+  const id = t.get().current, page = createThreads()
+  await page.load()
+  await page.go(id)
+  await page.chat().whole
+  expect([at, page.get().current, words(page).at(-1), page.get().fork]).toEqual([ID, id, "new", { main: ID, at: 8 }])
+  const reply = page.chat().retry()
+  await until(() => waiting.length === 2)
+  waiting[1].say("here"); await reply
+  await settled(id, 10)
+  waiting[0].say("there")
+  await until(() => kept.size === 3 && [...kept.values()].every((d) => d.messages.length === 10))
+  expect([kept.get(id)!.messages.at(-1).content, kept.get(t.get().current)!.messages.at(-1).content, kept.get(t.get().current)!.fork]).toEqual(["here", "there", { main: ID, at: 8 }])
+})
+
+test("a main chat takes its forks with it, a fork nothing else", async () => {
+  const { t, come } = await opened(long(4))
+  await come()
+  const add = (id: string) => kept.set(id, { ...long(4), fork: { main: ID, at: 2 }, title: id })
+  add("c-fork-one"); add("c-fork-two")
+  const page = createThreads()
+  await page.load()
+  await page.remove("c-fork-one")
+  expect([...kept.keys()]).toEqual([ID, "c-fork-two"])
+  await t.remove(ID)                                       // this page has not heard of the fork
+  expect(kept.size).toBe(2)
+  await until(() => t.get().rows.some((r) => r.main === ID))
+  await t.remove(ID)
+  expect([kept.size, t.get().rows.length, words(t)]).toEqual([0, 0, []])
+})
+
+test("an older server keeps a fork as a chat of its own, whole", async () => {
+  old = true
+  kept.set(ID, long(10))
+  const t = createThreads()
+  await t.load()
+  await t.open(ID)
+  const turn = t.fork(4, "m4", "new")
+  await until(() => waiting.length); waiting[0].say("ok"); await turn
+  await settled(t.get().current, 6)
+  expect(kept.get(t.get().current)!.messages.map((m) => m.content)).toEqual(["m0", "m1", "m2", "m3", "new", "ok"])
+})
+
+test("a fork is called by what was changed", () => {
+  const long = "word ".repeat(20)
+  expect([forkTitle("a", "b"), forkTitle(`${long}in English`, `${long}in French, please`), forkTitle(`${long}and more`, long.trim())]).toEqual(["b", "…French, please", "…word"])
+})
+
+test("a chat stands as high in the list as its last used fork", () => {
+  const row = (id: string, updated: number, main?: string) => ({ id, title: id, updated, state: "idle" as const, main })
+  expect(families([row("a", 5), row("b", 3), row("b1", 4, "b"), row("b2", 9, "b"), row("lost", 1, "gone")]).map((f) => [f.row.id, f.row.updated, f.forks.map((r) => r.id)]))
+    .toEqual([["b", 9, ["b2", "b1"]], ["a", 5, []], ["lost", 1, []]])
 })

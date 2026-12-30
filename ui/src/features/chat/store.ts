@@ -524,13 +524,6 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
       set({ messages })
       await run()
     },
-    async editLast(text: string) {
-      const at = lastUser(state.messages)
-      const files = state.messages[at]?.files ?? []
-      if (state.busy || state.before !== null || state.reading || at < 0 || (!text.trim() && !files.length)) return
-      set({ messages: state.messages.slice(0, at) })
-      await send(text, files)
-    },
     /** Starts empty and returns what was there, for Undo. */
     newChat(): Message[] {
       const before = tidy(state.messages)

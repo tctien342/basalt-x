@@ -200,8 +200,6 @@ test("a failure shows on the button until the conversation is seen; Retry does n
   await chat.resume()
   expect(posts("/notes/create").length).toBe(1)
   expect(chat.get().messages.at(-1)!.content).toBe("done")
-  await chat.editLast("y")
-  expect(chat.get().messages.map((m) => [m.role, m.content]).slice(0, 2)).toEqual([["user", "hello"], ["user", "y"]])
 })
 
 test("a locked engine says so, and New chat during a turn leaves nothing behind and can be undone", async () => {
