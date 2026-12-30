@@ -148,7 +148,7 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
     const ModelGeometry g = tiny_qsa_geometry();
     const int64_t K = g.n_expert_used;
     const uint64_t gran = KvArena::map_granularity();
-    // Ensure max_cells spans multiple VMM granules of idx_pooled (512 B per 4-cell block = 128 B/cell).
+    // Ensure max_cells spans multiple VMM granules of idx_pooled (f16: 256 B per 4-cell block = 64 B/cell).
     const int64_t resident = 20480;
     const int64_t floor_cells = 4096;
     const int64_t min_multi_gran = (int64_t) ((4 * gran) / 128);
@@ -319,7 +319,7 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
         check(session_kv_map(ss, grown_cells, err), "cow: grow solo to grown_cells");
         check(session_kv_map(slot, grown_cells, err), "cow: grow slot to grown_cells");
         const int64_t pooled_rows = grown_cells / g.idx_block;
-        const size_t pooled_bytes = (size_t) pooled_rows * (size_t) g.idx_key_dim * sizeof(float);
+        const size_t pooled_bytes = (size_t) pooled_rows * (size_t) g.idx_key_dim * sizeof(uint16_t);   // f16 bits
         auto fill_pooled = [&](const SessionState& s, uint8_t base_salt) {
             std::vector<uint8_t> buf(pooled_bytes);
             for (int64_t j = 0; j < s.qsa_alloc; ++j) {
