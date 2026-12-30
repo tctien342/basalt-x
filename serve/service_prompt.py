@@ -43,14 +43,17 @@ THINKING_TOLD = {
     "xhigh": "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, "
              "and prioritize correctness, consistency, and clarity in the final answer."}
 THINKING_LEVELS = tuple(THINKING_TOLD)
-_TOLD_OFF_TOOL = THINKING_TOLD["off"].removesuffix(".") + f", except {thinking_modes.TOOL}, which switches it on again."     # for an alias whose model has that tool
+# ... and the tools that a reply without thinking may use all the same: that of an alias whose model changes the level, those of one that folds long conversations
+_TOLD_OFF_TOOL = f"{thinking_modes.TOOL}, which switches it on again"
+_TOLD_OFF_PAST = f"{' and '.join(tool_prompt.PAST)}, which look up the earlier part of the conversation"
 
 
-def told_level(level: str, was: str, by_model: bool = False) -> str:
+def told_level(level: str, was: str, by_model: bool = False, past: bool = False) -> str:
     """The sentence about a change from the template's level `was` to `level`; "" when they are the same."""
     if level == was:
         return ""
-    return ("Thinking is on again. " if was == "off" else "") + (_TOLD_OFF_TOOL if by_model and level == "off" else THINKING_TOLD[level])
+    but = [_TOLD_OFF_TOOL] * by_model + [_TOLD_OFF_PAST] * past if level == "off" else []
+    return ("Thinking is on again. " if was == "off" else "") + (f"{THINKING_TOLD[level].removesuffix('.')}, except {'; '.join(but)}." if but else THINKING_TOLD[level])
 
 
 OWN_PATHS = ("/v1/systemone", "/v1beta/decisions", "/v1/alias-check")      # prompts that say themselves whether they think
@@ -575,7 +578,7 @@ class ServicePrompt:
     def mode_told(self, level: str, was: str) -> str:
         """The sentence behind the model's own change from the mode `was` to `level`: that of a chat whose client changed it."""
         now, before = (self._thinking_level({"enable_thinking": False} if m == "off" else {"reasoning_effort": m}) for m in (level, was))
-        return told_level(now, before, True)
+        return told_level(now, before, True, self.folds_chats())
 
     def _thinking_switch(self, messages, kwargs, auto: bool = False, hints=None) -> tuple[str, dict[int, str]] | None:
         """(the effort at the top of the conversation's prompt, {place in `messages`: what is told there}). The top stays as the
@@ -600,7 +603,7 @@ class ServicePrompt:
             if messages[-1].get("role") != "assistant":
                 was = next((rows[k][0] for k in reversed(told_at[:-1]) if k in rows), top[0])
                 modes = self.alias_modes()
-                text = told_level(level, THINKING_LEVELS[was], modes is not None and modes.by == "model")
+                text = told_level(level, THINKING_LEVELS[was], modes is not None and modes.by == "model", self.folds_chats())
                 if rows.get(told_at[-1], (was, "")) != (now, text):
                     self.notes.notice_put(told_at[-1], now, text)
                 rows[told_at[-1]] = (now, text)

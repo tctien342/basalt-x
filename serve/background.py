@@ -34,6 +34,7 @@ class Call:
         self.what = what or "Own work"  # for the page, as the jobs of serve/helper.py are called
         self.svc = None                 # the model that answers it, once the request is there
         self.since = None               # held since
+        self.stood = 0.0                # seconds it was held before that
         self.in_slot = False
         self.held = None                # the batch slot whose answer stands still for the owner (BHOLD)
         self.turn = lambda: None        # the engine's: looks at `waits` and `cancel` again at once
@@ -45,7 +46,7 @@ class Call:
         """Whether it must stand still now; it is dropped when it has for too long."""
         now = self.hub.clock()
         if not self.hub.busy():
-            self.since = None
+            self.stood, self.since = self.stood + (now - self.since if self.since else 0.0), None
             return False
         self.since = self.since or now
         if now - self.since >= HELD_S:

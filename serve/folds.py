@@ -93,7 +93,8 @@ class Folds:
     def __init__(self, svc, path: str, busy=lambda: None):
         tools = svc.system_tools
         self.busy, self.sizes = busy, OrderedDict()
-        self.past = infinity.Infinity(infinity.Store(path), lambda text: len(svc.tok.encode(text, parse_special=False)), lambda text: tools.hide(text), lambda m: _read(m, tools.calls))
+        self.past = infinity.Infinity(infinity.Store(path), lambda text: len(svc.tok.encode(text, parse_special=False)), lambda text: tools.hide(text), lambda m: _read(m, tools.calls),
+                                      lambda text: print(f"[server] infinity: {text}", flush=True))
         self.jobs: OrderedDict[int, Job] = OrderedDict()            # by the fold's row, the oldest first
         self.cond, self.halt = threading.Condition(), threading.Event()
 
@@ -170,6 +171,8 @@ class Folds:
             ctx.__dict__.update(was)
         if call.cancel.is_set() or done is None or done["finish"] == "cancel":
             raise Stopped("the engine was needed for something else")
+        if done["finish"] == "length" and max_new > 1:
+            raise ValueError(f"it did not end in {max_new:,} tokens (finish length)")
         return "".join(text)
 
     # ---- beside the replies ----
@@ -215,8 +218,8 @@ class Folds:
             while work.state in machine.WORKING:
                 try:
                     work.step(lambda req: self._beside(job, lambda call, tick: self._ask(job.asked, req, call, tick)), lambda messages: self._warm(job, messages))
-                except TimeoutError as exc:                         # it counts as an answer that was no use
-                    print(f"[server] infinity: {exc}", flush=True)
+                except TimeoutError:                                # an answer that was no use, and the log has it
+                    pass
             info = work.info
             print(f"[server] infinity: {work.state}, {info['before']:,} -> {info['after']:,} tokens, {info['nodes']} notes, {time.monotonic() - began:.0f} s", flush=True)
         except infinity.Lost:                                       # another request goes on with it, or the conversation was deleted
@@ -255,14 +258,13 @@ class Folds:
                 alive()
             if cancel.is_set():
                 raise Stopped("the engine was needed for something else")
-            call.svc, spent, last = svc, 0.0, time.monotonic()
+            clock = svc.background.clock
+            call.svc, began = svc, clock() - call.stood
 
             def tick():
-                nonlocal spent, last
                 alive()
-                now = time.monotonic()
-                spent, last = spent + (now - last if call.since is None else 0.0), now
-                if spent > CALL_S:
+                now, since = clock(), call.since                    # another thread may end the hold meanwhile
+                if now - began - call.stood - (now - since if since else 0.0) > CALL_S:
                     raise TimeoutError(f"no answer in {CALL_S:.0f} s")
             return run(call, tick)
 

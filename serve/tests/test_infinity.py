@@ -540,7 +540,7 @@ class Search(Folded):
         messages = [U("Đường dẫn bị rò rỉ ở src/db/pool.ts"), A("ro ri khac"), U("khoá là SECRET"), *self.talk()]
         self.inf.hide = lambda t: t.replace("SECRET", "***")
         turn = self.folded(messages)
-        find = lambda q: [r["id"] for r in self.inf.search(messages, q)["results"]]
+        find = lambda q: [r["id"] for r in self.inf.search(messages, q)["results"] if r["kind"] == "message"]      # (the note from the log quotes them too)
         self.assertEqual(find("duong dan")[0], "m0")
         self.assertEqual(find("đường dẫn pool.ts")[0], "m0")
         self.assertEqual(find("rò rỉ ở")[0], "m0")

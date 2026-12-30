@@ -1,5 +1,7 @@
 """Context size Infinity through the server (serve/folds.py): requests over HTTP to a scripted worker that speaks the engine's protocol and keeps every prompt it is given.
 No GPU and no weights; a token is a byte."""
+import contextlib
+import io
 import json
 import re
 import sys
@@ -24,12 +26,13 @@ from serve.models.qwen import Qwen
 from serve.service import Service
 from serve.tests.test_context_size import K256, M1, TEMPLATE
 from serve.tests.test_looped_alias import WORKER
+from serve.tests.test_notes import store
 from serve.tests.test_thinking_batch import Tok, joined, run
 from serve.util.text import ByteTokenizer
 
 ENDLESS = {"context": {"size": "infinity", "base": K256}}
 PLAN = lora.parse_plan({}, {"plain": [], "endless": {"adapters": [], "defaults": ENDLESS}, "thinks": {"adapters": [], "defaults": {**ENDLESS, "reasoning_effort": "high"}}})
-ASKED = "Ghi sổ cho đoạn tin nhắn "
+ASKED = "Write the notes about messages "
 # the worker answers the question about the old part as a sound model would, and writes down each prompt and each run
 FAST = {"STEP = 0.02": "STEP = 0.0005", "prefix else 32": "prefix else 65536",
         "    hseq += 1\n": '''    hseq += 1
@@ -46,6 +49,10 @@ def reply(ids):
         while os.path.exists(args[args.index("--log") + 1] + ".hold") and not stop.is_set():
             time.sleep(0.01)
         lo, hi = map(int, m[-1])
+        bad = args[args.index("--log") + 1] + ".bad"
+        if os.path.exists(bad):
+            os.unlink(bad)
+            return list(json.dumps({"tasks": [], "facts": [], "rules": [], "now": {"doing": "the zebra", "next": "", "blockers": ""}}).encode()) + [257]
         return list(json.dumps({"tasks": [{"title": "leak found", "status": "claimed", "outcome": "", "why": "", "avoid": [], "src": [lo, hi]}], "facts": [], "rules": [],
                                 "now": {"doing": "", "next": "", "blockers": ""}}).encode()) + [257]
     return answer(ids)
@@ -297,6 +304,23 @@ class Waits(Base):
             self.assertEqual(self.ask([LEAD, *talk(320_000)[:-1]])[0], 200)
         self.assertNotIn("leak found", self.asked()[-1])
         self.assertIn("messages, asked:", self.asked()[-1])
+        self.assertIn('why: the user said: "question 0: the pool leaks', self.asked()[-1])
+
+    def test_a_refused_answer_is_said_and_asked_for_again_with_the_reason(self):
+        Path(f"{self.log}.bad").touch()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.ask([LEAD, *talk(320_000)[:-1]])[0], 200)
+        self.assertIn("infinity: no use of an answer about m0-", out.getvalue())
+        self.assertIn("try 1: there is no task (", out.getvalue())
+        self.assertNotIn("zebra", out.getvalue())                           # the reason, not the words
+        job = json.loads(self.folds.past.store.db.execute("SELECT job FROM renders ORDER BY id").fetchone()[0])
+        self.assertEqual([(r["try"], r["why"]) for r in job["refused"]], [(1, "there is no task")])
+        one, two = [p for p, _ in self.runs() if ASKED in p][:2]
+        self.assertNotIn("could not be used", one)
+        self.assertIn("could not be used: there is no task. Answer once more, shorter", two)
+        self.assertIn("leak found", self.asked()[-1])
+        self.assertIn("look it up with internal_context_search before you answer, never guess it.\nFrom m", self.asked()[-1])
 
     def test_what_cannot_work_is_a_400_with_the_reason(self):
         code, body = self.ask([{"role": "system", "content": "rule " * 50_000}, *talk(60_000)[:-1]])
@@ -347,6 +371,28 @@ class Stops(Base):
         self.assertEqual(len(self.folds.jobs), 1)
         self.folds.fold(self.folds.jobs.popitem()[1])
         self.assertEqual(self.states(), ["ready"])
+
+    def test_standing_still_is_no_working_time(self):
+        """An owner who writes all the time: the time limit of an answer counts only what the model worked."""
+        self.folds.stop()
+        self.begin(start=False)
+        self.ask([LEAD, *talk(150_000)[:-1]])
+        job, hub = self.folds.jobs.popitem()[1], self.svc.background
+
+        def run(call, tick):
+            for _ in range(4):
+                hub.begin(self.svc)
+                call.waits()
+                time.sleep(0.3)
+                hub.end()
+                while call.waits():
+                    time.sleep(0.01)
+                tick()                                                      # the first sign of life since the hold began
+            time.sleep(0.6)
+            self.assertRaisesRegex(TimeoutError, "no answer in", tick)
+            return "over"
+        with mock.patch.object(folds, "CALL_S", 0.5):
+            self.assertEqual(self.folds._beside(job, run), "over")
 
     def test_an_alias_that_is_gone_ends_it_quietly(self):
         self.folds.stop()
@@ -442,6 +488,20 @@ class Tools(unittest.TestCase):
             svc.request_ctx.model = "endless"
             ids, _, _ = svc.prepare(messages, None, {"reasoning_effort": "high"}, 64, mini=False)
             self.assertNotIn(search, svc.tok.decode(ids))
+
+
+    def test_a_reply_without_thinking_looks_up_too(self):
+        search = TOOLS[0]["name"]
+        call = "<tool_call>\n<function=internal_mini_batch>\n<parameter=calls>\n" + json.dumps([{"id": "a", "tool": search, "query": "zebra"}]) + "\n</parameter>\n</function>\n</tool_call>"
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, engine = self.service([call, "It was 7."], tmp)
+            svc.notes = store()
+            svc.request_ctx.model = "endless"
+            kind, events, done = run(svc, [U("one"), A("the zebra has 7 stripes"), U("How many stripes?")], {"enable_thinking": False})
+            first, second = (svc.tok.decode(r[0]) for r in engine.requests)
+            self.assertIn(f"do not call them, except {search} and {TOOLS[1]['name']}, which look up the earlier part of the conversation.", first)
+            self.assertIn("the zebra has 7 stripes", second[len(first):])
+            self.assertIn("It was 7.", joined(events, "content"))
 
 
 class Small(unittest.TestCase):

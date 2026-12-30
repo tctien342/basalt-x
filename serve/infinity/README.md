@@ -5,7 +5,7 @@ The part of a conversation that no longer fits becomes notes in front of the mes
 ## The entry (`core.py`)
 
 ```python
-inf = Infinity(Store(path), count, hide, read)        # count(text) -> tokens; hide: without the owner's keys; read(message): what the server makes of it, only counted
+inf = Infinity(Store(path), count, hide, read, tell)  # count(text) -> tokens; hide: without the owner's keys; read(message): what the server makes of it, only counted; tell(text): a line for the log
 turn = inf.settle(messages, base, fixed, model)       # base 262144 or 524288; fixed: tokens of the system text and the tools
 send(turn.messages)                                   # the very same list object until the first fold
 if turn.work:                                         # a fold is due, or one whose server died goes on
@@ -13,7 +13,7 @@ if turn.work:                                         # a fold is due, or one wh
 ```
 
 - `turn(messages, base, fixed)` never waits. With `turn.sync` the messages do not fit and the fold has to come first; `settle` does that itself and calls the model only then. Without a `model` the notes come from the log at once.
-- `model({"messages", "schema", "max_tokens"}) -> str`: thinking off. The question stands behind the messages of the conversation, so their cache serves; only when those do not fit, or the list of very many short messages behind them, does it hold the old part itself. An exception leaves the fold where it is: the next request that finds it goes on (at once in a new process, else after `LEASE`). The caller sets the time limit of a call, says with `Work.touch()` that a long one goes on, and with `Work.leave()` that nobody goes on: then the next request does, at once. A fold takes two bad or unanswered replies for a piece, then the notes of that piece come from the log.
+- `model({"messages", "schema", "max_tokens"}) -> str`: thinking off. The question stands behind the messages of the conversation, so their cache serves; only when those do not fit, or the list of very many short messages behind them, does it hold the old part itself. An exception leaves the fold where it is: the next request that finds it goes on (at once in a new process, else after `LEASE`). The caller sets the time limit of a call, says with `Work.touch()` that a long one goes on, and with `Work.leave()` that nobody goes on: then the next request does, at once. A fold takes two bad or unanswered replies for a piece, then the notes of that piece come from the log. A `ValueError` of the model (its answer was cut off) or a `TimeoutError` counts as such a reply. Why a reply was no use goes to `tell(text)` and into the fold's row (`job.refused`: `part`, `try`, `why`, `tokens`), never a word of the conversation, and the second question names it and asks for a shorter answer.
 - `warm(messages)`: the engine reads the folded prompt ahead. When the fold is `ready`, the next `turn` uses it.
 - `Turn.fold` and `Work.info` are the chunk field `context_fold` (`after` 0: not known yet), `Turn.lanes` is the answer of `GET /v1/context/<conversation>`, `Turn.problem` says why it cannot work (the messages are then untouched or too many), `Turn.notice` is for the user (the rules take more than their share).
 - A full disk ends no chat: `turn` goes on with the notes that are there and says so in `notice`; only when the messages no longer fit is it a `problem`.
@@ -39,6 +39,8 @@ if turn.work:                                         # a fold is due, or one wh
 - **Ids are ranges**: `#m12-140` is the note about the messages 12 to 140, `m12` a message. Nothing has to be numbered, and an id leads to the log also without its note.
 - **Labels of joined notes are written by code** from the titles and the failed directions of the tasks in them. The model is asked once per piece, never about its own notes.
 - **Messages are clipped only in a folded conversation**: a tool's result over `spill`, any other over the budget of the end, with the head, the end and the id. When one round of calls alone is too large, the limits go down until it fits.
+- **Notes from the log keep the user's words**: the oldest and the newest messages of the piece in turn, each clipped, as far as one note has room.
+- **The question is in English and every text of the answer is bounded** by the schema, so no answer runs on to its limit; the notes are in the language of the user's messages. The ranges of tasks that overlap or leave a gap (work that goes to and fro) are put right by code.
 - **Rules** come from the model as quotes and must stand in what the user wrote outside every tagged block. Without a model, sentences that forbid or demand something are taken. Only a quote of the user ends one. They are never dropped.
 - **Two conversations with one beginning share its notes.** All that is stored comes from the text under the digest: what a client put into tagged blocks is in no note and not in the file. `open` shows a message as the asking client sent it.
 - An edit before the cut: the newest state whose digest still holds, else the whole text. A state for another base is fitted without a model.

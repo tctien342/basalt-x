@@ -42,10 +42,10 @@ class _Talk:
 
 class Infinity:
     """`count(text)`: tokens. `hide(text)`: without the owner's keys (serve/workspace.py). `read(message)`: the messages that the model reads for this one, when the server
-    adds something to it; they are only counted."""
+    adds something to it; they are only counted. `tell(text)`: a line for the server's log, without a word of the conversation."""
 
-    def __init__(self, store: Store, count, hide=str, read=lambda message: [message]):
-        self.store, self.hide, self.read, self.owner = store, hide, read, secrets.token_hex(6)
+    def __init__(self, store: Store, count, hide=str, read=lambda message: [message], tell=lambda text: None):
+        self.store, self.hide, self.read, self.tell, self.owner = store, hide, read, tell, secrets.token_hex(6)
         self.count, self._sizes, self._states, self._clips, self._texts = count, OrderedDict(), OrderedDict(), OrderedDict(), OrderedDict()
 
     @staticmethod
@@ -318,21 +318,28 @@ class Work:
     def _piece(self, job: dict, lo: int, hi: int, model) -> str:
         rows, b, count = self.talk.rows[lo:hi], self.b, self.home.count
         if model is None or job["tries"] >= TRIES:
-            ledger = summary.from_log(rows, lo, hi)
+            ledger = summary.from_log(rows, lo, hi, count, b.node - 100)        # its title and marks stand in the note too
             job = {**job, "from_log": job["from_log"] + 1}
         else:
             tasks, rules = fold.open_tasks(self.old, job["ledgers"]), fold.rules(self.old, job["ledgers"])
-            limit = min(b.out, 4 * b.node + 2000)
+            limit, part = min(b.out, 4 * b.node + 2000), f"m{lo}-{hi - 1}"
+            wrong = next((r["why"] for r in reversed(job.get("refused", [])) if r["part"] == part), "") if job["tries"] else ""
             spill = lambda text, seq: render.clip(text, b.spill, f"m{seq}", count)
-            question = lambda shown: summary.ask(rows, lo, hi, limit, tasks, rules, spill, shown)
+            question = lambda shown: summary.ask(rows, lo, hi, limit, tasks, rules, spill, shown, wrong)
             asked = question(self.shown if self.size <= b.hard else None)
             if self.size + count(asked["messages"][-1]["content"]) + limit > b.hard + b.out and len(asked["messages"]) > 1:
                 asked = question(None)                                      # the index of very many short messages does not fit behind them
             self._go("summarize", job={**job, "tries": job["tries"] + 1})       # before the call: one that never ends counts as well
-            job = self.row["job"]
+            job, reply = self.row["job"], ""
             try:
-                ledger = summary.check(model(asked), rows, lo, hi, count, limit, tasks, rules)
-            except ValueError:
+                reply = model(asked)
+                ledger = summary.check(reply, rows, lo, hi, count, limit, tasks, rules)
+            except (ValueError, TimeoutError) as exc:
+                no = {"part": part, "try": job["tries"], "why": " ".join(str(exc).split())[:200] or type(exc).__name__, "tokens": count(reply or "")}
+                self.home.tell(f"no use of an answer about {part}, try {no['try']}: {no['why']} ({no['tokens']:,} tokens)")
+                self._go("summarize", job={**job, "refused": [*job.get("refused", []), no]})
+                if isinstance(exc, TimeoutError):
+                    raise
                 return self.state
             log = summary.log_facts(rows, lo)
             ledger["facts"] = [*log, *ledger["facts"]]

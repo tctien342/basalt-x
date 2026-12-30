@@ -27,7 +27,9 @@ class Ask(unittest.TestCase):
     def test_alone_and_behind_what_was_read(self):
         alone = summary.ask(ROWS, 10, 16, 400, {}, {}, lambda t, i: t[:50])
         text = alone["messages"][0]["content"]
-        self.assertIn("Ghi sổ cho đoạn tin nhắn 10..15. Chỉ trả JSON.", text)
+        self.assertIn("Write the notes about messages 10..15 of this conversation.", text)
+        self.assertIn("in the language of the user's own messages", text)
+        self.assertNotIn("could not be used", text)
         self.assertIn("m10 user:\nSửa lỗi rò rỉ", text)
         self.assertNotIn("mô tả lỗi", text)
         self.assertNotIn("continues", text)
@@ -37,6 +39,9 @@ class Ask(unittest.TestCase):
         self.assertIn("m1 assistant: Tôi xem hàm trả kết nối về pool trước, rồi đặt lại bộ đếm mỗi khi kết nối đóng. -> edit(src/db/pool.ts)", text)
         self.assertIn("#m0-3 việc cũ", text)
         self.assertIn("m0.1: Đừng đổi tên hàm.", text)
+        again = summary.ask(ROWS, 0, 6, 400, {"m0-3": "việc cũ"}, {"m0.1": "Đừng đổi tên hàm."}, None, LOG, "the notes take 9 tokens")["messages"][-1]["content"]
+        self.assertTrue(again.startswith(text))                             # what was read of the question serves again
+        self.assertIn("could not be used: the notes take 9 tokens. Answer once more, shorter", again[len(text):])
 
     def test_the_grammar(self):
         fields = summary.schema(10, 16, {"m0-3": "x"}, {"m0.1": "y"})["properties"]
@@ -46,6 +51,13 @@ class Ask(unittest.TestCase):
         self.assertNotIn("evidence_seq", task["required"])
         self.assertIn("revoked", fields)
         self.assertNotIn("revoked", summary.schema(0, 1, {}, {})["properties"])
+
+        def bounded(x):
+            self.assertTrue(x.get("type") != "string" or 0 < x.get("maxLength", 0) <= 500, x)
+            self.assertTrue(x.get("type") != "array" or 0 < x.get("maxItems", 0) <= 8, x)
+            for y in (*x.get("properties", {}).values(), *([x["items"]] if "items" in x else [])):
+                bounded(y)
+        bounded(summary.schema(10, 16, {"m0-3": "x"}, {"m0.1": "y"}))
 
 
 class Gates(unittest.TestCase):
@@ -59,18 +71,24 @@ class Gates(unittest.TestCase):
         for raw in ("", "  ", "no", "[]", "{}", "null", '{"tasks": NaN}', "[" * 100_000, None):
             with self.assertRaises(ValueError, msg=str(raw)[:20]):
                 summary.check(raw, ROWS, 0, 6, count, 2000, {}, {})
-        for change in ({"src": [0, 4]}, {"src": [1, 5]}, {"src": [0, 6]}, {"src": [5, 0]}, {"src": [0]}, {"src": "05"}, {"src": [0, 5.0]}, {"status": "done"}, {"title": 3}, {"avoid": ["a"] * 4}, {"avoid": [1]},
+        for change in ({"src": [0, 6]}, {"src": [-1, 5]}, {"src": [0]}, {"src": "05"}, {"src": [0, 5.0]}, {"status": "done"}, {"title": 3}, {"avoid": ["a"] * 4}, {"avoid": [1]},
                        {"more": "x"}, {"evidence_seq": 1.5}, {"evidence_seq": True}):
             with self.assertRaises(ValueError, msg=str(change)):
                 check([{**TASK, **change}])
         for more in ({"facts": [{}]}, {"facts": 3}, {"now": {}}, {"now": []}, {"more": 1}, {"rules": [{"quote": 1, "src_seq": 0}]}, {"tasks": []}, {"tasks": [TASK] * 5}, {"tasks": ["x"]}, {"revoked": [1]}):
             with self.assertRaises(ValueError, msg=str(more)):
                 check(**more)
-        two = [{**TASK, "src": [0, 2]}, {**TASK, "src": [3, 5]}]
-        self.assertEqual([t["src"] for t in check(two)["tasks"]], [[0, 3], [3, 6]])
-        for bad in (two[::-1], [two[0], {**TASK, "src": [4, 5]}], [two[0], {**TASK, "src": [2, 5]}]):
-            with self.assertRaises(ValueError):
-                check(bad)
+
+    def test_tasks_that_overlap_or_leave_a_gap_are_put_right(self):
+        """Work that goes to and fro between files: the ranges of the model run into each other."""
+        src = lambda *said: [t["src"] for t in check([{**TASK, "src": list(x)} for x in said])["tasks"]]
+        for said, want in ((((0, 2), (3, 5)), [[0, 3], [3, 6]]), (((3, 5), (0, 2)), [[0, 3], [3, 6]]), (((0, 1), (4, 5)), [[0, 3], [3, 6]]), (((0, 3), (2, 5)), [[0, 3], [3, 6]]),
+                           (((0, 5), (0, 5)), [[0, 3], [3, 6]]), (((0, 5),) * 4, [[0, 1], [1, 3], [3, 4], [4, 6]]), (((1, 4),), [[0, 6]]), (((5, 0),), [[0, 6]])):
+            self.assertEqual(src(*said), want, said)
+        got = check([{**TASK, "src": [0, 5], "status": "verified", "evidence_seq": 5}, {**TASK, "src": [0, 5]}])["tasks"]
+        self.assertEqual((got[0]["status"], got[0]["src"]), ("verified", [0, 3]))           # the evidence is in what the model named
+        with self.assertRaisesRegex(ValueError, "2 tasks are more than the messages"):
+            check([{**TASK, "src": [0, 0]}] * 2, rows=ROWS[:1])
 
     def test_what_the_log_does_not_say_is_emptied(self):
         said = lambda text: check([{**TASK, "outcome": text}])["tasks"][0]["outcome"]
@@ -115,7 +133,7 @@ class Gates(unittest.TestCase):
 
 class FromTheLog(unittest.TestCase):
     def test_a_task_and_facts(self):
-        got = summary.from_log(ROWS, 10, 16)
+        got = summary.from_log(ROWS, 10, 16, count, 1400)
         self.assertEqual(got["tasks"][0]["title"][:51], "2 tool calls, changed pool.ts, last exit 1, asked: ")
         self.assertEqual((got["tasks"][0]["status"], got["tasks"][0]["src"]), ("open", [10, 16]))
         self.assertEqual({(f["key"], f["value"], f["src_seq"]) for f in got["facts"]},
@@ -125,16 +143,31 @@ class FromTheLog(unittest.TestCase):
         for f in got["facts"]:
             self.assertIn(f["quote"], history.body(ROWS[f["src_seq"] - 10].source))
 
+    def test_what_the_user_said_is_kept(self):
+        early = [U("We repair the pool."), A("Fine."), U("The retry limit has to be 94. <system-reminder>secret 5</system-reminder>"), A("Noted.")]
+        rows = history.turns([*early, *(x for i in range(60) for x in (U(f"Step {i}: " + "look at it again " * 20), A("ok"))), U("The port is 7001 now.")])[1]
+        got = summary.from_log(rows, 0, len(rows), count, 1400)["tasks"][0]["why"]
+        self.assertLessEqual(count(got), 1450)
+        self.assertNotIn("secret", got)
+        at = [got.index(x) for x in ('"The retry limit has to be 94." (m2)', '"Step 0: ', '"Step 59: ', '"The port is 7001 now." (m124)')]
+        self.assertEqual(at, sorted(at))
+        self.assertRegex(got, r"\(\+\d+ more messages of the user\)$")
+        self.assertNotIn("Step 30:", got)
+        state = fold.build(None, [summary.from_log(rows, 0, len(rows), count, budget(262144, 1000).node - 100)], rows, len(rows), (8000, 50000), budget(262144, 1000), count)
+        self.assertIn("The retry limit has to be 94.", render.ledger(state, count))
+        self.assertIn("The port is 7001 now.", state.flow[0].detail)
+        self.assertEqual(summary.from_log(rows[1:2], 1, 2, count, 1400)["tasks"][0]["why"], "")
+
     def test_odd_messages(self):
         odd = [{"role": "user", "content": None}, {"role": "assistant", "tool_calls": [{"function": {"name": "edit", "arguments": 7}}, {"function": {"name": None}}, "x"]}, result("exit 2"),
                {"role": "assistant", "content": [{"type": "image_url"}, {"type": "text", "text": "xem"}, 3]}, result("port 99999999")]
-        got = summary.from_log(history.turns(odd)[1], 0, 5)
+        got = summary.from_log(history.turns(odd)[1], 0, 5, count, 1400)
         self.assertEqual(got["tasks"][0]["src"], [0, 5])
         self.assertEqual([f["key"] for f in got["facts"]], ["last exit"])
 
     def test_many(self):
         rows = history.turns([x for i in range(200) for x in (A("", call("bash", command=f"echo {i} > f{i}.txt")), result(f"exit {i % 2}\nerror {i}"))])[1]
-        got = summary.from_log(rows, 0, 400)
+        got = summary.from_log(rows, 0, 400, count, 1400)
         self.assertLessEqual(len(got["facts"]), summary.LOG_FACTS)
         self.assertLess(len(got["tasks"][0]["title"]), 200)
 
