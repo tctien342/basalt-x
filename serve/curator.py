@@ -79,7 +79,8 @@ class Curator:
     `start()` runs the worker thread; `wake()` asks it to look now (internal_take_notes calls it through `store.on_inbox`);
     `drain()` works off everything eligible now and returns the summary of each call."""
 
-    def __init__(self, store, ask, clock=time.time, job=None, stores=None):
+    def __init__(self, store, ask, clock=time.time, job=None, stores=None, facts=None):
+        self.facts = facts                              # serve/facts.py Splitter: reads one changed note whenever the inbox is empty
         self.stores = stores or (lambda: [store])      # every store whose inbox it works off (serve/note_spaces.py); `store` is the one it is at
         self.store, self.ask, self.clock, self.job = store, ask, clock, job
         self.cancel = threading.Event()      # of the helper's calls, never set: the engine's give way to the owner's requests (serve/background.py)
@@ -88,11 +89,13 @@ class Curator:
         self.lock = threading.Lock()         # one drain at a time
 
     def start(self) -> threading.Thread:
-        """The worker: drains the inbox, then waits POLL seconds or until `wake()`."""
+        """The worker: drains the inbox, reads the notes whose facts are due one by one, then waits POLL seconds or until `wake()`."""
         def loop():
             while not self.halt.is_set():
                 try:
                     self.drain()
+                    if self.facts is not None and self.facts.step():
+                        continue             # the inbox comes first again
                 except Exception as exc:     # the worker outlives any fault
                     print(f"[server] notes curator: error: {str(exc)[:160]}", flush=True)
                 self.wakeup.wait(POLL)

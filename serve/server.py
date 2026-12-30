@@ -640,13 +640,15 @@ def notes_of(a, svc):
         print(tagged("warning", f"mini tools: notes are off: {problem}"), flush=True)
         return None
     print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
-    from serve import curator, dream, note_search, note_spaces
+    from serve import curator, dream, facts, note_search, note_spaces
     svc.note_spaces = spaces = note_spaces.Spaces(store, used=lambda: svc.lora_library.note_spaces() if getattr(svc, "lora_library", None) else {})
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     job = svc.helper.job("notes-curator", lambda: curator.model_of(svc, cfg.get("curator_model")))
     svc.curator = curator.Curator(store, dream.http_ask(host, a.port, job.turn, lambda: a.api_key,
                                                         effort=curator.EFFORT, temperature=curator.TEMPERATURE,
-                                                        max_tokens=curator.MAX_TOKENS, hub=svc.background, what="Notes: curator"), job=job, stores=spaces.all)
+                                                        max_tokens=curator.MAX_TOKENS, hub=svc.background, what="Notes: curator"), job=job, stores=spaces.all,
+                                  facts=facts.Splitter(*(dream.http_ask(host, a.port, svc.model, lambda: a.api_key, effort=effort, temperature=facts.TEMPERATURE,
+                                                                        max_tokens=facts.MAX_TOKENS, hub=svc.background, what="Notes: facts") for effort in (facts.EFFORT, facts.CHECKED)), svc.fact_stores))
     asks = f"alias {cfg['curator_model']}, else {svc.model}" if cfg.get("curator_model") else f"base alias {svc.model}"
     print(tagged("engine", f"mini tools: notes curator on ({asks}, up to {curator.BATCH} notes a call, "
                            f"thinking {curator.EFFORT}, temperature {curator.TEMPERATURE:g}, poll {curator.POLL:g} s, retry {curator.RETRY_S:g} s, {curator.MAX_TRIES} attempts)"), flush=True)

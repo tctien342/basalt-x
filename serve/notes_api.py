@@ -7,7 +7,8 @@ project's description and aliases (400 on a conflict). `/notes/search` {question
 words (serve/note_search.py) with what was searched, a POST because the question may be long and does not belong in an address.
 `/notes/decide` {id, follow} is the owner's answer to a global preference (the overview's `asked` lists the open ones); the
 console's chat has no tool for it. `/notes/note` alone carries `around`, the notes closest in meaning (`Notes.around`),
-and `alias`, the agent that wrote it.
+and `alias`, the agent that wrote it. `/notes/facts` {note?, q?} lists the short rows made from the notes (serve/facts.py), `facts/edit`, `facts/delete` and
+`facts/restore` change one, `facts/read` has the notes read that were not yet.
 `space`, in the query or the JSON, names another store than the shared one (serve/note_spaces.py; 404 for an unknown one); the
 overview lists them in `spaces`.
 """
@@ -20,9 +21,10 @@ from serve import notes as store_mod
 from serve.note_spaces import space_name
 
 GET = frozenset({"/notes/overview", "/notes/stamp", "/notes/list", "/notes/note", "/notes/global", "/notes/batch",
-                 "/notes/inbox", "/notes/dream/log"})
+                 "/notes/inbox", "/notes/dream/log", "/notes/facts"})
 POST = frozenset({"/notes/create", "/notes/edit", "/notes/delete", "/notes/restore", "/notes/revert", "/notes/undo",
                   "/notes/project", "/notes/search", "/notes/decide",
+                  "/notes/facts/edit", "/notes/facts/delete", "/notes/facts/restore", "/notes/facts/read",
                   "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel"})
 PLACEMENT = "system message after the client's leading system messages; new conversations only"
 WHY = "deleted in the notes page"
@@ -125,6 +127,10 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
         if path == "/notes/inbox":
             return 200, store.inbox_listing(_number(query, "limit", 50, 1, store_mod.MAX_LIST),
                                             _number(query, "offset", 0, 0, 10 ** 9))
+        if path == "/notes/facts":
+            found = store.facts.listing((query.get("note") or [None])[0], (query.get("q") or [""])[0], _number(query, "limit", store_mod.MAX_LIST, 1, store_mod.MAX_LIST),
+                                        _number(query, "offset", 0, 0, 10 ** 9))
+            return 200, {**found, "reading": store in svc.fact_stores()}
         dream = getattr(svc, "dream", None)            # /notes/dream/log
         return 200, {"runs": dream.history(_number(query, "limit", 20, 1, 100), store) if dream else []}
     except ValueError as exc:
@@ -174,6 +180,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
                 return _error(404, "this server cannot search the notes in plain words")
             got = store.searcher.search(req.get("question"), req.get("category") or None, count_hits=False)
             return 200, {**got, "notes": [{k: v for k, v in store.note(n["id"]).items() if k != "history"} for n in got["notes"]]}
+        if path.startswith("/notes/facts/"):
+            return 200, _fact(svc, store, path.rpartition("/")[2], req)
         batch = store_mod.ui_batch()
         if path == "/notes/project":
             out = store.apply([{"op": "project", **{k: req.get(k) for k in ("category", "about", "aliases")}}],
@@ -200,6 +208,24 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         return _error(400, str(exc))
     except sqlite3.Error:
         return _error(503, "the note store is unavailable")
+
+
+def _fact(svc, store, what: str, req: dict) -> dict:
+    """/notes/facts/edit, delete, restore {id} (what a row says, serve/facts.py) and read: all notes of the store that have none yet are read for them."""
+    if what == "read":
+        store.facts.wanted = True
+        svc.curator.wake()
+        return {"waiting": len(store.facts.waiting())}
+    ident = req.get("id")
+    if type(ident) is not int:
+        raise ValueError("id is the number of a fact")
+    try:
+        if what == "edit":
+            return {"id": ident, **store.facts.edit(ident, req)}
+        store.facts.switch(ident, what == "restore")
+        return {"id": ident}
+    except KeyError as exc:
+        raise ValueError(exc.args[0]) from None
 
 
 def _ops(store, path: str, req: dict) -> list[dict]:

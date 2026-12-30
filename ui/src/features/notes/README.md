@@ -17,6 +17,7 @@ Route `/notes/:category?/:note?` with `?q=`, `?kind=`, `?tag=`, `?new=1`. Server
 | `Editor.tsx` | Edit and new-note form |
 | `InboxNote.tsx` | What the agent wrote beside what the curator made of it |
 | `AskSheet.tsx` | A question in plain words: the notes found, and what was searched folded below (`POST /notes/search`) |
+| `Facts.tsx` | The short rows made from the notes (`serve/facts.py`): all of them with search, edit, delete and who gets them (the switch `facts` of `/v1/tools`), and those of the open note |
 | `space.ts` | Whose notes are shown: the shared ones or those of a namespace (`useNotes()`, never `api.notes`, in this folder); kept for the tab |
 | `ProjectSheet.tsx`, `DreamSheet.tsx` | Project line and aliases; dream state and past runs |
 

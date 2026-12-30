@@ -26,7 +26,7 @@ from serve import file_store, image_view, magic_call, mini_batch, private_calls,
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
 from serve.sandbox import USER as JAILED
-from serve.tool_prompt import JOB, ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, PAST, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, jailed, scripted
+from serve.tool_prompt import JOB, ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FACTS, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, PAST, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, jailed, scripted
 from serve.tool_runner import RESULT_MAX, TALK_MAX, USER, run_tool
 from serve.train.store import Invalid
 
@@ -38,6 +38,7 @@ BUILTIN = {
     "internal_context": ("Context used", "How much of its context window the conversation has used.", ("internal_context",)),
     "internal_python": ("Python", "Short scripts in a jail without network and files.", ("internal_python",)),
     "notes": ("Notes", "Writes, reads and searches the saved notes. Off, the alias gets no notes in its prompt either.", (*mini_batch.NOTE_TOOLS, mini_batch.SEARCH_TOOL)),
+    FACTS: ("Facts from the notes", "When a question names something the saved notes know, at most three short lines about it are put behind the question. The lines are made from the notes and stand on the Notes page.", ()),
     "skills": ("Skills", "Loads the skills attached to the alias and runs the scripts of those that may run. Skills that are always in the prompt stay there.",
                (*mini_batch.SKILL_TOOLS, mini_batch.RUN_SKILL)),
     SEARCH: ("Web search", f"Searches the web with the address set on the Engine page, at most {WEB_CALLS} times in a reply.", (SEARCH,)),
@@ -439,7 +440,7 @@ class Tools:
         off = frozenset(n for n in BUILTIN if n not in EXTRA and not self.has(n, meta) and (n != "skills" or meta.get("skills")))
         own = [{"name": n, **({"sources": self._search()["sources"]} if n == SEARCH else {})} for n in EXTRA if self.has(n, meta) and self.why_no(n, sandbox) is None]
         works = {t["name"] for t in own} & {workspace.SWITCH, workspace.SWITCH_NET}
-        own = [t for t in own if t["name"] not in works]
+        own = [t for t in own if t["name"] not in works and t["name"] != FACTS]      # the facts are no tool: serve/service_prompt.py puts them in
         if workspace.SWITCH in works:
             own += [{"name": n, "kinds": ["net" if workspace.SWITCH_NET in works else "sandbox"]} for n in workspace.NAMES]
         if sets := self.sets(meta):
@@ -467,6 +468,8 @@ class Tools:
             return None if self.helper.saved.get("advisor") else "no advisor is set up: Engine, Settings, Helper"
         if name == SEARCH:
             return None if self._search() else "no search address is set on the Engine page"
+        if name == FACTS:
+            return None                         # `entry` says when there are no notes
         if name == FETCH:
             return None if self.web is not None else "this server has no web tools"
         return None if self.sees() else "this model takes no pictures"
@@ -477,7 +480,7 @@ class Tools:
         if name == KNOWLEDGE:
             return {"name": name, "enabled": True, "default": False, "leaves": False, "label": LOOKS_UP[0], "about": LOOKS_UP[1], "kind": "builtin", "available": self.knowledge is not None,
                     "why": None if self.knowledge is not None else "this server keeps no knowledge sources: it was started without --train",
-                    "aliases": [a for a, meta in (_aliases(svc) if aliases is None else aliases) if self.sets(meta)]}
+                    "aliases": [a for a, meta in (served(svc) if aliases is None else aliases) if self.sets(meta)]}
         with self.lock:
             tool = self.own.get(name)
         if tool is None and name not in BUILTIN:
@@ -496,18 +499,18 @@ class Tools:
             why = None
             if name == "internal_python":
                 why = self.why_not("sandbox", sandbox)
-            elif name == "notes" and svc is not None and svc.notes is None:
+            elif name in ("notes", FACTS) and svc is not None and svc.notes is None:
                 why = "this server keeps no notes: it was started without --mini-tools-notes"
             elif name in EXTRA:
                 why, far = self.why_no(name, sandbox), self.helper.endpoint(ENDPOINT) if name == ADVISOR else None
                 out["leaves"] = far.public() if far else name in (SEARCH, FETCH)
                 if name == FETCH and (self.guard is None or not self.guard.on()):
                     out["about"] = about.replace(" Passages that give orders to AI are cut out.", " Pages are not checked for orders to AI until somebody does the job \"Web pages: guard\" (Engine, Settings, Helper).")
-        return {**out, "available": why is None, "why": why, "aliases": [a for a, meta in (_aliases(svc) if aliases is None else aliases) if self.has(name, meta)]}
+        return {**out, "available": why is None, "why": why, "aliases": [a for a, meta in (served(svc) if aliases is None else aliases) if self.has(name, meta)]}
 
     def shown(self, svc) -> dict:
         why = self.why_not("system", None)
-        aliases, held = _aliases(svc), self.held()
+        aliases, held = served(svc), self.held()
         return {"available": bool(svc.mini_tools_helper), "shared": held.get(ALL, {"keys": 0, "bytes": 0}), "tools": [self.entry(n, svc, aliases, held) for n in (*BUILTIN, KNOWLEDGE, *self.own)],
                 "limits": {"tools": OWN_MAX, "versions": VERSIONS_MAX, "code": CODE_MAX, "args": ARGS_MAX, "params": PARAMS_MAX, "choices": CHOICES_MAX, **TEXTS,
                            **{k: most for k, (_, _, most) in LIMITS.items()}, "state_mib": STATE_MOST, "result": RESULT_MAX},
@@ -633,7 +636,7 @@ class Tools:
         return Session(self, chosen, alias, sandbox)
 
 
-def _aliases(svc) -> list[tuple[str, dict]]:
+def served(svc) -> list[tuple[str, dict]]:
     """The aliases served here with what the registry says of each."""
     if svc is None:
         return []

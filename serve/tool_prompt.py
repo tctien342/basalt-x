@@ -7,6 +7,7 @@ import copy
 from typing import NamedTuple
 
 from serve import infinity, magic_call, mini_batch, thinking_modes, workspace
+from serve.facts import SWITCH as FACTS
 
 ADVISOR = "internal_ask_advisor"
 ADVISOR_CALLS = 2           # a reply
@@ -18,7 +19,7 @@ KNOWLEDGE = mini_batch.KNOWLEDGE_TOOL       # there for an alias with knowledge 
 KNOWLEDGE_CALLS, QUERIES, READS = 5, 3, 3   # calls a reply; queries, and passages to read around, a call
 KNOWLEDGE_S = 40.0
 MAGIC = magic_call.NAME
-EXTRA = (ADVISOR, SEARCH, FETCH, VIEW, workspace.SWITCH, workspace.SWITCH_NET, MAGIC)      # built in, and off for an alias that says nothing: a prompt without them stays as it was
+EXTRA = (ADVISOR, SEARCH, FETCH, VIEW, workspace.SWITCH, workspace.SWITCH_NET, MAGIC, FACTS)      # built in, and off for an alias that says nothing: a prompt without them stays as it was
 
 
 class ToolSet(NamedTuple):

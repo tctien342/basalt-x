@@ -67,6 +67,8 @@ export const url = {
     search: () => "/notes/search",
     inboxRestore: () => "/notes/inbox/restore",
     inboxDismiss: () => "/notes/inbox/dismiss",
+    facts: (query: { note?: string; q?: string; limit?: number; offset?: number } = {}) => withQuery("/notes/facts", { note: query.note, q: query.q || undefined, limit: query.limit, offset: query.offset }),
+    fact: (what: "edit" | "delete" | "restore" | "read") => `/notes/facts/${what}`,
     dreamLog: (query: { limit?: number } = {}) => withQuery("/notes/dream/log", { limit: query.limit }),
     dreamRun: () => "/notes/dream/run",
     dreamCancel: () => "/notes/dream/cancel",

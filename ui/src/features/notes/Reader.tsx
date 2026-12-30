@@ -12,6 +12,7 @@ import { ago } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { Around } from "./Around"
 import { message } from "./data"
+import { NoteFactList } from "./Facts"
 import { Followed } from "./Follow"
 import { Life } from "./Life"
 import { Chips, Marked, type Filter } from "./List"
@@ -28,11 +29,14 @@ interface Props {
   onRestore(): void
   onRevert(rev: number): void
   onDecide(follow: boolean): void
+  /** When to read its facts again, and what to do when one was changed. */
+  version: string
+  onChanged(): void
 }
 
 const link = "rounded-sm text-fg underline underline-offset-3 hover:opacity-75"
 
-export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore, onRevert, onDecide }: Props) {
+export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore, onRevert, onDecide, version, onChanged }: Props) {
   const [deleting, setDeleting] = useState(false), now = useNow(10)
   const facts = [n.id, `updated ${ago(n.updated, now)}`, `created ${dateTime(n.created)}`, `used ${plural(n.hits ?? 0, "time")}`]
   return (
@@ -59,6 +63,7 @@ export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore
           <p className="mt-4 text-base leading-7 break-words whitespace-pre-wrap"><Marked text={n.text ?? ""} q={q} /></p>
           <Followed note={n} onDecide={onDecide} />
           <p className="num mt-4 flex flex-wrap gap-x-4 text-sm text-fg-3" title={`Updated ${dateTime(n.updated)}`}>{facts.map((f) => <span key={f}>{f}</span>)}</p>
+          {n.deleted ? null : <NoteFactList note={n.id!} version={version} onChanged={onChanged} />}
           {isStale(n, now) ? <p className="mt-2 text-sm text-warn">No agent has used this note in {STALE_DAYS} days or more. Is it still right?</p> : null}
         </div>
         {n.around?.length ? <Around around={n.around} similar={n.near?.id} href={href} className="border-t border-line pt-4 @4xl:row-span-2 @4xl:border-0 @4xl:pt-0" /> : null}

@@ -26,6 +26,7 @@ import { AskSheet } from "./AskSheet"
 import { DreamBand } from "./DreamBand"
 import { DreamSheet } from "./DreamSheet"
 import { Editor } from "./Editor"
+import { FactsSheet } from "./Facts"
 import { FollowQuestion } from "./Follow"
 import { InboxNote } from "./InboxNote"
 import { InboxRow, ListSkeleton, NoteRow, Pager, type Filter } from "./List"
@@ -134,7 +135,7 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
   const [editing, setEditing] = useState<number | null>(null), [reload, setReload] = useState(0)
   if (editing !== null && editing !== id) setEditing(null)
   const isEditing = editing !== null && editing === id && !!note
-  const [project, setProject] = useState<string | null>(null), [dreamOpen, setDreamOpen] = useState(false), [blockOpen, setBlockOpen] = useState(false), [askOpen, setAskOpen] = useState(false)
+  const [project, setProject] = useState<string | null>(null), [dreamOpen, setDreamOpen] = useState(false), [blockOpen, setBlockOpen] = useState(false), [askOpen, setAskOpen] = useState(false), [factsOpen, setFactsOpen] = useState(false)
   const projectRow = ov?.stats?.categories?.find((c) => c.slug === category)
   const block = useLoad(blockOpen ? "block" : null, version, () => notes.global())
 
@@ -226,7 +227,7 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
     e: keys(() => { if (canEdit && !busyKeys) setEditing(id) }),
     n: keys(() => { if (!busyKeys) newNote() }),
     Escape: () => { if (busyKeys) cancel(); else if (q) clearSearch(); else if (!wide && id) go(to(null)) },
-  }, !project && !dreamOpen && !blockOpen && !askOpen && !ask && blocker.state !== "blocked")
+  }, !project && !dreamOpen && !blockOpen && !askOpen && !factsOpen && !ask && blocker.state !== "blocked")
 
   /* ---- drawing ---- */
   if (space && !ov && [stamp.error, overview.error].some((e) => e instanceof ApiError && e.status === 404)) {
@@ -257,7 +258,7 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
     : loading ? loadError || failed ? null : <Skeleton className="h-40" /> : id ? <Empty title="Not in the inbox any more">It was dismissed, or the link is old.</Empty>
     : <Empty title="No inbox note selected">Pick one to compare what the agent wrote with what the curator made of it.</Empty>
   else if (isEditing) reader = editor(note)
-  else if (note) reader = <Reader key={note.id} note={note} q={q} href={toNote} onFilter={filter} onEdit={() => setEditing(id)} onDelete={remove} onRestore={restore} onRevert={revert} onDecide={(follow) => void decide(note, follow)} />
+  else if (note) reader = <Reader key={note.id} note={note} q={q} href={toNote} onFilter={filter} onEdit={() => setEditing(id)} onDelete={remove} onRestore={restore} onRevert={revert} onDecide={(follow) => void decide(note, follow)} version={version} onChanged={changed} />
   else if (id && detail.error) reader = <ErrorNote>This note could not be opened: {message(detail.error)}</ErrorNote>
   else if (id || (loading && !loadError && !failed)) reader = <div className="grid gap-3"><Skeleton className="h-7 w-2/3" /><Skeleton className="h-40" /></div>
   else if (loading) reader = null
@@ -292,6 +293,7 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
       ) : undefined}
       actions={<>
         <Button onClick={() => setAskOpen(true)}>Ask</Button>
+        <Button onClick={() => setFactsOpen(true)}>Facts</Button>
         {dream ? <Button className="max-md:hidden" onClick={() => setDreamOpen(true)}>Dream</Button> : null}
         <Button variant={busyKeys ? "secondary" : "primary"} onClick={newNote}><IconPlus />New note</Button>
       </>}>
@@ -371,6 +373,7 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
         <ProjectSheet project={ov.stats.categories.find((c) => c.slug === project)!} onDirty={setDirty} onSave={saveProject} onClose={() => guard(() => setProject(null))} />
       ) : null}
       {dream ? <DreamSheet open={dreamOpen} onOpenChange={setDreamOpen} dream={dream} runs={log.data} runsError={log.error} onChanged={changed} /> : null}
+      <FactsSheet open={factsOpen} onOpenChange={setFactsOpen} version={version} href={toNote} onChanged={changed} />
       <AskSheet open={askOpen} onOpenChange={setAskOpen} href={toNote} />
       <Sheet open={blockOpen} onOpenChange={setBlockOpen} title="Global block" description={`The exact text every new conversation ${space ? "of these aliases " : ""}receives. Running conversations keep the block they started with.`}>
         {ov?.global ? <GlobalBlockMeter block={ov.global} /> : null}
