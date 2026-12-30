@@ -310,7 +310,8 @@ class ServicePrompt:
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
         if self.dialect.whole_calls:
-            prompt, plain, cuts = private_calls.put_back(prompt, plain, cuts, messages, self.dialect.reasoning_close + "<|im_end|>\n" + self.dialect.gen_prompt)
+            prompt, plain, cuts = private_calls.put_back(prompt, plain, cuts, messages, self.dialect.reasoning_close + "<|im_end|>\n" + self.dialect.gen_prompt,
+                                                         self.dialect.image_start + self.dialect.image_pad + self.dialect.image_end)
         if not lead:
             return prompt, plain, cuts
         start = len(prompt)
@@ -1025,7 +1026,7 @@ class ServicePrompt:
         the system turn of a client (the notes of a new conversation, no row for it). `prefs` (takes_notes): without the
         mini tools, for a reply that does not think, the owner's preferences still stand at the end of the system turn. `template`
         (thinking_template): what leads the thinking, or what it is picked from, if the reply thinks."""
-        self.embeddings.path = self.embeddings.pictures = None
+        self.embeddings.path = self.embeddings.pictures = self.embeddings.sent = None
         self.request_ctx.__dict__.pop("prepared", None)
         tmp = self.system_tools.scratch
         place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm else None
@@ -1089,7 +1090,7 @@ class ServicePrompt:
         kept, whole = self.system_tools.calls, self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False
 
         def restored(rows):
-            return private_calls.restored(tool_jobs.restored(rows, kept), kept, bool(batch), whole)
+            return private_calls.restored(tool_jobs.restored(rows, kept), kept, bool(batch), whole, self.vision is not None and not kwargs.get("add_vision_id"))
         due = None                                         # a fold of the conversation's old part, to be worked on beside the reply
         if not warm and self.folds_chats() and getattr(self.request_ctx, "keep", True) and getattr(self.request_ctx, "decides", None) is None:      # not for the server's own calls
             prepared["past"] = self.folds.look_up(self, sent) if batch else None
@@ -1507,7 +1508,8 @@ class ServicePrompt:
             finally:
                 with self.images_lock:
                     self.images_waiting -= held
-            self.embeddings.pictures = None if videos else datas       # for a closer look (`more_pictures`)
+            self.embeddings.pictures = None if videos else datas       # for `more_pictures`
+            self.embeddings.sent = None if videos else [d for item, d in zip(media, datas) if not item.get("kept")]     # for a closer look: without what private calls showed
             return results, ms
         finally:
             if hlocal is not None:

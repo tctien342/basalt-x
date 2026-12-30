@@ -3,8 +3,12 @@
 A reply's calls of `internal_mini_batch` run inside it; the client sees a record of each in the thinking (mini_batch.notice). A client that sends the thinking back
 (pi, Claude Code, Codex) sends that record as if the model had written it, and the model then takes its own results for an invention, says so to the user and does the
 work again. So each record carries an id, the call and its result are kept under it (magic_call.Runs, `<config>.calls.sqlite`), and the next prompt has the call and
-its result in the record's place, as the model saw them: word for word what the engine holds of this part of the reply (`held`), so that nothing of it is read again,
-or else the call and its result as messages of their own. A record without them is marked as run by the server."""
+its result in the record's place, as the model saw them: word for word what the engine holds of this part of the reply (`Held`), so that nothing of it is read again,
+up to the first call where that is not known or the client changed something; from there each call and its result as messages of their own. A record without them is
+marked as run by the server.
+
+A client has all thinking in one field and all answer text in another, so the order of the two is kept here: `said`, the answer text that went out before the call."""
+import base64
 import json
 import re
 import secrets
@@ -96,18 +100,65 @@ def told(run, line: Waiting, what: str, shown: bool, quiet: float):
             yield "ping", None
 
 
-def keep(runs, shown: str, body: str | None, results: list, held: str | None = None, told: str = "") -> str:
-    """The record `shown` with an id under which the call (its arguments as JSON text) and its results are kept; as it was when they cannot be. `held`: the reply's text from the record
-    before (or its start) to where the thinking goes on after the result, control tokens and all. `told`: what the system said behind the result."""
+def as_text(tok, ids: list[int], literals, pad: str) -> tuple[str, list]:
+    """(the text that a prompt says `ids` with, a picture as one `pad`; the spans in it that only spell a control token, as the output of a tool may)."""
+    control = {got[0]: t for t in literals if len(got := tok.encode(t, parse_special=True)) == 1}
+    spelled = re.compile("|".join(map(re.escape, sorted(literals, key=len, reverse=True))) or r"(?!)")
+    text, plain, begin = "", [], 0
+    for i in range(len(ids) + 1):
+        if i < len(ids) and ids[i] not in control:
+            continue
+        words = tok.decode(ids[begin:i]) if i > begin else ""
+        plain += [(len(text) + m.start(), len(text) + m.end()) for m in spelled.finditer(words)]
+        text += words
+        if i < len(ids) and not (control[ids[i]] == pad and i > 0 and ids[i - 1] == ids[i]):
+            text += control[ids[i]]
+        begin = i + 1
+    return text, plain
+
+
+class Held:
+    """What the engine holds of a running reply behind its last record, for the prompt of the next request."""
+
+    def __init__(self, tok, literals, pad: str):
+        self.tok, self.literals, self.pad = tok, literals, pad
+        self.goes_on(None)
+
+    def goes_on(self, at: int | None, lead: str = "") -> None:
+        """The reply's next part begins at token `at`, with `lead` before it."""
+        self.at, self.lead, self.said, self.pictures = at, lead, [], []
+
+    def take(self, prompt: list[int], begin: int, answer: str = "") -> dict:
+        """This part, to where the thinking goes on after the result; the reply began at token `begin`. `answer`: what closes that thinking at once, the start of the next part."""
+        text, plain = as_text(self.tok, prompt[begin if self.at is None else self.at:], self.literals, self.pad)
+        by, text = len(self.lead), self.lead + text.removesuffix(answer)
+        # `whole` is what releases up to 30f read: they know nothing of the other three, and write such a call by the template
+        part = {"held" if plain or self.pictures or "".join(self.said).strip() else "whole": text, "plain": [(a + by, b + by) for a, b in plain], "said": "".join(self.said), "pictures": [base64.b64encode(p).decode("ascii") for p in self.pictures]}
+        self.goes_on(len(prompt), answer)
+        return {k: v for k, v in part.items() if v}
+
+
+def keep(runs, shown: str, body: str | None, results: list, held: dict | None = None, told: str = "") -> str:
+    """The record `shown` with an id under which the call (its arguments as JSON text) and its results are kept; as it was when they cannot be. `held`: of `Held.take`.
+    `told`: what the system said behind the result."""
     try:
-        args = json.loads(body or "")
+        args = _arguments(body)
         head, rest = shown.lstrip("\n").split("\n", 1)
         ident = uuid.uuid4().hex[:12]
         shown = shown[:len(shown) - len(shown.lstrip("\n"))] + f"{head.rstrip()} · {ident}{head[len(head.rstrip()):]}\n{rest}"
-        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **({"whole": held} if held else {}), **({"told": told} if told else {})})
+        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **(held or {}), **({"told": told} if told else {})})
     except Exception as exc:                    # noqa: BLE001 - the reply goes on without it
         print(f"[server] a private call is not kept: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
     return shown
+
+
+def _arguments(body: str | None) -> dict:
+    """The arguments of a call; of one that is no JSON its text, as the model wrote it."""
+    try:
+        args = json.loads(body or "")
+    except ValueError:
+        args = None
+    return args if isinstance(args, dict) else {"calls": body or ""}
 
 
 def _parts(thought: str, runs) -> tuple[list, str]:
@@ -123,30 +174,82 @@ def _parts(thought: str, runs) -> tuple[list, str]:
     return parts, thought[begin:].lstrip("\n") if parts else thought
 
 
-HELD = "_held"
+def _behind(content, at: int, said: str) -> int | None:
+    """Where the answer `content` goes on behind the text `said`, looked for from `at` on; None when that is not what stands there. A client may trim its pieces."""
+    if not (said := said.strip()):
+        return at
+    if not isinstance(content, str):
+        return None
+    at += len(content) - at - len(content[at:].lstrip())
+    return at + len(said) if content.startswith(said, at) else None
 
 
-def put_back(prompt: str, plain: list, cuts: list, messages: list[dict], between: str) -> tuple[str, list, list]:
+def _whole(call: dict) -> str:
+    return call.get("held") or call.get("whole") or ""
+
+
+def _stands(thought: str, call: dict) -> bool:
+    """Whether the thinking before a call is still what the model wrote there."""
+    return "".join(_whole(call).split()).startswith("".join(thought.split()))
+
+
+HELD, PLAIN = "_held", "_held_plain"
+
+
+def _noted(text: str, plain: list, parts: list, picture: str) -> tuple[str, list]:
+    """A held text and its spans with what stands in `parts` for a picture that cannot be read any more."""
+    places = [m.start() for m in re.finditer(re.escape(picture), text) if not any(a <= m.start() < b for a, b in plain)]
+    for at, part in reversed(list(zip(places, parts))):
+        if part["type"] != "image":
+            by = len(part["text"]) - len(picture)
+            text = text[:at] + part["text"] + text[at + len(picture):]
+            plain = [(a + by, b + by) if a > at else (a, b) for a, b in plain]
+    return text, plain
+
+
+def put_back(prompt: str, plain: list, cuts: list, messages: list[dict], between: str, picture: str = "") -> tuple[str, list, list]:
     """The rendered prompt with each `held` text in the place of its mark. `between`: what the template writes from there to the thinking of the next message, which
-    the text has already. The plain spans and cuts behind move with it."""
+    the text has already; `picture`: how it writes one. The plain spans and cuts behind move with it."""
     for m in messages:
         if not isinstance(m, dict) or HELD not in m:
             continue
-        mark, text = m["reasoning_content"], m[HELD]
+        mark, text, spans, parts = m["reasoning_content"], m[HELD], m.get(PLAIN) or [], m.get("content") or []
         at = prompt.find(mark)
         if at < 0:                              # the template leaves old thinking out
             continue
-        end = at + len(mark)
-        end += len(between) if prompt.startswith(between, end) else 0
+        if parts:
+            text, spans = _noted(text, spans, parts, picture)
+        end, shown = at + len(mark), "".join(picture if p["type"] == "image" else p["text"] for p in parts).strip()
+        rest = between.replace("<|im_end|>", shown + "<|im_end|>", 1)
+        end += len(rest) if prompt.startswith(rest, end) else 0
         prompt, by = prompt[:at] + text + prompt[end:], len(text) - (end - at)
-        plain = [(a + by, b + by) if a >= end else (a, b) for a, b in plain]
+        plain = sorted([(a + by, b + by) if a >= end else (a, b) for a, b in plain] + [(at + a, at + b) for a, b in spans])
         cuts = [c + by if c >= end else c for c in cuts]
     return prompt, plain, cuts
 
 
-def restored(messages: list[dict], runs, offered: bool, whole: bool = False) -> list[dict]:
+def _pictures(call: dict) -> list[dict]:
+    return [{"type": "image", "source": f"data:image/png;base64,{p}", "kept": True} for p in call.get("pictures", ())]
+
+
+def _held(parts: list, message: dict, rest: str, pictures: bool) -> tuple[int, int]:
+    """(how many of the calls, from the first, can stand word for word, where the message's answer goes on behind them)."""
+    content, at = message.get("content"), [0]
+    for before, call in parts:
+        behind = _behind(content, at[-1], call.get("said", ""))
+        if behind is None or not _whole(call) or not _stands(before, call) or (call.get("pictures") and not pictures):
+            break
+        at.append(behind)
+    left = content[at[-1]:].strip() if isinstance(content, str) else content
+    if len(at) > 1 and len(at) > len(parts) and not (rest.strip() or left or message.get("tool_calls")):
+        at.pop()                                # the last one ends with an open thinking, and here nothing goes on
+    return len(at) - 1, at[-1]
+
+
+def restored(messages: list[dict], runs, offered: bool, whole: bool = False, pictures: bool = False) -> list[dict]:
     """The messages with the kept calls in the place of their records. `offered`: this prompt has the tool; else, and for a call that is gone, the record says that it ran.
-    `whole`: the template writes a thinking as the engine holds it, so a call may stand as `held`: a message with a mark for a thinking, which `put_back` replaces."""
+    `whole`: the template writes a thinking as the engine holds it, so a call may stand as `held`: a message with a mark for a thinking, which `put_back` replaces.
+    `pictures`: this prompt can have those that the model saw in a call."""
     out = []
     for m in messages:
         thought = m.get("reasoning_content") if isinstance(m, dict) and m.get("role") == "assistant" else None
@@ -158,13 +261,19 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False) -> 
             continue
         parts, rest = _parts(thought, runs) if offered else ([], thought)
         goes_on = bool(rest.strip() or m.get("content") or m.get("tool_calls"))
-        if whole and goes_on and parts and all(call.get("whole") for _, call in parts):
-            out.append({"role": "assistant", "content": "", "reasoning_content": f"held-{secrets.token_hex(12)}", HELD: "".join(call["whole"] for _, call in parts)})
-            out.append({**m, "reasoning_content": _RECORD.sub(_RAN, rest)})
-            continue
-        for before, call in parts:
+        n, at = _held(parts, m, rest, pictures) if whole else (0, 0)
+        if n:
+            text, plain, seen = "", [], []
+            for _, call in parts[:n]:
+                plain += [(a + len(text), b + len(text)) for a, b in call.get("plain", ())]
+                text += _whole(call)
+                seen += _pictures(call)
+            out.append({"role": "assistant", "content": seen or "", "reasoning_content": f"held-{secrets.token_hex(12)}", HELD: text, PLAIN: plain})
+        if at:
+            m = {**m, "content": m["content"][at:].lstrip("\n")}
+        for before, call in parts[n:]:
             out += [{"role": "assistant", "content": "", "reasoning_content": _RECORD.sub(_RAN, before), "tool_calls": [{"function": {"name": mini_batch.TOOL_NAME, "arguments": call["args"]}}]},
-                    {"role": "tool", "content": call["result"], **({AFTER: [call["told"]]} if call.get("told") else {})}]
+                    {"role": "tool", "content": [{"type": "text", "text": call["result"]}, *_pictures(call)] if pictures and call.get("pictures") else call["result"], **({AFTER: [call["told"]]} if call.get("told") else {})}]
         if not parts or goes_on:
             out.append({**m, "reasoning_content": _RECORD.sub(_RAN, rest)})
     return out

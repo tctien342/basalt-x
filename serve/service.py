@@ -167,7 +167,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         mini_tools = self.system_tools.session(prepared["mini_tools"], self.request_model, self.mini_sandbox) if prepared.get("mini_tools") else None
         pictures = getattr(self.embeddings, "pictures", None) or []
         if mini_tools is not None:
-            mini_tools.pictures, mini_tools.thinking = list(pictures), switcher
+            mini_tools.pictures, mini_tools.thinking = list(getattr(self.embeddings, "sent", None) or []), switcher
         mini_skills = self.alias_skill_session() if prepared.get("mini_skills") else None
         if mini_tools is not None:
             mini_tools.skills, mini_tools.place = mini_skills, prepared.get("scratch")
@@ -187,7 +187,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             parser.skill_route = mini_skills.client_items
         wait = private_calls.Waiting()
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
-        told_to = None                                  # up to where a record tells what the engine holds (private_calls.keep)
+        told = private_calls.Held(self.tok, self.literals, self.dialect.image_pad) if self.dialect.whole_calls else None      # what no record tells yet of the reply
         if force and hasattr(parser, "set_forced_opening"):
             parser.set_forced_opening(force)
         self.dialect.configure_tool_calls(parser, force, parallel=parallel)
@@ -230,6 +230,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     if gap:
                         ev, gap = Event("content", mini_batch.resume_gap(said, ev.text) + ev.text), False
                     said = (said + ev.text)[-2:]
+                    if told is not None:
+                        told.said.append(ev.text)
                 out.append(ev)
             return out
 
@@ -922,7 +924,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if not fits:
                                 if news:
                                     jobs.back(news[0])
-                                news, turns = None, plain
+                                news, turns, shown = None, plain, []
                                 results = [{"error": "the results do not fit in the room the context has left"}]
                                 extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
                                                           self.dialect.reasoning_close, most=most_calls)
@@ -953,12 +955,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 mini_tools.ran([(j.tool, j.args, j.row(), j.seconds * 1000) for j in news[0]])
                             if thinking and rows:       # a client that asked for no thinking is shown none
                                 record = mini_batch.notice(rows, left, most_calls)
-                                if batches <= most_calls:
-                                    goes_on = len(prompt)
-                                    # a picture's tokens are no text, and answer text before the call stands in the client's message
-                                    whole = self.tok.decode(prompt[reply_at if told_to is None else told_to:goes_on]) if self.dialect.whole_calls and not final and not shown and not said else None
-                                    told_to = goes_on
-                                    record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results, whole, news[1] if news else "")
+                                if told is not None and shown:
+                                    told.pictures += new
+                                record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results,
+                                                            told.take(prompt, reply_at, turns.answer if final else "") if told is not None else None, news[1] if news else "")
                                 yield "event", Event("reasoning", wait.over() + record)
                             self.monitor.stepped(step, rows[:len(rows) - len(news[0])] if news else rows, record)
                             if page:
@@ -1131,7 +1131,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             print(f"[server] {len(rows)} jobs over: {len(extra)} result tokens, the reply goes on", flush=True)
                             reply_at = len(prompt) if reply_at is None else reply_at
                             max_new, prompt = limit, held + extra
-                            told_to = len(prompt)
+                            if told is not None:
+                                told.goes_on(len(prompt), turns.answer if final else "")
                             sampling = {k: v for k, v in {**(sampling or {}), REPLY_KEY: reply_at}.items() if k != GPROMPT_KEY}
                             parser.reopen_answer() if final else parser.reopen_thinking()
                             parser.mini_ok = True

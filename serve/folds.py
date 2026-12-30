@@ -82,7 +82,7 @@ class Job:
 
 def _read(message: dict, calls) -> list:
     """What the model reads for this message: the server's own calls in it and what the server says behind it."""
-    rows = private_calls.restored(tool_jobs.restored([message], calls), calls, True)
+    rows = private_calls.restored(tool_jobs.restored([message], calls), calls, True, pictures=True)
     said = [text for m in rows for text in (*m.get(uploads.AFTER, ()), *filter(None, (m.get(CONTEXT),)))]
     return [*rows, *({"role": "system", "content": text} for text in said)]
 
