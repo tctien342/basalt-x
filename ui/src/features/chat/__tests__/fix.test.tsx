@@ -20,7 +20,7 @@ const BAD = '{"type":"bar","data":', WORSE = '{"type":"pie","data":'
 interface Reply { body: any; end(...list: object[]): void }
 let replies: Reply[], folder: boolean, stored: string
 beforeEach(() => {
-  localStorage.clear()
+  localStorage.clear(); threads.fresh()
   replies = []; folder = true; stored = ""
   globalThis.IntersectionObserver = class { f: (e: object[]) => void; constructor(f: (e: object[]) => void) { this.f = f } observe() { this.f([{ isIntersecting: true }]) } disconnect() {} unobserve() {} } as never
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
@@ -44,7 +44,7 @@ const raw = (part: any) => atob(part.file.file_data.split(",")[1])
 /** The open chat with a reply. */
 async function talk(...content: string[]) {
   render(<EngineProvider><TooltipProvider><Stacks onEdit={() => {}} /><Conversation /></TooltipProvider></EngineProvider>)
-  await act(() => chat().loadModels())       // as the page does when it opens: an empty chat that another test file left has its models still
+  await act(() => chat().loadModels())       // as the page does when it opens; fresh() keeps an empty chat, with the models of another test file
   void chat().send("draw", [])
   await until(() => replies.length === 1)
   replies[0].end(...content.map(say))
