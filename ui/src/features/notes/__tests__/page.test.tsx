@@ -241,7 +241,7 @@ test("one store shows no choice", async () => {
 test("facts: a changed field is sent alone, a deleted one can come back, and the switch for all", async () => {
   facts = [{ id: 7, note: "quizlm#3", title: "Note 3", name: "Orion", names: [], relation: "value", words: ["port"], answer: "listens on 7081", by: "model", updated: 1, clash: [] }]
   await open("/notes/quizlm/3")
-  expect(reads.some((r) => r.startsWith("/notes/facts?note=quizlm%233"))).toBe(true)
+  await waitFor(() => expect(reads.some((r) => r.startsWith("/notes/facts?note=quizlm%233"))).toBe(true))
   await click("Facts")
   const sheet = within(await screen.findByRole("dialog"))
   await sheet.findByText("listens on 7081")
