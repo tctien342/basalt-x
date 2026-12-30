@@ -19,6 +19,9 @@ Service and return (status, JSON).
     GET    /v1/tools/storage          {storage: null or {endpoint, public, bucket, region, prefix, days, access, secret (names of variables), tested, missing}, limits}
     POST   /v1/tools/storage          the same fields -> as GET with tried: {link: the user's address works from here, why, deleted}; {endpoint: null} forgets it
     POST   /v1/tools/storage/test     {}: the same test again (serve/file_store.py)
+    POST   /v1/tools/storage/file     {link}: the bytes of a file that the storage gave out this link for, and of nothing else (`stored`, sent by the handler); 404 for any other address
+    POST   /v1/tools/storage/page     {link, page} -> {pages, image: a data: address}: a page of a stored PDF (serve/file_view.py)
+    POST   /v1/tools/storage/text     {link} -> {text, cut}: of a stored Word, Excel or PowerPoint file
     GET    /v1/tools/runs?name=&limit=   {runs: [{at, name, alias, args, ok, ms, result, error}]}, the newest first, heads only, since the start
 
 An entry: {name, label, about, kind: builtin | sandbox | system, available, why, enabled, default, aliases, leaves} and, made here, {description, params, code,
@@ -30,12 +33,14 @@ from __future__ import annotations
 import re
 import sqlite3
 
+from serve import file_view
 from serve.api.train import _call, _error
 from serve.system_tools import RUNS_SHOWN, Newer
 
 PREFIX = "/v1/tools"
 OWN_WHAT = "the server's own tools can be changed"
 BODY_MAX = 512 << 10
+FILE = PREFIX + "/storage/file"
 ONE = re.compile(r"/v1/tools/([a-z0-9_]+)(?:/(history|restore|state))?")
 
 
@@ -77,6 +82,11 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
     return _answer(svc, None, lambda: tools.history(m[1])) if m and m[2] == "history" else _error(404, "not found")
 
 
+def stored(send) -> tuple[int, dict | None]:
+    """What `send` returns, or why the file of a link cannot be sent."""
+    return _call(send)
+
+
 def change(svc, method: str, path: str, req: dict, left=None) -> tuple[int, dict]:
     """`left()`: the event that is set when the client leaves; a trial run ends with it."""
     tools, m = svc.system_tools, ONE.fullmatch(path)
@@ -86,6 +96,10 @@ def change(svc, method: str, path: str, req: dict, left=None) -> tuple[int, dict
         return _answer(svc, None, lambda: (tools.set_variable if method == "PUT" else tools.drop_variable)(req) or tools.variables(None, _skills(svc)))
     if method == "POST" and path in (PREFIX + "/storage", PREFIX + "/storage/test"):
         return _answer(svc, None, lambda: (tools.files.test if path.endswith("/test") else tools.files.save)(req))
+    if method == "POST" and path == PREFIX + "/storage/page":
+        return _answer(svc, None, lambda: file_view.page(tools.files, req.get("link"), req.get("page")))
+    if method == "POST" and path == PREFIX + "/storage/text":
+        return _answer(svc, None, lambda: file_view.text(tools.files, req.get("link")))
     act = {("PUT", None): lambda: tools.save(m[1], req), ("DELETE", None): lambda: tools.delete(m[1]),
            ("PUT", "state"): lambda: tools.set_state(m[1], req), ("POST", "restore"): lambda: tools.restore(m[1], req)}.get((method, m[2])) if m else None
     return _answer(svc, m[1], act) if act else _error(404, "not found")

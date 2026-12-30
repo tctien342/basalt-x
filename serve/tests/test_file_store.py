@@ -1,14 +1,19 @@
 """Files for a user in a bucket (serve/file_store.py, serve/workspace.py `send`): the signatures against the examples in Amazon's documents, a made-up server, and what the model and
 the client get, in a chat program and in a terminal."""
+import contextlib
 import hashlib
+import http.client
 import http.server
+import io
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import unittest
 import unittest.mock
+import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,11 +43,12 @@ class Bucket(http.server.BaseHTTPRequestHandler):
     def handle_one(self):
         srv, at = self.server, urlsplit(self.path)
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if self.command == "GET" and not at.query.startswith(("X-Amz", "response")):        # nobody signed it
+        by_link = self.command == "GET" and not self.headers["Authorization"]
+        if by_link and not at.query.startswith(("X-Amz", "response")):        # nobody signed it
             if not srv.open or at.query and not srv.lists:
                 return self.say(403, b"<Error><Code>AccessDenied</Code></Error>")
             return self.say(200, b"" if at.query else srv.held[at.path]) if at.query or at.path in srv.held else self.say(404)
-        if self.command == "GET":
+        if by_link:
             q = {k: v[0] for k, v in parse_qs(at.query).items()}
             more = {k: v for k, v in q.items() if not k.startswith("X-Amz")}
             right = q and file_store.signed_link(f"http://{self.headers['Host']}", unquote(at.path), ACCESS, SECRET, "us-east-1", int(q["X-Amz-Expires"]), q["X-Amz-Date"], more).endswith(self.path)
@@ -82,6 +88,7 @@ class Store(unittest.TestCase):
     def setUp(self):
         self.far = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bucket)
         self.far.held, self.far.open, self.far.lists = {}, False, False
+        self.far.handle_error = lambda *_: None                 # a reader that leaves early
         threading.Thread(target=self.far.serve_forever, daemon=True).start()
         self.addCleanup(self.far.server_close)
         self.addCleanup(self.far.shutdown)
@@ -214,6 +221,123 @@ class Store(unittest.TestCase):
             files["/tmp/a.png"]()
         with unittest.mock.patch.object(self.tools.files, "put", side_effect=ValueError("down")):
             self.assertIn("](data:image/png;base64,", self.send("a.png", png, page=True)[1])
+
+    def test_the_page_reads_a_file_by_its_link_and_nothing_else(self):
+        opened = self.tools.files.opened
+        with self.assertRaises(KeyError), opened("http://127.0.0.1/files/x", 9):       # no storage
+            pass
+        self.post(**self.doc)
+        link = self.held(self.send("a.zip", b"PK\0\1")[1])[0]                       # a signed one
+        base, _, query = link.partition("?")
+        self.assertIn("X-Amz-Signature", query)
+        for good in (link, base, base + "?X-Amz-Expires=1&X-Amz-Signature=0", base + "#3x4"):       # the server asks with its own keys, whatever became of the link
+            with opened(good, 4) as (size, read):
+                self.assertEqual((size, read(size)), (4, b"PK\0\1"))
+        home, _, name = base.rpartition("/")
+        asked, ask = [], self.tools.files._answer
+        with unittest.mock.patch.object(self.tools.files, "_answer", lambda *a: asked.append(a) or ask(*a)):
+            for bad in (base.replace("/files/", "/others/"), base.replace("127.0.0.1", "127.0.0.2"), base.replace("http://", "http://evil.example/"), base.replace("http://", "http://evil.example@"), base.replace("/files/", "/files/../others/"),
+                        home + "/..", home + "/%2e%2e", home + "/x/../../y", home + "/" + name + "\r\nX: 1", home + "/" + name + "\n", home + "/", self.doc["endpoint"] + "/files/secret.txt", self.doc["endpoint"] + "/files?list-type=2", "file:///etc/passwd", "", None, 5, [link]):
+                with self.assertRaises(KeyError, msg=bad), opened(bad, 99):
+                    pass
+        self.assertEqual(asked, [])
+        with self.assertRaisesRegex(ValueError, "more than"), opened(link, 3):
+            pass
+        self.far.held.clear()
+        with self.assertRaisesRegex(KeyError, "not in the storage any more"), opened(link, 9):
+            pass
+        self.far.shutdown()
+        self.far.server_close()
+        with self.assertRaises(RuntimeError) as why, opened(link, 9):
+            pass
+        self.assertNotIn(name, str(why.exception))
+
+    def test_over_http(self):
+        from serve.engine.mock import MockEngine
+        from serve.frontend import ChatTemplate
+        from serve.handler import serve
+        from serve.service import Service
+        from serve.util.text import ByteTokenizer
+        tok = ByteTokenizer()
+        svc = Service(MockEngine(tok, ["hi"]), tok, ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja"), model_name="m")
+        svc.system_tools, svc.api_key, svc.mini_tools_helper = self.tools, "k", True
+        with unittest.mock.patch("serve.router.Router.start_telemetry"):
+            httpd = serve(svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        def ask(link, what="file", key="k", **heads):
+            req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/v1/tools/storage/{what}", json.dumps({"link": link}).encode(), {"Content-Type": "application/json", "Authorization": f"Bearer {key}", **heads})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.status, r.headers, r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.headers, e.read()
+        self.post(**self.doc)
+        page = b"<script>alert(1)</script>\0" + os.urandom(700_000)                    # more than one piece
+        link = self.held(self.send("a.html", page)[1])[0]
+        with unittest.mock.patch("sys.stdout", new=__import__("io").StringIO()) as said:
+            code, heads, body = ask(link)
+            for bad, want in (("http://169.254.169.254/latest", 404), (link.replace("/files/", "/other/"), 404), (None, 404)):
+                self.assertEqual(ask(bad)[0], want, bad)
+            with unittest.mock.patch.object(file_store, "MOST", 1000):
+                self.assertEqual(ask(link)[0], 400)
+            self.assertEqual((ask(link, key="x")[0], ask(link, Origin="http://evil.example")[0], ask(link, **{"Content-Type": "text/plain"})[0]), (401, 403, 415))
+        self.assertEqual((code, body == page), (200, True))
+        self.ends_early(httpd.server_address[1], link)
+        self.assertEqual([heads[k] for k in ("Content-Type", "X-Content-Type-Options", "Content-Disposition", "Cache-Control", "Content-Length")], ["application/octet-stream", "nosniff", "attachment", "no-store", str(len(page))])
+        for secret in ("X-Amz", SECRET, link.split("/")[-2]):                          # no log tells an address
+            self.assertNotIn(secret, said.getvalue())
+
+    def ends_early(self, port, link):
+        """A storage that stops in the middle: a client that keeps its connection learns it at once."""
+        with unittest.mock.patch.object(file_store.FileStore, "opened", lambda *_: contextlib.nullcontext((900, io.BytesIO(b"x" * 500).read))):
+            line = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            self.addCleanup(line.close)
+            line.request("POST", "/v1/tools/storage/file", json.dumps({"link": link}), {"Content-Type": "application/json", "Authorization": "Bearer k"})
+            with self.assertRaises(http.client.IncompleteRead):
+                line.getresponse().read()
+
+    def ask(self, what, **body):
+        return api.change(self.svc, "POST", "/v1/tools/storage/" + what, body)
+
+    @unittest.skipUnless(shutil.which("pdftoppm"), "no poppler")
+    def test_the_pages_of_a_pdf_as_pictures(self):
+        from pypdf import PdfWriter
+        def pdf(*sides, key=None):
+            out, made = __import__("io").BytesIO(), PdfWriter()
+            for w, h in sides:
+                made.add_blank_page(w, h)
+            if key:
+                made.encrypt(key)
+            made.write(out)
+            return out.getvalue()
+        self.post(**self.doc)
+        link = self.held(self.send("a.pdf", pdf((300, 400), (4000, 400)))[1])[0]
+        for number, sides in ((1, (1650, 2200)), (2, (2200, 220))):
+            code, got = self.ask("page", link=link, page=number)
+            self.assertEqual((code, got["pages"], got["image"][:23]), (200, 2, "data:image/jpeg;base64,"))
+            shown = __import__("PIL.Image").Image.open(__import__("io").BytesIO(__import__("base64").b64decode(got["image"][23:]))).size
+            self.assertTrue(max(shown) == 2200 and all(abs(a - b) <= 1 for a, b in zip(shown, sides)), shown)
+        self.far.held.clear()                                                       # the file is asked for once
+        self.assertEqual(self.ask("page", link=link, page=1)[0], 200)
+        for number in (0, 3, "1", True, None):
+            self.assertEqual(self.ask("page", link=link, page=number)[0], 400, number)
+        for name, data, why in (("b.pdf", b"%PDF-1.4\0 no", "cannot be read"), ("c.pdf", pdf((9, 9), key="x"), "password")):
+            code, got = self.ask("page", link=self.held(self.send(name, data)[1])[0], page=1)
+            self.assertEqual((code, why in got["error"]["message"]), (400, True), got)
+        self.assertEqual(self.ask("page", link="http://evil.example/a.pdf", page=1)[0], 404)
+
+    def test_the_text_of_an_office_file(self):
+        import zipfile
+        out = __import__("io").BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>B\u00e1o c\u00e1o</w:t></w:r></w:p></w:body></w:document>')
+        self.post(**self.doc)
+        code, got = self.ask("text", link=self.held(self.send("a.docx", out.getvalue())[1])[0])
+        self.assertEqual((code, got["text"].strip(), got["cut"]), (200, "B\u00e1o c\u00e1o", False))
+        self.assertEqual(self.ask("text", link=self.held(self.send("a.zip", b"PK\0\1")[1])[0])[0], 400)
 
     def test_who_is_a_terminal(self):
         for name, yes in (("Bash", True), ("shell", True), ("exec_command", True), ("get_weather", False)):

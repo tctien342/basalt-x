@@ -1,5 +1,5 @@
-// Files of a question: as chips while it is written, in the message afterwards, and one of them opened.
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+// Files of a question: as chips while it is written, in the message afterwards, and one of them opened, as is one that a reply hands over.
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { IconChevronLeft, IconChevronRight, IconDownload, IconFileText, IconFileTypePdf, IconFileTypeXls, IconPaperclip, IconPresentation, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -10,10 +10,12 @@ import { extOf, isPicture, isText, sizeWords, textOf, type Attachment } from "./
 import { download } from "./copy"
 import { chat } from "./threads"
 
+const FileView = lazy(() => import("./file-view"))
+
 const icon = (a: Attachment) => { const e = extOf(a.name); return e === "pdf" ? <IconFileTypePdf /> : e === "xlsx" || e === "csv" ? <IconFileTypeXls /> : e === "pptx" ? <IconPresentation /> : <IconFileText /> }
 
-/** One file in a window over the page. `among`: the pictures it stands with, which the arrows go through. */
-export function Opened({ file, among = [], onGo, onClose }: { file: Attachment | null; among?: Attachment[]; onGo?(to: Attachment): void; onClose(): void }) {
+/** One file in a window over the page. `among`: the pictures it stands with, which the arrows go through. `stored`: it lies in the file storage and is read now (file-view.tsx). */
+export function Opened({ file, among = [], stored = false, onGo, onClose }: { file: Attachment | null; among?: Attachment[]; stored?: boolean; onGo?(to: Attachment): void; onClose(): void }) {
   const [kept, setKept] = useState(file), at = kept ? among.indexOf(kept) : -1, many = at >= 0 && among.length > 1
   const go = (by: number) => onGo?.(among[(at + by + among.length) % among.length])
   useEffect(() => {
@@ -26,7 +28,9 @@ export function Opened({ file, among = [], onGo, onClose }: { file: Attachment |
   return (
     <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={[many ? `${at + 1} of ${among.length}` : "", kept?.size ? sizeWords(kept.size) : ""].filter(Boolean).join(", ")} className="max-w-[min(64rem,calc(100vw-2rem))]"
       footer={kept ? <>{many ? <Button variant="ghost" onClick={() => among.forEach((a, i) => setTimeout(() => download(a.name, a.url), i * 300))}>Download all {among.length}</Button> : null}<Button onClick={() => download(kept.name, kept.url)}><IconDownload />Download</Button></> : null}>
-      {!kept ? null : isPicture(kept) ? (
+      {!kept ? null : stored ? (
+        <Suspense fallback={<p role="status" className="grid min-h-40 place-items-center text-base text-fg-3">Reading the file…</p>}><FileView url={kept.url} name={kept.name} /></Suspense>
+      ) : isPicture(kept) ? (
         <div className="relative">
           <img src={kept.url} alt={kept.name} referrerPolicy="no-referrer" className={cn("mx-auto max-w-full rounded-md object-contain", many ? "h-[65dvh]" : "max-h-[65dvh]")} />
           {many ? (
@@ -58,11 +62,14 @@ export function Files({ files, reading = 0, onRemove, className }: { files: Atta
     <>
       <ul aria-label={small ? "Files that go with it" : "Files"} className={cn("flex flex-wrap items-end gap-2", className)}>
         {files.map((a, i) => (
-          <li key={i} className={cn("relative flex max-w-full min-w-0", small && "arrive")}>
+          <li key={i} className={cn("group/file relative flex max-w-full min-w-0", small && "arrive")}>
             {isPicture(a) && a.url ? (
-              <button type="button" aria-label={`Open ${a.name}`} title={a.name} onClick={() => show(a)} className="overflow-hidden rounded-md border border-line-strong transition-colors hover:border-fg-3">
-                <Picture url={a.url} className={small ? "size-14 object-cover" : "max-h-56 max-w-full object-contain not-[[src]]:size-40"} />
-              </button>
+              <>
+                <button type="button" aria-label={`Open ${a.name}`} title={a.name} onClick={() => show(a)} className="overflow-hidden rounded-md border border-line-strong transition-colors hover:border-fg-3">
+                  <Picture url={a.url} className={small ? "size-14 object-cover" : "max-h-56 max-w-full object-contain not-[[src]]:size-40"} />
+                </button>
+                {small ? null : <IconButton label={`Download ${a.name}`} size="sm" variant="secondary" className="absolute top-1.5 right-1.5 size-8! opacity-0 transition-opacity group-focus-within/file:opacity-100 group-hover/file:opacity-100 pointer-coarse:size-9! pointer-coarse:opacity-100" onClick={() => download(a.name, a.url)}><IconDownload /></IconButton>}
+              </>
             ) : isPicture(a) && a.later ? (
               <div role="img" aria-label={`${a.name}, loading`} className="size-40 rounded-md border border-line-strong bg-raised" />
             ) : (
