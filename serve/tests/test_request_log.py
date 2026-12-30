@@ -1,4 +1,6 @@
 """The finished requests kept on disk (serve/request_log.py) and how the monitor lists and reads them."""
+import zlib
+import json
 import os
 import stat
 import tempfile
@@ -66,6 +68,24 @@ class Kept(unittest.TestCase):
         body = {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "B" * 4096}, "data": "C" * 4096}
         self.assertEqual(text_only(body)["source"]["data"], "[image/jpeg, 3 KB]")
         self.assertEqual(text_only(body)["data"], "C" * 4096)                       # no part says what it is: text
+
+    def test_a_picture_inside_a_text_is_a_note_also_in_older_records(self):
+        data = "QUJD" * 100_000
+        said = f"Here.\n\n![/tmp/cat.png](data:image/png;base64,{data})\n\nDone."
+        small = "Here.\n\n![/tmp/cat.png](image/png,292KB)\n\nDone."
+        self.assertEqual(text_only({"content": said}), {"content": small})
+        self.assertEqual(text_only(f'<img src="data:image/png;base64,{data}">'), '<img src="[image/png, 292 KB]">')
+        for size in (1, 7, 16_384, len(said)):                                      # however it is streamed, and what follows it is not cut
+            buf = monitor._TextBuf()
+            pieces = [said[:60], *(said[i:i + size] for i in range(60, len(said), size))] if size > 1 else [said[:60], *said[60:5000], said[5000:]]
+            self.assertFalse(any([buf.append(p) for p in pieces]))
+            self.assertEqual((buf.text(), buf.length), (small, len(small)))
+        rec = self.ask("why?")
+        self.svc.request_log.flush()
+        with self.svc.request_log._db() as db:
+            db.execute("UPDATE requests SET doc = ?", (zlib.compress(json.dumps({"output": said, "input": json.dumps({"messages": [{"content": said}]})}).encode()),))
+        got = self.svc.request_log.get(rec["id"])
+        self.assertEqual((got["output"], json.loads(got["input"])["messages"][0]["content"]), (small, small))
 
     def test_the_list_is_filtered_counted_and_paged_by_the_server(self):
         for i in range(5):

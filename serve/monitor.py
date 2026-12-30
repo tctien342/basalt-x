@@ -18,6 +18,7 @@ from collections import deque
 
 from serve import mini_batch, scratch, talks
 from serve.request_log import DAYS, text_only
+from serve.talks import file_note, slim
 
 RECORDS = 100                  # requests kept in memory, per model and kind (`_kind`): a run of decisions pushes out no chat
 TAIL = 160                     # characters of what a running request has written, in the list
@@ -38,16 +39,40 @@ def _truncate(value: str) -> tuple[str, bool]:
 _SUMMARY_SKIP = frozenset(("input", "output", "reasoning", "response", "tools", "tool_calls", "fresh", "before", "steps"))
 
 
-class _TextBuf:
-    """Bounded chunk buffer for one streamed text field."""
+_FILE_OPENS = re.compile(r"\]\(data:([\w.+-]+/[\w.+-]+);base64,")
+_BASE64 = re.compile(r"[A-Za-z0-9+/=]*")
 
-    __slots__ = ("chunks", "length")
+
+class _TextBuf:
+    """Bounded chunk buffer for one streamed text field. A file in a Markdown link becomes a note, whatever pieces it comes in."""
+
+    __slots__ = ("chunks", "length", "file")
 
     def __init__(self, text: str = "") -> None:
         self.chunks: list[str] = [text] if text else []
         self.length: int = len(text)
+        self.file: list | None = None                   # [kind, characters so far] of the file that is coming in
+
+    def _fileless(self, value: str) -> str:
+        out = ""
+        while value:
+            if self.file is None:
+                m = _FILE_OPENS.search(value)
+                if m is None:
+                    return out + value
+                out, self.file, value = out + value[:m.start()] + "](", [m[1], 0], value[m.end():]
+            n = _BASE64.match(value).end()
+            self.file[1] += n
+            value = value[n:]
+            if value:
+                out, self.file = out + file_note(*self.file), None
+        return out
 
     def append(self, value: str) -> bool:
+        if self.file is not None or "](data:" in value:
+            value = self._fileless(value)
+            if not value:
+                return False
         rem = CHARS - self.length
         if rem <= 0:
             return True
@@ -61,7 +86,7 @@ class _TextBuf:
         return False
 
     def reset(self, value: str) -> tuple[str, bool]:
-        text, cut = _truncate(value)
+        text, cut = _truncate(slim(value))
         self.chunks = [text] if text else []
         self.length = len(text)
         return text, cut
@@ -535,7 +560,7 @@ class Monitor:
         if record is None:
             return
         try:
-            raw = json.dumps(obj, ensure_ascii=False)
+            raw = json.dumps(text_only(obj), ensure_ascii=False)
         except (TypeError, ValueError):
             raw = repr(obj)
         body, cut = _truncate(raw)

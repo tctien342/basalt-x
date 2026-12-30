@@ -1,27 +1,35 @@
 // Files of a question: as chips while it is written, in the message afterwards, and one of them opened.
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { IconDownload, IconFileText, IconFileTypePdf, IconFileTypeXls, IconPaperclip, IconPresentation, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { Button, IconButton } from "@/components/ui/button"
 import { Modal } from "@/components/ui/overlay"
+import { lazyPicture } from "@/lib/picture"
 import { extOf, isPicture, isText, sizeWords, textOf, type Attachment } from "./attach"
 import { download } from "./copy"
 import { chat } from "./threads"
 
 const icon = (a: Attachment) => { const e = extOf(a.name); return e === "pdf" ? <IconFileTypePdf /> : e === "xlsx" || e === "csv" ? <IconFileTypeXls /> : e === "pptx" ? <IconPresentation /> : <IconFileText /> }
 
-function Opened({ file, onClose }: { file: Attachment | null; onClose(): void }) {
+/** One file in a window over the page. */
+export function Opened({ file, onClose }: { file: Attachment | null; onClose(): void }) {
   const [kept, setKept] = useState(file)
   if (file && file !== kept) setKept(file)          // it stays while the window closes
   return (
-    <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={kept ? sizeWords(kept.size) : ""} className="max-w-[min(64rem,calc(100vw-2rem))]"
+    <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={kept?.size ? sizeWords(kept.size) : ""} className="max-w-[min(64rem,calc(100vw-2rem))]"
       footer={kept ? <Button onClick={() => download(kept.name, kept.url)}><IconDownload />Download</Button> : null}>
       {!kept ? null : isPicture(kept) ? <img src={kept.url} alt={kept.name} className="mx-auto max-h-[65dvh] max-w-full rounded-md object-contain" /> : (
         <pre tabIndex={0} className="max-h-[65dvh] overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{textOf(kept).slice(0, 200_000)}</pre>
       )}
     </Modal>
   )
+}
+
+function Picture({ url, className }: { url: string; className: string }) {
+  const img = useRef<HTMLImageElement>(null)
+  useLayoutEffect(() => lazyPicture(img.current!, url), [url])
+  return <img ref={img} alt="" className={className} />
 }
 
 /** `onRemove`: they are still being chosen. */
@@ -36,7 +44,7 @@ export function Files({ files, reading = 0, onRemove, className }: { files: Atta
           <li key={i} className={cn("relative flex max-w-full min-w-0", small && "arrive")}>
             {isPicture(a) && a.url ? (
               <button type="button" aria-label={`Open ${a.name}`} title={a.name} onClick={() => show(a)} className="overflow-hidden rounded-md border border-line-strong transition-colors hover:border-fg-3">
-                <img src={a.url} alt="" className={small ? "size-14 object-cover" : "max-h-56 max-w-full object-contain"} />
+                <Picture url={a.url} className={small ? "size-14 object-cover" : "max-h-56 max-w-full object-contain not-[[src]]:size-40"} />
               </button>
             ) : (
               <button type="button" disabled={!a.url} aria-label={`${isText(a) ? "Open" : "Download"} ${a.name}`} onClick={() => show(a)}

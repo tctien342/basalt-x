@@ -5,6 +5,7 @@ question). Kept in the file of the request log (serve/request_log.py), as long a
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import threading
 import zlib
@@ -18,6 +19,21 @@ TABLES = ("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, talk TEXT NOT 
           "CREATE TABLE IF NOT EXISTS turns (talk TEXT NOT NULL, started REAL NOT NULL, id TEXT NOT NULL, doc BLOB NOT NULL, PRIMARY KEY (talk, started, id)) WITHOUT ROWID")
 _TURN = ("id", "model", "started_at", "finished_at", "wallclock_s", "first_token_s", "wrote_s", "state", "error", "usage", "timings", "asked", "fresh", "before", "steps", "reasoning",
          "reasoning_truncated", "output", "output_truncated", "tool_calls", "engine", "path")
+
+
+_FILE = re.compile(r"(\]\()?data:([\w.+-]+/[\w.+-]+)(?:;[\w=.-]+)*;base64,([A-Za-z0-9+/=]{200,})")
+
+
+def file_note(kind: str, chars: int) -> str:
+    """What stands in a Markdown link for a file that was in it: still a link, so that a conversation is known again by its texts (serve/scratch.py)."""
+    return f"{kind},{chars * 3 // 4096}KB"
+
+
+def slim(text: str) -> str:
+    """A text without the files inside it: a reply's picture is megabytes of base64. JSON stays JSON."""
+    if ";base64," not in text:
+        return text
+    return _FILE.sub(lambda m: f"]({file_note(m[2], len(m[3]))}" if m[1] else f"[{m[2]}, {len(m[3]) * 3 // 4096:,} KB]", text)
 
 
 def units(text: str) -> int:
@@ -37,6 +53,7 @@ def fresh(messages: list) -> tuple[list[dict], int]:
         content = m.get("content")
         parts = content if isinstance(content, list) else [{"type": "text", "text": content if isinstance(content, str) else ""}]
         text = "\n".join(p["text"] if isinstance(p.get("text"), str) else f"[{str(p.get('type') or 'file').replace('_url', '')}]" for p in parts if isinstance(p, dict))
+        text = slim(text)
         ident = m.get("tool_call_id") or m.get("_call_id")
         rows.append({"role": m.get("role"), "text": text[:NEW], **({"cut": len(text) - NEW} if len(text) > NEW else {}), **({"id": str(ident)} if ident else {})})
     return rows, sum(m.get("role") not in ("system", "developer") for m in messages[:at])
@@ -104,7 +121,7 @@ class Talks:
         """(the newest that started after and before these times, the oldest first; whether there are more of them)."""
         with self.log._db() as db:
             rows = db.execute("SELECT doc FROM turns WHERE talk = ? AND started > ? AND started < ? ORDER BY started DESC LIMIT ?", (talk, after, before, limit + 1)).fetchall()
-        return [json.loads(zlib.decompress(r[0]).decode("utf-8", "surrogatepass")) for r in rows[:limit]][::-1], len(rows) > limit
+        return [json.loads(slim(zlib.decompress(r[0]).decode("utf-8", "surrogatepass"))) for r in rows[:limit]][::-1], len(rows) > limit
 
 
 def add(doc: dict | None, summary: dict, detail: dict) -> dict:

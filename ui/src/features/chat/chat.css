@@ -13,7 +13,10 @@
 .md li > * + * { margin-top: 0.35em; }
 .md a { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); }
 .md a:hover { text-decoration-color: currentColor; }
-.md .md-pic { display: inline-block; max-width: 100%; }
+.md .md-pic { display: inline-block; max-width: 100%; cursor: zoom-in; }
+.md .md-pic[style] { --r: calc(var(--w) / var(--h)); width: min(100%, var(--w) * 1px, 70dvh * var(--r), 40rem * var(--r)); }
+.md .md-pic[style] img { width: 100%; aspect-ratio: var(--w) / var(--h); max-height: none; }
+.md .md-pic img:not([src]) { min-width: 8rem; min-height: 6rem; background: var(--raised); }
 .md .md-pic img { display: block; max-width: 100%; max-height: min(70dvh, 40rem); border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .md strong { font-weight: 600; }
 .md blockquote { border-left: 2px solid var(--line-strong); padding-left: 0.85em; color: var(--fg-2); }

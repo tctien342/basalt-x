@@ -60,7 +60,7 @@ const router = createHashRouter([{
     { path: "models/:section?/:name?", element: PAGES.models.element },
     { path: "tools/:name?", element: PAGES.tools.element },
     { path: "thinking/:name?", element: PAGES.thinking.element },
-    { path: "chat", element: PAGES.chat.element },
+    { path: "chat/:id?", element: PAGES.chat.element },
     { path: "engine/:section?", element: PAGES.engine.element },
     { path: "cache", element: PAGES.cache.element },
     { path: "*", element: <Unknown /> },

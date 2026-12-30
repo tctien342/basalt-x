@@ -240,7 +240,7 @@ test("a place of one's own for a code block is kept while the reply grows, and t
 
 test("a picture in the text itself is shown, one from an address is not loaded", () => {
   const root = html("![/tmp/a.png](data:image/png;base64,iVBORw0KGgo=)\n\n![x](https://evil.example/a.png?q=chat) ![y](data:image/svg+xml;base64,PHN2Zz4=) ![z](data:text/html;base64,PHN2Zz4=)")
-  expect(tags(root, "img").map((e) => [e.getAttribute("src"), e.getAttribute("alt")])).toEqual([["data:image/png;base64,iVBORw0KGgo=", "a.png"]])
+  expect(tags(root, "img").map((e) => [e.getAttribute("src"), e.getAttribute("alt")])).toEqual([[null, "a.png"]])      // not before it is near
 })
 
 test("a picture that is still coming is a word, then the picture", () => {
@@ -249,5 +249,5 @@ test("a picture that is still coming is a word, then the picture", () => {
   expect(box.textContent).toContain("Loading a picture")
   expect(box.textContent).not.toContain("iVBO")
   view.update(start + "Rw0KGgo=)", true)
-  expect(box.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=")
+  expect([box.textContent, box.querySelector("img")?.getAttribute("alt")]).toEqual(["Here.", "a.png"])
 })

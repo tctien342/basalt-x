@@ -14,6 +14,7 @@ from contextlib import closing
 from pathlib import Path
 
 from serve import talks
+from serve.talks import slim
 
 DAYS = 7                        # at least this long; older ones go once an hour
 MEDIA = 256                     # characters: a shorter string is never taken for a file
@@ -22,7 +23,7 @@ _GROUP = ("kind", "model", "state")
 
 
 def text_only(value, key: str = "", owner: dict | None = None):
-    """The same JSON without files: a data URL or a base64 `data` of a media part becomes "[image/png, 120 KB]"."""
+    """The same JSON without files: a data URL or a base64 `data` of a media part becomes "[image/png, 120 KB]", one inside a text too."""
     if isinstance(value, dict):
         return {k: text_only(v, k, value) for k, v in value.items()}
     if isinstance(value, list):
@@ -33,6 +34,7 @@ def text_only(value, key: str = "", owner: dict | None = None):
             return f"[{kind.split(';')[0] or 'file'}, {len(data) * 3 // 4096:,} KB]"
         if key in ("data", "file_data") and owner and (kind := owner.get("media_type") or owner.get("mime_type") or owner.get("format") or owner.get("filename")):
             return f"[{kind}, {len(value) * 3 // 4096:,} KB]"
+        return slim(value)
     return value
 
 
@@ -116,7 +118,7 @@ class RequestLog:
     def get(self, ident: str) -> dict | None:
         with self._db() as db:
             row = db.execute("SELECT doc FROM requests WHERE id = ?", (ident,)).fetchone()
-        return json.loads(zlib.decompress(row[0]).decode("utf-8", "surrogatepass")) if row else None
+        return json.loads(slim(zlib.decompress(row[0]).decode("utf-8", "surrogatepass"))) if row else None      # older ones were kept with their pictures
 
     def clear(self) -> None:
         self.flush()

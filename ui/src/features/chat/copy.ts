@@ -20,9 +20,9 @@ export async function copy(text: string): Promise<void> {
   }
 }
 
-/** Hands a file to the user. `data`: its text, or its data: address. */
+/** Hands a file to the user. `data`: its text, or its data: or blob: address. */
 export function download(name: string, data: string, type = ""): void {
-  const made = data.startsWith("data:") && !type ? "" : URL.createObjectURL(new Blob([data], { type }))
+  const made = /^(?:data|blob):/.test(data) && !type ? "" : URL.createObjectURL(new Blob([data], { type }))
   const a = Object.assign(document.createElement("a"), { href: made || data, download: name })
   a.click()
   if (made) setTimeout(() => URL.revokeObjectURL(made), 10_000)

@@ -28,7 +28,7 @@ export function titleOf(messages: State["messages"]): string {
 
 export function createThreads() {
   const live = new Map<string, Thread>(), listeners = new Set<() => void>()
-  let viewers = 0, known: Known[] = [], state: Threads = { current: "", rows: [], kept: null, unsaved: false, opening: null }, loading: Promise<void> | null = null
+  let viewers = 0, known: Known[] = [], state: Threads = { current: "", rows: [], kept: null, unsaved: false, opening: null }, loading: Promise<void> | null = null, wanted = ""
 
   const tell = () => { for (const f of listeners) f() }
   const here = () => live.get(state.current)!
@@ -116,7 +116,8 @@ export function createThreads() {
     for (const t of live.values()) if (t.last.messages.length) store(t)      // the conversation of the browser moves to the server
     const last = getChat()?.thread
     local()
-    if (last && last !== state.current && !here().last.messages.length && known.some((k) => k.id === last)) await open(last)
+    if (wanted) { if (wanted !== state.current) await open(wanted) }
+    else if (last && last !== state.current && !here().last.messages.length && known.some((k) => k.id === last)) await open(last)
   }
 
   /** What the user looks at needs no badge. */
@@ -147,12 +148,20 @@ export function createThreads() {
     if (state.opening !== id) return                     // another was chosen meanwhile
     if (!r?.ok || !isObj(r.data)) {
       list({ opening: null })
-      toast(r?.status === 404 ? "This chat was deleted on another page" : "Could not open the chat", { tone: "err" })
+      toast(r?.status === 404 ? "There is no such chat on this server. It may have been deleted" : "Could not open the chat", { tone: "err" })
       return void refresh()
     }
     live.delete(id)
     add(id, kept({ ...(r.data.settings as object), messages: r.data.messages } as Partial<ChatV1>), Number(r.data.rev), Number(r.data.updated))
     show(id)
+  }
+  const load = () => (loading ??= refresh().finally(() => { loading = null }))
+  /** Opens the one that an address names, also before the list is known: it then comes instead of the last one. */
+  async function go(id: string) {
+    if (state.kept !== null) return open(id)
+    wanted = id
+    await load()
+    wanted = ""
   }
   /** An empty conversation, set like the current one. The others stay as they are, at work too. */
   function fresh() {
@@ -208,8 +217,7 @@ export function createThreads() {
     subscribe(f: () => void) { listeners.add(f); return () => { listeners.delete(f) } },
     status: () => here().status,
     /** The list from the server; asked again whenever it is shown. */
-    load: () => (loading ??= refresh().finally(() => { loading = null })),
-    open, fresh, choose, ask, remove, watch,
+    load, go, open, fresh, choose, ask, remove, watch,
   }
 }
 

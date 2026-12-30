@@ -166,3 +166,15 @@ test("a page's question goes on with the conversation about the same thing only,
   waiting[0].say("mine"); await own                                       // the user's own one was left alone
   page.unmount()
 })
+
+test("the chat that an address names opens first, also when another was open last", async () => {
+  for (const id of ["c-one", "c-two"]) kept.set(id, { rev: 1, title: id, settings: {}, messages: [{ role: "user", content: id }], updated: clock++ })
+  localStorage.setItem("basalt.chat.v1", JSON.stringify({ messages: [], thread: "c-one" }))
+  const t = createThreads()
+  await Promise.all([t.load(), t.go("c-two")])
+  expect([t.get().current, words(t)]).toEqual(["c-two", ["c-two"]])
+  await t.go("c-one")
+  expect(t.get().current).toBe("c-one")
+  await t.go("c-gone")
+  expect(t.get().current).toBe("c-one")
+})

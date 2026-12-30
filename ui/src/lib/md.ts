@@ -4,7 +4,8 @@
  * nodes (createElement / textContent / append); there is no HTML parsing
  * anywhere, so raw markup in the text shows as literal text. Links: http,
  * https, mailto only (target=_blank, rel=noopener noreferrer); images are
- * never loaded (an image becomes a link labelled with its alt text).
+ * never loaded (an image becomes a link labelled with its alt text), but for
+ * those that are in the text itself, which load when they come near (picture.ts).
  * Supported: headings, bold/italic/strike, inline code, fenced code (with
  * Copy), nested lists, blockquotes, GFM tables, links, hr.
  *
@@ -12,6 +13,8 @@
  * growing reply re-renders only its tail (the alias test card streams through
  * it; the chat tab reuses it). Styles live in index.css (.md rules).
  */
+
+import { lazyPicture, pngSize } from "./picture"
 
 const MAX_INLINE = 20000 // a longer paragraph skips emphasis (keeps the scan linear)
 
@@ -111,6 +114,9 @@ function findClose(s: string, from: number, marker: string): number {
   return -1
 }
 
+/** What an address holds without a meaning of its own, taken at once: a picture's is millions of characters. */
+const PLAIN = /[A-Za-z0-9+/=:;,._-]+/y
+
 /** "[text](dest "title")" at s[i] === "[": { text, url, end } or null. */
 function parseLink(s: string, i: number): { text: string; url: string; end: number } | null {
   let depth = 0
@@ -143,6 +149,13 @@ function parseLink(s: string, i: number): { text: string; url: string; end: numb
   } else {
     let par = 0
     for (; k < s.length; k++) {
+      PLAIN.lastIndex = k
+      const run = PLAIN.exec(s)?.[0]
+      if (run) {
+        url += run
+        k += run.length - 1
+        continue
+      }
       const ch = s[k]
       if (/\s/.test(ch)) break
       if (ch === "\\" && k + 1 < s.length) {
@@ -535,11 +548,13 @@ function inlineDom(doc: MdDoc, nodes: InlineNode[], parent: HTMLElement): HTMLEl
     else if (n.t === "code") parent.append(mk(doc, "code", "md-ic", n.v))
     else if (n.t === "img") {
       const a = mk(doc, "a", "md-pic"), img = mk(doc, "img"), name = n.alt.split("/").at(-1) || "picture"
-      a.setAttribute("href", n.src)
       a.setAttribute("download", name)
-      a.setAttribute("title", `Download ${name}`)
-      img.setAttribute("src", n.src)
+      a.setAttribute("title", name)
       img.setAttribute("alt", name)
+      const size = pngSize(n.src)
+      // the room it will take, so that nothing moves when it comes
+      if (size) a.setAttribute("style", `--w:${size[0]};--h:${size[1]}`)
+      lazyPicture(img as HTMLImageElement, n.src, (url) => a.setAttribute("href", url))
       a.append(img)
       parent.append(a)
     } else if (n.t === "a") {

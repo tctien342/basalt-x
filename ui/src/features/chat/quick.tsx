@@ -17,7 +17,7 @@ const name = (s: OrbState) => (s === "idle" ? "Open chat" : `Open chat, ${ORB_WO
 export function QuickChat() {
   const state = orbState(useSyncExternalStore(chatStatus.subscribe, chatStatus.get))
   const seat = useSyncExternalStore(besideSeat.subscribe, besideSeat.get)
-  const onChat = useLocation().pathname === "/chat"
+  const onChat = /^\/chat(?:\/|$)/.test(useLocation().pathname)
   const [open, setOpen] = useState(false), [said, setSaid] = useState("")
   const button = useRef<HTMLButtonElement>(null), before = useRef(state)
   const press = useSyncExternalStore(quickChat.subscribe, quickChat.get), [seen, setSeen] = useState(press)
