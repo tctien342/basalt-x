@@ -181,6 +181,23 @@ export function SwitchArt({ on }: { on: boolean }) {
   )
 }
 
+/** Three turns of a talk become one text for the model; with a template of one's own the marks between them are drawn in its colour. */
+export function TemplateArt({ own }: { own: boolean }) {
+  return (
+    <Frame>
+      {[0, 1, 2].map((i) => <rect key={i} x={i === 1 ? 14 : 6} y={12 + i * 23} width="46" height="16" rx="4" className="fill-raised stroke-line-strong" />)}
+      <path d="M70 44h22m-5-5 5 5-5 5" className="stroke-fg-3" />
+      <rect x="102" y="6" width="68" height="76" rx="3" className="stroke-line-strong" />
+      {[0, 1, 2].map((i) => (
+        <g key={i}>
+          <rect x="108" y={12 + i * 23} width="20" height="5" rx="1.5" className={cn("art-pulse", own ? "fill-ember" : "fill-fg-3")} style={at(i)} />
+          <rect x="108" y={21 + i * 23} width={[52, 38, 46][i]} height="4" rx="1.5" className="fill-line-strong" />
+        </g>
+      ))}
+    </Frame>
+  )
+}
+
 /** A word goes up through the layers; looped, it goes round once more. */
 export function LoopArt({ on }: { on: boolean }) {
   return (
