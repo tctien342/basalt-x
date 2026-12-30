@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { IconActivity, IconAdjustmentsHorizontal, IconBulb, IconEraser, IconLayoutDashboard, IconMessageCircle, IconNotebook, IconStack2, IconTool } from "@tabler/icons-react"
+import { IconActivity, IconAdjustmentsHorizontal, IconBulb, IconEraser, IconLayoutDashboard, IconMessageCircle, IconNotebook, IconStack2, IconTemplate, IconTool } from "@tabler/icons-react"
 
 export interface NavEntry { to: string; label: string; icon: ReactNode; /** Under its icon on a phone. */ short?: string }
 
@@ -11,6 +11,7 @@ export const NAV: readonly NavEntry[] = [
   { to: "/models", label: "Models", icon: <IconStack2 /> },
   { to: "/tools", label: "Tools", icon: <IconTool /> },
   { to: "/thinking", label: "Thinking studio", short: "Thinking", icon: <IconBulb /> },
+  { to: "/templates", label: "Template studio", short: "Template", icon: <IconTemplate /> },
   { to: "/chat", label: "Chat", icon: <IconMessageCircle /> },
   { to: "/engine", label: "Engine", icon: <IconAdjustmentsHorizontal /> },
   { to: "/cache", label: "Cache Prune", short: "Cache", icon: <IconEraser /> },
