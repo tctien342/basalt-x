@@ -257,6 +257,9 @@ public:
     int ring_depth() const;
     static double pinned_share();
 
+    /// The cells of a context up to which every layout is planned whole.  Over it, a layout that knows where its read ends
+    /// (`cells` > 0) takes the indexer's scores for that end, not for the context.
+    static constexpr int64_t kPlanCells = 524288;
     /// Device bytes `init` needs for a chunk of `chunk` tokens (what a borrowed region must hold).  `cells` > 0: the KV
     /// staging pool covers a read that ends at `cells` (see `relayout`); <= 0: every page.
     /// `tp`: use the TP=2 shared scratch layout and omit the staging ring for resident experts.

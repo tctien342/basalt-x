@@ -4,6 +4,7 @@
 // device memory, no pack file.
 //   layout: bytes_needed of the production session (Qwen4-35B-A3B widths, Q5_K/Q6_K experts, INT8 shared host KV, 524288
 //           cells, 20480 resident) at 1024 / 2048 / 4096 tokens against the old `160 + chunk*680/1024` MiB estimate
+//           and a 1048576-cell session: a read that ends within 524288 cells needs what it needs there
 //   sizing: the cache the start's arithmetic leaves from the B0..B2 window's figures: it never books less than the prompt
 //           path takes, and a smaller chunk gives its saved VRAM to the cache
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -180,6 +181,24 @@ int main(int argc, char** argv) {
         check(need_mib[0] > 160 + chunks[0] * 680 / 1024, "the old estimate booked too little for 1024 tokens (the draft head or arena then did not fit)");
         check(need_mib[2] < 160 + chunks[2] * 680 / 1024, "and too much for 4096 (which hid it)");
         check(need_mib[0] - 160 > chunks[0] * 680 / 1024 / 2, "the chunk-independent part is well above its 160 MiB");
+        // the same start with --max-context 1048576
+        core::QsaState q1 = qs;
+        q1.max_cells = 2 * kCells;
+        q1.n_pages = (2 * kCells + page - 1) / page;
+        core::SessionState s1;
+        s1.qsa_states = &q1;
+        for (int64_t c : {1024, 4096, 16384}) {
+            const uint64_t half = prefill::Prefill::bytes_needed(g, s, c, kCells), whole = prefill::Prefill::bytes_needed(g, s1, c);
+            check(prefill::Prefill::bytes_needed(g, s1, c, 8192) == prefill::Prefill::bytes_needed(g, s, c, 8192) &&
+                      prefill::Prefill::bytes_needed(g, s1, c, kCells) == half,
+                  "a 1M context: a read within 524288 cells needs no more than on a 512K one");
+            check(prefill::Prefill::bytes_needed(g, s1, c, kCells + 8192) > half &&
+                      prefill::Prefill::bytes_needed(g, s1, c, 2 * kCells) == whole,
+                  "a read past them needs its own end's, the longest the whole context's");
+            std::printf("chunk %lld at 1048576 cells: %.1f MiB more than at 524288\n", (long long) c,
+                        (double) (whole - half) / 1048576.0);
+        }
+        s1.qsa_states = nullptr;
     }
     if (mode == "sizing" || mode == "all") {
         // the start's arithmetic (cache_size.cpp) with the window WB's figures: 11.71 GiB free on CUDA0, 128 MiB reserve, the

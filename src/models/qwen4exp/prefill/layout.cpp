@@ -85,6 +85,16 @@ int64_t stage_pages(const core::SessionState& ss, const basalt::kernels::QsaShap
     return cells > 0 ? std::min(all, (cells + s.page_size - 1) / s.page_size) : all;
 }
 
+// the indexer's blocks a layout scores a query against: the context's. A streamed read past the cells it stages is laid out
+// again, so a context over kPlanCells is scored up to the staged end (`cells` as in stage_pages), never fewer than kPlanCells
+int64_t score_blocks(const core::SessionState& ss, const core::ModelGeometry& g, const basalt::kernels::QsaShapes& s, int64_t cells) {
+    const core::QsaState& q = ss.qsa_states[ss.qsa_primary()];
+    int64_t n = q.max_cells;
+    if (cells > 0 && q.kv_mode == 1 && !mapped_split_kv(ss, g))
+        n = std::min(n, std::max(stage_pages(ss, s, cells) * s.page_size, Prefill::kPlanCells));
+    return n / s.idx_block + 2;
+}
+
 // the staging pool of a streamed session: `pages` pages of one layer (same sequence in init and bytes_needed)
 void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
                 basalt::kernels::KvHostPools& st, int64_t pages, bool& ok) {
@@ -474,7 +484,7 @@ bool Prefill::carve(size_t T, void* alloc) {
     s.idx_dim = g.idx_key_dim;
     s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
     m.cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);
-    m.max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
+    m.max_blocks = score_blocks(ss, g, s, stage_want_);
     m.qsa_bf16 = qsa_bf16_layout(ss, g, s, m.cap);
     {
         // one region for the attention half's and the MoE half's scratch (see gdn_set_bytes)
@@ -682,7 +692,7 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     s.idx_dim = g.idx_key_dim;
     s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
     const int64_t cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);
-    const int64_t max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
+    const int64_t max_blocks = score_blocks(ss, g, s, cells);
     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(T, norm_rows(g)), qsa_set_bytes(T, cap, max_blocks, 256, 32, s, qsa_bf16_layout(ss, g, s, cap)),
                                        moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)),
                                        hc_set_bytes(T, g.hc_bf16, moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)))}), ok);

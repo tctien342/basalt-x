@@ -642,13 +642,20 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             loan_lim = std::min<int64_t>(loan_lim, std::max<int64_t>(0, rt_.src.resident_backed_top() -
                                                                          (rt_.xcache.full_slots() - rt_.xcache.slots())));
     }
+    // --exp stage_cells=N (default 0: off): the layout stages the pages of the read's end rounded up to N cells, so a short
+    // context's loan (or own buffers) is smaller; a read past what the layout stages lays it out again
+    static const int64_t stage_round = (int64_t) basalt::core::exp_flag("stage_cells", 0);
+    const int64_t stage_end = stage_round > 0 && end > 0 ? ((end + stage_round - 1) / stage_round) * stage_round : 0;
+    // the chunk beside decoding slots is planned for the whole context up to kPlanCells, over it for the read's own end
+    constexpr int64_t kPlanCells = basalt::prefill::Prefill::kPlanCells;
+    const int64_t plan_cells = stage_end > 0 && rt_.o.max_context > kPlanCells ? std::max(stage_end, kPlanCells) : 0;
     if (loan_lim != std::numeric_limits<int64_t>::max() && !rt_.pf_parts.empty() && rt_.pf_parts[0].first >= 0) {
         // the loan must hold a chunk worth sharing the card: one under the floor streams a chunk's experts again for
         // fewer tokens than the slots' windows cost, so the part reads alone then, in the full ring, and they wait
-        beside_ = rt_.part_slots(rt_.pf_parts[0], rt_.kBesideChunkFloor) <= loan_lim;
+        beside_ = rt_.part_slots(rt_.pf_parts[0], rt_.kBesideChunkFloor, plan_cells) <= loan_lim;
         if (beside_) {
             const int64_t lc = std::max<int64_t>(256, engine_local::biggest_chunk(cap, [&](int64_t t) {
-                return rt_.part_slots(rt_.pf_parts[0], t) <= loan_lim;
+                return rt_.part_slots(rt_.pf_parts[0], t, plan_cells) <= loan_lim;
             }));
             cap = std::min(cap, lc);
         } else {
@@ -685,11 +692,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     }
     const int64_t streams_now = basalt::prefill::Prefill::stream_all_from();
     const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
-    // --exp stage_cells=N (default 0: off): the layout stages the pages of the read's end rounded up to N cells, so a short
-    // context's loan (or own buffers) is smaller; a read past what the layout stages lays it out again
-    static const int64_t stage_round = (int64_t) basalt::core::exp_flag("stage_cells", 0);
-    for (PfPart& p : rt_.pf_parts)
-        p.stage_end = stage_round > 0 && end > 0 ? ((end + stage_round - 1) / stage_round) * stage_round : 0;
+    for (PfPart& p : rt_.pf_parts) p.stage_end = stage_end;
     // `--exp beside_loan=1`: a read beside the decoding slots lends cache slots even when the card has room for its
     // buffers of its own, so the two ways are measured on one binary
     static const bool keep_loan = basalt::core::exp_flag("beside_loan", 0) == 1;
