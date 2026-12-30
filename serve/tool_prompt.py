@@ -70,7 +70,7 @@ _WORK = ('There are two machines, and no path of one exists on the other. The us
          'When it returned no link, run the script that made the file there with a client\'s tool, if that machine has what the script needs; if not, do not build a way around: give the file with internal_send_file and say that the user saves it from your answer.\n'
          f'In /tmp: {workspace.BASH} (command, timeout_s?): one shell command, in a sandbox %s; every command is a new shell, '
          f'and what it leaves in the background ends with it; {workspace.BASH_S} s unless timeout_s says more, {workspace.BASH_MOST_S} at most. The user waits as long as it runs: try a measurement or a long job small first, and keep it to about a minute. {workspace.READ} (path, offset?): a text, a picture, which you then see, or what a folder holds. '
-         f'{workspace.WRITE} (path, text): a whole file. {workspace.EDIT} (path, old, new): puts new in the place of old, which must be in the file exactly once. '
+         f'{workspace.WRITE} (path, text): a whole file; one of more than about 30 lines by calling {workspace.WRITE} itself, not as an item of a batch. {workspace.EDIT} (path, old, new): puts new in the place of old, which must be in the file exactly once. '
          f'{workspace.SEND} (path): gives a file to the user, code and pages too. The server puts it, or a link to it, below your answer: do not write it out again, speak of it as below, by its name and not by its /tmp path. '
          'Paths begin with /tmp/. The items of these five in one call run one after the other, as you write them. '
          'Look at what you made, pictures too, before you give it to the user. Look into the folder before you load something again; after hours without use it is empty. '
