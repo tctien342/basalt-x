@@ -65,7 +65,7 @@ protected:
     basalt::model::ModelSession::ExpertsKept req_expkeep;   ///< expkeep=<n>[:<least>:<most>]: the reply's experts are chosen from the prompt, n a layer (0: not), then between the bounds as it writes
     int req_q2miss = 0;         ///< q2miss=1|2: missed experts from their Q2_0 copies, in drafted tokens' rows or all; 0: not
     bool req_pmode = false;     ///< pmode=1: performance mode for short prompts, missed experts from their Q2_0 copies
-    int req_adaptk = 0;         ///< adaptk=<ceiling>: adaptive K, 0: not
+    int req_adaptk = 0;         ///< adaptk=<ceiling + 32 x rule>: adaptive K (kernels/route_trim.hpp), 0: not
     uint64_t req_experts = 0;   ///< experts=<digest>: the request's expert set (EXPSET ADD), 0: all experts
     bool req_expreads = true;   ///< expreads=0: with a set, the prompt is read with all experts and only the reply is held to it
     std::string req_lweights_text;           ///< the raw key (parsed after the whole line)

@@ -25,7 +25,7 @@ export function AutoDialog({ first = "", onClose, onStarted }: { first?: string;
       description="Say what the alias is for. The base model picks adapters, writes the instructions and tries it. The result is a testing alias, which clients do not see until you make it live."
       footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" disabled={busy || !text.trim()} onClick={() => void start()}>Confirm</Button></>}>
       <Textarea aria-label="What the alias is for" autoFocus rows={5} maxLength={MAX_DESCRIPTION} className="field-sizing-content max-h-72 min-h-32"
-        placeholder="For example: a patient maths tutor for secondary school pupils who answers in Vietnamese." value={text} onChange={(e) => setText(e.target.value)} />
+        placeholder="For example: a patient maths tutor for secondary school pupils who answers in the pupil's language." value={text} onChange={(e) => setText(e.target.value)} />
       {error ? <p role="alert" className="mt-2 text-sm text-err">{error}</p> : null}
     </Modal>
   )

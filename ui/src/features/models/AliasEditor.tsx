@@ -30,7 +30,7 @@ import {
   changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
 } from "./domain"
-import { AdaptiveK, ExpertMode, MissedExperts, PromptMode } from "./ExpertMode"
+import { AdaptiveK, ExpertMode, MissedExperts, PromptMode, countRange, expertCount } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -209,7 +209,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     }
   }
   const [params] = useSearchParams(), knows = data.aliases.some((a) => a.knowledge !== undefined), [chosen, setPart] = useState<PartId>(params.get("part") === "knowledge" ? "knowledge" : "basics"), part = chosen === "knowledge" && !knows ? "basics" : chosen
-  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = Number(draft.defaults.adaptive_k ?? 0)
+  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = expertCount(draft.defaults.adaptive_k), [fewest, most] = countRange(adaptiveK)
   const missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2
   const count = (n: number) => (n ? int(n) : undefined)
   const parts = ([
@@ -284,8 +284,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               ) : null}
               {data.expert_modes?.length ? (
                 <div className="grid gap-3">
-                  <Explained art={<SpreadArt most={adaptiveK} />}>
-                    {adaptiveK ? `A sure word stops at 7 experts. One that spreads over many goes up to ${adaptiveK} in the last layers.` : "Every word uses ten experts in each layer, however sure it is."}
+                  <Explained art={<SpreadArt fewest={fewest} most={most} />}>
+                    {!adaptiveK ? "Every word uses ten experts in each layer, however sure it is." : `A sure word stops at ${fewest === 1 ? "one expert" : `${fewest} experts`}. One that spreads over many goes up to ${most}${most > 10 ? " in the last layers" : ""}.`}
                   </Explained>
                   <AdaptiveK value={adaptiveK} onChange={(k) => {
                     const { adaptive_k: _, ...rest } = draft.defaults

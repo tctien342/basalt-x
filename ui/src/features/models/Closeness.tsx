@@ -32,7 +32,7 @@ export interface CheckState {
   failed: { alias: string; message: string } | null; results: Record<string, Result>
 }
 
-const KINDS: Record<string, string> = { vi: "Vietnamese", code: "Code", en: "English" }
+const KINDS: Record<string, string> = { vi: "Multilingual", code: "Code", en: "English" }
 const SAID: Record<string, [Tone, string, string]> = {
   noise: ["ok", "Within the noise", "These settings move the model no further than running the full model a second time does."],
   small: ["neutral", "Small", "These settings move the model a little: more than the noise, less than the settings that were turned down before."],

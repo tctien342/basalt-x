@@ -27,7 +27,7 @@ __global__ void route_trim_kernel(const float* logits, const uint16_t* rows, int
     const int row = blockIdx.x, lane = threadIdx.x;
     const unsigned word = rows[row];
     if (word == 0) return;
-    const TrimRule rule = rules.of[(word >> 5) & 7u];
+    const TrimRule rule = rules.of[(word >> 5) & 3u];
     ids += (int64_t) row * stride; w += (int64_t) row * stride;
     const int e = lane < stride ? ids[lane] : -1;
     const float x = e >= 0 ? w[lane] : 0.0f;

@@ -27,11 +27,11 @@ const EARLY = "Flash-Next IQ4_XS on the engine of early December", QWEN4 = "Qwen
 const older = "older set-up", other = "another model"
 const NOISE = "Two runs of the same set-up differ by 3 to 5%."
 
-const SWEEP = `${IQ3}. Four chats at once and one Vietnamese reply, two runs each, medians.`, SWEPT = "against 131.2 and 60.7; runs of one set-up varied by 5%"
+const SWEEP = `${IQ3}. Four chats at once and one multilingual reply, two runs each, medians.`, SWEPT = "against 131.2 and 60.7; runs of one set-up varied by 5%"
 
 const LOANS = "Qwen4-35B, the model used before Flash-Next. Six switches and larger reading steps together, on the engine that brought them, against the engine before. One run."
 
-const SEARCHES = `${IQ4}. 60 questions, each with its right passage fixed beforehand, 40 English and 20 Vietnamese about English documents, over 5,477 passages of four manuals and our own documents.`
+const SEARCHES = `${IQ4}. 60 questions, each with its right passage fixed beforehand, 40 English and 20 multilingual about English documents, over 5,477 passages of four manuals and our own documents.`
 
 export const MEASURED: Record<string, Measured> = {
   /* ---- speed ---- */
@@ -53,8 +53,8 @@ export const MEASURED: Record<string, Measured> = {
   },
   "quality-mode": {
     result: "Performance writes 6.8% faster; 97.7% of its first choices are those of the full model", date: "26 Dec",
-    setup: `${IQ4}, against Quality. Speed: code, agent, Vietnamese and thinking, alone and four at once, median of three rounds. Closeness: 4,935 tokens.`,
-    more: `451.2 against 422.3 tokens/s, all cases added up. ${NOISE} Mean KL divergence 0.0070; Vietnamese is the weakest at 0.018. Facts and code tasks: 14 of 14 right in both, too easy to tell them apart.`,
+    setup: `${IQ4}, against Quality. Speed: code, agent, multilingual and thinking, alone and four at once, median of three rounds. Closeness: 4,935 tokens.`,
+    more: `451.2 against 422.3 tokens/s, all cases added up. ${NOISE} Mean KL divergence 0.0070; multilingual text is the weakest at 0.018. Facts and code tasks: 14 of 14 right in both, too easy to tell them apart.`,
   },
   "decision-mode": {
     result: "Performance answers in 0.6 s instead of 4.5 s, with 67.1% instead of 68.2% right", date: "25 Dec", old: older,
@@ -81,7 +81,7 @@ export const MEASURED: Record<string, Measured> = {
   },
   "cpu-node-share": {
     result: "0.5 writes 4 to 8% faster than 0.44 and reads equally fast", date: "25 Dec", setup: `${IQ4}, eight RAM modules. One start for each value, median of three rounds. Only the order of the cards has changed since.`,
-    more: "0.5 against two runs of 0.44, in tokens/s: four chats 133.3 against 125.7 and 122.8, four others 115.8 against 107.4 and 107.6, one Vietnamese reply 61.2 against 58.4 and 58.7, thinking 82.1 against 76.9 and 78.4. " +
+    more: "0.5 against two runs of 0.44, in tokens/s: four chats 133.3 against 125.7 and 122.8, four others 115.8 against 107.4 and 107.6, one multilingual reply 61.2 against 58.4 and 58.7, thinking 82.1 against 76.9 and 78.4. " +
       "A read of 26,000 tokens: 1,830 against 1,825 and 1,832. 0.54 was no better than 0.5. Off was not compared on this set-up.",
   },
   "vram-reserve-mib": {
@@ -272,7 +272,7 @@ export const MEASURED: Record<string, Measured> = {
   "knowledge-candidates": {
     result: "10 instead of 5 put the right passage first in 37 of 60 searches instead of 26, for 2.0 s more a search", date: "26 Dec",
     setup: `${SEARCHES} 5 passages given; with 5 compared nothing is put in order again. Times are medians.`,
-    more: "The right passage was among the 5 given in 41 searches with 5 compared, in 43 with 10 and in 46 with 20. 20 put it first as often as 10 and took 2.9 s. More than 20 was not run. 20 Vietnamese questions searched as they were asked: among the 5 given 10 times with 10 compared, 3 times with 5.",
+    more: "The right passage was among the 5 given in 41 searches with 5 compared, in 43 with 10 and in 46 with 20. 20 put it first as often as 10 and took 2.9 s. More than 20 was not run. 20 multilingual questions searched as they were asked: among the 5 given 10 times with 10 compared, 3 times with 5.",
   },
   "knowledge-passages": {
     result: "5 held the right passage in 43 of 60 searches, 3 in 41 and 1 in 37; more than 5 found no more", date: "26 Dec",

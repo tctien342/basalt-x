@@ -68,12 +68,12 @@ LEAST = {"careful": 384, "balanced": 320, "specialist": 256}      # the fewest e
 # ... of an expert list's job (store.is_list), which trains nothing
 LIST_SETTINGS = [
     {"key": "size", "group": "common", "type": "choice", "default": "careful", "choices": [
-        {"value": "careful", "label": "Careful", "help": "At least 384 of the 512 experts in each layer. For an alias that talks about anything, in Vietnamese too."},
+        {"value": "careful", "label": "Careful", "help": "At least 384 of the 512 experts in each layer. For an alias that talks about anything, in languages other than English too."},
         {"value": "balanced", "label": "Balanced", "help": "At least 320. For one kind of work."},
         {"value": "specialist", "label": "Specialist", "help": "Down to 256. For one narrow task: general knowledge will suffer."}],
      "label": "How small", "help": "Fewer experts answer faster, as more of them are on the cards. The smallest list that passes the check is proposed."},
     {"key": "guard_share", "group": "advanced", "type": "number", "min": 0.2, "max": 0.8, "default": 0.8,
-     "label": "Share of the general texts", "help": "How much general texts count beside your data: Vietnamese chat, tool calls, code and general knowledge. Less fits your data better and loses more of everything else."},
+     "label": "Share of the general texts", "help": "How much general texts count beside your data: multilingual chat, tool calls, code and general knowledge. Less fits your data better and loses more of everything else."},
     {"key": "tokens", "group": "advanced", "type": "int", "min": 16000, "max": 1000000, "default": 32000,
      "label": "Tokens measured", "help": "How much is read of your data, and as much of each kind of general text. More is steadier and takes longer, also for the answers that the model writes first."},
     {"key": "max_len", "group": "other", "type": "int", "min": 128, "max": 16384, "default": 4096,

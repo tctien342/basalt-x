@@ -1,6 +1,8 @@
 """Reading engine flags from a list of command-line words."""
 from __future__ import annotations
 
+from .. import expert_modes
+
 
 def flag_index(words: list[str], flag: str) -> int | None:
     """The index of the last `flag` in `words` (the engine's parser lets a later one win), or None."""
@@ -51,7 +53,7 @@ def experts_key(sampling) -> str:
     """` experts=<digest>`: the list the router picks among (serve/expert_modes.py), with ` expreads=0` for the reply only; empty for the whole model."""
     digest = (sampling or {}).get("_experts")
     k = (sampling or {}).get("adaptive_k")
-    adapt = f" adaptk={int(k)}" if k else ""         # as many experts a token as it needs, at most this many in the last layers
+    adapt = f" adaptk={expert_modes.adapt_word(k)}" if k else ""         # as many experts a token as it needs, at most this many in the last layers
     if q2 := MISSED_Q2.get((sampling or {}).get("missed_q2") or "off"):
         adapt += f" q2miss={q2}"
     if (sampling or {}).get("prompt_mode") == "performance":

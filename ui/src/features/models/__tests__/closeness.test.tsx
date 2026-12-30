@@ -47,7 +47,7 @@ test("the noise stands beside the result, which is out of date once a setting ch
   server.now = state({ results: { fast: result() } })
   const { rerender } = render(<Closeness name="fast" defaults={{ missed_q2: "all" }} />)
   expect((await screen.findAllByText("Small")).length).toBe(3)
-  expect(screen.getByRole("row", { name: /Vietnamese/ }).textContent).toContain("0.0070 ± 0.00100.002496.6%98.4%+0.012")
+  expect(screen.getByRole("row", { name: /Multilingual/ }).textContent).toContain("0.0070 ± 0.00100.002496.6%98.4%+0.012")
   expect(screen.getByRole("row", { name: /Reading alone/ }).textContent).toContain("As the full model")
   expect(screen.getByText(/worst single token it is 0\.31/)).toBeTruthy()
   expect(screen.queryByText("Out of date")).toBeNull()

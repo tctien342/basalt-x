@@ -32,12 +32,12 @@ export function ExpertsArt({ share, auto }: { share: number; auto?: boolean }) {
   )
 }
 
-/** Experts by weight for a sure word and one that spreads; `most` 0: ten for both. */
-export function SpreadArt({ most }: { most: number }) {
+/** Experts by weight for a sure word and one that spreads; `fewest` for the first, `most` for the second. */
+export function SpreadArt({ fewest, most }: { fewest: number; most: number }) {
   return (
     <Frame>
       {[0.68, 0.93].map((fall, row) => {
-        const uses = most ? (row ? most : 7) : PICKS
+        const uses = row ? most : fewest
         return Array.from({ length: 16 }, (_, i) => {
           const h = 32 * fall ** i + 3, y = 38 + row * 44 - h
           return (

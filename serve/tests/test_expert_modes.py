@@ -60,8 +60,8 @@ class ExpertModes(unittest.TestCase):
         self.assertEqual(expert_modes.auto("auto-256"), (256, 0, 0))
         for bad in ("auto-096-512", "auto-130-512", "auto-256-256", "auto-512-128", "auto-128-544", "code", None, 7):
             self.assertIsNone(expert_modes.auto(bad), bad)
-        self.assertEqual([expert_modes.adaptive_k(v) for v in (None, 0, 10, 16)], [None, 0, 10, 16])
-        for bad in (9, 17, True, "16", 12.0):
+        self.assertEqual([expert_modes.adaptive_k(v) for v in (None, 0, 10, 16, "fast", "faster")], [None, 0, 10, 16, "fast", "faster"])
+        for bad in (9, 17, 42, True, "16", "slow", 12.0, ["fast"]):
             with self.assertRaises(ValueError):
                 expert_modes.adaptive_k(bad)
         self.assertEqual(lora.alias_defaults("a", {"adaptive_k": 16, "expert_mode": "auto-128-512"}), (("adaptive_k", 16), ("expert_mode", "auto-128-512")))
@@ -69,6 +69,8 @@ class ExpertModes(unittest.TestCase):
             lora.alias_defaults("a", {"adaptive_k": 9})
         self.assertEqual(flags.experts_key({"_experts": "keep256:128:512", "adaptive_k": 14}), " expkeep=256:128:512 adaptk=14")
         self.assertEqual(flags.experts_key({"adaptive_k": 0}), "")
+        self.assertEqual([flags.experts_key({"adaptive_k": k}) for k in ("fast", "faster")], [" adaptk=42", " adaptk=74"])
+        self.assertEqual(lora.alias_defaults("a", {"adaptive_k": "fast"}), (("adaptive_k", "fast"),))
 
     def test_what_a_slot_shows_is_what_the_engine_said(self):
         expert_modes.LIBRARY = self.lib

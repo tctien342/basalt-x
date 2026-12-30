@@ -48,5 +48,5 @@ card; the tables take memory with the first set. `expert_set_mask` puts -inf on 
 `tests/kernels/expert_set_parity.cpp`: the picks are those of a model that has only the set's experts. For the places behind the 15 (a slot's own list) the rows also add up what they
 would have picked among all experts; `expert_set_counts` takes the sums on a stream of its own, so it waits for no window (the serve side's `ExpertList` moves the list by them).
 
-`route_trim.cu`: adaptive K. After the router a flagged row keeps its best picks until they weigh `kTrimRule.share` of its best 16, never under 7, at most 10 and in the last layers its own ceiling;
+`route_trim.cu`: adaptive K. After the router a flagged row keeps its best picks until they weigh its rule's `share` of its best 16, never under the rule's `fewest` (`kTrimRules`: as needed 7, fast 2, faster 1), at most 10 and in the last layers its own ceiling;
 the rest become pads (id -1, weight 0). One warp a row; picks and rows are counted per slot. `tests/kernels/route_trim_parity.cpp` checks both kernels' numbers against the host.

@@ -346,7 +346,7 @@ export function hasRun(job: JobDetail): boolean {
 export const isList = (job: { kind?: Summary["kind"] }): boolean => job.kind === "experts"
 /** The sizes measured, the largest first. */
 export const countsOf = (f: Found | null | undefined): number[] => Object.keys(f?.counts ?? {}).map(Number).sort((a, b) => b - a)
-const SET_NAMES: Record<string, string> = { own: "Your texts", vietnamese: "Vietnamese chat", tools: "Tool calls", code: "Code", knowledge: "General knowledge" }
+const SET_NAMES: Record<string, string> = { own: "Your texts", vietnamese: "Multilingual chat", tools: "Tool calls", code: "Code", knowledge: "General knowledge" }
 export const setName = (s: string): string => SET_NAMES[s] ?? s
 /** The kinds of text on which a list of `count` is too far from the full model. */
 export const outside = (f: Found, count: number): string[] => Object.entries(f.counts[count] ?? {}).filter(([, m]) => m.kl > f.limits.kl || m.top1 < f.limits.top1).map(([s]) => s)

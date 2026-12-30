@@ -20,7 +20,7 @@ export function asked(speed: Defaults): Defaults {
 const LIMITS = ["100", "200", "400", "800"] as const
 const IDEAS: [string, string][] = [
   ["Python function", "Write a Python function that merges overlapping intervals. Code only."],
-  ["Vietnamese", "Giải thích ngắn gọn vì sao trời xanh và hoàng hôn lại đỏ."],
+  ["Multilingual", "Giải thích ngắn gọn vì sao trời xanh và hoàng hôn lại đỏ."],
   ["Reasoning", "A train leaves at 9:40 and arrives at 13:05 with two stops of 12 minutes. How long does it move? Show the steps."],
 ]
 interface Side { text: string; state: "waiting" | "writing" | "done"; error?: string; figures?: Figures }

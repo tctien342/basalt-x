@@ -68,7 +68,7 @@ int main() {
             std::sort(v.begin(), v.end(), std::greater<float>());
             double sum = 0, before = 0, kept = 0;
             for (int k = 0; k < 16; ++k) sum += std::exp((double) v[k] - v[0]);
-            const TrimRule rule = kTrimRules.of[(rows[t] >> 5) & 7];
+            const TrimRule rule = kTrimRules.of[(rows[t] >> 5) & 3];
             const int most = std::min(late ? rows[t] & 31 : 10, K);
             int stay = 0;
             bool edge = false;   // a cut within the rounding of the sums

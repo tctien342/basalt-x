@@ -22,8 +22,8 @@ FULL = "full"
 AUTO = {"auto-384": 384, "auto-256": 256, "auto-192": 192}
 MOVING = re.compile(r"auto-(\d{3})-(\d{3})")
 LEAST, MOST, STEP, START = 128, 512, 32, 256     # the bounds a moving number may have; where it starts, if they let it
-K_RULES = 8                                      # `adaptive_k` + 32 x rule: how low a token may go (kernels/route_trim.hpp), for tests
 ADAPT_K = range(10, 17)                          # `adaptive_k`: the most experts a token may use in the last layers (the engine's wide count is 16)
+ADAPT = {"fast": (32 + 10, 2), "faster": (64 + 10, 1)}    # `adaptive_k` by name -> the engine's adaptk= (its rule x 32 + 10, kernels/route_trim.hpp), the fewest experts
 PREDICTOR = "predictor.keep"
 READS = ("list", "full")                  # `expert_reads`: what the prompt is read with under a list; `full` holds only the reply to it
 KEEP = "keep"                             # before the number in what `digest` gives for one of AUTO
@@ -43,13 +43,18 @@ def auto(mode) -> tuple[int, int, int] | None:
     return min(max(START, least), most), least, most
 
 
-def adaptive_k(value) -> int | None:
+def adaptive_k(value) -> int | str | None:
     """A request's or an alias's `adaptive_k`, 0 for off; ValueError."""
     if value is None:
         return None
-    if type(value) is not int or value and not (value % 32 in ADAPT_K and 0 < value < 32 * K_RULES):
-        raise ValueError(f"adaptive_k: 0 (off) or {ADAPT_K[0]} to {ADAPT_K[-1]}")
-    return value
+    if isinstance(value, str) and value in ADAPT or type(value) is int and (value == 0 or value in ADAPT_K):
+        return value
+    raise ValueError(f"adaptive_k: 0 (off), {ADAPT_K[0]} to {ADAPT_K[-1]}, {' or '.join(ADAPT)}")
+
+
+def adapt_word(value: int | str) -> int:
+    """The engine's adaptk= for an `adaptive_k`."""
+    return ADAPT[value][0] if isinstance(value, str) else int(value)
 
 
 def expert_reads(value) -> str | None:
@@ -101,7 +106,7 @@ def choices() -> list[dict]:
             *({"value": r["id"], "label": r["name"], "help": r["about"]} for r in (LIBRARY.rows() if LIBRARY is not None else ()) if r["id"] not in AUTO)]
 
 
-def shown(mode: str | None, k: int | None = None, now: str | None = None) -> dict | None:
+def shown(mode: str | None, k: int | str | None = None, now: str | None = None) -> dict | None:
     """What a slot at work says of its experts; None with the whole model and its own number a token. `kept`: how many a layer, on average
     over the layers of a list. `now`: the engine's `<experts a layer>:<experts a token>` of the last tokens, for the numbers that move."""
     if LIBRARY is None:
@@ -109,7 +114,7 @@ def shown(mode: str | None, k: int | None = None, now: str | None = None) -> dic
     kept, used = (float(x) for x in now.split(":")) if now else (0.0, 0.0)
     out = _set_shown(mode, kept)
     if k:
-        out = {**(out or {"kept": LIBRARY.experts, "of": LIBRARY.experts}), "k": {"least": 7, "most": k, "mean": used or None}}
+        out = {**(out or {"kept": LIBRARY.experts, "of": LIBRARY.experts}), "k": {"least": ADAPT[k][1] if isinstance(k, str) else 7, "most": 10 if isinstance(k, str) else k, "mean": used or None}}
     return out
 
 

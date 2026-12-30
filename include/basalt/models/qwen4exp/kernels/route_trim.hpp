@@ -8,10 +8,10 @@ namespace basalt::kernels {
 /// A row keeps its best picks until they weigh `share` of its best kTrimOf, and at least `fewest`: at most 10 in a layer, or the row's own
 /// ceiling in the last layers, where max thinking uses more too (tools/keep/adaptive_late.py, "share").
 struct TrimRule { float share; int fewest; };
-/// The rules a row may ask for. 0 is adaptive K as it was; 1 to 4 go down to few picks where those weigh most; 5 to 7 are plain numbers, to compare with.
-inline constexpr int kTrimLevels = 8;
+/// The rules a row may ask for: 0 as many as it needs, 1 fast, 2 faster (serve/expert_modes.py, ADAPT). Lower ones broke the answers.
+inline constexpr int kTrimLevels = 3;
 struct TrimRules { TrimRule of[kTrimLevels]; };
-inline constexpr TrimRules kTrimRules = {{{0.825798f, 7}, {0.75f, 3}, {0.65f, 2}, {0.5f, 1}, {0.35f, 1}, {0.0f, 1}, {0.0f, 2}, {0.0f, 4}}};
+inline constexpr TrimRules kTrimRules = {{{0.825798f, 7}, {0.65f, 2}, {0.5f, 1}}};
 inline constexpr int kTrimOf = 16, kTrimOwn = 10, kTrimSlots = 16;
 
 /// What a reply asks for (request key adaptk=): its ceiling in the last layers + 32 x its rule; 0: what the router picked.

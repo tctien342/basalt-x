@@ -40,15 +40,23 @@ test("only a fixed list asks what the prompt is read with", () => {
   }
 })
 
-test("adaptive K starts at 16 and shows its limit only when on", () => {
+test("experts for each word: four choices, and a limit only for as needed", () => {
   const set = mock()
   const { rerender } = render(<AdaptiveK value={0} onChange={set} />)
+  const radio = (name: RegExp) => screen.getByRole("radio", { name }) as HTMLInputElement
+  expect(radio(/^Always ten/).checked).toBe(true)
   expect(screen.queryByLabelText("At most")).toBeNull()
-  fireEvent.click(screen.getByRole("switch"))
-  expect(set).toHaveBeenCalledWith(16)
+  fireEvent.click(radio(/^As needed/))
+  fireEvent.click(radio(/^Fast,/))
+  fireEvent.click(radio(/^Faster/))
+  expect(set.mock.calls).toEqual([[16], ["fast"], ["faster"]])
   rerender(<AdaptiveK value={14} onChange={set} />)
+  expect(radio(/^As needed/).checked).toBe(true)
   expect(screen.getByLabelText("At most").textContent).toContain("14 experts")
-  fireEvent.click(screen.getByRole("switch"))
+  rerender(<AdaptiveK value="faster" onChange={set} />)
+  expect(radio(/^Faster/).checked).toBe(true)
+  expect(screen.queryByLabelText("At most")).toBeNull()
+  fireEvent.click(radio(/^Always ten/))
   expect(set).toHaveBeenLastCalledWith(0)
 })
 
