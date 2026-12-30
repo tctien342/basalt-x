@@ -196,12 +196,10 @@ void layer_set_shared_early(bool enabled);
 
 // ================================ the QSA mixer ================================
 
-/// THE PERSISTENT STATE OF ONE QSA LAYER FOR ONE SEQUENCE: the KV cache, the indexer's pooled keys, the rope
-/// tables, and the per-token step buffer.  None of it is scratch - it survives every token.
+/// THE PERSISTENT STATE OF ONE QSA LAYER FOR ONE SEQUENCE: the KV cache, the indexer's pooled keys, and
+/// the per-token step buffer.  None of it is scratch - it survives every token.
 ///
-/// `max_cells` is the sequence capacity the arena was sized for, and it fixes the rope table's length: a table
-/// shorter than the sequence would have `rope_neox_apply` read past it, which is a wrong rotation rather than a
-/// fault.
+/// `max_cells` is the sequence capacity the arena was sized for.
 struct QsaState {
     uint16_t* k_pool = nullptr;      ///< [page][kv_head][page_size][head_dim] fp16 (null in INT8 mode)
     uint16_t* v_pool = nullptr;
@@ -262,10 +260,6 @@ struct QsaState {
     KvArena* idx_pooled_arena = nullptr;   ///< elastic arena backing `idx_pooled` (non-owning: `kv_group` or `kv_arena`), or null
     int32_t* idx_block_pos = nullptr;
 
-    float* cos_tab = nullptr;        ///< (max_cells, n_rot/2), built on the HOST in float64
-    bool owns_rope = false;          ///< built the table above (not borrowed with share_rope): it releases it
-    float* sin_tab = nullptr;
-
     /// THE PER-TOKEN COUNTS, IN DEVICE MEMORY - the whole reason this layer can be a graph.  `qsa_step_fill`
     /// computes all four from the position, so one H2D per token updates every count every kernel needs.
     int32_t* step = nullptr;
@@ -297,12 +291,10 @@ inline int qsa_kv_mode_code(const QsaState& st) {
     return st.kv_int8 ? 1 : 0;
 }
 
-/// The RoPE cos/sin table (max_cells x n_rot/2 x 2 floats) is identical in every QSA layer.  `with_rope = false` sizes a
-/// state that borrows it; `share_rope` points `st` at another state's table instead of building a copy (the session
-/// builds it once, in the first QSA layer).
-uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, int64_t ring_cells = 0);
+/// The device memory one state takes from its session's arena (`ring_cells` as in qsa_set_kv_resident's note).
+uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t ring_cells = 0);
 /// The same with the elastic KV on (`elastic_kv`, where the state's layout allows it) or off, whatever is set now.
-uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells, bool elastic_kv);
+uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t ring_cells, bool elastic_kv);
 /// The page-locked host memory such a state takes, in the format set now: every cell's K/V when the state streams it or
 /// keeps a ring, else 0.
 uint64_t qsa_state_host_bytes(const ModelGeometry& g, int64_t max_cells, int64_t ring_cells = 0);
@@ -328,11 +320,10 @@ int qsa_kv_window_rows();
 /// Pinned host bytes the streamed states hold (their host copies).
 uint64_t qsa_kv_host_bytes();
 /// What the elastic K/V of `states` QSA layers of a session of `max_cells` cells maps to back `cells` cells, as their
-/// arenas lay it out in the format set now (its pool arrays, pooled keys and, for the session that owns it, the rope
-/// table; whole pages and granules of `gran` bytes): a pure function of the geometry, for the KV floor. 0 when such a
+/// arenas lay it out in the format set now (its pool arrays and pooled keys; whole pages and granules of `gran` bytes): a pure function of the geometry, for the KV floor. 0 when such a
 /// state is not elastic. `draft`: the MTP drafter's one state (its format, its own ranges); `ring_cells` as in
 /// qsa_state_bytes.
-uint64_t qsa_kv_floor_bytes(const ModelGeometry& g, int64_t max_cells, int64_t states, bool owns_rope, uint64_t gran, int64_t cells,
+uint64_t qsa_kv_floor_bytes(const ModelGeometry& g, int64_t max_cells, int64_t states, uint64_t gran, int64_t cells,
                             bool draft = false, int64_t ring_cells = 0);
 /// Store K/V as INT8 with FP16 scales per 64 values (half the VRAM of FP16). Set before sizing and initializing the
 /// session; default off.
@@ -397,7 +388,7 @@ inline int qsa_kv_format(const QsaState& st) {
                       : basalt::kernels::kKvF16;
 }
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
-                        const QsaState* share_rope = nullptr, int64_t ring_cells = 0,
+                        int64_t ring_cells = 0,
                         const basalt::kernels::KvHostPools* host_binding = nullptr,
                         basalt::kernels::KvDiskBacking* kv_disk = nullptr, int kv_disk_layer = -1);
 /// KV streaming: the pools a reader sees (the VRAM slots) and, when streamed, make the selection's blocks resident.
@@ -408,7 +399,7 @@ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* i
 /// matters even for cells that are never attended, because `kv_gather` reads whatever the selection names.
 void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream);
 /// A prompt-time stage's QSA state: the K/V of every cell in VRAM with the identity page table, and the indexer; none
-/// of the decode state (rope tables, per-token staging).  `qsa_prompt_state_carve` lays its pointers out over `base`
+/// of the decode state (per-token staging).  `qsa_prompt_state_carve` lays its pointers out over `base`
 /// (DEVICE memory, `qsa_prompt_state_bytes` long) and writes nothing; `qsa_prompt_state_clear` zeroes it and writes the
 /// page table, on `stream`.
 uint64_t qsa_prompt_state_bytes(const ModelGeometry& g, int64_t max_cells);

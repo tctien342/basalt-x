@@ -103,7 +103,7 @@ uint64_t MtpDrafter::working_bytes(const ModelGeometry& g, int64_t k, int64_t ma
     {
         const DraftKvFormat kv_flags(stores > 0);
         qsa_set_kv_external(view);
-        n += qsa_state_bytes(g, max_cells, false, state_ring(g, max_cells, max_t, window, stores));
+        n += qsa_state_bytes(g, max_cells, state_ring(g, max_cells, max_t, window, stores));
     }
     MtpDrafter d;
     d.size_buffers(g, max_cells, window);
@@ -128,7 +128,7 @@ uint64_t MtpDrafter::host_bytes(const ModelGeometry& g, int64_t max_cells, int m
 
 uint64_t MtpDrafter::working_floor_bytes(const ModelGeometry& g, int64_t max_cells, int max_t, int64_t window, uint64_t gran,
                                         int64_t positions) {
-    return qsa_kv_floor_bytes(g, max_cells, 1, false, gran, positions, true, state_ring(g, max_cells, max_t, window, 0));
+    return qsa_kv_floor_bytes(g, max_cells, 1, gran, positions, true, state_ring(g, max_cells, max_t, window, 0));
 }
 
 bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionState& ss, int max_t, LoadPlan& plan, std::string& err,
@@ -242,13 +242,13 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     {
         const DraftKvFormat kv_flags(n_stores_ > 0);
         qsa_set_kv_external(in_place);   // the pools come from the stores' ranges (below)
-        sb = qsa_state_bytes(g, max_cells, false, ring);
+        sb = qsa_state_bytes(g, max_cells, ring);
         if (cudaMalloc(&state_arena_, sb) != cudaSuccess) {
             state_arena_ = nullptr;
             err = "mtp: the K/V state does not fit";
             return false;
         }
-        if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) {
+        if (qsa_state_init(g, max_cells, state_arena_, st_, ring) == 0) {
             if (st_.kv_mode == 0) { err = "mtp: state init failed"; return false; }
             basalt::log::warn("basalt mtp", "no pinned RAM left for the draft layer's K/V copy; keeping it in VRAM");
             cudaGetLastError();
@@ -257,13 +257,13 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
             state_arena_ = nullptr;
             st_ = QsaState{};
             ring = -1;   // fully resident
-            sb = qsa_state_bytes(g, max_cells, false, ring);
+            sb = qsa_state_bytes(g, max_cells, ring);
             if (cudaMalloc(&state_arena_, sb) != cudaSuccess) {
                 state_arena_ = nullptr;
                 err = "mtp: the K/V state does not fit";
                 return false;
             }
-            if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) {
+            if (qsa_state_init(g, max_cells, state_arena_, st_, ring) == 0) {
                 err = "mtp: state init failed";
                 return false;
             }

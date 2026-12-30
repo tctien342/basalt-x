@@ -40,7 +40,7 @@ inline uint64_t mtp_working_bytes(const core::ModelGeometry& draft, int64_t k, i
     return core::MtpDrafter::working_bytes(draft, k, want, spec, window, stores);
 }
 
-/// Page demand shared by startup sizing and --kv-pool. The first conversation owns RoPE and the
+/// Page demand shared by startup sizing and --kv-pool. The first conversation owns the
 /// main draft store. Every admitted slot has a draft store of its own, including slot 0.
 struct SessionPages {
     const Options& o;
@@ -71,7 +71,7 @@ struct SessionPages {
 };
 
 /// Price startup and one full conversation. Return the cache space all sessions can reclaim as they grow.
-/// Extra slots share the main session's scratch and RoPE and start with no pages when elastic.
+/// Extra slots share the main session's scratch and start with no pages when elastic.
 inline uint64_t size_sessions(model::CardMemory& c, const Options& o, const core::ModelGeometry& g,
                               const core::ModelGeometry* draft, int spec, int64_t want, int64_t floor, int extra,
                               int64_t lo = 0, int64_t hi = -1) {

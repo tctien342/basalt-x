@@ -19,7 +19,7 @@ int model(Context& context) {
     basalt::core::ModelGeometry g;   // the model file's metadata sets it below
     int64_t K = 10;
     // THE ROPE CONFIG RESOLVES HERE, BEFORE ANY WEIGHT MOVES - the CLI and the model file have both spoken,
-    // and `session_init` below builds the rope table from it and captures the kernels reading its constants
+    // and the graphs captured below bake the kernels' constants in
     // (rope_scaling.hpp); the only hard constraint is "set before that", and dying on a bad rope key beats
     // scanning gigabytes of shards first (precedence: basalt/model/rope_flags.hpp).
     {

@@ -21,8 +21,8 @@
 namespace basalt::kernels {
 
 /// The process's one rope configuration.  Set it ONCE at startup, after the CLI and the model file
-/// have agreed on the values and BEFORE `session_init` (which builds the rope table and captures the
-/// graphs); read it at table build time and when launching the analytic kernels.  Plain storage, no
+/// have agreed on the values and BEFORE any graph is captured;
+/// read it when launching the kernels.  Plain storage, no
 /// atomics: one writer on the startup thread, every reader after it.
 void rope_scaling_set(const RopeScaling& scaling);
 const RopeScaling& rope_scaling();

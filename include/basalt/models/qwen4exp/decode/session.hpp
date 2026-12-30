@@ -87,8 +87,8 @@ struct SessionState {
 
     // **THE LAYER-RANGE CARVE (multi-GPU).**  A split stage's session owns [layer_lo, layer_hi) and carves state only
     // for that range: `qsa_states`/`gdn_state` keep GLOBAL ordinal indexing, the arrays simply hold fewer rows, so
-    // per-layer consumers subtract `gdn_ord0`, and every model-level use of `qsa_states[0]` (the shared RoPE table,
-    // the prefill staging identity, the MTP rope borrow) reads `qsa_states[primary]`.  A range with no QSA layer
+    // per-layer consumers subtract `gdn_ord0`, and every model-level use of `qsa_states[0]` (the
+    // prefill staging identity) reads `qsa_states[primary]`.  A range with no QSA layer
     // still carves ONE primary state so those model-level uses stay valid.
     int64_t layer_lo = 0, layer_hi = 0;   ///< resolved by `session_init` (hi = n_layers for the full range)
     int64_t qsa_ord0 = 0;                 ///< global QSA ordinal of the first allocated state
@@ -143,7 +143,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
                       std::span<const basalt::kernels::KvHostPools> host_backing = {}, SharedKvPages* shared_pages = nullptr);
 /// A batch slot's session: only the state a sequence keeps (the GDN recurrences, the QSA layers' indexer tails and K/V
 /// pools, the PLE history), carved over `base` (`slot_state_bytes` long, device memory).  The scratch a window runs on is
-/// the verifier's, and the rope table is `rope_from`'s (the stage's own session).  A layer range as `session_init`.
+/// the verifier's.  A layer range as `session_init`.
 /// `own_lease`: with shared host pages, the state takes a lease even though its range starts past layer 0 (a loop session).
 /// `with_gdn` false: a pocket without GDN rows (the decision pass keeps one layer of them in scratch, never a model's worth): `gdn_alloc` 0.
 uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1, bool with_gdn = true);
@@ -152,7 +152,7 @@ uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t lay
 /// The page-locked host memory a session's or a slot's QSA states of a layer range take (qsa_state_host_bytes each).
 uint64_t session_host_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1);
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
-                         const SessionState& rope_from, int64_t layer_lo = 0, int64_t layer_hi = -1,
+                         int64_t layer_lo = 0, int64_t layer_hi = -1,
                          std::span<const basalt::kernels::KvHostPools> host_backing = {}, SharedKvPages* shared_pages = nullptr,
                          bool own_lease = false, bool with_gdn = true);
 /// The floats of one GDN layer's recurrent and conv state (a row of `SessionState::gdn_state`).
@@ -162,8 +162,8 @@ uint64_t gdn_layer_floats(const ModelGeometry& g);
 bool slot_state_remap(SessionState& s, std::string& err);
 /// Zeroes what a slot's session keeps, as `session_zero` does for a whole one.
 void slot_state_zero(SessionState& s, const ModelGeometry& g, void* stream);
-/// Before the memory `session_init` carved is freed: forgets what points into it from outside the session (the rope
-/// kernels' registered angle table), so a later session never rotates by freed memory.
+/// Before the memory `session_init` carved is freed: gives back what the session holds beside it (its ranges, its lease of
+/// the shared host pool, its page-locked buffers).
 void session_release(SessionState& s);
 
 /// The elastic KV of a session's QSA layers (qsa_set_kv_elastic).  `session_kv_cells`: the cells every layer has

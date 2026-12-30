@@ -280,7 +280,7 @@ int main() {
           "the elastic KV floor counts a whole draft state but not a resident ring");
     core::qsa_set_kv_int8(false);
     core::qsa_set_kv_fp4(true);
-    check(core::qsa_state_bytes(g, 262144, false, 8192, false) < core::qsa_state_bytes(g, 262144, false, -1, false) &&
+    check(core::qsa_state_bytes(g, 262144, 8192, false) < core::qsa_state_bytes(g, 262144, -1, false) &&
               core::MtpDrafter::host_bytes(g, 262144, 8, 8192, 0) > 0,
           "NVFP4 draft K/V allocates a smaller GPU ring without target streaming");
     core::qsa_set_kv_fp4(false);

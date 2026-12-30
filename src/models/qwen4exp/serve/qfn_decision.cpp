@@ -119,7 +119,8 @@ bool Engine::decision_init(std::string& e) {
     if (o.decision_batch <= 0 && o.embed_batch <= 0) return true;
     if (bslot_ss.empty()) { e = "decisions are read from roots saved from batch slots: this start has no slots"; return false; }
     if (cvec_summary != "0") { e = "a control vector is loaded"; return false; }
-    if (ss.qsa_states == nullptr || ss.qsa_states[ss.qsa_primary()].kv_arena != nullptr) { e = "not with the elastic KV"; return false; }
+    if (ss.qsa_states == nullptr || ss.qsa_states[ss.qsa_primary()].kv_arena != nullptr ||
+        ss.qsa_states[ss.qsa_primary()].kv_group != nullptr) { e = "not with the elastic KV"; return false; }
     auto kit = std::make_unique<DecisionKit>();
     kit->n = (int) std::max(o.decision_batch, o.embed_batch);   // (the pockets serve decisions and EMB both)
     kit->cap = (std::max(o.decision_batch > 0 ? o.decision_cap : 0, o.embed_batch > 0 ? o.embed_cap : 0) + 3) / 4 * 4;
@@ -162,7 +163,7 @@ bool Engine::decision_init(std::string& e) {
         sk.view.resize((size_t) kit->n);
         for (int i = 0; i < kit->n; ++i) {
             if (basalt::core::slot_state_init(g, kit->cap, K, sk.mem + (uint64_t) i * sk.pocket_bytes, sk.pocket[(size_t) i],
-                                              k == 0 ? ss : stages[k - 1]->ss, lo, hi, {}, nullptr, false, false) == 0 ||
+                                              lo, hi, {}, nullptr, false, false) == 0 ||
                 !decision_pocket_ok(sk.pocket[(size_t) i], e)) {
                 if (e.empty()) e = "a pocket's state did not initialize";
                 decision_release(*kit);

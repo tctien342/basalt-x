@@ -1,10 +1,9 @@
-// tests/models/qwen4exp/elastic_kv_resident_test.cpp - GPU tests for elastic idx_pooled/RoPE and lazy batch slots under --kv-resident.
+// tests/models/qwen4exp/elastic_kv_resident_test.cpp - GPU tests for elastic idx_pooled and lazy batch slots under --kv-resident.
 #include "basalt/core/vmm.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
-#include "basalt/models/qwen4exp/kernels/rope.hpp"
 #include "models/qwen4exp/load/elastic_plan.hpp"
 #include "models/qwen4exp/serve/slot_back.hpp"
 
@@ -76,17 +75,6 @@ void check_map_value(const QsaState& st, int32_t expected, const char* label) {
 
 void check_map_reset(const QsaState& st, const char* label) { check_map_value(st, -1, label); }
 
-void check_rope_prefix(const QsaState& st, int64_t n_rot, int64_t cells,
-                       const std::vector<float>& ref_cos, const std::vector<float>& ref_sin, const char* label) {
-    const size_t n = (size_t) cells * (size_t) (n_rot / 2);
-    std::vector<float> got_cos(n), got_sin(n);
-    cuda_check(cudaMemcpy(got_cos.data(), st.cos_tab, n * sizeof(float), cudaMemcpyDeviceToHost), label);
-    cuda_check(cudaMemcpy(got_sin.data(), st.sin_tab, n * sizeof(float), cudaMemcpyDeviceToHost), label);
-    const bool ok = std::memcmp(got_cos.data(), ref_cos.data(), n * sizeof(float)) == 0 &&
-                    std::memcmp(got_sin.data(), ref_sin.data(), n * sizeof(float)) == 0;
-    check(ok, label);
-}
-
 SlotBacking backing(SessionState& slot, int dev) {
     return {&slot, session_kv_cells(slot), dev};
 }
@@ -100,7 +88,7 @@ bool admit_and_remap(SessionState& slot, int64_t cells, int dev, bool* was_fresh
 void test_single_layer_grouped_reset(const char* name, const ModelGeometry& g, int64_t K, int dev) {
     // Split stage with 1 QSA layer (layer_lo=0, layer_hi=qsa_interval): idx_pooled_stride == idx_key_dim even though
     // idx_pooled lives in kv_group. Resetting at a 4,096-cell floor under a 65,536-cell resident limit must use
-    // kv_group's backed cell count (not the RoPE kv_arena's or null).
+    // kv_group's backed cell count (kv_arena is null).
     const int64_t single_hi = g.qsa_interval;
     const int64_t max_cells = 65536;
     const int64_t floor_cells = 4096;
@@ -130,13 +118,13 @@ void test_single_layer_grouped_reset(const char* name, const ModelGeometry& g, i
     session_zero(s1, g, nullptr, nullptr);
     cuda_check(cudaDeviceSynchronize(), "1-layer stage session_zero at 0");
 
-    // Lazy extra slot on the same 1-layer stage (share_rope != nullptr -> kv_arena == nullptr, idx_pooled_arena == kv_group).
+    // Lazy extra slot on the same 1-layer stage (kv_arena == nullptr, idx_pooled_arena == kv_group).
     const uint64_t slot_b = slot_state_bytes(g, max_cells, 0, single_hi);
     KvArena* lazy = new KvArena();
     check(lazy->open({slot_b}, 1, max_cells, err), "1-layer lazy slot KvArena open");
     SessionState slot;
     qsa_set_kv_lazy(true);
-    check(slot_state_init(g, max_cells, K, lazy->array(0), slot, s1, 0, single_hi) > 0, "1-layer lazy slot_state_init");
+    check(slot_state_init(g, max_cells, K, lazy->array(0), slot, 0, single_hi) > 0, "1-layer lazy slot_state_init");
     qsa_set_kv_lazy(false);
     slot.kv_extra.push_back(lazy);
     const QsaState& qs = slot.qsa_states[slot.qsa_primary()];
@@ -160,18 +148,12 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
     const ModelGeometry g = tiny_qsa_geometry();
     const int64_t K = g.n_expert_used;
     const uint64_t gran = KvArena::map_granularity();
-    // Ensure max_cells spans multiple VMM granules of idx_pooled (512 B per 4-cell block = 128 B/cell)
-    // and RoPE (cos/sin each 128 B/cell for n_rot = 64).
+    // Ensure max_cells spans multiple VMM granules of idx_pooled (512 B per 4-cell block = 128 B/cell).
     const int64_t resident = 20480;
     const int64_t floor_cells = 4096;
     const int64_t min_multi_gran = (int64_t) ((4 * gran) / 128);
     const int64_t max_cells = std::max<int64_t>(65536, ((min_multi_gran + 4095) / 4096) * 4096);
     const int64_t grown_cells = std::max<int64_t>(40000, max_cells * 3 / 4);
-
-    std::vector<float> ref_cos((size_t) max_cells * (size_t) (g.n_rot / 2));
-    std::vector<float> ref_sin((size_t) max_cells * (size_t) (g.n_rot / 2));
-    basalt::kernels::build_rope_table((int) g.n_rot, basalt::kernels::rope_scaling(), (int) max_cells,
-                                      ref_cos.data(), ref_sin.data());
 
     qsa_set_kv_int8(int8);
     qsa_set_kv_fp4(fp4);
@@ -179,7 +161,7 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
     qsa_set_kv_k8v5(k8v5);
     qsa_set_kv_resident(resident);
 
-    // Fixed state with elastic_kv=true omits idx_pooled and RoPE, while keeping the fixed resident K/V slot pool.
+    // Fixed state with elastic_kv=true omits idx_pooled, while keeping the fixed resident K/V slot pool.
     const uint64_t fixed_whole = session_bytes(g, max_cells, K, 0, g.n_layers, false);
     const uint64_t fixed_elastic = session_bytes(g, max_cells, K, 0, g.n_layers, true);
     check(fixed_elastic < fixed_whole, name);
@@ -200,7 +182,6 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
     check(session_kv_grow_bytes(ss, max_cells) + session_kv_mapped_bytes(ss) == session_kv_bytes_for(ss, max_cells),
           "solo grow counts the unmapped part of the full session");
     check(session_kv_cells(ss) >= floor_cells && session_kv_cells(ss) < max_cells, "solo starts backed near floor");
-    check_rope_prefix(q0, g.n_rot, floor_cells, ref_cos, ref_sin, "solo RoPE matches host table at floor");
 
     // Exact byte parity between runtime KvArena::bytes_for and planner session_kv_floor_bytes.
     for (int64_t c : {int64_t{0}, floor_cells, resident, grown_cells, max_cells}) {
@@ -209,11 +190,10 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
         check(got == want, "solo session_kv_floor_bytes matches session_kv_bytes_for");
     }
 
-    // Grow past resident window across multiple VMM granules: verify RoPE contents and qsa_state_zero safety.
+    // Grow past resident window across multiple VMM granules: verify qsa_state_zero safety.
     std::string err;
     check(session_kv_map(ss, grown_cells, err), "solo grow past kv_resident");
     check(session_kv_cells(ss) >= grown_cells, "solo cells grown");
-    check_rope_prefix(q0, g.n_rot, grown_cells, ref_cos, ref_sin, "solo RoPE matches host table after grow");
     session_zero(ss, g, nullptr, nullptr);
     cuda_check(cudaDeviceSynchronize(), "session_zero after grow");
     check_map_reset(q0, "solo map reset after session_zero");
@@ -238,12 +218,11 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
         check(snap_equal(snap_a, snap_b), "elastic kv_mode==1 snapshot byte-exact round-trip");
     }
 
-    // Shrink and re-grow RoPE: newly remapped upper granules must be repopulated from host contents.
+    // Shrink and re-grow.
     const uint64_t mapped_grown = session_kv_mapped_bytes(ss);
     check(session_kv_unmap(ss, floor_cells, err), "solo shrink back to floor");
     check(session_kv_mapped_bytes(ss) < mapped_grown, "solo unmap freed VRAM");
     check(session_kv_map(ss, grown_cells, err), "solo regrow after shrink");
-    check_rope_prefix(q0, g.n_rot, grown_cells, ref_cos, ref_sin, "solo RoPE repopulated after shrink+regrow");
 
     // Verify qsa_state_zero is safe when elastic idx_pooled is completely unmapped (cells() == 0).
     check(session_kv_unmap(ss, 0, err), "solo unmap to 0");
@@ -257,7 +236,7 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
     check(lazy->open({slot_b}, 1, max_cells, err), "lazy slot KvArena open");
     SessionState slot;
     qsa_set_kv_lazy(true);
-    check(slot_state_init(g, max_cells, K, lazy->array(0), slot, ss, 0, g.n_layers) > 0, "lazy slot_state_init");
+    check(slot_state_init(g, max_cells, K, lazy->array(0), slot, 0, g.n_layers) > 0, "lazy slot_state_init");
     qsa_set_kv_lazy(false);
     slot.kv_extra.push_back(lazy);
 
@@ -334,8 +313,8 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
         check(!ok && calls == 1 && rerr == "simulated sync error", "remap_fresh_sides propagates remap failure");
     }
 
-    // COW prefix sharing under kv_mode == 1: solo -> fresh lazy slot (non-RoPE layers share idx_pooled
-    // granules read-only) and extra slot -> fresh lazy slot (all QSA layers share idx_pooled).
+    // COW prefix sharing under kv_mode == 1: solo -> fresh lazy slot and extra slot -> fresh lazy slot, all QSA
+    // layers sharing their idx_pooled granules read-only.
     {
         check(session_kv_map(ss, grown_cells, err), "cow: grow solo to grown_cells");
         check(session_kv_map(slot, grown_cells, err), "cow: grow slot to grown_cells");
@@ -372,15 +351,15 @@ void test_format(const char* name, bool int8, bool fp4, bool k8v5, int dev) {
         check(lazy2->open({slot_b}, 1, max_cells, err), "cow: lazy2 KvArena open");
         SessionState slot2;
         qsa_set_kv_lazy(true);
-        check(slot_state_init(g, max_cells, K, lazy2->array(0), slot2, ss, 0, g.n_layers) > 0,
+        check(slot_state_init(g, max_cells, K, lazy2->array(0), slot2, 0, g.n_layers) > 0,
               "cow: lazy2 slot_state_init");
         qsa_set_kv_lazy(false);
         slot2.kv_extra.push_back(lazy2);
 
-        // 1) solo -> fresh lazy slot: layer 0 has 3 arrays (idx_pooled + cos/sin) vs 1, so layer 1 shares.
+        // 1) solo -> fresh lazy slot: both QSA layers have 1 array and share idx_pooled granules.
         const uint64_t sh1 = session_kv_share_prefix(slot2, ss, grown_cells, err);
-        check(err.empty() && sh1 >= gran && session_kv_has_read_only(slot2),
-              "cow: solo -> lazy shares non-RoPE idx_pooled granules");
+        check(err.empty() && sh1 >= 2 * gran && session_kv_has_read_only(slot2),
+              "cow: solo -> lazy shares all QSA layers' idx_pooled granules");
         check(session_kv_cells(slot2) == 0 && backing(slot2, dev).fresh(),
               "cow: shared lazy slot stays fresh before state arena maps");
         bool fresh1 = false;
@@ -520,7 +499,7 @@ void test_two_stage_split(int dev0, int dev1) {
         lazy[k] = new KvArena();
         check(lazy[k]->open({slot_b[k]}, 1, max_cells, err), "two-card: lazy slot KvArena open");
         qsa_set_kv_lazy(true);
-        check(slot_state_init(g, max_cells, K, lazy[k]->array(0), slot[k], stage[k], lo[k], hi[k]) > 0,
+        check(slot_state_init(g, max_cells, K, lazy[k]->array(0), slot[k], lo[k], hi[k]) > 0,
               "two-card: lazy slot_state_init");
         qsa_set_kv_lazy(false);
         slot[k].kv_extra.push_back(lazy[k]);

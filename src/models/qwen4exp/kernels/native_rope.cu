@@ -79,23 +79,7 @@ int mrope_dev() {
 }  // namespace
 void mrope_table_set(const int32_t* device_table) { mrope_tab[mrope_dev()].store(device_table, std::memory_order_relaxed); }
 const int32_t* mrope_table() { return mrope_tab[mrope_dev()].load(std::memory_order_relaxed); }
-namespace {
-// The float64 angle table of each device, set at session init (before any graph is captured)
-struct RopeReg {
-    RopeTab tab;
-    RopeScaling scaling;
-};
-RopeReg rope_tab[kMropeDevices] = {};
-}  // namespace
-void rope_table_set(const float* cos_tab, const float* sin_tab, int max_pos, const RopeScaling& scaling) {
-    rope_tab[mrope_dev()] = RopeReg{RopeTab{cos_tab, sin_tab, max_pos}, scaling};
-}
-void rope_table_release(const float* cos_tab) {
-    // every device's entry that points at it (the caller may free it from another current device)
-    for (RopeReg& r : rope_tab)
-        if (cos_tab != nullptr && r.tab.cos == cos_tab) r = RopeReg{};
-}
-// the kernels compute the angles (the stored table is not read)
+// the kernels compute the angles: there is no table
 RopeTab rope_table_for(const RopeScaling&) { return {}; }
 void native_rope_apply(const float* x, float* out, int rows, int head_dim,
                        int n_rot, const RopeProfiles& scaling, const int* positions, void* stream) {

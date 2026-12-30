@@ -16,15 +16,15 @@ namespace basalt::models::qwen4exp::engine_local {
 
 model::SplitKv add_split_sessions(model::SplitSpec& spec, const model::GpuCards& cards, const core::ModelGeometry& g,
                                   int64_t k, int64_t want, int64_t floor) {
-    // The full context selects the resident window. Only the index and RoPE start at the floor.
+    // The full context selects the resident window. Only the index starts at the floor.
     const bool streamed = floor > 0 && core::qsa_state_host_bytes(g, want) > 0;
     const int64_t cells = streamed || !floor ? want : floor;
     const uint64_t empty = core::session_bytes(g, cells, k, 0, 0, streamed);
     uint64_t fixed = empty, qsa = 0;
     if (streamed) {
         const uint64_t gran = core::KvArena::map_granularity();
-        // Even an empty range includes one QSA state. Move it into the per-layer charge, leaving RoPE shared.
-        qsa = core::qsa_state_bytes(g, want, false, 0, true) + core::qsa_kv_floor_bytes(g, want, 1, false, gran, floor);
+        // Even an empty range includes one QSA state. Move it into the per-layer charge.
+        qsa = core::qsa_state_bytes(g, want, 0, true) + core::qsa_kv_floor_bytes(g, want, 1, gran, floor);
         fixed += core::session_kv_floor_bytes(g, want, 0, 0, true, gran, floor);
         fixed -= qsa;
     }

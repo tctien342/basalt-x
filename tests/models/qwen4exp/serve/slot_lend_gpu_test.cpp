@@ -56,7 +56,7 @@ std::vector<Region> regions_of(const ModelGeometry& g, const SessionState& u, co
 // --exp slot_sparse=1 (load/sessions.cpp): the same slot with its pooled keys in the session's group range (QsaKvGroup), every layer's
 // rows interleaved; the state's range leaves them out, the conversation maps them by cells (session_kv_map), and they shelve and come
 // back bitwise through the stride as before.  qsa_state_zero clears only what is mapped.
-int sparse_cycles(const ModelGeometry& g, const SessionState& rope) {
+int sparse_cycles(const ModelGeometry& g) {
     constexpr int64_t kCells = 32768;
     const uint64_t full = slot_state_bytes(g, kCells, 0, -1);
     qsa_set_kv_slot_pooled(true);
@@ -71,7 +71,7 @@ int sparse_cycles(const ModelGeometry& g, const SessionState& rope) {
     SessionState u;
     qsa_set_kv_lazy(true);
     qsa_set_kv_slot_pooled(true);
-    const uint64_t used = slot_state_init(g, kCells, 10, lazy.array(0), u, rope, 0, -1);
+    const uint64_t used = slot_state_init(g, kCells, 10, lazy.array(0), u, 0, -1);
     qsa_set_kv_slot_pooled(false);
     qsa_set_kv_lazy(false);
     if (used == 0 || used > bytes) return fail("sparse: slot_state_init");
@@ -171,14 +171,6 @@ int main() {
     qsa_set_kv_int8(true);
     qsa_set_kv_resident(20480);
     qsa_set_kv_elastic(0);
-    // the rope tables are the stage's own session's: a borrowed pair of the right size stands for them
-    SessionState rope;
-    rope.qsa_states = new QsaState[(size_t) g.n_qsa_layers()]();
-    float* tabs = nullptr;
-    if (cudaMalloc((void**) &tabs, 2 * 4096) != cudaSuccess) return fail("rope stand-in");
-    rope.qsa_states[0].cos_tab = tabs;
-    rope.qsa_states[0].sin_tab = tabs + 1024;
-
     const uint64_t bytes = slot_state_bytes(g, kCells, 0, -1);
     KvArena lazy;
     std::string err;
@@ -186,7 +178,7 @@ int main() {
     if (!lazy.map(1, err)) return fail("map for the init", err);   // (the streamed maps initialize in place)
     SessionState u;
     qsa_set_kv_lazy(true);
-    if (slot_state_init(g, kCells, 10, lazy.array(0), u, rope, 0, -1) == 0) return fail("slot_state_init");
+    if (slot_state_init(g, kCells, 10, lazy.array(0), u, 0, -1) == 0) return fail("slot_state_init");
     qsa_set_kv_lazy(false);
     u.kv_extra.push_back(&lazy);
     if (session_kv_cells(u) != lazy.cells() || lazy.cells() != kCells) return fail("the range is backed after the init");
@@ -288,6 +280,6 @@ int main() {
     }
     vmm::release_range(cache_va, cache_bytes);
     std::puts("slot_lend_gpu_test: 20 cycles ok");
-    if (sparse_cycles(g, rope) != 0) return 1;
+    if (sparse_cycles(g) != 0) return 1;
     return 0;
 }

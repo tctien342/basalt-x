@@ -706,7 +706,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                 SlotSession u(new basalt::core::SessionState(), SlotDelete{true, dev, nullptr});
                 basalt::core::qsa_set_kv_lazy(lazy != nullptr);
                 if ((lazy == nullptr && cudaMalloc(&buf, bytes) != cudaSuccess) ||
-                    basalt::core::slot_state_init(g, slot_cap[(size_t) b], K, buf, *u, stage_ss, lo, hi, host_backing, shared_pages) == 0) {
+                    basalt::core::slot_state_init(g, slot_cap[(size_t) b], K, buf, *u, lo, hi, host_backing, shared_pages) == 0) {
                     cudaGetLastError();
                     basalt::core::qsa_set_kv_lazy(false);
                     if (lazy == nullptr && buf != nullptr) cudaFree(buf);
@@ -846,7 +846,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                 }
                 basalt::core::qsa_set_kv_lazy(lazy != nullptr);
                 if ((lazy == nullptr && cudaMalloc(&buf, bytes) != cudaSuccess) ||
-                    basalt::core::slot_state_init(g, cap, K, buf, *u, k == 0 ? ss : stages[k - 1]->ss, lo, hi, host_backing,
+                    basalt::core::slot_state_init(g, cap, K, buf, *u, lo, hi, host_backing,
                                                   shared_pages, k == 0) == 0) {
                     cudaGetLastError();
                     basalt::core::qsa_set_kv_lazy(false);
