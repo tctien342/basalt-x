@@ -336,7 +336,7 @@ def _schemas() -> dict:
                                                        "reasoning_wrap_up": _WRAP_UP}}}},
         "Model": {"type": "object", "properties": {
             "id": {"type": "string"}, "object": {"const": "model"}, "created": {"type": "integer"},
-            "owned_by": {"type": "string"}, "context_length": {"type": "integer"},
+            "owned_by": {"type": "string"}, "context_length": {"type": "integer", "description": "how long a conversation with this alias may get; `meta.n_ctx` is what one request may hold, prompt and answer"},
             "parent": {"type": "string", "description": "an adapter entry: the id of the model whose engine it runs on"},
             "reasoning": {"type": "object", "properties": {
                 "supported_efforts": {"type": "array", "items": {"type": "string"}},

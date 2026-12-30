@@ -193,9 +193,7 @@ class RawRoutes:
         self._open_live("cmpl-" + uuid.uuid4().hex[:24], req)
         self._take_turn(bool(req.get("stream")), prompt=prompt)
         self.svc.load()
-        ctx = self.svc.engine.max_context
-        if ctx <= 0:
-            ctx = getattr(self.svc.engine, "known_ctx", 0)
+        ctx = self.svc.request_context()
         unset = max_new <= 0
         if unset:
             max_new = max(0, ctx - CTX_SLACK) if ctx else 4096
@@ -388,9 +386,7 @@ class RawRoutes:
         self._open_live("kcpp-" + uuid.uuid4().hex[:24], req)
         self._take_turn(kobold_stream, prompt=prompt)
         self.svc.load()
-        ctx = self.svc.engine.max_context
-        if ctx <= 0:
-            ctx = getattr(self.svc.engine, "known_ctx", 0)
+        ctx = self.svc.request_context()
         unset = max_new <= 0
         if unset:
             max_new = max(0, ctx - CTX_SLACK) if ctx else 4096

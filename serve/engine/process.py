@@ -13,7 +13,8 @@ Protocol (one line each):
     GEN-family command or `PMATCH <handle> loop=1` (after any `lora=`) selects the looped run and its own conversations.
     An engine started with `--exp rope_context_profiles=1` reports `INFO rope_context_profiles=1 rope_ctx=C0,C1` (the cells of
     RoPE profile 0 and 1); `rope_profile=1` on a GEN-family command or `PMATCH` selects profile 1 (the run's YaRN scaling), its own
-    conversations and its own context cap; absent is profile 0.
+    conversations and its own context cap; absent is profile 0. With `rope_context_profiles=2` there are three (`rope_ctx=C0,C1,C2`):
+    the model's own RoPE, YaRN x2 and YaRN x4.
     `INFO decision_batch=N`: the engine answers `BGEN` lines of decisions (`lpids`, one token) that are in its input together in one
     slotless pass (up to N; numbers from `--max-running` to 63 name no slot, only the pass answers them, else `ERR BGEN: no
     slotless answer ...`): the bridge then writes those lines without waiting for the block before them (`_generate_pipelined`).
@@ -124,6 +125,7 @@ from serve.engine.process_control import slot_progress  # noqa: F401
 from serve.engine.process_control import EngineControl
 from serve.engine.process_control import WakeEvent, _WAKE, _attach_wake  # noqa: F401
 from serve.engine.process_slots import EngineSlots
+from serve import context_size
 from serve.engine.process_batch import EngineBatch
 from serve.engine.process_prefix import EnginePrefixes
 from serve.engine.process_progress import EngineProgress
@@ -246,7 +248,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.model_path = flag_value(args, "--model") or ""
         self._ucen_artifact = flag_value(args, "--ucen-artifact")
         exps = [a for a in args if isinstance(a, str) and a.startswith("rope_context_profiles=")]
-        self.rope_given = bool(exps) and exps[-1] == "rope_context_profiles=1"      # started with the RoPE context profiles
+        self.rope_given = {"1": 1, "2": 2}.get(exps[-1].partition("=")[2], 0) if exps else 0      # the stretched RoPE profiles it is started with
         self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
         self.log_path = log
 
@@ -719,18 +721,14 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         return loop_info(getattr(self, "info", None) or {})
 
     @property
-    def rope_profiles(self) -> bool:
-        """The engine runs RoPE context profiles (INFO `rope_context_profiles=1`)."""
-        return (getattr(self, "info", None) or {}).get("rope_context_profiles") == 1
+    def rope_profiles(self) -> int:
+        """How many stretched RoPE profiles the engine runs (INFO `rope_context_profiles=`): the highest `rope_profile` of a request."""
+        return len(context_size.cells(self)) - 1
 
-    def context_for(self, rope: bool = False) -> int:
+    def context_for(self, rope: int = 0) -> int:
         """The cells a request of RoPE profile `rope` may reach: the engine's context, capped by its profile's INFO `rope_ctx`."""
-        ctx = self.max_context
-        if ctx > 0 and self.rope_profiles:
-            cells = str((self.info or {}).get("rope_ctx") or "").split(",")
-            if len(cells) == 2 and cells[rope].isdigit() and int(cells[rope]) > 0:
-                ctx = min(ctx, int(cells[rope]))
-        return ctx
+        cells = context_size.cells(self)
+        return min(self.max_context, cells[rope] if rope < len(cells) else self.max_context)
 
     def lora_runnable(self) -> int:
         """The `lora=` mask bits this engine applies: its --lora adapters in order, those INFO `lora=` marks `:r`."""

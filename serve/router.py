@@ -259,7 +259,7 @@ class Router(RouterQueue, RouterStatus):
                 continue
             for v in svc.variants().values():
                 if v.name != svc.model and not v.hidden and v.refused is None:
-                    rows.append({**by_name[svc.model], "id": v.name, "adapters": list(v.adapters), "reasoning": svc.reasoning_entry(v.name),
+                    rows.append({**by_name[svc.model], "id": v.name, **svc.context_entry(v), "adapters": list(v.adapters), "reasoning": svc.reasoning_entry(v.name),
                                  **({"loop": v.loop} if v.loop else {})})
         return rows
 

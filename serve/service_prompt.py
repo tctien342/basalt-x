@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
-from serve.engine.errors import EngineStarting, ModelBusy
+from serve.engine.errors import ModelBusy
 from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_jobs, tool_prompt, uploads, workspace
 from serve import skills as skills_mod
 from serve.frontend import (AFTER, EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
@@ -1098,6 +1098,7 @@ class ServicePrompt:
                     result = (longer, result[1], self._room_after(longer, result[2]))
             if template is not None and result[1]:
                 self._lead(result[0], prepared, template, sent, mode.choice)
+            result = (*result[:2], self.limited(result[0], result[2]))
             self.request_ctx.prepared = prepared
             return result
         except BaseException:
@@ -1116,13 +1117,7 @@ class ServicePrompt:
         answer cap with the engine (clip: cut to the room the context leaves)."""
         text, plain, cuts = self.render_text(messages, tools, kwargs)
         tail = self.dialect.nothink_lead + force if force and kwargs.get("enable_thinking", True) is False else ""
-        ctx = self.request_context()
-        if ctx <= 0:
-            if getattr(self.engine, "starting", False):
-                raise EngineStarting("the engine is starting (a minute or two); try again shortly")
-            ctx = getattr(self.engine, "known_ctx", 0)
-            if ctx <= 0:
-                raise EngineStarting("the engine is starting (a minute or two); try again shortly")
+        ctx = self.prompt_context()
         unset = max_new is None or max_new <= 0
         if unset:
             max_new = ctx - CTX_SLACK
@@ -1263,14 +1258,7 @@ class ServicePrompt:
 
     def _fit(self, ids, kwargs, max_new, force=None):
         """(ids, thinking, max_new) with the answer cap settled against the context."""
-        ctx = self.request_context()
-        if ctx <= 0:
-            if getattr(self.engine, "starting", False):   # starting, not an oversized prompt
-                raise EngineStarting("the engine is starting (a minute or two); try again shortly")
-            # a failed restart leaves max_context 0: use the last known context so run() can restart the engine
-            ctx = getattr(self.engine, "known_ctx", 0)
-            if ctx <= 0:
-                raise EngineStarting("the engine is starting (a minute or two); try again shortly")
+        ctx = self.prompt_context()
         room = ctx - CTX_SLACK - len(ids)
         if max_new is None or max_new <= 0 or (self.fit_max_tokens and room < 1):
             if room < 1:

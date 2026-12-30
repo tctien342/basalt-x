@@ -126,7 +126,7 @@ A request's `model` is the alias or the file's name on every API. Any other name
 models are configured. With one model configured, or one chosen, any name that is not another configured model's is answered by that model, and the
 reply names it; a request may also leave `model` out or send it as null where the API allows that.
 `/v1/models` shows `loaded`, `loading`, `unloaded` or `failed`. A checked model's row also names its context as `context_length`
-(beside `meta.n_ctx`) and the reasoning effort tiers its template takes as `reasoning.supported_efforts`, the two fields following
+(beside `meta.n_ctx`; an alias's own by its `defaults.context`) and the reasoning effort tiers its template takes as `reasoning.supported_efforts`, the two fields following
 OpenRouter's /models shape: the tiers run highest first and `none` (thinking off) last, so a client already parsing OpenRouter's
 listing reads the row as is. The tiers are read from the model's own template: client tiers it renders the same are one level,
 named by the dialect's own tier name where it is a client tier (a Qwen4 row lists `xhigh`, `high`, `low`, `none`, a Muse

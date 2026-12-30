@@ -5,6 +5,7 @@ import json
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -223,6 +224,18 @@ class Ahead(unittest.TestCase):
             self.assertEqual(self.quiet(), 1)
         self.engine.proc = object()
         self.assertEqual(self.quiet(), 1)
+        self.assertEqual(self.quiet(), 0)
+
+    def test_read_again_for_another_rope_and_not_for_an_alias_the_engine_cannot_run(self):
+        prompt(self.svc, [USER])
+        self.assertEqual(self.quiet(), 1)
+        own = {"context": {"size": 524288, "rope": 2}}
+        self.svc.variants = lambda: {"sailor": replace(alias("sailor"), rope=1, defaults=tuple(own.items()))}
+        with mock.patch.object(self.engine, "generate", lambda *a, rope, _run=self.engine.generate, **k: _run(*a, **k)):       # the mock engine has no profiles
+            self.assertEqual(self.quiet(), 1)
+            self.assertEqual(self.quiet(), 0)
+        self.svc.variants = lambda: {"sailor": replace(alias("sailor"), refused="defaults.context: too large")}
+        self.warm.cleared()
         self.assertEqual(self.quiet(), 0)
 
     def test_several_changes_are_one(self):

@@ -79,7 +79,7 @@ class ServiceThink:
         if capped or soft is None:
             return True
         _, live_room, _ = pass_effective(self.engine, pass_last0, cap, max_new, n, seg_len,
-                                         rest_of_ctx=rest_of_ctx, live=True)
+                                         rest_of_ctx=rest_of_ctx, live=True, ctx=self.request_context())
         if live_room - self.wrap_up_cost() < 2 * WRAP_SOFT_MAX:
             return True
         soft.set()
@@ -92,7 +92,7 @@ class ServiceThink:
         (max_new, cap, budget, budget_ready)."""
         # the engine checked this pass's cap, which a thinking budget may have lowered:
         # the whole cap must fit before a token goes out, as an id prompt's does
-        ctx = self.request_context() or getattr(self.engine, "known_ctx", 0)
+        ctx = self.request_context()
         if not ids.clip and ctx > 0 and ids.n + CTX_SLACK + max_new > ctx:
             raise overflow_error(ids.n, max_new, ctx)
         if ids.max_new and ids.max_new < cap:
@@ -104,7 +104,7 @@ class ServiceThink:
         # unclipped and max_new stayed at ctx - CTX_SLACK; lower it to the actual room left
         # after ids.n so a wrap-up continuation pass does not overflow the context (#595).
         if ids.clip:
-            ctx_now = self.request_context() or getattr(self.engine, "known_ctx", 0)
+            ctx_now = self.request_context()
             room = ctx_now - CTX_SLACK - ids.n
             if room >= 1:
                 max_new = min(max_new, n_pass0 + room)
@@ -114,7 +114,7 @@ class ServiceThink:
         """The reply's limit once the server put text of its own (tool results, a retry's note) into the context. The
         limit counts only what the model writes: it is cut only where the `held` tokens of the next prompt and what
         is still allowed after `n` written ones would pass the context."""
-        ctx = self.request_context() or getattr(self.engine, "known_ctx", 0)
+        ctx = self.request_context()
         return min(max_new, n + ctx - CTX_SLACK - held) if ctx > 0 else max_new
 
     def _continuation(self, *, ended_thinking, wrap, resumed, quoted, force, room_left, parser, tail, n, thought,

@@ -18,7 +18,7 @@ def profile_words(ucen, lora, lweights, packs, loop, rope) -> str:
     """The key words of a request's conversation profile: what a slot must have in common with it to serve it."""
     from serve.engine.lora import lweights_word, packs_word
     return (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + lweights_word(lweights) + packs_word(packs) \
-        + (" loop=1" if loop else "") + (" rope_profile=1" if rope else "")
+        + (" loop=1" if loop else "") + (f" rope_profile={int(rope)}" if rope else "")
 
 
 def match_words(sampling, words: str) -> str:
@@ -76,7 +76,7 @@ class EngineBatch:
         return tl.stats
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                         pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False, background=None):
+                         pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=0, background=None):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
         when left alone. Prompt reads and admissions take the control lines one at a time; a long read may give way
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
@@ -102,7 +102,7 @@ class EngineBatch:
                 yield None
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
                      **({"lweights": tuple(lweights)} if lweights else {}), **({"packs": packs} if packs else {}),
-                     **({"loop": True} if loop else {}), **({"rope": True} if rope else {})}
+                     **({"loop": True} if loop else {}), **({"rope": rope} if rope else {})}
             if background is not None:
                 extra["background"] = background
                 self.backgrounds.append(background)
@@ -218,7 +218,7 @@ class EngineBatch:
             self._release_control(pipe=True)
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
-                          pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False, background=None):
+                          pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=0, background=None):
         adapter = profile_words(ucen, lora, lweights, packs, loop, rope)
         keys = self.sampling_keys(sampling or {}) + adapter
         adapter = match_words(sampling, adapter)
@@ -228,7 +228,7 @@ class EngineBatch:
         if session is not None and (self.ucen_artifact or kv or loop or lweights or packs or (sampling or {}).get("_experts")):
             session = (ucen, kv, loop, *([tuple(lweights)] if lweights else []), *([packs] if packs else []), *([sampling["_experts"]] if (sampling or {}).get("_experts") else []), *(["reads all"] if reads_all(sampling) else []), session)
         if session is not None and rope:
-            session = ("rope", session)          # profile 1's conversations are its own (the engine keys them the same way)
+            session = ("rope", int(rope), session)          # a stretched profile's conversations are its own (the engine keys them the same way)
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
         out: list[int] = []

@@ -149,6 +149,16 @@ class PromptText:
         ids = self.ids()
         return ids, self.settle(len(ids), max_new, ctx)
 
+    def limit(self, max_new: int, ctx: int) -> int:
+        """The answer cap in a context of `ctx` tokens that is smaller than the engine's, which settles a text prompt against its own
+        alone. The tokens are counted here unless the text's bytes, never fewer, already fit; the engine's count stays the one that is shown."""
+        if len(self.text.encode("utf-8")) + max_new + CTX_SLACK <= ctx:
+            return max_new
+        counted = self.n
+        max_new = self.settle(len(self.ids()), max_new, ctx)
+        self.n = counted
+        return max_new
+
     def explain(self, err: str) -> str:
         """The engine's ERR text in the server's words, as the id path would have raised it: a coded context error
         (the engine's own fields) becomes the API's message, any other error is shown as the engine worded it."""

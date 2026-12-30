@@ -43,7 +43,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from serve import expert_modes, thinking_templates
+from serve import context_size, expert_modes, thinking_templates
 from serve.note_spaces import space_name
 from serve.engine.last_answer import LastAnswer
 from serve.engine.lora import NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, parse_plan, quant_error
@@ -725,13 +725,14 @@ class LoraLibrary(Edits, Trained):
         weights = dict(al.get("weights") or {})
         effective = {i: weights.get(i, default_strength(reg["adapters"][i])) for i in ads
                      if reg["adapters"].get(i, {}).get("kind") == "lora"}
+        refused = context_size.refusal((al.get("defaults") or {}).get("context"), context_size.cells(self.engine))
         return {"name": name, "adapters": ads, "weights": weights, "effective": effective, "display": al.get("display") or "",
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
                 "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
                 "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "knowledge": list(al.get("knowledge") or []), "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
                 "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
-                "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served, "protected": alias_protection(reg, name)}
+                "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served and not refused, **({"refused": f"defaults.{refused}"} if refused else {}), "protected": alias_protection(reg, name)}
 
     def _tool_defaults(self) -> dict[str, bool]:
         return self.system_tools.defaults() if self.system_tools is not None else {}
@@ -754,7 +755,7 @@ class LoraLibrary(Edits, Trained):
         rows = [self._alias_row(reg, name, plan) for name in reg["aliases"]]
         _, arena = self.shown()
         info = getattr(self.engine, "info", None) or {}
-        return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, **({"modes": True} if info.get("modes") else {}),
+        return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, "context_choices": context_size.choices(context_size.cells(self.engine)), **({"modes": True} if info.get("modes") else {}),
                 **({"missed_q2": True} if info.get("missed_q2") else {}), **({"thinking_switch": True} if self.thinking_switch() else {}),
                 "expert_modes": expert_modes.LIBRARY.rows() if expert_modes.LIBRARY is not None else []}
 
@@ -1091,6 +1092,8 @@ class LoraLibrary(Edits, Trained):
         except AdapterError as e:
             errors.append(str(e).removeprefix("aliases.alias."))
             defaults = {}
+        if refused := context_size.refusal(defaults.get("context"), context_size.cells(self.engine)):
+            errors.append(f"defaults.{refused}")
         if (mode := defaults.get("expert_mode")) not in (None, ((current or {}).get("defaults") or {}).get("expert_mode")) and not expert_modes.known(mode):
             errors.append(f"defaults.expert_mode: no list {mode!r} on this server")
         if (lead := defaults.get("thinking_template")) != ((current or {}).get("defaults") or {}).get("thinking_template") and (gone := thinking_templates.unknown(lead)):

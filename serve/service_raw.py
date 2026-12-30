@@ -102,13 +102,14 @@ class ServiceRaw:
                         self.waiting.pop(id(wait_key), None)
                     with (self.fifo if par else contextlib.nullcontext()):
                         self.ensure_loaded()
+                    max_new = self.limited(ids, max_new)
                     sampling = self.missed_q2(sampling, asked)
                     adapter = turn.enter_context(self.adapter_seats(sampling))    # seated until the request ends
                     with self.status_lock:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
                                   started=time.time(), first_token=None, tool=None, tail="", max_tokens=max_new,
                                   slot=None, reused=None, thread=threading.get_ident(), api="completions",
-                                  model=self.request_model, reasoning_effort=None, vision_route=None, vision_encode_ms=None)
+                                  model=self.request_model, n_ctx=self.request_context(), reasoning_effort=None, vision_route=None, vision_encode_ms=None)
                         if par:
                             self.live_reqs[id(st)] = (st, rate)
                             self.status.update(st)
