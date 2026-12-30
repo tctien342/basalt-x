@@ -5,6 +5,7 @@ import { api, ApiError } from "@/api/client"
 import { url } from "@/api/endpoints"
 import { changed, openPage } from "@/features/script/open"
 import { getChat, setChat, type ChatV1 } from "@/lib/storage"
+import { looksOf } from "@/lib/avatar"
 import { paced } from "@/lib/paced"
 import { toast } from "@/components/ui/toast"
 import { chatStatus, type Phase, type Status } from "./status"
@@ -61,7 +62,9 @@ export type Message = { role: "user" | "assistant" | "tool"; content: string; re
 export type Guarded = { did: LoopGuarded; text: number }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; guard?: Guarded[]; tool?: ToolCall; nth?: number; of?: number }
-export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean }
+export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string }
+/** The avatars of the model list: the served model, its aliases, then any other models, as on the Models page (`inListOrder`). */
+export const modelLooks = (models: readonly Model[]) => looksOf([...models.slice(0, 1), ...models.slice(1).filter((m) => m.alias), ...models.slice(1).filter((m) => !m.alias)].map((m) => ({ name: m.id, avatar: m.avatar })))
 /** What the composer offers for a model. Without modes of its own `max` is there too, which the model's list does not name: it is the server's. */
 export const effortsOf = (m: Model | undefined, now: string): string[] => EFFORTS.filter((e) => (m?.own ? m.efforts?.includes(e) : e !== "auto" && (!m?.efforts?.length || m.efforts.includes(e) || e === "max" || e === now)))
 /** The effort a question goes out with: the chosen one, or the alias's default when it does not have that. */
@@ -232,7 +235,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
       const rows = (r.data ?? r.models ?? []).filter((m) => typeof m?.id === "string")
       if (!rows.length) return
       listed = true
-      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS }))
+      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar }))
       // the first row is the served model's own alias: used when none is chosen or this one is gone
       const kept = models.some((m) => m.id === state.model)
       set({ models, model: kept ? state.model : models[0].id })

@@ -42,6 +42,9 @@ class Lib:
     def alias_meta(self, name):
         return {"instructions": self.text if name == "sailor" else "", "skills": []}
 
+    def avatars(self):
+        return {}
+
 
 def service(notes=None):
     tok, dialect = Tok(), Qwen()

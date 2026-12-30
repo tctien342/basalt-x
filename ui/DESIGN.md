@@ -18,6 +18,7 @@ the kit. Look at both before writing a page.
 - The expert matrix (Engine page) has its own `--matrix-*` tokens and takes `gpu0` and `ram`: four places that must stay apart
   in squares of 3 px, also to colour-blind eyes. Its legend says each place in words.
 - Time on the Profile view: a lane has the colour of its place, the SSD `fg-2`. Work is a full bar, waiting is striped in `fg-3` and has no hue, idle is empty.
+- An alias's avatar has one of twelve colours of its own (`lib/avatar.ts`, the same on both themes, in hex because the package wants it). They tell aliases apart and mean nothing else; nothing else has them.
 - Only these tokens exist; no raw hex, no `dark:` variants. Both themes come from `index.css`. Check both.
 
 ## Type
@@ -78,11 +79,11 @@ the kit. Look at both before writing a page.
   a `label`. Touch targets are at least 28 px high, 36 px for main controls.
 - State that someone would want to link or come back to is in the route.
 - Motion tells what happened or what goes on, and comes from the kit (`src/components/motion`, see its README): a panel comes in, rows change
-  place, a number rolls, a frame lights up when its data change. Nothing moves only to look busy; reduced motion and hidden tabs stand still.
+  place, a number rolls, a frame lights up when its data change. Nothing moves only to look busy; reduced motion and hidden tabs stand still. The one exception is the avatar on the chat's model button: it looks at the pointer, and three dots hop while a reply runs. Every other avatar is a still.
 
 ## Code
 - `src/app` shell, routes, engine stream. `src/lib` pure helpers. `src/api` typed client. `src/features/<page>` one folder a page.
 - Live engine data comes from `useEngine()`. Other feeds use `usePoll`; no component makes its own interval. What an answer leaves unchanged stays the same object (`lib/same.ts`), so a row in `memo` is drawn again only when its own data changed; an answer that says nothing new draws nothing, but for a beat every 10 s for words like "3 min ago".
 - Logic that can be tested without React lives in its own `.ts` with tests beside it. Test behaviour that could break; not markup.
-- No new dependency, no state library, no wrapper for one use. The exceptions, loaded when needed: mermaid, lowlight and highlight.js for what a reply shows in the chat (owner, 2026-12-28), and CodeMirror for the files of a skill (`features/script/CodeEditor.tsx`; the owner asked for colours and completion, 2026-12-29).
+- No new dependency, no state library, no wrapper for one use. The exceptions, loaded when needed: mermaid, lowlight and highlight.js for what a reply shows in the chat (owner, 2026-12-28), and CodeMirror for the files of a skill (`features/script/CodeEditor.tsx`; the owner asked for colours and completion, 2026-12-29), and open-bot-avatar for the avatars of the aliases, its flat material only (owner, 2026-12-30).
 - The build is flat files under `/web/` with hash routes, because the bridge serves only that (`serve/handler.py`).

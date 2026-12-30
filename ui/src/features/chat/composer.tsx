@@ -4,15 +4,17 @@ import { cn } from "cn"
 import { Command } from "cmdk"
 import { Popover } from "radix-ui"
 
+import { Avatar } from "@/components/avatar"
 import { Button } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
 import { Segmented } from "@/components/ui/segmented"
+import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
 import { Tip } from "@/components/ui/tooltip"
 import { Attach, Files } from "./files"
 import { PERMITS, PERMIT_WORDS } from "./permit"
-import { effortFor, effortsOf, MODE_ABOUT, MODES } from "./store"
+import { effortFor, effortsOf, MODE_ABOUT, MODES, modelLooks } from "./store"
 import { KEYS, SENDS, Stacks } from "./stacks"
 import { SEND_MODES, type Mode, type Waiting } from "./steer"
 import { chat, useChat } from "./threads"
@@ -142,7 +144,7 @@ function Pop({ trigger, children, className, open, onOpenChange }: { trigger: Re
 
 /** The model list, searchable; aliases go by their short name. */
 function ModelPicker() {
-  const model = useChat((s) => s.model), models = useChat((s) => s.models)
+  const model = useChat((s) => s.model), models = useChat((s) => s.models), busy = useChat((s) => s.busy), looks = modelLooks(models)
   const [open, setOpen] = useState(false)
   useEffect(() => { void chat().loadModels() }, [])
   // the family's base: named "-base", or the model the others' names extend
@@ -150,7 +152,7 @@ function ModelPicker() {
   const name = model ? aliasName(model, base) : "Engine's model"
   return (
     <Pop open={open} onOpenChange={(o) => { setOpen(o); if (o) void chat().loadModels() }} className="w-72"
-      trigger={<Button size="sm" variant="ghost" aria-label={`Model: ${name}`} className="min-w-0 shrink"><span className="truncate">{name}</span><IconChevronDown /></Button>}>
+      trigger={<Button size="sm" variant="ghost" aria-label={`Model: ${name}`} className="min-w-0 shrink pl-1.5"><Avatar look={lookOf(looks, model)} size={22} live busy={busy} /><span className="truncate">{name}</span><IconChevronDown className="max-sm:hidden" /></Button>}>
       <Command label="Choose a model">
         <Command.Input autoFocus placeholder="Search models" className="h-10 w-full border-b border-line bg-transparent px-3 text-base outline-none placeholder:text-fg-3" />
         <Command.List className="max-h-64 overflow-y-auto p-1">
@@ -158,6 +160,7 @@ function ModelPicker() {
           {models.map((m) => (
             <Command.Item key={m.id} value={m.id} keywords={[aliasName(m.id, base)]} onSelect={() => { chat().setModel(m.id); setOpen(false) }}
               className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1 text-base data-[selected=true]:bg-raised">
+              <Avatar look={lookOf(looks, m.id)} size={24} />
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{aliasName(m.id, base)}</span>
               {m.id === model ? <><IconCheck aria-hidden="true" className="size-4" /><span className="sr-only">Selected</span></> : null}
             </Command.Item>

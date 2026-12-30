@@ -52,6 +52,9 @@ class Lib:
     def alias_meta(self, name):
         return self.metas.get(name, {})
 
+    def avatars(self):
+        return {}
+
 
 class Base(unittest.TestCase):
     def setUp(self):

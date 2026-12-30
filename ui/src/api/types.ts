@@ -226,6 +226,8 @@ export interface ModelEntry {
   /** Adapters an alias carries (the header's LoRA chips read these); absent on a plain alias. */
   adapters?: string[] | null
   looped?: boolean | null
+  /** The avatar that was picked for an alias (`lib/avatar.ts`); absent when it follows from the name. */
+  avatar?: string
   [key: string]: unknown
 }
 

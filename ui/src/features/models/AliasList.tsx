@@ -4,22 +4,24 @@ import { IconStack2 } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { useEngine } from "@/app/engine"
+import { Avatar } from "@/components/avatar"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
 import { Empty, Panel } from "@/components/ui/panel"
+import { lookOf, type Look } from "@/lib/avatar"
 import { ago, fixed } from "@/lib/format"
 import { slotColor } from "@/lib/slots"
 import { useNow } from "@/lib/useNow"
 import { CopyButton } from "./bits"
 import { ownContext } from "./context"
-import { groupAliases, matches, ownDisplay, shownWeight, splitName, weightText, type AliasRow, type AliasesData } from "./domain"
+import { aliasLooks, groupAliases, matches, ownDisplay, shownWeight, splitName, weightText, type AliasRow, type AliasesData } from "./domain"
 import { Mix } from "./Mix"
 import { layersOf, usageOf, type Use } from "./use"
 
 export function AliasList({ data }: { data: AliasesData }) {
   const { frame } = useEngine(), [query, setQuery] = useState(""), [showOff, setShowOff] = useState(false)
-  const found = data.aliases.filter((a) => matches(a, query)), { groups, off } = groupAliases(found)
+  const found = data.aliases.filter((a) => matches(a, query)), { groups, off } = groupAliases(found), looks = aliasLooks(data)
   const offShown = showOff || query.trim() !== ""
   const sections = [...groups, ...(off.length && offShown ? [{ title: "Not served", rows: off }] : [])]
   return (
@@ -34,7 +36,7 @@ export function AliasList({ data }: { data: AliasesData }) {
       ) : (
         <>
           <ul className="grid gap-4 md:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
-            {sections.flatMap((g) => g.rows.map((a) => <Plate key={a.name} a={a} data={data} kind={g.title === "Mixes" || g.title === "Not served" ? "" : g.title} use={usageOf(a.name, frame?.slots, frame?.requests)} />))}
+            {sections.flatMap((g) => g.rows.map((a) => <Plate key={a.name} a={a} data={data} look={lookOf(looks, a.name)} kind={g.title === "Mixes" || g.title === "Not served" ? "" : g.title} use={usageOf(a.name, frame?.slots, frame?.requests)} />))}
           </ul>
           {off.length && !query.trim() ? <Button variant="ghost" size="sm" className="self-start" aria-expanded={showOff} onClick={() => setShowOff(!showOff)}>{showOff ? "Hide planned and removed" : `Show ${off.length} planned or removed`}</Button> : null}
         </>
@@ -45,22 +47,25 @@ export function AliasList({ data }: { data: AliasesData }) {
 
 
 /** One alias: its slabs, the same from top to bottom in words, and whether it works now. */
-function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: string; use: Use }) {
+function Plate({ a, data, look, kind, use }: { a: AliasRow; data: AliasesData; look: Look | undefined; kind: string; use: Use }) {
   const navigate = useNavigate(), now = useNow(), to = `/models/aliases/${encodeURIComponent(a.name)}`
   const [stem, short] = splitName(a.name, data.base), display = ownDisplay(a, data.aliases, data.base), purpose = a.purpose || a.about
   const layers = layersOf(a, (id) => a.effective?.[id] ?? a.weights[id] ?? 1)
   return (
     <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }} className="mix-plate flex min-w-0 cursor-pointer">
       <Panel signal={use.slots.map((s) => s.at).join()} light={use.slots.length ? slotColor(use.slots[0].at) : undefined} className="w-full transition-colors hover:bg-hover" bodyClassName="flex flex-col gap-3 pt-3">
-        <div>
-          <div className="flex items-start gap-1">
-            <Link to={to} className="min-w-0 rounded-sm text-lg/6 font-semibold [overflow-wrap:anywhere]"><span className="font-normal text-fg-3">{stem}</span>{short}</Link>
-            <CopyButton text={a.name} label="Copy model id" className="-my-0.5 opacity-60 hover:opacity-100" />
-            <span className="ml-auto shrink-0 pl-2 text-sm"><AliasStatus a={a} /></span>
+        <div className="flex gap-3">
+          <Avatar look={look} size={40} className="-ml-0.5" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start gap-1">
+              <Link to={to} className="min-w-0 rounded-sm text-lg/6 font-semibold [overflow-wrap:anywhere]"><span className="font-normal text-fg-3">{stem}</span>{short}</Link>
+              <CopyButton text={a.name} label="Copy model id" className="-my-0.5 opacity-60 hover:opacity-100" />
+              <span className="ml-auto shrink-0 pl-2 text-sm"><AliasStatus a={a} /></span>
+            </div>
+            {display || kind ? <p className="text-sm text-fg-3">{[display, kind].filter(Boolean).join(", ")}</p> : null}
+            {a.generated ? <Badge title={a.generated.why}>Auto generated</Badge> : null}
+            <p className="mt-0.5 line-clamp-2 min-h-10 text-sm text-pretty text-fg-2" title={purpose}>{purpose || <span className="text-fg-3">No purpose written</span>}</p>
           </div>
-          {display || kind ? <p className="text-sm text-fg-3">{[display, kind].filter(Boolean).join(", ")}</p> : null}
-          {a.generated ? <Badge title={a.generated.why}>Auto generated</Badge> : null}
-          <p className="mt-0.5 line-clamp-2 min-h-10 text-sm text-pretty text-fg-2" title={purpose}>{purpose || <span className="text-fg-3">No purpose written</span>}</p>
         </div>
         <div className="my-auto flex items-center gap-4">
           <Mix layers={layers} lights={use.slots.map((s) => slotColor(s.at))} />

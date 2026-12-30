@@ -67,6 +67,7 @@ CANARY_PROMPT = "Write two short sentences about the sea, then count from one to
 CANARY_MORE = ("Viết ba câu tiếng Việt về một buổi sáng mùa thu ở Hà Nội.", "Write a short Python function that merges two sorted lists.")
 CANARY_TOKENS = 64
 SKIP_AUTO = ("auto", "internal")
+AVATAR = re.compile(r"[a-z][a-z0-9-]{0,23}/[a-z][a-z0-9-]{0,23}")      # an alias's avatar: shape/colour; which ones there are the page knows
 LONG_ALIAS_SUFFIX = "-512k"
 
 
@@ -731,7 +732,7 @@ class LoraLibrary(Edits, Trained):
         return {"name": name, "adapters": ads, "weights": weights, "effective": effective, "display": al.get("display") or "",
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
                 "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
-                "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "knowledge": list(al.get("knowledge") or []), "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
+                "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "avatar": al.get("avatar") or "", "knowledge": list(al.get("knowledge") or []), "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
                 "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
                 "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served and not refused, **({"refused": f"defaults.{refused}"} if refused else {}), "protected": alias_protection(reg, name)}
@@ -768,6 +769,13 @@ class LoraLibrary(Edits, Trained):
             if space := al.get("note_space"):
                 out.setdefault(space, []).append(name)
         return out
+
+    def avatars(self) -> dict[str, str]:
+        """{alias: the avatar that was picked for it}, for the model list; the others' follow from their names (ui/src/lib/avatar.ts)."""
+        try:
+            return {name: al["avatar"] for name, al in self.registry()["aliases"].items() if al.get("avatar")}
+        except (OSError, ValueError):
+            return {}
 
     def sources(self) -> dict[str, dict]:
         """{id: document} of the knowledge sources there are (serve/knowledge)."""
@@ -830,7 +838,7 @@ class LoraLibrary(Edits, Trained):
         if not isinstance(spec, dict):
             return {"ok": False, "errors": ["send a JSON object"], "warnings": [], "entry": None}
         allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped", "weights",
-                   "instructions", "skills", "notes", "note_space", "knowledge", "tools", "defaults"}
+                   "instructions", "skills", "notes", "note_space", "avatar", "knowledge", "tools", "defaults"}
         extra = sorted(set(spec) - allowed)
         if extra:
             errors.append("send only " + ", ".join(sorted(allowed)) + f" (got {', '.join(extra)})")
@@ -1083,6 +1091,10 @@ class LoraLibrary(Edits, Trained):
         except ValueError as e:
             errors.append(f"note_space: {e}")
             note_space = ""
+        avatar = spec.get("avatar", (current or {}).get("avatar", ""))
+        if avatar != "" and not (isinstance(avatar, str) and AVATAR.fullmatch(avatar)):
+            errors.append('avatar: a shape and a colour as "mug/teal", or "" for the one that follows from the name')
+            avatar = ""
         try:
             knowledge = self.check_knowledge(spec.get("knowledge", []) if "knowledge" in spec else [i for i in (current or {}).get("knowledge") or [] if i in self.sources()])
         except ValueError as e:
@@ -1140,6 +1152,9 @@ class LoraLibrary(Edits, Trained):
             entry.pop("tools", None)
             entry.pop("note_space", None)
             entry.pop("knowledge", None)
+            entry.pop("avatar", None)
+            if avatar:
+                entry["avatar"] = avatar
             if knowledge:
                 entry["knowledge"] = knowledge
             if note_space:
@@ -1150,7 +1165,7 @@ class LoraLibrary(Edits, Trained):
                 entry["tools"] = tools
         return {"ok": not errors, "errors": errors, "warnings": warnings, "entry": entry, "name": name,
                 "adapters": list(unique), "weights": clean_w, "status": status, "hidden": hidden, "looped": bool(looped),
-                "instructions": instructions, "skills": clean_sk, "notes": notes, "note_space": note_space, "knowledge": knowledge, "tools": tools,
+                "instructions": instructions, "skills": clean_sk, "notes": notes, "note_space": note_space, "avatar": avatar, "knowledge": knowledge, "tools": tools,
                 "packed_rank": ranks, "r_cap": r_cap, "lm_head": lm_head, "routed_expert": routed, "arena": arena}
 
     def validate_alias(self, spec, name=None, creating: bool | None = None) -> dict:
