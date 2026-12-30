@@ -296,6 +296,12 @@ export interface Api {
     /** Tried before it is kept; {endpoint: null} forgets it. */
     setStorage(body: Record<string, unknown>): Promise<unknown>
     testStorage(): Promise<unknown>
+    /** The bytes of a file in the storage, by the link a reply has; of no other address. */
+    storedFile(link: string, signal?: AbortSignal): Promise<Response>
+    /** A page of a stored PDF as a picture (a data: address), from 1. */
+    storedPage(link: string, page: number, signal?: AbortSignal): Promise<{ pages: number; image: string }>
+    /** The text of a stored Word, Excel or PowerPoint file. */
+    storedText(link: string, signal?: AbortSignal): Promise<{ text: string; cut: boolean }>
     /** Runs code that need not be saved; an abort ends the run too. */
     try(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
     runs(query?: { name?: string; limit?: number }): Promise<unknown>
@@ -466,23 +472,25 @@ export function createApi(options: ApiClientOptions = {}): Api {
   const getKey = options.getKey ?? sessionKey
   const doFetch = options.fetchImpl ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init))
 
-  async function request<T>(
-    path: string,
-    init: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; file?: Blob; signal?: AbortSignal; accept?: string } = {},
-  ): Promise<T> {
+  interface Init { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; file?: Blob; signal?: AbortSignal; accept?: string }
+  function send(path: string, init: Init): Promise<Response> {
     const headers: Record<string, string> = {}
     const key = getKey()
     if (key) headers.Authorization = `Bearer ${key}`
     if (init.accept) headers.Accept = init.accept
     if (init.body !== undefined) headers["Content-Type"] = "application/json"
     if (init.file) headers["Content-Type"] = "application/octet-stream"
-    const response = await doFetch(base + path, {
+    return doFetch(base + path, {
       method: init.method ?? "GET",
       cache: "no-store",
       headers,
       body: init.file ?? (init.body === undefined ? undefined : JSON.stringify(init.body)),
       signal: init.signal,
     })
+  }
+
+  async function request<T>(path: string, init: Init = {}): Promise<T> {
+    const response = await send(path, init)
     let data: unknown = null
     try {
       data = await response.json()
@@ -677,6 +685,13 @@ export function createApi(options: ApiClientOptions = {}): Api {
       setEnv: (body) => request(url.tools.env(), { method: "PUT", body }),
       storage: () => get(url.tools.storage()),
       setStorage: (body) => post(url.tools.storage(), body),
+      storedFile: async (link, signal) => {
+        const response = await send(url.tools.stored("file"), { method: "POST", body: { link }, signal })
+        if (!response.ok) throw new ApiError(response.status, errorMessage(await response.json().catch(() => null), response.status))
+        return response
+      },
+      storedPage: (link, page, signal) => request(url.tools.stored("page"), { method: "POST", body: { link, page }, signal }),
+      storedText: (link, signal) => request(url.tools.stored("text"), { method: "POST", body: { link }, signal }),
       testStorage: () => post(url.tools.testStorage(), {}),
       dropEnv: (name) => request(url.tools.env(), { method: "DELETE", body: { name } }),
       try: (body, signal) => request(url.tools.try(), { method: "POST", body, signal }),

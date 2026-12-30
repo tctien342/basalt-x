@@ -52,21 +52,21 @@ function useFull() {
   return { box, full, can: typeof document !== "undefined" && !!document.fullscreenEnabled, turn: () => void (full ? document.exitFullscreen() : box.current?.requestFullscreen())?.catch(() => {}) }
 }
 
-function Problem({ children, fix }: { children: string; fix: string }) {
+function Problem({ children, fix }: { children: string; fix: string | null }) {
   const busy = useChat((s) => s.busy)
   return (
     <div role="status" className="flex flex-wrap items-start gap-x-3 gap-y-2 border-t border-line px-3 py-2.5 text-sm text-fg-2">
       <IconAlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
       <p className="min-w-0 flex-1 font-mono text-xs/5 whitespace-pre-wrap [font-variant-ligatures:none] [overflow-wrap:anywhere]">{children}</p>
-      <Button size="sm" disabled={busy} onClick={() => void chat().send(`${fix}\n\n${children}`)}>Ask for a fix</Button>
+      {fix ? <Button size="sm" disabled={busy} onClick={() => void chat().send(`${fix}\n\n${children}`)}>Ask for a fix</Button> : null}
     </div>
   )
 }
 
 const Wait = ({ children }: { children: ReactNode }) => <p className="grid min-h-40 place-items-center text-sm text-fg-3">{children}</p>
 
-/** `settled`: nothing more comes. Until then a block is code, whatever it becomes. */
-export const Block = memo(function Block({ lang: called, text, settled, drawn }: { lang: string; text: string; settled: boolean; drawn: boolean }) {
+/** `settled`: nothing more comes. Until then a block is code, whatever it becomes. `file`: it is a file in its own window, which has the download, and not a part of the reply. */
+export const Block = memo(function Block({ lang: called, text, settled, drawn, file = false }: { lang: string; text: string; settled: boolean; drawn: boolean; file?: boolean }) {
   const lang = called.toLowerCase().replace(/^\{?\.?|\}$/g, ""), kind = drawn && settled && text.trim() ? kindOf(lang, text) : null
   const [choice, setChoice] = useState<View | null>(null), [failed, setFailed] = useState<{ of: string; why: string } | null>(null)
   const [narrow, setNarrow] = useState(false), [runs, setRuns] = useState(0), { box, full, can, turn } = useFull()
@@ -92,7 +92,7 @@ export const Block = memo(function Block({ lang: called, text, settled, drawn }:
               <IconButton label="Run again" size="sm" onClick={() => { setFailed(null); setRuns(runs + 1) }}><IconReload /></IconButton>
             </>
           ) : null}
-          {settled ? <IconButton label={kind === "diagram" && view === "shown" ? "Download as SVG" : "Download"} size="sm" onClick={save}><IconDownload /></IconButton> : null}
+          {settled && !file ? <IconButton label={kind === "diagram" && view === "shown" ? "Download as SVG" : "Download"} size="sm" onClick={save}><IconDownload /></IconButton> : null}
           <IconButton label="Copy code" size="sm" onClick={() => void copy(text)}><IconCopy /></IconButton>
           {can && kind && !broken ? <IconButton label={full ? "Leave full screen" : "Full screen"} size="sm" onClick={turn}>{full ? <IconArrowsMinimize /> : <IconArrowsMaximize />}</IconButton> : null}
         </span>
@@ -103,8 +103,8 @@ export const Block = memo(function Block({ lang: called, text, settled, drawn }:
             : <PageView key={runs} source={text} narrow={narrow} full={full} onFail={fail} />}
         </Suspense>
       )}
-      {broken ? <Problem fix={`The ${kind} in your reply cannot be drawn. Send it again, corrected.`}>{why}</Problem>
-        : why && view === "shown" ? <Problem fix="The page in your reply reports an error when it runs. Send it again, corrected.">{why}</Problem> : null}
+      {broken ? <Problem fix={file ? null : `The ${kind} in your reply cannot be drawn. Send it again, corrected.`}>{why}</Problem>
+        : why && view === "shown" ? <Problem fix={file ? null : "The page in your reply reports an error when it runs. Send it again, corrected."}>{why}</Problem> : null}
     </div>
   )
 })

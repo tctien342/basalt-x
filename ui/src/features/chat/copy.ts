@@ -1,3 +1,4 @@
+import { api } from "@/api/client"
 import { toast } from "@/components/ui/toast"
 
 /** Copies on plain http too, where the clipboard API does not exist. */
@@ -20,11 +21,17 @@ export async function copy(text: string): Promise<void> {
   }
 }
 
+/** Bytes that go through this page into a file; a larger one the browser fetches from the storage itself, and shows how far it is. */
+const HERE = 16 << 20
+
 /** Hands a file to the user. `data`: its text, or its address (data:, blob:, or in the file storage). */
 export function download(name: string, data: string, type = ""): void {
   if (/^https?:/.test(data) && !type) {
-    // under its own name, which a link to another host cannot give; a storage that does not let the page read opens it instead
-    void fetch(data, { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.blob() })
+    // by way of our server: under its own name, which a link to another host cannot give, and also when the link has ended
+    void api.tools.storedFile(data).then((r) => {
+      if (Number(r.headers.get("Content-Length")) > HERE) { void r.body?.cancel(); throw new Error("large") }
+      return r.blob()
+    })
       .then((b) => { const at = URL.createObjectURL(b); download(name, at); setTimeout(() => URL.revokeObjectURL(at), 10_000) })
       .catch(() => { window.open(data, "_blank", "noopener") })
     return

@@ -27,6 +27,10 @@ export const pictureHome = {
 }
 export const ours = (url: string): boolean => !!home && url.startsWith(home) && FILE.test(url.slice(home.length))
 
+const ANY = /^(?:[A-Za-z0-9_-]+\/)*\d{8}\/[0-9a-f]{32}\/(?!\.\.?(?:[?#]|$))([A-Za-z0-9._-]+)(?:\?[^#\s]*)?(?:#\d+x\d+)?$/
+/** The name of the file in the owner's storage that a link leads to, also a signed one; null for any other address. */
+export const storedName = (url: string): string | null => (home && url.startsWith(home) ? ANY.exec(url.slice(home.length))?.[1] ?? null : null)
+
 /** Width and height, where they are known before it is there: the server writes them behind the address of a stored one. */
 export function sidesOf(src: string): [number, number] | null {
   const said = src.startsWith("data:") ? null : /#(\d+)x(\d+)$/.exec(src)

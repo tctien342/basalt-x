@@ -8,6 +8,7 @@ import { loadNow, pictureHome } from "@/lib/picture"
 import type { Attachment } from "./attach"
 import "./chat.css"
 import { Block } from "./block"
+import { download } from "./copy"
 import { Opened } from "./files"
 import { createStream } from "./stream"
 
@@ -31,12 +32,14 @@ interface Place { id: number; el: HTMLElement; block: CodeBlock; settled: boolea
 export const Markdown = memo(function Markdown({ text, writing = false, drawn = true }: { text: string; writing?: boolean; drawn?: boolean }) {
   const box = useRef<HTMLDivElement>(null), stream = useRef<ReturnType<typeof createStream>>(null)
   const places = useRef({ all: new Map<HTMLElement, Place>(), next: 1, news: false }), [list, setList] = useState<Place[]>([])
-  const [open, setOpen] = useState<{ list: Attachment[]; at: Attachment } | null>(null), home = usePictureHome(), from = useRef(home)
-  /** A picture of the reply opens like one of a question; with a key held the link does what the browser does. */
+  const [open, setOpen] = useState<{ list: Attachment[]; at: Attachment; stored?: boolean } | null>(null), home = usePictureHome(), from = useRef(home)
+  /** A picture or a file of the reply opens like one of a question; with a key held the link does what the browser does. */
   const show = (e: MouseEvent) => {
-    const a = (e.target as Element).closest<HTMLAnchorElement>("a.md-pic")
+    const a = (e.target as Element).closest<HTMLAnchorElement>("a.md-pic, a.md-get, .md-file a")
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return
     e.preventDefault()
+    if (a.matches(".md-get")) { if (a.href) download(a.download, a.href); return }
+    if (!a.matches(".md-pic")) { setOpen({ list: [], at: { name: a.download, type: "", size: 0, url: a.href }, stored: true }); return }
     const all = [...box.current!.querySelectorAll<HTMLAnchorElement>("a.md-pic")]
     for (const x of all) if (!x.href) loadNow(x.firstElementChild!)
     const list = all.map((x) => ({ name: x.download, type: "image/*", size: 0, url: x.href })), at = list[all.indexOf(a)]
@@ -64,7 +67,7 @@ export const Markdown = memo(function Markdown({ text, writing = false, drawn = 
     <>
       <div ref={box} data-writing={writing || undefined} className="md" onClick={show} />
       {list.map((p) => createPortal(<Block lang={p.block.lang} text={p.block.text} settled={p.settled} drawn={drawn} />, p.el, String(p.id)))}
-      {open ? <Opened file={open.at} among={open.list} onGo={(at) => setOpen({ ...open, at })} onClose={() => setOpen(null)} /> : null}
+      {open ? <Opened file={open.at} among={open.list} stored={open.stored} onGo={(at) => setOpen({ ...open, at })} onClose={() => setOpen(null)} /> : null}
     </>
   )
 })

@@ -153,6 +153,7 @@ export const url = {
     env: (name?: string) => withQuery("/v1/tools/env", { name }),
     storage: () => "/v1/tools/storage",
     testStorage: () => "/v1/tools/storage/test",
+    stored: (as: "file" | "page" | "text") => `/v1/tools/storage/${as}`,
     state: (name: string, key?: string) => withQuery(`/v1/tools/${encodeURIComponent(name)}/state`, { key }),
     try: () => "/v1/tools/try",
     runs: (query: { name?: string; limit?: number } = {}) => withQuery("/v1/tools/runs", { name: query.name, limit: query.limit }),

@@ -7,6 +7,8 @@
  * never loaded (an image becomes a link labelled with its alt text), but for
  * those that are in the text itself or in the owner's own file storage, which
  * load when they come near (picture.ts); several in a row become a gallery.
+ * A link to another file of that storage becomes a badge with Preview and
+ * Download: links to it like the name, which the chat takes over (markdown.tsx).
  * Supported: headings, bold/italic/strike, inline code, fenced code (with
  * Copy), nested lists, blockquotes, GFM tables, links, hr.
  *
@@ -15,7 +17,7 @@
  * it; the chat tab reuses it). Styles live in index.css (.md rules).
  */
 
-import { lazyPicture, ours, sidesOf } from "./picture"
+import { lazyPicture, ours, sidesOf, storedName } from "./picture"
 
 const MAX_INLINE = 20000 // a longer paragraph skips emphasis (keeps the scan linear)
 
@@ -27,6 +29,7 @@ export type InlineNode =
   | { t: "code"; v: string }
   | { t: "a"; href: string; c: InlineNode[] }
   | { t: "img"; src: string; alt: string }
+  | { t: "file"; href: string; /** As the reply calls it. */ name: string; /** To save it as. */ file: string; size: string }
   | { t: "strong" | "em" | "del"; c: InlineNode[] }
 
 export type Block =
@@ -189,6 +192,19 @@ const plain = (nodes: InlineNode[]): string =>
     .map((n) => ("v" in n && typeof n.v === "string" ? n.v : "c" in n ? plain(n.c) : ""))
     .join("")
 
+const EXT = /\.([a-z0-9]{1,8})$/i
+const extOf = (name: string): string => EXT.exec(name)?.[1].toLowerCase() ?? ""
+/** What the server writes behind the link of a file (serve/workspace.py `send`). */
+const SAID = /^ \((\d[\d.]* [KM]B), the link (?:works for \d+ days?|does not end)\)/
+
+/** The badge for a link to a file in the owner's storage, null for every other link. */
+function fileNode(href: string, label: string): Extract<InlineNode, { t: "file" }> | null {
+  const kept = storedName(href)
+  if (!kept) return null
+  const name = label.trim() === href ? kept : label.trim().split("/").at(-1) || kept
+  return { t: "file", href, name, file: extOf(name) === extOf(kept) ? name : kept, size: "" }
+}
+
 /** Markdown text → inline nodes: text, br, code, strong, em, del, a (links
  *  are flat — never nested). `noLink` keeps links plain text (link labels). */
 export function inline(s: string, noLink = false): InlineNode[] {
@@ -200,6 +216,14 @@ export function inline(s: string, noLink = false): InlineNode[] {
       out.push({ t: "text", v: buf })
       buf = ""
     }
+  }
+  /** Of the server's own line around a file only the badge stays. Returns where the text goes on. */
+  const file = (node: Extract<InlineNode, { t: "file" }>, end: number): number => {
+    const said = SAID.exec(s.slice(end, end + 80))
+    if (said) { node.size = said[1]; buf = buf.replace(/📎 $/, "") }
+    flush()
+    out.push(node)
+    return end + (said?.[0].length ?? 0)
   }
   const emph = s.length <= MAX_INLINE
   while (i < s.length) {
@@ -234,7 +258,8 @@ export function inline(s: string, noLink = false): InlineNode[] {
       const img = c === "!"
       const l = parseLink(s, img ? i + 1 : i)
       if (l) {
-        const href = safeUrl(l.url)
+        const href = safeUrl(l.url), kept = href && !(img && ours(l.url)) ? fileNode(href, plain(inline(l.text, true))) : null
+        if (kept) { i = file(kept, l.end); continue }
         flush()
         if (img) {
           // never loaded: a link labelled with the alt text, or the alt text
@@ -251,7 +276,7 @@ export function inline(s: string, noLink = false): InlineNode[] {
       const m = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i.exec(s.slice(i, i + 2000))
       if (m && safeUrl(m[1])) {
         flush()
-        out.push({ t: "a", href: m[1], c: [{ t: "text", v: m[1] }] })
+        out.push(fileNode(m[1], m[1]) ?? { t: "a", href: m[1], c: [{ t: "text", v: m[1] }] })
         i += m[0].length
         continue
       }
@@ -274,7 +299,7 @@ export function inline(s: string, noLink = false): InlineNode[] {
       }
       if (safeUrl(u)) {
         flush()
-        out.push({ t: "a", href: u, c: [{ t: "text", v: u }] })
+        out.push(fileNode(u, u) ?? { t: "a", href: u, c: [{ t: "text", v: u }] })
         i += u.length
         continue
       }
@@ -556,22 +581,46 @@ const mk = (doc: MdDoc, tag: string, cls?: string, text?: string): HTMLElement =
   return e
 }
 
+/** A small link with only a picture on it, which the style draws. */
+function small(doc: MdDoc, cls: string, label: string, href: string | null, name: string): HTMLElement {
+  const a = mk(doc, "a", cls)
+  for (const [k, v] of [["aria-label", `${label} ${name}`], ["title", label], ["download", name], ["target", "_blank"], ["rel", "noopener noreferrer"]]) a.setAttribute(k, v)
+  if (href) a.setAttribute("href", href)
+  return a
+}
+
+/** What the picture on a file's badge shows. */
+const KINDS: [RegExp, string][] = [
+  [/^pdf$/, "pdf"], [/^(?:xlsx?|csv|tsv|ods)$/, "sheet"], [/^(?:pptx?|odp)$/, "slides"], [/^(?:png|jpe?g|webp|gif|svg|avif|bmp|tiff?)$/, "picture"], [/^(?:zip|gz|tgz|xz|zst|7z|rar|tar)$/, "zip"],
+  [/^(?:docx?|odt|rtf|md|markdown|txt|log)$/, "text"], [/^(?:html?|xml|json|jsonl|ya?ml|toml|css|jsx?|tsx?|py|ipynb|sh|c|h|cc|cpp|hpp|cu|cs|go|rs|java|kt|swift|rb|php|lua|sql|diff|patch)$/, "code"],
+]
+
 function inlineDom(doc: MdDoc, nodes: InlineNode[], parent: HTMLElement): HTMLElement {
   for (const n of nodes) {
     if (n.t === "text") parent.append(n.v)
     else if (n.t === "br") parent.append(mk(doc, "br"))
     else if (n.t === "code") parent.append(mk(doc, "code", "md-ic", n.v))
     else if (n.t === "img") {
-      const a = mk(doc, "a", "md-pic"), img = mk(doc, "img"), name = n.alt.split("/").at(-1) || "picture"
+      const fig = mk(doc, "span", "md-fig"), a = mk(doc, "a", "md-pic"), img = mk(doc, "img"), name = n.alt.split("/").at(-1) || "picture", get = small(doc, "md-get", "Download", null, name)
       a.setAttribute("download", name)
       a.setAttribute("title", name)
       img.setAttribute("alt", name)
       const size = sidesOf(n.src)
       // the room it will take, so that nothing moves when it comes
-      if (size) a.setAttribute("style", `--w:${size[0]};--h:${size[1]}`)
-      lazyPicture(img as HTMLImageElement, n.src, (url) => a.setAttribute("href", url))
+      if (size) fig.setAttribute("style", `--w:${size[0]};--h:${size[1]}`)
+      lazyPicture(img as HTMLImageElement, n.src, (url) => { a.setAttribute("href", url); get.setAttribute("href", url) })
       a.append(img)
-      parent.append(a)
+      fig.append(a, get)
+      parent.append(fig)
+    } else if (n.t === "file") {
+      const box = mk(doc, "span", "md-file"), a = small(doc, "md-file-name", "Preview", n.href, n.file)
+      a.removeAttribute("aria-label")
+      a.setAttribute("title", n.name)
+      a.setAttribute("data-kind", KINDS.find(([is]) => is.test(extOf(n.file)))?.[1] ?? "file")
+      a.append(mk(doc, "span", "md-file-text", n.name))
+      if (n.size) a.append(mk(doc, "span", "md-file-size", n.size))
+      box.append(a, small(doc, "md-file-see", "Preview", n.href, n.file), small(doc, "md-get", "Download", n.href, n.file))
+      parent.append(box)
     } else if (n.t === "a") {
       const a = mk(doc, "a")
       a.setAttribute("href", n.href)
