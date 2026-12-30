@@ -54,7 +54,7 @@ const COUNTS: Count[] = [
   { id: "ten", name: "Always ten", range: "10", about: "The full model.", figures: ["0%", "0%", "0%", "20 of 24", "100%", "100%"] },
   { id: "needed", name: "As needed", range: "7 to 10", about: "Closest to the full model, but no faster.", figures: ["±0%", null, null, null, "99%", "93%"] },
   { id: "fast", name: "Fast", range: "2 to 10", about: "Faster everywhere, for a small loss.", figures: ["+13%", "+14%", "+14%", "20 of 24", "98%", "93%"] },
-  { id: "faster", name: "Faster", range: "1 to 10", about: "For code. Outside English it often picks other words.", figures: ["+21%", "+23%", "+30%", "19 of 24", "95%", "84%"] },
+  { id: "faster", name: "Faster", range: "1 to 10", about: "For single code questions. Long chats gain less.", figures: ["+21%", "+23%", "+30%", "19 of 24", "95%", "84%"] },
 ]
 const COLUMNS = ["Code", "Thinking", "4 chats", "Tasks right", "English", "Multilingual"]
 /** The same six in full, for a phone, where no heading stands above them. */
@@ -110,6 +110,7 @@ export function AdaptiveK({ value, onChange }: { value: ExpertCount; onChange(k:
 const COUNT_NOTES = [
   "30 Dec 2026, Flash-Next NVFP4-DQ8 on this server, without 2-bit copies. Speed is against ten experts in the same run, three passes each.",
   "Ten experts wrote 135 tokens/s of code alone, 105 with thinking, and 148 with four chats together. The gain changes with the text.",
+  "These are single questions. In conversations of three turns with a tool, Faster gained only about 4%: each step took 17 to 25% less time, but fewer drafted words were accepted. Fast was not measured there.",
   "Code tasks: 12 Python tasks, each without and with thinking, run against tests. One task more or less is chance.",
   "Same next word: how often the likeliest next word is the full model's, over 80 tokens of each kind. In code it always was. Multilingual was measured on Vietnamese text only.",
   "KL divergence, the distance from the full model: Fast 0.013 (code 0.007, multilingual 0.018), Faster 0.053 (code 0.019, multilingual 0.084). Faster is rated a large change.",
