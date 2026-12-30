@@ -1,8 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react"
 import { IconAdjustmentsHorizontal, IconArrowUp, IconEngine, IconShieldCheck, IconShieldOff, IconShieldQuestion, IconCheck, IconChevronDown, IconPlayerStopFilled } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Command } from "cmdk"
-import { Popover } from "radix-ui"
 
 import { Avatar } from "@/components/avatar"
 import { Button } from "@/components/ui/button"
@@ -15,8 +14,9 @@ import { Tip } from "@/components/ui/tooltip"
 import { Attach, Files } from "./files"
 import { PERMITS, PERMIT_WORDS } from "./permit"
 import { effortFor, effortsOf, MODE_ABOUT, MODES, modelLooks } from "./store"
-import { KEYS, SENDS, Stacks } from "./stacks"
-import { SEND_MODES, type Mode, type Waiting } from "./steer"
+import { Pop, SendWhile } from "./send-while"
+import { Stacks } from "./stacks"
+import type { Mode, Waiting } from "./steer"
 import { chat, useChat } from "./threads"
 
 /** `bare`: inside the quick chat, which is its own frame. */
@@ -101,44 +101,11 @@ export function Composer({ bare = false }: { bare?: boolean }) {
         {busy
           ? <div className="ml-auto flex shrink-0 gap-1">
               <Button size="sm" aria-label="Stop" onClick={() => chat().stop()}><IconPlayerStopFilled /><span className={cn("max-sm:hidden", bare && "hidden")}>Stop</span></Button>
-              <SendWhile off={empty || reading > 0} files={files.length > 0} onSend={(mode) => submit(undefined, mode)} />
+              <SendWhile variant="primary" label="Send next" off={empty || reading > 0} files={files.length > 0} note={`${empty || reading > 0 ? "Write a message first. " : ""}Alt Enter makes a new line.`} onSend={(mode) => submit(undefined, mode)}><IconArrowUp /></SendWhile>
             </div>
           : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={empty || reading > 0 || due} aria-label="Send"><IconArrowUp /><span className={cn(!due && "max-sm:hidden")}>{due ? "Loading the chat…" : "Send"}</span></Button>}
       </div>
     </form>
-  )
-}
-
-/** While a reply runs: the plain way to send, and beside it the choice of three. */
-function SendWhile({ off, files, onSend }: { off: boolean; files: boolean; onSend(mode: Mode): void }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div className="flex">
-      <Button size="sm" variant="primary" disabled={off} aria-label="Send next" className="rounded-r-none" onClick={() => onSend("next")}><IconArrowUp /></Button>
-      <Pop open={open} onOpenChange={setOpen} className="w-80 p-1"
-        trigger={<Button size="sm" variant="primary" aria-label="Ways to send" className="rounded-l-none border-l border-on-solid/30 px-1.5"><IconChevronDown /></Button>}>
-        {SEND_MODES.map((m) => (
-          <button key={m} type="button" disabled={off} onClick={() => { setOpen(false); onSend(m) }} className="block w-full rounded-md px-2.5 py-2 text-left hover:bg-raised disabled:hover:bg-transparent">
-            <span className="flex items-baseline gap-2 text-base font-medium">{SENDS[m].title}<kbd className="ml-auto font-sans text-xs font-normal text-fg-3">{KEYS[m]}</kbd></span>
-            <span className="block text-sm text-pretty text-fg-3">{files && m === "instant" ? "Files cannot go into a reply: this goes in as a message of its own once the text or the tool is done." : SENDS[m].about}</span>
-          </button>
-        ))}
-        <p className="border-t border-line px-2.5 pt-2 pb-1.5 text-sm text-fg-3">{off ? "Write a message first. " : ""}Alt Enter makes a new line.</p>
-      </Pop>
-    </div>
-  )
-}
-
-function Pop({ trigger, children, className, open, onOpenChange }: { trigger: ReactNode; children: ReactNode; className: string; open?: boolean; onOpenChange?(o: boolean): void }) {
-  return (
-    <Popover.Root open={open} onOpenChange={onOpenChange}>
-      <Popover.Trigger asChild>{trigger}</Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={8} className={cn("z-50 max-w-[calc(100vw-1rem)] hud hud-solid shadow-float duration-100 animate-in fade-in-0 zoom-in-97", className)}>
-          {children}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
   )
 }
 

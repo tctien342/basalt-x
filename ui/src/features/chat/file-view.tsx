@@ -118,7 +118,7 @@ function Table({ text, ext }: { text: string; ext: string }) {
   )
 }
 
-function Text({ url, ext }: { url: string; ext: string }) {
+function Text({ url, ext, path, onAsked }: { url: string; ext: string; path?: string; onAsked?(): void }) {
   const { got, why } = useRead((signal) => bytes(url, TEXT_MOST, signal)), whole = got && decode(got)
   if (why) return <Said alert>{why}</Said>
   if (!got) return <Said>Reading the file…</Said>
@@ -130,12 +130,12 @@ function Text({ url, ext }: { url: string; ext: string }) {
   return (
     <>
       {cut ? <p className="mb-2 text-sm text-fg-3">The first 200,000 characters. Download the file for the rest.</p> : null}
-      {ext === "md" || ext === "markdown" ? <Markdown text={shown} /> : <div className="md"><Block lang={ext === "log" ? "txt" : ext} text={shown} settled drawn file /></div>}
+      {ext === "md" || ext === "markdown" ? <Markdown text={shown} /> : <div className="md"><Block lang={ext === "log" ? "txt" : ext} text={shown} settled drawn={!cut} file path={path} onAsked={onAsked} /></div>}
     </>
   )
 }
 
-export default function FileView({ url, name }: { url: string; name: string }) {
+export default function FileView({ url, name, path, onAsked }: { url: string; name: string; path?: string; onAsked?(): void }) {
   const ext = extOf(name)
-  return ext === "pdf" ? <Pdf url={url} /> : PICTURE.test(ext) ? <Picture url={url} name={name} /> : OFFICE.test(ext) ? <Office url={url} /> : <Text url={url} ext={ext} />
+  return ext === "pdf" ? <Pdf url={url} /> : PICTURE.test(ext) ? <Picture url={url} name={name} /> : OFFICE.test(ext) ? <Office url={url} /> : <Text url={url} ext={ext} path={path} onAsked={onAsked} />
 }

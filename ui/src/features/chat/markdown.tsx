@@ -26,20 +26,23 @@ function usePictureHome(): string {
   return useSyncExternalStore(pictureHome.subscribe, pictureHome.get)
 }
 
+/** The server's line over the text of a file that the model sent names the file (serve/workspace.py `send`). */
+const sentAs = (el: HTMLElement): string | undefined => /^📄 (\/tmp\/.+)$/.exec(el.previousElementSibling?.textContent ?? "")?.[1]
+
 interface Place { id: number; el: HTMLElement; block: CodeBlock; settled: boolean }
 
 /** Model text is untrusted: lib/md only ever builds DOM nodes. A growing text is drawn on from where it was. `drawn`: diagrams, charts and pages are shown as such, not only as code. */
 export const Markdown = memo(function Markdown({ text, writing = false, drawn = true }: { text: string; writing?: boolean; drawn?: boolean }) {
   const box = useRef<HTMLDivElement>(null), stream = useRef<ReturnType<typeof createStream>>(null)
   const places = useRef({ all: new Map<HTMLElement, Place>(), next: 1, news: false }), [list, setList] = useState<Place[]>([])
-  const [open, setOpen] = useState<{ list: Attachment[]; at: Attachment; stored?: boolean } | null>(null), home = usePictureHome(), from = useRef(home)
+  const [open, setOpen] = useState<{ list: Attachment[]; at: Attachment; stored?: boolean; path?: string } | null>(null), home = usePictureHome(), from = useRef(home)
   /** A picture or a file of the reply opens like one of a question; with a key held the link does what the browser does. */
   const show = (e: MouseEvent) => {
     const a = (e.target as Element).closest<HTMLAnchorElement>("a.md-pic, a.md-get, .md-file a")
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return
     e.preventDefault()
     if (a.matches(".md-get")) { if (a.href) download(a.download, a.href); return }
-    if (!a.matches(".md-pic")) { setOpen({ list: [], at: { name: a.download, type: "", size: 0, url: a.href }, stored: true }); return }
+    if (!a.matches(".md-pic")) { setOpen({ list: [], at: { name: a.download, type: "", size: 0, url: a.href }, stored: true, path: a.dataset.path }); return }
     const all = [...box.current!.querySelectorAll<HTMLAnchorElement>("a.md-pic")]
     for (const x of all) if (!x.href) loadNow(x.firstElementChild!)
     const list = all.map((x) => ({ name: x.download, type: "image/*", size: 0, url: x.href })), at = list[all.indexOf(a)]
@@ -66,8 +69,8 @@ export const Markdown = memo(function Markdown({ text, writing = false, drawn = 
   return (
     <>
       <div ref={box} data-writing={writing || undefined} className="md" onClick={show} />
-      {list.map((p) => createPortal(<Block lang={p.block.lang} text={p.block.text} settled={p.settled} drawn={drawn} />, p.el, String(p.id)))}
-      {open ? <Opened file={open.at} among={open.list} stored={open.stored} onGo={(at) => setOpen({ ...open, at })} onClose={() => setOpen(null)} /> : null}
+      {list.map((p) => createPortal(<Block lang={p.block.lang} text={p.block.text} settled={p.settled} drawn={drawn} path={sentAs(p.el)} />, p.el, String(p.id)))}
+      {open ? <Opened file={open.at} among={open.list} stored={open.stored} path={open.path} onGo={(at) => setOpen({ ...open, at })} onClose={() => setOpen(null)} /> : null}
     </>
   )
 })

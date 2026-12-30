@@ -228,6 +228,8 @@ export interface ModelEntry {
   looped?: boolean | null
   /** The avatar that was picked for an alias (`lib/avatar.ts`); absent when it follows from the name. */
   avatar?: string
+  /** It edits files in the chat's /tmp on the server and sends them, while it thinks. */
+  working_folder?: boolean
   [key: string]: unknown
 }
 

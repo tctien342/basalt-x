@@ -14,7 +14,7 @@ import { errText, follow, http, INVERSE, isObj, keep as only, needsYes, openNote
 import { STRANGERS } from "./web"
 import type { Answer, Question } from "./ask"
 import { HELD_BACK, screen, type Screened } from "./screen"
-import { CHAT_MAX, FILES_MAX, partOf, readFile, type Attachment } from "./attach"
+import { CHAT_MAX, FILES_MAX, fixWords, partOf, readFile, type Attachment } from "./attach"
 import { doubt, PERMIT_NOTES, PERMITS, type Permit } from "./permit"
 import { parse, toolLine } from "./words"
 import { noted, type Stretch } from "./stretches"
@@ -62,7 +62,7 @@ export type Message = { role: "user" | "assistant" | "tool"; content: string; re
 export type Guarded = { did: LoopGuarded; text: number }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; guard?: Guarded[]; tool?: ToolCall; nth?: number; of?: number }
-export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string }
+export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string; /** It edits files on the server and sends them (fix.ts). */ folder?: boolean }
 /** The avatars of the model list: the served model, its aliases, then any other models, as on the Models page (`inListOrder`). */
 export const modelLooks = (models: readonly Model[]) => looksOf([...models.slice(0, 1), ...models.slice(1).filter((m) => m.alias), ...models.slice(1).filter((m) => !m.alias)].map((m) => ({ name: m.id, avatar: m.avatar })))
 /** What the composer offers for a model. Without modes of its own `max` is there too, which the model's list does not name: it is the server's. */
@@ -106,8 +106,9 @@ export interface State {
 
 /** A message as the engine gets it. The text of a skill is put behind a question here, so that it is always this page's own. */
 const sent = ({ files, ...m }: Message) => {
-  const { content, ...rest } = worded(m)
-  return { ...rest, content: files?.length ? [...files.map(partOf), ...(content ? [{ type: "text", text: content }] : [])] : content }
+  const { content: said, ...rest } = worded(m), content = [said, ...(files ?? []).flatMap((a) => (a.fix ? [fixWords(a.fix)] : []))].filter(Boolean).join("\n\n")
+  const parts = (files ?? []).filter((a) => !a.fix || a.url).map(partOf)
+  return { ...rest, content: parts.length ? [...parts, ...(content ? [{ type: "text", text: content }] : [])] : content }
 }
 const worded = ({ meta, ...m }: Omit<Message, "files">) =>
   m.role === "user" && meta ? { ...m, content: [m.content, ...(meta.open ? [`[${meta.open}]`] : []), ...(meta.skills?.length ? [skillText(meta.skills)] : [])].join("\n\n") } : m
@@ -235,7 +236,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
       const rows = (r.data ?? r.models ?? []).filter((m) => typeof m?.id === "string")
       if (!rows.length) return
       listed = true
-      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar }))
+      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true }))
       // the first row is the served model's own alias: used when none is chosen or this one is gone
       const kept = models.some((m) => m.id === state.model)
       set({ models, model: kept ? state.model : models[0].id })

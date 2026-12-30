@@ -22,7 +22,7 @@ const known = (look: string | null | undefined): look is Look => {
   return SHAPES.includes(shape) && Object.hasOwn(COLOURS, colour) && look === `${shape}/${colour}`
 }
 
-function hash(text: string): number {
+export function hash(text: string): number {
   let h = 0x811c9dc5
   for (const c of new TextEncoder().encode(text)) h = Math.imul(h ^ c, 0x01000193)
   h = Math.imul(h ^ (h >>> 16), 0x45d9f3b)
