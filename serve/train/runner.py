@@ -485,7 +485,7 @@ class Runner:
             self._kill()                                   # a paused trainer of another job
             if not job["run"]["started"]:
                 shutil.rmtree(folder / "checkpoints", ignore_errors=True)
-                for name in ("state.json", "metrics.jsonl"):
+                for name in ("state.json", "metrics.jsonl", "sums.npz"):
                     (folder / name).unlink(missing_ok=True)
                 job["run"] = {"started": True, "versions_before": list(self.store.version_dirs(ident))}
             else:
