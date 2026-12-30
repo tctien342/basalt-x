@@ -575,6 +575,7 @@ class LoraLibrary(Edits, Trained):
         self._pin_next: set[str] = set()      # engine names to pin that the registry does not hold yet (an update's)
         self.seats = Seats(self)
         self._shown = LastAnswer(lambda: parse_pool(self.engine.lora_command("LORA", 120.0)))
+        self.loop_guard = lambda: None        # the engine's loop guard now (Service.guard_mode), for the alias form
         self.thinking_switch = lambda: False  # whether a chat of this model can change its thinking level without reading its prompt again
         self.folds = False            # the server folds long conversations (serve/folds.py)
         self.system_tools = None      # serve.system_tools.Tools: the switches an alias may set in `tools`
@@ -757,7 +758,7 @@ class LoraLibrary(Edits, Trained):
         _, arena = self.shown()
         info = getattr(self.engine, "info", None) or {}
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, "context_choices": context_size.choices(context_size.cells(self.engine), self.folds), **({"modes": True} if info.get("modes") else {}),
-                **({"missed_q2": True} if info.get("missed_q2") else {}), **({"thinking_switch": True} if self.thinking_switch() else {}),
+                **({"missed_q2": True} if info.get("missed_q2") else {}), **({"thinking_switch": True} if self.thinking_switch() else {}), **({"loop_guard": mode} if (mode := self.loop_guard()) else {}),
                 "expert_modes": expert_modes.LIBRARY.rows() if expert_modes.LIBRARY is not None else []}
 
     def note_spaces(self) -> dict[str, list[str]]:

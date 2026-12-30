@@ -75,7 +75,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
         (serve/api/logprobs.py). A reply that a thinking template leads also gets ("steer", mark) (ThinkingSteer.events), a mark with text
         ahead of the reasoning event that is that text. `page`: the console's chat asks; it also gets ("step", ...) (Monitor.told) when the server's own
-        tools begin to run and when they are done, and once ("fold", ...) when the old part of the conversation is folded (serve/folds.py). A message of the user that `live` took in meanwhile
+        tools begin to run and when they are done, and once ("fold", ...) when the old part of the conversation is folded (serve/folds.py),
+        and ("guard", "thinking" or "answer") where the loop guard closed the thinking or ended the reply. A message of the user that `live` took in meanwhile
         gives ("user", event) where it is read, or at the end if it was not (serve/steering.py). `on_taken` (a call, or None): run on the engine's first token, the moment it has
         the prompt and answers it. A progress line or a heartbeat is no evidence of that — the engine's PT line
         comes before it asks the KV pool for room — so a request that ends before a token never runs it."""
@@ -114,10 +115,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         budget_req = sampling
         budget_ready = False
         ranks = {"off": 0, "observe": 1, "full": 2}
-        requested = (sampling or {}).get("loop_guard", self.loop_guard_mode)
+        engine_guard = self.guard_mode()
+        requested = (sampling or {}).get("loop_guard", self.alias_defaults().get("loop_guard", engine_guard))
         if not isinstance(requested, str) or requested not in ranks:
             raise ValueError("loop_guard: expected off, observe, or full")
-        guard_mode = min(ranks[requested], ranks[self.loop_guard_mode])
+        guard_mode = min(ranks[requested], ranks[engine_guard])
         if (sampling or {}).get("repeat_ok") is True:
             guard_mode = 0
         guard_markers = None
@@ -489,6 +491,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         over = False                    # the budget was reached in a pass it does not cap: stopping soon
                         looped = False                  # the wrap is for a loop event or code-block limit, not the budget
                         native_close = False
+                        guarded = False                 # ... and it is the loop guard's
                         loop_reason = ""                # human-readable reason for the loop/stagnation wrap log line
                         steered = False                 # a template's text goes in at the paragraph's end this pass stopped at
                         reopened = False                # the wrap is for a second thinking block: write a forced call
@@ -752,6 +755,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                       and self.thinking_loop_tokens and watch.run_n >= self.thinking_loop_tokens) or think_stagnated)
                                         and can_close_thinking(parser, detok)):
                                     wrap = looped = True
+                                    guarded = not think_stagnated
                                     loop_reason = think_stagnated or f"repeated one token {watch.run_n} times"
                                     watch.reset_fences()
                                     break
@@ -1043,6 +1047,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                        f"the private call ran {call_n} tokens, past its limit or the answer's room")
                                 print(f"[server] loop guard: {why}, {len(held) - at} tokens "
                                       "dropped; the reply goes on without calls", flush=True)
+                                if cause == "loop_stop":
+                                    self.engine_settings.guard_did("calls")
                                 call_n = 0
                                 parser.reopen_thinking() if parser.mini_from == "reasoning" else parser.reopen_answer()
                                 detok, tail = Detokenizer(self.tok, self.marks), ""
@@ -1054,11 +1060,14 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 continue
                             if cause == "loop_stop":
                                 guard_terminated = loop_seen = True
+                                self.engine_settings.guard_did("answers")
+                                if page:
+                                    yield "guard", "answer"
                                 finish = "stop"
                                 break
                             if cause == "loop_close":
                                 if can_close_thinking(parser, detok):
-                                    native_close = wrap = looped = True
+                                    native_close = wrap = looped = guarded = True
                                 else:
                                     resumed = True       # a partially decoded character or held tag must finish first
                         if drained and (capped or cut_pass) and not wrap and n - n_pass0 >= pass_cap and room_left >= 1 and not cancel.is_set():
@@ -1264,6 +1273,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         elif wrap:
                             budget, loop_seen = None, loop_seen or looped
                             thinking_closed = True
+                            if guarded:
+                                self.engine_settings.guard_did("thinking")
+                                if page:
+                                    yield "guard", "thinking"
                         marks = []
                         lead = forced_answer_lead if forced_answer_lead is not None else self.dialect.answer_lead_for(tools)
                         if words and not (wrap or ended_thinking):

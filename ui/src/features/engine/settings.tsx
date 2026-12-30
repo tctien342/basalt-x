@@ -17,6 +17,7 @@ import { SearchInput, Switch } from "@/components/ui/fields"
 import { Empty, ErrorNote, InPanel, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { before, change, edits, inLargerUnit } from "@/lib/engineSettings"
+import { int } from "@/lib/format"
 import { deviceName, guarding } from "@/lib/guard"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
@@ -32,6 +33,13 @@ import { MachineFacts } from "./setup"
 import { WebSearch } from "./search-panel"
 import { FileStorage } from "./storage-panel"
 import { Tokens, tokensText, useTokens } from "./token"
+
+/** What the loop guard did, in one line. */
+export function guardedText({ thinking, answers, calls }: NonNullable<EngineSetting["did"]>): string {
+  const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${int(n)} times`)
+  const did = [thinking && `closed the thinking ${times(thinking)}`, answers && `ended ${answers === 1 ? "1 reply" : `${int(answers)} replies`}`, calls && `dropped ${calls === 1 ? "1 call" : `${int(calls)} calls`} of the engine's own tools`].filter(Boolean)
+  return `Since the server started it ${did.length ? did.join(", ") : "has not stepped in"}.`
+}
 
 let kept: Draft = {}        // edits not applied stay while the operator looks at another view
 
@@ -131,7 +139,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   const toggle = (id: string) => set("open", (open.includes(id) ? open.filter((x) => x !== id) : [...open, id]).join(","))
   const changed = settings.filter((s) => s.hot && s.changed).length
   /** What a setting does now, for the one that shows it. */
-  const atWork = (s: EngineSetting) => (s.key === "q2-cache-gib" && frame?.expert_copies ? <CopiesStrip c={frame.expert_copies} lately={frame.copies_lately} /> : null)
+  const atWork = (s: EngineSetting) => (s.key === "q2-cache-gib" && frame?.expert_copies ? <CopiesStrip c={frame.expert_copies} lately={frame.copies_lately} /> : s.did ? <p className="num text-sm text-pretty text-fg-2">{guardedText(s.did)}</p> : null)
   const body = (g: (typeof groups)[number]) => {
     const hot = g.hits.filter((s) => s.hot), cold = g.hits.filter((s) => !s.hot), cards = g.id === "cards", facts = cold.map((s) => <FixedRow key={s.key} s={s}>{atWork(s)}</FixedRow>)
     return (

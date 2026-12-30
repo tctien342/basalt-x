@@ -442,6 +442,10 @@ class ServiceCore:
         v = self.variants().get(self.request_model)
         return dict(v.defaults) if v is not None else {}
 
+    def guard_mode(self) -> str:
+        """The engine's loop guard now: the Engine page's choice, else the config's `--loop-guard-mode`. An alias or a request can only lower it."""
+        return self.engine_settings.guard_mode(self.loop_guard_mode)
+
     def quality_mode(self, sampling) -> str | None:
         """The mode a request with this sampling (its alias's defaults in it) runs in; None for an engine without modes."""
         if not (getattr(self.engine, "info", None) or {}).get("modes"):
@@ -731,7 +735,7 @@ class ServiceCore:
     def with_defaults(self, sampling):
         """The request's sampling with the server's defaults in the fields it leaves out. A greedy request
         (temperature 0) takes no default penalty: its own penalties stay, a preset's would still move its argmax."""
-        alias = {k: v for k, v in self.alias_defaults().items() if k not in ("reasoning_effort", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context")}
+        alias = {k: v for k, v in self.alias_defaults().items() if k not in ("reasoning_effort", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context", "loop_guard")}
         defaults = {**self.sampling_defaults, **alias}
         if not defaults:
             return sampling

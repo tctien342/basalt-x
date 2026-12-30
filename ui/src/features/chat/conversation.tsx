@@ -34,7 +34,7 @@ import { PERMIT_WORDS } from "./permit"
 import { lastUser, type Message, type ToolCall } from "./store"
 import { chat, threads, useChat, useThreads } from "./threads"
 import { Bubble } from "./stacks"
-import { partsOf } from "./stretches"
+import { closedIn, partsOf } from "./stretches"
 import { INVERSE, isObj, type Obj } from "./tools"
 import { running, waiting } from "./waiting"
 import { SKILLS } from "./skills"
@@ -251,8 +251,9 @@ const Question = memo(function Question({ at, text, files, fresh, again }: { at:
 /** A reply: a finished message, or without one the reply that is being written. */
 const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: Message; last: boolean; /** Of its question. */ at?: number; again?: Again }) {
   const live = useChat((s) => (message ? null : s.live))
-  const { content = "", reasoning_content: reasoning = "", tool_calls, meta }: Partial<Message> = message ?? { content: live?.content, reasoning_content: live?.reasoning, meta: { thought: live?.thought, steps: live?.steps, order: live?.order, fold: live?.fold } }
+  const { content = "", reasoning_content: reasoning = "", tool_calls, meta }: Partial<Message> = message ?? { content: live?.content, reasoning_content: live?.reasoning, meta: { thought: live?.thought, steps: live?.steps, order: live?.order, fold: live?.fold, guard: live?.guard } }
   const steps = meta?.steps, parts = useMemo(() => partsOf(content, reasoning, steps ?? [], meta?.order), [content, reasoning, steps, meta?.order])
+  const closed = closedIn(parts, meta?.guard)
   if (!content && !reasoning && !steps) return message ? null : <Waiting />
   return (
     <div className={cn("group flex min-w-0 flex-col gap-1.5", content ? "pb-1" : "chat-step")}>
@@ -263,10 +264,12 @@ const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: 
         return (
           <Fragment key={i}>
             {p.steps.length ? <Worked reasoning={p.reasoning} steps={p.steps} from={p.from} to={p.to} running={running} open={!message} thinks={(t) => <Thinking {...t} />} /> : p.reasoning.trim() ? <Thinking text={p.reasoning} seconds={seconds} running={running} /> : null}
+            {closed.has(i) ? <p className="text-sm text-pretty text-fg-3">The loop guard closed the thinking here: it repeated itself.</p> : null}
             {p.content.trim() ? <Markdown text={p.content} writing={now} /> : null}
           </Fragment>
         )
       })}
+      {meta?.guard?.some((g) => g.did === "answer") ? <p className="text-sm text-pretty text-fg-3">The loop guard ended this reply here: it repeated itself.</p> : null}
       {meta?.cut ? <p className="text-sm text-fg-3">You interrupted this reply.</p> : null}
       {meta?.partial ? <p className="text-sm text-fg-3">This reply was not finished.</p> : null}
       {message && content && !tool_calls ? (

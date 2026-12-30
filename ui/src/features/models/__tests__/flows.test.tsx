@@ -52,6 +52,39 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 const part = async (name: string) => click(await screen.findByRole("tab", { name: new RegExp(`^${name}`) }))
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
 
+describe("the loop guard of an alias", () => {
+  const row0 = ALIASES.aliases[1], data = ALIASES as { loop_guard?: string }
+  afterEach(() => { ALIASES.aliases[1] = row0; delete data.loop_guard })
+  const openWith = async (engine: string | undefined, defaults: object) => {
+    if (engine) data.loop_guard = engine
+    ALIASES.aliases[1] = row("m-mix", { defaults })
+    open("/models/aliases/m-mix"); await part("Model")
+  }
+
+  it("is saved as a default, and left out as the engine has it", async () => {
+    await openWith("full", { top_k: 5 })
+    const pick = screen.getByLabelText("Loop guard")
+    expect(pick.textContent).toBe("As the engine")
+    await pickOption(pick, "observe")
+    await click(button("Save alias"))
+    expect(writes[0].body.defaults).toEqual({ top_k: 5, loop_guard: "observe" })
+    await pickOption(screen.getByLabelText("Loop guard"), "")
+    await click(button("Save alias"))
+    expect(writes[1]?.body.defaults ?? { top_k: 5 }).toEqual({ top_k: 5 })
+  })
+  it("says so when the engine is lower", async () => {
+    await openWith("off", { loop_guard: "observe" })
+    expect(screen.getByText("The engine's loop guard is set to Off, which is lower, so that counts for this alias too.")).toBeTruthy()
+    cleanup()
+    await openWith("observe", { loop_guard: "observe" })
+    expect(screen.queryByText(/which is lower/)).toBeNull()
+  })
+  it("is not there on a server that does not know it", async () => {
+    await openWith(undefined, {})
+    expect(screen.queryByLabelText("Loop guard")).toBeNull()
+  })
+})
+
 describe("thinking modes", () => {
   const row0 = ALIASES.aliases[1]
   afterEach(() => { ALIASES.aliases[1] = row0; delete (ALIASES as { thinking_switch?: boolean }).thinking_switch })

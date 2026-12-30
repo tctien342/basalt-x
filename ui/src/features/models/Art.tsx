@@ -1,7 +1,7 @@
 /** A small moving picture for each part of an alias: it draws what the settings beside it do, with their present values. Words say the same, so it is hidden from screen readers. */
 import type { CSSProperties, ReactNode } from "react"
 import { cn } from "cn"
-import type { MissedQ2 } from "./domain"
+import type { LoopGuardMode, MissedQ2 } from "./domain"
 
 const at = (i: number, more?: CSSProperties) => ({ "--i": i, ...more }) as CSSProperties
 /** A fixed shuffle: the same cells every time. */
@@ -148,6 +148,24 @@ export function ModesArt({ levels, on, start, by }: { levels: readonly string[];
 }
 
 /** A chat as a row of messages with a change of level at the last one: only that is read, or all of them again. */
+/** A reply that says the same again and again: cut off, only watched, or left to run. */
+export function GuardArt({ mode }: { mode: LoopGuardMode }) {
+  return (
+    <Frame>
+      {Array.from({ length: 6 }, (_, i) => {
+        const gone = mode === "full" && i > 2
+        return (
+          <g key={i} className={cn("transition-opacity duration-500", gone && "opacity-25")}>
+            {[14, 9].map((w, k) => <rect key={k} x={6 + i * 28 + k * 15} y="38" width={k ? w - 1 : w} height="12" rx="2" className={gone ? "stroke-fg-3" : "fill-ember opacity-45"} strokeDasharray={gone ? "2 2" : undefined} />)}
+            {gone ? null : <rect x={6 + i * 28} y="38" width="23" height="12" rx="2" className="art-pulse fill-ember" style={at(i)} />}
+          </g>
+        )
+      })}
+      {mode === "full" ? <path d="M88 26v36" strokeWidth="2" className="stroke-fg" /> : mode === "observe" ? <path d="M6 62h164" strokeDasharray="3 3" className="stroke-fg" /> : null}
+    </Frame>
+  )
+}
+
 export function SwitchArt({ on }: { on: boolean }) {
   return (
     <Frame>

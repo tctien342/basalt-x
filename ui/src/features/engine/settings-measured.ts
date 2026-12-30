@@ -188,6 +188,7 @@ export const MEASURED: Record<string, Measured> = {
   },
   "loop-auto": NOT_MEASURED,
   "loop-from": NOT_MEASURED,
+  "loop-guard-mode": NOT_MEASURED,
   "loop-seats": NOT_MEASURED,
   "loop-depth": {
     result: "two passes write 46 to 58 tokens/s, one pass 61 to 70", date: "24 Dec", old: older, setup: `${IQ4_SIX}. Four problems, looped and plain.`,

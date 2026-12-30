@@ -120,6 +120,34 @@ class Route(unittest.TestCase):
         self.assertEqual(self.call({"set": {"decision-alias": None}})[0], 200)
         self.assertEqual((self.stored(), self.rows()["decision-alias"]["note"]), ({}, ""))
 
+    def test_the_loop_guard_is_changed_at_once_and_kept(self):
+        row = self.rows()["loop-guard-mode"]
+        self.assertEqual((row["value"], row["default"], row["changed"], row["hot"], row["group"], row["choices"]), ("full", "full", False, True, "loop-guard", ["full", "observe", "off"]))
+        self.assertEqual(row["did"], {"thinking": 0, "answers": 0, "calls": 0})
+        for bad in ("loud", 0, True, ["off"], ""):
+            self.assertEqual(self.call({"set": {"loop-guard-mode": bad}})[0], 400, bad)
+        self.assertEqual(self.svc.guard_mode(), "full")
+        status, body = self.call({"set": {"loop-guard-mode": "off"}})
+        self.assertEqual((status, body["applied"]), (200, [{"key": "loop-guard-mode", "from": "full", "to": "off"}]))
+        self.assertEqual((self.svc.guard_mode(), self.stored()), ("off", {"loop-guard-mode": "off"}))
+        self.assertFalse(any("loop-guard" in line for line in self.engine.set_lines))              # the engine knows nothing of it
+        self.svc.engine_settings.guard_did("answers")
+        self.assertEqual(self.rows()["loop-guard-mode"]["did"]["answers"], 1)
+        self.svc.engine_settings = EngineSettings(self.path)        # the server starts again
+        self.svc.engine_settings.attach(self.svc)
+        self.svc.engine_settings.apply_stored(self.engine)
+        row = self.rows()["loop-guard-mode"]
+        self.assertEqual((self.svc.guard_mode(), row["value"], row["changed"], row["note"], row["did"]["answers"]), ("off", "off", True, "", 0))
+        self.svc.loop_guard_mode = "observe"                        # the config's is the default, and what the page can go back to
+        self.assertEqual(self.rows()["loop-guard-mode"]["default"], "observe")
+        self.assertEqual(self.call({"set": {"loop-guard-mode": None}})[0], 200)
+        self.assertEqual((self.svc.guard_mode(), self.stored()), ("observe", {}))
+        for broken in ('{"loop-guard-mode": "loud"}', '{"loop-guard-mode": 7}', "{no"):
+            Path(self.path).write_text(broken)
+            self.svc.engine_settings = EngineSettings(self.path)
+            self.svc.engine_settings.attach(self.svc)
+            self.assertEqual((self.svc.guard_mode(), self.rows()["loop-guard-mode"]["value"]), ("observe", "observe"), broken)
+
     def test_all_are_checked_before_any_is_applied(self):
         status, body = self.call({"set": {"adapt-every": 8, "light-expert-cpu": 2, "spec": 4, "nope": 1}})
         self.assertEqual(status, 400)

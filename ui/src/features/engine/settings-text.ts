@@ -6,7 +6,7 @@
 import type { SettingValue } from "@/api/types"
 import { MEASURED, type Measured } from "./settings-measured"
 
-export type GroupId = "speed" | "reading" | "writing" | "loop" | "conversations" | "adapters" | "notes" | "knowledge" | "guard" | "helper" | "access" | "cards"
+export type GroupId = "speed" | "reading" | "writing" | "loop" | "loopguard" | "conversations" | "adapters" | "notes" | "knowledge" | "guard" | "helper" | "access" | "cards"
 
 export interface SettingText {
   group: GroupId
@@ -254,6 +254,16 @@ const WORDS: Record<string, SettingText> = {
     },
     cost: "Speed of the replies that loop. A chat that changes between plain and looped reads the part it missed.", when: "When easy messages under a looped name should be answered faster.",
   },
+  "loop-guard-mode": {
+    group: "loopguard", label: "Loop guard mode", line: "What happens when a reply says the same again and again.",
+    choices: {
+      "full": ["Full", "Closes thinking that repeats itself, so that the answer begins, and ends an answer that repeats itself for 2,048 tokens."],
+      "observe": ["Watch only", "Writes each repeat to the log and leaves the reply alone."],
+      "off": ["Off", "Watches nothing: a reply that repeats itself runs to its token limit."],
+    },
+    cost: "No memory. Only replies that repeat themselves change.",
+    when: "Lower it when repeats are wanted, as in long tables or test data. An alias or a request can lower it for itself, never raise it. A reply keeps the mode it began with. Code blocks of an answer, JSON answers and forced calls are left alone in every mode.",
+  },
   "loop-depth": {
     group: "loop", label: "Passes of a looped reply", line: "How often the middle layers run for each token of a looped reply.",
     choices: {
@@ -487,6 +497,7 @@ export const GROUPS: { id: GroupId; title: string; line: string; words?: string;
     const [passes, auto] = [v("loop-depth"), v("loop-auto")]
     return !passes ? "" : passes.startsWith("1") ? "Off" : join(passes, auto && (auto === "Never" ? "only names with :looped" : `by itself: ${auto.toLowerCase()}`))
   } },
+  { id: "loopguard", title: "Loop guard", line: "Watches for replies that say the same again and again.", words: "repeat repeats repetition endless stuck", state: (v) => v("loop-guard-mode") ?? "" },
   { id: "conversations", title: "Conversations and memory", line: "How many, how long, and where they wait for their next message.", state: (v) => join(v("conversation-cache-mib") && `${v("conversation-cache-mib")} RAM`, v("conversation-cache-disk-mib") && `${v("conversation-cache-disk-mib")} disk`, v("conversation-cache-slots") && `${v("conversation-cache-slots")} kept`, v("max-running") && `${v("max-running")} at the same time`) },
   { id: "adapters", title: "Adapters (LoRA)", line: "When adapters load and leave, and the memory they get.", state: (v) => join(v("lora-idle-s") && (v("lora-idle-s") === "Never" ? "idle ones stay loaded" : `idle ones leave after ${v("lora-idle-s")}`)) },
   { id: "notes", title: "Notes", line: "When the notes are tidied up, and their search index.", state: (v) => join(v("notes-dream-start") && `tidied up between ${v("notes-dream-start")} and ${v("notes-dream-end")}`) },
@@ -500,6 +511,6 @@ export const GROUPS: { id: GroupId; title: string; line: string; words?: string;
   { id: "cards", title: "Model and cards", line: "What runs, on which hardware. All of it is fixed at the start.", words: "version commit driver address processor pcie quantisation hardware disk" },
 ]
 /** The group of a field this console has no words for, by the server's own group. */
-export const GROUP_OF: Record<string, GroupId> = { cpu: "cards", draft: "writing", thinking: "writing", loop: "loop", prompt: "reading", cache: "conversations", lora: "adapters", notes: "notes", knowledge: "knowledge" }
+export const GROUP_OF: Record<string, GroupId> = { cpu: "cards", draft: "writing", thinking: "writing", loop: "loop", "loop-guard": "loopguard", prompt: "reading", cache: "conversations", lora: "adapters", notes: "notes", knowledge: "knowledge" }
 
 const join = (...parts: (string | undefined | "")[]): string => parts.filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())

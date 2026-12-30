@@ -7,7 +7,7 @@ import type { EngineSetting } from "@/api/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { change, check, edits, inLargerUnit, shown } from "@/lib/engineSettings"
 import { pickOption } from "@/test-select"
-import { Settings } from "../settings"
+import { guardedText, Settings } from "../settings"
 
 const base = { help: "What it does.", source: "engine" as const, hot: true, changed: false }
 const cache: EngineSetting = { ...base, key: "conversation-cache-mib", group: "cache", label: "x", type: "int", value: 32768, default: 32768, min: 512, max: 114688, step: 512, unit: "MiB", note: "3838 MiB in use" }
@@ -65,6 +65,21 @@ test("who makes quick decisions is chosen by name", async () => {
   expect(pending()?.textContent).toContain("built-in → judge")
   await click("Apply")
   expect(posted).toEqual([{ set: { "decision-alias": "judge" } }])
+})
+
+test("the loop guard has a group of its own, and says what it did", async () => {
+  const guard: EngineSetting = { ...base, key: "loop-guard-mode", group: "loop-guard", label: "x", type: "choice", value: "observe", default: "full", changed: true, choices: ["full", "observe", "off"], source: "bridge", did: { thinking: 3, answers: 1, calls: 0 } }
+  read = () => Response.json({ settings: [guard] })
+  await show("/engine/settings?open=loopguard")
+  const group = within(screen.getByRole("region", { name: "Loop guard" })), pick = group.getByRole("combobox", { name: "Loop guard mode" })
+  expect(pick.textContent).toBe("Watch only")
+  expect(group.getByText("Not default")).toBeTruthy()
+  expect(group.getByText("Since the server started it closed the thinking 3 times, ended 1 reply.")).toBeTruthy()
+  await pickOption(pick, "off")
+  await click("Apply")
+  expect(posted).toEqual([{ set: { "loop-guard-mode": "off" } }])
+  expect(guardedText({ thinking: 0, answers: 0, calls: 0 })).toBe("Since the server started it has not stepped in.")
+  expect(guardedText({ thinking: 1, answers: 2, calls: 5 })).toBe("Since the server started it closed the thinking once, ended 2 replies, dropped 5 calls of the engine's own tools.")
 })
 
 test("what a knowledge search compares and what the model gets of it", async () => {
