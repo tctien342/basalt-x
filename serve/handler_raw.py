@@ -482,6 +482,7 @@ class RawRoutes:
         """llama.cpp's /apply-template: render the chat template for `messages` (and optional `tools`,
         `reasoning_effort`, `chat_template_kwargs`, etc.) without generating or taking a slot."""
         messages, tools, kw = self.svc.dialect.openai_to_messages(req)
+        self.svc.takes_chat_template(req)
         tools, _, _ = self.svc.chat_tools(req.get("tool_choice"), tools, req.get("tools"))
         check_format(req.get("response_format"))
         kw.update(self.svc.dialect.format_kwargs(req.get("response_format")))
@@ -492,6 +493,7 @@ class RawRoutes:
     def _count_tokens(self, req):
         """Anthropic's token count: include visual rows without generating a reply."""
         messages, tools, kw = anthropic_to_messages(req, self.svc.thinks_unasked(), self.svc.dialect.late_system)
+        self.svc.takes_chat_template(req)
         tools, _, force = self.svc.chat_tools(req.get("tool_choice"), tools, req.get("tools"))
         stop_strings(req)                                 # same 400 as the request itself
         kw.update(self.svc.dialect.format_kwargs(anthropic_format(req)))   # a schema the prompt states is counted

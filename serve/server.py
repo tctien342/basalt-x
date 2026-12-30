@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable a
 from serve.engine import early_start  # noqa: E402
 if __name__ == "__main__":
     early_start.begin(sys.argv[1:])     # the engine of the last start, before the imports and checks below take their time
-from serve import ROOT, expert_modes, model_choice, scratch, service, thinking_templates  # noqa: E402
+from serve import ROOT, chat_templates, expert_modes, model_choice, scratch, service, thinking_templates  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
@@ -1288,6 +1288,7 @@ def main() -> int:
         except OSError as e:                            # a folder that cannot be made: the shipped ones, and none is saved
             print(f"[server] warning: thinking templates: {e}", flush=True)
             thinking_templates.LIBRARY = thinking_templates.Library(None)
+        chat_templates.LIBRARY = chat_templates.Library(chat_templates.path_of(a.config))
         for i in ok:
             if stopped.is_set():
                 return
@@ -1325,6 +1326,7 @@ def main() -> int:
             folds = s.folds = folds or folds_of(a, s)
             if s.lora_library is not None:
                 s.lora_library.folds = folds is not None
+                s.lora_library.chat_templates = s.chat_templates
             for replica in replicas:
                 replica.engine_settings = s.engine_settings
                 replica.warm = s.warm

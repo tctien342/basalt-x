@@ -15,7 +15,7 @@ from pathlib import Path
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import ModelBusy
 from serve import magic_call, mini_batch, private_calls, steering, thinking_modes, thinking_pick, thinking_templates, tool_jobs, tool_prompt, uploads, workspace
-from serve import context_size, skills as skills_mod
+from serve import chat_templates, context_size, skills as skills_mod
 from serve.frontend import (AFTER, EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
@@ -128,7 +128,7 @@ class ServicePrompt:
         `render_text`) on a probe conversation; tiers that render the same prompt are one level, named by the dialect's
         resolved tier name where it is a client tier (else the highest client tier that reaches it). `minimal` is
         thinking off, so not a level, where the template has no such level; a tier the template refuses is not listed,
-        and `none` comes last. The default is the level a request naming no effort renders as (the server's
+        and `none` comes last. They are read from the original, whatever template an alias has. The default is the level a request naming no effort renders as (the server's
         `--reasoning-effort` when set): `none` when it is thinking off, `None` for a model with no effort levels."""
         if not self.dialect.caps["supports_reasoning_effort"]:
             return ["none"], None
@@ -141,7 +141,7 @@ class ServicePrompt:
             """The kwargs a request naming `spelling` renders with, and that prompt (None: the template refuses it)."""
             kwargs = self._with_effort(effort_kwargs(spelling) if spelling else {}, self.reasoning_effort)
             try:
-                return kwargs, self.render_text(probe, None, kwargs)[0]
+                return kwargs, self._rendered(probe, None, kwargs, self.template)[0]
             except ValueError:
                 return kwargs, None
 
@@ -246,35 +246,100 @@ class ServicePrompt:
         return {"reasoning_effort_levels": levels,
                 "reasoning_effort_rejected": list(self._effort_probe[2]) if levels else []}
 
-    def render_prompt(self, messages, tools, kwargs) -> str:
+    def render_prompt(self, messages, tools, kwargs, template=None) -> str:
         """Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer
         (same prefix, cache kept) and follows as a short system turn right before it. With `top_effort` in `kwargs`
-        (`_thinking_switch`) the prompt has that effort at its top, and the request's own switch only opens the reply."""
+        (`_thinking_switch`) the prompt has that effort at its top, and the request's own switch only opens the reply. `template`: the original when None."""
+        template = self.template if template is None else template
         if "top_effort" in kwargs:
             asked = {k: v for k, v in kwargs.items() if k != "top_effort"}
             top = {k: v for k, v in asked.items() if k not in ("reasoning_effort", "enable_thinking")}
             top = self.template_args({**top, **({"reasoning_effort": kwargs["top_effort"]} if kwargs["top_effort"] else {})})
             if self.thinking_on(asked):
-                return self.template.render(messages, tools=tools, **top)
+                return template.render(messages, tools=tools, **top)
             asked = self.template_args(asked)
-            opening = self.template.render(messages, tools=tools, add_generation_prompt=True, **asked)
-            mine = self.template.render(messages, tools=tools, add_generation_prompt=False, **asked)
-            return self.template.render(messages, tools=tools, add_generation_prompt=False, **top) + opening[len(mine):]
+            opening = template.render(messages, tools=tools, add_generation_prompt=True, **asked)
+            mine = template.render(messages, tools=tools, add_generation_prompt=False, **asked)
+            return template.render(messages, tools=tools, add_generation_prompt=False, **top) + opening[len(mine):]
         kwargs = self.template_args(kwargs)
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
         if not self.effort_end or not self.dialect.effort_turn or (not off and effort in (None, "", "xhigh", "high")):
-            return self.template.render(messages, tools=tools, **kwargs)
+            return template.render(messages, tools=tools, **kwargs)
         base = {k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
-        history = self.template.render(messages, tools=tools, add_generation_prompt=False, **base)
-        full = self.template.render(messages, tools=tools, add_generation_prompt=True, **kwargs)
-        mine = self.template.render(messages, tools=tools, add_generation_prompt=False, **kwargs)
+        history = template.render(messages, tools=tools, add_generation_prompt=False, **base)
+        full = template.render(messages, tools=tools, add_generation_prompt=True, **kwargs)
+        mine = template.render(messages, tools=tools, add_generation_prompt=False, **kwargs)
         if not full.startswith(mine):                  # a template that cannot be split: render as asked
             return full
         tail = "" if off else self.dialect.effort_turn.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
         return history + tail + full[len(mine):]
 
+    def takes_chat_template(self, req: dict) -> None:
+        """The request's own `chat_template` (an id, or "original"), or `chat_template_source`, a draft that is not saved: instead of its alias's. ValueError for one that
+        cannot be used. `bare`: this reply has no notes, no knowledge and none of the server's tools. The last two only with `console` (Handler._console_only)."""
+        ctx, (source, asked, bare) = self.request_ctx, (req.get(k) for k in ("chat_template_source", "chat_template", "bare"))
+        ctx.template_asked = ctx.template_now = None
+        ctx.bare = bare is True
+        for name, value, kind in (("chat_template_source", source, str), ("bare", bare, bool)):
+            if value is not None and (req.get("console") is not True or not isinstance(value, kind)):
+                raise ValueError(f"{name}: only the server's own console sends it" if req.get("console") is not True else f"{name}: {'a text' if kind is str else 'true or false'}")
+        if source is None and asked is None:
+            return
+        if asked == chat_templates.ORIGINAL and source is None:
+            ctx.template_asked = self.template
+        elif not self.chat_templates.supported():
+            raise ValueError("chat_template: this model's prompt is not made by a template")
+        elif source is not None:
+            if len(source) > chat_templates.SOURCE:
+                raise ValueError(f"chat_template_source: at most {chat_templates.SOURCE:,} characters")
+            ctx.template_asked = self.chat_templates.made(source)
+        else:
+            if not isinstance(asked, str) or (why := self.chat_templates.refusal(asked)):
+                raise ValueError(f"chat_template: {why if isinstance(asked, str) else 'the id of a template, or original'}")
+            ctx.template_asked = self.chat_templates.of(asked)
+
+    def _asked_template(self):
+        """What the request asks for, else its alias's, else the original, which the server's decisions and its closeness test always have."""
+        ctx = self.request_ctx.__dict__
+        if ctx.get("decides") is not None or ctx.get("path") in OWN_PATHS:
+            return self.template
+        if (asked := ctx.get("template_asked")) is not None:
+            return asked
+        ident = self.alias_defaults().get("chat_template")
+        return self.template if ident is None else self.chat_templates.of(ident) or self.template
+
+    def chat_template(self):
+        """The template of this request's prompt: settled once by `prepare`, and the original from the moment that it fails."""
+        now = self.request_ctx.__dict__.get("template_now")
+        return self._asked_template() if now is None else now
+
     def render_text(self, messages, tools, kwargs) -> tuple[str, list, list]:
+        """`_rendered` by this request's template. One that fails, or loses a picture, is replaced by the original for the rest of the request."""
+        template = self.chat_template()
+        if template is self.template:
+            return self._rendered(messages, tools, kwargs, template)
+        try:
+            return self._all_pictures(self._rendered(messages, tools, kwargs, template), messages)
+        except Exception as exc:                        # noqa: BLE001 - a reply never fails because of a template
+            if template.strict:
+                raise
+            made = self._rendered(messages, tools, kwargs, self.template)      # what it refuses too is the client's to know
+            self.chat_templates.failed(template, exc)
+            self.request_ctx.template_now = self.template
+            return made
+
+    def _all_pictures(self, made: tuple[str, list, list], messages) -> tuple[str, list, list]:
+        """The prompt, when it has a place for every picture and video of the messages; ValueError."""
+        media = media_of(messages)
+        for kind, marker in (("image", self.dialect.image_pad), ("video", self.dialect.video_marker)) if media else ():
+            asked = sum(item["type"] == kind for item in media)
+            there = [m.start() for m in re.finditer(re.escape(marker), made[0])] if marker else []
+            if asked and sum(not any(a <= at < b for a, b in made[1]) for at in there) != asked:
+                raise ValueError(f"it does not write {marker} once for each {kind}")
+        return made
+
+    def _rendered(self, messages, tools, kwargs, template) -> tuple[str, list, list]:
         """(prompt, plain, cuts): the rendered prompt, the character spans in it where special-token text stays plain
         text, and the offsets where tokenizing starts afresh. A template of segments (a model's own encoder) says both:
         its data segments are text, and each segment is tokenized on its own as the model's tokenizer does. Otherwise
@@ -293,16 +358,17 @@ class ServicePrompt:
             # State the restriction after the shared history, before any assistant prefill.
             role = "system" if self.dialect.late_system else "user"
             messages = [*messages, {"role": role, "content": "Do not call tools on this turn. Answer directly."}]
-        segmented = getattr(self.template, "render_spans", None)
+        segmented = getattr(template, "render_spans", None)
         if segmented is not None:
             prompt, plain, cuts = segmented(messages, tools=tools, **self.template_args(kwargs))
         else:
             marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
-            prompt = self.render_prompt(marked[1:] if own else marked, marked_tools, kwargs)
+            prompt = self.render_prompt(marked[1:] if own else marked, marked_tools, kwargs, template)
             if own:
-                at = prompt.find(self.dialect.own_part_before)
+                before = self.chat_templates.own_before(template)
+                at = prompt.find(before) if before else -1
                 if at < 0:                             # a template without that place: the part leads the system messages
-                    prompt = self.render_prompt(marked, marked_tools, kwargs)
+                    prompt = self.render_prompt(marked, marked_tools, kwargs, template)
                 else:
                     prompt = prompt[:at] + marked[0]["content"] + "\n\n" + prompt[at:]
             if _NOTICE[0] in prompt:
@@ -368,6 +434,8 @@ class ServicePrompt:
     def _thinking_mode(self, messages, kwargs, mini, template) -> "_Mode":
         """What this reply runs in: the mode the request names when the alias has it, else the default; with `auto` what the decision model says of the
         conversation, which this waits for (thinking_pick.LEVEL_WAIT_S at most), or what the model itself has set in it. `messages`: as the client sent them."""
+        if getattr(self.request_ctx, "bare", False):
+            return _Mode(self.thinking_kwargs(kwargs))
         modes, asked, kwargs = self.alias_modes(), self._asked_mode(kwargs), self.thinking_kwargs(kwargs)
         if modes is None:
             return _Mode(kwargs, thinking_modes.Ran(self.level_name(kwargs), asked, why="no_auto") if asked == thinking_modes.AUTO else None)
@@ -581,13 +649,13 @@ class ServicePrompt:
         now, before = (self._thinking_level({"enable_thinking": False} if m == "off" else {"reasoning_effort": m}) for m in (level, was))
         return told_level(now, before, True, self.folds_chats())
 
-    def _thinking_switch(self, messages, kwargs, auto: bool = False, hints=None) -> tuple[str, dict[int, str]] | None:
+    def _thinking_switch(self, messages, kwargs, auto: bool = False, hints=None, keep: bool = True) -> tuple[str, dict[int, str]] | None:
         """(the effort at the top of the conversation's prompt, {place in `messages`: what is told there}). The top stays as the
         conversation began, a chat that began without thinking has its alias's effort there, and each change of the level is told once,
         at the end of the message that was the last then; the same bytes stand there in every later request, so all before is
         found again. The same messages asked again at another level are told that one instead. A begun reply is told nothing. Rows of the
         shared note store, by alias. `auto`: the level was chosen for this message, so a new chat has its alias's fixed effort at the top, as every other
-        one, and is told the chosen one behind it. `hints` stand behind what is told. None: no such level, or the store failed; the prompt is then made as asked."""
+        one, and is told the chosen one behind it. `hints` stand behind what is told. None: no such level, or the store failed; the prompt is then made as asked. `keep` False: nothing is written down."""
         level = self._thinking_level(kwargs)
         if level not in THINKING_TOLD or not messages:
             return None
@@ -600,12 +668,13 @@ class ServicePrompt:
                 own = kwargs if now and not auto else self.thinking_kwargs({})
                 own = own if self.thinking_on(own) else {}
                 top = (THINKING_LEVELS.index(self._thinking_level(own)), str(own.get("reasoning_effort") or ""))
-                self.notes.notice_put(top_at[-1], *top)
+                if keep:
+                    self.notes.notice_put(top_at[-1], *top)
             if messages[-1].get("role") != "assistant":
                 was = next((rows[k][0] for k in reversed(told_at[:-1]) if k in rows), top[0])
                 modes = self.alias_modes()
                 text = told_level(level, THINKING_LEVELS[was], modes is not None and modes.by == "model", self.folds_chats())
-                if rows.get(told_at[-1], (was, "")) != (now, text):
+                if keep and rows.get(told_at[-1], (was, "")) != (now, text):
                     self.notes.notice_put(told_at[-1], now, text)
                 rows[told_at[-1]] = (now, text)
         except sqlite3.Error as exc:
@@ -900,7 +969,7 @@ class ServicePrompt:
 
     def folds_chats(self) -> bool:
         """Whether this request's alias has a context size that folds long conversations, and this server can (serve/folds.py)."""
-        spec = self._context_of(self._asking()) if self.folds is not None else None
+        spec = self._context_of(self._asking()) if self.folds is not None and not getattr(self.request_ctx, "bare", False) else None
         return spec is not None and spec["size"] == context_size.INFINITY
 
     def has_folder(self, name: str) -> bool:
@@ -1001,8 +1070,8 @@ class ServicePrompt:
     def _own_end(self, prompt) -> int:
         """The character where the server's own part of a text prompt ends: behind the lines of the private tools, the first
         of the tool list. Everything before it is the same for every client (serve/warm.py). 0: it has none."""
-        before = self.dialect.own_part_before
-        tools = prompt.body.find(before) if isinstance(prompt, PromptText) else -1
+        before = self.chat_templates.own_before(self.chat_template()) if isinstance(prompt, PromptText) else ""
+        tools = prompt.body.find(before) if before else -1
         end = prompt.body.find("\n", tools + len(before)) + 1 if tools >= 0 else 0
         more = prompt.body.find("\n", end) + 1 if end else 0
         return more if more and f'"name": "{magic_call.NAME}"' in prompt.body[end:more] else end
@@ -1017,7 +1086,7 @@ class ServicePrompt:
         return out, self._mark_at(out, at)
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False, warm: str = "",
-                prefs: bool = False, template=None):
+                prefs: bool = False, template=None, look: bool = False):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
@@ -1029,17 +1098,19 @@ class ServicePrompt:
         request of serve/warm.py: "own" reads the server's own part ahead (no data notes, the mark at that part's end), "client"
         the system turn of a client (the notes of a new conversation, no row for it). `prefs` (takes_notes): without the
         mini tools, for a reply that does not think, the owner's preferences still stand at the end of the system turn. `template`
-        (thinking_template): what leads the thinking, or what it is picked from, if the reply thinks."""
+        (thinking_template): what leads the thinking, or what it is picked from, if the reply thinks. `look`: the prompt is only shown
+        (serve/api/chat_templates.py): nothing is remembered of it and no picture is read."""
         self.embeddings.path = self.embeddings.pictures = self.embeddings.sent = None
         self.request_ctx.__dict__.pop("prepared", None)
+        self.request_ctx.template_now = self._asked_template()
         tmp = self.system_tools.scratch
-        place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm else None
+        place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm and not look else None
         said = messages                                    # as the client sent them
-        if not warm:
+        if not warm and not look:
             self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)
         if place is not None:
             messages = self.system_tools.jobs.told(place, messages)
-        if not warm and self.dialect.user_turn:
+        if not warm and not look and self.dialect.user_turn:
             messages = steering.known(messages, self.system_tools.calls)
         messages, files = workspace.seen(messages, tmp.given if tmp is not None else {}, self.system_tools.files)
         messages, sent_files = uploads.named(messages, lambda: place is not None and self._runs_in_tmp(mini == "python"))
@@ -1047,7 +1118,7 @@ class ServicePrompt:
             place.back = {**sent_files, **files}
         messages, waiting = self._scripts(messages, tools, place)
         sent = messages
-        mode = _Mode(self.thinking_kwargs(kwargs)) if warm else self._thinking_mode(messages, kwargs, mini, template)
+        mode = _Mode(self.thinking_kwargs(kwargs)) if warm or look else self._thinking_mode(messages, kwargs, mini, template)
         kwargs = mode.kwargs
         effective = self.minimal_off(kwargs)
         if warm and self.switches_thinking() and not self.thinking_on(effective):
@@ -1056,7 +1127,7 @@ class ServicePrompt:
         prepared, client = {"reasoning_effort": effort, **({"script_calls": waiting} if waiting else {}), **({"scratch": place} if place else {}), "sent_as": said}, None
         if mode.ran is not None:
             prepared.update(thinking_mode=mode.ran, thinking_switcher=mode.switcher)
-        switch = self._thinking_switch(messages, effective, mode.auto, mode.hints) if (mini or prefs or mode.auto) and not warm and self.switches_thinking() else None
+        switch = self._thinking_switch(messages, effective, mode.auto, mode.hints, keep=not look) if (mini or prefs or mode.auto) and not warm and self.switches_thinking() else None
         # with it the own part stays in the prompt of a reply that does not think, for the replies that do
         batch = self.batch_tool(mini == "python", self.request_context()) if mini and (switch or self.thinking_on(effective)) else None
         if batch:
@@ -1067,7 +1138,7 @@ class ServicePrompt:
             if notes and warm == "own":
                 _, preferences = self._with_notes([], prepared, record=False, data=False)
             elif notes:
-                messages, preferences = self._with_notes(messages, prepared, record=not warm)
+                messages, preferences = self._with_notes(messages, prepared, record=not warm and not look)
             alias = self._alias_block(prepared, catalogue=True)
             if warm == "client":                           # for prompt_blocks
                 prepared["parts"] = {"rules": instructions, "alias": alias, "preferences": preferences,
@@ -1076,7 +1147,7 @@ class ServicePrompt:
                 own = "\n\n".join([instructions, *([ALIAS_FIRST, alias] if alias else []), *([preferences] if preferences else [])]).strip()
                 messages = [{"role": "system", "content": own, "own_part": True}, *messages]
                 tools = [*tool_prompt.private(tool, offers["mini_tools"]), *(tools or ())]
-                if self.warm is not None and not warm:
+                if self.warm is not None and not warm and not look and getattr(self.request_ctx, "template_asked", None) is None:     # (a try is no client's habit)
                     client = self.warm.used(self.request_model, (switch[0] or None) if switch else effective.get("reasoning_effort"), mini == "python", asked, asked_tools)
             else:
                 # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
@@ -1085,7 +1156,7 @@ class ServicePrompt:
         else:
             preferences = ""
             if prefs and self.dialect.own_part_before and not self.thinking_on(effective) and self.uses_notes():
-                messages, preferences = self._with_notes(messages, prepared, data=False)
+                messages, preferences = self._with_notes(messages, prepared, record=not look, data=False)
             messages = self._with_alias(messages, "\n\n".join(filter(None, (self._alias_block(prepared), preferences))))
         if switch:
             kwargs, front, messages = {**effective, "top_effort": switch[0]}, len(messages) - len(sent), list(messages)
@@ -1100,10 +1171,12 @@ class ServicePrompt:
             rows = steering.restored(rows, kept, bool(batch), whole)
             return private_calls.restored(tool_jobs.restored(rows, kept), kept, bool(batch), whole, self.vision is not None and not kwargs.get("add_vision_id"))
         due = None                                         # a fold of the conversation's old part, to be worked on beside the reply
-        if not warm and self.folds_chats() and getattr(self.request_ctx, "keep", True) and getattr(self.request_ctx, "decides", None) is None:      # not for the server's own calls
+        if not warm and not look and self.folds_chats() and getattr(self.request_ctx, "keep", True) and getattr(self.request_ctx, "decides", None) is None:      # not for the server's own calls
             prepared["past"] = self.folds.look_up(self, sent) if batch else None
             messages, max_new, prepared["context_fold"], due = self.folds.fit(self, messages, tools, kwargs, restored, image_access or self.image_sources, max_thinking, max_new, bool(batch))
         messages = restored(messages)
+        if look:
+            return self._prepare_text(messages, tools, kwargs, max_new, force)
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
                                    max_thinking=max_thinking, report=prepared)

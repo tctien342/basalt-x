@@ -53,6 +53,7 @@ class Asked:
 
     def __post_init__(self):
         self.model = (self.svc.template, self.svc.dialect)
+        self.template = self.svc.chat_template()       # the request's own, also when its alias gets another meanwhile
 
     def _made(self, messages, tools, kwargs, max_new):
         return self.svc._prepare(self.restored(messages), tools, kwargs, max_new, None, self.images, max_thinking=self.max_thinking and self.svc.thinking_on(kwargs))[:2]
@@ -156,7 +157,7 @@ class Folds:
         was, text, done = dict(ctx.__dict__), [], None
         try:
             ctx.__dict__.clear()
-            ctx.path, ctx.model, ctx.session, ctx.arrived, ctx.background, ctx.keep = None, asked.alias, None, time.time(), call, keep
+            ctx.path, ctx.model, ctx.session, ctx.arrived, ctx.background, ctx.keep, ctx.template_now = None, asked.alias, None, time.time(), call, keep, asked.template
             prompt, thinking = make()
             with contextlib.closing(svc.run(prompt, thinking, [], svc.limited(prompt, max_new), sampling, call.cancel)) as steps:
                 for kind, x in steps:

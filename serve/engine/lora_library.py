@@ -580,6 +580,7 @@ class LoraLibrary(Edits, Trained):
         self.thinking_switch = lambda: False  # whether a chat of this model can change its thinking level without reading its prompt again
         self.folds = False            # the server folds long conversations (serve/folds.py)
         self.system_tools = None      # serve.system_tools.Tools: the switches an alias may set in `tools`
+        self.chat_templates = None    # serve.chat_templates.Templates of the served model: which template an alias may have
         self.packs = None      # serve.engine.ple_packs.PackLibrary: the knowledge packs of the same aliases
         self.writer = None     # serve.engine.lora_writer.Writer: the base model's descriptions and generated aliases
 
@@ -735,7 +736,8 @@ class LoraLibrary(Edits, Trained):
                 "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "avatar": al.get("avatar") or "", "knowledge": list(al.get("knowledge") or []), "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
                 "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
-                "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served and not refused, **({"refused": f"defaults.{refused}"} if refused else {}), "protected": alias_protection(reg, name)}
+                "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served and not refused, **({"refused": f"defaults.{refused}"} if refused else {}), "protected": alias_protection(reg, name),
+                **({"chat_template_problem": why} if self.chat_templates is not None and (why := self.chat_templates.problem((al.get("defaults") or {}).get("chat_template"))) else {})}
 
     def _tool_defaults(self) -> dict[str, bool]:
         return self.system_tools.defaults() if self.system_tools is not None else {}
@@ -1112,6 +1114,8 @@ class LoraLibrary(Edits, Trained):
             errors.append(f"defaults.expert_mode: no list {mode!r} on this server")
         if (lead := defaults.get("thinking_template")) != ((current or {}).get("defaults") or {}).get("thinking_template") and (gone := thinking_templates.unknown(lead)):
             errors.append(f"defaults.thinking_template: no template {gone[0]!r} on this server")
+        if (shape := defaults.get("chat_template")) not in (None, ((current or {}).get("defaults") or {}).get("chat_template")) and self.chat_templates is not None and (why := self.chat_templates.refusal(shape)):
+            errors.append(f"defaults.chat_template: {why}")
         warnings += _left_out(defaults, bool(looped), routed)
         entry = None
         if creating:

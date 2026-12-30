@@ -194,6 +194,9 @@ def _schemas() -> dict:
             "prompt_mode": {"type": "string", "enum": ["quality", "performance"], "description": "Basalt's own: `performance` reads new prompt parts under about 6,000 tokens faster, with the 2-bit copy of every expert that no card holds; what is read so less exactly stays in the conversation. The alias's when absent, and refused by an engine without the copies"},
             "quality_mode": {"type": "string", "enum": ["quality", "performance"], "description": "Basalt's own: `performance` lets the engine leave out light experts that no card holds, to answer faster; the alias's, then the engine's setting when absent"},
             "thinking_template": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 8}, _ref("ThinkingTemplate")], "description": "Basalt's own: leads the thinking through a few headings, the second and later ones written at a paragraph's end once a phase has used its share (the model begins the first phase by itself): a name of `/v1/thinking/templates`, a whole template that is not saved, `free` for none, or a list of names: the decision model picks one of them, or none, once for each user message and while the reply already runs (no error and no wait comes of it); also inside `chat_template_kwargs`. The alias's (`defaults.thinking_template`) when absent. The headings are part of `reasoning_content`; the chunks then carry `thinking_steer`, the last one `thinking_template`. An unknown name is a 400; ignored with thinking off"},
+            "chat_template": {"type": "string", "description": "Basalt's own, in `/v1/responses` and `/v1/messages` too: the id of a chat template of the Template studio (`/v1/chat-templates`) that writes this prompt, or `original`; the alias's when absent"},
+            "chat_template_source": {"type": "string", "maxLength": 131072, "description": "Basalt's own: the text of a chat template that is not saved. Only with `console: true`, from the server's own page"},
+            "bare": {"type": "boolean", "description": "Basalt's own: a reply without notes, knowledge and the server's tools; the alias's instructions stay. Only with `console: true`, from the server's own page"},
             "knowledge": {"type": "array", "items": {"type": "string"}, "description": "Basalt's own, in `/v1/responses` and `/v1/messages` too: the knowledge sources (`/v1/knowledge`) that the model may look things up in while it thinks, instead of the alias's; `[]` for none"},
             "reasoning_budget_tokens": {"type": "integer", "description": "Thinking token limit. Omit to use the server settings. An explicit value of zero or less removes the thinking limit and opts out of the answer reserve."},
             "thinking": {"type": "boolean", "description": "Basalt's own: the thinking switch a request names"},
@@ -381,6 +384,15 @@ def _schemas() -> dict:
             "code": {"type": "string", "description": "a function run(...) with the params as keyword arguments"},
             **_LIMITS, "rev": {"type": "integer", "description": "of the entry it was made from; none for a new tool"}}},
         "ToolState": {"type": "object", "properties": {"set": {"type": "object", "additionalProperties": True}, "remove": {"type": "array", "items": {"type": "string"}}, "clear": {"type": "boolean"}}},
+        "ChatTemplate": {"type": "object", "required": ["source", "rev"], "properties": {
+            "name": {"type": "string", "maxLength": 80}, "about": {"type": "string", "maxLength": 400}, "source": {"type": "string", "maxLength": 131072, "description": "the Jinja text; docs/chat-templates.md"},
+            "note": {"type": "string", "maxLength": 200, "description": "what this version changes"}, "rev": {"type": ["integer", "null"], "description": "of the version that was read; null for a new template"}}},
+        "ChatTemplateCheck": {"type": "object", "required": ["source"], "properties": {"source": {"type": "string", "maxLength": 131072}}},
+        "ChatTemplateRender": {"type": "object", "properties": {
+            "source": {"type": "string", "maxLength": 131072}, "id": {"type": "string", "description": "a saved one, or `original`, when there is no `source`"},
+            "sample": {"type": "string", "description": "one of `/v1/chat-templates/samples`"}, "request": {"type": "object", "description": "or a conversation: `messages` and `tools` as in `/v1/chat/completions`", "additionalProperties": True},
+            "settings": {"type": "object", "properties": {"thinking": {"type": "boolean"}, "effort": {"type": "string"}, "preserve_thinking": {"type": "boolean"}, "add_generation_prompt": {"type": "boolean"}}},
+            "server_parts": {"type": "boolean", "description": "with what the server adds: the instructions of `alias`, the notes, its own tools"}, "alias": {"type": "string"}}},
         "ThinkingTemplate": {"type": "object", "required": ["target_tokens", "phases"], "properties": {
             "title": {"type": "string"}, "about": {"type": "string", "description": "when to use it; the decision model reads this when it picks one of several"},
             "target_tokens": {"type": "integer", "description": "the thinking tokens the phases share; no hard limit"},
@@ -551,6 +563,17 @@ def _paths() -> dict:
         "/v1/thinking/templates/{name}": {
             "put": tool("saveThinkingTemplate", "make or change one; running replies keep what they began with", "ThinkingTemplate", body="the template", more=("400",)),
             "delete": tool("deleteThinkingTemplate", "delete one that no alias uses", body="{deleted}", more=("404", "409"))},
+        "/v1/chat-templates": {"get": tool("listChatTemplates", "the chat templates made here, and the model's original", params=(), more=(), body="{family, supported, original, templates, broken}")},
+        "/v1/chat-templates/{id}": {
+            "get": tool("getChatTemplate", "one with its text and its versions", params=("id",), body="the template"),
+            "put": tool("saveChatTemplate", "save a new version, or a new template", "ChatTemplate", params=("id",), body="{template}", more=("400", "409")),
+            "delete": tool("deleteChatTemplate", "delete one that no alias uses", params=("id",), body="{deleted}", more=("404", "409"))},
+        "/v1/chat-templates/{id}/versions/{rev}": {"get": tool("getChatTemplateVersion", "an older version", params=("id", "rev"), body="{rev, at, sha, note, source}")},
+        "/v1/chat-templates/check": {"post": tool("checkChatTemplate", "whether a template can be used, what breaks if not, and hints", "ChatTemplateCheck", params=(), body="{ok, error, checks, hints}", more=("400",))},
+        "/v1/chat-templates/render": {"post": tool("renderChatTemplate", "the prompt that a template makes, its parts and its tokens; nothing is generated", "ChatTemplateRender", params=(), body="{prompt, segments, tokens, count, versus_original}", more=("400",))},
+        "/v1/chat-templates/words": {"get": tool("chatTemplateWords", "what a template can be written with", params=(), more=(), body="{variables, settings, filters, tests, functions, statements, markers, snippets}")},
+        "/v1/chat-templates/samples": {"get": tool("chatTemplateSamples", "conversations to try a template on", params=(), more=(), body="[{id, title, about, request, settings}]")},
+        "/v1/chat-templates/docs": {"get": tool("chatTemplateDocs", "how to write a template", params=(), more=(), body="{markdown}")},
         "/v1/thinking/pick": {"post": tool("pickThinkingTemplate", "which of several templates the decision model would pick for a message, without a reply", "ThinkingPick", params=(),
                                            body="{name, p, probabilities, ms, model, why, sure}", more=("400", "503"))},
         "/v1/knowledge/search": {"post": tool("searchKnowledge", "the passages of the knowledge sources that fit a query", "KnowledgeSearch", (), "{passages: [{id, source, source_name, title, heading, text, link, at, score}], ms, how, reranked, rerank_ms}", ("400", "404"))},
