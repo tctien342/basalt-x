@@ -32,8 +32,8 @@ SHOWN_BYTES, SHOWN_PICTURE = 256 << 10, 20 << 20        # of a text and of a pic
 SEND_S = 600                                 # for a large file on its way to the storage
 _SHELLS = frozenset(("bash", "shell", "shell_command", "exec_command", "local_shell", "unified_exec"))
 _THERE = "it is in your working folder"
-_LANGUAGES = {"htm": "html", "md": "markdown", "js": "javascript", "mjs": "javascript", "ts": "typescript", "py": "python", "sh": "bash", "yml": "yaml", "txt": "text", "rs": "rust", "kt": "kotlin", "cs": "csharp", "h": "c", "hpp": "cpp", "cc": "cpp"}
-_AS_NAMED = frozenset("html svg css scss json jsonl yaml toml xml sql csv jsx tsx vue svelte php go java c cpp cuda lua r swift dart ini diff patch tex mermaid".split())
+_LANGUAGES = {"htm": "html", "md": "markdown", "js": "javascript", "mjs": "javascript", "ts": "typescript", "py": "python", "sh": "bash", "yml": "yaml", "txt": "text", "rs": "rust", "kt": "kotlin", "cs": "csharp", "h": "c", "hpp": "cpp", "cc": "cpp", "mmd": "mermaid"}
+_AS_NAMED = frozenset("html svg css scss json jsonl yaml toml xml sql csv jsx tsx vue svelte php go java c cpp cuda lua r swift dart ini diff patch tex mermaid chart".split())
 _NO_LINK = os.O_NOFOLLOW | os.O_CLOEXEC
 _MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"))
 
@@ -291,7 +291,7 @@ def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool
     everything for an agent in a `terminal`, is a link to it in `store` (serve/file_store.py), when there is one.
     `agent`: the client brings tools of its own, whatever their names. Nothing tells a chat program with tools from an agent that prints its answers, so with a store its picture is
     a Markdown picture by a link: the one shows it, the other prints a line and no megabytes of base64.
-    `page`: the client is the console's chat, which shows a picture of `store` by its link; it stands in the answer that way when the link never ends, and as itself when it cannot be stored.
+    `page`: the client is the console's chat, which shows a picture of `store` by its link; it stands in the answer that way when the link never ends, and as itself when it cannot be stored. A link to another file has its whole path there, for `seen` and for "Ask for a fix".
     `given`: notes what went out, for `seen`; `hide`: takes the owner's keys out of a text (serve/tool_env.py)."""
     full = "/tmp/" + "/".join(_parts(path))
     name = full.rsplit("/", 1)[-1]
@@ -311,7 +311,8 @@ def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool
             note = "the server puts the link at the end of your answer: do not write it out again"
             if terminal or agent:
                 row["link"], note = link, f"{note}. To put the file on the user's machine, when you have tools that work there, load the link with them, in quotes, as it is"
-            return {**row, "note": note}, f"{'!' if kind and not terminal else '📎 '}[{re.sub(r'[^\w. -]', '_', name)}]({link}) ({_size(size)}, {f'the link works for {days} day' + 's' * (days > 1) if days else 'the link does not end'})"
+            label = full if page and not terminal and not re.search(r"[^\w./ -]", full) else re.sub(r"[^\w. -]", "_", name)
+            return {**row, "note": note}, f"{'!' if kind and not terminal else '📎 '}[{label}]({link}) ({_size(size)}, {f'the link works for {days} day' + 's' * (days > 1) if days else 'the link does not end'})"
     if kind and terminal:
         raise ValueError(f"{path}: the user works in a terminal, which shows no picture, and no file storage is set up (Engine, Settings): tell the user what it shows")
     if not fits:

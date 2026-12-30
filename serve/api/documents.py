@@ -21,6 +21,7 @@ import zipfile
 from collections import OrderedDict
 from xml.etree import ElementTree
 
+from serve import uploads
 from serve.engine.image_source import _WS, ImageRefused, ImageSources, load_image
 
 DOCUMENT_PARTS = ("document", "file", "input_file")
@@ -58,8 +59,9 @@ def has_document(content) -> bool:
 
 def expand_documents(content: list) -> list:
     """`content` with each document part replaced by its text and image items, in place. A document beside other
-    parts is set off from them by blank lines, so a tool result's caption and the document text stay apart."""
-    out = []
+    parts is set off from them by blank lines, so a tool result's caption and the document text stay apart. A file for
+    the working folder alone (`uploads.aside`) gives nothing."""
+    content, out = [p for p in content if not uploads.aside(p)], []
     for k, part in enumerate(content):
         if not is_document(part):
             out.append(part)

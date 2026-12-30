@@ -337,6 +337,7 @@ def _schemas() -> dict:
         "Model": {"type": "object", "properties": {
             "id": {"type": "string"}, "object": {"const": "model"}, "created": {"type": "integer"},
             "owned_by": {"type": "string"}, "context_length": {"type": "integer", "description": "how long a conversation with this alias may get; `meta.n_ctx` is what one request may hold, prompt and answer"},
+            "working_folder": {"type": "boolean", "description": "the model edits files in a folder of the conversation and gives them to the user, in replies that think"},
             "parent": {"type": "string", "description": "an adapter entry: the id of the model whose engine it runs on"},
             "reasoning": {"type": "object", "properties": {
                 "supported_efforts": {"type": "array", "items": {"type": "string"}},

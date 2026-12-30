@@ -56,6 +56,19 @@ class Named(unittest.TestCase):
         parts = [{"type": "input_image", "image_url": data(PNG, "image/png")}, {"type": "input_file", "filename": "a.csv", "file_data": data(b"1,2", "text/csv")}]
         self.assertEqual(list(uploads.named(input_messages({"input": [{"role": "user", "content": parts}]}), lambda: True)[1]), ["/tmp/upload/image-1.png", "/tmp/upload/a.csv"])
 
+    def test_a_file_for_the_folder_alone_is_no_text_and_keeps_its_own_path(self):
+        alone = lambda path, raw: {"type": "file", "file": {"filename": path, "file_data": data(raw, "text/plain"), "in_prompt": False}}
+        talk = [{"role": "user", "content": [alone("/tmp/site/a.html", b"one"), picture(), {"type": "text", "text": "fix"}]}, {"role": "user", "content": [alone("/tmp/site/a.html", b"two"), {"type": "text", "text": "again"}]}]
+        told, files = paths(talk)
+        self.assertEqual({p: f() for p, f in files.items()}, {"/tmp/site/a.html": b"two", "/tmp/upload/image-1.png": PNG})      # the newer one, and the numbers of the others stay
+        self.assertEqual([m.get(uploads.AFTER) for m in told], [["[Attached here, and saved for your internal_ tools as: /tmp/upload/image-1.png]"], None])
+        self.assertEqual((told[1]["content"], "one" in str(told)), ("again", False))
+        flat = {"type": "input_file", "filename": "/tmp/b.html", "file_data": data(b"x", "text/html"), "in_prompt": False}
+        got, files = uploads.named(input_messages({"input": [{"role": "user", "content": [flat, {"type": "input_text", "text": "fix"}]}]}), lambda: True)
+        self.assertEqual((got[0]["content"], list(files)), ("fix", ["/tmp/b.html"]))
+        with self.assertRaises(ValueError):
+            paths([{"role": "user", "content": [alone("a.html", b"x")]}])
+
     def test_names_that_are_none(self):
         for name in ("", "..", "/", "$(rm -rf x)", "a" * 400 + ".png", "🙂" * 90, "x\n]y.png", None, 7):
             got = uploads._file_name(name, "image/png", 1)
@@ -111,6 +124,31 @@ class Reply(Working):
         client.send()
         self.assertEqual(read(2).count("saved for your internal_"), 1)
         self.assertIn("a,b\\r\\n77", read(3))
+
+    def test_a_page_of_a_reply_is_patched_and_not_written_again(self):
+        """As "Ask for a fix" on the console's chat sends it (ui/src/features/chat/attach.ts)."""
+        pages = [f"<!doctype html>\n<p id=a></p>\n<script>{s}</script>" for s in ("b.x()", "a.x()", "a.y = 1")]
+        path, block = "/tmp/upload/page-1a2b3c4d.html", "Here.\n\n```html\n" + pages[0] + "\n```"
+        fix = lambda old, new: "Look.\n" + frame({"id": "e", "tool": workspace.EDIT, "path": path, "old": old, "new": new}, {"id": "s", "tool": workspace.SEND, "path": path})
+        client, engine = self.client(["</think>\n\n" + block, fix("b.x()", "a.x()"), "Good.\n</think>\n\nMended.", fix("a.x()", "a.y = 1"), "Good.\n</think>\n\nNow it runs.", "</think>\n\nYou are welcome."])
+        read = lambda i: client.svc.tok.decode(list(engine.requests[i][0]))
+
+        def ask(page, why):
+            said = f"Fix this page.\n\n[{path} holds the page you gave the user. {why}]"
+            client.messages.append({"role": "user", "content": [{"type": "file", "file": {"filename": path, "file_data": data(page.encode(), "text/plain"), "in_prompt": False}}, {"type": "text", "text": said}]})
+            client.send()
+            return client.messages[-1]["content"]
+        client.send()
+        self.assertIn(f"Mended.\n\n📄 `{path}`\n\n```html\n{pages[1]}\n```", ask(pages[0], "b is not defined (line 3)"))
+        self.assertEqual((read(1).count("<!doctype html>"), read(1).count("b.x()")), (1, 1))         # in the answer above, and there alone
+        self.assertTrue(read(1).startswith(read(0)))
+        client.svc.system_tools.scratch.clean(-1)               # hours later
+        self.assertIn(f"\n{pages[2]}\n```", ask(pages[1], "a.x is not a function (line 3)"))       # the patched one was there, not the first
+        self.assertTrue(read(3).startswith(read(2) + "Good.\n</think>\n\nMended."), read(3)[-1500:])     # all that the engine holds is found again
+        client.messages.append({"role": "user", "content": "thanks"})
+        client.send()
+        self.assertTrue(read(5).startswith(read(4) + "Good.\n</think>\n\nNow it runs."), read(5)[-1500:])
+        self.assertEqual(read(5).count("<!doctype html>"), 1)
 
     def test_python_alone_reads_it_too_and_has_no_folder_without_a_file(self):
         for attached in (True, False):

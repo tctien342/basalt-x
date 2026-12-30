@@ -372,6 +372,21 @@ class AliasExtras(Base):
         self.assertEqual({r["id"]: r.pop("avatar", None) for r in rows}, {svc.model: None, "m": None, "m-a": "mug/teal", "m-a:looped": "mug/teal", "m-b": None})
         self.assertEqual(rows, plain)
 
+    def test_the_model_list_says_which_alias_edits_and_gives_files(self):
+        from serve import workspace
+        from serve.router import Router
+        from serve.system_tools import Tools
+        from serve.tests.test_thinking_modes import service
+        svc, _ = service({}, **{"m-a": {}, "m-a:looped": {}, "m-b": {}})
+        listed = lambda: {r["id"]: r["working_folder"] for r in Router([svc]).api_models()}
+        self.assertEqual(set(listed().values()), {False})
+        svc.system_tools, svc.lora_library, svc.mini_tools_helper = Tools(), self.lib, True
+        svc.system_tools.why_no = lambda name, sandbox: None
+        with unittest.mock.patch.object(self.lib, "alias_meta", side_effect=lambda name: {"tools": {workspace.SWITCH: True}} if name.startswith("m-a") else {}):
+            self.assertEqual(listed(), {svc.model: False, "m": False, "m-a": True, "m-a:looped": True, "m-b": False})
+            svc.mini_tools_helper = False
+            self.assertEqual(set(listed().values()), {False})
+
     def test_skills_requires_known_ids(self):
         from serve import skills as skills_mod
         import tempfile

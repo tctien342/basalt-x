@@ -903,6 +903,10 @@ class ServicePrompt:
         spec = self._context_of(self._asking()) if self.folds is not None else None
         return spec is not None and spec["size"] == context_size.INFINITY
 
+    def has_folder(self, name: str) -> bool:
+        """Whether this alias changes files in a chat's working folder and gives them to the user (serve/workspace.py)."""
+        return self.mini_tools_helper and {workspace.EDIT, workspace.SEND} <= {t["name"] for t in self.system_tools.chosen(self._alias_meta(name), self.mini_sandbox).own}
+
     def _runs_in_tmp(self, python: bool) -> bool:
         """Whether this request's alias has something that reaches the files in the conversation's /tmp."""
         batch = self.batch_tool(python)
@@ -935,12 +939,12 @@ class ServicePrompt:
         print(f"[server] {magic_call.NAME}: the script goes on: " + (f"{len(waiting)} calls for the client" if waiting else f"over after {len(run['calls'])} calls"), flush=True)
         return [*messages[:at], got, *messages[at:]], waiting
 
-    def _alias_meta(self) -> dict:
-        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills, notes, knowledge, tools}."""
+    def _alias_meta(self, name: str | None = None) -> dict:
+        """The prompt extras of the alias `name`, else of the request's, from the registry (lora_library.alias_meta): {instructions, skills, notes, knowledge, tools}."""
         lora, meta = getattr(self, "lora_library", None), None
         if lora is not None and hasattr(lora, "alias_meta"):
             try:
-                meta = lora.alias_meta(self.request_model)
+                meta = lora.alias_meta(name or self.request_model)
             except Exception as exc:                # noqa: BLE001 - never fails a request
                 print(f"[server] alias: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
         meta = meta if isinstance(meta, dict) else {"instructions": "", "skills": [], "notes": True}
