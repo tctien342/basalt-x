@@ -5,7 +5,127 @@
 
 using Guard = basalt::serve::loop_guard::Policy;
 
+namespace {
+
+// The tokens up to the first action other than None, or -1; `action` is what it was.
+struct Stop { int at; Guard::Action action; };
+
+template <class Next>
+Stop first(Guard& guard, int tokens, Next next) {
+    for (int i = 0; i < tokens; ++i) {
+        const auto [id, bytes] = next(i);
+        const auto action = guard.committed(id, bytes, true);
+        if (action != Guard::None) return {i + 1, action};
+    }
+    return {-1, Guard::None};
+}
+
+struct Token { int id; std::string_view bytes; };
+
+constexpr Token two_letters[] = {{700, "\xc4\x90"}, {701, "\xc4\x91"}};   // the loop of 2026-12-30
+constexpr Token html = {600, "```html\n"}, closed = {601, "\n```\n"};
+
+void code_blocks() {
+    const auto loop = [](int i) { return two_letters[i % 2]; };
+    for (const bool thinking : {false, true}) {
+        Guard guard(2, thinking, 9, 10);
+        assert(guard.committed(html.id, html.bytes, true) == Guard::None);
+        for (int i = 0; i < 300; ++i) assert(guard.committed(1000 + i, "code ", true) == Guard::None);
+        const auto stop = first(guard, 9000, loop);
+        assert(stop.at == Guard::code_repeat && stop.action == (thinking ? Guard::Close : Guard::Terminate));
+        assert(guard.events == 1 && guard.level == 4 && guard.period == 2 && guard.tokens == Guard::code_repeat);
+    }
+    {   // the thinking is not closed without room for the close; then as soon as there is
+        Guard guard(2, true, 9, 10);
+        guard.committed(html.id, html.bytes, true);
+        for (int i = 0; i < 2000; ++i) assert(guard.committed(5, "x", false) == Guard::None);
+        assert(guard.committed(5, "x", true) == Guard::Close);
+    }
+    {   // observe: once a block, and nothing stops
+        Guard guard(1, false, 9, 10);
+        for (int block = 1; block <= 2; ++block) {
+            guard.committed(html.id, html.bytes, true);
+            assert(first(guard, 2000, loop).action == Guard::Observed);
+            assert(first(guard, 2000, loop).at == -1);
+            guard.committed(closed.id, closed.bytes, true);
+            guard.committed(602, "text\n", true);
+            assert(guard.events == block && guard.level == 0);
+        }
+    }
+    {   // what counts is one block: two that repeat for less than the limit, with text between them
+        Guard guard(2, false, 9, 10);
+        for (int block = 0; block < 4; ++block) {
+            guard.committed(html.id, html.bytes, true);
+            assert(first(guard, Guard::code_repeat - 1, loop).at == -1);
+            guard.committed(closed.id, closed.bytes, true);
+            guard.committed(603 + block, "text\n", true);
+        }
+        assert(guard.events == 0);
+    }
+}
+
+// What people write in code and in files, token by token as the model's tokenizer cuts it (ids made up).
+void wanted_repeats() {
+    const auto passes = [](int tokens, auto next) {
+        Guard code(2, false, 9, 10), call(2, false, 9, 10);
+        code.committed(html.id, html.bytes, true);
+        call.committed(10, "", true);
+        assert(first(code, tokens, next).at == -1);
+        return first(call, tokens, next).at == -1;
+    };
+    // rulers of 300 characters: each a token of its own at worst, or a few of many
+    assert(!passes(300, [](int) { return Token{20, "\xe2\x96\x91"}; }));     // (a call stops at 256, as before)
+    assert(passes(38, [](int) { return Token{21, "\xe2\x94\x80\xe2\x94\x80"}; }));
+    assert(!passes(300, [](int i) { return i % 2 ? Token{22, " "} : Token{23, "-"}; }));
+    // 300 zeros on one line: "0", ",", " "
+    assert(!passes(900, [](int i) { return i % 3 == 0 ? Token{24, "0"} : i % 3 == 1 ? Token{25, ","} : Token{26, " "}; }));
+    // a table of 40 rows of 24 zeros, 49 tokens a row
+    assert(passes(40 * 49, [](int i) { return i % 49 == 48 ? Token{27, "],\n["} : i % 2 ? Token{25, ", "} : Token{24, "0"}; }));
+    // 4 KB of base64 zeros: "AAAAAAAA"
+    assert(!passes(512, [](int) { return Token{28, "AAAAAAAA"}; }));
+    // a CSV of 400 rows that differ in their number alone, and one whose rows are the same but for a few here and there
+    static constexpr std::string_view cell[] = {"", ",", "Hanoi", ",", "open", ",", "0", ".", "0", ",", "yes", ",", "none", ",", "0", ",", "a", ",", "b", "\n"};
+    assert(passes(400 * 20, [](int i) { return Token{i % 20 ? 100 + i % 20 : 1000 + i / 20, i % 20 ? cell[i % 20] : "17"}; }));
+    assert(passes(400 * 20, [](int i) { return Token{i % 20 == 8 && i / 20 * 7919 % 97 < 10 ? 99 : 100 + i % 20, cell[i % 20]}; }));
+}
+
+// In a call a block that is written again and again.
+void blocks_in_a_call() {
+    const auto lines = [](int period) { return [period](int i) { return Token{2000 + i % period, "line "}; }; };
+    for (const int period : {17, 40, 255, 256}) {
+        Guard guard(2, false, 9, 10);
+        guard.committed(10, "", true);
+        for (int i = 0; i < 700; ++i) assert(guard.committed(5000 + i, "start ", true) == Guard::None);
+        const auto stop = first(guard, 9000, lines(period));
+        assert(stop.action == Guard::Terminate && guard.period == period && guard.events == 1);
+        assert(stop.at >= Guard::block_repeat && stop.at <= Guard::block_repeat + 16);
+    }
+    {   // a longer one stands there eight times before it counts, one past 512 tokens never
+        Guard guard(2, false, 9, 10), longer(2, false, 9, 10);
+        guard.committed(10, "", true);
+        longer.committed(10, "", true);
+        const auto stop = first(guard, 9000, lines(500));
+        assert(stop.at >= 8 * 500 && stop.at <= 8 * 500 + 16 && guard.period == 500);
+        assert(first(longer, 20000, lines(513)).at == -1);
+    }
+    {   // a block with repeats inside it: its rulers and zeros mislead for a while only
+        Guard guard(2, false, 9, 10);
+        guard.committed(10, "", true);
+        const auto stop = first(guard, 9000, [](int i) { const int k = i % 90; return Token{k < 30 ? 1 : k < 60 ? 2 + k % 2 : k, "x"}; });
+        assert(stop.action == Guard::Terminate && guard.period == 90 && stop.at <= Guard::block_repeat + 200);
+    }
+    Guard observe(1, false, 9, 10);
+    observe.committed(10, "", true);
+    assert(first(observe, 9000, lines(40)).action == Guard::Observed);
+    assert(first(observe, 9000, lines(40)).at == -1 && observe.level == 0);
+}
+
+} // namespace
+
 int main() {
+    code_blocks();
+    wanted_repeats();
+    blocks_in_a_call();
     Guard thinking(2, true, 9, 10);
     for (int i = 0; i < 63; ++i) assert(thinking.committed(3, "loop", true) == Guard::None);
     assert(thinking.committed(3, "loop", true) == Guard::Nudge);
@@ -106,5 +226,5 @@ int main() {
     }
     assert(nudged);
 
-    std::cout << "Loop guard policy: 9 fixture groups passed\n";
+    std::cout << "Loop guard policy: 12 fixture groups passed\n";
 }

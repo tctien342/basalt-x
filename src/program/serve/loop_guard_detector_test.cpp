@@ -357,7 +357,7 @@ void call_frames() {
         check(policy.period == p && policy.tokens == Policy::call_repeat && policy.events == 1 && policy.level == 4);
         check(policy.committed(7, "x", true) == Policy::None);   // one event per pass
     }
-    {   // a period past call_period, and records that differ in a field, run on in a call
+    {   // a longer period for a while, and records that differ in a field, run on in a call
         Policy policy(2, true, close, tool);
         policy.committed(tool, "<tool_call>", true);
         for (int i = 0; i < 4 * Policy::call_repeat; ++i) check(policy.committed(100 + i % 17, "x", true) == Policy::None);
