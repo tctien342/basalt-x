@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { NavLink, Outlet, useLocation } from "react-router"
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconSearch } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -49,6 +49,9 @@ function Frame() {
   const roomy = useMediaQuery("(min-width: 80rem)"), [chosen, setChosen] = useState(getSidebar), open = chosen ?? roomy
   const toggle = () => { setChosen(!open); setSidebar(!open) }
   const active = engine.frame?.live.slots?.active ?? 0
+  // the pages do not all fit into the bar of a phone: the one that is open is brought into sight
+  const bar = useRef<HTMLElement>(null)
+  useEffect(() => { bar.current?.querySelector("[data-on]")?.scrollIntoView({ inline: "center", block: "nearest" }) }, [here])
 
   return (
     <>
@@ -97,10 +100,10 @@ function Frame() {
 
       <main id="main" tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto outline-none"><Outlet /></main>
 
-      <nav aria-label="Pages" className="relative flex shrink-0 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav ref={bar} aria-label="Pages" className="relative flex shrink-0 overflow-x-auto border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] [scrollbar-width:none] md:hidden">
         <Glider className="before:absolute before:inset-x-4 before:top-0 before:h-0.5 before:bg-ember" />
         {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} data-on={n === here ? "" : undefined} className={cn("flex h-14 flex-auto flex-col items-center justify-center gap-0.5 text-xs [&_svg]:size-5.5", n === here ? "font-medium text-fg [&_svg]:text-ember" : "text-fg-3")}>{n.icon}{n.short ?? n.label}</NavLink>
+          <NavLink key={n.to} to={n.to} data-on={n === here ? "" : undefined} className={cn("flex h-14 min-w-14 flex-auto flex-col items-center justify-center gap-0.5 px-1.5 text-xs [&_svg]:size-5.5", n === here ? "font-medium text-fg [&_svg]:text-ember" : "text-fg-3")}>{n.icon}{n.short ?? n.label}</NavLink>
         ))}
       </nav>
 

@@ -10,9 +10,10 @@ the kit. Look at both before writing a page.
   links, headings or borders.
 - `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `s0`-`s3` = which slot. `ok`, `warn`, `err` = state.
   `p0`-`p5` = the phases of a thinking template by their place, always with the phase's number or heading beside the colour.
+  In the Template studio they are the kinds of text in a prompt (user, assistant, thinking, tool call, system, tools), always with the name beside the colour; what a tool gave back has the colour of the call and a dashed line.
   In a chart that a reply draws they are its series, in this order, with a legend and a table: six at most, checked for colour-blind eyes on both themes.
   The lanes of a folded conversation (an alias's Context tab, the chat) take `p0` to `p3`, each with its name beside it.
-  Code in a reply has the `--code-*` tokens and nothing else has them.
+  Code in a reply and in an editor has the `--code-*` tokens and nothing else has them.
   Search vectors that are made (`index`) are paper, `fg`: the only work without a hue, as nobody asked for it.
   Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).
 - The expert matrix (Engine page) has its own `--matrix-*` tokens and takes `gpu0` and `ram`: four places that must stay apart
@@ -85,5 +86,5 @@ the kit. Look at both before writing a page.
 - `src/app` shell, routes, engine stream. `src/lib` pure helpers. `src/api` typed client. `src/features/<page>` one folder a page.
 - Live engine data comes from `useEngine()`. Other feeds use `usePoll`; no component makes its own interval. What an answer leaves unchanged stays the same object (`lib/same.ts`), so a row in `memo` is drawn again only when its own data changed; an answer that says nothing new draws nothing, but for a beat every 10 s for words like "3 min ago".
 - Logic that can be tested without React lives in its own `.ts` with tests beside it. Test behaviour that could break; not markup.
-- No new dependency, no state library, no wrapper for one use. The exceptions, loaded when needed: mermaid, lowlight and highlight.js for what a reply shows in the chat (owner, 2026-12-28), and CodeMirror for the files of a skill (`features/script/CodeEditor.tsx`; the owner asked for colours and completion, 2026-12-29), and open-bot-avatar for the avatars of the aliases, its flat material only (owner, 2026-12-30).
+- No new dependency, no state library, no wrapper for one use. The exceptions, loaded when needed: mermaid, lowlight and highlight.js for what a reply shows in the chat (owner, 2026-12-28), and CodeMirror for the files of a skill and for chat templates (`features/script/CodeEditor.tsx`, `features/templates/JinjaEditor.tsx`; the owner asked for colours and completion, 2026-12-29), and open-bot-avatar for the avatars of the aliases, its flat material only (owner, 2026-12-30).
 - The build is flat files under `/web/` with hash routes, because the bridge serves only that (`serve/handler.py`).

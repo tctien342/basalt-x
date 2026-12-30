@@ -307,6 +307,22 @@ export interface Api {
     runs(query?: { name?: string; limit?: number }): Promise<unknown>
   }
 
+  /** The Template studio; the shapes are in features/templates/domain.ts. */
+  chatTemplates: {
+    /** GET /v1/chat-templates; 404 from an older server. */
+    list(): Promise<unknown>
+    get(id: string): Promise<unknown>
+    version(id: string, rev: number): Promise<unknown>
+    /** PUT with the `rev` it was made from, null for a new one; 409 with {template} when that is not the newest, with {checks} when an alias uses it and a check stops it. */
+    save(id: string, body: Record<string, unknown>): Promise<unknown>
+    /** 409 with {used_by} while an alias uses it. */
+    remove(id: string): Promise<unknown>
+    check(source: string, signal?: AbortSignal): Promise<unknown>
+    render(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
+    words(): Promise<unknown>
+    samples(): Promise<unknown>
+    docs(): Promise<unknown>
+  }
   thinking: {
     /** GET /v1/thinking/templates; 404 from an older server. */
     list(): Promise<unknown>
@@ -703,6 +719,19 @@ export function createApi(options: ApiClientOptions = {}): Api {
       save: (name, body) => request(url.thinking(name), { method: "PUT", body }),
       remove: (name) => request(url.thinking(name), { method: "DELETE", body: {} }),
       pick: (body, signal) => request(url.thinkingPick(), { method: "POST", body, signal }),
+    },
+
+    chatTemplates: {
+      list: () => get(url.chatTemplates.all()),
+      get: (id) => get(url.chatTemplates.one(id)),
+      version: (id, rev) => get(url.chatTemplates.version(id, rev)),
+      save: (id, body) => request(url.chatTemplates.one(id), { method: "PUT", body }),
+      remove: (id) => request(url.chatTemplates.one(id), { method: "DELETE", body: {} }),
+      check: (source, signal) => request(url.chatTemplates.check(), { method: "POST", body: { source }, signal }),
+      render: (body, signal) => request(url.chatTemplates.render(), { method: "POST", body, signal }),
+      words: () => get(url.chatTemplates.words()),
+      samples: () => get(url.chatTemplates.samples()),
+      docs: () => get(url.chatTemplates.docs()),
     },
 
     knowledge: {
