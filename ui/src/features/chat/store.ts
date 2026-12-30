@@ -59,7 +59,7 @@ export type ToolCall = { id: string; type: "function"; function: { name: string;
 export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The user's next message broke this reply off. */ cut?: true; /** It waited while the reply before it ran (steer.ts), so the page does not jump to it. */ waited?: true; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Where thinking and tools went on behind text of the reply (stretches.ts). */ order?: Stretch[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Where the loop guard stepped in. */ guard?: Guarded[]; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[] }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta; /** What goes with a question. */ files?: Attachment[] }
 /** What the loop guard did to a reply, and how much of its text stood there then. */
-export type Guarded = { did: LoopGuarded; text: number }
+export type Guarded = { did: Exclude<LoopGuarded, "call">; text: number }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; guard?: Guarded[]; tool?: ToolCall; nth?: number; of?: number }
 export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string }
@@ -416,7 +416,8 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
           draft.steps[index] = step
         }
         if (j.context_fold) draft.fold = j.context_fold
-        if (j.loop_guard) { draft.guard = [...(draft.guard ?? []), { did: j.loop_guard, text: draft.content.length }]; drawn.ask() }
+        if (j.loop_guard === "call") calls.pop()        // parts of it came already; the engine writes it again
+        else if (j.loop_guard) { draft.guard = [...(draft.guard ?? []), { did: j.loop_guard, text: draft.content.length }]; drawn.ask() }
         const choice = j.choices?.[0]
         if (!choice) continue
         const delta = choice.delta ?? {}, reasoning = String(delta.reasoning_content ?? delta.reasoning ?? ""), content = String(delta.content ?? "")

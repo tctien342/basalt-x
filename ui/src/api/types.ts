@@ -454,8 +454,8 @@ export interface MonitorRequestRecord {
 export interface PrivateCall { tool: string; args: string; ok?: boolean; result?: string; cut?: number }
 /** What the server did with the old part of a conversation for this reply (an alias with context size Infinity); tokens before and after. */
 export interface ContextFold { state: "plan" | "folding" | "ready" | "swapped" | "sync"; before?: number | null; after?: number | null; nodes?: number; levels?: number }
-/** Where the loop guard stepped in, for the console's chat: it closed the thinking there, or ended the reply. */
-export type LoopGuarded = "thinking" | "answer"
+/** Where the loop guard stepped in, for the console's chat: it closed the thinking there, ended the reply, or took back the last call, of which only parts had come. */
+export type LoopGuarded = "thinking" | "answer" | "call"
 export interface ContextLoad { pins: number; facts: number; flow: number; tail: number; out: number; total: number }
 /** A piece of older work: messages `lo` to `hi`, folded so many times. */
 export interface ContextNode { id: string | number; level: number; status: "verified" | "claimed" | "failed" | "open" | "paused"; title: string; tokens: number; lo: number; hi: number }

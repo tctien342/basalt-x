@@ -257,12 +257,12 @@ const WORDS: Record<string, SettingText> = {
   "loop-guard-mode": {
     group: "loopguard", label: "Loop guard mode", line: "What happens when a reply says the same again and again.",
     choices: {
-      "full": ["Full", "Closes thinking that repeats itself, so that the answer begins, and ends an answer that repeats itself for 2,048 tokens."],
+      "full": ["Full", "Closes thinking that repeats itself, so that the answer begins, and ends an answer that repeats itself for 2,048 tokens. A tool call that repeats itself is dropped and written again."],
       "observe": ["Watch only", "Writes each repeat to the log and leaves the reply alone."],
       "off": ["Off", "Watches nothing: a reply that repeats itself runs to its token limit."],
     },
     cost: "No memory. Only replies that repeat themselves change.",
-    when: "Lower it when repeats are wanted, as in long tables or test data. An alias or a request can lower it for itself, never raise it. A reply keeps the mode it began with. Code blocks of an answer, JSON answers and forced calls are left alone in every mode.",
+    when: "Lower it when repeats are wanted, as in long tables or test data. An alias or a request can lower it for itself, never raise it. A reply keeps the mode it began with. In code blocks and tool calls only exact repeats count. JSON answers are left alone in every mode.",
   },
   "loop-depth": {
     group: "loop", label: "Passes of a looped reply", line: "How often the middle layers run for each token of a looped reply.",

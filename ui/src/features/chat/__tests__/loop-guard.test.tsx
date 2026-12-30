@@ -34,6 +34,24 @@ test("a reply keeps where the guard stepped in, with the chat and not for the en
   expect((await asked([say("17"), END])).first.meta?.guard).toBeUndefined()
 })
 
+test("a call that is taken back is not run, the one written again is", async () => {
+  const call = (index: number, id: string, args: string) => ({ choices: [{ delta: { tool_calls: [{ index, id, function: { name: "no_such_tool", arguments: args } }] } }] })
+  const lines = [call(0, "a", '{"text": "xyxyxy'), { choices: [{ delta: {} }], loop_guard: "call" }, think("Shorter."), call(1, "b", "{}"), { choices: [{ delta: {}, finish_reason: "tool_calls" }] }]
+  let n = 0
+  const sent: any[] = []
+  globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+    if (path !== "/v1/chat/completions") return json({}, 404)
+    sent.push(JSON.parse(String(init.body)))
+    return new Response((n++ ? [say("Done."), END] : lines).map((l) => `data: ${JSON.stringify(l)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } })
+  }) as typeof fetch
+  const chat = createChat({ start: { ...kept(null), work: false, messages: [] }, save: () => {}, status: { set() {} } })
+  await act(async () => { await chat.send("Go", []) })
+  const reply = chat.get().messages[1]
+  expect(reply.tool_calls?.map((c) => c.id)).toEqual(["b"])
+  expect(reply.meta?.guard).toBeUndefined()
+  expect(JSON.stringify(sent[1])).not.toContain("xyxyxy")
+})
+
 test("the mark belongs to the thinking before the text that follows it", () => {
   const parts = partsOf("One.\nTwo.\n", "aabb", [], [{ text: 0, reasoning: 0, steps: 0, from: 0, to: 1 }, { text: 5, reasoning: 2, steps: 0, from: 2, to: 3 }])
   expect(parts.map((p) => p.content)).toEqual(["One.\n", "Two.\n"])
