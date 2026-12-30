@@ -1,0 +1,1 @@
+import{t as e}from"./createReactComponent-BZgCaRb5.js";var t=e(`outline`,`history`,`History`,[[`path`,{d:`M12 7v5l3 3`,key:`svg-0`}],[`path`,{d:`M13 20.94a9 9 0 1 0 -4.087 -.49`,key:`svg-1`}],[`path`,{d:`M4 21h5v-5`,key:`svg-2`}]]);export{t};
