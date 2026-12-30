@@ -40,6 +40,7 @@ Everything here is built for, and measured on, one container:
 
 ### Thinks differently for each task
 
+- **Fewer experts for easy words:** an alias can let a sure word use 2 (Fast) or 1 (Faster) of its 10 experts a layer. Single code questions were written 10% and 21% faster on our server; long chats gain less, and Faster is less exact outside code.
 - **Expert lists:** an alias uses only part of the experts, by a ready-made list, one made from your own texts, or one chosen for each prompt.
 - **Adaptive K:** more experts for the tokens that need them, and more of them while thinking at maximum effort.
 - **Looped layers:** the middle of the model runs a second time while it thinks.
