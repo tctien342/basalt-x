@@ -125,6 +125,32 @@
 @utility art-call { stroke-dashoffset: 8; animation: art-call 4s ease-in-out calc(var(--i, 0) * 0.8s) infinite; }
 @keyframes art-call { from { stroke-dashoffset: 8; } 22% { stroke-dashoffset: -100; } 26% { stroke-dashoffset: -100; } 48%, to { stroke-dashoffset: 8; } }
 
+/* how a long conversation folds (features/models/ContextPicture.tsx). Two clocks: a message every 3 s, four of them to a round of 12 s, which starts when the first has just left the lane above. Each step ends where the next begins; standing still, the lanes are full */
+@utility fold-leave { animation: fold-leave 3s ease-in-out infinite; }
+@keyframes fold-leave { 0%, 68% { opacity: 1; transform: none; } 86%, to { opacity: 0; transform: translateY(110%) scale(0.4); } }
+@utility fold-step { animation: fold-step 3s ease-in-out infinite; }
+@keyframes fold-step { 0%, 74% { transform: none; } 94%, to { transform: translateX(-105%); } }
+@utility fold-write { transform-origin: left; animation: fold-write 3s linear infinite; }
+@keyframes fold-write { from { transform: translateX(0) scaleX(0); } 66%, 74% { transform: translateX(0) scaleX(1); } 94%, to { transform: translateX(-105%) scaleX(1); } }
+@utility fold-old { animation: fold-old 12s ease-in-out -9.9s infinite; }
+@keyframes fold-old { 0%, 89% { opacity: 1; transform: none; } 94%, to { opacity: 0; transform: translateY(80%) scale(1, 0.1); } }
+@utility fold-older { animation: fold-older 12s ease-in-out -9.9s infinite; }
+@keyframes fold-older { 0%, 93% { transform: none; } 99%, to { transform: translateX(-104.55%); } }
+@utility fold-made { animation: fold-made 12s ease-in-out -9.9s infinite; }
+@keyframes fold-made { 0%, 84% { opacity: 0; transform: none; } 89%, 93% { opacity: 1; transform: none; } 99%, to { opacity: 1; transform: translateX(-104.55%); } }
+@utility fold-label-1 { animation: fold-label-1 12s ease-in-out -9.9s infinite; }
+@utility fold-label-2 { animation: fold-label-2 12s ease-in-out -9.9s infinite; }
+@utility fold-label-3 { animation: fold-label-3 12s ease-in-out -9.9s infinite; }
+@utility fold-label-4 { animation: fold-label-4 12s ease-in-out -9.9s infinite; }
+@keyframes fold-label-1 { 0%, 3% { opacity: 0; transform: translateY(-80%); } 7%, 82% { opacity: 0.6; transform: none; } 88%, to { opacity: 0; transform: none; } }
+@keyframes fold-label-2 { 0%, 28% { opacity: 0; transform: translateY(-80%); } 32%, 82% { opacity: 0.6; transform: none; } 88%, to { opacity: 0; transform: translateX(-108%); } }
+@keyframes fold-label-3 { 0%, 53% { opacity: 0; transform: translateY(-80%); } 57%, 82% { opacity: 0.6; transform: none; } 88%, to { opacity: 0; transform: translateX(-216%); } }
+@keyframes fold-label-4 { 0%, 74% { opacity: 0; transform: translateY(-80%); } 78%, 82% { opacity: 0.6; transform: none; } 88%, to { opacity: 0; transform: translateX(-324%); } }
+@utility fold-kept { animation: fold-kept 12s ease-in-out -9.9s infinite; }
+@keyframes fold-kept { 0%, 91% { opacity: 0; } 95% { opacity: 1; } to { opacity: 0; } }
+/* out of sight */
+[data-rest] * { animation-play-state: paused !important; }
+
 /* nothing moves in a tab nobody sees */
 html[data-hidden] *, html[data-hidden] ::before, html[data-hidden] ::after { animation-play-state: paused !important; }
 @media (prefers-reduced-motion: reduce) {

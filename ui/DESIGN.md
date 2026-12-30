@@ -11,6 +11,7 @@ the kit. Look at both before writing a page.
 - `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `s0`-`s3` = which slot. `ok`, `warn`, `err` = state.
   `p0`-`p5` = the phases of a thinking template by their place, always with the phase's number or heading beside the colour.
   In a chart that a reply draws they are its series, in this order, with a legend and a table: six at most, checked for colour-blind eyes on both themes.
+  The lanes of a folded conversation (an alias's Context tab, the chat) take `p0` to `p3`, each with its name beside it.
   Code in a reply has the `--code-*` tokens and nothing else has them.
   Search vectors that are made (`index`) are paper, `fg`: the only work without a hue, as nobody asked for it.
   Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).

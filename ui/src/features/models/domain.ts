@@ -4,6 +4,7 @@ import type { Limit } from "@/components/ui/failure"
 import { familyStem, isNum } from "@/lib/format"
 import type { Auto } from "@/features/thinking/modes"
 import type { AliasTools } from "@/features/tools/domain"
+import type { Context, ContextChoices } from "./context"
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 export const isMissing = (e: unknown): boolean => e instanceof ApiError && e.status === 404
@@ -40,7 +41,7 @@ export interface AliasRow {
   /** Why it cannot be changed, or null. */
   protected: string | null
 }
-export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** A chat can change its thinking level without being read again (an alias's `thinking_switch`). */ thinking_switch?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[] }
+export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** A chat can change its thinking level without being read again (an alias's `thinking_switch`). */ thinking_switch?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[]; /** What the engine can do for an alias's context size; absent on an older server. */ context_choices?: ContextChoices }
 /** The bounds of `auto-<least>-<most>`, whose number of experts follows the reply (serve/expert_modes.py); null for any other mode. */
 export function keepBounds(mode: string): [number, number] | null {
   const m = /^auto-(\d{3})-(\d{3})$/.exec(mode)
@@ -50,10 +51,10 @@ export function keepBounds(mode: string): [number, number] | null {
 export const modeRow = (modes: ExpertModeRow[] | undefined, mode: string) => modes?.find((m) => m.id === mode || (keepBounds(mode) && keepBounds(m.id)))
 /** Which tokens may use the 2-bit copy of an expert that no card holds and that weighs little. */
 export type MissedQ2 = "off" | "drafts" | "all"
-/** What an alias sets for the requests that say nothing; `thinking_template` may be a list, `thinking_modes` is one, `auto_thinking` an object. */
-export type Defaults = Record<string, number | string | string[] | Auto>
-/** An alias's defaults that the Model tab has a control for. */
-export const MODEL_DEFAULTS = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "reasoning_effort", "max_tool_calls"]
+/** What an alias sets for the requests that say nothing; `thinking_template` may be a list, `thinking_modes` is one, `auto_thinking` and `context` are objects. */
+export type Defaults = Record<string, number | string | string[] | Auto | Context>
+/** An alias's defaults that the form has a control for. */
+export const MODEL_DEFAULTS = ["context", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "reasoning_effort", "max_tool_calls"]
 /** Calls of the server's own tools in one reply (serve/mini_batch.py MAX_BATCHES). */
 export const TOOL_CALLS = 16
 export interface ExpertModeRow { id: string; name: string; about: string; source: string; kept: number; of: number; fewest: number; most: number }
@@ -246,12 +247,13 @@ export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
 }
 export const sameDraft = (a: Draft, b: Draft, defaults?: Record<string, number>): boolean => JSON.stringify(draftBody(a, defaults)) === JSON.stringify(draftBody(b, defaults))
 
-export type Section = "basics" | "model" | "adapters" | "instructions" | "skills" | "knowledge" | "notes" | "tools" | "other"
+export type Section = "basics" | "model" | "context" | "adapters" | "instructions" | "skills" | "knowledge" | "notes" | "tools" | "other"
 
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
   if (/^(name|display|purpose|about|status)\b/.test(message)) return "basics"
   if (/^(defaults\.)?max_tool_calls\b/.test(message)) return "tools"
+  if (/^(defaults\.)?context\b/.test(message)) return "context"
   if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template|thinking_switch|thinking_modes|auto_thinking|reasoning_effort)\b/.test(message)) return "model"
   if (/^(notes|note_space)\b/.test(message)) return "notes"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
@@ -263,13 +265,13 @@ export function sectionOf(message: string): Section {
 }
 
 const FIELDS: Record<Exclude<Section, "other">, readonly string[]> = {
-  basics: ["name", "display", "purpose", "about", "status"], model: ["defaults", "looped"], adapters: ["adapters", "weights"],
+  basics: ["name", "display", "purpose", "about", "status"], model: ["defaults", "looped"], context: ["context"], adapters: ["adapters", "weights"],
   instructions: ["instructions"], skills: ["skills"], knowledge: ["knowledge"], notes: ["notes", "note_space"], tools: ["tools", "max_tool_calls"],
 }
 /** The parts of the form that a save would change. */
 export function changedSections(a: Draft, b: Draft, defaults?: Record<string, number>): Set<Section> {
-  // one of the defaults is set among the tools
-  const parts = (d: Draft): Record<string, unknown> => { const body = draftBody(d, defaults) as Record<string, unknown>, { max_tool_calls, ...rest } = (body.defaults ?? {}) as Defaults; return { ...body, defaults: rest, max_tool_calls } }
+  // one of the defaults is set among the tools, one in a part of its own
+  const parts = (d: Draft): Record<string, unknown> => { const body = draftBody(d, defaults) as Record<string, unknown>, { max_tool_calls, context, ...rest } = (body.defaults ?? {}) as Defaults; return { ...body, defaults: rest, max_tool_calls, context } }
   const x = parts(a), y = parts(b)
   return new Set((Object.keys(FIELDS) as (keyof typeof FIELDS)[]).filter((k) => FIELDS[k].some((f) => JSON.stringify(x[f]) !== JSON.stringify(y[f]))))
 }

@@ -12,6 +12,7 @@ import { ago, fixed } from "@/lib/format"
 import { slotColor } from "@/lib/slots"
 import { useNow } from "@/lib/useNow"
 import { CopyButton } from "./bits"
+import { ownContext } from "./context"
 import { groupAliases, matches, ownDisplay, shownWeight, splitName, weightText, type AliasRow, type AliasesData } from "./domain"
 import { Mix } from "./Mix"
 import { layersOf, usageOf, type Use } from "./use"
@@ -65,10 +66,10 @@ function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: s
           <Mix layers={layers} lights={use.slots.map((s) => slotColor(s.at))} />
           <ol aria-label="Made of, from the top down" className="min-w-0 flex-1 divide-y divide-line text-sm">
             {[...layers].reverse().map((l) => {
-              const w = l.kind === "adapter" ? shownWeight(a, l.key) : undefined
+              const w = l.kind === "adapter" ? shownWeight(a, l.key) : undefined, set = [ownContext(a.defaults), a.looped ? "looped" : ""].filter(Boolean).join(", ")
               return <li key={l.key} className={cn("flex justify-between gap-2 py-0.5", l.kind === "adapter" ? "text-fg" : "text-fg-3")}>
                 <span className="min-w-0 [overflow-wrap:anywhere]">{l.kind === "base" ? (a.adapters.length ? "The model" : "The model, no adapters") : l.kind === "adapter" ? l.key : l.kind === "text" ? "Instructions" : `${l.count} ${l.count === 1 ? "skill" : "skills"}`}</span>
-                {l.kind === "base" && a.looped ? <span>looped</span> : w !== undefined ? <span className="num text-fg-2">×{weightText(w)}</span> : null}
+                {l.kind === "base" && set ? <span title={ownContext(a.defaults) ? "Context size" : undefined} className="num text-right">{set}</span> : w !== undefined ? <span className="num text-fg-2">×{weightText(w)}</span> : null}
               </li>
             })}
           </ol>

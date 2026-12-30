@@ -24,11 +24,13 @@ export function FirstRequest({ model, className }: { model: string; className?: 
       actions={<Link to="/chat?new=1" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">Ask in the chat</Link>}>
       <Line label="Address for a client" text={`${origin}/v1`} done="Address copied" />
       <Line label="Or from a terminal" text={line} done="Command copied" />
+      <p className="text-sm text-pretty text-fg-3">With an alias whose context size is Infinity, the client's own compaction has to be off. How: Models, the alias, Context.</p>
     </Panel>
   )
 }
 
-function Line({ label, text, done }: { label: string; text: string; done: string }) {
+/** A line to copy, with what it is for over it. */
+export function Line({ label, text, done }: { label: string; text: string; done: string }) {
   return (
     <div className="min-w-0">
       <p className="text-sm text-fg-3">{label}</p>
