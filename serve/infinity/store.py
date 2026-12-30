@@ -173,7 +173,7 @@ class Store:
 
     def go(self, row: dict, state: str, *, job: dict | None = None, owner: str | None = None, why: str = "", made: tuple | None = None) -> dict:
         """The next step of a fold. `made`: (the state it made, the history's digests). Lost: somebody else took a step in between."""
-        new = {**row, "state": state, "rev": row["rev"] + 1, "at": self.clock(), "job": row["job"] if job is None else job, "owner": owner or row["owner"]}
+        new = {**row, "state": state, "rev": row["rev"] + 1, "at": self.clock(), "job": row["job"] if job is None else job, "owner": row["owner"] if owner is None else owner}
         with self.step() as db:
             doc = json.dumps(self._keep(db, *made), ensure_ascii=False) if made else None
             if db.execute("UPDATE renders SET state = ?, rev = ?, at = ?, job = ?, owner = ?, why = ?, doc = coalesce(?, doc) WHERE id = ? AND rev = ?",

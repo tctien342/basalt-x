@@ -5,7 +5,7 @@ The part of a conversation that no longer fits becomes notes in front of the mes
 ## The entry (`core.py`)
 
 ```python
-inf = Infinity(Store(path), count, hide)              # count(text) -> tokens; hide: without the owner's keys
+inf = Infinity(Store(path), count, hide, read)        # count(text) -> tokens; hide: without the owner's keys; read(message): what the server makes of it, only counted
 turn = inf.settle(messages, base, fixed, model)       # base 262144 or 524288; fixed: tokens of the system text and the tools
 send(turn.messages)                                   # the very same list object until the first fold
 if turn.work:                                         # a fold is due, or one whose server died goes on
@@ -13,12 +13,13 @@ if turn.work:                                         # a fold is due, or one wh
 ```
 
 - `turn(messages, base, fixed)` never waits. With `turn.sync` the messages do not fit and the fold has to come first; `settle` does that itself and calls the model only then. Without a `model` the notes come from the log at once.
-- `model({"messages", "schema", "max_tokens"}) -> str`: thinking off. The question stands behind the messages of the conversation, so their cache serves; only when those do not fit does it hold the old part itself. An exception leaves the fold where it is: the next request that finds it goes on (at once in a new process, else after `LEASE`). The caller sets the time limit of a call. A fold takes two bad or unanswered replies for a piece, then the notes of that piece come from the log.
+- `model({"messages", "schema", "max_tokens"}) -> str`: thinking off. The question stands behind the messages of the conversation, so their cache serves; only when those do not fit, or the list of very many short messages behind them, does it hold the old part itself. An exception leaves the fold where it is: the next request that finds it goes on (at once in a new process, else after `LEASE`). The caller sets the time limit of a call, says with `Work.touch()` that a long one goes on, and with `Work.leave()` that nobody goes on: then the next request does, at once. A fold takes two bad or unanswered replies for a piece, then the notes of that piece come from the log.
 - `warm(messages)`: the engine reads the folded prompt ahead. When the fold is `ready`, the next `turn` uses it.
 - `Turn.fold` and `Work.info` are the chunk field `context_fold` (`after` 0: not known yet), `Turn.lanes` is the answer of `GET /v1/context/<conversation>`, `Turn.problem` says why it cannot work (the messages are then untouched or too many), `Turn.notice` is for the user (the rules take more than their share).
 - A full disk ends no chat: `turn` goes on with the notes that are there and says so in `notice`; only when the messages no longer fit is it a `problem`.
 - `look(messages, base=None)` gives the same lanes for a saved chat and writes nothing; None: never folded. The chat may be ahead of the folded state or behind it.
-- `search(messages, query)`, `open(messages, id, limit)`: the two tools. `TOOLS` are their definitions and `NOTE` the lines for the system text; both must be there from the first request on, or adding them costs the cache.
+- What the console puts behind a question (`[Open on the user's page: ...`) is in no digest, since the saved chat has it not.
+- `search(messages, query)`, `open(messages, id, limit)`: the two tools (the id comes as `ref`: `id` is the call's own in the server's helper). `TOOLS` are their definitions and `NOTE` the lines for the system text; both must be there from the first request on, or adding them costs the cache.
 - `forget(messages)` deletes a conversation; `Store.tidy()` the old ones (30 days, 4 GiB), to be called now and then.
 
 ## How it works

@@ -343,6 +343,15 @@ class Entry(Folded):
         self.assertIn("m0 user:", asked[0]["messages"][-1]["content"])
         json.dumps(asked[0]["schema"])
 
+    def test_with_very_many_short_messages_it_stands_alone(self):
+        messages = [m for i in range(2400) for m in (U(f"word {i}. What now? Tell me more of it, please, and of what follows."), A("yes, go on"))][:-1]
+        asked, base = [], 131072
+        turn = self.inf.turn(messages, base, 500)
+        self.assertEqual(turn.work.run(lambda a: asked.append(a) or good(a, random.Random(1))), "ready")
+        self.assertEqual({len(a["messages"]) for a in asked}, {1})
+        for a in asked:
+            self.assertLess(sum(render.message_size(m, count) for m in a["messages"]) + a["max_tokens"], base - 500)
+
     def test_tasks_go_on_and_rules_end(self):
         messages = self.talk(first=U("Không được đổi cổng 8080."))
         reply = lambda asked, **more: json.dumps({**json.loads(good(asked, random.Random(2), 1.0)), **more})

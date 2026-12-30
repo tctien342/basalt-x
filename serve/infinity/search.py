@@ -12,12 +12,12 @@ from .render import OPEN, SEARCH
 from .store import Store, plain
 
 NOTE = (f"The start of a long conversation may be a ledger, not the words themselves. Before you use an exact value that is not in the context, or try again what is marked as failed, look "
-        f"it up: {SEARCH} finds messages, notes and facts by words, {OPEN} shows one by its #id (m12 a message, m12-40 a note).")
+        f"it up: {SEARCH} finds messages, notes and facts by words, {OPEN} shows one by its #id (ref m12 a message, m12-40 a note).")
 TOOLS = [{"name": SEARCH, "description": "Search the earlier part of this conversation: its messages, notes and facts.",
           "parameters": {"type": "object", "additionalProperties": False, "required": ["query"], "properties": {"query": {"type": "string", "description": "Words, a path, an error text."}}}},
          {"name": OPEN, "description": "Read an earlier message (m12) or note (m12-40) of this conversation.",
-          "parameters": {"type": "object", "additionalProperties": False, "required": ["id"], "properties": {
-              "id": {"type": "string"}, "offset": {"type": "integer", "description": "Characters to skip, from next_offset."}, "max_tokens": {"type": "integer"}}}}]
+          "parameters": {"type": "object", "additionalProperties": False, "required": ["ref"], "properties": {
+              "ref": {"type": "string"}, "offset": {"type": "integer", "description": "Characters to skip, from next_offset."}, "max_tokens": {"type": "integer"}}}}]
 RESULTS, SNIPPET = 10, 240
 _ID = re.compile(r"#?m?(\d+)(?:-m?(\d+))?$")
 _TERM = re.compile(r"\w")

@@ -17,6 +17,7 @@ _PICTURE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)")                # clients keep
 _HARNESS = re.compile(r"<([A-Za-z]+(?:[-_][A-Za-z]+)+)(?![\w-])[^<>]*>")  # as ui/src/features/requests/trace.ts `spoken`
 _REMINDER = re.compile(r"<(system-reminder)(?![\w-])[^<>]*>")
 _ANY = re.compile(r"<([A-Za-z][\w-]*)(?![\w-])[^<>]*>")              # as serve/scratch.py `_TAGGED`
+_PAGE = re.compile(r"(?:^|\n\n)\[Open on the user's page: ")          # what the console's chat puts behind a question (ui/src/features/chat/store.ts `worded`); its saved chat has it not
 _EDGE = re.compile(r"</?[A-Za-z][\w-]*(?![\w-])[^<>]*>")
 
 
@@ -38,6 +39,10 @@ def _outside(text: str, tag: re.Pattern) -> str:
         out.append(text[start:m.start()])
         at = start = end + len(m[1]) + 3
     return "".join(out) + text[start:] if out else text
+
+
+def _typed(text: str) -> str:
+    return text[:m.start()] if (m := _PAGE.search(text)) else text
 
 
 def texts(message: dict) -> list[str]:
@@ -74,6 +79,7 @@ def source(message: dict) -> dict:
     role = str(message.get("role") or "")
     parts = texts(message)
     if role == "user":
+        parts = [_typed(t) for t in parts]
         said = [_outside(t, _HARNESS) for t in parts]
         parts = said if any(t.strip() for t in said) else [_outside(t, _REMINDER) for t in parts]      # nothing but blocks: they are what was sent
     elif role in RESULT:
@@ -87,7 +93,7 @@ def spoken(message: dict) -> str:
     (a file inside a block can hold the end of that block)."""
     if message.get("role") != "user":
         return ""
-    said = [_outside(t, _ANY) for t in texts(message)]
+    said = [_outside(_typed(t), _ANY) for t in texts(message)]
     return "" if any(_EDGE.search(t) for t in said) else "\n".join(t.strip() for t in said if t.strip())
 
 

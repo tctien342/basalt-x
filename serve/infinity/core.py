@@ -41,10 +41,11 @@ class _Talk:
 
 
 class Infinity:
-    """`count(text)`: tokens. `hide(text)`: without the owner's keys (serve/workspace.py)."""
+    """`count(text)`: tokens. `hide(text)`: without the owner's keys (serve/workspace.py). `read(message)`: the messages that the model reads for this one, when the server
+    adds something to it; they are only counted."""
 
-    def __init__(self, store: Store, count, hide=str):
-        self.store, self.hide, self.owner = store, hide, secrets.token_hex(6)
+    def __init__(self, store: Store, count, hide=str, read=lambda message: [message]):
+        self.store, self.hide, self.read, self.owner = store, hide, read, secrets.token_hex(6)
         self.count, self._sizes, self._states, self._clips, self._texts = count, OrderedDict(), OrderedDict(), OrderedDict(), OrderedDict()
 
     @staticmethod
@@ -59,12 +60,13 @@ class Infinity:
     @staticmethod
     def _key(message: dict) -> bytes:
         now = hashlib.sha256(f"{message.get('role')}\0{history.pictures(message)}\0{history.packed(message.get('tool_calls'))}".encode("utf-8", "replace"))
-        for text in (*history.texts(message), message.get("reasoning_content") or message.get("reasoning") or ""):
+        ours = history.packed({k: v for k, v in message.items() if k[:1] == "_"})         # what the server wrote at it
+        for text in (*history.texts(message), message.get("reasoning_content") or message.get("reasoning") or "", ours):
             now.update(b"\0" + str(text).encode("utf-8", "replace"))
         return now.digest()
 
     def _size(self, message: dict) -> int:
-        return self._once(self._sizes, self._key(message), lambda: render.message_size(message, self.count), KNOWN)
+        return self._once(self._sizes, self._key(message), lambda: sum(render.message_size(m, self.count) for m in self.read(message)), KNOWN)
 
     def _clipped(self, message: dict, seq: int, limits: tuple) -> dict:
         if self._size(message) <= min(limits):
@@ -267,6 +269,15 @@ class Work:
         self.row = self.home.store.go(self.row, machine.move(self.state, to), **more)
         return to
 
+    def touch(self) -> None:
+        """Somebody is still at it, however long the step takes. `store.Lost` as in `step`."""
+        self.row = self.home.store.go(self.row, self.state)
+
+    def leave(self) -> None:
+        """Nobody is: the next request goes on with it at once. A question that was cut off does not count."""
+        job = self.row["job"]
+        self.row = self.home.store.go(self.row, self.state, owner="", job={**job, "tries": max(0, job["tries"] - 1)})
+
     def abort(self, why: str) -> str:
         return self._go("abort", why=why)
 
@@ -313,7 +324,10 @@ class Work:
             tasks, rules = fold.open_tasks(self.old, job["ledgers"]), fold.rules(self.old, job["ledgers"])
             limit = min(b.out, 4 * b.node + 2000)
             spill = lambda text, seq: render.clip(text, b.spill, f"m{seq}", count)
-            asked = summary.ask(rows, lo, hi, limit, tasks, rules, spill, self.shown if self.size <= b.hard else None)
+            question = lambda shown: summary.ask(rows, lo, hi, limit, tasks, rules, spill, shown)
+            asked = question(self.shown if self.size <= b.hard else None)
+            if self.size + count(asked["messages"][-1]["content"]) + limit > b.hard + b.out and len(asked["messages"]) > 1:
+                asked = question(None)                                      # the index of very many short messages does not fit behind them
             self._go("summarize", job={**job, "tries": job["tries"] + 1})       # before the call: one that never ends counts as well
             job = self.row["job"]
             try:
