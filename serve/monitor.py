@@ -29,6 +29,7 @@ TOOL_TEXT = 240                # characters of a tool's or parameter's descripti
 TOOL_PREVIEW = 2048           # last characters of an unfinished call, on a live detail poll only
 TOOL_CALLS = 64                # tool calls kept per request
 BENCH_S = 300                  # seconds: a conversation whose private tools ran, or that still goes on, is in the picture so long
+PAGE_TEXT = 6000               # characters of a call's arguments and of its result for the console's chat, which keeps them
 ASKED = 120                    # characters of the question in the list of requests
 
 
@@ -348,6 +349,17 @@ class Monitor:
             elif got:
                 entry["calls"] = [{**c, **got[0]} for c in entry["calls"]]
             entry["_shown"] = shown.strip()
+
+    def told(self, entry: dict) -> dict:
+        """A batch as the console's chat shows it, with its number in the reply, the long texts cut."""
+        record = getattr(self.trace, "record", None)
+        with self.lock:
+            steps = self._steps(record, record["_bufs"]["reasoning"].text()) if record is not None and record.get("_bufs") else []
+            n = next((i for i, s in enumerate(record["steps"]) if s is entry), None) if steps else None
+            step = steps[n] if n is not None else {k: v for k, v in entry.items() if k[0] != "_"}
+        calls = [{**c, "args": c["args"][:PAGE_TEXT], **({"result": c["result"][:PAGE_TEXT]} if "result" in c else {}),
+                  **({"cut": c.get("cut", 0) + len(c["result"]) - PAGE_TEXT} if len(c.get("result", "")) > PAGE_TEXT else {})} for c in step["calls"]]
+        return {**step, "calls": calls, "index": n or 0}
 
     @staticmethod
     def _steps(record: dict, reasoning: str) -> list[dict]:

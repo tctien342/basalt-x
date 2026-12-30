@@ -16,6 +16,11 @@
 .md .md-pic { display: inline-block; max-width: 100%; cursor: zoom-in; }
 .md .md-pic[style] { --r: calc(var(--w) / var(--h)); width: min(100%, var(--w) * 1px, 70dvh * var(--r), 40rem * var(--r)); }
 .md .md-pic[style] img { width: 100%; aspect-ratio: var(--w) / var(--h); max-height: none; }
+.md .md-pics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+.md .md-pics:not([data-n="2"], [data-n="4"]) { grid-template-columns: repeat(auto-fill, minmax(min(14rem, 45%), 1fr)); }
+.md .md-pics .md-pic { width: auto; }
+.md .md-pics .md-pic img { width: 100%; max-height: none; aspect-ratio: 1; object-fit: cover; transition: border-color 0.15s; }
+.md .md-pics .md-pic:hover img { border-color: var(--fg-3); }
 .md .md-pic img:not([src]) { min-width: 8rem; min-height: 6rem; background: var(--raised); }
 .md .md-pic img { display: block; max-width: 100%; max-height: min(70dvh, 40rem); border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .md strong { font-weight: 600; }

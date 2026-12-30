@@ -655,6 +655,7 @@ class Session:
         self.fixed = False                      # the answer follows a grammar
         self.terminal = False                   # the client is an agent in a terminal (workspace.in_terminal)
         self.agent = False                      # the client brings tools of its own
+        self.page = False                       # the client is the console's chat
         self.skills = None                      # the reply's serve.skills.SkillSession
         self.jobs = None                        # the conversation's serve.tool_jobs.Jobs; None: every call is waited for
 
@@ -753,7 +754,7 @@ class Session:
             elif tool == workspace.EDIT:
                 row = workspace.edit(held.path, args["path"], args["old"], args["new"])
             else:
-                row, self.place.given[args["path"]] = workspace.send(held.path, args["path"], self.place.store.given, self.tools.hide, self.tools.files if self.tools.files.ready() else None, self.terminal, self.agent)
+                row, self.place.given[args["path"]] = workspace.send(held.path, args["path"], self.place.store.given, self.tools.hide, self.tools.files if self.tools.files.ready() else None, self.terminal, self.agent, self.page)
         return {**row, "ms": round((time.monotonic() - began) * 1000), **({"note": held.note} if held.note else {})}
 
     def around(self, client: list[dict] | None, text, skills, cancel=None) -> magic_call.Around:

@@ -66,14 +66,15 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
 
     @scratch.heard
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
-            live=None, stream_tools: bool = True, pin_session: bool = False, on_taken=None) -> Iterator[tuple[str, object]]:
+            live=None, stream_tools: bool = True, pin_session: bool = False, on_taken=None, page: bool = False) -> Iterator[tuple[str, object]]:
         """Yield ("event", Event) as text arrives, ("ping", None) as heartbeat, then ("done", {...}).
         `force`: the opening of the call the reply must make (see prepare). `live` (serve.live.LiveRequest): the state
         this updates, and the answer-now signal that closes the thinking at its next clean point. A request with
         logprobs also gets ("logprobs", (channel, entry, index)) for each generated token ahead of the events of its
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
         (serve/api/logprobs.py). A reply that a thinking template leads also gets ("steer", mark) (ThinkingSteer.events), a mark with text
-        ahead of the reasoning event that is that text. `on_taken` (a call, or None): run on the engine's first token, the moment it has
+        ahead of the reasoning event that is that text. `page`: the console's chat asks; it also gets ("step", ...) (Monitor.told) when the server's own
+        tools begin to run and when they are done. `on_taken` (a call, or None): run on the engine's first token, the moment it has
         the prompt and answers it. A progress line or a heartbeat is no evidence of that — the engine's PT line
         comes before it asks the KV pool for room — so a request that ends before a token never runs it."""
 
@@ -171,6 +172,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         if mini_tools is not None:
             mini_tools.skills, mini_tools.place = mini_skills, prepared.get("scratch")
             mini_tools.fixed, mini_tools.terminal, mini_tools.agent = isinstance(spec, dict) and spec.get("kind") != "tools", workspace.in_terminal(tools), bool(tools)
+            mini_tools.page = page
         call_most = workspace.CALL_TOKENS if mini_tools is not None and mini_tools.works else mini_batch.MAX_CALL_TOKENS
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
@@ -846,6 +848,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             script = magic_call.code_of(mini_call.text) if mini_tools is not None and magic_call.NAME in mini_tools.names and batches <= most_calls else None
                             calls = [{"tool": magic_call.NAME, "code": script}] if script is not None else private_calls.calls_of(mini_call.text)
                             with self.at_tool(st, calls), self.monitor.step(calls) as step:
+                                if page:
+                                    yield "step", self.monitor.told(step)
                                 if script is not None:
                                     run_, scripts = magic_call.new(script, self.mini_sandbox), self.system_tools.scripts
                                     waiting = yield from private_calls.told(magic_call.steps(scripts, run_, mini_tools.around(tools, mini_input, mini_skills, cancel)), wait, "Running a script", thinking, KEEPALIVE_S)
@@ -955,6 +959,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results, whole, news[1] if news else "")
                                 yield "event", Event("reasoning", wait.over() + record)
                             self.monitor.stepped(step, rows[:len(rows) - len(news[0])] if news else rows, record)
+                            if page:
+                                yield "step", self.monitor.told(step)
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0
@@ -1096,6 +1102,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 break
                             calls = [{"tool": j.tool, **j.args} for j in jobs.open()]
                             with self.at_tool(st, calls), self.monitor.step(calls) as step:
+                                if page:
+                                    yield "step", self.monitor.told(step)
                                 yield from tool_jobs.waiting(jobs, cancel)
                             if cancel.is_set() or (news := jobs.news()) is None:
                                 break
@@ -1116,6 +1124,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if record:
                                 yield "event", Event("reasoning", record)
                             self.monitor.stepped(step, rows, record)
+                            if page:
+                                yield "step", self.monitor.told(step)
                             print(f"[server] {len(rows)} jobs over: {len(extra)} result tokens, the reply goes on", flush=True)
                             reply_at = len(prompt) if reply_at is None else reply_at
                             max_new, prompt = limit, held + extra

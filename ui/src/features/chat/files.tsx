@@ -1,6 +1,6 @@
 // Files of a question: as chips while it is written, in the message afterwards, and one of them opened.
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { IconDownload, IconFileText, IconFileTypePdf, IconFileTypeXls, IconPaperclip, IconPresentation, IconX } from "@tabler/icons-react"
+import { IconChevronLeft, IconChevronRight, IconDownload, IconFileText, IconFileTypePdf, IconFileTypeXls, IconPaperclip, IconPresentation, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { Button, IconButton } from "@/components/ui/button"
@@ -12,14 +12,31 @@ import { chat } from "./threads"
 
 const icon = (a: Attachment) => { const e = extOf(a.name); return e === "pdf" ? <IconFileTypePdf /> : e === "xlsx" || e === "csv" ? <IconFileTypeXls /> : e === "pptx" ? <IconPresentation /> : <IconFileText /> }
 
-/** One file in a window over the page. */
-export function Opened({ file, onClose }: { file: Attachment | null; onClose(): void }) {
-  const [kept, setKept] = useState(file)
+/** One file in a window over the page. `among`: the pictures it stands with, which the arrows go through. */
+export function Opened({ file, among = [], onGo, onClose }: { file: Attachment | null; among?: Attachment[]; onGo?(to: Attachment): void; onClose(): void }) {
+  const [kept, setKept] = useState(file), at = kept ? among.indexOf(kept) : -1, many = at >= 0 && among.length > 1
+  const go = (by: number) => onGo?.(among[(at + by + among.length) % among.length])
+  useEffect(() => {
+    if (!file || !many) return
+    const key = (e: KeyboardEvent) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); go(e.key === "ArrowLeft" ? -1 : 1) } }
+    window.addEventListener("keydown", key)
+    return () => window.removeEventListener("keydown", key)
+  })
   if (file && file !== kept) setKept(file)          // it stays while the window closes
   return (
-    <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={kept?.size ? sizeWords(kept.size) : ""} className="max-w-[min(64rem,calc(100vw-2rem))]"
-      footer={kept ? <Button onClick={() => download(kept.name, kept.url)}><IconDownload />Download</Button> : null}>
-      {!kept ? null : isPicture(kept) ? <img src={kept.url} alt={kept.name} className="mx-auto max-h-[65dvh] max-w-full rounded-md object-contain" /> : (
+    <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={[many ? `${at + 1} of ${among.length}` : "", kept?.size ? sizeWords(kept.size) : ""].filter(Boolean).join(", ")} className="max-w-[min(64rem,calc(100vw-2rem))]"
+      footer={kept ? <>{many ? <Button variant="ghost" onClick={() => among.forEach((a, i) => setTimeout(() => download(a.name, a.url), i * 300))}>Download all {among.length}</Button> : null}<Button onClick={() => download(kept.name, kept.url)}><IconDownload />Download</Button></> : null}>
+      {!kept ? null : isPicture(kept) ? (
+        <div className="relative">
+          <img src={kept.url} alt={kept.name} referrerPolicy="no-referrer" className={cn("mx-auto max-w-full rounded-md object-contain", many ? "h-[65dvh]" : "max-h-[65dvh]")} />
+          {many ? (
+            <>
+              <IconButton label="Previous picture" className="absolute top-1/2 left-0 -translate-y-1/2 rounded-full border border-line-strong bg-surface" onClick={() => go(-1)}><IconChevronLeft /></IconButton>
+              <IconButton label="Next picture" className="absolute top-1/2 right-0 -translate-y-1/2 rounded-full border border-line-strong bg-surface" onClick={() => go(1)}><IconChevronRight /></IconButton>
+            </>
+          ) : null}
+        </div>
+      ) : (
         <pre tabIndex={0} className="max-h-[65dvh] overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{textOf(kept).slice(0, 200_000)}</pre>
       )}
     </Modal>
@@ -57,7 +74,7 @@ export function Files({ files, reading = 0, onRemove, className }: { files: Atta
         ))}
         {reading ? <li role="status" className="grid h-14 place-items-center rounded-md border border-dashed border-line-strong px-4 text-sm text-fg-3">{reading === 1 ? "Reading a file…" : `Reading ${reading} files…`}</li> : null}
       </ul>
-      <Opened file={open} onClose={() => setOpen(null)} />
+      <Opened file={open} among={open && isPicture(open) ? files.filter((a) => isPicture(a) && a.url) : []} onGo={setOpen} onClose={() => setOpen(null)} />
     </>
   )
 }

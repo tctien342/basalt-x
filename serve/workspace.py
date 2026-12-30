@@ -259,12 +259,13 @@ def in_terminal(tools) -> bool:
     return any(str(t.get("name")).lower() in _SHELLS for t in tools or [] if isinstance(t, dict))
 
 
-def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool = False, agent: bool = False) -> tuple[dict, str]:
+def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool = False, agent: bool = False, page: bool = False) -> tuple[dict, str]:
     """(what the model is told, what the client gets at the end of the answer): a picture as such, a text whole in a block of code, which chat programs show and
     preview. The server writes it, so the user has the file as it is, nobody needs to reach this server for it, and the model does not write it a second time. Anything else, and
     everything for an agent in a `terminal`, is a link to it in `store` (serve/file_store.py), when there is one.
     `agent`: the client brings tools of its own, whatever their names. Nothing tells a chat program with tools from an agent that prints its answers, so with a store its picture is
     a Markdown picture by a link: the one shows it, the other prints a line and no megabytes of base64.
+    `page`: the client is the console's chat, which shows a picture of `store` by its link; it stands in the answer that way when the link never ends, and as itself when it cannot be stored.
     `given`: notes what went out, for `seen`; `hide`: takes the owner's keys out of a text (serve/tool_env.py)."""
     full = "/tmp/" + "/".join(_parts(path))
     name = full.rsplit("/", 1)[-1]
@@ -275,7 +276,7 @@ def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool
         if not kind and size <= SHOWN_BYTES and b"\0" not in data:
             with contextlib.suppress(UnicodeDecodeError):
                 body = hide(data.decode("utf-8").replace("\r\n", "\n").rstrip("\n"))
-        fits = size <= SHOWN_PICTURE and not terminal and not (agent and store is not None) if kind else bool(body.strip()) and not {"`", "\n"} & set(full)
+        fits = size <= SHOWN_PICTURE and not terminal and (page or not (agent and store is not None)) if kind else bool(body.strip()) and not {"`", "\n"} & set(full)
         if store is not None and size and (terminal or not fits):
             f.seek(0)
             raw = (body + "\n").encode("utf-8", "replace") if body else None
@@ -291,7 +292,13 @@ def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool
         what = f"a picture of at most {SHOWN_PICTURE >> 20} MiB" if kind else f"only a picture or a text of at most {SHOWN_BYTES >> 10} KiB"
         raise ValueError(f"{path}: {what} can be given, as no file storage is set up (Engine, Settings)" + ("" if body else "; tell the user what is in it, or make a text or a picture of it"))
     if kind:
-        shown, text = "the picture", f"![{re.sub(r'[^\w./ -]', '_', full)}](data:{kind};base64,{base64.b64encode(data).decode()})"
+        at = f"data:{kind};base64,"
+        if page and store is not None and store.lasting():
+            try:
+                at = store.put(name, io.BytesIO(data), size)[0] + _sides(data)
+            except ValueError as exc:
+                print(f"[server] warning: a picture stays in the answer itself: {exc}", flush=True)
+        shown, text = "the picture", f"![{re.sub(r'[^\w./ -]', '_', full)}]({at if at[0] == 'h' else at + base64.b64encode(data).decode()})"
     else:
         ticks = "`" * max(3, 1 + max(map(len, re.findall("`+", body)), default=0))
         shown, text = "its text", f"📄 `{full}`\n\n{ticks}{_language(name)}\n{body}\n{ticks}"
@@ -300,12 +307,22 @@ def send(root: str, path: str, given: dict, hide=str, store=None, terminal: bool
     return {"given": full, "shown": shown, "note": note + (". To have it in the user's own folder, write it there with your own tools" if terminal else ""), "summary": f"{full} for the user"}, text
 
 
+def _sides(data: bytes) -> str:
+    """Width and height behind a link, so that the page keeps the room: "#800x600"."""
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            return f"#{im.width}x{im.height}"
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return ""
+
+
 def _size(n: int) -> str:
     return f"{n / (1 << 20):.1f} MB" if n >= 1 << 20 else f"{max(1, round(n / 1024))} KB"
 
 
 _BLOCK = re.compile(r"^📄 `(/tmp/[^`\n]+)`[ \t]*\n\s*^(`{3,})[^`\n]*\n(.*?)\n\2[ \t]*$", re.M | re.S)
-_LINK = re.compile(r"(?:📎 |!)\[([^\]\n]+)\]\(https?://[^)\s]+(?:[?&]X-Amz-Signature=[0-9a-f]{64}|/\d{8}/[0-9a-f]{32}/[A-Za-z0-9._-]+)\)(?: \([^)\n]*\))?")
+_LINK = re.compile(r"(?:📎 |!)\[([^\]\n]+)\]\((https?://[^)\s#]+(?:[?&]X-Amz-Signature=[0-9a-f]{64}|/\d{8}/[0-9a-f]{32}/[A-Za-z0-9._-]+))(?:#\d+x\d+)?\)(?: \([^)\n]*\))?")
 _DATA_PICTURE = re.compile(r"!\[([^\]\n]*)\]\(data:image/[a-z+]+;base64,([A-Za-z0-9+/=]{64,})\)")
 
 
@@ -314,11 +331,11 @@ _GONE = "\0"
 _COPIED = re.compile(rf"\[(?:the picture [^\]\n]+ was shown to the user here; {_THERE}|the whole file [^\]\n]+ was shown to the user here; {_THERE}|the file [^\]\n]+ was given to the user here, as a link)\]")
 
 
-def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
+def seen(messages: list, given: dict, store=None) -> tuple[list, dict]:
     """(the messages as the model reads them, the files that stood in them): a file that `send` put into an answer is taken out of it, so that the answer has the model's own
     words alone, and the server says behind it what the user was shown (uploads.AFTER). A text that is not the one that was given, because the user changed it, stays. A
-    picture written into a text says nothing to a model: in a user's message one line stands for it."""
-    files: dict[str, bytes] = {}
+    picture written into a text says nothing to a model: in a user's message one line stands for it. A file is its bytes, or what reads them from `store` (serve/file_store.py)."""
+    files: dict = {}
 
     def text(value, role, shown):
         mine = role == "assistant"
@@ -343,7 +360,10 @@ def seen(messages: list, given: dict) -> tuple[list, dict[str, bytes]]:
             return _GONE
 
         def link(m):
-            shown.append(f"{m[1]} (as a link)")
+            read = store.reader(m[2], SHOWN_PICTURE) if store is not None and m[1].startswith("/tmp/") else None
+            if read is not None:
+                files[m[1]] = read
+            shown.append(m[1] if read is not None else f"{m[1]} (as a link)")
             return _GONE
 
         was = value

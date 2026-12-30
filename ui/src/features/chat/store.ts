@@ -1,5 +1,6 @@
 // One conversation: its messages, the streaming and the tool loop (port of serve/web/chat.js turn/stream). Several run side by side, each a store of its own (threads.ts).
 // Messages are kept and saved in the engine's own wire shape, so basalt.chat.v1 stays what the earlier console wrote.
+import type { PrivateStep } from "@/api/types"
 import { api, ApiError } from "@/api/client"
 import { url } from "@/api/endpoints"
 import { changed, openPage } from "@/features/script/open"
@@ -49,10 +50,10 @@ export const SYSTEM =
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } }
 /** `meta` is for the console only and is not sent to the engine. */
-export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[] }
+export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[] }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta; /** What goes with a question. */ files?: Attachment[] }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
-export type Live = { content: string; reasoning: string; thought?: number; tool?: ToolCall; nth?: number; of?: number }
+export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; tool?: ToolCall; nth?: number; of?: number }
 export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string }
 /** What the composer offers for a model. Without modes of its own `max` is there too, which the model's list does not name: it is the server's. */
 export const effortsOf = (m: Model | undefined, now: string): string[] => EFFORTS.filter((e) => (m?.own ? m.efforts?.includes(e) : e !== "auto" && (!m?.efforts?.length || m.efforts.includes(e) || e === "max" || e === now)))
@@ -287,17 +288,24 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     const drawn = paced(show, RENDER_MS)
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     // without engine work no `tool_choice`: "none" would also take from the alias its own tools, skills and notes, which the server runs
+    // `console`: pictures come as links into the file storage, and the engine says which of its own tools it runs
     const stream = await api.chat.stream({
+      console: true,
       ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : {}), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}),
       messages: [{ role: "system", content: state.work ? SYSTEM + PERMIT_NOTES[state.permit] : SHOWS }, ...state.messages.map(sent)],
     }, signal)
     try {
       for await (const event of stream.read()) {
-        let j: { error?: unknown; usage?: { completion_tokens?: number }; timings?: { predicted_ms?: number }; choices?: { finish_reason?: string; delta?: Obj }[] }
+        let j: { private_step?: PrivateStep & { index: number }; error?: unknown; usage?: { completion_tokens?: number }; timings?: { predicted_ms?: number }; choices?: { finish_reason?: string; delta?: Obj }[] }
         try { j = JSON.parse(event.data) } catch { continue }
         if (j.error) throw new Error(errText(j) || "The engine reported an error while writing.")
         tokens += j.usage?.completion_tokens ?? 0
         ms += j.timings?.predicted_ms ?? 0
+        if (j.private_step) {
+          const { index, ...step } = j.private_step
+          draft.steps = [...(draft.steps ?? [])]
+          draft.steps[index] = step
+        }
         const choice = j.choices?.[0]
         if (!choice) continue
         const delta = choice.delta ?? {}, reasoning = String(delta.reasoning_content ?? delta.reasoning ?? ""), content = String(delta.content ?? "")
@@ -324,7 +332,8 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
   }
 
   const reply = (draft: Live, extra: Partial<Message> = {}): Message => ({
-    role: "assistant", content: draft.content, ...(draft.reasoning ? { reasoning_content: draft.reasoning, meta: { thought: draft.thought } } : {}), ...extra,
+    role: "assistant", content: draft.content, ...(draft.reasoning ? { reasoning_content: draft.reasoning } : {}), ...extra,
+    ...(draft.reasoning || draft.steps ? { meta: { thought: draft.thought, ...(draft.steps ? { steps: draft.steps.filter(Boolean) } : {}), ...extra.meta } } : extra.meta ? { meta: extra.meta } : {}),
   })
 
   /** Answers the conversation as it stands: up to MAX_ROUNDS requests with their tool calls. */
@@ -347,7 +356,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
         if (!current()) return
         tokens += got.tokens
         ms += got.ms
-        if (!draft.content && !draft.reasoning && !got.calls.length) { notice = { text: "The engine sent an empty reply.", failed: true }; break }
+        if (!draft.content && !draft.reasoning && !draft.steps && !got.calls.length) { notice = { text: "The engine sent an empty reply.", failed: true }; break }
         push(reply(draft, got.calls.length ? { tool_calls: got.calls } : {}))
         draft = null
         if (!got.calls.length) {
@@ -412,7 +421,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
       if ((e as Error).name === "AbortError") notice = { text: "Stopped.", failed: false }
       // the browser's own words for a lost connection ("network error", "Failed to fetch") say nothing
       else notice = { text: e instanceof ApiError && e.status === 401 ? LOCKED : isLost(e) ? LOST : (e as Error).message, failed: true }
-      if (draft && (draft.content || draft.reasoning)) push(reply(draft, { meta: { thought: draft.thought, partial: true } }))   // keep what arrived
+      if (draft && (draft.content || draft.reasoning || draft.steps)) push(reply(draft, { meta: { partial: true } }))   // keep what arrived
     } finally {
       openPage()?.tool?.arriving?.(null)
       if (current()) {

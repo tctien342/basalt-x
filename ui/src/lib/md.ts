@@ -5,7 +5,8 @@
  * anywhere, so raw markup in the text shows as literal text. Links: http,
  * https, mailto only (target=_blank, rel=noopener noreferrer); images are
  * never loaded (an image becomes a link labelled with its alt text), but for
- * those that are in the text itself, which load when they come near (picture.ts).
+ * those that are in the text itself or in the owner's own file storage, which
+ * load when they come near (picture.ts); several in a row become a gallery.
  * Supported: headings, bold/italic/strike, inline code, fenced code (with
  * Copy), nested lists, blockquotes, GFM tables, links, hr.
  *
@@ -14,7 +15,7 @@
  * it; the chat tab reuses it). Styles live in index.css (.md rules).
  */
 
-import { lazyPicture, pngSize } from "./picture"
+import { lazyPicture, ours, sidesOf } from "./picture"
 
 const MAX_INLINE = 20000 // a longer paragraph skips emphasis (keeps the scan linear)
 
@@ -31,6 +32,7 @@ export type InlineNode =
 export type Block =
   | { t: "p"; c: InlineNode[] }
   | { t: "h"; n: number; c: InlineNode[] }
+  | { t: "pics"; c: Extract<InlineNode, { t: "img" }>[] }
   | { t: "hr" }
   | { t: "code"; lang: string; text: string; open: boolean }
   | { t: "quote"; c: Block[] }
@@ -237,7 +239,7 @@ export function inline(s: string, noLink = false): InlineNode[] {
         if (img) {
           // never loaded: a link labelled with the alt text, or the alt text
           const alt = plain(inline(l.text, true)).trim()
-          if (PICTURE.test(l.url)) out.push({ t: "img", src: l.url, alt })
+          if (PICTURE.test(l.url) || ours(l.url)) out.push({ t: "img", src: l.url, alt })
           else out.push(href ? { t: "a", href, c: [{ t: "text", v: alt || href }] } : { t: "text", v: alt || "[image]" })
         } else if (href) out.push({ t: "a", href, c: inline(l.text, true) })
         else out.push(...inline(l.text, true)) // a link we do not follow is plain text
@@ -461,13 +463,26 @@ function parseBlocks(lines: string[]): Block[] {
   return out
 }
 
+/** Paragraphs that hold nothing but pictures, one after the other: one gallery. */
+function galleries(blocks: Block[]): Block[] {
+  const out: Block[] = []
+  let pics: Extract<InlineNode, { t: "img" }>[] = [], from: Block[] = []
+  const end = () => { if (pics.length > 1) out.push({ t: "pics", c: pics }); else out.push(...from); pics = []; from = [] }
+  for (const b of blocks) {
+    const own = b.t === "p" && b.c.every((n) => n.t === "img" || n.t === "br" || (n.t === "text" && !n.v.trim())) ? b.c.filter((n) => n.t === "img") : []
+    if (own.length) { pics.push(...own); from.push(b) } else { end(); out.push(b) }
+  }
+  end()
+  return out
+}
+
 export function parse(text: string): Block[] {
-  return parseBlocks(
+  return galleries(parseBlocks(
     String(text ?? "")
       .replace(/\r\n?/g, "\n")
       .replace(/\t/g, "    ")
       .split("\n"),
-  )
+  ))
 }
 
 /** A list starting at lines[i]; nested lists and indented lines belong to the
@@ -551,7 +566,7 @@ function inlineDom(doc: MdDoc, nodes: InlineNode[], parent: HTMLElement): HTMLEl
       a.setAttribute("download", name)
       a.setAttribute("title", name)
       img.setAttribute("alt", name)
-      const size = pngSize(n.src)
+      const size = sidesOf(n.src)
       // the room it will take, so that nothing moves when it comes
       if (size) a.setAttribute("style", `--w:${size[0]};--h:${size[1]}`)
       lazyPicture(img as HTMLImageElement, n.src, (url) => a.setAttribute("href", url))
@@ -649,6 +664,11 @@ function blockDom(doc: MdDoc, b: Block, f?: Fences): HTMLElement {
       return inlineDom(doc, b.c, mk(doc, "p"))
     case "h":
       return inlineDom(doc, b.c, mk(doc, "h" + b.n, "md-h"))
+    case "pics": {
+      const box = inlineDom(doc, b.c, mk(doc, "div", "md-pics"))
+      box.setAttribute("data-n", String(b.c.length))
+      return box
+    }
     case "hr":
       return mk(doc, "hr")
     case "code":

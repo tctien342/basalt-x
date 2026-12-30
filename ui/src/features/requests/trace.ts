@@ -7,7 +7,7 @@ import { counts, isLive, type Rec } from "./model"
 export type Piece = { kind: "thinking"; text: string; /** Seconds it took, where that is known. */ seconds: number | null } | { kind: "own"; step: PrivateStep; /** What the client got of it, as text. */ record: string }
 
 /** The thinking and between it the private calls, each where it was made. A call that runs, or whose text was cut off, stands at the end. */
-export function pieces(d: Pick<Rec, "reasoning" | "steps" | "first_token_s" | "wrote_s" | "wallclock_s">): Piece[] {
+export function pieces(d: Partial<Pick<Rec, "reasoning" | "steps" | "first_token_s" | "wrote_s" | "wallclock_s">>): Piece[] {
   const text = d.reasoning ?? "", steps = d.steps ?? [], out: Piece[] = []
   let at = 0, since = d.first_token_s ?? null
   const think = (to: number, until: number | null) => {

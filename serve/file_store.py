@@ -26,6 +26,7 @@ FIELDS = ("endpoint", "public", "bucket", "region", "prefix", "days", "access", 
 MOST = 512 << 20                            # bytes of one file
 DAYS_MAX = 7                                # the longest a signed link may live; 0: a plain link, which never ends
 SECONDS = 30.0                              # without a byte
+_KEPT = re.compile(r"(?:[A-Za-z0-9_-]+/)*\d{8}/[0-9a-f]{32}/[A-Za-z0-9._-]+")      # what `_put` names a file
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _PREFIX = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+")
 
@@ -164,6 +165,27 @@ class FileStore:
         except RuntimeError as exc:
             raise ValueError(f"the file storage failed: {exc}") from None
 
+    def lasting(self) -> bool:
+        """Files can be stored, and their links never end: a conversation can hold them in the place of the files."""
+        return self.ready() and not self.kept()["days"]
+
+    def reader(self, link: str, most: int):
+        """What reads the file of a lasting link of this storage; None for any other address, which nobody asked the server to open."""
+        doc = self.kept() if self.lasting() else None
+        base = f"{doc['public'] or doc['endpoint']}/{doc['bucket']}/" if doc else ""
+        if not doc or not link.startswith(base) or not _KEPT.fullmatch(link[len(base):]):
+            return None
+
+        def read() -> bytes:
+            try:
+                status, body = self._send(doc, "GET", f"/{doc['bucket']}/{link[len(base):]}", hashlib.sha256(b"").hexdigest(), most=most + 1)
+            except RuntimeError as exc:
+                raise ValueError(f"the file storage failed: {exc}") from None
+            if status != 200 or len(body) > most:
+                raise ValueError(_failed(status, body[:2000]) if status != 200 else "a stored file is too large")
+            return body
+        return read
+
     def _put(self, doc: dict, name: str, file, size: int) -> tuple[str, str]:
         plain = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "file"
         path = "/".join(["", doc["bucket"], *([doc["prefix"]] if doc["prefix"] else []), time.strftime("%Y%m%d", time.gmtime(self.clock())), secrets.token_hex(16), plain[-100:]])
@@ -183,18 +205,18 @@ class FileStore:
     def _now(self) -> str:
         return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
 
-    def _send(self, doc: dict, method: str, path: str, sha: str, body=None, size: int = 0, more: dict | None = None) -> tuple[int, bytes]:
+    def _send(self, doc: dict, method: str, path: str, sha: str, body=None, size: int = 0, more: dict | None = None, most: int = 64 << 10) -> tuple[int, bytes]:
         heads = signed_headers(method, urlsplit(doc["endpoint"]).netloc, path, self.value(doc["access"]), self.value(doc["secret"]), doc["region"], sha, self._now(), more)
-        return self._ask(method, doc["endpoint"] + path, body, {**heads, "content-length": str(size)})
+        return self._ask(method, doc["endpoint"] + path, body, {**heads, "content-length": str(size)}, most)
 
     @staticmethod
-    def _ask(method: str, url: str, body=None, heads: dict | None = None) -> tuple[int, bytes]:
+    def _ask(method: str, url: str, body=None, heads: dict | None = None, most: int = 64 << 10) -> tuple[int, bytes]:
         at = urlsplit(url)
         line = (http.client.HTTPSConnection if at.scheme == "https" else http.client.HTTPConnection)(at.netloc, timeout=SECONDS)
         try:
             line.request(method, at.path + (f"?{at.query}" if at.query else ""), body, heads or {})
             got = line.getresponse()
-            return got.status, got.read(64 << 10)
+            return got.status, got.read(most)
         except (OSError, http.client.HTTPException) as exc:
             raise RuntimeError(f"{at.netloc} does not answer: {str(exc)[:120] or type(exc).__name__}") from None
         finally:

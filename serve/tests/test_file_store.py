@@ -8,6 +8,7 @@ import re
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -189,6 +190,30 @@ class Store(unittest.TestCase):
         self.assertIn("](data:image/png;base64,", self.send("a.png", PNG)[1])
         got, _ = workspace.seen([{"role": "assistant", "content": text}], {})
         self.assertNotIn("X-Amz", got[0]["content"])
+
+    def test_the_consoles_chat_gets_a_picture_by_a_lasting_link_and_the_folder_gets_it_back(self):
+        out = __import__("io").BytesIO()
+        __import__("PIL.Image").Image.new("RGB", (30, 20)).save(out, "PNG")
+        png = out.getvalue()
+        self.assertIn("](data:image/png;base64,", self.send("a.png", png, page=True)[1])        # no storage
+        self.post(**self.doc)
+        self.assertIn("](data:image/png;base64,", self.send("a.png", png, page=True, agent=True)[1])        # its links end, the chat does not
+        self.far.open = True
+        self.assertEqual(self.post(**{**self.doc, "days": 0})[0], 200)
+        row, text = self.send("a.png", png, page=True, agent=True)
+        self.assertRegex(text, r"^!\[/tmp/a\.png\]\(http://[^)]+/\d{8}/[0-9a-f]{32}/a\.png#30x20\)$")
+        self.assertEqual(row["shown"], "the picture")
+        (told,), files = workspace.seen([{"role": "assistant", "content": "Here.\n\n" + text + "\n"}], {}, self.tools.files)
+        self.assertEqual((told["content"], files["/tmp/a.png"]()), ("Here.", png))
+        self.assertIn("/tmp/a.png", told[workspace.AFTER][0])
+        self.assertNotIn("as a link", told[workspace.AFTER][0])
+        elsewhere = text.replace("http://", "http://evil.example/")
+        self.assertEqual(workspace.seen([{"role": "assistant", "content": elsewhere}], {}, self.tools.files)[1], {})     # no other address is opened
+        self.far.held.clear()
+        with self.assertRaisesRegex(ValueError, "404"):
+            files["/tmp/a.png"]()
+        with unittest.mock.patch.object(self.tools.files, "put", side_effect=ValueError("down")):
+            self.assertIn("](data:image/png;base64,", self.send("a.png", png, page=True)[1])
 
     def test_who_is_a_terminal(self):
         for name, yes in (("Bash", True), ("shell", True), ("exec_command", True), ("get_weather", False)):

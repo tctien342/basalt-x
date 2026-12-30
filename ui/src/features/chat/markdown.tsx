@@ -1,13 +1,29 @@
 // The text of a reply. lib/md builds the nodes of its words; every fenced block is drawn by block.tsx, in a place that lib/md keeps while the block grows.
-import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from "react"
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react"
 import { createPortal } from "react-dom"
 
+import { api } from "@/api/client"
 import type { CodeBlock } from "@/lib/md"
+import { loadNow, pictureHome } from "@/lib/picture"
 import type { Attachment } from "./attach"
 import "./chat.css"
 import { Block } from "./block"
 import { Opened } from "./files"
 import { createStream } from "./stream"
+
+let asked = false
+/** The file storage's address, asked for once; pictures in a text are only loaded from there. */
+function usePictureHome(): string {
+  useEffect(() => {
+    if (asked) return
+    asked = true
+    void api.tools.storage().then((got) => {
+      const s = (got as { storage?: { public?: string; endpoint?: string; bucket?: string } | null }).storage
+      if (s?.bucket) pictureHome.set(`${s.public || s.endpoint}/${s.bucket}/`)
+    }).catch(() => { asked = false })
+  }, [])
+  return useSyncExternalStore(pictureHome.subscribe, pictureHome.get)
+}
 
 interface Place { id: number; el: HTMLElement; block: CodeBlock; settled: boolean }
 
@@ -15,16 +31,24 @@ interface Place { id: number; el: HTMLElement; block: CodeBlock; settled: boolea
 export const Markdown = memo(function Markdown({ text, writing = false, drawn = true }: { text: string; writing?: boolean; drawn?: boolean }) {
   const box = useRef<HTMLDivElement>(null), stream = useRef<ReturnType<typeof createStream>>(null)
   const places = useRef({ all: new Map<HTMLElement, Place>(), next: 1, news: false }), [list, setList] = useState<Place[]>([])
-  const [picture, setPicture] = useState<Attachment | null>(null)
+  const [open, setOpen] = useState<{ list: Attachment[]; at: Attachment } | null>(null), home = usePictureHome(), from = useRef(home)
   /** A picture of the reply opens like one of a question; with a key held the link does what the browser does. */
   const show = (e: MouseEvent) => {
     const a = (e.target as Element).closest<HTMLAnchorElement>("a.md-pic")
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return
     e.preventDefault()
-    if (a.href) setPicture({ name: a.download, type: "image/*", size: 0, url: a.href })
+    const all = [...box.current!.querySelectorAll<HTMLAnchorElement>("a.md-pic")]
+    for (const x of all) if (!x.href) loadNow(x.firstElementChild!)
+    const list = all.map((x) => ({ name: x.download, type: "image/*", size: 0, url: x.href })), at = list[all.indexOf(a)]
+    if (at.url) setOpen({ list: list.filter((x) => x.url), at })
   }
   useLayoutEffect(() => {
     const p = places.current
+    // the storage's address came after the text: what looked like a stranger's picture is one of ours
+    if (from.current !== home) {
+      from.current = home
+      if (stream.current && text.includes(home)) { box.current!.replaceChildren(); stream.current = null }
+    }
     stream.current ??= createStream(box.current!, (first, settled) => {
       const el = document.createElement("div"), id = p.next++
       el.className = "md-own"
@@ -35,12 +59,12 @@ export const Markdown = memo(function Markdown({ text, writing = false, drawn = 
     stream.current.update(text, !writing)
     for (const el of p.all.keys()) if (!box.current!.contains(el)) { p.all.delete(el); p.news = true }
     if (p.news) { p.news = false; setList([...p.all.values()]) }
-  }, [text, writing])
+  }, [text, writing, home])
   return (
     <>
       <div ref={box} data-writing={writing || undefined} className="md" onClick={show} />
       {list.map((p) => createPortal(<Block lang={p.block.lang} text={p.block.text} settled={p.settled} drawn={drawn} />, p.el, String(p.id)))}
-      {picture ? <Opened file={picture} onClose={() => setPicture(null)} /> : null}
+      {open ? <Opened file={open.at} among={open.list} onGo={(at) => setOpen({ ...open, at })} onClose={() => setOpen(null)} /> : null}
     </>
   )
 })

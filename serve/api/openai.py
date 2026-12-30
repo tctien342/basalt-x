@@ -104,7 +104,7 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
     finished = set()                               # ... and the ones whose final tool_call came
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
                            pin_session=pin_session, on_taken=on_taken,
-                           stream_tools=bool(req.get("stream"))):
+                           stream_tools=bool(req.get("stream")), **({"page": True} if req.get("console") is True else {})):
         if reading and kind != "ping":
             reading = False                        # the first answer: the read is over
             c = progress_chunk(final=True)
@@ -124,6 +124,10 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                 lps_reasoning.append(entry)
             else:
                 lps_tools.setdefault(index, []).append(entry)
+        elif kind == "step":                       # for the console's chat: a run of the server's own tools
+            c = chunk({})
+            c["private_step"] = x
+            yield c
         elif kind == "steer":
             if x["text"]:
                 steered.append(x)

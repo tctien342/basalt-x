@@ -1021,7 +1021,7 @@ class ServicePrompt:
             self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)
         if place is not None:
             messages = self.system_tools.jobs.told(place, messages)
-        messages, files = workspace.seen(messages, tmp.given if tmp is not None else {})
+        messages, files = workspace.seen(messages, tmp.given if tmp is not None else {}, self.system_tools.files)
         messages, sent_files = uploads.named(messages, lambda: place is not None and self._runs_in_tmp(mini == "python"))
         if place is not None:
             place.back = {**sent_files, **files}

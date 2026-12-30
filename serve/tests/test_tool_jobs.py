@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve import mini_batch, scratch, tool_jobs, tool_prompt
+from serve.api.openai import openai_chunks
 from serve.magic_call import Runs
 from serve.models.qwen import Qwen
 from serve.service import Service
@@ -69,6 +70,30 @@ class Base(unittest.TestCase):
 
     def read(self, i):
         return self.tok.decode(list(self.engine.requests[i][0]))
+
+
+class ConsoleSteps(Base):
+    def test_the_consoles_chat_hears_of_each_run_and_other_clients_do_not(self):
+        for console in (True, False):
+            with self.subTest(console=console), tempfile.TemporaryDirectory() as self.home:
+                svc = self.service("Hm.\n</think>\n\n" + frame(draw(0)), "So.\n</think>\n\nDone.")
+                req = {"messages": ASK, "stream": True, **({"console": True} if console else {})}
+                ids, thinking, cap = svc.prepare(ASK, None, {}, 4096, mini=True)
+                svc.monitor.begin("/v1/chat/completions", req)
+                chunks = list(svc.monitor.capture(openai_chunks(svc, req, ids, thinking, None, cap, threading.Event()), "openai"))
+                svc.monitor.finish()
+                steps = [c["private_step"] for c in chunks if c and "private_step" in c]
+                if not console:
+                    self.assertEqual(steps, [])
+                    continue
+                begun, done = steps
+                self.assertEqual((begun["index"], begun["ms"], "result" in begun["calls"][0]), (0, None, False))
+                self.assertEqual((done["index"], done["calls"][0]["tool"], done["calls"][0]["ok"]), (0, "internal_draw", True))
+                self.assertIn("cat after 0", done["calls"][0]["result"])
+                reasoning = "".join(c["choices"][0]["delta"].get("reasoning_content") or "" for c in chunks if c and c["choices"])
+                self.assertIn("internal_draw", reasoning[done["from"]:done["to"]])
+                self.assertNotIn("internal_draw", reasoning[:done["from"]] + reasoning[done["to"]:])
+                self.assertFalse([k for k in done if k.startswith("_")])
 
 
 class Replies(Base):
