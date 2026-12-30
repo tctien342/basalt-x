@@ -22,6 +22,7 @@ import time
 import zipfile
 from pathlib import Path
 
+from serve.engine import lifeline
 from serve.sandbox import Sandbox
 from serve.template_env import TemplateRequestError
 
@@ -85,7 +86,8 @@ class Box:
                 Box.jail = Sandbox(cpu_s=float("inf"), wall_s=None, mem_mib=MEMORY_MIB, tmp_mib=1, cpus=None, max_code=1 << 20)
             why = Box.jail.problem() if self.jailed is not False else "not asked for"
         if why is None:
-            return Box.jail.open(_with_jinja())[0]
+            code = _with_jinja()                        # (the jail ends with the thread that starts it, and a request's thread ends with the request)
+            return lifeline.lasting(lambda: Box.jail.open(code))[0]
         if self.jailed:
             raise OSError(why)
         return _plain()

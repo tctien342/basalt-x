@@ -345,6 +345,22 @@ class Limits(unittest.TestCase):
                 self.assertEqual(e.exception.kind, kind)
                 self.assertEqual(box.run("b", "{{ messages[0].content }}", {"messages": [{"content": "ế\ue000"}]})[0], "ế\ue000")
 
+    def test_the_process_stays_when_the_thread_that_started_it_ends(self):
+        for jailed in (False, None):
+            box, seen = template_box.Box(5.0, jailed), []
+            self.addCleanup(box.close)
+
+            def one():
+                box.run("a", "{{ 1 }}", {})
+                seen.append(box.proc)
+            for _ in range(3):                              # as requests do: each on its own thread
+                thread = threading.Thread(target=one)
+                thread.start()
+                thread.join()
+                time.sleep(0.1)
+                self.assertIsNone(seen[-1].poll())
+            self.assertEqual(len({p.pid for p in seen}), 1, f"jailed={jailed}")
+
     def test_what_a_template_is_not_given(self):
         box = template_box.Box(5.0)
         self.addCleanup(box.close)

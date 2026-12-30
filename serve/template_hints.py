@@ -132,7 +132,7 @@ def _variables(text: _Text, env, tree, tokens: list, known: set[str]) -> None:
                 text.hint(at, at + len(word), f"The server passes no {word}." if near is None else f"There is no {word}.", near and f"Change to {near}", near)
 
 
-def _fields(text: _Text, tree, tokens: list) -> None:
+def _fields(text: _Text, tree, tokens: list, original: str) -> None:
     messages, tools = _loops(tree)
     known = {f["name"] for f in template_words.MESSAGE}
     for i, (at, kind, word) in enumerate(tokens):
@@ -143,8 +143,8 @@ def _fields(text: _Text, tree, tokens: list) -> None:
             place, field = place + 1, field[1:-1]
         elif dot != "." or what != "name":
             continue
-        if field in known or field in ("get", "items", "keys", "values"):
-            continue
+        if field in known or field in ("get", "items", "keys", "values") or re.search(rf"(\.|\[['\"]){re.escape(field)}\b", original):
+            continue                                            # (what the model's own template asks for is no mistake)
         near = MESSAGE_FIELDS.get(field) or _close(field, known)
         text.hint(place, place + len(field), f"A message has no {field}.", near and f"Change to {near}", near)
     # an object that is written as it is comes out as Python shows it
@@ -210,6 +210,6 @@ def hints(svc, source: str) -> list[dict]:
         tree = None
     if tree is not None:
         _variables(text, env, tree, tokens, known)
-        _fields(text, tree, tokens)
+        _fields(text, tree, tokens, svc.template.source)
         _lost(text, tree, tokens)
     return [h for _, h in sorted(text.out, key=lambda x: x[0])][:100]

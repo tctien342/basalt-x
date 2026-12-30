@@ -172,6 +172,13 @@ class Hints(Base):
                 if want is not None:
                     self.assertEqual(template_hints.hints(svc, want), [])
 
+    def test_a_field_that_the_models_own_template_reads_is_no_mistake(self):
+        svc, _ = self.service()
+        source = "{%- for message in messages %}{{- message.reasoning }}{%- endfor %}"
+        self.assertEqual(len(template_hints.hints(svc, source)), 1)
+        svc.template.source += "{#- message['reasoning'] -#}"
+        self.assertEqual(template_hints.hints(svc, source), [])
+
     def test_none_where_nothing_is_wrong(self):
         svc, _ = self.service()
         for source in (ORIGINAL, WORDED, *FINE):
