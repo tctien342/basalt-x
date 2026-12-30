@@ -266,10 +266,9 @@ class Docs(Looks):
         self.assertEqual((got["ok"], found, got["hints"]), (True, {}, []))
 
     def test_each_check_and_word_has_its_place(self):
-        table = self.text[self.text.index("## The checks"):self.text.index("## Example 1")]
-        self.assertEqual(tuple(re.findall(r"^\| `([a-z-]+)` \|", table, re.M)), template_check.IDS)
+        self.assertEqual(tuple(re.findall(r"^### Check `([a-z-]+)`$", self.text, re.M)), template_check.IDS)
         words = template_words.words(self.svc)
-        plain = self.text.replace("\\|", "|")
+        plain = self.text
         for kind in ("variables", "settings", "functions"):
             for w in words[kind]:
                 self.assertTrue(f"`{w['name']}`" in plain or f"`{w['name']}(" in plain, w["name"])

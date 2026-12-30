@@ -12,7 +12,7 @@
 | `turns.ts`, `Prompt.tsx`, `Preview.tsx` | The prompt by turns and pieces, tokens, the difference from the original's, the choice of a conversation and its settings |
 | `drafts.ts`, `Leave.tsx` | Unsaved texts in `localStorage`, so they outlive a crash and are the same in every tab; the question when one leaves |
 | `runs.ts`, `Try.tsx` | The same questions to the original and to this one |
-| `sections.ts`, `Docs.tsx` | The docs cut into sections; a check or a word opens the section that names it between backticks |
+| `sections.ts`, `Docs.tsx` | The docs cut into sections; a word opens the section that names it between backticks, a check the one with the heading ``Check `id` `` |
 | `Library.tsx`, `Studio.tsx`, `Checks.tsx`, `Versions.tsx`, `Use.tsx`, `Diff.tsx`, `actions.tsx`, `feed.ts` | The page |
 
 - The preview, the checks and a try use the text on screen, saved or not. An alias gets the saved one.

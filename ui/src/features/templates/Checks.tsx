@@ -30,7 +30,7 @@ export function Checks({ got, stale, goTo, fix, read, look }: { got: Answer<Chec
       {good.length ? (
         <details open={!bad.length && !c.error} className="group">
           <summary className="flex min-h-7 list-none items-center gap-1.5 rounded-sm text-sm text-fg-3 hover:text-fg [&::-webkit-details-marker]:hidden"><IconChevronRight aria-hidden="true" className="size-4 transition-transform group-open:rotate-90" />{good.length} {good.length === 1 ? "check passes" : "checks pass"}</summary>
-          <ul className="divide-y divide-line pt-1">{good.map((x) => <li key={x.id} className="flex items-center gap-2 py-1 text-sm"><Badge tone="ok">Passes</Badge><span className="min-w-0 flex-1 text-fg-2">{x.title}</span><Button size="sm" variant="ghost" aria-label={`Read about it: ${x.title}`} onClick={() => read(x.id)}><IconBook2 /></Button></li>)}</ul>
+          <ul className="divide-y divide-line pt-1">{good.map((x) => <li key={x.id} className="flex items-center gap-2 py-1 text-sm"><Badge tone="ok">Passes</Badge><span className="min-w-0 flex-1 text-fg-2">{x.title}</span><Button size="sm" variant="ghost" aria-label={`Read about it: ${x.title}`} onClick={() => read(`check ${x.id}`)}><IconBook2 /></Button></li>)}</ul>
         </details>
       ) : null}
       {!list.length && !c.error ? <Empty className="py-6" title="Nothing was checked">The server gave no checks for this text.</Empty> : null}
@@ -47,7 +47,7 @@ function Found({ x, goTo, read, look }: { x: Check; goTo(line: number): void; re
       <div className="flex flex-wrap gap-1.5">
         {x.line ? <Button size="sm" onClick={() => goTo(x.line!)}><IconArrowRight />Go to line {x.line}</Button> : null}
         {x.sample ? <Button size="sm" variant="ghost" onClick={() => look(x.sample!)}>See it in the preview</Button> : null}
-        <Button size="sm" variant="ghost" onClick={() => read(x.id)}><IconBook2 />How to mend it</Button>
+        <Button size="sm" variant="ghost" onClick={() => read(`check ${x.id}`)}><IconBook2 />How to mend it</Button>
       </div>
     </div>
   )

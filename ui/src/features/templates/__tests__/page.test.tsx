@@ -209,6 +209,7 @@ test("the docs open at what a check is about, and an example becomes a template"
   await click((await screen.findAllByRole("button", { name: "How to mend it" }))[1])
   const docs = await screen.findByRole("region", { name: "Docs" })
   expect(within(docs).getByRole("region", { name: "The thinking" }).className).toContain("border-l-ember")
+  expect(within(docs).getAllByRole("button", { name: "New template from this" })).toHaveLength(1)      // a part of a template is none to begin with
   await click(within(docs).getAllByRole("button", { name: "New template from this" }).at(-1)!)
   expect((screen.getByRole("combobox", { name: "Begin with" })).textContent).toContain("The example")
 })

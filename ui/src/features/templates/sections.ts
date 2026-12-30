@@ -33,9 +33,14 @@ export function searched(sections: readonly Section[], query: string): Section[]
   const has = (text: string) => { const t = plain(text); return words.every((w) => t.includes(w)) }
   return sections.filter((s) => has(s.plain)).sort((a, b) => Number(has(b.title)) - Number(has(a.title)))
 }
-/** The section about a word or a check: the one that has it in its title, else the first that has it between backticks. */
+const ofCheck = (s: Section) => s.plain.startsWith("Check `")
+/** The section about a word: the one that has it in its title, else the first that has it between backticks. `check tools` is the check of that name: a word of the
+ *  template can be called the same, so the sections of the checks answer for nothing else. */
 export function sectionFor(sections: readonly Section[], word: string): Section | null {
   if (!word) return null
+  const check = /^check (.+)$/.exec(word)?.[1]
+  if (check) return sections.find((s) => s.plain.startsWith(`Check \`${check}\``)) ?? sectionFor(sections, check)
+  sections = sections.filter((s) => !ofCheck(s))
   const code = `\`${word}\``
   return sections.find((s) => s.plain.split("\n", 1)[0].includes(code)) ?? sections.find((s) => s.plain.includes(code)) ?? sections.find((s) => s.bits.some((b) => "text" in b && [...b.text.matchAll(/`([^`]+)`/g)].some((m) => m[1].split(/[^\w<>|/]+/).includes(word)))) ?? null
 }

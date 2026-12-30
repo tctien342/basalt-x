@@ -107,8 +107,10 @@ A real example, as the template is given it:
 
 - `loop` tells where a loop is: `loop.first`, `loop.last`, `loop.index0`, `loop.previtem`, `loop.nextitem`.
 - A value that you `set` inside a loop is lost when the loop ends. Keep it in a `namespace`: `{%- set ns = namespace(found=false) %}`, then `{%- set ns.found = true %}`.
-- `x|trim` takes the white space off both ends. `x|tojson` writes an object as JSON. Without it you get Python's form, with single quotes.
-- `raise_exception('why')` refuses a conversation. The client gets your words as an error.
+- `trim` takes the white space off both ends: `x|trim`.
+- `tojson` writes an object as JSON: `x|tojson`. Without it you get Python's form, with single quotes.
+- `default` gives a value to a thing that is not there: `x|default('low')`.
+- `raise_exception` refuses a conversation: `raise_exception('why')`. The client gets your words as an error.
 - `range`, `dict`, `cycler`, `joiner` and `lipsum` are there too. A prompt hardly needs them.
 
 The list in the editor has every word with its explanation. A template cannot read files, load other templates or reach the network.
@@ -125,15 +127,13 @@ White space counts. One line break more, and the text is not the one that the mo
 
 Markers are single tokens. The model learned what each means; nothing can stand in their place.
 
-| Marker | What it does |
-|---|---|
-| `<\|im_start\|>` | Opens a turn. The role and a line break follow. |
-| `<\|im_end\|>` | Closes a turn. A line break follows. The server stops a reply here. |
-| `<think>` `</think>` | Around the thinking. The server cuts the reply in two here. |
-| `<tool_call>` `</tool_call>` | Around a call. The server looks for a call here. |
-| `<tool_response>` `</tool_response>` | Around the result of a tool. |
-| `<\|vision_start\|>` `<\|image_pad\|>` `<\|vision_end\|>` | A picture. The server puts the picture in the place of the middle one. |
-| `<\|vision_start\|>` `<\|video_pad\|>` `<\|vision_end\|>` | A video. |
+- `<|im_start|>` opens a turn. The role and a line break follow.
+- `<|im_end|>` closes a turn. A line break follows. The server stops a reply here.
+- `<think>` and `</think>` stand around the thinking. The server cuts the reply in two there.
+- `<tool_call>` and `</tool_call>` stand around a call. The server looks for a call there.
+- `<tool_response>` and `</tool_response>` stand around the result of a tool.
+- `<|vision_start|>`, `<|image_pad|>` and `<|vision_end|>` together are a picture. The server puts the picture in the place of the middle one.
+- `<|vision_start|>`, `<|video_pad|>` and `<|vision_end|>` are a video.
 
 A marker with one wrong letter is only a row of letters to the model. When a user types a marker in a message, the server sees to it that it stays plain text. You need not do anything for it.
 
@@ -179,35 +179,157 @@ So write an old reply just as the model wrote it: the same line breaks, the thin
 
 The checks run while you write. A **stop** means that no alias can use the template. A **warning** means that it works, at a price. The original passes them all.
 
-| Check | What it means | How to mend it |
-|---|---|---|
-| `compiles` | Jinja can read the text. | Go to the line. Mostly an `endif` or a `%}` is missing. |
-| `samples` | It writes every sample conversation. | Open the sample. Ask `is defined` before you use a field that can be missing. |
-| `odd-input` | It writes odd conversations: no text, two replies in a row, a result in two parts. | Allow for `content` that is none or a list. |
-| `settings` | It takes every thinking level, thinking off, and old thinking kept or left out. | Do not refuse a level. Give an unknown one your longest text. |
-| `repeatable` | The same chat gives the same text each time. | Take out `random` and `lipsum`. |
-| `content` | Every word of the messages is there, in order. | Change nothing in `content` but `trim`. |
-| `markers` | It uses no marker that the model does not know. | Look for a typing error. |
-| `turns` | Each turn is opened with a role and closed. | Write `'<\|im_start\|>' + role + '\n'` and `'<\|im_end\|>\n'` around each. |
-| `generation` | The reply is opened as the server expects. | Copy the last block of the original. |
-| `thinking` | The thinking of an older reply stands between its marks. | Write `'<think>\n' + thinking + '\n</think>\n\n'`. |
-| `next-turn` | The next prompt begins with the last one and the reply. | Compare "expected" and "got". Often it is one line break. |
-| `old-thinking` | Warning: the thinking of older replies is left out. | Nothing, if you mean it. See the third example. |
-| `private-calls` | A reply in which the server ran its own tools comes back word for word. | Write `reasoning_content` as it is. Do not shorten or test its words. |
-| `tools` | The name and the arguments of each tool are told. A warning when the descriptions are missing. | Use `tojson` on the tool. |
-| `taught-form` | The example of a call is one that the server can read. | Copy the form under Tools above. |
-| `calls` | Older calls can be read back with the same arguments. | `tojson` for all arguments that are no text. |
-| `results` | A tool's result is written as the server writes its own. | Copy the block for `tool` of the original. |
-| `late-system` | A system message in the middle stays there, as a turn of its own. | Collect only the system messages in front. |
-| `steering` | A message of the user has the form that the server puts into a running reply. | Write `'<\|im_start\|>user\n' + content + '<\|im_end\|>\n'` and nothing more. |
-| `pictures` | Each picture has its three markers. | Write them for each part of the type `image`. |
-| `plain-text` | A marker that a user types stays text. | Take nothing out of `content` that could join letters to a marker. |
-| `effort` | Warning: two thinking levels make the same text. | Give each level a sentence of its own. |
-| `own-part` | Warning: the server finds no place for its own part, so it goes in front of your text. | Begin the system turn with the tools, one in each line. |
-| `length` | Warning: the prompts are much longer than the original's. | Say it shorter. |
-| `limits` | A long chat is written in good time. | Look for a loop inside a loop. |
-
 When a template fails in a chat all the same, the server writes this chat with the original. The reply comes as ever, and the row of the alias says what went wrong. After a template took too long, it rests for ten minutes.
+
+### Check `compiles`
+
+Jinja can read the text.
+
+To mend it: go to the line. Mostly an `endif` or a `%}` is missing.
+
+### Check `samples`
+
+It writes every sample conversation.
+
+To mend it: open the sample. Ask `is defined` before you use a field that can be missing.
+
+### Check `odd-input`
+
+It writes odd conversations: no text, two replies in a row, a result in two parts.
+
+To mend it: allow for `content` that is none or a list.
+
+### Check `settings`
+
+It takes every thinking level, thinking off, and old thinking kept or left out.
+
+To mend it: do not refuse a level. Give an unknown one your longest text.
+
+### Check `repeatable`
+
+The same chat gives the same text each time.
+
+To mend it: take out `random` and `lipsum`.
+
+### Check `content`
+
+Every word of the messages is there, in order.
+
+To mend it: change nothing in `content` but `trim`.
+
+### Check `markers`
+
+It uses no marker that the model does not know.
+
+To mend it: look for a typing error.
+
+### Check `turns`
+
+Each turn is opened with a role and closed.
+
+To mend it: write `'<|im_start|>' + role + '\n'` and `'<|im_end|>\n'` around each.
+
+### Check `generation`
+
+The reply is opened as the server expects.
+
+To mend it: copy the last block of the original.
+
+### Check `thinking`
+
+The thinking of an older reply stands between its marks.
+
+To mend it: write `'<think>\n' + thinking + '\n</think>\n\n'`.
+
+### Check `next-turn`
+
+The next prompt begins with the last one and the reply.
+
+To mend it: compare "expected" and "got". Often it is one line break.
+
+### Check `old-thinking`
+
+Warning: the thinking of older replies is left out.
+
+To mend it: nothing, if you mean it. See the third example.
+
+### Check `private-calls`
+
+A reply in which the server ran its own tools comes back word for word.
+
+To mend it: write `reasoning_content` as it is. Do not shorten or test its words.
+
+### Check `tools`
+
+The name and the arguments of each tool are told. A warning when the descriptions are missing.
+
+To mend it: use `tojson` on the tool.
+
+### Check `taught-form`
+
+The example of a call is one that the server can read.
+
+To mend it: copy the form under Tools above.
+
+### Check `calls`
+
+Older calls can be read back with the same arguments.
+
+To mend it: `tojson` for all arguments that are no text.
+
+### Check `results`
+
+A tool's result is written as the server writes its own.
+
+To mend it: copy the block for `tool` of the original.
+
+### Check `late-system`
+
+A system message in the middle stays there, as a turn of its own.
+
+To mend it: collect only the system messages in front.
+
+### Check `steering`
+
+A message of the user has the form that the server puts into a running reply.
+
+To mend it: write `'<|im_start|>user\n' + content + '<|im_end|>\n'` and nothing more.
+
+### Check `pictures`
+
+Each picture has its three markers.
+
+To mend it: write them for each part of the type `image`.
+
+### Check `plain-text`
+
+A marker that a user types stays text.
+
+To mend it: take nothing out of `content` that could join letters to a marker.
+
+### Check `effort`
+
+Warning: two thinking levels make the same text.
+
+To mend it: give each level a sentence of its own.
+
+### Check `own-part`
+
+Warning: the server finds no place for its own part, so it goes in front of your text.
+
+To mend it: begin the system turn with the tools, one in each line.
+
+### Check `length`
+
+Warning: the prompts are much longer than the original's.
+
+To mend it: say it shorter.
+
+### Check `limits`
+
+A long chat is written in good time.
+
+To mend it: look for a loop inside a loop.
 
 ## Example 1: other words for the thinking levels
 

@@ -42,10 +42,7 @@ function Part({ s, marked, insert, begin }: { s: Section; marked: boolean; inser
         <div key={i} className="mb-3 rounded-md border border-line bg-bg">
           <pre tabIndex={0} aria-label="Example" className="max-h-80 overflow-auto px-3 py-2 font-mono text-sm leading-6">{b.code}</pre>
           <div className="flex flex-wrap items-center gap-1.5 border-t border-line px-2 py-1.5">
-            {b.whole ? <Button size="sm" onClick={() => begin(b.code.endsWith("\n") ? b.code : `${b.code}\n`, s.title)}><IconFilePlus />New template from this</Button> : b.lang.startsWith("jinja") ? <>
-              {insert ? <Button size="sm" onClick={() => insert(b.code)}><IconPlus />Put in at the cursor</Button> : null}
-              <Button size="sm" variant="ghost" onClick={() => begin(`${b.code}\n`, s.title)}><IconFilePlus />New template from this</Button>
-            </> : null}
+            {b.whole ? <Button size="sm" onClick={() => begin(b.code.endsWith("\n") ? b.code : `${b.code}\n`, s.title)}><IconFilePlus />New template from this</Button> : b.lang.startsWith("jinja") && insert ? <Button size="sm" onClick={() => insert(b.code)}><IconPlus />Put in at the cursor</Button> : null}
             <CopyButton text={b.code} what="the example" label="Copy the example" className="ml-auto" />
           </div>
         </div>

@@ -287,17 +287,17 @@ class _Checks:
                 end = text.find(closes, at)
                 again = text.find(opens, at + 1)
                 if not text.startswith(opens, at):
-                    why, where = f"something stands between two turns, where {opens} must open the next", at
+                    why, where, want = f"something stands between two turns, where {opens} must open the next", at, opens
                 elif end < 0 and again < 0:
                     break                                       # the opened reply
                 elif end < 0 or 0 <= again < end:
-                    why, where = f"a turn is not closed with {closes!r}", again if again >= 0 else len(text) - 1
+                    why, where, want = f"a turn is not closed with {closes!r}", again if again >= 0 else len(text) - 1, closes
                 elif not re.match(r"(system|user|assistant|tool)\n", text[at + len(opens):at + len(opens) + 12]):
-                    why, where = "a turn begins without a role that the model knows and a new line", at
+                    why, where, want = "a turn begins without a role that the model knows and a new line", at, f"{opens}user\n"
                 else:
                     at = end + len(closes)
                     continue
-                return Finding("stop", f"In a prompt {why}. The model then cannot tell who speaks.", side.line(where, messages, tools, **s["settings"]), s["id"], None, _near(text, where))
+                return Finding("stop", f"In a prompt {why}. The model then cannot tell who speaks.", side.line(where, messages, tools, **s["settings"]), s["id"], want, _near(text, where))
         return None
 
     def _opening(self, side, **settings) -> str:
