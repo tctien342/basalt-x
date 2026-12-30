@@ -1,9 +1,11 @@
 """The HTTP server and its request handler: routes, authentication, CORS and streaming."""
 from __future__ import annotations
 
+import copy
 import functools
 import gzip
 import http.client
+import io
 import json
 import math
 import os
@@ -17,7 +19,7 @@ from serve.api import systemone
 from serve.adapted import base_of, on_replica
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
-from serve import ROOT, background, expert_modes, file_store, notes_api
+from serve import ROOT, background, expert_modes, file_store, notes_api, responses_ws, steering, websocket
 from serve.api import lora as lora_api
 from serve.api import ple as ple_api
 from serve.api import skills as skills_api
@@ -37,7 +39,7 @@ from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStar
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
                             peer_of, remote_reason)
-from serve.live import AnswerNowRefused
+from serve.live import AnswerNowRefused, SteerRefused
 from serve.monitor import clear as clear_monitor, gather, more as monitor_more, conversation, conversations
 from serve.prompt import ContextOverflow
 from serve.router import POOL_PREFIX_CHARS, Router
@@ -250,6 +252,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _open_live(self, rid: str, req: dict, session=None) -> None:
             """Register this request under its response id (and the client's x-client-request-id) for answer now."""
             self.live = router.live.open(rid, self._session_id(req) if session is None else session, (self.headers.get("x-client-request-id") or "").strip()[:256] or None)
+            if req.get("stream") and request_path(self.path) in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
+                self.live.no_steer = steering.refusal(self.svc, req)
 
         def parse_request(self):
             """Without an API key, check the Host header (DNS-rebinding protection); a key makes the check moot."""
@@ -274,6 +278,14 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             origin = self.headers.get("Origin")
             if shared.api_key or not origin:
                 return False
+            if self._foreign_origin(origin):
+                return True
+            if not self._is_json_content_type() and not _upload_api(request_path(self.path)):
+                self._json(415, {"error": {"message": "send application/json"}})     # (an upload has its own type check)
+                return True
+            return False
+
+        def _foreign_origin(self, origin: str) -> bool:
             if not origin_allowed(origin, self.headers.get("Host"), shared.host_names,
                                   [*shared.trusted_origins, *shared.cors_origins]) and not self._split_page(origin):
                 print(f"[server] error: refused a request from web page {origin!r} "
@@ -282,10 +294,17 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
-            if not self._is_json_content_type() and not _upload_api(request_path(self.path)):
-                self._json(415, {"error": {"message": "send application/json"}})     # (an upload has its own type check)
-                return True
             return False
+
+        def _websocket(self) -> None:
+            """GET /v1/responses with an upgrade: the Responses API over one connection (serve/responses_ws.py)."""
+            origin = self.headers.get("Origin")
+            if not self._authorized() or origin and not shared.api_key and self._foreign_origin(origin):
+                return
+            if (key := websocket.key_of(self.headers)) is None:
+                return self._json(426, {"error": {"type": "invalid_request_error", "message": "a WebSocket handshake of version 13"}}, headers={"Sec-WebSocket-Version": "13"})
+            self.close_connection = True
+            responses_ws.Talk(self, router.live, key, shared.max_payload).run()
 
         def _image_access(self):
             """What this request may name as an image, from its own connection."""
@@ -377,6 +396,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _stream_error(self, obj) -> None:
             """An error after the stream's headers went out, in the API's own form."""
             path = request_path(self.path)
+            for x in self.live.over() if self.live is not None else ():      # messages that came in before the reply began
+                more = b"event: basalt_steer\ndata: " + json.dumps({"type": "basalt_steer", **x}, ensure_ascii=False).encode() if path == "/v1/messages" else \
+                    b"event: response.basalt_steer\ndata: " + json.dumps({"type": "response.basalt_steer", **x}, ensure_ascii=False).encode() if path == "/v1/responses" else \
+                    b"data: " + json.dumps({"object": "chat.completion.chunk", "choices": [], "basalt_steer": x}, ensure_ascii=False).encode()
+                self.wfile.write(more + b"\n\n")
             err = obj.get("error") if isinstance(obj.get("error"), dict) else {"message": str(obj)}
             if path == "/v1/messages":
                 data = b"event: error\ndata: " + json.dumps({"type": "error", "error": err}, ensure_ascii=False).encode() + b"\n\n"
@@ -681,6 +705,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             elif path == "/v1/status":
                 if self._authorized():
                     self._v1_status()
+            elif path == "/v1/responses" and websocket.asked(self.headers):
+                self._websocket()
             elif path in POST_ONLY_PATHS:
                 self._json(405, {"error": {"type": "invalid_request_error",
                                            "message": f"{path} answers a POST, not a GET"}}, headers={"Allow": "POST"})
@@ -846,6 +872,15 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     result = router.pause(unload)
                     self._json(200, {"status": "paused"} if result == "paused"
                                 else {"status": "paused", "unload": result})
+                    return
+                if path == "/v1/responses/steer":            # a message to a running reply (serve/steering.py)
+                    target, back = req.get("previous_response_id"), req.get("cancel")
+                    try:
+                        if any(x is not None and not isinstance(x, str) for x in (target, back)):
+                            raise SteerRefused(400, "invalid_input", "previous_response_id and cancel: strings")
+                        self._json(200, router.live.steered(target, None if target else self._session_id(req), req.get("input"), req.get("mode") or "instant", back))
+                    except SteerRefused as e:
+                        self._json(e.status, e.body(target, req.get("input")))
                     return
                 if path.startswith("/v1/responses/"):        # nothing is stored
                     self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
@@ -1234,6 +1269,42 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if self.live is not None:
                 router.live.close(self.live)
 
+    class Created(Handler):
+        """A `response.create` of a WebSocket: answered as the POST of the same body is, over the connection of `outer`."""
+
+        def __init__(self, outer, talk, req: dict, asked: dict, cancel):
+            self.server, self.client_address, self.connection, self.request = outer.server, outer.client_address, outer.connection, outer.request
+            self.talk, self.asked_for, self.cancel, body = talk, asked, cancel, json.dumps(req).encode()
+            self.command, self.path, self.request_version, self.requestline, self.close_connection = "POST", "/v1/responses", outer.request_version, "POST /v1/responses", True
+            self.headers = copy.copy(outer.headers)
+            self.headers._headers = [(k, v) for k, v in outer.headers.items() if k.lower() not in ("content-length", "content-type", "transfer-encoding", "x-client-request-id")]
+            self.headers["Content-Type"], self.headers["Content-Length"] = "application/json", str(len(body))
+            self.rfile, self.wfile, self._image_session = io.BytesIO(body), io.BytesIO(), None      # keep-alives and headers go nowhere: the connection has its own
+
+        def _sse(self) -> None:
+            self.sse_open = True
+
+        def _json(self, code, obj, headers=None, packed=False) -> None:
+            if getattr(self, "svc", None) is not None:
+                self.svc.monitor.json(code, obj)
+            for e in self.talk.wait_for_tools(self.live.id, [(x["id"], x["input"]) for x in self.live.over()]) if self.live is not None else ():
+                self.talk.send(e)
+            self.talk.refused(code, obj)
+
+        def _end_request(self) -> None:
+            super()._end_request()
+            for svc in router.services:             # a POST has a thread of its own, and leaves nothing for the next one
+                svc.request_ctx.__dict__.clear()
+
+        def _send_event(self, e: dict) -> None:
+            self.wfile.seek(0)
+            self.wfile.truncate()
+            self.talk.send(e)
+
+        def _assembled(self, make):
+            return responses_ws.Reply(self.talk, self.asked_for, make(self.live.id), make)
+
+    Handler.Created = Created
     return Handler
 
 

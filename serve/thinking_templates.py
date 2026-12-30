@@ -431,6 +431,11 @@ class ThinkingSteer:
         """The model's private call was answered and it thinks on in a new turn: the same phase, a new paragraph."""
         self.text, self.opened, self.asked = "", 0, None
 
+    def heard(self, text: str) -> None:
+        """The user's words stand in the thinking now (serve/steering.py), a paragraph of nobody's phase."""
+        self.text += text
+        self.opened = len(self.text)
+
     def close(self) -> None:
         """The thinking ended, whoever ended it."""
         if not self.done:

@@ -53,6 +53,7 @@ class Dialect:
     own_part_before = ""                    # the template's text the server's own part of the prompt goes before (its tool comes right after it); "": the old order
     whole_calls = False                     # a kept private call goes back into the prompt word for word: the template writes a thinking as the engine holds it
     system_turn = ""                        # how the template writes a system turn inside the conversation, where `late_system`
+    user_turn = ""                          # how it writes a turn of the user, for a message that comes while the model works ("": none can)
     mini_turns = None                       # serve.mini_batch.Turns: the text around a tool result; None: no private helper tools
     call_open = "<tool_call>"               # the token that opens a call, also a private one (banned once the server closed the thinking)
     call_close = "</tool_call>"             # the token that closes a call ("": none)

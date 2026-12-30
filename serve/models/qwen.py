@@ -47,6 +47,7 @@ class Qwen(Dialect):
     # with nothing left to think about, the model invented another question here in 10 of 54 short replies, with these words in 1 of 42 (2026-12-29)
     whole_calls = True
     system_turn = "<|im_start|>system\n{}<|im_end|>\n"
+    user_turn = "<|im_start|>user\n{}<|im_end|>\n"
     mini_turns = mini_batch.QWEN_TURNS  # --mini-tools-helper: the private internal_mini_batch tool
     own_xhigh = True                    # a client's xhigh stays xhigh (the template's level); only max is max thinking
     loop_guard = True

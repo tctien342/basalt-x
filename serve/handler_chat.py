@@ -114,6 +114,8 @@ class ChatRoutes:
                         yield None
                     elif kind == "event":
                         yield from asm.feed(x)
+                    elif kind == "user":
+                        yield from asm.user(x)
                     elif kind == "logprobs":
                         asm.logprob(*x)
                     elif kind == "done":
@@ -155,10 +157,7 @@ class ChatRoutes:
                 return
         last = time.monotonic()
 
-        def send(e):
-            self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " +
-                             json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
-
+        send = self._send_event
         more = getattr(self.svc.engine, "has_buffered_token", None)
         try:
             self._sse()
@@ -189,6 +188,13 @@ class ChatRoutes:
             finally:
                 # A primed replay may never have started if writing the headers failed.
                 generation.close()
+
+    def _send_event(self, e: dict) -> None:
+        self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " + json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+
+    def _assembled(self, make):
+        """What makes this request's reply into events; `make(id)`: an Assembler."""
+        return make(self.live.id)
 
     def _responses_failed(self, asm, status, message, code, send):
         e = asm.failed(message, code)
@@ -286,8 +292,8 @@ class ChatRoutes:
                 from None
         _debug_req("responses", req, messages, tools, max_new, thinking, len(ids))
         include = req.get("include") if isinstance(req.get("include"), list) else []
-        asm = responses_api.Assembler(req, self.svc.request_model, len(ids), names,
-                                      "reasoning.encrypted_content" in include, rid=self.live.id)
+        asm = self._assembled(lambda rid: responses_api.Assembler(req, self.svc.request_model, len(ids), names,
+                                                                  "reasoning.encrypted_content" in include, rid=rid))
         return ids, thinking, tools, max_new, asm, req, force, session, commit
 
     def _anthropic(self, req):

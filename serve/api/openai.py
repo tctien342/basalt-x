@@ -105,6 +105,9 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
                            pin_session=pin_session, on_taken=on_taken,
                            stream_tools=bool(req.get("stream")), **({"page": True} if req.get("console") is True else {})):
+        if kind == "user":                         # a message to this reply was read, or came too late (serve/steering.py)
+            yield {**chunk({}), "choices": [], "basalt_steer": x}
+            continue
         if kind == "fold":                         # for the console's chat: what became of the old part of the conversation
             c = chunk({})
             c["context_fold"] = x

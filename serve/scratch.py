@@ -139,7 +139,7 @@ class Place:
 
     def following(self, reply):
         """The reply's events as they are; what the client gets of it names the conversation the next time."""
-        text, calls = [], {}
+        text, calls, before = [], {}, []        # `before`: the answers of this reply that a message of the user ended (serve/steering.py), and those messages
 
         def with_files():
             """The files go behind the text: before the first call to the client's tools, or at the end."""
@@ -157,15 +157,22 @@ class Place:
                         text.append(item[1].text or "")
                     elif item[1].kind in ("tool_start", "tool_call"):       # a call that is streamed has a start alone
                         calls[item[1].call.id] = item[1].call.name
+                elif item[0] == "user" and item[1].get("at") == "answer":
+                    before.append(("".join(text), "\n\n".join(item[1]["messages"])))
+                    text = []
                 yield item
         finally:
             reply.close()
             if not self.session and (self.heard or self.ident is not None or self.store.keys):
-                key = after((self._now or _digests(self.messages)[0]), "".join(text), calls.values())
-                if self.heard is not None:
-                    self.heard(key)
-                if self.ident is not None or self.store.keys:
-                    self.store.note(key, self.ident)
+                now = (self._now or _digests(self.messages)[0]).copy()
+                keys = [after(now, "".join([*(said for said, _ in before), *text]), calls.values())] if before else []       # for a client that does not know of the messages
+                for said, asked in before:
+                    now.update(_turn("assistant", said) + _turn("user", _TAGGED.sub("", asked)))
+                for key in [*keys, after(now, "".join(text), calls.values())]:
+                    if self.heard is not None:
+                        self.heard(key)
+                    if self.ident is not None or self.store.keys:
+                        self.store.note(key, self.ident)
 
 
 class Scratch:
