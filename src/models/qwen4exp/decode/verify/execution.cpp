@@ -61,7 +61,7 @@ int Verifier::wide_rows_cap() const {
 void Verifier::pick_wide_window(int rows, bool any, bool mixed, bool batch) {
     wide_win_ = false;
     if (!any || wide_k_ <= 0 || dm_ == nullptr || wide_from_ >= le_) return;   // (an all-resident stage widens per row)
-    if (lora_win_ == 0 && rows * wide_k_ <= basalt::kernels::kDmCap && rows <= dm_rows_ && (!batch || batch_dm_)) {
+    if (rows * wide_k_ <= basalt::kernels::kDmCap && rows <= dm_rows_ && (!batch || batch_dm_)) {
         wide_win_ = true;
         ++wstat_.wide_windows;
         if (mixed) ++wstat_.mixed_windows;
@@ -70,20 +70,25 @@ void Verifier::pick_wide_window(int rows, bool any, bool mixed, bool batch) {
     if (!wide_warned_) {
         wide_warned_ = true;
         basalt::log::warn("basalt verify", "max thinking: a window of %d rows routes narrow: a wide window holds at most %d rows, "
-                          "outside adapters and looped pieces", rows, basalt::kernels::kDmCap / wide_k_);
+                          "outside looped pieces", rows, basalt::kernels::kDmCap / wide_k_);
     }
+}
+
+void Verifier::note_left_out(SessionState& s) const {
+    const bool wide = s.wide || basalt::kernels::trim_ceiling(s.adapt) > basalt::kernels::kTrimOwn;
+    s.left_out = (uint8_t) ((s.adapt != 0 && !trim_win_ ? SessionState::kLeftAdapt : 0) | (s.quality != 0 && !mode_win_ ? SessionState::kLeftMode : 0) |
+                            (wide && dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_ && !wide_win_ ? SessionState::kLeftWide : 0));
 }
 
 // Whether the window about to be recorded or run applies its rows' quality modes (see mode_win_). `any`: some row has one.
 void Verifier::pick_mode_window(int rows, bool any, bool batch) {
     mode_refused_ = false;
-    mode_win_ = any && has_modes() && ss_->k == 10 && rows <= dm_rows_ &&
-                (batch ? batch_dm_ && !(lora_win_ & kLwExperts) : lora_win_ == 0 && !wide_win_);
+    mode_win_ = any && has_modes() && ss_->k == 10 && rows <= dm_rows_ && (!batch || batch_dm_);
 }
 
 // Whether the window about to be recorded or run lets rows use fewer or more experts as they need (trim_win_). `any`: some row does.
 void Verifier::pick_trim_window(int rows, bool any, bool batch) {
-    trim_win_ = any && has_modes() && ss_->k == basalt::kernels::kTrimOwn && rows <= dm_rows_ && (batch ? batch_dm_ && !(lora_win_ & kLwExperts) : lora_win_ == 0);
+    trim_win_ = any && has_modes() && ss_->k == basalt::kernels::kTrimOwn && rows <= dm_rows_ && (!batch || batch_dm_);
     std::string why;
     const OnDevice on_device(device_);
     if (trim_win_ && !basalt::kernels::route_trim_ready(why)) {
@@ -329,6 +334,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     pick_mode_window(T, ss.quality != 0, false);
     set_win_ = ss.experts != 0;
     pick_trim_window(T, ss.adapt != 0, false);
+    note_left_out(ss);
     if (!capture(T, err) || !capture_commit(T, err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);

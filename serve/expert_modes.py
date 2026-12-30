@@ -118,6 +118,13 @@ def shown(mode: str | None, k: int | str | None = None, now: str | None = None) 
     return out
 
 
+LEFT = ((1, "adaptive_k"), (2, "quality_mode"), (4, "wide"))     # the engine's left_slot bits: settings that a reply's windows did not follow
+
+
+def left_out(bits) -> list[str]:
+    return [name for bit, name in LEFT if int(bits or 0) & bit]
+
+
 def _set_shown(mode: str | None, kept: float) -> dict | None:
     if mode in (None, FULL):
         return None

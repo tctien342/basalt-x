@@ -113,7 +113,7 @@ constexpr int kXlLayers = 64;      // layers the tables cover
 struct XlStore {
     bool on = false;
     int rank = 0, H = 0, I = 0, E = 0;
-    size_t sb = 0;                       // a slice's bytes (xl_slice_bytes, a multiple of 256)
+    size_t sb = 0;                       // from one slice to the next: xl_slice_bytes, up to a multiple of 256
     float s_gu = 0.0f, s_dn = 0.0f;
     uint8_t* chunk[kXlLayers] = {};      // per layer: E slices, pinned mapped host; null: none
     std::vector<uint64_t> host;          // [kXlLayers * E] the slices' host addresses (0: none)
@@ -422,7 +422,7 @@ bool xl_add(LoraModuleHost& m, std::string& err) {
     const bool gu = m.kind == lf::kExpGateUp;
     const int H = gu ? m.in : m.out, I = gu ? m.out / 2 : m.in, E = (int) m.n_expert;
     XlStore& st = g_xs[m.bit];
-    if (m.layer >= kXlLayers || E < 1 || E > 4096 || (gu && m.out % 2 != 0) || xl_slice_bytes(m.rank, H, I) % 256 != 0 ||
+    if (m.layer >= kXlLayers || E < 1 || E > 4096 || (gu && m.out % 2 != 0) ||
         (g_xl_E != 0 && g_xl_E != E)) {
         err = "lora: an expert module the slice store cannot take (layer " + std::to_string(m.layer) + ", " + std::to_string(E) + " experts, slice " +
               std::to_string(xl_slice_bytes(m.rank, H, I)) + " bytes)";
@@ -433,7 +433,7 @@ bool xl_add(LoraModuleHost& m, std::string& err) {
         for (int b = 0; b < kAdapters; ++b) stores += g_xs[b].on ? 1 : 0;
         if (stores >= kXloraMaxTables) { err = "lora: more expert adapters than the " + std::to_string(kXloraMaxTables) + " a window carries"; return false; }
         st.on = true; st.rank = m.rank; st.H = H; st.I = I; st.E = E;
-        st.sb = xl_slice_bytes(m.rank, H, I);
+        st.sb = (xl_slice_bytes(m.rank, H, I) + 255) / 256 * 256;
         st.host.assign((size_t) kXlLayers * E, 0);
     }
     if (st.rank != m.rank || st.H != H || st.I != I || st.E != E || (gu ? st.s_gu != 0.0f && st.s_gu != m.scale : st.s_dn != 0.0f && st.s_dn != m.scale)) {

@@ -53,6 +53,19 @@ void Session::set_experts_kept(const ExpertsKept& kept) {
     reply_kept_ = 0;
     list_.end();
     looked_ = -1;
+    left_run_ = -1;
+    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).left_out = 0;
+}
+
+int Session::settings_left_out() {
+    constexpr int kSure = 8;   // windows in a row: a single one can be too wide for a setting
+    int now = 0;
+    for (size_t k = 0; k <= e_.stages.size(); ++k) now |= e_.stage_state(k, b_).left_out;
+    const bool first = left_run_ < 0;
+    left_run_ = now != 0 && now == left_was_ && !first ? left_run_ + 1 : 0;
+    left_was_ = now;
+    if (first && left_said_ != 0) return left_said_ = 0;
+    return left_run_ == kSure && now != left_said_ ? left_said_ = now : -1;
 }
 
 bool Session::can_adapt_k(int ask) const {

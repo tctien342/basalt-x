@@ -52,7 +52,7 @@ interface Count { id: Kind; name: string; range: string; about: string; /** As `
 /** Measured 30 Dec 2026 on NVFP4-DQ8, each against ten experts in the same run. "As needed" ran only in a shorter test: `COUNT_NOTES`. */
 const COUNTS: Count[] = [
   { id: "ten", name: "Always ten", range: "10", about: "The full model.", figures: ["0%", "0%", "0%", "20 of 24", "100%", "100%"] },
-  { id: "needed", name: "As needed", range: "7 to 10", about: "Closest to the full model, but no faster.", figures: ["±0%", null, null, null, "99%", "93%"] },
+  { id: "needed", name: "As needed", range: "7 to 16", about: "Closest to the full model, but no faster. A word that spreads over many may use more than ten.", figures: ["±0%", null, null, null, "99%", "93%"] },
   { id: "fast", name: "Fast", range: "2 to 10", about: "Faster everywhere, for a small loss.", figures: ["+13%", "+14%", "+14%", "20 of 24", "98%", "93%"] },
   { id: "faster", name: "Faster", range: "1 to 10", about: "For single code questions. Long chats gain less.", figures: ["+21%", "+23%", "+30%", "19 of 24", "95%", "84%"] },
 ]
@@ -75,7 +75,7 @@ export function AdaptiveK({ value, onChange }: { value: ExpertCount; onChange(k:
           {COLUMNS.map((c) => <span key={c} className="row-start-2">{c}</span>)}
         </div>
         <div className="divide-y divide-line">
-          {COUNTS.map((c) => (
+          {COUNTS.map((row) => (row.id === "needed" && kind === "needed" ? { ...row, range: `7 to ${value}` } : row)).map((c) => (
             <label key={c.id} className={cn("block cursor-pointer items-center px-2 py-2.5 transition-colors hover:bg-raised", ROW, kind === c.id && "bg-raised")}>
               <span className="flex items-start gap-3">
                 <input type="radio" name="expert-count" aria-label={`${c.name}, ${c.range} experts`} checked={kind === c.id} onChange={() => pick(c.id)} className="mt-0.5 size-4 shrink-0 accent-(--fg)" />
@@ -115,8 +115,9 @@ const COUNT_NOTES = [
   "Same next word: how often the likeliest next word is the full model's, over 80 tokens of each kind. In code it always was. Multilingual was measured on Vietnamese text only.",
   "KL divergence, the distance from the full model: Fast 0.013 (code 0.007, multilingual 0.018), Faster 0.053 (code 0.019, multilingual 0.084). Faster is rated a large change.",
   "As needed was as fast as ten in three runs of code (between 3% slower and as fast, which is chance): it still uses 9.8 to 9.9 experts on average. Same next word: a shorter test, 40 tokens of each kind. Its 8 easier code tasks were all right.",
+  "With an adapter the gain is the same: with Swift, which changes every layer, Faster wrote 14% faster (give or take 4) and was as close to the full model (KL divergence 0.054). The adapter itself makes each step longer.",
   "Fewer experts than this broke the answers: with two for every word no code task was right.",
-  "Prompts are always read with ten experts, and max thinking uses its full number.",
+  "Prompts are always read with ten experts, max thinking uses its full number, and a reply that loops uses ten.",
 ]
 
 /** Q2 for missed experts: which tokens may use the 2-bit copy of one that no card holds. `there`: the engine has the copies. */

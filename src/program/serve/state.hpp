@@ -813,7 +813,8 @@ public:
     int64_t dc_rounds_ = 0;
     DraftCost dcost{};       ///< a round's draft rows priced from the windows' calibrated cost model
     std::vector<basalt::kernels::SamplerParams> slot_sampling{};
-    /// Before a window of slot b: its experts follow the reply (ModelSession::experts_step), and the server is told: `INFO experts_slot<b>=<experts a layer>:<experts a row>`.
+    /// Before a window of slot b: its experts follow the reply (ModelSession::experts_step), and the server is told: `INFO experts_slot<b>=<experts a layer>:<experts a row>`,
+    /// and `INFO left_slot<b>=<bits>` for settings its windows cannot follow (ModelSession::settings_left_out).
     void experts_step(int b, basalt::model::ModelSession& s, int64_t pos);
     void slot_rows(int b, bool wide, int mode, int adaptk, int q2miss);   // the next window's rows (max thinking, quality mode): told to the slot's session when they change
     /// Slot `b`'s copies count as sampled ones in the policy (SessionRequest::sampled_copies, for the batch windows).

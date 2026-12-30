@@ -21,7 +21,7 @@ import { useNow } from "@/lib/useNow"
 import { Journey } from "./Journey"
 import { OwnCalls } from "./OwnCalls"
 import { pieces } from "./trace"
-import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ledOf, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
+import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ledOf, leftOut, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
@@ -120,6 +120,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
             </>}
             <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} note={first !== null ? `first token after ${duration(first)}` : undefined} />
           </dl>
+          {leftOut(slot, ended) ? <p className="mt-2.5 text-pretty text-sm text-warn">{leftOut(slot, ended)}. The engine could not follow this part of the alias's settings.</p> : null}
           {ranIn ? <ModeLine ran={ranIn} /> : null}
           {led ? <LedLine led={led} /> : null}
           {ran(ended).length ? <p className="num mt-2.5 flex flex-wrap gap-x-4 text-sm text-fg-3">{ran(ended).map((f) => <span key={f}>{f}</span>)}</p> : null}

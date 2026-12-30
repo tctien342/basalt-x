@@ -901,12 +901,10 @@ private:
     bool ple_side_[2][basalt::kernels::kVerifySegMaxT + 1] = {};   // the window's graph computes them there (the host raises h_flag_[8] with the rows), per graph variant (exec_, exec_nr_) and row count
     cudaGraphExec_t exec_[basalt::kernels::kVerifySegMaxT + 1] = {};
     cudaGraphExec_t exec_nr_[basalt::kernels::kVerifySegMaxT + 1] = {};   // the doorbell variant of a stage that is all-resident otherwise
-    static constexpr int kLwAdapters = 16;  // the adapter class combinations (exec_lw_'s first index)
-    static constexpr int kLwPlain = 2 * (kLwAdapters + 1);   // the solo windows with an expert set and nothing else
-    static constexpr int kLwTrim = kLwPlain + 1;   // behind them, the same again with adaptive K, and the class of the one with nothing else
-    static constexpr int kLwClasses = 2 * kLwTrim + 1;   // the adapters' and the solo windows with a quality mode, each again with an expert set (solo_class)
-    static constexpr bool lw_adapter(int c) { c %= kLwTrim; return c < kLwPlain && c % (kLwAdapters + 1) > 0 && c % (kLwAdapters + 1) < kLwAdapters; }   // an adapter window's class
-    cudaGraphExec_t exec_lw_[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {};   // adapter windows, [lora_win_ (the classes)][ar_off_][T]
+    // a solo window's class: its adapters' (kLw*, the low 4 bits) and a bit for each setting its rows have, in any mix
+    static constexpr int kLwWide = 16, kLwMode = 32, kLwSet = 64, kLwTrim = 128, kLwClasses = 256;
+    static constexpr bool lw_adapter(int c) { return (c & 15) != 0; }
+    cudaGraphExec_t exec_lw_[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {};   // [solo_class()][ar_off_][T]
     uint64_t lw_used_[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {}, lw_tick_ = 0;   // the window counter of each adapter graph's last use (the least lately used go first)
     uint64_t lw_bytes_[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {};   // the device memory each adapter graph took at its capture (0: not measured)
     bool evict_lw_graph(int keep_cls, int keep_ar, int keep_t);   ///< destroys the oldest adapter-window graph but the one asked for; false when none
@@ -930,16 +928,8 @@ private:
     SessionState* home_ss_ = nullptr;
     bool stale_[basalt::kernels::kVerifySegMaxT + 1] = {}, stale_nr_[basalt::kernels::kVerifySegMaxT + 1] = {}, stale_lw_[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {}, stale_commit_[2][kCommitBuckets] = {};
     /// The solo graph of a T-row window as the next window runs it (adapter / doorbell / zero-doorbell).
-    // (a wide window, never a lora one, keeps its graphs at class 0 of the adapter table, which no adapter window uses)
-    // (a window with a quality mode, which a solo window never has beside an adapter or a wide row, at the last class)
-    // (a window with an expert set: the same again behind them, and a class for the one that has nothing else)
-    bool solo_own() const { return lora_win_ || wide_win_ || mode_win_ || set_win_ || trim_win_; }
-    int solo_class() const {
-        const int c = mode_win_ ? kLwAdapters : (int) lora_win_;
-        const bool more = lora_win_ || wide_win_ || mode_win_;
-        if (trim_win_ && !more && !set_win_) return 2 * kLwTrim;
-        return (trim_win_ ? kLwTrim : 0) + (!set_win_ ? c : more ? kLwAdapters + 1 + c : kLwPlain);
-    }
+    int solo_class() const { return lora_win_ | (wide_win_ ? kLwWide : 0) | (mode_win_ ? kLwMode : 0) | (set_win_ ? kLwSet : 0) | (trim_win_ ? kLwTrim : 0); }
+    bool solo_own() const { return solo_class() != 0; }
     cudaGraphExec_t& solo_exec(int T) { return solo_own() ? exec_lw_[solo_class()][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
     bool& solo_stale(int T) { return solo_own() ? stale_lw_[solo_class()][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
     cudaGraphExec_t solo_exec(int T) const {
@@ -955,7 +945,7 @@ private:
     uint8_t* wide_rows_d_ = nullptr;
     /// Quality modes (kernels/route_mode.hpp): the window has a row whose slot asks for less than the model's routing (SessionState::
     /// quality). Its graphs are their own variants, with one launch a layer after the router; a wide layer never has it (max
-    /// thinking is a mechanism of its own, its rows are of mode 0), nor does a window with an expert adapter, a looped piece, or one outside the device-planned tail.
+    /// thinking is a mechanism of its own, its rows are of mode 0), nor does a looped piece or a window outside the device-planned tail.
     bool mode_win_ = false;
     uint8_t* mode_rows_h_ = nullptr;   // per row: its slot's mode, mapped
     bool pick_weights_ = false;        // (set_pick_weights)
@@ -968,11 +958,12 @@ private:
     uint8_t* set_rows_h_ = nullptr;   // per row: its slot's set, mapped
     uint8_t* set_rows_d_ = nullptr;
     /// Adaptive K (kernels/route_trim.hpp): the window has a row whose slot asks for it (SessionState::adapt); one launch a layer after the router, before
-    /// the quality modes'. Not in a looped piece, in a window with an expert adapter, or outside the device-planned tail: those rows keep the router's number.
+    /// the quality modes'. Not in a looped piece or outside the device-planned tail: those rows keep the router's number.
     bool trim_win_ = false;
     uint16_t* trim_rows_h_ = nullptr;   // per row: trim_word of its slot, mapped
     uint16_t* trim_rows_d_ = nullptr;
     void pick_trim_window(int rows, bool any, bool batch);
+    void note_left_out(SessionState& s) const;   ///< after the picks above: what the window does not do of what `s` asks (SessionState::left_out)
     bool mode_refused_ = false;   // the window's quality mode could not be recorded: nothing ran
     void pick_mode_window(int rows, bool any, bool batch);
     int wide_k_ = 0;
@@ -982,7 +973,7 @@ private:
     /// rings, the peer's window, the pool's calls and the combine take the layer's stride); a thinking row routes wide_k_
     /// picks there and every other row (wide_rows_d_ 0) its model's picks, the rest padded (id -1, weight 0: no entry, no
     /// fetch). Its graphs are their own variants (one for any mix), and it holds at most kDmCap / wide_k_ rows. A window
-    /// that does not fit, or a lora window, routes narrow.
+    /// that does not fit routes narrow.
     bool wide_win_ = false;
     bool wide_warned_ = false;
     void pick_wide_window(int rows, bool any, bool mixed, bool batch);

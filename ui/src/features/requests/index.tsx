@@ -25,7 +25,7 @@ import { useShortcuts } from "@/lib/useShortcuts"
 import { waitingOf } from "@/lib/waiting"
 import { Spans } from "./Journey"
 import { ranShort } from "@/features/thinking/modes"
-import { copyable, copyText, counts, done, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
+import { copyable, copyText, counts, done, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, leftOut, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 import { Views } from "./Views"
 
@@ -235,6 +235,7 @@ function Row({ r, base, slot, ended, started, now }: RowProps) {
     out ? `${int(out)} tokens` : "",
     isNum(rate) ? `${fixed(rate, 0)} tok/s` : "",
     lossyMode(slot, ended),
+    leftOut(slot, ended),
     r.state === "error" && r.http_status ? `HTTP ${r.http_status}` : "",
   ].filter(Boolean)
   return (

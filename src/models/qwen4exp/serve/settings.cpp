@@ -162,7 +162,7 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
     if (e.o.batch > 1 && e.peer.valid() && e.stages.empty())   // (measured up to 4,146 rows with members up to 2,117; two of 3,000 waited longer)
         out.push_back({.key = "prompt-joint-rows", .group = "prompt", .label = "Prompts read together",
                        .help = "Prompts that wait at the same time are read in one pass, up to this many new tokens together and 2,200 each. "
-                               "0 reads them one after the other.",
+                               "0 reads them one after the other. A prompt for an alias with a LoRA adapter is always read alone.",
                        .unit = "tokens", .min = 0, .max = 4200, .step = 100,
                        .get = [&e] { return (double) e.joint_rows; },
                        .set = [&e](double v) { e.joint_rows = (int) v; return std::string(); },

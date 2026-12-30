@@ -5,6 +5,7 @@ import re
 import threading
 import time
 
+from serve import expert_modes
 from serve.service_core import done_line, prompt_tokens_seen, request_timings
 
 
@@ -145,7 +146,7 @@ class ServiceFinish:
             "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
             "model": st.get("model"), "n_ctx": self.engine.max_context,
             "reasoning_effort": st.get("reasoning_effort"), "quality_mode": st.get("quality_mode"), "expert_mode": st.get("expert_mode"), "adaptive_k": st.get("adaptive_k"),
-            "missed_q2": st.get("missed_q2"), "prompt_mode": st.get("prompt_mode"), "loop": st.get("loop"), "thinking_template": st.get("thinking_template"),
+            "missed_q2": st.get("missed_q2"), "prompt_mode": st.get("prompt_mode"), "loop": st.get("loop"), "left_out": expert_modes.left_out((getattr(self.engine, "info", None) or {}).get("left_slot%s" % self._slot_of(st))), "thinking_template": st.get("thinking_template"),
             "thinking_mode": ran.row() if (ran := st.get("ran")) is not None else None,
             "vision_route": st.get("vision_route"), "vision_encode_ms": st.get("vision_encode_ms"),
             "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,

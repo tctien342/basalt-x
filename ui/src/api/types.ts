@@ -104,6 +104,8 @@ export interface MetricsRequest {
   reasoning_effort?: string | null
   /** The quality mode it ran in; null for an engine without modes. */
   quality_mode?: string | null
+  /** Settings the engine could not follow in this reply. Absent from older servers. */
+  left_out?: string[] | null
   /** The passes of a looped reply; null for a plain one. */
   loop?: number | null
   vision_route?: string | null
@@ -373,6 +375,8 @@ export interface SlotRow {
   reasoning_effort?: string | null
   /** The quality mode it ran in; null for an engine without modes. */
   quality_mode?: string | null
+  /** Settings the engine could not follow in this reply. Absent from older servers. */
+  left_out?: string[] | null
   /** The passes of a looped reply; null for a plain one. */
   loop?: number | null
   [key: string]: unknown

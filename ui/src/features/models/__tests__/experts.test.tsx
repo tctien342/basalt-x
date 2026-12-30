@@ -46,6 +46,7 @@ test("experts for each word: four choices, and a limit only for as needed", () =
   const radio = (name: RegExp) => screen.getByRole("radio", { name }) as HTMLInputElement
   expect(radio(/^Always ten/).checked).toBe(true)
   expect(screen.queryByLabelText("At most")).toBeNull()
+  expect(screen.getByText("(7 to 16)")).toBeTruthy()
   fireEvent.click(radio(/^As needed/))
   fireEvent.click(radio(/^Fast,/))
   fireEvent.click(radio(/^Faster/))
@@ -53,6 +54,7 @@ test("experts for each word: four choices, and a limit only for as needed", () =
   rerender(<AdaptiveK value={14} onChange={set} />)
   expect(radio(/^As needed/).checked).toBe(true)
   expect(screen.getByLabelText("At most").textContent).toContain("14 experts")
+  expect(screen.getByText("(7 to 14)")).toBeTruthy()
   rerender(<AdaptiveK value="faster" onChange={set} />)
   expect(radio(/^Faster/).checked).toBe(true)
   expect(screen.queryByLabelText("At most")).toBeNull()

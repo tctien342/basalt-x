@@ -280,6 +280,7 @@ private:
     void set_experts_kept(const ExpertsKept& kept) override;
     bool can_choose_experts(const ExpertsKept& kept) const override;
     bool experts_step(int64_t pos, ExpertsNow& now) override;
+    int settings_left_out() override;
     /// Lets the cards' swaps begin with the experts this reply is expected to pick; -> how many of `table` (empty: of all) no card holds now.
     int64_t expect_experts(const std::vector<uint8_t>& table, const std::vector<float>& share, float picks);
     bool can_adapt_k(int ceiling) const override;
@@ -324,6 +325,7 @@ private:
     float reply_kept_ = 0;                 // experts a layer the reply began with, 0: no list was asked for
     ExpertList list_;                      // the list of a reply whose number moves
     std::vector<float> asked_;             // experts_step's
+    int left_was_ = 0, left_run_ = 0, left_said_ = 0;   // settings_left_out: the last window's, for how many windows, and what was told
     int64_t looked_ = -1;                  // the position of its last look, -1: none yet in this reply
     std::vector<uint32_t> prompt_hist_;    // what the prompt read last picked, for choose_experts
     int64_t prompt_hist_tokens_ = 0;

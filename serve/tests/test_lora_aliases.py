@@ -462,6 +462,15 @@ class Weights(Base):
         self.assertTrue(self.val(weights={"multi": 1.0})["ok"])
         self.assertEqual(self.val(weights={"multi": 1.0})["weights"], {})
 
+    def test_settings_that_an_alias_cannot_follow_are_said(self):
+        from serve.engine.lora_library import _left_out
+        fast = {"adaptive_k": "faster", "quality_mode": "performance", "missed_q2": "all", "prompt_mode": "performance"}
+        self.assertEqual(_left_out(fast, False, []), [])                        # an adapter that leaves the experts alone runs with all of it
+        self.assertEqual(_left_out({"missed_q2": "off", "quality_mode": "quality", "adaptive_k": 0}, True, ["x"]), [])
+        looped, routed = _left_out(fast, True, ["x"])
+        self.assertTrue(looped.startswith("looped: ") and "experts for each word" in looped and "2-bit" in looped)
+        self.assertTrue(routed.startswith("adapter 'x'") and "short prompts" in routed)
+
     def test_validate_weights_refusals(self):
         for bad in ("x", [], None, 3):
             with self.subTest(weights=bad):

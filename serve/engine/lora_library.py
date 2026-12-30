@@ -532,6 +532,20 @@ def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
     return ask
 
 
+def _left_out(defaults: dict, looped: bool, routed: list[str]) -> list[str]:
+    """Settings of an alias that its adapters or its looped form cannot follow. Every other mix of adapters and settings runs whole."""
+    out, copies = [], [t for t, on in (("2-bit copies for missed experts", defaults.get("missed_q2") not in (None, "off")),
+                                      ("Performance for short prompts", defaults.get("prompt_mode") == "performance")) if on]
+    if looped:
+        fast = [t for t, on in (("fewer or more experts for each word", bool(defaults.get("adaptive_k"))),
+                                ("the performance quality mode", defaults.get("quality_mode") not in (None, "quality"))) if on]
+        if fast + copies:
+            out.append(f"looped: a reply that loops runs without {', '.join(fast + copies)}; every other reply uses all of it")
+    if routed and copies:
+        out.append(f"adapter {routed[0]!r}: it changes experts, and those are always read whole; {' and '.join(copies)} help only with the other experts")
+    return out
+
+
 class LoraLibrary(Edits, Trained):
     """`engine`: has `.info` and `.lora_command(text, timeout)`. `replan(plan, kv)` installs an alias table (service_core.replan_lora);
     `plan()`/`kv()` read the live ones. `ask(model, prompt, max_tokens=)` answers a greedy chat completion for the canary and
@@ -1081,6 +1095,7 @@ class LoraLibrary(Edits, Trained):
             errors.append(f"defaults.expert_mode: no list {mode!r} on this server")
         if (lead := defaults.get("thinking_template")) != ((current or {}).get("defaults") or {}).get("thinking_template") and (gone := thinking_templates.unknown(lead)):
             errors.append(f"defaults.thinking_template: no template {gone[0]!r} on this server")
+        warnings += _left_out(defaults, bool(looped), routed)
         entry = None
         if creating:
             entry = {"adapters": list(unique), "hidden": hidden, "display": vals["display"], "purpose": vals["purpose"],
