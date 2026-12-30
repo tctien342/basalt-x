@@ -27,6 +27,7 @@
 #include "basalt/models/qwen4exp/shape.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace basalt::core {
@@ -233,6 +234,9 @@ public:
     /// so far. False without a row cache.
     bool row_counts(uint64_t& held, uint64_t& capacity, uint64_t& asked, uint64_t& ssd) const;
     void drop_rows();   ///< PleReader::drop_rows
+    bool save_rows(const std::string& path, std::string& err);                  ///< PleReader::save_rows
+    void fill_rows(const std::string& path, std::function<bool()> busy);        ///< PleReader::fill_rows
+    void end_fill();                                                            ///< PleReader::end_fill
 
     /// Fault injection (Direct mode): every row read completes no earlier than `us` after issue.
     void set_injected_delay_us(double us);

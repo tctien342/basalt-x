@@ -138,7 +138,11 @@ void Session::caches(std::vector<basalt::model::CacheRow>& out) {
                            return CacheUse{.bytes = r.held * r.row_bytes, .room = r.capacity * r.row_bytes, .entries = (int64_t) r.held,
                                            .most = (int64_t) r.capacity, .hits = (int64_t) (r.asked - std::min(r.asked, r.ssd)), .asked = (int64_t) r.asked};
                        },
-                       .reset = [&e](bool) { e.ple_table.drop_rows(); return std::string(); }});
+                       .reset = [&e](bool) {
+                           e.ple_table.drop_rows();
+                           if (const std::string f = e.ngram_rows_file(); !f.empty()) std::remove(f.c_str());
+                           return std::string();
+                       }});
 }
 
 }  // namespace basalt::models::qwen4exp::serve

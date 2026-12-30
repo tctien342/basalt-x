@@ -13,13 +13,15 @@
 // in a scattered order and kept at most `max_inflight` deep, so a chunk's reads can run while the previous chunk
 // computes.
 //
-// The cache allocates eight bytes of index per slot up front and row data in blocks of up to 4096 slots on demand.
+// The cache allocates nine bytes of index per slot up front and row data in blocks of up to 4096 slots on demand.
 // Each set evicts its least recently used row. Capacity rounds down to a multiple of eight. Zero disables it.
+// Which rows it holds can outlive the process (`save_rows`, `fill_rows`; row_profile.hpp).
 #pragma once
 
 #include "basalt/platform/direct_file.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -94,8 +96,20 @@ public:
     /// default; generate turns it on, see SSD_KEEPALIVE). A keep-alive read that fails turns it off.
     void set_keepalive(double period_ms, double window_s);
 
-    /// Forgets every row the cache holds and frees their RAM; rows still being read come in as they arrive. Any thread.
+    /// Forgets every row the cache holds and frees their RAM; rows still being read come in as they arrive, those of
+    /// `fill_rows` do not. Any thread.
     void drop_rows();
+
+    /// Writes which rows the cache holds, and those `fill_rows` has still to read, with how often each was asked for
+    /// (row_profile.hpp). Nothing is written, and that is no error, with no row, when none was asked for since the last time, or
+    /// while `fill_rows` still reads its list.
+    bool save_rows(const std::string& path, std::string& err);
+    /// Begins to read the rows such a file names into the cache, the most used first, on a thread of its own; returns at once.
+    /// They take free places only. It reads only while no reply runs (no rows were asked for in the last 2 s) and `busy` (called on
+    /// that thread) does not say otherwise: beside a reply it cost 7 % of the writing speed. A file that is missing, damaged or another table's is one line in the log.
+    void fill_rows(const std::string& path, std::function<bool()> busy);
+    /// Ends that reading and waits for its thread: `busy` is not called after it.
+    void end_fill();
 
     /// Starts the keep-alive window again from now (no effect when it is off), so a long load that outlasted
     /// the window from `set_keepalive` still finds the SSD awake at the first request.
