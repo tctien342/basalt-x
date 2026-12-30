@@ -29,6 +29,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -40,28 +41,40 @@ namespace {
 // The process's rope config (rope_scaling.hpp).  One writer - the engine's startup thread, before
 // session_init builds any table or captures any graph - and readers after it.
 RopeScaling g_rope_scaling;
-// Rope context profiles (rope_scaling.hpp): profile 0 = identity at the run's base, profile 1 = g_rope_scaling.
-RopeScaling g_rope_native;
+RopeScaling g_rope_native, g_rope_yarn2, g_rope_yarn4;
 RopeProfiles g_rope_profiles{g_rope_scaling};
-bool g_rope_profiles_on = false;
+int64_t g_rope_context[3] = {};
+int g_rope_profile_count = 1;
 }  // namespace
 
 void rope_scaling_set(const RopeScaling& scaling) { g_rope_scaling = scaling; }
 const RopeScaling& rope_scaling() { return g_rope_scaling; }
 
-void rope_profiles_enable() {
-    g_rope_native = RopeScaling{};
+void rope_profiles_enable(int mode, int64_t max_context) {
     g_rope_native.freq_base = g_rope_scaling.freq_base;
-    g_rope_profiles = RopeProfiles(g_rope_native, &g_rope_scaling);
-    g_rope_profiles_on = true;
+    g_rope_profile_count = mode + 1;
+    if (mode == 1) {
+        g_rope_profiles = RopeProfiles(g_rope_native, &g_rope_scaling);
+        g_rope_context[0] = (int64_t) g_rope_scaling.orig_ctx;
+        g_rope_context[1] = (int64_t) (g_rope_scaling.orig_ctx * g_rope_scaling.factor);
+    } else {
+        g_rope_yarn2 = rope_profile_yarn(g_rope_native.freq_base, 2);
+        g_rope_yarn4 = rope_profile_yarn(g_rope_native.freq_base, 4);
+        g_rope_profiles = RopeProfiles(g_rope_native, &g_rope_yarn2, &g_rope_yarn4);
+        g_rope_context[0] = max_context;
+        g_rope_context[1] = std::min(max_context, 2 * kRopeProfileOrigCells);
+        g_rope_context[2] = std::min(max_context, 4 * kRopeProfileOrigCells);
+    }
 }
-bool rope_profiles_on() { return g_rope_profiles_on; }
+int rope_profile_count() { return g_rope_profile_count; }
 const RopeProfiles& rope_profiles() { return g_rope_profiles; }
 int64_t rope_profile_context(int profile) {
-    if (!g_rope_profiles_on) return 0;
-    return (int64_t) (profile == 0 ? g_rope_scaling.orig_ctx : g_rope_scaling.orig_ctx * g_rope_scaling.factor);
+    return profile >= 0 && profile < g_rope_profile_count ? g_rope_context[profile] : 0;
 }
-const RopeScaling& rope_scaling(int profile) { return g_rope_profiles_on && profile == 0 ? g_rope_native : g_rope_scaling; }
+const RopeScaling& rope_scaling(int profile) {
+    const auto& p = g_rope_profiles;
+    return *(profile == 1 && p.alt ? p.alt : profile == 2 && p.stretch ? p.stretch : p.base);
+}
 
 void build_rope_table(int n_rot, double theta, int max_pos, float* cos_tab, float* sin_tab) {
     const int half = n_rot / 2;

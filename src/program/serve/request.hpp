@@ -69,7 +69,7 @@ protected:
     uint64_t req_experts = 0;   ///< experts=<digest>: the request's expert set (EXPSET ADD), 0: all experts
     bool req_expreads = true;   ///< expreads=0: with a set, the prompt is read with all experts and only the reply is held to it
     std::string req_lweights_text;           ///< the raw key (parsed after the whole line)
-    int req_rope = 0;        ///< rope_profile=0|1: the RoPE context profile (rope_scaling.hpp; 1 = the run's scaling); its own conversation profile
+    int req_rope = 0;        ///< rope_profile=0|1|2: the RoPE context profile (part of the conversation identity)
     bool req_loop = false;   ///< loop=1: Looped-Qwen4, the rows run the core layers again (--loop-depth); its own conversation profile
     uint64_t req_adapter{};        ///< the adapter it runs with (ModelSession::adapter_id)
     bool req_decode_only{};        ///< adapter applies only during decode (prompts run neutrally on base)

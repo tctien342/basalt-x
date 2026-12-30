@@ -22,6 +22,30 @@ std::string dec(int slot, int seq, const std::string& extra = "") {
     return "BGEN " + std::to_string(slot) + " 1 lpids=1,2,3 wread=0 turn=0 keep=0" + extra + " @" + std::to_string(seq);
 }
 
+void test_rope_profiles() {
+    check(parse_rope_profile("0") == 0 && parse_rope_profile("1") == 1 && parse_rope_profile("2") == 2, "the three profiles parse");
+    check(parse_rope_profile("") < 0 && parse_rope_profile("3") < 0 && parse_rope_profile("-1") < 0 && parse_rope_profile("2x") < 0 &&
+              parse_rope_profile("02") < 0,
+          "anything else is no profile");
+    check(rope_profile_bits(0) == 0 && rope_profile_bits(1) == 1u << 30 && rope_profile_bits(2) == 1u << 29,
+          "profile 0 has no bit, 1 the bit it always had, 2 its own");
+    // the adapters' bits (mask bit i is profile bit i + 1): 28 of them end below profile 2's, 29 below profile 1's; bit 31 is the loop's
+    check((((1u << 28) - 1) << 1 & rope_profile_mask(3)) == 0 && (((1u << 29) - 1) << 1 & rope_profile_mask(2)) == 0 &&
+              (rope_profile_mask(3) & 0x80000001u) == 0,
+          "no adapter, loop or ucen bit is a profile's");
+    // what the files of a parked conversation say
+    const uint64_t adapters = 0x1234;
+    bool same = true;
+    for (const uint32_t cvec : {0u, 1u, 7u, 1u | 1u << 29, 1u | 1u << 30, 0x80000001u})
+        for (const int profiles : {1, 2})
+            same = same && rope_profile_content(0, cvec, profiles) == 0 && rope_profile_content(adapters, cvec, profiles) == adapters;
+    check(same, "an engine with one or two profiles names its files as it did");
+    check(rope_profile_content(0, 1, 3) == 0 && rope_profile_content(adapters, 7, 3) == adapters && rope_profile_content(0, 0x80000001u, 3) == 0,
+          "with three profiles, profile 0's files are still the ones every engine reads");
+    check(rope_profile_content(0, 1u | rope_profile_bits(1), 3) != 0 && rope_profile_content(adapters, 1u | rope_profile_bits(2), 3) != adapters,
+          "with three profiles, 1 and 2 never match files whose bits 30 and 29 meant something else");
+}
+
 void test_shape() {
     DecisionLine d;
     check(decision_shape(dec(3, 7), d) && d.slot == 3 && d.seq == 7, "a decision line parses: slot and handle");
@@ -51,7 +75,9 @@ void test_shape() {
     }
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
     check(decision_shape(dec(3, 7, " rope_profile=0"), d) && d.plain, "native RoPE (profile 0): the slotless pass reads it");
-    check(!decision_shape(dec(3, 7, " rope_profile=1"), d), "a profile-1 read: not for the pass (it reads with native RoPE)");
+    check(!decision_shape(dec(3, 7, " rope_profile=1"), d) && !decision_shape(dec(3, 7, " rope_profile=2"), d) &&
+              !decision_shape(dec(3, 7, " rope_profile=3"), d),
+          "a stretched profile's read: not for the pass (it reads with native RoPE)");
     check(!decision_shape(dec(3, 7, " packs=00000000000000aa:1"), d), "a read with knowledge packs: not for the pass (it reads the stock table)");
     check(decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d) && d.handle == 5 && d.seq == 0 && d.mark == -1 &&
               d.key() == (5ull | (1ull << 63)),
@@ -284,6 +310,7 @@ void test_gate() {
 
 int run_decision_batch_test() {
     failures = 0;
+    test_rope_profiles();
     test_shape();
     test_gather();
     test_segments();

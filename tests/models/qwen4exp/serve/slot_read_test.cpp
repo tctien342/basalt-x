@@ -197,7 +197,7 @@ bool check_stage_slot_state() {
     slot.ucen = true;
     slot.lora = 6;
     slot.lora_w.w[1] = 0.25f;
-    slot.rope_prof = 1;
+    slot.rope_prof = 2;
     const int pack = 0;
     slot.ple.packs = &pack;
     for (int success : {0, 1}) {
@@ -205,7 +205,7 @@ bool check_stage_slot_state() {
             StageSlotState<SplitStage> bound;
             for (SplitStage& st : stages) {
                 bound.bind(st, slot, true, false);
-                if (!stage_has(st, true, 6, 0.25f, 1, true) || st.ss.ple.packs != &pack) return false;
+                if (!stage_has(st, true, 6, 0.25f, 2, true) || st.ss.ple.packs != &pack) return false;
                 if (success == 0) return false;   // the read fails with only some stages bound
             }
             return true;

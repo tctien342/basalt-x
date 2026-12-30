@@ -86,11 +86,9 @@ void last_look_dump(const char* why);
 
 /// The conversation profile (`cvec`, a u32): bit 0 the ucen projection (always set without one), bits 1.. the request's K/V-changing
 /// LoRA adapters (`lora_kv_mask() << 1`, so at most bit 30 with 30 adapters), and this top bit a Looped-Qwen4 request (`loop=1`):
-/// its cells and running state hold the loop passes' too, and only a looped request reuses them.
+/// its cells and running state hold the loop passes' too, and only a looped request reuses them. The RoPE profile's bits (30, and
+/// 29 with three profiles) are decision_batch.hpp's.
 inline constexpr uint32_t kLoopProfileBit = 0x80000000u;
-/// ... and bit 30 a request of RoPE profile 1 (`rope_profile=1`, rope context profiles): its K/V is rotated by the run's resolved
-/// scaling (YaRN), another model's cells to a native-RoPE request.  The LoRA bits end at bit 29 then (a start with more refuses).
-inline constexpr uint32_t kRopeProfileBit = 0x40000000u;
 /// The profile of a model that takes upstream's adapters (`ModelSession::adapter_id`): the id folded to a `cvec` with bit 0 clear, so
 /// that it is never the base model's, which is 1 there (`cvec_wanted` without a ucen projection); 0 for no adapter.
 inline uint32_t adapter_cvec(uint64_t id) {

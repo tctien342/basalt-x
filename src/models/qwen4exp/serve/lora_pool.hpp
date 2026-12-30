@@ -18,7 +18,7 @@ namespace basalt::models::qwen4exp::serve {
 class LoraPool {
 public:
     enum class State : uint8_t { free_bit, unloaded, loaded, retiring };
-    /// Bits a hot ADD may take: a request's mask bit i is the conversation profile's bit i + 1, and bit 30 is the RoPE profile's.
+    /// Default hot ADD ceiling; mode 2 reserves one more bit in the conversation profile.
     static constexpr int kAddBits = 29;
     static constexpr int kBits = 32;
 
@@ -64,13 +64,13 @@ public:
     }
 
     /// The bit a hot ADD takes (the lowest free one, or a new one past the end below kAddBits), -1 when none; `err` says why not.
-    int add_bit(const std::string& name, std::string& err) const {
+    int add_bit(const std::string& name, std::string& err, int cap = kAddBits) const {
         if (name.empty()) { err = "an adapter needs a name"; return -1; }
         if (find(name) >= 0) { err = "the name " + name + " is in use"; return -1; }
-        for (int i = 0; i < size() && i < kAddBits; ++i)
+        for (int i = 0; i < size() && i < cap; ++i)
             if (e_[(size_t) i].state == State::free_bit) return i;
-        if (size() < kAddBits) return size();
-        err = "all " + std::to_string(kAddBits) + " adapter bits are taken (retire one first)";
+        if (size() < cap) return size();
+        err = "all " + std::to_string(cap) + " adapter bits are taken (retire one first)";
         return -1;
     }
     /// The adapter in its bit, unloaded (the kernels' tables are registered: the engine says so by calling this after lora_pool_add).

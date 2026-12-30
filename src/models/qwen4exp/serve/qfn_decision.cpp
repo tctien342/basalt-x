@@ -304,7 +304,7 @@ void Engine::decision_view(basalt::core::SessionState& v, const basalt::core::Se
                            const basalt::model::LoraWeights& lora_w) {
     v = k == 0 ? ss : stages[k - 1]->ss;
     v.ucen = ucen;
-    v.rope_prof = 0;   // (the slotless pass reads with native RoPE: a profile-1 request never takes it)
+    v.rope_prof = 0;   // (the slotless pass reads with native RoPE: a nonzero profile never takes it)
     v.lora = lora;
     v.lora_w = lora_w;
     v.wide = false;

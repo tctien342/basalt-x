@@ -167,7 +167,8 @@ uint64_t Runtime::match_adapter(const std::string& words) {
 // The profile and weight tag a PMATCH or LEFT line's request would read with (session_engine's cvec_wanted and wtag_wanted), from its
 // key words.  `profile` -1: the line names none.  False: a key cannot be read (`why`).
 bool Runtime::match_profile(const char* words, int64_t& profile, uint32_t& wtag, std::string& why) {
-    bool ucen = false, loop = false, rope = false, pmode = false;
+    bool ucen = false, loop = false, pmode = false;
+    int rope = 0;
     int qmode = default_qmode;
     uint32_t lora = 0;
     basalt::model::LoraWeights lweights;
@@ -202,15 +203,23 @@ bool Runtime::match_profile(const char* words, int64_t& profile, uint32_t& wtag,
         else if (std::strncmp(k, "loop=1", 6) == 0) loop = true;
         else if (std::strncmp(k, "qmode=", 6) == 0) qmode = std::clamp(std::atoi(k + 6), 0, 2);
         else if (std::strncmp(k, "pmode=1", 7) == 0) pmode = true;
-        else if (std::strncmp(k, "rope_profile=1", 14) == 0) rope = true;
+        else if (std::strncmp(k, "rope_profile=", 13) == 0) {
+            const char* v = k + 13;
+            rope = parse_rope_profile(std::string_view(v, std::strcspn(v, " ")));
+            if (rope < 0) { why = "rope_profile must be 0, 1 or 2"; return false; }
+        }
+    }
+    const int profiles = slot_session(0).rope_profile_count();
+    if (rope >= profiles) {
+        why = "rope_profile=" + std::to_string(rope) + " is not available in this engine's RoPE context profiles";
+        return false;
     }
     if (!slot_session(0).has_quality_modes()) qmode = 0;
     const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expreads, expkeep.name())), qmode, pmode);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
-    const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) |
-                        (rope && slot_session(0).has_rope_profiles() ? kRopeProfileBit : 0u);   // (a looped / profiled request on a plain engine errors at its GEN)
+    const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) | rope_profile_bits(rope);
     const int64_t own = slot_session(0).has_ucen() ? (int64_t) ((ucen ? 1u : 0u) | kv | lp)
-                            : (kv | lp) != 0           ? (int64_t) (1u | kv | lp) : -1;
+                        : profiles > 1 || (kv | lp) != 0 ? (int64_t) (1u | kv | lp) : -1;
     wtag = want_wtag;
     // a model with upstream's adapters: the adapter is the profile; an unknown name is no slot's and no conversation's
     const uint64_t adapter = match_adapter(words);

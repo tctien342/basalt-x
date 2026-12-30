@@ -27,39 +27,52 @@ namespace basalt::kernels {
 void rope_scaling_set(const RopeScaling& scaling);
 const RopeScaling& rope_scaling();
 
-// ---- ROPE CONTEXT PROFILES (`--exp rope_context_profiles=1`): two scalings in one process and one window --------------
+// ---- ROPE CONTEXT PROFILES (`--exp rope_context_profiles=1|2`): several scalings in one process and one window ----------
 //
-// Profile 0 is the model's native RoPE (identity: freq_scale 1, no correction, mscale 1), profile 1 is the run's resolved
-// scaling (`--rope-scaling yarn --rope-scale 2 --yarn-orig-ctx 262144`).  A row's profile rides in BIT 30 of the rotary
-// position word every rope kernel already reads per row (`h_pos_`, `pos_k`, `pos_q`, `pos_i`, the indexer's `rope_pos`), so
-// no graph, no staging array and no kernel grid changes with it: the graphs bake BOTH sets of constants and each row picks
-// its own.  Rows of profile 0 carry a word without the bit, which is exactly what they carried before.
-inline constexpr int32_t kRopeProfileBit = 1 << 30;
-ROPE_SCALING_HD inline int32_t rope_word(int32_t pos, int profile) { return profile != 0 ? (pos | kRopeProfileBit) : pos; }
-ROPE_SCALING_HD inline int32_t rope_word_pos(int32_t word) { return word & (kRopeProfileBit - 1); }
-ROPE_SCALING_HD inline int rope_word_profile(int32_t word) { return (word & kRopeProfileBit) != 0 ? 1 : 0; }
+// Profile 0 is the model's native RoPE. With =1 profile 1 is the run's resolved scaling; with =2 profiles 1 and 2 are YaRN x2
+// and x4 over 262144 cells. A row's profile rides in the rotary position word every rope kernel already reads per row (`h_pos_`,
+// `pos_k`, `pos_q`, `pos_i`, the indexer's `rope_pos`): bit 30 is profile 1, bit 29 profile 2, none profile 0. So no graph, no
+// staging array and no kernel grid changes with it: the graphs bake every set of constants and each row picks its own.
+//
+// INVARIANT: every position a word carries stays below bit 29 (kRopePositionMask). A position is a cell plus an offset into
+// the image position table, at most kMropeSlots + 1 ranges of the context (mrope.hpp) of at most 1,048,576 cells and a few
+// spare: under 2^24. The fused kernels take offsets as differences of words, which is right only while no sum carries into
+// a profile bit. rope_profiles_test holds the bound.
+inline constexpr int32_t kRopeProfile1 = 1 << 30;
+inline constexpr int32_t kRopeProfile2 = 1 << 29;
+inline constexpr int32_t kRopePositionMask = kRopeProfile2 - 1;
+ROPE_SCALING_HD inline int32_t rope_word(int32_t pos, int profile) {
+    return pos | (profile == 1 ? kRopeProfile1 : profile == 2 ? kRopeProfile2 : 0);
+}
+ROPE_SCALING_HD inline int32_t rope_word_pos(int32_t word) { return word & kRopePositionMask; }
+ROPE_SCALING_HD inline int rope_word_profile(int32_t word) {
+    return (word & kRopeProfile1) ? 1 : (word & kRopeProfile2) ? 2 : 0;
+}
 
-/// The scalings the analytic kernels of this process take: `base` for every row, `alt` for the rows whose word carries
-/// `kRopeProfileBit` (null without profiles: the kernels then run the one-scaling path unchanged).  A bare `RopeScaling`
-/// converts to a one-scaling set, so a caller with its own scaling (the prompt path, which knows its sequence's profile)
-/// passes it as before.
+/// A bare scaling converts to a one-scaling set (eager prompt path, which already knows its profile).
 struct RopeProfiles {
     const RopeScaling* base;
     const RopeScaling* alt = nullptr;
-    RopeProfiles(const RopeScaling& b, const RopeScaling* a = nullptr) : base(&b), alt(a) {}
+    const RopeScaling* stretch = nullptr;
+    RopeProfiles(const RopeScaling& b, const RopeScaling* a = nullptr, const RopeScaling* s = nullptr)
+        : base(&b), alt(a), stretch(s) {}
     bool mixed() const { return alt != nullptr; }
 };
 
-/// Both sets of kernel constants by value (a kernel argument), and the one rule that picks a row's.
+/// Constants by value (a graph kernel argument). Each row picks its own and decodes its position.
 struct RopeKernelPair {
-    RopeKernelArgs a0, a1;
-    int mixed = 0;
-    /// The constants of the row whose rotary word is `word`; with profiles also strips the profile bit from `word`.
+    RopeKernelArgs a0, a1, a2;
+    int mixed = 0;   ///< count of alternative scalings
     ROPE_SCALING_HD const RopeKernelArgs& pick(int32_t& word) const {
         if (!mixed) return a0;
-        const bool alt = (word & kRopeProfileBit) != 0;
-        word &= kRopeProfileBit - 1;
-        return alt ? a1 : a0;
+        if (mixed == 1) {
+            const bool alt = (word & kRopeProfile1) != 0;
+            word &= kRopeProfile1 - 1;  // preserve the legacy mode's position range
+            return alt ? a1 : a0;
+        }
+        const int profile = rope_word_profile(word);
+        word = rope_word_pos(word);
+        return profile == 2 ? a2 : profile == 1 ? a1 : a0;
     }
 };
 inline RopeKernelPair rope_kernel_pair(const RopeProfiles& p, int n_rot) {
@@ -69,27 +82,43 @@ inline RopeKernelPair rope_kernel_pair(const RopeProfiles& p, int n_rot) {
         k.a1 = p.alt->kernel_args(n_rot);
         k.mixed = 1;
     }
+    if (p.stretch != nullptr) {
+        k.a2 = p.stretch->kernel_args(n_rot);
+        k.mixed = 2;
+    }
     return k;
 }
-/// The validity rule for a set: each scaling valid, and one frequency base (the kernels share `theta_scale`).
+/// Each scaling must be valid and share one frequency base (the kernels share `theta_scale`).
 inline const char* rope_scaling_invalid(const RopeProfiles& p) {
     if (const char* why = rope_scaling_invalid(*p.base)) return why;
-    if (p.alt == nullptr) return nullptr;
-    if (const char* why = rope_scaling_invalid(*p.alt)) return why;
-    return p.alt->freq_base == p.base->freq_base ? nullptr : "the two rope profiles must share one frequency base";
+    if (p.stretch != nullptr && p.alt == nullptr) return "missing rope profile 1";
+    const RopeScaling* alternatives[] = {p.alt, p.stretch};
+    for (const RopeScaling* sc : alternatives) {
+        if (sc == nullptr) continue;
+        if (const char* why = rope_scaling_invalid(*sc)) return why;
+        if (sc->freq_base != p.base->freq_base) return "rope profiles must share one frequency base";
+    }
+    return nullptr;
 }
 
-/// Turns profiles on: profile 1 is the scaling given to `rope_scaling_set`, profile 0 its identity at the same base.  Once,
-/// at startup, after `rope_scaling_set` and before any graph exists.  Off (the default) `rope_profiles()` is the one
-/// scaling and `rope_scaling(p)` ignores p, so the engine is what it was.
-void rope_profiles_enable();
-bool rope_profiles_on();
-/// What the graphs bake (`base`, and `alt` with profiles).
+inline constexpr int64_t kRopeProfileOrigCells = 262144;
+inline RopeScaling rope_profile_yarn(double freq_base, int factor) {
+    RopeScaling sc;
+    sc.type = RopeScalingType::YaRN;
+    sc.freq_base = freq_base;
+    sc.orig_ctx = kRopeProfileOrigCells;
+    sc.factor = factor;
+    sc.ext_factor = 1;
+    return sc;
+}
+
+/// Startup only, after `rope_scaling_set` and before any graph exists. In mode 1 the run's scaling is profile 1;
+/// in mode 2 profile 0 takes all max_context cells, 1 is YaRN x2 and 2 is YaRN x4.
+void rope_profiles_enable(int mode, int64_t max_context);
+int rope_profile_count();
 const RopeProfiles& rope_profiles();
-/// The scaling of one profile for the eager paths (prefill, the drafter's prompt K/V).
 const RopeScaling& rope_scaling(int profile);
-/// The positions a profile reaches (cells): profile 0 the trained context (`orig_ctx`), profile 1 that times the scale
-/// (the resolved scaling's `orig_ctx * factor`).  0 without profiles: no cap of its own.
+/// Zero without profiles (no extra cap), or for an unavailable profile.
 int64_t rope_profile_context(int profile);
 
 }  // namespace basalt::kernels

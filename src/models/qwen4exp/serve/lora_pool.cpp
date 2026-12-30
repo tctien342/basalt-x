@@ -609,7 +609,7 @@ Result Engine::lora_add(const std::string& name, const std::string& file, bool p
     for (const char c : name)
         if (!(std::isalnum((unsigned char) c) || c == '-' || c == '_' || c == '.')) return refuse("LORA ADD: the name takes letters, digits, '-', '_', '.'");
     std::string e;
-    const int bit = lora_pool_.add_bit(name, e);
+    const int bit = lora_pool_.add_bit(name, e, K::rope_profile_count() == 3 ? 28 : LoraPool::kAddBits);
     if (bit < 0) return refuse("LORA ADD: " + e);
     basalt::models::qwen4exp::lora::Read r;
     if (const std::string why = basalt::models::qwen4exp::lora::read(g, name, file, bit, -1, r); !why.empty()) return refuse("LORA ADD " + name + ": " + why);

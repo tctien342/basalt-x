@@ -189,7 +189,7 @@ public:
     int64_t slot_context(int b) const override {
         // (rope context profiles: a slot reaches the cells of the profile its conversation runs)
         const basalt::model::ModelSession& s = *sessions_[(size_t) b];
-        return s.has_rope_profiles() ? std::min<int64_t>(o.max_context, s.rope_profile_context(s.rope_profile())) : o.max_context;
+        return s.rope_profile_count() > 1 ? std::min<int64_t>(o.max_context, s.rope_profile_context(s.rope_profile())) : o.max_context;
     }
     bool slot0_solo() const override { return o.batch > 0; }
     bool checkpoint_at(int64_t to, ConvCheckpoint::Source source, const std::vector<int64_t>& prompt);
@@ -424,11 +424,11 @@ private:
         if (const uint64_t a = adapter_wanted(); a != 0) return adapter_cvec(a);   // a model with upstream's adapters: the adapter is the profile
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
                (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |
-               (req_rope != 0 && rt_.session().has_rope_profiles() ? kRopeProfileBit : 0u);
+               rope_profile_bits(req_rope);
     }
     int64_t limit_context(int64_t context) const override {
-        if (!rt_.session().has_rope_profiles()) return context;
-        return std::min(context, rt_.session().rope_profile_context(req_rope != 0 ? 1 : 0));
+        if (rt_.session().rope_profile_count() == 1) return context;
+        return std::min(context, rt_.session().rope_profile_context(req_rope));
     }
     void set_cvec() override {
         rt_.session().set_control_vector(req_cvec != 0);   // cvec=0|1: the loaded control vector (the profile mask above is the conversation's)
@@ -438,7 +438,7 @@ private:
         rt_.session().set_experts_kept(req_expkeep);
         (void) rt_.session().set_expert_set(req_experts, req_expreads);   // (there: asked for with the packs below)
         rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
-        rt_.session().set_rope_profile(req_rope != 0 ? 1 : 0);
+        rt_.session().set_rope_profile(req_rope);
     }
     // ---- Looped-Qwen4: a looped slot holds a loop seat (the extra passes' state) for as long as its conversation does.  A
     // request takes its own seat, a free one, or the one of an idle slot, whose conversation then leaves the card with it.
@@ -458,10 +458,6 @@ private:
         return victim;
     }
     Flow loop_admit() override {
-        if (req_rope != 0 && !rt_.session().has_rope_profiles()) {
-            std::printf("ERR rope_profile=1: this engine was started without rope context profiles (--exp rope_context_profiles=1)\n");
-            return Flow::next;
-        }
         if (!req_loop) return Flow::proceed;
         const int b = loop_slot();
         if (!runtime_.slot_session(b).has_loop()) {

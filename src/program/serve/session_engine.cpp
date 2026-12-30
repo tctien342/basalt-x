@@ -42,8 +42,10 @@ int SessionRuntime::init_before_input() {
         disk.set_row_cells(session().disk_row_cells());
         // the profile's bits are positions: the store matches a conversation only by what stood behind them
         disk.set_profile_content([this](uint32_t cvec) {
-            return session().profile_content((cvec & 1u) != 0, (cvec & ~(kLoopProfileBit | kRopeProfileBit)) >> 1,
-                                             (cvec & kLoopProfileBit) != 0);
+            const int profiles = session().rope_profile_count();
+            const uint64_t content = session().profile_content((cvec & 1u) != 0, (cvec & ~(kLoopProfileBit | rope_profile_mask(profiles))) >> 1,
+                                                               (cvec & kLoopProfileBit) != 0);
+            return rope_profile_content(content, cvec, profiles);
         });
         if (o.prompt_cache <= 0) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: --prompt-cache 0");

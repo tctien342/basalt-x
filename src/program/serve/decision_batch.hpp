@@ -15,9 +15,30 @@
 #include <cstdlib>
 #include <deque>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace basalt::program::serve {
+
+/// `rope_profile=` of GEN and PMATCH/LEFT, -1 when it is no profile; admission checks which ones this engine has.
+inline int parse_rope_profile(std::string_view value) {
+    return value.size() == 1 && value[0] >= '0' && value[0] <= '2' ? value[0] - '0' : -1;
+}
+/// The RoPE profile in a conversation profile (`cvec`, state.hpp): rows rotated by another profile are another model's cells.
+/// Profile 0 has no bit. Bit 29 is an adapter's in an engine without a profile 2.
+inline constexpr uint32_t kRopeProfile1Bit = 0x40000000u;
+inline constexpr uint32_t kRopeProfile2Bit = 0x20000000u;
+inline constexpr uint32_t rope_profile_bits(int profile) {
+    return profile == 1 ? kRopeProfile1Bit : profile == 2 ? kRopeProfile2Bit : 0u;
+}
+/// The bits an engine with `profiles` RoPE profiles keeps for them (without profiles bit 30 is nobody's).
+inline constexpr uint32_t rope_profile_mask(int profiles) { return kRopeProfile1Bit | (profiles == 3 ? kRopeProfile2Bit : 0u); }
+/// What a conversation's files say its profile stood for (`content`: the adapters' digest). With three profiles, 1 and 2 are
+/// marked: the same bits stand for the run's own scaling (1) or for an adapter (2) in files of an engine started otherwise.
+/// Profile 0 is never marked, so its files are the ones every engine reads and writes.
+inline constexpr uint64_t rope_profile_content(uint64_t content, uint32_t cvec, int profiles) {
+    return profiles == 3 && (cvec & rope_profile_mask(profiles)) != 0 ? content ^ 0x9d3f5b1c72e8a647ull : content;
+}
 
 /// A decision request line, parsed.
 struct DecisionLine {
@@ -86,7 +107,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
             out.mode = val == "2" ? 2 : 0;
         }
         else if (key == "packs" || key == "experts" || key == "expkeep") return false;   // knowledge packs, an expert set: the ordinary path reads them
-        else if (key == "rope_profile") { if (val != "0") return false; }   // the slotless pass reads with native RoPE only
+        else if (key == "rope_profile") { if (parse_rope_profile(val) != 0) return false; }   // the slotless pass reads with profile 0 only
         else if (key == "mark") out.mark = std::strtoll(val.c_str(), nullptr, 10);
         else if (key == "temperature") { if (std::strtof(val.c_str(), nullptr) != 0.0f) return false; }
         else if (key == "reply" || key == "gprompt" || key == "ppl" || key == "ppl_t" || key == "score" || key == "score_top" ||

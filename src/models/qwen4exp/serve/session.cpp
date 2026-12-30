@@ -746,7 +746,7 @@ void Session::set_ucen(bool enabled) {
 }
 
 void Session::set_rope_profile(int profile) {
-    const uint8_t p = basalt::kernels::rope_profiles_on() && profile != 0 ? 1 : 0;
+    const uint8_t p = profile >= 0 && profile < rope_profile_count() ? (uint8_t) profile : 0;
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).rope_prof = p;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].rope_prof = p;
     e_.loop_flags(b_);

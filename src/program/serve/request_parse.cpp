@@ -138,12 +138,11 @@ Flow Request::parse() {
             else if (key == "expreads") req_expreads = tok.substr(eq + 1) != "0";
             else if (key == "loop") req_loop = tok.substr(eq + 1) == "1";
             else if (key == "rope_profile") {
-                const std::string value = tok.substr(eq + 1);
-                if (value != "0" && value != "1") {
-                    std::printf("ERR rope_profile must be 0 or 1\n");
+                req_rope = parse_rope_profile(std::string_view(tok).substr(eq + 1));
+                if (req_rope < 0) {
+                    std::printf("ERR rope_profile must be 0, 1 or 2\n");
                     return Flow::next;
                 }
-                req_rope = value == "1" ? 1 : 0;
             }
             else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
             else if (key == "adapter") adapter_name = tok.substr(eq + 1);

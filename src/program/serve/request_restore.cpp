@@ -178,6 +178,10 @@ Flow Request::restore() {
     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
     r0 = Clock::now();
     PreTiming pt;
+    if (req_rope >= runtime_.slot_session(0).rope_profile_count()) {
+        std::printf("ERR rope_profile=%d is not available in this engine's RoPE context profiles\n", req_rope);
+        return Flow::next;
+    }
     want_cvec = cvec_wanted();
     want_wtag = wtag_wanted();
     want_adapter = adapter_wanted();

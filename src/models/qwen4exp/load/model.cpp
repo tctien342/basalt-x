@@ -50,19 +50,31 @@ int model(Context& context) {
             return 2;
         }
         basalt::kernels::rope_scaling_set(rope_cfg);
-        // rope context profiles (kernels/rope_scaling.hpp): profile 1 is the scaling just resolved, profile 0 the model's own RoPE
-        if (basalt::core::exp_flag("rope_context_profiles") != 0) {
-            if (rope_cfg.type == basalt::kernels::RopeScalingType::None ||
-                (double) o.max_context < rope_cfg.orig_ctx * rope_cfg.factor) {
-                basalt::log::error("basalt generate", "rope_context_profiles needs --rope-scaling yarn|linear and --max-context of at least "
-                                   "the scaled context (--yarn-orig-ctx x --rope-scale = %lld cells)", (long long) (rope_cfg.orig_ctx * rope_cfg.factor));
+        const double mode = basalt::core::exp_flag("rope_context_profiles");
+        if (mode != 0 && mode != 1 && mode != 2) {
+            basalt::log::error("basalt generate", "rope_context_profiles must be 0, 1 or 2");
+            return 2;
+        }
+        using basalt::kernels::RopeScalingType;
+        if (mode == 1 && (rope_cfg.type == RopeScalingType::None ||
+                          (double) o.max_context < rope_cfg.orig_ctx * rope_cfg.factor)) {
+            basalt::log::error("basalt generate", "rope_context_profiles=1 needs --rope-scaling yarn|linear and --max-context of at least "
+                               "the scaled context (--yarn-orig-ctx x --rope-scale = %lld cells)", (long long) (rope_cfg.orig_ctx * rope_cfg.factor));
+            return 2;
+        }
+        if (mode == 2 && (rope_cfg.type != RopeScalingType::None ||
+                          o.max_context > basalt::kernels::kRopeProfileOrigCells * 4)) {
+            basalt::log::error("basalt generate", "rope_context_profiles=2 needs --rope-scaling none and --max-context at most 1048576");
+            return 2;
+        }
+        if (mode != 0) {
+            // Two alternative bits (mode 2) or one (mode 1) below the loop bit in the conversation profile.
+            const size_t max_lora = mode == 2 ? 28 : 29;
+            if (o.lora_files.size() > max_lora) {
+                basalt::log::error("basalt generate", "rope_context_profiles=%.0f allows at most %zu --lora adapters", mode, max_lora);
                 return 2;
             }
-            if (o.lora_files.size() > 29) {   // bit 30 of the conversation profile is the RoPE profile's (program/serve/state.hpp)
-                basalt::log::error("basalt generate", "rope_context_profiles allows at most 29 --lora adapters");
-                return 2;
-            }
-            basalt::kernels::rope_profiles_enable();
+            basalt::kernels::rope_profiles_enable((int) mode, o.max_context);
         }
     }
     basalt::adapter::Bank adapters;

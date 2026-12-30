@@ -825,10 +825,9 @@ public:
         (void) args; (void) reply;
         return {Status::NotImplemented, "this model has no n-gram table"};
     }
-    /// Rope context profiles (the engine's `--exp rope_context_profiles=1`): the engine runs two RoPE scalings at once, 0 the
-    /// model's own and 1 the run's resolved scaling; `rope_profile_context(p)` is the cells a profile reaches.  A request's profile
-    /// (`cvec_wanted`) carries it, so a conversation is reused only by the same profile.
-    virtual bool has_rope_profiles() const { return false; }
+    /// Number of available per-request RoPE profiles, including profile 0. A single profile has no separate context cap.
+    /// The program layer includes the request's profile in its conversation identity.
+    virtual int rope_profile_count() const { return 1; }
     virtual int64_t rope_profile_context(int) const { return 0; }
     /// This slot's next rows (prompt, window and draft) rotate by profile `p`.
     virtual void set_rope_profile(int) {}

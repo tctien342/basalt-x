@@ -403,11 +403,19 @@ std::string Engine::info_words() {
                   (long long) ((srcp == &src ? (src.complement_ready() ? src.resident_bytes() : 0)
                                              : basalt::kernels::cpu::expert_layout().total) >> 20));
     const std::string lora = lora_pool_on_ ? lora_pool_.info() : basalt::kernels::lora_info();
+    std::string rope;
+    const int profiles = basalt::kernels::rope_profile_count();
+    if (profiles > 1) {
+        rope = "rope_context_profiles=" + std::to_string(profiles - 1) + " rope_ctx=";
+        for (int i = 0; i < profiles; ++i) {
+            if (i != 0) rope += ',';
+            rope += std::to_string(basalt::kernels::rope_profile_context(i));
+        }
+        rope += ' ';
+    }
     return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") + (lora_pool_on_ ? "lora_lazy=1 " : "") +
            "loop=" + std::to_string(loop_depth) + " " +
-           // rope context profiles: the cells profile 0 and 1 reach (the bridge's alias caps)
-           (basalt::kernels::rope_profiles_on() ? "rope_context_profiles=1 rope_ctx=" + std::to_string(basalt::kernels::rope_profile_context(0)) +
-                                                  "," + std::to_string(basalt::kernels::rope_profile_context(1)) + " " : "") +
+           rope +
            // the slotless decision pass is on: decisions may come as BGEN <slot> with a number from --max-running up to 63
            (dec_ && o.decision_batch > 0 ? "decision_batch=" + std::to_string(dec_->n) + " " : "") +
            // EMB is on: <texts per call>,<tokens per text>,<dim>,<layers>,<pack tag>
