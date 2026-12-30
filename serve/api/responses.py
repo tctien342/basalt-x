@@ -788,6 +788,10 @@ class Assembler:
         out.append(self.event("response.output_item.done", output_index=at, item=copy.deepcopy(item)))
         return out
 
+    def user(self, x: dict) -> list[dict]:
+        """A message of the user to this reply (serve/steering.py): what follows one behind the answer is a new item."""
+        return [*(self.close() if x.get("at") == "answer" else ()), self.event("response.basalt_steer", **x)]
+
     def logprob(self, channel: str, entry: dict, index: int | None = None) -> None:
         """A generated token's logprobs (Service.run's "logprobs" event): the answer's and the thinking's ride their next
         text delta, a call's go on its item when it closes."""
