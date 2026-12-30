@@ -1,11 +1,12 @@
 """The console's conversations over HTTP (serve/chats.py), guarded like /v1/train. `get` and `post` take the shown Service and return (status, JSON).
 
-    GET  /v1/chats                {available, chats: [{id, title, rev, updated, messages: how many}]}, the newest first
-    GET  /v1/chats/<id>           {id, title, rev, updated, settings, messages}
+    GET  /v1/chats                {available, chats: [{id, title, rev, updated, messages: how many, main: the one it is a fork of}]}, the newest first
+    GET  /v1/chats/<id>           {id, title, rev, updated, settings, messages, fork: {main, at: the message where it left it}}; `main` and `fork` only of a fork
     GET  /v1/chats/<id>/last      the same with the last messages only, `before`: how many come before them; files of some size without `url`, with `later`
     POST /v1/chats/<id>           {rev, title, settings, messages} -> {id, rev, updated}; `rev`: the one it was made from, 0 for a new one; with
-                                  `keep`: so many of the first messages of that revision stay, `messages` come behind them
-    POST /v1/chats/<id>/delete
+                                  `keep`: so many of the first messages of that revision stay, `messages` come behind them;
+                                  with `fork` {main, at, from: [id, rev]}: a fork; a new one takes the messages of `keep` from `from`
+    POST /v1/chats/<id>/delete    {forks: how many the user knows that go with it}; 409 with {forks} when there are more
     GET  /v1/context/<id>         what the model has of it when its alias folds old parts (serve/folds.py): {budget, used, nodes, archived}
 
 404: no such conversation, or this server keeps none, or nothing of it is folded; 409: another page saved it since ({"rev"})."""
@@ -14,7 +15,7 @@ from __future__ import annotations
 import re
 
 from serve.api.train import _call, _error
-from serve.chats import BODY_MAX, Newer
+from serve.chats import BODY_MAX, Forked, Newer
 
 PREFIX = "/v1/chats"
 CONTEXT = "/v1/context/"
@@ -47,15 +48,19 @@ def _folded(svc, chat: dict) -> tuple[int, dict]:
     return (200, view) if view is not None else _error(404, "nothing of this conversation is folded")
 
 
-def _delete(svc, ident: str) -> dict:
-    """With what was folded of it."""
-    if svc.folds is not None:
-        chat = svc.chats.get(ident)
+def _delete(svc, ident: str, forks) -> dict:
+    """With its forks, and with what was folded of them."""
+    if svc.folds is None:
+        return svc.chats.delete(ident, forks if type(forks) is int else 0)
+    own, others = svc.chats.forks(ident)
+    gone = [svc.chats.get(i) for i in (ident, *own)]
+    done = svc.chats.delete(ident, forks if type(forks) is int else 0)
+    for chat in gone:
         try:
-            svc.folds.forget(svc, chat)
+            svc.folds.forget(svc, chat, (svc.chats.get(i) for i in others))
         except Exception as exc:                # noqa: BLE001 - the chat goes all the same; its notes go by their age
-            print(f"[server] infinity: the notes of {ident} stay: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
-    return svc.chats.delete(ident)
+            print(f"[server] infinity: the notes of {chat['id']} stay: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+    return done
 
 
 def post(svc, path: str, req: dict) -> tuple[int, dict]:
@@ -63,6 +68,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
     if chats is None or not m or m[2] == "/last":
         return _error(404, OFF if chats is None else "not found")
     try:
-        return _call(lambda: (200, _delete(svc, m[1]) if m[2] else chats.save(m[1], req)))
+        return _call(lambda: (200, _delete(svc, m[1], req.get("forks")) if m[2] else chats.save(m[1], req)))
     except Newer as exc:
         return 409, {"error": {"message": str(exc)}, "rev": exc.rev}
+    except Forked as exc:
+        return 409, {"error": {"message": str(exc)}, "forks": exc.forks}

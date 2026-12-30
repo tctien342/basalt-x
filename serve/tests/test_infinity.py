@@ -571,6 +571,26 @@ class Files(Folded):
             self.assertNotIn("quạkỳlạ".encode(), data)
             self.assertNotIn(b"quakyla", data)
 
+    def test_a_chat_and_its_fork_share_until_the_last_one_goes(self):
+        start = [U("chung"), *self.talk()]
+        main, fork = [*start, A("một"), U("chính")], [*start, A("một"), U("nhánh")]
+        rows = lambda messages: set(history.digests(history.turns(messages)[1]))
+        left = lambda: {r[0] for r in self.store._all("SELECT key FROM messages")}
+        for asked in ((main, fork), (fork,)):                    # both have asked; only the fork has, since the main chat used another alias
+            for gone, stays in ((fork, main), (main, fork)):
+                self.folded(asked[0])
+                for messages in asked[1:]:
+                    self.turn(messages)
+                notes = self.store._all("SELECT count(*) FROM nodes")[0][0]
+                self.assertGreater(notes, 0)
+                self.inf.forget(gone, [stays])
+                self.assertEqual(left() - rows(stays), set())
+                self.assertLessEqual(rows(start), left())
+                self.assertEqual(self.store._all("SELECT count(*) FROM nodes")[0][0], notes)
+                self.assertIsNotNone(self.inf.look(stays))
+                self.inf.forget(stays)
+                self.assertEqual(self.store._all("SELECT count(*) FROM messages")[0][0], 0)
+
 
 class Search(Folded):
     def test_words_with_and_without_their_marks(self):

@@ -20,7 +20,7 @@ if turn.work:                                         # a fold is due, or one wh
 - `look(messages, base=None)` gives the same lanes for a saved chat and writes nothing; None: never folded. The chat may be ahead of the folded state or behind it.
 - What the console puts behind a question (`[Open on the user's page: ...`) is in no digest, since the saved chat has it not.
 - `search(messages, query)`, `open(messages, id, limit)`: the two tools (the id comes as `ref`: `id` is the call's own in the server's helper). `TOOLS` are their definitions and `NOTE` the lines for the system text; both must be there from the first request on, or adding them costs the cache. A request without them says so (`turn(…, tools=False)`): then the notes name no tool and ask to say what is not in them. The fold keeps that choice for its reading ahead.
-- `forget(messages)` deletes a conversation; `Store.tidy()` the old ones (30 days, 4 GiB), to be called now and then.
+- `forget(messages, others)` deletes a conversation; what `others` (its main chat, its forks) begin with too stays; `Store.tidy()` the old ones (30 days, 4 GiB), to be called now and then.
 
 ## How it works
 

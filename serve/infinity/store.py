@@ -140,11 +140,13 @@ class Store:
             self._all("PRAGMA incremental_vacuum")
         return gone
 
-    def forget(self, keys: list[str]) -> None:
-        """This conversation, with all that hangs on its messages, except what another one has too."""
+    def forget(self, keys: list[str], shared: int = 0) -> None:
+        """This conversation, with all that hangs on its messages, except what another one has too. `shared`: so many of its first turns belong to one that stays, whether it has asked since or not."""
         ours = set(keys)
         with self.step() as db:
             db.executemany("DELETE FROM talks WHERE tip = ?", [r for r in db.execute("SELECT tip FROM talks WHERE root = ?", (keys[0],)).fetchall() if r[0] in ours])
+            if tip := next((k for k in reversed(keys[:shared]) if db.execute("SELECT 1 FROM messages WHERE key = ?", (k,)).fetchone()), None):
+                db.execute("INSERT INTO talks VALUES (?, ?, ?)", (tip, keys[0], self.clock()))
             self._sweep(db)
             db.execute("INSERT INTO words (words) VALUES ('optimize')")         # or the words of what is gone stay in the file until a merge
         self._all("PRAGMA wal_checkpoint(TRUNCATE)")

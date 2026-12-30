@@ -30,6 +30,14 @@ class Newer(Exception):
         self.rev = rev
 
 
+class Forked(Exception):
+    """The conversation has more forks than the user was told. `forks`: how many."""
+
+    def __init__(self, forks: int):
+        super().__init__(f"this conversation has {forks} forks, which would go with it")
+        self.forks = forks
+
+
 class Chats:
     def __init__(self, path: str, clock=time.time):
         self.path, self.clock, self.lock = Path(path), clock, threading.Lock()
@@ -41,19 +49,22 @@ class Chats:
             os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
         db = sqlite3.connect(self.path, timeout=30)
         db.execute("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, rev INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, messages INTEGER NOT NULL, doc BLOB NOT NULL)")
+        # beside the rows and not in them: releases before forks write rows of seven columns. `main` is never a fork itself
+        db.execute("CREATE TABLE IF NOT EXISTS forks (id TEXT PRIMARY KEY, main TEXT NOT NULL, at INTEGER NOT NULL)")
         return closing(db)
 
     def list(self) -> dict:
         with self.lock, self._db() as db:
-            rows = db.execute("SELECT id, title, rev, updated, messages FROM chats ORDER BY updated DESC, id").fetchall()
-        return {"available": True, "chats": [dict(zip(("id", "title", "rev", "updated", "messages"), r)) for r in rows]}
+            rows = db.execute("SELECT c.id, c.title, c.rev, c.updated, c.messages, m.id FROM chats c LEFT JOIN forks f ON f.id = c.id LEFT JOIN chats m ON m.id = f.main ORDER BY c.updated DESC, c.id").fetchall()
+        return {"available": True, "chats": [{**dict(zip(("id", "title", "rev", "updated", "messages"), r)), **({"main": r[5]} if r[5] else {})} for r in rows]}
 
     def get(self, ident: str) -> dict:
         with self.lock, self._db() as db:
             row = db.execute("SELECT title, rev, updated, doc FROM chats WHERE id = ?", (ident,)).fetchone()
+            fork = db.execute("SELECT main, at FROM forks WHERE id = ? AND main IN (SELECT id FROM chats)", (ident,)).fetchone()
         if row is None:
             raise KeyError("there is no such conversation")
-        return {"id": ident, "title": row[0], "rev": row[1], "updated": row[2], **json.loads(zlib.decompress(row[3]))}
+        return {"id": ident, "title": row[0], "rev": row[1], "updated": row[2], **({"fork": {"main": fork[0], "at": fork[1]}} if fork else {}), **json.loads(zlib.decompress(row[3]))}
 
     def last(self, ident: str) -> dict:
         """`get` with the end of the messages only, to show it at once. `before`: how many come before them. A large file is there without its `url` and says `later`."""
@@ -71,7 +82,8 @@ class Chats:
 
     def save(self, ident: str, spec: dict) -> dict:
         """{"rev": the one it was made from, 0 for a new one, "title", "settings": {}, "messages": []} -> {"id", "rev", "updated"}. With `keep` so many of the
-        first messages of that revision stay as they are, and `messages` come behind them."""
+        first messages of that revision stay as they are, and `messages` come behind them. `fork` {"main", "at"}: it left that conversation at that message; a
+        new one with `keep` takes its first messages from the conversation and revision `from`: [id, rev]."""
         errors = {}
         if not CHAT_ID.fullmatch(ident):
             errors["id"] = "8 to 40 small letters, digits and -"
@@ -86,18 +98,23 @@ class Chats:
         keep = spec.get("keep", 0)
         if type(keep) is not int or keep < 0:
             errors["keep"] = "how many of the first messages stay"
-        if set(spec) - {"rev", "title", "settings", "messages", "keep"}:
-            errors["body"] = "rev, title, settings, messages, keep"
+        fork = spec.get("fork")
+        if fork is not None and not (isinstance(fork, dict) and isinstance(fork.get("main"), str) and fork["main"] != ident and type(fork.get("at")) is int and fork["at"] >= 0
+                                     and ("from" not in fork or isinstance(fork["from"], list) and [type(x) for x in fork["from"]] == [str, int])):
+            errors["fork"] = '{"main", "at", "from": [id, rev]}'
+        if set(spec) - {"rev", "title", "settings", "messages", "keep", "fork"}:
+            errors["body"] = "rev, title, settings, messages, keep, fork"
         if errors:
             raise Invalid(errors)
         messages = spec["messages"]
         if keep:
+            source, rev = fork["from"] if fork and "from" in fork and not spec["rev"] else (ident, spec["rev"])
             try:
-                had = self.get(ident)
+                had = self.get(source)
             except KeyError:
-                raise Newer(0) from None
-            if had["rev"] != spec["rev"]:
-                raise Newer(had["rev"])
+                had = {"rev": 0}
+            if had["rev"] != rev:
+                raise Newer(had["rev"]) if source == ident else Invalid({"keep": f"{source} is at revision {had['rev']}"})
             if keep > len(had["messages"]):
                 raise Invalid({"keep": f"revision {had['rev']} has {len(had['messages'])} messages"})
             messages = had["messages"][:keep] + messages
@@ -113,11 +130,28 @@ class Chats:
             if row is None and db.execute("SELECT count(*) FROM chats").fetchone()[0] >= CHATS_MAX:
                 raise Invalid({"chats": f"{CHATS_MAX:,} conversations are kept: delete some first"})
             now, rev = self.clock(), spec["rev"] + 1
+            if fork:
+                main = db.execute("SELECT main FROM forks WHERE id = ?", (fork["main"],)).fetchone()
+                db.execute("INSERT OR REPLACE INTO forks VALUES (?, ?, ?)", (ident, main[0] if main else fork["main"], fork["at"]))
             db.execute("INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?, ?, ?)", (ident, spec["title"].strip()[:TITLE_MAX], rev, row[1] if row else now, now, len(messages), doc))
         return {"id": ident, "rev": rev, "updated": now}
 
-    def delete(self, ident: str) -> dict:
+    def forks(self, ident: str) -> tuple[list[str], list[str]]:
+        """Its forks; and when it is a fork itself, the main conversation with the other ones."""
+        with self.lock, self._db() as db:
+            own = db.execute("SELECT id FROM chats WHERE id IN (SELECT id FROM forks WHERE main = ?)", (ident,)).fetchall()
+            others = db.execute("SELECT id FROM chats WHERE id != ?1 AND (id IN (SELECT main FROM forks WHERE id = ?1) OR id IN (SELECT id FROM forks WHERE main = (SELECT main FROM forks WHERE id = ?1)))", (ident,)).fetchall()
+        return [r[0] for r in own], [r[0] for r in others]
+
+    def delete(self, ident: str, forks: int = 0) -> dict:
+        """With its forks, of which the user was told `forks`: more of them, and nothing goes."""
         with self.lock, self._db() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            gone = [r[0] for r in db.execute("SELECT id FROM chats WHERE id IN (SELECT id FROM forks WHERE main = ?)", (ident,))]
+            if len(gone) > forks:
+                raise Forked(len(gone))
             if not db.execute("DELETE FROM chats WHERE id = ?", (ident,)).rowcount:
                 raise KeyError("there is no such conversation")
+            db.executemany("DELETE FROM chats WHERE id = ?", [(i,) for i in gone])
+            db.executemany("DELETE FROM forks WHERE id = ?", [(i,) for i in (ident, *gone)])
         return {"id": ident, "deleted": True}

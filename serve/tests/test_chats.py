@@ -3,10 +3,12 @@ import gzip
 import http.client
 import json
 import os
+import sqlite3
 import stat
 import tempfile
 import threading
 import unittest
+import zlib
 from unittest import mock
 
 from serve import chats
@@ -91,6 +93,54 @@ class Store(unittest.TestCase):
             self.chats.save(ID, {**DOC, "rev": 4, "keep": 1, "messages": [{"role": "user", "content": "x" * 100}]})
         self.assertEqual(self.chats.get(ID)["messages"], [a, c])
 
+    def test_forks(self):
+        a, b, c = ({"role": "user", "content": x} for x in "abc")
+        one, two, three = "c-fork-one", "c-fork-two", "c-fork-three"
+        self.chats.save(ID, {**DOC, "messages": [a, b]})
+        self.chats.save(one, {**DOC, "keep": 1, "messages": [c], "fork": {"main": ID, "at": 1, "from": [ID, 1]}})
+        self.assertEqual((self.chats.get(one)["messages"], self.chats.get(one)["fork"], self.chats.last(one)["fork"]), ([a, c], {"main": ID, "at": 1}, {"main": ID, "at": 1}))
+        self.chats.save(two, {**DOC, "keep": 2, "messages": [b], "fork": {"main": one, "at": 1, "from": [one, 1]}})      # a fork of a fork: under the same main chat
+        self.assertEqual((self.chats.get(two)["messages"], self.chats.get(two)["fork"]["main"]), ([a, c, b], ID))
+        self.assertEqual({c["id"]: c.get("main") for c in self.chats.list()["chats"]}, {ID: None, one: ID, two: ID})
+        self.assertNotIn("fork", self.chats.get(ID))
+        with self.assertRaises(chats.Invalid):                                                                       # the main chat went on: the page sends all of it
+            self.chats.save(three, {**DOC, "keep": 1, "messages": [b], "fork": {"main": ID, "at": 1, "from": [ID, 7]}})
+        for bad in ({"main": ID}, {"main": ID, "at": -1}, {"main": three, "at": 1}, {"main": ID, "at": 1, "from": [ID]}, "x"):
+            with self.assertRaises(chats.Invalid, msg=bad):
+                self.chats.save(three, {**DOC, "messages": [a], "fork": bad})
+        self.chats.save(one, {**DOC, "rev": 1, "keep": 2, "messages": [b]})                                           # a page that knows no forks goes on with it
+        self.assertEqual(self.chats.get(one)["fork"], {"main": ID, "at": 1})
+        self.assertEqual((self.chats.forks(ID), self.chats.forks(one)), (([one, two], []), ([], [ID, two])))
+        with self.assertRaises(chats.Forked) as err:
+            self.chats.delete(ID, 1)
+        self.assertEqual((err.exception.forks, len(self.chats.list()["chats"])), (2, 3))
+        self.chats.delete(one)
+        self.assertEqual({c["id"] for c in self.chats.list()["chats"]}, {ID, two})
+        self.chats.delete(ID, 1)
+        self.assertEqual(self.chats.list()["chats"], [])
+
+    def test_the_release_before_forks_and_back(self):
+        a = {"role": "user", "content": "a"}
+        old = lambda sql, *args: self._raw(sql, args)
+        os.makedirs(os.path.dirname(self.path))
+        old("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, rev INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, messages INTEGER NOT NULL, doc BLOB NOT NULL)")
+        doc = zlib.compress(json.dumps({"settings": {}, "messages": [a]}).encode())
+        write = lambda ident, rev: old("INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?, ?, ?)", ident, "t", rev, 1.0, 1.0, 1, doc)       # as 30e writes
+        write(ID, 1)
+        self.assertEqual(self.chats.get(ID)["messages"], [a])
+        self.chats.save("c-fork-one", {**DOC, "messages": [a], "fork": {"main": ID, "at": 0}})
+        write("c-fork-one", 2)
+        write(ID, 2)
+        self.assertEqual({c["id"]: (c["rev"], c.get("main")) for c in self.chats.list()["chats"]}, {ID: (2, None), "c-fork-one": (2, ID)})
+        old("DELETE FROM chats WHERE id = ?", ID)
+        self.assertEqual((self.chats.list()["chats"][0].get("main"), self.chats.get("c-fork-one").get("fork")), (None, None))      # a chat of its own then
+
+    def _raw(self, sql, args):
+        db = sqlite3.connect(self.path)
+        with db:
+            db.execute(sql, args)
+        db.close()
+
     def test_what_is_refused(self):
         for ident, spec in (("short", DOC), (ID, {**DOC, "rev": "1"}), (ID, {**DOC, "rev": True}), (ID, {**DOC, "title": " "}), (ID, {**DOC, "messages": [1]}), (ID, {**DOC, "settings": []}), (ID, {**DOC, "x": 1}), (ID, {})):
             with self.assertRaises(chats.Invalid, msg=(ident, spec)):
@@ -123,7 +173,11 @@ class Http(Base):
         self.assertEqual((status, got["rev"]), (409, 1))
         self.assertEqual(self.request("POST", f"/v1/chats/{ID}", {"rev": 1})[0], 400)
         self.assertEqual(self.request("GET", "/v1/chats")[1]["chats"][0]["title"], "Hỏi về engine")
-        self.assertEqual(self.request("POST", f"/v1/chats/{ID}/delete", {})[0], 200)
+        self.assertEqual(self.request("POST", "/v1/chats/c-fork-one", {**DOC, "fork": {"main": ID, "at": 0}})[0], 200)
+        status, got = self.request("POST", f"/v1/chats/{ID}/delete", {})
+        self.assertEqual((status, got["forks"]), (409, 1))
+        self.assertEqual(self.request("POST", f"/v1/chats/{ID}/delete", {"forks": 1})[0], 200)
+        self.assertEqual(self.request("GET", "/v1/chats")[1]["chats"], [])
         for path in (f"/v1/chats/{ID}/delete", "/v1/chats", "/v1/chats/A_B"):
             self.assertEqual(self.request("POST", path, {})[0], 404, path)
 

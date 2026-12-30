@@ -240,9 +240,12 @@ class Infinity:
         _, rows, _ = history.turns(messages)
         return search.context_open(self.store, history.digests(rows), rows, ident, self.count, limit, offset, max_tokens, self.hide)
 
-    def forget(self, messages: list) -> None:
+    def forget(self, messages: list, others=()) -> None:
+        """`others`: conversations that stay. What they have of this one stays with them."""
         if rows := history.turns(messages)[1]:
-            self.store.forget(history.digests(rows))
+            keys = history.digests(rows)
+            theirs = {k for o in others for k in history.digests(history.turns(o)[1])}
+            self.store.forget(keys, sum(k in theirs for k in keys))
             self._states.clear()
 
 

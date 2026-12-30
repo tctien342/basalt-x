@@ -298,8 +298,9 @@ class Folds:
         v = svc.variants().get((chat.get("settings") or {}).get("model"))
         return self.past.look(self._as_asked(svc, chat), svc.alias_context(v) if v is not None else None)
 
-    def forget(self, svc, chat: dict) -> None:
-        self.past.forget(self._as_asked(svc, chat))
+    def forget(self, svc, chat: dict, others=()) -> None:
+        """`others`: saved chats that stay and begin like it, its main chat or forks."""
+        self.past.forget(self._as_asked(svc, chat), (self._as_asked(svc, c) for c in others))
 
     @staticmethod
     def _as_asked(svc, chat: dict) -> list:

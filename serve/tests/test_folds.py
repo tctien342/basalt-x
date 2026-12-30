@@ -453,6 +453,23 @@ class Chats(Base):
         self.assertEqual(self.states(), [])
         self.assertEqual(self.call(f"/v1/context/{self.ID}")[0], 404)
 
+    def test_a_fork_goes_and_the_main_chat_keeps_its_notes(self):
+        saved = [U("What runs?"), *talk(150_000)[1:-1]]
+        self.svc.chats.save(self.ID, {"rev": 0, "title": "t", "settings": {"model": "endless"}, "messages": saved})
+        self.assertEqual(self.ask([LEAD, *saved])[0], 200)
+        self.wait(lambda: self.states() == ["ready"])
+        for text in ("one", "two"):
+            fork = [*saved, A("ok, done."), U(text)]
+            self.assertEqual(self.ask([LEAD, *fork])[0], 200)
+            self.svc.chats.save(f"c-fork-{text}", {"rev": 0, "title": text, "settings": {"model": "endless"}, "messages": fork, "fork": {"main": self.ID, "at": len(fork) - 1}})
+        self.assertEqual(self.call("/v1/context/c-fork-one")[0], 200)
+        self.assertEqual(self.call("/v1/chats/c-fork-one/delete", {})[0], 200)
+        self.assertEqual((self.call("/v1/context/c-fork-two")[0], self.call(f"/v1/context/{self.ID}")[0]), (200, 200))
+        self.assertEqual(self.call(f"/v1/chats/{self.ID}/delete", {})[0], 409)
+        self.assertEqual(self.call(f"/v1/context/{self.ID}")[0], 200)
+        self.assertEqual(self.call(f"/v1/chats/{self.ID}/delete", {"forks": 1})[0], 200)
+        self.assertEqual((self.states(), self.call("/v1/chats/c-fork-two")[0]), ([], 404))
+
     def test_a_chat_whose_notes_cannot_be_found_is_deleted_all_the_same(self):
         self.svc.chats.save(self.ID, {"rev": 0, "title": "t", "settings": {"model": "endless"}, "messages": [{"role": "assistant", "tool_calls": [{"function": 3}]}]})
         self.assertEqual(self.call(f"/v1/chats/{self.ID}/delete", {})[0], 200)
