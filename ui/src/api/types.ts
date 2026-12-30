@@ -450,6 +450,13 @@ export interface MonitorRequestRecord {
 
 /** A private batch: tools that the engine ran inside the thinking. `at_s` after the request began; `ms` null while it runs; `from`, `to`: where its text stands in the thinking. */
 export interface PrivateCall { tool: string; args: string; ok?: boolean; result?: string; cut?: number }
+/** What the server did with the old part of a conversation for this reply (an alias with context size Infinity); tokens before and after. */
+export interface ContextFold { state: "plan" | "folding" | "ready" | "swapped" | "sync"; before?: number | null; after?: number | null; nodes?: number; levels?: number }
+export interface ContextLoad { pins: number; facts: number; flow: number; tail: number; out: number; total: number }
+/** A piece of older work: messages `lo` to `hi`, folded so many times. */
+export interface ContextNode { id: string | number; level: number; status: "verified" | "claimed" | "failed" | "open" | "paused"; title: string; tokens: number; lo: number; hi: number }
+/** GET /v1/context/<conversation>. */
+export interface ContextView { budget: ContextLoad; used: ContextLoad; nodes: ContextNode[]; archived: number }
 export interface PrivateStep { at_s: number; ms: number | null; from: number | null; to: number | null; calls: PrivateCall[] }
 
 /** A conversation: `own` and `client` count tool calls, `now` is the private tool that runs. */

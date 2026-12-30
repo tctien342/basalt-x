@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router"
-import { IconArrowDown, IconArrowLeft, IconArrowUp, IconBook2, IconBooks, IconCopyPlus, IconGridDots, IconId, IconMessage2, IconNote, IconPlus, IconSparkles, IconStack2, IconTool, IconTrash, IconX } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowLeft, IconArrowUp, IconArrowsHorizontal, IconBook2, IconBooks, IconCopyPlus, IconGridDots, IconId, IconMessage2, IconNote, IconPlus, IconSparkles, IconStack2, IconTool, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
@@ -26,6 +26,8 @@ import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt
 import { AutoDialog } from "./AutoAlias"
 import { CopyButton, StillTesting } from "./bits"
 import { Closeness } from "./Closeness"
+import { contextOf, ownContext, sizeName, withContext } from "./context"
+import { ContextSize } from "./ContextSize"
 import {
   changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
@@ -97,6 +99,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     [Array.isArray(lead) ? "Thinking templates" : "Thinking template", Array.isArray(lead) ? `One picked for each message, or none: ${lead.join(", ")}` : lead],
     ["Thinking modes", own.modes.map(titleOf).join(", ")],
     ["Auto thinking", own.auto ? `${BY[own.auto.by].title}, ${own.auto.by === "model" ? "beginning with" : "else"} ${titleOf(own.auto.start)}` : ""],
+    ["Context size", ownContext(row.defaults)],
     ["Tools", changedTools(tools, row.tools)],
     ["Most tool calls in one reply", row.defaults?.max_tool_calls as number | undefined],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
@@ -210,11 +213,12 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   }
   const [params] = useSearchParams(), knows = data.aliases.some((a) => a.knowledge !== undefined), [chosen, setPart] = useState<PartId>(params.get("part") === "knowledge" ? "knowledge" : "basics"), part = chosen === "knowledge" && !knows ? "basics" : chosen
   const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = expertCount(draft.defaults.adaptive_k), [fewest, most] = countRange(adaptiveK)
-  const missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2
+  const context = contextOf(draft.defaults), missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2
   const count = (n: number) => (n ? int(n) : undefined)
   const parts = ([
     { value: "basics", label: "General", icon: <IconId /> },
     { value: "model", label: "Model", icon: <IconGridDots /> },
+    ...(data.context_choices ? [{ value: "context", label: "Context", icon: <IconArrowsHorizontal />, state: !draft.defaults.context ? undefined : context.size === "infinity" ? "∞" : sizeName(context.size) }] : []),
     { value: "adapters", label: "Adapters", icon: <IconStack2 />, state: count(draft.adapters.length) },
     { value: "instructions", label: "Instructions", icon: <IconMessage2 /> },
     { value: "skills", label: "Skills", icon: <IconBook2 />, state: count(draft.skills.length) },
@@ -367,6 +371,11 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => !MODEL_DEFAULTS.includes(k)).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
             ) : null}
             <Messages {...messages} section="model" />
+          </Panel> : null}
+
+          {part === "context" && data.context_choices ? <Panel title="Context size" note="How much of a conversation it reads at once">
+            <ContextSize model={draft.name.trim()} value={context} can={data.context_choices} onChange={(c) => set({ defaults: withContext(draft.defaults, c) })} />
+            <Messages {...messages} section="context" />
           </Panel> : null}
 
           {part === "adapters" ? <Panel title="Adapters" note="Applied in this order">

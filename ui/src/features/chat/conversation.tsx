@@ -25,6 +25,7 @@ import { Orb } from "./orb"
 import { Approval, Code, Questions } from "./cards"
 import type { Attachment } from "./attach"
 import { copy } from "./copy"
+import { FoldLine } from "./context-fold"
 import { Worked } from "./engine-tools"
 import { Files } from "./files"
 import { Markdown } from "./markdown"
@@ -197,11 +198,12 @@ const Question = memo(function Question({ text, files, fresh, again }: { text: s
 /** A reply: a finished message, or without one the reply that is being written. */
 const Reply = memo(function Reply({ message, last, again }: { message?: Message; last: boolean; again?: Again }) {
   const live = useChat((s) => (message ? null : s.live))
-  const { content = "", reasoning_content: reasoning = "", tool_calls, meta }: Partial<Message> = message ?? { content: live?.content, reasoning_content: live?.reasoning, meta: { thought: live?.thought, steps: live?.steps } }
+  const { content = "", reasoning_content: reasoning = "", tool_calls, meta }: Partial<Message> = message ?? { content: live?.content, reasoning_content: live?.reasoning, meta: { thought: live?.thought, steps: live?.steps, fold: live?.fold } }
   const steps = meta?.steps, thinking = !message && meta?.thought === undefined && !content
   if (!content && !reasoning && !steps) return message ? null : <Waiting />
   return (
     <div className={cn("group flex min-w-0 flex-col gap-1.5", content ? "pb-1" : "chat-step")}>
+      {meta?.fold ? <FoldLine fold={meta.fold} /> : null}
       {steps?.length ? <Worked reasoning={reasoning} steps={steps} running={thinking} open={!message} thinks={(p) => <Thinking {...p} />} /> : reasoning ? <Thinking text={reasoning} seconds={meta?.thought} running={!message && meta?.thought === undefined} /> : null}
       {content ? <Markdown text={content} writing={!message} /> : null}
       {meta?.partial ? <p className="text-sm text-fg-3">This reply was not finished.</p> : null}
