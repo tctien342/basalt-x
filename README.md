@@ -49,6 +49,7 @@ Everything here is built for, and measured on, one container:
 - **Decisions:** the odds of each answer to a multiple-choice question, for clients and for the server itself.
 - **A loop guard** ends a reply that only repeats itself.
 - **A closeness test** says how far the speed settings of an alias move it from the full model.
+- **Context size for each alias:** 64K to 1M tokens, or **Infinity**: the old part of a long conversation is folded into notes in the background, and the model looks up what it needs from the part that was folded. In our test it answered 14 of 14 questions about folded chats of 130K and 264K tokens; it does not remember every word.
 
 ### Knows your material
 
@@ -80,7 +81,7 @@ You choose for each alias which of these it has.
 
 - **Where the time goes:** a profile of what one token costs on each card, the CPU and the SSD, and a benchmark with one, two or four requests at once.
 - **Every expert in one picture,** and every cache with its size, its use and a reset.
-- **A chat** that shows code, diagrams, charts and pages, takes files, and whose agent can work the whole console with your approval.
+- **A chat** that shows code, diagrams, charts and pages, takes files, and whose agent can work the whole console with your approval. Edit any question and the chat goes on from there as a fork; chats of thousands of messages open at once.
 
 ## Quick start
 
