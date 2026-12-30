@@ -6,7 +6,8 @@ import contextlib
 import threading
 import time
 
-from serve import expert_modes
+from serve import context_size, expert_modes
+from serve.engine.errors import EngineStarting
 from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
 from serve.caches import Caches
@@ -108,8 +109,8 @@ def prompt_tokens_seen(prompt_tokens: int, last: dict) -> int:
 
 
 def pass_effective(engine, pass_last0, cap: int, max_new: int, n: int, seg_len: int,
-                   *, rest_of_ctx: bool = False, drained: bool = False, live: bool = False) -> tuple[int, int, bool]:
-    """Effective pass cap, remaining physical room, and whether the pass reached its cap."""
+                   *, rest_of_ctx: bool = False, drained: bool = False, live: bool = False, ctx: int = 0) -> tuple[int, int, bool]:
+    """Effective pass cap, remaining room (in the request's context `ctx`, else the engine's), and whether the pass reached its cap."""
     run_last = getattr(engine, "last", None)
     fresh_last = run_last if isinstance(run_last, dict) and run_last is not pass_last0 else None
     pp = engine.prompt_progress() if hasattr(engine, "prompt_progress") else {}
@@ -118,7 +119,7 @@ def pass_effective(engine, pass_last0, cap: int, max_new: int, n: int, seg_len: 
     eff_cap = (pp.get("cap") or last_cap) if live else (last_cap or pp.get("cap"))
     eff_prompt = (pp.get("prompt") or last_prompt) if live else (last_prompt or pp.get("prompt"))
     pass_cap = min(cap, int(eff_cap)) if eff_cap and int(eff_cap) > 0 else cap
-    ctx_now = getattr(engine, "max_context", 0) or getattr(engine, "known_ctx", 0)
+    ctx_now = ctx or getattr(engine, "max_context", 0) or getattr(engine, "known_ctx", 0)
     room_left = max_new - n
     if pass_cap < cap:
         room_left = min(room_left, pass_cap - seg_len)
@@ -237,13 +238,12 @@ class ServiceCore:
         """This model's row in /v1/models: the OpenAI model object, plus what clients read from it — the context as
         `context_length` beside `meta.n_ctx`, the effort tiers the dialect takes as `reasoning`, and the engine's `kv` formats."""
         value = "loading" if self.loading else "loaded" if self.loaded() else "unloaded"
-        n_ctx = (self.engine.max_context or getattr(self.engine, "known_ctx", 0)
-                 or getattr(self.engine, "configured_ctx", 0))
+        v = self.variants().get(self.model)
         row = {"id": self.model, "object": "model", "created": int(self.started_at), "owned_by": "basalt",
                "source": "preset",
-               "status": {"value": value},
+               "status": {"value": value, **({"error": v.refused} if v is not None and v.refused else {})},
                "asleep": getattr(self.engine, "asleep", False) is True,
-               "meta": {"n_ctx": n_ctx},
+               **self.context_entry(v),
                "architecture": {"input_modalities": ["text", "image"] + (["video"] if self.video_on() else [])
                                 if self.vision is not None else ["text"],
                                 "output_modalities": ["text"]},
@@ -252,9 +252,13 @@ class ServiceCore:
             row["kv"] = dict(self.kv_formats)
         if self.card:
             row["basalt"] = dict(self.card)
-        if n_ctx:
-            row["context_length"] = n_ctx       # the top-level field OpenAI-shaped clients read; an unknown context is left out
         return row
+
+    def context_entry(self, v) -> dict:
+        """The context of an alias (a Variant) in its /v1/models row: `meta.n_ctx`, what one request may hold, and the top-level
+        `context_length` OpenAI-shaped clients read, the length of a whole conversation. An unknown context is left out."""
+        n_ctx = self.alias_context(v)
+        return {"meta": {"n_ctx": n_ctx}, **({"context_length": context_size.length(self._context_of(v), n_ctx)} if n_ctx else {})}
 
     def _think_close_tag(self) -> str:
         return (self.dialect.reasoning_close or "").strip() or "</think>"
@@ -354,7 +358,8 @@ class ServiceCore:
                 plan = parse_plan({"ucen": {"kind": "ucen"}}, {self.model: [], self.ucen_name: ["ucen"]})
         info = getattr(self.engine, "info", None) or {}
         return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)),
-                        self.engine_settings.loop_passes(getattr(self, "loop_depth", 0)), bool(getattr(self.engine, "rope_given", False)), self.lora_seats is not None)
+                        self.engine_settings.loop_passes(getattr(self, "loop_depth", 0)), getattr(self.engine, "rope_given", 0) == 1, self.lora_seats is not None,
+                        context_size.cells(self.engine))
 
     @property
     def lora_seats(self):
@@ -382,7 +387,7 @@ class ServiceCore:
         return [n for n in v.adapters if plan.adapters[n].kind == "lora"]
 
     def request_adapter(self) -> dict:
-        """The engine keywords of this request's alias: ucen=True, lora=<mask>, packs=<set>, loop=True and rope=True as it names them.
+        """The engine keywords of this request's alias: ucen=True, lora=<mask>, packs=<set>, loop=True and rope=<profile> as it names them.
         With seats, only read inside adapter_seats (an adapter without one has no bit)."""
         v = self.variants().get(self.request_model)
         if v is None:
@@ -390,7 +395,7 @@ class ServiceCore:
         return {**({"ucen": True} if v.ucen else {}),
                 **({"lora": Mask(v.lora, getattr(self.engine, "info", None) or {})} if v.lora else {}),
                 **({"lweights": v.lweights} if v.lweights else {}), **({"packs": v.packs} if v.packs else {}),
-                **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
+                **({"loop": True} if v.loop else {}), **({"rope": v.rope} if v.rope else {})}
 
     def loop_reply(self, adapter: dict, thinking: bool, effort, background=None) -> dict:
         """`adapter` (request_adapter) with or without the loop, as the Engine page's settings say for a reply that thinks this much. A name with
@@ -413,7 +418,7 @@ class ServiceCore:
     def decision_aliases(self) -> dict:
         """The aliases a decision may name, with what each sends: not their `:looped` and `-512k` forms, which say how a long
         reply is computed."""
-        return {name: v for name, v in self.variants().items() if not v.loop and not v.rope}
+        return {name: v for name, v in self.variants().items() if not v.loop and v.rope == context_size.profile(self._context_of(v))}
 
     def decision_choice(self) -> tuple[str | None, str | None]:
         """(the arm or alias chosen on the Engine page for decisions that name none, why it cannot decide now); (None, None): the
@@ -457,12 +462,45 @@ class ServiceCore:
             sampling = {**sampling, key: off}
         return sampling
 
+    @staticmethod
+    def _context_of(v) -> dict | None:
+        return dict(v.defaults).get("context") if v is not None else None
+
+    def _room(self, v) -> tuple[int, int]:
+        """(the tokens a request of this alias may hold, prompt and answer; what the engine has for its RoPE profile). An alias without a
+        context size has the default one; a `-512k` alias and a model without aliases, which cannot be given any, have the engine's."""
+        cells, own = context_size.cells(self.engine), self._context_of(v)
+        most = cells[v.rope if v is not None and v.rope < len(cells) else 0]
+        if own is None and (getattr(self, "lora_plan", None) is None or v is not None and v.rope):
+            return most, most
+        return min(most, context_size.window(own)), most
+
+    def alias_context(self, v) -> int:
+        return self._room(v)[0]
+
+    def _asking(self):
+        """The Variant whose context size counts for this request: its alias's, for a decision the one it is made with."""
+        return self.variants().get(getattr(self.request_ctx, "decides", None) or self.request_model)
+
     def request_context(self) -> int:
-        """The context this request's alias may reach: the engine's, capped by its RoPE profile (the engine's own when the
-        engine reports no profiles)."""
-        v = self.variants().get(self.request_model)
-        ctx_for = getattr(self.engine, "context_for", None)
-        return ctx_for(bool(v and v.rope)) if ctx_for is not None else self.engine.max_context
+        """The tokens this request may hold, prompt and answer: its alias's context size, never more than the engine's. After a failed
+        restart the last known context counts; 0 until an engine reported one."""
+        known = self.engine.max_context or getattr(self.engine, "known_ctx", 0)
+        return self.alias_context(self._asking()) if known else 0
+
+    def prompt_context(self) -> int:
+        """request_context() for a prompt being made; EngineStarting while there is none to check it against."""
+        ctx = self.request_context()
+        if ctx <= 0 or self.engine.max_context <= 0 and getattr(self.engine, "starting", False):
+            raise EngineStarting("the engine is starting (a minute or two); try again shortly")
+        return ctx
+
+    def limited(self, prompt, max_new: int) -> int:
+        """The answer cap of a text prompt whose alias has a smaller context than the engine, which knows only its own."""
+        if not isinstance(prompt, PromptText):
+            return max_new
+        ctx, most = self._room(self._asking())
+        return prompt.limit(max_new, ctx) if 0 < ctx < most else max_new
 
     @property
     def request_model(self) -> str:
@@ -692,7 +730,7 @@ class ServiceCore:
     def with_defaults(self, sampling):
         """The request's sampling with the server's defaults in the fields it leaves out. A greedy request
         (temperature 0) takes no default penalty: its own penalties stay, a preset's would still move its argmax."""
-        alias = {k: v for k, v in self.alias_defaults().items() if k not in ("reasoning_effort", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls")}
+        alias = {k: v for k, v in self.alias_defaults().items() if k not in ("reasoning_effort", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context")}
         defaults = {**self.sampling_defaults, **alias}
         if not defaults:
             return sampling

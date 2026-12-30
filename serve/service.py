@@ -340,7 +340,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         raise
                     with self.status_lock:
                         started = time.time()
-                        st.update(prompt_tokens=len(ids), max_tokens=max_new, started=started)
+                        st.update(prompt_tokens=len(ids), max_tokens=max_new, started=started, n_ctx=self.request_context())
                         if par and self.live_reqs and list(self.live_reqs.values())[-1][0] is st:
                             self.status.update(prompt_tokens=len(ids), max_tokens=max_new, started=started)
                         self.last_request_at = started
@@ -440,7 +440,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         call_long = False               # the private call ran past its limit: dropped below
 
                         def is_rest_of_ctx() -> bool:
-                            ctx_now = self.engine.max_context or getattr(self.engine, "known_ctx", 0)
+                            ctx_now = self.request_context()
                             if not (isinstance(ids, PromptText) and ids.clip and ctx_now > 0):
                                 return False
                             if isinstance(prompt, PromptText):
@@ -810,7 +810,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         rest_of_ctx = is_rest_of_ctx()
                         pass_cap, room_left, pass_hit_cap = pass_effective(
                             self.engine, pass_last0, cap, max_new, n, len(seg),
-                            rest_of_ctx=rest_of_ctx, drained=drained,
+                            rest_of_ctx=rest_of_ctx, drained=drained, ctx=self.request_context(),
                         )
                         if isinstance(run_last, dict) and run_last is not engine_last0 and run_last.get("finish") in ("error", "room", "busy"):
                             finish = "error"          # the engine ended the request itself
@@ -1351,7 +1351,13 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 if not e.value:
                     raise systemone.Cancelled from None
             gated = time.monotonic() - gate_began
-            ids, _, _ = self.prepare(messages, None, kwargs, 1, image_access=image_access)
+            adapter = {k: v for k, v in adapter.items() if k != "rope"}       # a decision runs on the model's own RoPE (the engine's rule)
+            self.request_ctx.decides = model                  # whose context size counts; nothing else of the alias is in the prompt
+            try:
+                n_ctx = self.request_context()
+                ids, _, _ = self.prepare(messages, None, kwargs, 1, image_access=image_access)
+            finally:
+                del self.request_ctx.decides
             emb = getattr(self.embeddings, "path", None)
             # whole prompt through the prompt path, no turn checkpoint, nothing of it for the conversation cache (a decision's
             # last turn is a question nobody continues); while the slot is free it holds the mark: the end of the shared state
@@ -1383,7 +1389,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 with self.status_lock:
                     st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0, started=time.time(),
                               first_token=None, tool=None, tail="", max_tokens=1, slot=None, reused=None,
-                              thread=threading.get_ident(), api="systemone", model=model,
+                              thread=threading.get_ident(), api="systemone", model=model, n_ctx=n_ctx,
                               reasoning_effort=None, vision_route=None, vision_encode_ms=None)
                     if par:
                         self.live_reqs[id(st)] = (st, collections.deque(maxlen=RATE_SAMPLES))
@@ -1499,7 +1505,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             self.history.append({
                 "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st), "time": started,
                 "duration_s": round(time.time() - started, 1), "finish": finish, "model": st.get("model"),
-                "n_ctx": self.engine.max_context, "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": 0,
+                "n_ctx": st.get("n_ctx"), "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": 0,
                 "prompt_ms": last.get("prompt_ms"), "decode_tok_s": None, "hit_rate": None, "pcie_share": None,
                 "ssd_share": None, "drafts_offered": None, "drafts_accepted": None, "ttft_s": None, "draft_len": None})
             self._note_best(self.history[-1])

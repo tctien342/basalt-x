@@ -191,7 +191,7 @@ class ServiceStatus:
                 # the finished passes' windows (the engine's own) and the run in progress (counted from its BT lines)
                 windows = (st.get("windows") or 0) + (st.get("run_windows") or 0)
                 win_tokens = (st.get("window_tokens") or 0) + (st.get("run_tokens") or 0)
-                row.update(state="decoding" if decoding else "prefill", background=st.get("background"), api=st.get("api"), model=st.get("model"),
+                row.update(state="decoding" if decoding else "prefill", n_ctx=st.get("n_ctx") or row["n_ctx"], background=st.get("background"), api=st.get("api"), model=st.get("model"),
                            reasoning_effort=st.get("reasoning_effort"), quality_mode=st.get("quality_mode"), expert_mode=st.get("expert_mode"), missed_q2=st.get("missed_q2"), loop=st.get("loop"), prompt_mode=st.get("prompt_mode"), experts=expert_modes.shown(st.get("expert_mode"), st.get("adaptive_k"), moving.get("experts_slot%d" % i)), left_out=expert_modes.left_out(moving.get("left_slot%d" % i)), loras=list(st.get("loras") or ()), thinking_template=st["steer"].now() if st.get("steer") else None, thinking_mode=st["ran"].row() if st.get("ran") else None, vision_route=st.get("vision_route"),
                            vision_encode_ms=st.get("vision_encode_ms"),
                            tok_s=round(self._rate_of(st, rate), 1), generated=gen, max_tokens=st.get("max_tokens"),

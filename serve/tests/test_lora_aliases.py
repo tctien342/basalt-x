@@ -471,6 +471,25 @@ class Weights(Base):
         self.assertTrue(looped.startswith("looped: ") and "experts for each word" in looped and "2-bit" in looped)
         self.assertTrue(routed.startswith("adapter 'x'") and "short prompts" in routed)
 
+    def test_a_context_size_the_engine_cannot_follow_is_refused_and_said(self):
+        self.assertEqual(self.lib.aliases()["context_choices"], {"max": 0, "rope": [0], "infinity": False})       # nothing known: nothing refused
+        far = {"size": 1048576, "rope": 4}
+        self.engine.max_context, self.engine.info = 1048576, {"rope_context_profiles": 2, "rope_ctx": "1048576,524288,1048576"}
+        self.assertEqual(self.lib.aliases()["context_choices"], {"max": 1048576, "rope": [0, 2, 4], "infinity": True})
+        row = self.lib.create_alias({"name": "qwen4-35b-far", "adapters": ["multi"], "defaults": {"context": far, "temperature": 0.5}})
+        self.assertEqual((row["defaults"]["context"], row["served"], "refused" in row), (far, True, False))
+        self.assertEqual(dict(self.holder.plan.aliases["qwen4-35b-far"].defaults)["context"], far)
+        v = self.val(defaults={"context": {"size": 65536, "rope": 2}})
+        self.assertEqual((v["ok"], v["errors"]), (False, ["defaults.context.rope: only 0 with 65536 tokens"]))
+        self.engine.max_context, self.engine.info = 524288, {"engine": "1"}         # started again without the profiles
+        listed = {r["name"]: r for r in self.lib.aliases()["aliases"]}
+        self.assertFalse(listed["qwen4-35b-far"]["served"])
+        self.assertIn("defaults.context.rope: the engine runs without the stretched RoPE x4", listed["qwen4-35b-far"]["refused"])
+        self.assertNotIn("refused", listed["fam-base"])
+        with self.assertRaisesRegex(ValueError, "do not fit the engine's context of 524288"):
+            self.lib.create_alias({"name": "qwen4-35b-wide", "adapters": [], "defaults": {"context": {"size": 1048576}}})
+        self.assertEqual(self.lib.create_alias({"name": "qwen4-35b-near", "adapters": [], "defaults": {"context": {"size": 65536}}})["defaults"], {"context": {"size": 65536}})
+
     def test_validate_weights_refusals(self):
         for bad in ("x", [], None, 3):
             with self.subTest(weights=bad):

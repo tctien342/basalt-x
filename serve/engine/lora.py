@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from serve.engine.errors import AdapterNoRoom
-from serve import expert_modes, thinking_modes, thinking_templates
+from serve import context_size, expert_modes, thinking_modes, thinking_templates
 from serve.mini_batch import MOST_BATCHES
 from serve.engine.flags import MISSED_Q2, PROMPT_MODES, QUALITY_MODES
 
@@ -110,8 +110,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, thinking_switch, thinking_modes, auto_thinking and max_tool_calls")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, thinking_switch, thinking_modes, auto_thinking, max_tool_calls and context")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -122,6 +122,11 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k in ("adaptive_k", "expert_reads"):
             try:
                 getattr(expert_modes, k)(v)
+            except ValueError as e:
+                raise AdapterError(f"aliases.{name}.defaults.{e}") from None
+        elif k == "context":
+            try:
+                context_size.check(v)
             except ValueError as e:
                 raise AdapterError(f"aliases.{name}.defaults.{e}") from None
         elif k == "max_tool_calls":
@@ -238,7 +243,7 @@ class Variant:
     kv: tuple[str, ...]         # the adapters that change the K/V: conversations are shared only within one such set
     refused: str | None         # why this engine cannot serve it (None: served)
     loop: int = 0               # the loop depth a `:looped` alias runs (the engine's INFO loop=); 0: a plain alias
-    rope: int = 0               # 1: a `-512k` alias runs RoPE profile 1 (the engine's INFO rope_context_profiles=1); 0: profile 0
+    rope: int = 0               # the engine's RoPE profile: 0 the model's own, 1 and 2 stretched (by its `defaults.context`, or 1 for a `-512k` alias)
     defaults: tuple[tuple[str, object], ...] = ()   # the alias's sampling / reasoning_effort defaults (its config)
     lweights: tuple[tuple[int, float], ...] = ()    # (bit, factor) for non-default adapter weights: the `lweights=` wire key
     packs: str = ""             # the knowledge packs: the `packs=` wire key's value
@@ -318,7 +323,7 @@ def rope_info(info: dict) -> bool:
 
 
 def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: bool,
-             loop_depth: int = 0, rope_given: bool = False, on_demand: bool = False) -> dict[str, Variant]:
+             loop_depth: int = 0, rope_given: bool = False, on_demand: bool = False, cells: tuple[int, ...] = ()) -> dict[str, Variant]:
     """Each alias as this engine can serve it, and each listed (not hidden) alias again as `NAME:looped`: the same
     adapters with the loop (an alias with `looped` false, the registry's default, has none; `looped` unset, the config's own aliases,
     has one, as has `NAME-512k:looped`; a registry alias with `looped` true has `NAME:looped` only). `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
@@ -332,7 +337,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
     without them has no such name. `on_demand` (serve.engine.lora_seats): adapters are seated when a request needs them,
     so one without a bit is served (its bit is missing from the mask until it is seated); only one the engine lists and
-    does not run is refused."""
+    does not run is refused. `cells` (context_size.cells; empty: not known): an alias whose `defaults.context` does not fit them is
+    refused; the `-512k` names have a context of their own and carry no such setting."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
     unrunnable = {name for name, state in lora_items(info) if state == "-"}
@@ -363,20 +369,25 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                 why = (f"adapter {name!r} is not loaded" if engine is not None and name not in engine else
                        f"adapter {name!r} is not run by this engine")
         lweights = tuple(sorted(lweights))
-        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, defaults=al.defaults,
+        context, missing = dict(al.defaults).get("context"), why
+        rope = context_size.profile(context)
+        if why is None and (small := context_size.refusal(context, cells)):
+            why = f"defaults.{small}"
+        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, rope=rope, defaults=al.defaults,
                                lweights=lweights, packs=al.packs)
         if not al.hidden:
             depth = loop_info(info) if info else loop_depth
-            looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
+            no_loop = None if depth else "the engine was started without the loop (loop depth 1)"
             if al.looped is not False:
                 out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                                looped, depth, defaults=al.defaults, lweights=lweights, packs=al.packs)
+                                                why or no_loop, depth, rope=rope, defaults=al.defaults, lweights=lweights, packs=al.packs)
             if rope_info(info) if info else rope_given:
-                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1,
-                                               al.defaults, lweights=lweights, packs=al.packs)
+                own = tuple((k, v) for k, v in al.defaults if k != "context")
+                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), missing, 0, 1,
+                                               own, lweights=lweights, packs=al.packs)
                 if al.looped is None:
                     out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                                           looped, depth, 1, al.defaults, lweights=lweights, packs=al.packs)   # the run's YaRN scaling and the loop: both bits
+                                                           missing or no_loop, depth, 1, own, lweights=lweights, packs=al.packs)   # the run's YaRN scaling and the loop: both bits
     return out
 
 

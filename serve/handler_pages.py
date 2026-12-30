@@ -106,7 +106,8 @@ def page_routes(router, shared):
                       if k in ("temperature", "top_p", "top_k", "min_p", "seed", "repetition_penalty",
                                "presence_penalty", "frequency_penalty", "penalty_last_n")}
             params["n_predict"] = -1
-            props = {"default_generation_settings": {"n_ctx": svc.engine.max_context, "params": params},
+            aliases = svc.variants()
+            props = {"default_generation_settings": {"n_ctx": svc.alias_context(aliases.get(name) or aliases.get(svc.model)), "params": params},
                      "total_slots": sum(r.slot_stats()["total"] for r in router.replicas_for(svc)),
                      "model_alias": svc.model, "chat_template": svc.template.source,
                      "modalities": {"vision": svc.vision is not None, "video": svc.video_on()},

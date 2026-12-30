@@ -34,7 +34,7 @@ class EngineSolo:
         return bool(getattr(self._burst_state(), "more", False))
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                 pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False, background=None):
+                 pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=0, background=None):
         """Yield token ids, and None as a 10 s heartbeat while the engine is quiet. An early-leaving consumer or
         `cancel` makes the engine STOP. `stop_soon` (an Event), once set, makes it STOP too, but the tokens of the
         windows already under way still come and the generator ends at the DONE: the engine holds exactly the prompt
@@ -70,7 +70,7 @@ class EngineSolo:
         (its conversation is gone) it says so, and the request is sent again with their rows. That can happen after the
         first token, when the request moved from the solo run to a slot: it goes on after the tokens it has."""
         if isinstance(ids, PromptText):
-            ids, max_new = ids.resolve(int(max_new), self.max_context)
+            ids, max_new = ids.resolve(int(max_new), self.context_for(extra.get("rope", 0)))
         started = False
         while True:
             out = []
@@ -104,7 +104,7 @@ class EngineSolo:
                     return
 
     def _generate_once(self, ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session, stamps=None, *,
-                       ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False, background=None):
+                       ucen=False, lora=0, lweights=(), packs="", loop=False, rope=0, background=None):
         run = self._run
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
@@ -115,8 +115,8 @@ class EngineSolo:
             raise EngineError("the engine does not run every LoRA adapter this request names")
         if loop and not self.loop_depth:
             raise EngineError("the engine was started without the loop")
-        if rope and not self.rope_profiles:
-            raise EngineError("the engine was started without rope context profiles")
+        if rope > self.rope_profiles:
+            raise EngineError(f"the engine was started without RoPE profile {int(rope)}")
         text = ids if isinstance(ids, PromptText) else None
         mark = self.mark_value(sampling)
         if text is not None and (embeddings or not self.info.get("text_prompt")):
@@ -127,7 +127,7 @@ class EngineSolo:
         if getattr(self, "batch", 0):
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
                      **({"lweights": tuple(lweights)} if lweights else {}), **({"packs": packs} if packs else {}),
-                     **({"loop": True} if loop else {}), **({"rope": True} if rope else {}),
+                     **({"loop": True} if loop else {}), **({"rope": rope} if rope else {}),
                      **({"background": background} if background is not None else {})}
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon,
                                              pin_session=pin_session, stamps=stamps, **extra)
@@ -135,7 +135,7 @@ class EngineSolo:
         self._start_read()
         from serve.engine.lora import lweights_word, packs_word
         keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") \
-            + lweights_word(lweights) + packs_word(packs) + (" loop=1" if loop else "") + (" rope_profile=1" if rope else "") + (f" mark={mark}" if mark else "")
+            + lweights_word(lweights) + packs_word(packs) + (" loop=1" if loop else "") + (f" rope_profile={int(rope)}" if rope else "") + (f" mark={mark}" if mark else "")
         if text is not None:
             body = text.text
             clip = " clip=1" if text.clip else ""
@@ -257,7 +257,7 @@ class EngineSolo:
                 elif line.startswith("PT ") and text is not None:   # the engine tokenized the text
                     f = line.split()
                     if len(f) >= 3 and f[1].isdigit() and f[2].lstrip("-").isdigit():
-                        text.set_counted(int(f[1]), int(f[2]), self.max_context)
+                        text.set_counted(int(f[1]), int(f[2]), self.context_for(rope))
                         clock.pt(int(f[1]), int(f[2]))
                     yield None
                 elif line.startswith("PP "):

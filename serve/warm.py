@@ -191,6 +191,9 @@ class Warm:
         svc, (alias, effort, python) = self.svc, variant
         ctx = svc.request_ctx
         ctx.path, ctx.model, ctx.session, ctx.arrived = None, alias, None, time.time()
+        v = svc.variants()[alias]
+        if v.refused:
+            return None
         ids, _, _ = svc.prepare([*lead, HELLO], tools, {} if effort is None else {"reasoning_effort": effort}, 1,
                                 mini="python" if python else True, warm="client" if client else "own")
         if not ctx.prepared.get("block_mark"):
@@ -198,10 +201,9 @@ class Warm:
         if part:                                         # the system turn ends where the sessions part
             ids, ctx.prepared["block_mark"] = svc.cut_to_part(ids, part)
         plan = getattr(svc, "lora_plan", None)
-        v = svc.variants()[alias]
         adapters = [getattr(plan, "adapters", {}).get(n) for n in getattr(v, "adapters", ())]
         engine = getattr(svc.engine, "proc", None) or svc.engine
-        return ids, _hash(ids.body, id(engine), getattr(v, "lweights", None), getattr(v, "packs", None), adapters, *(d for k, d in getattr(v, "defaults", ()) if k in ("expert_mode", "expert_reads")))
+        return ids, _hash(ids.body, id(engine), v.rope, getattr(v, "lweights", None), getattr(v, "packs", None), adapters, *(d for k, d in getattr(v, "defaults", ()) if k in ("expert_mode", "expert_reads")))
 
     def round(self) -> int:
         """Read what is missing or changed, one entry after the other; how many were read."""
