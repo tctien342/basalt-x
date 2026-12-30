@@ -35,7 +35,7 @@ export function withContext(defaults: Defaults, c: Context): Defaults {
 }
 /** Why the running engine cannot do this, or "". */
 export function whyNot(c: Context, can: ContextChoices): string {
-  if (c.size === "infinity" && !can.infinity) return "This server cannot fold a conversation yet."
+  if (c.size === "infinity" && !can.infinity) return "This server does not fold conversations: it needs the notes switched on and an engine with at least 256K."
   if (cellsOf(c) > can.max) return `The engine runs with ${cellsName(can.max)} at most.`
   if (c.rope && !can.rope.includes(c.rope)) return `The engine runs without RoPE stretched ×${c.rope}.`
   return ""

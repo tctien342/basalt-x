@@ -2,6 +2,7 @@
 // its message will have, so nothing is drawn anew when it is finished: a streaming reply re-renders only that row.
 import "./chat.css"
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { flushSync } from "react-dom"
 import {
   IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconCheck,
   IconChartBar, IconChevronRight, IconCode, IconCopy, IconCpu, IconFileText, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconSitemap, IconStack2, IconTool, IconWorld,
@@ -125,12 +126,17 @@ function Start({ compact }: { compact: boolean }) {
   )
 }
 
+/** So many of the newest messages are drawn, in steps of a half: a chat of an alias with context size Infinity can hold thousands. */
+const DRAWN = 200
+
 /** The finished messages, and at the end the row that is still on its way. */
 function Rows() {
   const messages = useChat((s) => s.messages), busy = useChat((s) => s.busy)
   // which kind of row is on its way; what is in it, that row asks for itself
   const live = useChat((s) => (!s.live || s.cards.length || s.questions ? "" : s.live.tool ? "tool" : "reply"))
   const [confirm, setConfirm] = useState<{ run(): void } | null>(null)
+  const [more, setMore] = useState(0)
+  const from = Math.max(0, Math.floor((messages.length - DRAWN - more) / (DRAWN / 2)) * (DRAWN / 2))
   const [first] = useState(messages.length)   // what was there when the page opened does not come in again
   const at = lastUser(messages), answer = messages.findLastIndex((m, i) => i > at && m.role === "assistant" && !!m.content && !m.tool_calls)
   const calls = new Map<string, ToolCall>()
@@ -142,10 +148,17 @@ function Rows() {
   const changed = rows.some(({ m, i, call }) => i > at && !!call && !m.meta?.skills && changedSomething(call.function.name, m.content))
   // asking again after a change could make the change twice
   const again = (go: () => void) => (changed ? setConfirm({ run: go }) : go())
+  // what the reader looks at stays where it is
+  const earlier = (e: { currentTarget: Element }) => {
+    const box = e.currentTarget.closest(".chat-scroll")!, below = box.scrollHeight - box.scrollTop
+    flushSync(() => setMore((n) => n + DRAWN))
+    box.scrollTop = box.scrollHeight - below
+  }
   return (
     <>
+      {from ? <Button size="sm" className="mx-auto mb-2" onClick={earlier}>Show earlier messages<span className="num text-fg-3">{int(from)}</span></Button> : null}
       {[
-        ...rows.map(({ m, i, call }) =>
+        ...rows.slice(from).map(({ m, i, call }) =>
           m.role === "user" ? <Question key={i} text={m.content} files={m.files} fresh={i >= first} again={i === at && !busy ? again : undefined} />
           : m.role === "tool" ? (m.meta?.skills ? <LoadedRow key={i} skills={m.meta.skills} /> : call ? <ToolRow key={i} message={m} call={call} fresh={i >= first} /> : null)
           : <Reply key={i} message={m} last={i === answer && !busy} again={i === answer && !busy ? again : undefined} />),

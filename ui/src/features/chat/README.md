@@ -4,6 +4,7 @@ Conversations with the engine, several at a time, with tools that read the engin
 
 - Entry points: `index.tsx` (`#/chat`, `#/chat?new=1` starts empty) and `quick.tsx` (`<QuickChat/>`, mounted once by the
   shell; it loads `panel.tsx` and the rest only when opened).
+- `store.ts` keeps the newest 200 messages of a chat, for an alias with context size Infinity all of them (the server knows the chat by its start); `conversation.tsx` draws the newest 200, more on request.
 - `threads.ts` the conversations: each is a store of its own (`createChat`), so one goes on working while another is open; `chat()` and `useChat` are the open one. The server keeps them (`/v1/chats`, `serve/chats.py`), saved 0.4 s after each message with the
   revision they were made from. One that another page changed meanwhile goes on here as a chat of its own, so neither is lost. The turn itself runs in this page: closing the page ends it, and the browser asks first. `thread-list.tsx` is the list: a column from 1600 px, else behind a button. The round button speaks for all of them.
 - `skills.ts` the agent's own skills. The head of a request (system prompt and `tools`) declares every tool as a stub, only `load_skill`, `get_stats`, `ask_user` and the web tools in full, and is the same bytes for a whole conversation:

@@ -232,6 +232,29 @@ test("a stored transcript is repaired and capped at a user turn", async () => {
   expect("model" in llm()[0].body).toBe(false)
 })
 
+test("only a chat of an alias with context size Infinity keeps all its messages, also before the list of models is here", async () => {
+  const long = Array.from({ length: 998 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `m${i}` }))
+  let list = true
+  const net: Net = (r) => (r.url === "/v1/models" && list ? json({ data: [{ id: "q", context_length: 524288 }, { id: "endless", context_length: 10_000_000 }] }) : json({}, 404))
+  const open = async (model: string) => {
+    localStorage.setItem("basalt.chat.v1", JSON.stringify({ model, messages: long }))
+    engine([() => text("r")], net)
+    const chat = plain()
+    await chat.loadModels()
+    await chat.send("one")
+    return chat
+  }
+  const chat = await open("endless")
+  expect([chat.get().messages.length, chat.get().messages[0].content, llm().at(-1)!.body.messages.length]).toEqual([1000, "m0", 1000])      // and the system text, without the reply
+  chat.setModel("q")
+  expect(chat.get().messages.length).toBe(1000)              // choosing another takes nothing away; its next message does
+  await chat.send("two")
+  expect(chat.get().messages.length <= 200).toBe(true)
+  expect((await open("q")).get().messages.length <= 200).toBe(true)
+  list = false
+  expect((await open("endless")).get().messages.length).toBe(1000)
+})
+
 test("engine settings: read, approve with old and new values, Undo puts back what was", async () => {
   const settings = [
     { key: "spec", group: "draft", label: "Drafted tokens", help: "h", type: "int", value: 3, default: 3, min: 0, max: 8, hot: true, changed: false },

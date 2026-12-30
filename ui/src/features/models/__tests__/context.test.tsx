@@ -32,7 +32,7 @@ test("the stretch belongs to the size, and an engine that cannot do a setting sa
   expect(whyNot({ size: "infinity", base: 524288, rope: 2 }, ALL)).toBe("")
   expect(whyNot({ size: 1048576 }, TODAY)).toContain("512K at most")
   expect(whyNot({ size: 524288, rope: 2 }, TODAY)).toContain("without RoPE stretched ×2")
-  expect(whyNot({ size: "infinity", base: 262144 }, TODAY)).toContain("cannot fold")
+  expect(whyNot({ size: "infinity", base: 262144 }, TODAY)).toContain("does not fold")
   expect(whyNot({ size: "infinity", base: 524288 }, { ...ALL, max: 262144 })).toContain("256K at most")
   expect(contextWords({ size: "infinity", base: 524288, rope: 2 })).toBe("Infinity, 512K at a time, RoPE ×2")
 })

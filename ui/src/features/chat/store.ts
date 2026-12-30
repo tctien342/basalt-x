@@ -25,6 +25,8 @@ export const MODE_ABOUT: Record<string, string> = { quality: "Waits for every ex
 export const DEFAULT_TEMP = 0.7
 export const MAX_ROUNDS = 12
 const MAX_MSGS = 200, RENDER_MS = 50
+/** What the models list says for context size Infinity (serve/context_size.py): the server folds the old part and knows the chat by its start, so none of it may be cut off here. */
+const ENDLESS = 10_000_000
 const LOST = "The connection to the engine was lost."
 /** What Chrome, Firefox and Safari call that. */
 const isLost = (e: unknown) => e instanceof TypeError && /network ?error|failed to fetch|load failed|input stream/i.test(e.message)
@@ -54,7 +56,7 @@ export type Meta = { thought?: number; tokens?: number; speed?: number; partial?
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta; /** What goes with a question. */ files?: Attachment[] }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; fold?: ContextFold; tool?: ToolCall; nth?: number; of?: number }
-export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string }
+export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean }
 /** What the composer offers for a model. Without modes of its own `max` is there too, which the model's list does not name: it is the server's. */
 export const effortsOf = (m: Model | undefined, now: string): string[] => EFFORTS.filter((e) => (m?.own ? m.efforts?.includes(e) : e !== "auto" && (!m?.efforts?.length || m.efforts.includes(e) || e === "max" || e === now)))
 /** The effort a question goes out with: the chosen one, or the alias's default when it does not have that. */
@@ -155,7 +157,6 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     for (const f of subscribers) f()
   }
   const save = () => {
-    if (state.messages.length > MAX_MSGS) set({ messages: tidy(state.messages.slice(-MAX_MSGS)) })
     keep({ model: state.model, effort: state.effort, mode: state.mode, permit: state.permit, temp: state.temp, work: state.work, messages: state.messages })
   }
   /** What the reply is at now; null while it stands. */
@@ -163,7 +164,13 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     if (state.way && state.way.at !== phase) set({ way: step(state.way, phase, Date.now()) })
     if (phase) status.set({ phase })
   }
-  const push = (m: Message) => { set({ messages: [...state.messages, m] }); save() }
+  const push = (m: Message) => {
+    const messages = [...state.messages, m], model = state.models.find((x) => x.id === state.model)
+    // the list of models may not be here yet: a chat that is longer already has an alias without this limit
+    const cut = messages.length > MAX_MSGS && !model?.endless && (!!model || state.messages.length <= MAX_MSGS)
+    set({ messages: cut ? tidy(messages.slice(-MAX_MSGS)) : messages })
+    save()
+  }
   const patch = (at: number, meta: Meta) => { set({ messages: state.messages.map((m, i) => (i === at ? { ...m, meta: { ...m.meta, ...meta } } : m)) }); save() }
 
   async function loadModels() {
@@ -172,7 +179,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
       const rows = (r.data ?? r.models ?? []).filter((m) => typeof m?.id === "string")
       if (!rows.length) return
       listed = true
-      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined }))
+      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS }))
       // the first row is the served model's own alias: used when none is chosen or this one is gone
       const kept = models.some((m) => m.id === state.model)
       set({ models, model: kept ? state.model : models[0].id })
