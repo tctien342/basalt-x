@@ -1,5 +1,6 @@
 """The owner's chat templates: the library, their use in a request, the routes (serve/chat_templates.py, template_box.py, template_view.py, api/chat_templates.py).
 The checks have a file of their own (test_template_check.py)."""
+import dataclasses
 import hashlib
 import http.client
 import json
@@ -10,20 +11,21 @@ import unittest
 from pathlib import Path
 
 from serve import chat_templates as ct
-from serve import template_box, template_samples, template_view, template_words
+from serve import template_box, template_samples, template_view, template_words, warm
 from serve.engine import lora
 from serve.engine.mock import MockEngine
 from serve.models.qwen import BUNDLED, Qwen
 from serve.server import serve
 from serve.service import Service
+from serve.tests import test_folds, test_lora_aliases, test_warm
 from serve.util.text import ByteTokenizer
 
 ORIGINAL = BUNDLED.read_text(encoding="utf-8")
 USER = [{"role": "user", "content": "Why?"}]
 WORDED = ORIGINAL.replace("Reasoning effort is set to xhigh. Please think", "Think long. Please think")
 OTHER = ORIGINAL.replace("Reasoning effort is set to xhigh. Please think", "Take your time. Please think")
-FAILS = "{%- if messages|length > 1 %}{{ nothing.here }}{%- endif %}" + ORIGINAL
-SPINS = "{%- if messages|length > 1 %}{%- for a in range(99999) %}{%- for b in range(99999) %}{%- endfor %}{%- endfor %}{%- endif %}" + ORIGINAL
+FAILS = "{%- if messages[0].content == 'Why?' and messages|length > 1 %}{{ nothing.here }}{%- endif %}" + ORIGINAL
+SPINS = "{%- if messages[0].content == 'Why?' and messages|length > 1 %}{%- for a in range(99999) %}{%- for b in range(99999) %}{%- endfor %}{%- endfor %}{%- endif %}" + ORIGINAL
 TOOLS = [{"name": "f", "description": "d", "parameters": {"type": "object", "properties": {}}}]
 
 
@@ -52,8 +54,10 @@ class Base(unittest.TestCase):
 
     def service(self, **kw):
         svc, engine = service(**kw)
+        svc.chat_templates.studio.seconds = 1.0
         self.addCleanup(svc.chat_templates.replies.close)
         self.addCleanup(svc.chat_templates.studio.close)
+        self.addCleanup(lambda: [t.join() for t in threading.enumerate() if t.name == "chat-templates"])
         return svc, engine
 
     def save(self, svc, ident, source, rev=None, **more):
@@ -251,6 +255,78 @@ class InARequest(Base):
         prompt = svc.prepare(USER, TOOLS, {}, 64, mini=svc.mini_tools_on(None, TOOLS, {}))[0]
         self.assertLess(prompt.body.index("internal_"), prompt.body.index("# Your tools"))
         self.assertGreater(svc._own_end(prompt), prompt.body.index("# Your tools"))
+
+
+class Library(test_lora_aliases.Base):
+    """An alias's `defaults.chat_template` in the aliases' own list."""
+
+    def test_it_is_checked_when_it_is_chosen_and_the_row_says_what_went_wrong(self):
+        self.addCleanup(setattr, ct, "LIBRARY", ct.LIBRARY)
+        ct.LIBRARY = ct.Library(str(self.tmp / "x.chat-templates"))
+        svc, _ = service()
+        templates = self.lib.chat_templates = svc.chat_templates
+        self.addCleanup(templates.studio.close)
+        for ident, source in (("good", WORDED), ("bad", "{%- if %}")):
+            ct.LIBRARY.save(ident, {"source": source}, "qwen", "")
+        ct.LIBRARY.save("foreign", {"source": WORDED}, "gemma4", "")
+        for ident, said in (("bad", "does not pass"), ("foreign", "another family"), ("gone", "no template"), ("original", "left out it is the original"), (5, "the id of")):
+            with self.subTest(ident=ident):
+                got = self.lib.validate_alias({"name": "fam-new", "adapters": ["multi"], "defaults": {"chat_template": ident}})
+                self.assertFalse(got["ok"])
+                self.assertIn(said, " ".join(got["errors"]))
+        row = self.lib.update_alias("fam-multi", {"defaults": {"chat_template": "good"}})
+        self.assertEqual(row["defaults"], {"chat_template": "good"})
+
+        def listed():
+            return next(r for r in self.lib.aliases()["aliases"] if r["name"] == "fam-multi")
+        self.assertNotIn("chat_template_problem", listed())
+        ct.LIBRARY.delete("good")
+        self.assertIn("no template 'good'", listed()["chat_template_problem"])
+        self.lib.update_alias("fam-multi", {"display": "Still to be changed"})      # what is wrong already keeps nothing else from being saved
+        svc.lora_library = self.lib
+        self.assertEqual(ct.used_by(svc), {"good": ["fam-multi"]})
+
+
+class Warmed(Base):
+    def test_another_template_reads_the_fixed_part_again(self):
+        svc, _ = test_warm.service()
+        self.addCleanup(svc.chat_templates.replies.close)
+        self.addCleanup(svc.chat_templates.studio.close)
+        self.save(svc, "mine", WORDED)
+        w, aliases = warm.Warm(svc, None, lambda: False), {}
+        svc.variants = lambda: {"sailor": dataclasses.replace(test_warm.alias("sailor"), **aliases)}
+
+        def made():
+            return w.prepared(("sailor", None, False), [], None, False)
+        (first, before), (_, again) = made(), made()
+        self.assertEqual(before, again)
+        aliases["defaults"] = (("chat_template", "mine"),)
+        second, after = made()
+        self.assertNotEqual(before, after)
+        self.assertIn("Think long.", second.body)
+        self.assertNotIn("Think long.", first.body)
+        self.save(svc, "mine", OTHER, rev=1)
+        self.assertNotEqual(after, made()[1])
+
+
+class Folded(test_folds.Base):
+    """A long conversation folds beside its replies (serve/folds.py) with the template that the request had."""
+
+    def test_the_question_and_the_next_prompt_are_written_by_it(self):
+        self.addCleanup(setattr, ct, "LIBRARY", ct.LIBRARY)
+        ct.LIBRARY = ct.Library(str(self.tmp / "x.chat-templates"))
+        ct.LIBRARY.save("mine", {"source": WORDED}, "qwen", "")
+        self.addCleanup(self.svc.chat_templates.replies.close)
+        self.addCleanup(self.svc.chat_templates.studio.close)
+        messages = [test_folds.LEAD, *test_folds.talk(150_000)[:-1]]
+        self.assertEqual(self.ask(messages, chat_template="mine")[0], 200)
+        self.wait(lambda: self.states() == ["ready"])
+        warm_one = self.wait(lambda: [p for p, n in self.runs() if n == 1])[-1]
+        whole = [p for p, _ in self.runs() if "You are the application." in p]
+        self.assertTrue(whole and all("Think long." in p for p in [warm_one, *whole]))
+        self.assertEqual(self.ask([*messages, test_folds.A("ok, done."), test_folds.U("and now?")], chat_template="mine")[0], 200)
+        head = warm_one[:warm_one.rindex("<|im_start|>assistant")]
+        self.assertTrue(self.asked()[-1].startswith(head))
 
 
 class Limits(unittest.TestCase):

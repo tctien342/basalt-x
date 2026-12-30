@@ -183,18 +183,28 @@ class Library:
 
 
 def tools_place(dialect, template) -> str:
-    """What this template writes right before its first tool, when the tools begin the system turn and each begins a line: the server's own part of a prompt goes
-    before it (Dialect.own_part_before is that text of the original). "": there is no such place."""
+    """What this template writes right before the line of its first tool, when the tools begin the system turn and each ends its line: the server's own part of a prompt
+    goes before it (Dialect.own_part_before is that text of the original). "": there is no such place."""
     if not dialect.own_part_before:
         return ""
-    talk, tool, name = [{"role": "user", "content": "hi"}], "tool-that-is-looked-for", "tool-that-is-looked-for"
-    tools = [{"name": tool, "description": "", "parameters": {"type": "object", "properties": {}}}]
-    opens = dialect.system_turn.split("{}")[0]
-    bare, full = (template.render(talk, tools=tools, **dialect.template_kwargs(k)) for k in ({"enable_thinking": False}, {}))
-    begin = bare.rfind("\n", 0, bare.find(name)) + 1 if name in bare else 0
-    place = bare[len(opens):begin] if bare.startswith(opens) else ""
-    at = full.find(place) if len(place.strip()) >= 4 else -1
-    return place if at >= 0 and full.find(name) > at and full.rfind("\n", 0, full.find(name)) + 1 == at + len(place) else ""
+    talk, names = [{"role": "user", "content": "hi"}], ("first-tool-to-look-for", "other-tool-to-look-for")
+    tools = [{"name": n, "description": "", "parameters": {"type": "object", "properties": {}}} for n in names]
+    opens, off = dialect.system_turn.split("{}")[0], dialect.template_kwargs({"enable_thinking": False})
+    one, two, full = template.render(talk, tools=tools[:1], **off), template.render(talk, tools=tools, **off), template.render(talk, tools=tools[:1])
+    if not one.startswith(opens) or names[0] not in one:
+        return ""
+    at = one.find(names[0])
+    begin, end = one.rfind("\n", 0, at) + 1, one.find("\n", at) + 1
+    place = one[len(opens):begin]
+    if len(place.strip()) < 4 or not end or one[:end] != two[:end] or two.find(names[1]) < end:
+        return ""
+    return place if full.find(place) == full.find(names[0]) - (at - begin) - len(place) else ""
+
+
+def keeps_thinking(template, **settings) -> bool:
+    """Whether the thinking of an older reply stands in a prompt."""
+    return "old-thinking-to-look-for" in template.render([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b", "reasoning_content": "old-thinking-to-look-for"},
+                                                          {"role": "user", "content": "c"}], **settings)
 
 
 class Templates:
@@ -207,6 +217,7 @@ class Templates:
         self.renderers: dict[tuple, object] = {}                # the same key -> the renderer of a template in use
         self.faults: dict[str, tuple[str, str, float]] = {}     # id -> (sha, what went wrong at a request, until when it rests)
         self.said: set[tuple] = set()
+        self.looking: set[tuple] = set()                        # what `look_over` has in work
 
     # ---- the model ----
 
@@ -226,7 +237,7 @@ class Templates:
         out = copy.copy(self.svc.template)
         sha = sha_of(source)
         out.source, out.template = source, template_box.Remote(sha, source, box or self.studio, trace)
-        out.ident, out.sha, out.strict, out.own_before = ident, sha, strict, None
+        out.ident, out.sha, out.strict, out.own_before, out.keeps = ident, sha, strict, None, None
         return out
 
     def own_before(self, template) -> str:
@@ -239,6 +250,17 @@ class Templates:
             except ValueError:                              # what is wrong with it shows where it renders the prompt
                 template.own_before = ""
         return template.own_before
+
+    def keeps_thinking(self, template) -> bool:
+        """Whether it writes the thinking of older replies, in which the server's own calls stand (serve/private_calls.py)."""
+        if template is self.svc.template:
+            return True
+        if template.keeps is None:
+            try:
+                template.keeps = keeps_thinking(template)
+            except ValueError:
+                template.keeps = True
+        return template.keeps
 
     # ---- the checks ----
 
@@ -261,7 +283,11 @@ class Templates:
 
     def look_over(self, idents=None) -> threading.Thread | None:
         """Checks beside the requests what was not checked since the start: all templates or those named."""
-        todo = [t for t in (LIBRARY.all()[0] if LIBRARY is not None and self.supported() else ()) if (idents is None or t.id in idents) and self.fits(t) and self.status(t) == "unchecked"]
+        original = self.original_sha() if self.supported() else ""
+        with self.lock:
+            todo = [t for t in (LIBRARY.all()[0] if LIBRARY is not None and original else ()) if (idents is None or t.id in idents) and self.fits(t) and self.status(t) == "unchecked"
+                    and (original, t.sha) not in self.looking]
+            self.looking |= {(original, t.sha) for t in todo}
 
         def work():
             for t in todo:
@@ -269,6 +295,8 @@ class Templates:
                     self.look(t.source)
                 except Exception as exc:                    # noqa: BLE001 - it stays unchecked
                     print(f"[server] warning: chat template {t.id} is not checked: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+                finally:
+                    self.looking.discard((original, t.sha))
         if not todo:
             return None
         thread = threading.Thread(target=work, name="chat-templates", daemon=True)
@@ -312,10 +340,12 @@ class Templates:
         why = self._why_not(ident)
         if why is None:
             t = LIBRARY.get(ident)
+            if self.status(t) == "unchecked":               # as after a start: until it is known the owner's choice counts
+                self.look_over((ident,))
             fault = self.faults.get(ident)
             if fault and fault[0] == t.sha and time.monotonic() < fault[2]:
                 return None
-            key = (id(self.svc.template), t.sha)
+            key = (self.original_sha(), t.sha)
             with self.lock:
                 if (got := self.renderers.get(key)) is None or got.ident != ident:
                     got = self.renderers[key] = self.made(t.source, self.replies, ident=ident, strict=False)

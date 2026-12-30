@@ -1165,7 +1165,7 @@ class ServicePrompt:
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
-        kept, whole = self.system_tools.calls, self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False
+        kept, whole = self.system_tools.calls, self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False and self.chat_templates.keeps_thinking(self.chat_template())
 
         def restored(rows):
             rows = steering.restored(rows, kept, bool(batch), whole)
