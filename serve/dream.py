@@ -80,7 +80,7 @@ Op shapes (ids exactly as given, like "quizlm#4"):
 - {"op":"rename","category":"old-slug","to":"new-slug"}: move every note of a category to another slug (a new one, or an existing category: the two merge); the old slug stays as an alias.
 - {"op":"retag","from":"tests","to":"testing"}: rename a tag on every note (two synonymous tags become one).
 Categories: `global` is only for durable rules or preferences of the user that apply everywhere, and must stay small; `general` holds lessons, tips and facts that serve several projects; every other category is one project (a repository or product) with all that is specific to it, mistakes included. `mistakes`, `prefs` and `decisions` are not categories. Tags are 0-3 lowercase topic slugs, never a kind or the project's name; a tag u-NAME says which user a note is about: leave it, and never merge notes with different ones.
-Rules: never invent facts; never drop a unique fact; prefer fewer and clearer notes; titles at most 8 words; kinds are pref, fact, decision, mistake."""
+Rules: never invent facts; never drop a unique fact; prefer fewer and clearer notes; titles at most 8 words; kinds are pref, fact, decision, mistake. A note with "fixed": true was decided on by the user: never name it in an op; another note that only repeats it may be deleted as a duplicate."""
 
 GOALS = {
     "category": ("Goal: tidy the category `{cat}`. Merge duplicates, shorten or retitle untidy notes, delete stale, duplicate or "
@@ -118,7 +118,7 @@ def number(ident) -> str:
 
 def view(note: dict) -> dict:
     return {**{k: note[k] for k in ("id", "title", "kind", "text", "hits", "updated")},
-            **({"tags": note["tags"]} if note["tags"] else {})}
+            **({"tags": note["tags"]} if note["tags"] else {}), **({"fixed": True} if note.get("fixed") else {})}
 
 
 def untagged(note: dict) -> dict:

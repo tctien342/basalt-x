@@ -525,7 +525,7 @@ class Ops(unittest.TestCase):
         self.assertEqual([d["id"] for d in s.dump()], ["ops#1", "ops#2", "dev#3", "dev#4"])
         self.assertEqual([d["note"] for d in s.dump("dev")], [3, 4])
         d = s.dump("ops")[0]
-        self.assertEqual((set(d), d["hits"], d["kind"], d["text"]), ({"id", "note", "category", "title", "kind", "text", "hits", "updated", "tags"},
+        self.assertEqual((set(d), d["hits"], d["kind"], d["text"]), ({"id", "note", "category", "title", "kind", "text", "hits", "updated", "tags", "fixed"},
                                                                     0, "fact", FACTS[0]))
         s.apply([{"op": "delete", "id": "dev#3", "why": "x"}], batch="b")
         self.assertEqual([d["note"] for d in s.dump()], [1, 2, 4])

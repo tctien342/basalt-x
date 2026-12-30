@@ -114,6 +114,36 @@ def quiet(fn, *args, **kw):
     return res, out.getvalue()
 
 
+class Decided(unittest.TestCase):
+    def test_a_preference_the_owner_answered_is_left_as_it_is(self):
+        for follow in (True, False):
+            s = seeded(item("global", "Answer in short sentences", kind="pref"), item("global", "Prefer tabs in Makefiles", kind="pref"),
+                       item("global", "Makefile recipes want tabulators", kind="pref"), item("a", "alpha one"))
+            s.decide("global#1", follow, notes.ui_batch())
+            said = "follow" if follow else "data"
+
+            def reply(goal, messages):
+                if "tidy the category `global`" not in goal:
+                    return {"ops": []}
+                return {"ops": [{"op": "edit", "id": "global#1", "text": "Short sentences"},
+                                {"op": "move", "id": "global#1", "category": "general"},
+                                {"op": "delete", "id": "global#1", "why": "duplicate"},
+                                {"op": "merge", "ids": ["global#1", "global#2"], "category": "global", "title": "x", "text": "both", "kind": "pref"},
+                                {"op": "edit", "id": "global#2", "text": "Tabs in Makefiles"},
+                                {"op": "delete", "id": "global#3", "why": "duplicate"}]}
+            ask = Fake(reply)
+            res, _ = quiet(make(s, ask).run)
+            self.assertEqual((res["applied"], sum(res["refused"].values())), ({"edit": 1, "delete": 1}, 4))
+            self.assertEqual([(n["text"], n["fixed"]) for n in s.dump("global")],
+                             [("Answer in short sentences", True), ("Tabs in Makefiles", False)])
+            self.assertEqual({n["id"]: n["preference"] for n in s.listing("global")["notes"]}, {"global#1": said, "global#2": "ask"})
+            shown = next(m[1]["content"] for m in ask.calls if "tidy the category `global`" in m[1]["content"])
+            self.assertEqual(shown.count('"fixed": true'), 1)
+            edit = {"op": "edit", "id": "global#1", "text": "Short sentences, please"}
+            self.assertEqual(s.apply([edit], source="ui", batch=notes.ui_batch())[0]["status"], "edited")     # the owner still can
+            self.assertEqual(s.listing("global")["notes"][0]["preference"], "ask")
+
+
 class Schedule(unittest.TestCase):
     def test_night_in_window_and_across_midnight(self):
         s = seeded()

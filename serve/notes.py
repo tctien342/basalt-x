@@ -943,7 +943,10 @@ class Notes:
     def _op(self, db, op, c, vec, model, source, batch, touched, since=None) -> dict:
         if not isinstance(op, dict):
             raise _Refuse("an op is an object")
-        self._unchanged(db, [op.get("id"), *(op["ids"] if isinstance(op.get("ids"), list) else [])], since, batch)
+        named = [op.get("id"), *(op["ids"] if isinstance(op.get("ids"), list) else [])]
+        self._unchanged(db, named, since, batch)
+        if source == "dream":
+            self._undecided(db, named)
         kind = op.get("op")
         if kind == "add":
             if isinstance(c, str):
@@ -968,6 +971,13 @@ class Notes:
         if kind == "project":
             return self._project(db, op, source, batch)
         raise _Refuse("op must be add, edit, move, merge, delete, describe, rename, retag, assign or project")
+
+    def _undecided(self, db, idents) -> None:
+        """Refuses a preference the owner said yes or no to: the answer holds for its exact text, so a reworded one would be asked again."""
+        for note in filter(None, map(parse_id, idents)):
+            row = db.execute("SELECT category, kind, text, verdict FROM notes WHERE id = ? AND deleted IS NULL", (note,)).fetchone()
+            if row and self._verdict(*row) in ("follow", "data"):
+                raise _Refuse(f"the owner decided on note {note}: only they change it")
 
     def _target(self, db, op) -> int:
         note = parse_id(op.get("id"))
@@ -1578,13 +1588,14 @@ class Notes:
 
     def dump(self, category: str | None = None) -> list[dict]:
         """The live notes (of one category) for the dream prompt."""
-        sql = "SELECT id, category, title, kind, text, hits, updated, tags FROM notes WHERE deleted IS NULL"
+        sql = "SELECT id, category, title, kind, text, hits, updated, tags, verdict FROM notes WHERE deleted IS NULL"
         args = ()
         with closing(self._db()) as db:
             if category is not None:
                 sql, args = sql + " AND category = ?", (self._resolve(db, slug(category)),)
             return [{"id": display_id(c, i), "note": i, "category": c, "title": t, "kind": k, "text": x, "hits": h,
-                     "updated": _day(u), "tags": g.split()} for i, c, t, k, x, h, u, g in db.execute(sql + " ORDER BY id", args)]
+                     "updated": _day(u), "tags": g.split(), "fixed": self._verdict(c, k, x, v) in ("follow", "data")}
+                    for i, c, t, k, x, h, u, g, v in db.execute(sql + " ORDER BY id", args)]
 
     def _bm25(self, db, words, where="", args=()) -> dict:
         sql = ("SELECT notes_fts.rowid, bm25(notes_fts) FROM notes_fts JOIN notes ON notes.id = notes_fts.rowid "
