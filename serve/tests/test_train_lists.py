@@ -12,6 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from serve import expert_modes
+from serve.config import train_settings
 from serve.engine.mock import MockEngine
 from serve.helper import HERE
 from serve.tests import test_train as J
@@ -163,6 +164,23 @@ class Lists(J.Base):
         self.center.act(ident, "start")
         J.until(lambda: len(self.get(ident)["versions"]) == 2 and self.get(ident)["state"] == "done", "v2")
         self.center.act(ident, "delete")
+
+    def test_the_program_of_each_kind_of_job(self):
+        ident = self.job()
+        lora = self.request("POST", "/v1/train/jobs", {"name": "A style", "about": "write", "data": {"source": "upload"}})[1]["id"]
+        self.center.cfg = train_settings(json.dumps({"path": self.center.cfg["path"]}))         # as a server without "module" has it
+        programs = [self.center._command(self.center.store.folder(i))[0][2] for i in (ident, lora)]
+        self.assertEqual(programs, ["train.prune", "train.run"])
+
+    def test_a_new_run_starts_without_the_old_sums(self):
+        self.now[0] = "23:30"
+        ident = self.job()
+        self.wait_state(ident, "ready")
+        sums = self.center.store.folder(ident) / "sums.npz"         # of a run that was stopped; the trainer refuses it when the data or the size changed
+        sums.write_bytes(b"old")
+        self.center.act(ident, "queue")
+        self.wait_state(ident, "done")
+        self.assertFalse(sums.exists())
 
     def test_no_count_inside_the_limits(self):
         self.fake["fits"] = []

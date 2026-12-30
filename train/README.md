@@ -94,7 +94,7 @@ are. Same job folder, control words, exit codes, stall guard and `vram_reserve_m
   `experts.json`, and the job is `done` all the same.
 - A micro-batch is `PIECES` times `batch_tokens`, as for a pack. The working room is rehearsed forward only.
 - `sums.npz` in the job folder is written after every micro-batch: a pause, a crash or a run out of card memory loses at most the running one.
-  It is refused when the texts, the counts or the model changed.
+  It is refused when the texts, the counts or the model changed; the server takes it away before a new run.
 - `state.json`: `progress` {`done`, `all`} in tokens the model reads in the whole job (the check reads a text once for every list and once without), `eta_s`.
 - Sizes, measured on 2026-12-26 with the guards and 384 experts: a list from 32K tokens a set is as good as one from 64K (KL differs by less than its
   error on four of five sets, by 0.005 on tools). A check of 10 to 15 rows a set is too small: knowledge had KL 0.138 on the first 1,600 tokens and 0.084 on 4,100.

@@ -215,12 +215,13 @@ def dream_config(value: dict) -> dict:
 
 
 TRAIN_KEYS = {"path": "/root/Strata/basalt-state/train", "python": "/root/Strata/train-venv/bin/python", "code": "",
-              "module": "train.run"}
+              "module": ""}
 
 
 def train_settings(text: str) -> dict:
     """--train: the LoRA training jobs' settings (serve/train) as a JSON object of strings, defaults filled in. `code`:
-    the folder that holds the trainer package `train/` ("" = this server's own tree)."""
+    the folder that holds the trainer package `train/` ("" = this server's own tree). `module`: the program of every job ("" = the one for the
+    job's kind: train.prune for an expert list, else train.run)."""
     try:
         value = json.loads(text)
     except ValueError as e:
@@ -228,8 +229,8 @@ def train_settings(text: str) -> dict:
     if not isinstance(value, dict) or set(value) - set(TRAIN_KEYS) or not all(isinstance(v, str) for v in value.values()):
         raise argparse.ArgumentTypeError(f"an object of strings with the keys {', '.join(TRAIN_KEYS)}")
     out = {**TRAIN_KEYS, **value}
-    if not out["path"] or not out["python"] or not out["module"]:
-        raise argparse.ArgumentTypeError('"path", "python" and "module" are not empty')
+    if not out["path"] or not out["python"]:
+        raise argparse.ArgumentTypeError('"path" and "python" are not empty')
     return out
 
 
