@@ -1,6 +1,6 @@
 // Files that go with a question. They are kept in the conversation itself as data: addresses, and the engine's server reads them (serve/api/documents.py: PDF, Word,
 // Excel, PowerPoint, text; pictures by the model). Pictures are made smaller here first: the model does not see more, and the conversation is saved whole each time.
-export interface Attachment { name: string; type: string; /** Bytes. */ size: number; /** data: address; "" when it is not kept any more. */ url: string }
+export interface Attachment { name: string; type: string; /** Bytes. */ size: number; /** data: address; "" when it is not kept any more. */ url: string; /** It is on its way: the chat was opened just now. */ later?: true }
 
 export const FILES_MAX = 20
 const DOC_MAX = 12 << 20, TEXT_MAX = 3 << 20, SIDE = 2048, PLAIN = 1_200_000

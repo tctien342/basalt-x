@@ -209,6 +209,8 @@ export const url = {
   chats: {
     list: () => "/v1/chats",
     one: (id: string) => `/v1/chats/${encodeURIComponent(id)}`,
+    /** Its end only, to show it at once. */
+    last: (id: string) => `/v1/chats/${encodeURIComponent(id)}/last`,
     remove: (id: string) => `/v1/chats/${encodeURIComponent(id)}/delete`,
   },
 

@@ -63,10 +63,12 @@ export function Files({ files, reading = 0, onRemove, className }: { files: Atta
               <button type="button" aria-label={`Open ${a.name}`} title={a.name} onClick={() => show(a)} className="overflow-hidden rounded-md border border-line-strong transition-colors hover:border-fg-3">
                 <Picture url={a.url} className={small ? "size-14 object-cover" : "max-h-56 max-w-full object-contain not-[[src]]:size-40"} />
               </button>
+            ) : isPicture(a) && a.later ? (
+              <div role="img" aria-label={`${a.name}, loading`} className="size-40 rounded-md border border-line-strong bg-raised" />
             ) : (
               <button type="button" disabled={!a.url} aria-label={`${isText(a) ? "Open" : "Download"} ${a.name}`} onClick={() => show(a)}
                 className={cn("flex min-w-0 items-center gap-2.5 rounded-md border border-line-strong bg-surface px-3 text-left transition-colors hover:border-fg-3 disabled:opacity-60 [&>svg]:size-5 [&>svg]:shrink-0 [&>svg]:text-fg-3", small ? "h-14 max-w-60 pr-8" : "min-h-12 max-w-72 py-1.5")}>
-                {icon(a)}<span className="min-w-0"><span className="block truncate text-sm font-medium" title={a.name}>{a.name}</span><span className="num block text-xs text-fg-3">{a.url ? sizeWords(a.size) : "Not kept"}</span></span>
+                {icon(a)}<span className="min-w-0"><span className="block truncate text-sm font-medium" title={a.name}>{a.name}</span><span className="num block text-xs text-fg-3">{a.url || a.later ? sizeWords(a.size) : "Not kept"}</span></span>
               </button>
             )}
             {onRemove ? <IconButton label={`Remove ${a.name}`} size="sm" className="absolute -top-2 -right-2 size-6! rounded-full border border-line-strong bg-surface [&_svg]:size-3.5" onClick={() => onRemove(i)}><IconX /></IconButton> : null}

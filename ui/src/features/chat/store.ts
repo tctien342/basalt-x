@@ -68,6 +68,8 @@ export interface Card { id: string; change: Change; doubt: string }
 
 export interface State {
   messages: Message[]
+  /** A chat that was opened just now: only its end is here, and so many messages before it are still to come. Until `fill` nothing is asked, changed or saved. Null: all is here. */
+  before: number | null
   live: Live | null
   /** Of the reply on its way, or of the last one; it is not kept with the conversation. */
   way: Way | null
@@ -141,16 +143,18 @@ export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
 }
 
 /** Where a conversation lives: `start` what it begins with, `save` where it is kept, `status` who shows what it does. Without them it is the browser's one. */
-export interface Seat { start: Kept; save(kept: Kept): void; status: { set(patch: Partial<Status>): void } }
+export interface Seat { start: Kept; /** `start` has only the end of the messages: so many come before them. */ before?: number | null; save(kept: Kept): void; status: { set(patch: Partial<Status>): void } }
 
-export function createChat({ start = kept(), save: keep = setChat, status = chatStatus }: Partial<Seat> = {}) {
-  let state: State = { ...start, live: null, way: null, busy: false, cards: [], questions: null, notice: null, models: [], files: [], reading: 0 }
+export function createChat({ start = kept(), before = null, save: keep = setChat, status = chatStatus }: Partial<Seat> = {}) {
+  let state: State = { ...start, before, live: null, way: null, busy: false, cards: [], questions: null, notice: null, models: [], files: [], reading: 0 }
   let ctl: AbortController | null = null
   let answer: ((yes: ReadonlySet<string>) => void) | null = null, replied: ((answers: Answer[] | null) => void) | null = null
   let cards: Promise<unknown> = Promise.resolve()
   const passed = new Map<string, Permit>()     // calls that changed something without a card
   let listed = false, web: ReturnType<typeof webTools> = []
   const subscribers = new Set<() => void>()
+  let filled = () => {}
+  const whole = before === null ? Promise.resolve() : new Promise<void>((r) => { filled = r })
 
   const set = (patch: Partial<State>) => {
     state = { ...state, ...patch }
@@ -467,6 +471,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     if (list.length > take.length) toast(`One question takes ${FILES_MAX} files`, { tone: "err" })
     if (!take.length) return
     set({ reading: state.reading + take.length })
+    if (state.before !== null) await whole       // the files of the chat count too
     for (const file of take) {
       try {
         const a = await readFile(file), held = [...state.files, ...state.messages.flatMap((m) => m.files ?? [])].reduce((n, x) => n + x.url.length, 0)
@@ -479,6 +484,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
 
   /** `files`: those of the next question unless given. */
   async function send(text: string, files = state.files) {
+    if (state.before !== null) await whole
     if (state.busy || state.reading || (!text.trim() && !files.length)) return
     const open = state.work ? openNote() : "", skills = state.work ? openSkill(state.messages) : []
     if (files === state.files) set({ files: [] })
@@ -492,6 +498,10 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     /** Text typed but not sent, kept while the user moves between pages. */
     draft: "",
     send,
+    /** Kept once all of the chat is here. */
+    whole,
+    /** The rest of a chat that was opened with its end only. */
+    fill(k: Partial<Kept>) { set({ ...k, before: null }); filled() },
     attach,
     detach(i: number) { set({ files: state.files.filter((_, k) => k !== i) }) },
     stop,
@@ -501,13 +511,13 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     /** Ask the last question again. */
     async retry() {
       const at = lastUser(state.messages)
-      if (state.busy || at < 0) return
+      if (state.busy || state.before !== null || at < 0) return
       set({ messages: state.messages.slice(0, at + 1) })
       await run()
     },
     /** Go on after a failure: finished tool calls are not run again. */
     async resume() {
-      if (state.busy) return
+      if (state.busy || state.before !== null) return
       let messages = state.messages
       while (messages.at(-1)?.meta?.partial) messages = messages.slice(0, -1)
       if (!messages.length) return
@@ -517,7 +527,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     async editLast(text: string) {
       const at = lastUser(state.messages)
       const files = state.messages[at]?.files ?? []
-      if (state.busy || state.reading || at < 0 || (!text.trim() && !files.length)) return
+      if (state.busy || state.before !== null || state.reading || at < 0 || (!text.trim() && !files.length)) return
       set({ messages: state.messages.slice(0, at) })
       await send(text, files)
     },
@@ -537,6 +547,7 @@ export function createChat({ start = kept(), save: keep = setChat, status = chat
     setTemp(temp: number) { set({ temp: Number.isFinite(temp) ? Math.min(2, Math.max(0, temp)) : DEFAULT_TEMP }); save() },
     /** Takes back the change of one tool result: a note write, adapter or engine settings, or a setting with an inverse. Throws what went wrong. */
     async undo(message: Message) {
+      if (state.before !== null) await whole
       const result = parse(message.content), batch = result.batch
       const call = state.messages.flatMap((m) => m.tool_calls ?? []).findLast((c) => c.id === message.tool_call_id)
       const old = call?.function.name === "set_lora" && isObj(result.old) ? result.old : undefined

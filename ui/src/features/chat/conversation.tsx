@@ -63,7 +63,7 @@ export function Conversation({ compact = false }: { compact?: boolean }) {
     <div className="relative min-h-0 flex-1">
       <div ref={scroller} tabIndex={-1} onScroll={onScroll} onClickCapture={hold} data-busy={busy || undefined} className={cn("chat-scroll h-full overflow-y-auto outline-none", compact ? "px-3.5" : "-mx-4 px-4")}>
         <div ref={content} className={cn("mx-auto flex w-full max-w-184 flex-col gap-1.5 py-5", compact ? "text-base" : "text-lg", empty && "min-h-full justify-center")}>
-          {empty ? <Start compact={compact} /> : <><Rows /><Approval /><Questions /><Ending /></>}
+          {empty ? <Start compact={compact} /> : <><Rows atEnd={!away} /><Approval /><Questions /><Ending /></>}
         </div>
       </div>
       {away ? <Button size="sm" className="arrive absolute inset-x-0 bottom-2 mx-auto w-fit shadow-float" onClick={() => { jump(); scroller.current?.focus({ preventScroll: true }) }}><IconArrowDown />Latest</Button> : null}
@@ -126,21 +126,25 @@ function Start({ compact }: { compact: boolean }) {
   )
 }
 
-/** So many of the newest messages are drawn, in steps of a half: a chat of an alias with context size Infinity can hold thousands. */
-const DRAWN = 200
+/** So many messages are drawn when a chat opens, and so many more each time the reader comes near the first one. A chat of an alias with context size Infinity can hold thousands. */
+const DRAWN = 30
+/** Heights of the window. Nearer than `NEAR` to the first message more are drawn; at the end of the chat, what is drawn beyond `FAR` is let go. */
+const NEAR = 1, FAR = 6
 
-/** The finished messages, and at the end the row that is still on its way. */
-function Rows() {
-  const messages = useChat((s) => s.messages), busy = useChat((s) => s.busy)
+/** The finished messages, and at the end the row that is still on its way. A message's place counts from the start of the chat, also while that is not here yet (`before`). */
+function Rows({ atEnd }: { atEnd: boolean }) {
+  const messages = useChat((s) => s.messages), missing = useChat((s) => s.before), before = missing ?? 0, busy = useChat((s) => s.busy || s.before !== null)
   // which kind of row is on its way; what is in it, that row asks for itself
   const live = useChat((s) => (!s.live || s.cards.length || s.questions ? "" : s.live.tool ? "tool" : "reply"))
   const [confirm, setConfirm] = useState<{ run(): void } | null>(null)
-  const [more, setMore] = useState(0)
-  const from = Math.max(0, Math.floor((messages.length - DRAWN - more) / (DRAWN / 2)) * (DRAWN / 2))
-  const [first] = useState(messages.length)   // what was there when the page opened does not come in again
-  const at = lastUser(messages), answer = messages.findLastIndex((m, i) => i > at && m.role === "assistant" && !!m.content && !m.tool_calls)
+  const end = before + messages.length, [start, setStart] = useState(Math.max(before, end - DRAWN)), top = useRef<HTMLDivElement>(null)
+  // an edit or another version of the chat can make it shorter than where the drawing began
+  const from = Math.max(before, Math.min(start, end - DRAWN))
+  const [first] = useState(end)   // what was there when the page opened does not come in again
+  const asked = lastUser(messages), at = before + asked, answer = before + messages.findLastIndex((m, i) => i > asked && m.role === "assistant" && !!m.content && !m.tool_calls)
   const calls = new Map<string, ToolCall>()
-  const rows = messages.map((m, i) => {
+  const rows = messages.map((m, at) => {
+    const i = before + at
     for (const c of m.tool_calls ?? []) calls.set(c.id, c)
     const call = m.role === "tool" ? calls.get(m.tool_call_id ?? "") : undefined
     return { m, i, call }
@@ -148,21 +152,33 @@ function Rows() {
   const changed = rows.some(({ m, i, call }) => i > at && !!call && !m.meta?.skills && changedSomething(call.function.name, m.content))
   // asking again after a change could make the change twice
   const again = (go: () => void) => (changed ? setConfirm({ run: go }) : go())
-  // what the reader looks at stays where it is
-  const earlier = (e: { currentTarget: Element }) => {
-    const box = e.currentTarget.closest(".chat-scroll")!, below = box.scrollHeight - box.scrollTop
-    flushSync(() => setMore((n) => n + DRAWN))
-    box.scrollTop = box.scrollHeight - below
-  }
+  useEffect(() => {
+    if (!atEnd) return
+    const box = top.current!.closest(".chat-scroll")!, t = requestAnimationFrame(() => { if (box.scrollTop > FAR * box.clientHeight) setStart(end - DRAWN) })
+    return () => cancelAnimationFrame(t)
+  }, [atEnd, end])
+  // asked anew after every portion: a few low rows may not be enough
+  useEffect(() => {
+    if (from <= before) return
+    const box = top.current!.closest(".chat-scroll")!
+    const seen = new IntersectionObserver(([e]) => {
+      if (!e.isIntersecting) return
+      const below = box.scrollHeight - box.scrollTop
+      flushSync(() => setStart(Math.max(before, from - DRAWN)))
+      box.scrollTop = box.scrollHeight - below       // what the reader looks at stays where it is
+    }, { root: box, rootMargin: `${NEAR * 100}% 0px 0px` })
+    seen.observe(top.current!)
+    return () => seen.disconnect()
+  }, [from, before])
   return (
     <>
-      {from ? <Button size="sm" className="mx-auto mb-2" onClick={earlier}>Show earlier messages<span className="num text-fg-3">{int(from)}</span></Button> : null}
+      <div ref={top}>{missing && from === before ? <p className="py-1.5 text-center text-sm text-fg-3">Loading earlier messages…</p> : null}</div>
       {[
-        ...rows.slice(from).map(({ m, i, call }) =>
+        ...rows.slice(from - before).map(({ m, i, call }) =>
           m.role === "user" ? <Question key={i} text={m.content} files={m.files} fresh={i >= first} again={i === at && !busy ? again : undefined} />
           : m.role === "tool" ? (m.meta?.skills ? <LoadedRow key={i} skills={m.meta.skills} /> : call ? <ToolRow key={i} message={m} call={call} fresh={i >= first} /> : null)
           : <Reply key={i} message={m} last={i === answer && !busy} again={i === answer && !busy ? again : undefined} />),
-        live === "tool" ? <ToolRow key={messages.length} fresh /> : live ? <Reply key={messages.length} last={false} /> : null,
+        live === "tool" ? <ToolRow key={end} fresh /> : live ? <Reply key={end} last={false} /> : null,
       ]}
       <Confirm open={!!confirm} onOpenChange={(o) => { if (!o) setConfirm(null) }} title="Ask again?" danger={false} action="Ask again"
         description="This answer made changes. They stay in place, and asking again may make them a second time." onConfirm={() => { confirm?.run() }} />

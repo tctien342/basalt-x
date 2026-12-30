@@ -1,7 +1,10 @@
 // Several conversations side by side, kept by the server.
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { renderHook } from "@testing-library/react"
+import { createElement } from "react"
+import { cleanup, fireEvent, render, renderHook } from "@testing-library/react"
 
+import { Toaster } from "@/components/ui/toast"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { useOpenPage } from "@/features/script/open"
 import { chatStatus, orbState } from "../status"
 import { createThreads, titleOf } from "../threads"
@@ -10,13 +13,16 @@ const real = globalThis.fetch
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status })
 type Doc = { rev: number; title: string; settings: any; messages: any[]; updated: number }
 let kept: Map<string, Doc>, on: boolean, down: boolean, clock: number
+/** A server from before the end of a chat came first. Its whole chats wait for `held`. What was sent to be saved. */
+let old: boolean, held: Promise<unknown> | null, saves: any[]
+const LAST = 4
 /** Streams that wait: `say` ends the oldest with a text. */
 let waiting: { ask: string; say(t: string): void }[]
 const until = async (f: () => unknown, ms = 1500) => { for (let i = 0; i < ms / 5 && !f(); i++) await new Promise((r) => setTimeout(r, 5)); expect(!!f()).toBe(true) }
 const line = (o: object) => new TextEncoder().encode(`data: ${JSON.stringify(o)}\n\n`)
 
 beforeEach(() => {
-  kept = new Map(); on = true; down = false; clock = 100; waiting = []
+  kept = new Map(); on = true; down = false; clock = 100; waiting = []; old = false; held = null; saves = []
   localStorage.clear()
   chatStatus.set({ working: false, approval: false, failed: false, done: false })
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
@@ -29,14 +35,22 @@ beforeEach(() => {
       } }))
     }
     if (url === "/v1/chats") return down ? json({}, 502) : json({ available: on, chats: [...kept].map(([id, d]) => ({ id, title: d.title, rev: d.rev, updated: d.updated, messages: d.messages.length })) })
-    const m = /^\/v1\/chats\/([^/]+)(\/delete)?$/.exec(url)
+    const m = (old ? /^\/v1\/chats\/([^/]+)(\/delete)?$/ : /^\/v1\/chats\/([^/]+)(\/delete|\/last)?$/).exec(url)
     if (!m) return url === "/v1/models" ? json({ data: [] }) : json({}, 404)
     if (down) return json({}, 502)
     const d = kept.get(m[1])
+    if (m[2] === "/last") {
+      if (!d) return json({}, 404)
+      const before = Math.max(0, d.messages.length - LAST)
+      return json({ id: m[1], ...d, before, messages: d.messages.slice(before).map((x) => (x.files ? { ...x, files: x.files.map((f: any) => (f.url.length > 50 ? { ...f, url: "", later: true } : f)) } : x)) })
+    }
     if (m[2]) return kept.delete(m[1]) ? json({}) : json({}, 404)
-    if (!body) return d ? json({ id: m[1], ...d }) : json({}, 404)
+    if (!body) { await held; return down ? json({}, 502) : kept.has(m[1]) ? json({ id: m[1], ...kept.get(m[1]) }) : json({}, 404) }
+    saves.push(body)
+    if (old && "keep" in body) return json({ errors: { body: "rev, title, settings, messages" } }, 400)
     if ((d?.rev ?? 0) !== body.rev) return json({ error: { message: "changed" }, rev: d?.rev ?? 0 }, 409)
-    kept.set(m[1], { ...body, rev: body.rev + 1, updated: clock++ })
+    const { keep = 0, ...doc } = body
+    kept.set(m[1], { ...doc, messages: [...(keep ? d!.messages.slice(0, keep) : []), ...doc.messages], rev: body.rev + 1, updated: clock++ })
     return json({ id: m[1], rev: body.rev + 1, updated: clock })
   }) as typeof fetch
 })
@@ -177,4 +191,117 @@ test("the chat that an address names opens first, also when another was open las
   expect(t.get().current).toBe("c-one")
   await t.go("c-gone")
   expect(t.get().current).toBe("c-one")
+})
+
+const ID = "c-00000001", long = (n: number, more: object = {}) => ({ rev: 7, title: "long", settings: { effort: "low" }, messages: Array.from({ length: n }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `m${i}`, ...(i === n - 2 ? more : {}) })), updated: 5 })
+/** Opened with its end; `come` lets the rest arrive. */
+async function opened(doc: Doc) {
+  kept.set(ID, doc)
+  let come = () => {}
+  held = new Promise<void>((r) => { come = r })
+  const t = createThreads()
+  await t.load()
+  await t.open(ID)
+  return { t, come: async () => { come(); await t.chat().whole } }
+}
+
+test("the end of a long chat first; the rest comes behind it, and what is shown stays the same", async () => {
+  const url = `data:image/png;base64,${"A".repeat(100)}`, { t, come } = await opened(long(10, { files: [{ name: "a.png", type: "image/png", size: 75, url }] }))
+  const shown = t.chat().get().messages
+  expect([words(t), t.chat().get().before, shown[2].files, t.get().rows[0].title]).toEqual([["m6", "m7", "m8", "m9"], 6, [{ name: "a.png", type: "image/png", size: 75, url: "", later: true }], "long"])
+  await come()
+  const all = t.chat().get()
+  expect([words(t), all.before, all.messages[8].files![0].url === url]).toEqual([kept.get(ID)!.messages.map((m) => m.content), null, true])
+  expect(all.messages.slice(6).every((m, i) => m === shown[i])).toBe(true)
+})
+
+test("while a part is missing nothing is asked, changed or saved; then the question goes out with all before it", async () => {
+  const { t, come } = await opened(long(10)), asked: any[] = [], to = globalThis.fetch
+  globalThis.fetch = ((url: string, init: RequestInit) => { if (url === "/v1/chat/completions") asked.push(JSON.parse(init.body as string)); return to(url, init) }) as typeof fetch
+  void t.chat().retry()
+  void t.chat().editLast("other")
+  t.chat().setEffort("high")
+  const turn = t.chat().send("new")
+  await new Promise((r) => setTimeout(r, 500))
+  expect([asked.length, saves.length, words(t).length, JSON.parse(localStorage.getItem("basalt.chat.v1")!).messages]).toEqual([0, 0, 4, []])
+  await come()
+  await until(() => waiting.length)
+  waiting[0].say("ok")
+  await turn
+  await until(() => kept.get(ID)!.messages.length === 12)
+  expect(asked[0].messages.slice(1).map((m: any) => m.content)).toEqual([...long(10).messages.map((m) => m.content), "new"])
+  expect([kept.get(ID)!.settings.effort, words(t)]).toEqual(["high", kept.get(ID)!.messages.map((m) => m.content)])
+})
+
+test("only what changed is sent, also after an edit", async () => {
+  const { t, come } = await opened(long(10))
+  await come()
+  const turn = t.chat().send("new")
+  await until(() => waiting.length)
+  waiting[0].say("ok")
+  await turn
+  await until(() => kept.get(ID)!.messages.length === 12)
+  expect(saves.reduce((n, s) => n + s.messages.length, 0) <= 3 && saves.every((s) => s.keep >= 10)).toBe(true)
+  const edit = t.chat().editLast("edited")
+  await until(() => waiting.length === 2)
+  waiting[1].say("yes")
+  await edit
+  await until(() => kept.get(ID)!.messages.at(-1).content === "yes")
+  expect([saves.at(-1).keep >= 10, kept.get(ID)!.messages.map((m) => m.content)]).toEqual([true, words(t)])
+  expect(words(t).slice(9)).toEqual(["m9", "edited", "yes"])
+})
+
+test("an older server gets the whole chat, and gives it whole", async () => {
+  old = true
+  kept.set(ID, long(10))
+  const t = createThreads()
+  await t.load()
+  await t.open(ID)
+  expect([words(t).length, t.chat().get().before]).toEqual([10, null])
+  const turn = t.chat().send("new")
+  await until(() => waiting.length)
+  waiting[0].say("ok")
+  await turn
+  await until(() => kept.get(ID)!.messages.length === 12)
+  expect([saves.filter((s) => "keep" in s).length, t.get().unsaved]).toEqual([1, false])
+})
+
+test("another page saved it while the rest was on its way: the newer one is taken, whole", async () => {
+  const { t, come } = await opened(long(10))
+  kept.set(ID, { ...long(10), rev: 8, messages: [...long(9).messages, { role: "assistant", content: "theirs" }] })
+  await come()
+  expect([words(t).length, words(t).at(-1)]).toEqual([10, "theirs"])
+  const turn = t.chat().send("mine")
+  await until(() => waiting.length)
+  waiting[0].say("ok")
+  await turn
+  await until(() => kept.get(ID)!.messages.length === 12)
+  expect(kept.size).toBe(1)
+})
+
+test("saved elsewhere after it was all here: the copy of this page is whole", async () => {
+  const { t, come } = await opened(long(10))
+  await come()
+  kept.set(ID, { ...long(10), rev: 8 })
+  const turn = t.chat().send("mine")
+  await until(() => waiting.length)
+  waiting[0].say("ok")
+  await turn
+  await until(() => [...kept.values()].some((d) => d.messages.length === 12))
+  expect([kept.size, kept.get(ID)!.messages.length, kept.get(t.get().current)!.messages[0].content]).toEqual([2, 10, "m0"])
+})
+
+test("a page closed while the rest is on its way leaves the chat as it was; deleted then, Undo brings all of it", async () => {
+  const { t, come } = await opened(long(10))
+  t.chat().setTemp(1)
+  const again = createThreads()                     // the page anew
+  await again.load()
+  expect([again.get().current, saves.length, kept.get(ID)!.messages.length]).toEqual([ID, 0, 10])
+  void come()
+  await t.remove(ID)
+  expect(kept.size).toBe(0)
+  const { getAllByText } = render(createElement(TooltipProvider, null, createElement(Toaster)))
+  fireEvent.click(getAllByText("Undo").at(-1)!)
+  cleanup()
+  await until(() => kept.get(ID)?.messages.length === 10)
 })

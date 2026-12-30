@@ -20,6 +20,8 @@ export function Composer({ bare = false }: { bare?: boolean }) {
   const [text, setText] = useState(chat().draft), busy = useChat((s) => s.busy)
   const work = useChat((s) => s.work), files = useChat((s) => s.files), reading = useChat((s) => s.reading), empty = !text.trim() && !files.length
   const box = useRef<HTMLTextAreaElement>(null)
+  // a question that was sent before all of the chat is here waits in the field
+  const part = useChat((s) => s.before !== null), [due, setDue] = useState(false)
   // as high as its text, up to the class's limit; a scrollbar only past it, as some browsers draw one for a rounding
   const fit = () => {
     const el = box.current!
@@ -40,7 +42,16 @@ export function Composer({ bare = false }: { bare?: boolean }) {
   const write = (v: string) => { chat().draft = v; setText(v) }
   const submit = (e?: FormEvent) => {
     e?.preventDefault()
-    if (busy || reading || empty) return
+    if (busy || reading || empty || due) return
+    if (part) {
+      const mine = chat()
+      setDue(true)
+      return void mine.whole.then(() => {
+        const said = box.current?.value          // none: the user went on to another chat, this one keeps the text as its draft
+        setDue(false)
+        if (said?.trim() || (said !== undefined && mine.get().files.length)) { write(""); void mine.send(said) }
+      })
+    }
     write("")
     void chat().send(text)
   }
@@ -66,7 +77,7 @@ export function Composer({ bare = false }: { bare?: boolean }) {
         {work ? <Permission short={bare} /> : null}
         {busy
           ? <Button size="sm" className="ml-auto" onClick={() => chat().stop()}><IconPlayerStopFilled />Stop</Button>
-          : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={empty || reading > 0} aria-label="Send"><IconArrowUp /><span className="max-sm:hidden">Send</span></Button>}
+          : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={empty || reading > 0 || due} aria-label="Send"><IconArrowUp /><span className={cn(!due && "max-sm:hidden")}>{due ? "Loading the chat…" : "Send"}</span></Button>}
       </div>
     </form>
   )

@@ -46,7 +46,7 @@ One screen from 1024 px on; the panels scroll, the page does not.
 
 **Chat** holds several conversations: one goes on working while you use another, the list says which one waits for you, and they are kept on the server. The page runs the tools, so a reply ends when its page is closed.
 A reply shows code in colour, diagrams (`mermaid`), charts and small web pages, which have no network until you allow it. Give it pictures, PDF, Office files and text by button, paste or drop. With *Engine work* off the agent's own tools are gone and what the alias brings stays.
-A chat keeps its newest 200 messages; with an alias of context size Infinity it keeps all, up to 32 MiB with its files (the page says when a chat can no longer be saved). The newest 200 are drawn, *Show earlier messages* draws more.
+A chat keeps its newest 200 messages; with an alias of context size Infinity it keeps all, up to 32 MiB with its files (the page says when a chat can no longer be saved). It opens with its newest messages; earlier ones appear as you scroll up.
 Where the old part of such a chat was folded, a line stands over the reply; a click shows what the model has of the chat: the newest messages word for word, notes on older work, facts and your rules.
 *Ask / Auto / Full* beside the model says who approves changes. Several changes of one step are approved on one card, each with a tick. The agent may put up to five questions at once.
 
