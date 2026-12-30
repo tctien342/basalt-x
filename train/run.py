@@ -24,6 +24,7 @@ from pathlib import Path
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")      # rows of many lengths otherwise leave over 1 GiB in pieces
 os.environ.setdefault("TORCH_DISABLE_NATIVE_JIT", "1")     # read by the import: a card's bmm would go through Python, where the cards' threads wait
+import numpy as np
 import torch
 from safetensors.torch import load_file, save_file
 
