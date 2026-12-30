@@ -2,7 +2,7 @@
 chat agent's), the expert matrix (`GET /v1/engine/experts`) and the way to the profile (serve/engine_profile.py).
 
 Engine settings are the engine's own table (its `SET` lines, src/program/serve/settings.hpp), the bridge's own are the
-nightly dream's schedule and the alias that decides when a decision names none, and the engine's start words are listed beside them for information (`hot: false`). Accepted
+nightly dream's schedule, the loop guard's mode and the alias that decides when a decision names none, and the engine's start words are listed beside them for information (`hot: false`). Accepted
 changes are kept in `<config>.settings.json` (beside the totals file) and applied again after every start of the engine
 or the server, those of the conversation cache already in the start line; the config file is never written."""
 from __future__ import annotations
@@ -25,7 +25,7 @@ from serve.knowledge import rerank
 from serve.totals import totals_path_for_model
 from serve.util.ram import meminfo_mib
 
-GROUPS = ("cpu", "draft", "thinking", "loop", "prompt", "cache", "lora", "notes", "knowledge")
+GROUPS = ("cpu", "draft", "thinking", "loop", "loop-guard", "prompt", "cache", "lora", "notes", "knowledge")
 # the group of a start word shown for information; one not named here is "cpu" (CPU and experts)
 START_GROUPS = {
     "spec": "draft", "drafter": "draft", "mtp-window": "draft", "target-k-last-layer-num": "thinking",
@@ -33,7 +33,10 @@ START_GROUPS = {
     "kv": "cache", "kv-pool-cells": "cache", "kv-resident": "cache", "prompt-cache": "cache", "lora-r-cap": "lora",
     "lora-arena-mib": "lora",
 }
-DECISION_KEY = "decision-alias"         # the one setting whose value is a name; it is read where it is needed (Service.decision_choice)
+DECISION_KEY = "decision-alias"         # its value is a name; it is read where it is needed (Service.decision_choice)
+GUARD_KEY = "loop-guard-mode"           # its value is one of GUARD_MODES, from the least to the most; read at each reply (Service.guard_mode)
+GUARD_MODES = ("off", "observe", "full")
+NAMED_KEYS = (DECISION_KEY, GUARD_KEY)  # those whose value is a word; every other one is a number
 KNOWLEDGE = {                           # (label, help, (default, least, most)); read at each search (`knowledge_sizes`)
     "knowledge-candidates": ("Passages compared", "How many passages a search of the knowledge sources hands to the engine to be put in order. More finds what the first ranking placed low, "
                              "and takes longer to read. As many as are given, or fewer: the first ranking stands and nothing is read.", rerank.CANDIDATES),
@@ -47,8 +50,8 @@ LOOP = {                                # (label, help, the values)
     "loop-depth": ("Passes of a looped reply", "How often the middle layers run for each token of a looped reply. 1 is off. Taken when the engine starts next.", (1, 2, 3)),
     "loop-seats": ("Looped replies at once", "How many conversations can loop at the same time; each takes graphics memory. 0 is the engine's choice. Taken when the engine starts next.", (0, 1, 2, 3, 4))}
 LOOP_START = ("loop-depth", "loop-seats")
-BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min", DECISION_KEY, *KNOWLEDGE, *LOOP)
-READ_KEYS = (DECISION_KEY, *KNOWLEDGE, *LOOP)  # what is stored is what counts: nothing is to be set
+BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min", DECISION_KEY, GUARD_KEY, *KNOWLEDGE, *LOOP)
+READ_KEYS = (DECISION_KEY, GUARD_KEY, *KNOWLEDGE, *LOOP)  # what is stored is what counts: nothing is to be set
 # Stored values that the engine starts with, and the table's limits for them (src/program/serve/settings.cpp): it opens its
 # caches before the first `SET` and evicts down to what the start line says, and it fills the 2-bit copies of `q2-cache-gib`. Not the other keys: a start value is the most
 # that mtp-max-t, target-k-thinking-num and adapt-swaps can be set to until the next start.
@@ -198,14 +201,15 @@ class EngineSettings:
         self.defaults: dict[str, float] = {}   # the config's values: of the bridge's own settings and of START_KEYS
         self.matrix_lock, self.matrix = threading.Lock(), None     # the last expert matrix: (when, it)
         self.windows = EngineProfile()
+        self.guard_lock, self.guarded = threading.Lock(), {"thinking": 0, "answers": 0, "calls": 0}     # what the loop guard did since the server's start
 
     def _load(self) -> dict:
-        """The overrides file: numbers only (they go into engine lines), but for DECISION_KEY. A missing or broken one is empty."""
+        """The overrides file: numbers only (they go into engine lines), but for NAMED_KEYS. A missing or broken one is empty."""
         if not self.path:
             return {}
         try:
             data = json.loads(Path(self.path).read_text(encoding="utf-8"))
-            return {k: v for k, v in data.items() if KEY.fullmatch(k) and (isinstance(v, str) if k == DECISION_KEY else _number(v))}
+            return {k: v for k, v in data.items() if KEY.fullmatch(k) and (isinstance(v, str) if k in NAMED_KEYS else _number(v))}
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, AttributeError) as e:
@@ -231,6 +235,10 @@ class EngineSettings:
     def _bridge_rows(self, svc) -> list[dict]:
         dream = getattr(svc, "dream", None)
         rows = [_decision_row(svc)] if getattr(svc, "decisions", None) is not None else []
+        with self.guard_lock:
+            did = dict(self.guarded)
+        rows.append(_row(GUARD_KEY, "loop-guard", "Loop guard", "What happens when a reply repeats itself.", self.guard_mode(svc.loop_guard_mode),
+                         svc.loop_guard_mode, type="choice", choices=list(reversed(GUARD_MODES)), source="bridge", did=did))
         if getattr(svc, "knowledge", None) is not None:
             rows += [_row(key, "knowledge", label, help, value, default, min=least, max=most, step=1, source="bridge")
                      for (key, (label, help, (default, least, most))), value in zip(KNOWLEDGE.items(), self.knowledge_sizes())]
@@ -250,6 +258,15 @@ class EngineSettings:
             rows.append(_row(key, "notes", label, help, value, self.defaults.setdefault(key, value), type="float",
                              source="bridge", **more))
         return rows
+
+    def guard_mode(self, config: str) -> str:
+        """The loop guard's mode: the page's, or the config's. A stored word that is no mode does not count."""
+        return mode if (mode := self.stored.get(GUARD_KEY)) in GUARD_MODES else config
+
+    def guard_did(self, what: str) -> None:
+        """The loop guard closed the thinking of a reply, ended an answer or dropped a private call."""
+        with self.guard_lock:
+            self.guarded[what] += 1
 
     def knowledge_sizes(self) -> tuple[int, int]:
         """(passages that a search hands to the second ranking, passages that it gives): KNOWLEDGE. A stored value out of the limits does not count."""
@@ -413,7 +430,7 @@ class EngineSettings:
             raise ValueError("needs a restart")
         if value is None:
             return row["default"]
-        if row["key"] == DECISION_KEY:
+        if row["key"] in NAMED_KEYS:
             if value not in row["choices"]:
                 raise ValueError("expects one of " + ", ".join(row["choices"]))
             return value

@@ -471,6 +471,16 @@ class Weights(Base):
         self.assertTrue(looped.startswith("looped: ") and "experts for each word" in looped and "2-bit" in looped)
         self.assertTrue(routed.startswith("adapter 'x'") and "short prompts" in routed)
 
+    def test_the_loop_guard_of_an_alias_is_checked_kept_and_shown_beside_the_engines(self):
+        self.assertNotIn("loop_guard", self.lib.aliases())                      # nobody said what the engine's is
+        self.lib.loop_guard = lambda: "observe"
+        self.assertEqual(self.lib.aliases()["loop_guard"], "observe")
+        row = self.lib.create_alias({"name": "qwen4-35b-calm", "adapters": ["multi"], "defaults": {"loop_guard": "off", "temperature": 0.5}})
+        self.assertEqual(row["defaults"], {"loop_guard": "off", "temperature": 0.5})
+        self.assertEqual(dict(self.holder.plan.aliases["qwen4-35b-calm"].defaults)["loop_guard"], "off")
+        v = self.val(defaults={"loop_guard": "full"})
+        self.assertEqual((v["ok"], v["errors"]), (False, ["defaults.loop_guard: observe or off; left out it is as the engine"]))
+
     def test_a_context_size_the_engine_cannot_follow_is_refused_and_said(self):
         self.assertEqual(self.lib.aliases()["context_choices"], {"max": 0, "rope": [0], "infinity": False})       # nothing known: nothing refused
         far = {"size": 1048576, "rope": 4}

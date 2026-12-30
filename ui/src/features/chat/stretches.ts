@@ -34,6 +34,13 @@ const whole = (content: string, at: number): boolean => (at >= content.length ||
 
 export interface Part { reasoning: string; steps: PrivateStep[]; content: string; from?: number; to?: number }
 
+/** The parts whose thinking the loop guard closed. Thinking comes before the text of its part, so it is the last part that begins at or before the mark. */
+export function closedIn(parts: Part[], guard: { did: string; text: number }[] | undefined): Set<number> {
+  const starts: number[] = []
+  parts.reduce((at, p) => { starts.push(at); return at + p.content.length }, 0)
+  return new Set(guard?.filter((g) => g.did === "thinking").map((g) => starts.findLastIndex((at) => at <= g.text)))
+}
+
 /** The parts of a reply, each its thinking and tools and then its text. Without `order`, or where a cut would go through a block, they stay together. */
 export function partsOf(content: string, reasoning: string, steps: PrivateStep[], order: Stretch[] | undefined): Part[] {
   const starts = (order ?? []).filter((s, i) => !i || whole(content, s.text))

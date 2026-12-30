@@ -113,6 +113,11 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             c["context_fold"] = x
             yield c
             continue
+        if kind == "guard":                        # for the console's chat: the loop guard closed the thinking here, or ends the reply
+            c = chunk({})
+            c["loop_guard"] = x
+            yield c
+            continue
         if reading and kind != "ping":
             reading = False                        # the first answer: the read is over
             c = progress_chunk(final=True)

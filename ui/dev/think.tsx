@@ -47,7 +47,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json(got.body, got.status)
   }
   if (path === "/v1/lora/aliases/validate") return json({ errors: [], warnings: [] })
-  if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true, missed_q2: true, thinking_switch: true, expert_modes: [{ id: "auto-128-512", name: "Moving", about: "Follows the reply.", source: "", kept: 128, of: 512, fewest: 128, most: 512 }] })
+  if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true, missed_q2: true, thinking_switch: true, loop_guard: "full", expert_modes: [{ id: "auto-128-512", name: "Moving", about: "Follows the reply.", source: "", kept: 128, of: 512, fewest: 128, most: 512 }] })
   if (path === "/v1/lora") return json({ adapters: [], operation: null, engine_up: true, checked_at: null })
   if (path.startsWith("/v1/alias-check")) return json(closeness.answer(method, path, body))
   if (path === "/v1/skills") return json({ skills: [] })

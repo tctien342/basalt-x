@@ -110,8 +110,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, thinking_switch, thinking_modes, auto_thinking, max_tool_calls and context")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context", "loop_guard"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, thinking_switch, thinking_modes, auto_thinking, max_tool_calls, context and loop_guard")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -141,6 +141,9 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k == "thinking_switch":
             if v not in ("on", "off"):
                 raise AdapterError(f"aliases.{name}.defaults.thinking_switch: on or off")
+        elif k == "loop_guard":
+            if v not in ("observe", "off"):
+                raise AdapterError(f"aliases.{name}.defaults.loop_guard: observe or off; left out it is as the engine")
         elif k in ("thinking_modes", "auto_thinking"):
             pass                                        # with the other fields, below
         elif k == "thinking_template":

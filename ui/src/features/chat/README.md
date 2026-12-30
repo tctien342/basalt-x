@@ -67,6 +67,8 @@ The address names the open chat, `#/chat/<id>` (`index.tsx` `useAddress`, `threa
 
 `context-fold.tsx`: the line over a reply for which the server folded the old part of the conversation (an alias with context size Infinity). It comes as `context_fold` beside the text and is kept in the reply's `meta.fold`, which is not sent. A click asks `GET /v1/context/<id>`, with the id of `/v1/chats`, and shows what the model has now: each lane with its budget, and the labels of older work. The messages on the page are never changed by it. The names and colours of the lanes are those of `features/models/context.ts`.
 
+The loop guard: where it closed the thinking or ended the reply, one line says so. It comes as `loop_guard` beside the text and is kept in the reply's `meta.guard`, with how much text stood there; `closedIn` (`stretches.ts`) finds the part of the reply it belongs to. It is not sent.
+
 `engine-tools.tsx`: the tools that the engine ran itself, each as a line between the thinking. They come beside the text as `private_step` (`store.ts` `round`, which asks with `console: true`), are kept in the reply's `meta.steps` and do not go back to the engine; an older chat has only their text in the thinking.
 
 `steer.ts`, `stacks.tsx`: messages sent while the model works. Enter is *next* (once the text or tool of this moment is done, all of them at once), Ctrl or Cmd Enter *instant* (into the thinking, or in place of the rest of the answer), Shift Enter *queue* (after the whole reply, one a turn), Alt Enter a new line; the menu beside the send button has the three for touch.

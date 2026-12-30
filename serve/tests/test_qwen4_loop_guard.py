@@ -1,6 +1,8 @@
 """The batch engine's loop causes go through the normal bridge close/stop path."""
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from serve import mini_batch
@@ -8,10 +10,12 @@ from serve.api import responses as responses_api
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve.api.openai import openai_chunks, openai_collect
+from serve.engine.lora import AdapterError, Variant, alias_defaults
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
 from serve.models.qwen import Qwen
 from serve.models.qwen4 import Qwen4
+from serve.engine_settings import EngineSettings
 from serve.service import Service
 from serve.tests.test_thinking_batch import calc, frame
 from serve.util.text import ByteTokenizer, IM_END
@@ -248,6 +252,94 @@ class Qwen4LoopGuard(unittest.TestCase):
         self.assertTrue(tok.decode(passes[1][0]).endswith(mini_batch.QWEN4_TURNS.close))
         self.assertIn(" loop_phase=1", passes[1][1])
         self.assertEqual(body["choices"][0]["message"]["content"].strip(), "The answer is 42.")
+
+
+class WhoSetsTheMode(unittest.TestCase):
+    """The engine's mode (the config's, or the Engine page's), an alias's and a request's: the last two can only lower it."""
+    def service(self, script, engine="full", alias=None, settings=None):
+        tok, dialect = Tok(), Qwen4()
+        svc = Service(PassEngine(tok, script), tok, dialect.template(""), dialect=dialect)
+        svc.loop_guard_mode, svc.engine_settings = engine, settings or EngineSettings()
+        rows = {"m": Variant("m", (), False, False, 0, (), None, defaults=alias_defaults("m", {} if alias is None else {"loop_guard": alias}))}
+        svc.variants = lambda: rows
+        svc.request_ctx.model = "m"
+        return svc
+
+    def chunks(self, svc, request=None, thinking=False):
+        ids = svc.tok.encode("Prompt", parse_special=False)
+        return list(openai_chunks(svc, dict(request or {}), ids, thinking, [], 1200, threading.Event()))
+
+    def sent(self, engine, alias, request):
+        svc = self.service([("17" + IM_END, None)], engine, alias)
+        self.chunks(svc, request)
+        keys = svc.engine.passes[0][1]
+        return next((m for n, m in ((1, "observe"), (2, "full")) if f" loop_mode={n} " in keys), "off"), svc.engine.passes[0]
+
+    def test_request_then_alias_then_engine_and_never_above_the_engine(self):
+        ranks = ("off", "observe", "full")
+        for engine in ranks:
+            for alias in (None, "observe", "off"):
+                for request in (None, *ranks):
+                    with self.subTest(engine=engine, alias=alias, request=request):
+                        asked = request or alias or engine
+                        mode, _ = self.sent(engine, alias, {"loop_guard": request} if request else {})
+                        self.assertEqual(mode, min(asked, engine, key=ranks.index))
+
+    def test_a_request_without_any_of_it_is_what_it_was(self):
+        prompt, line, sampling = self.sent("full", None, {"temperature": 0.5})[1]
+        close, tool = (Tok().encode(x, parse_special=True)[0] for x in ("</think>", "<tool_call>"))
+        self.assertEqual(line, f" temperature=0.5 loop_mode=2 loop_phase=0 loop_close={close} loop_tool={tool}")      # as release 30h sent it
+        self.assertEqual(set(sampling), {"temperature", "_loop_guard_wire"})
+        self.assertNotIn("loop_guard", self.sent("full", "off", {"temperature": 0.5})[1][2])       # an alias's own field goes no further
+
+    def test_the_page_changes_it_for_the_next_reply_and_a_broken_file_does_not(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / "x.settings.json")
+            for text, mode in (('{"loop-guard-mode": "off"}', 0), ('{"loop-guard-mode": "loud"}', 2), ('{"loop-guard-mode": 1}', 2),
+                               ('{"loop-guard-mode": ["off"]}', 2), ("{broken", 2), ("[]", 2)):
+                with self.subTest(text=text):
+                    Path(path).write_text(text)
+                    svc = self.service([("17" + IM_END, None)], settings=EngineSettings(path))
+                    self.chunks(svc)
+                    self.assertEqual(" loop_mode=2" in svc.engine.passes[0][1], mode == 2)
+        svc = self.service([("1" + IM_END, None), ("2" + IM_END, None)])
+        self.chunks(svc)
+        svc.engine_settings.stored["loop-guard-mode"] = "observe"
+        self.chunks(svc)
+        self.assertEqual([" loop_mode=2" in p[1] for p in svc.engine.passes], [True, False])
+        self.assertIn(" loop_mode=1", svc.engine.passes[1][1])
+
+    def test_an_alias_can_only_say_observe_or_off(self):
+        for bad in ("full", "", None, 1, True, ["off"], {"mode": "off"}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(AdapterError, "defaults.loop_guard: observe or off"):
+                alias_defaults("m", {"loop_guard": bad})
+
+    def test_what_it_did_is_counted_and_told_to_the_console_alone(self):
+        closed = [("Again again. ", "loop_close"), ("17" + IM_END, None)]
+        ended = [("Again again. ", "loop_stop")]
+        dropped = [("Plan.</think>\n\n" + MINI_LOOP, "loop_stop"), ("17" + IM_END, None)]
+        for script, thinking, counts, told in ((closed, True, (1, 0, 0), ["thinking"]), (ended, False, (0, 1, 0), ["answer"]), (dropped, True, (0, 0, 1), []),
+                                               ([("17" + IM_END, None)], False, (0, 0, 0), [])):
+            for console in (True, False):
+                with self.subTest(counts=counts, console=console):
+                    svc = self.service(script)
+                    svc.request_ctx.prepared = {"mini": ""}
+                    out = self.chunks(svc, {"console": console}, thinking)
+                    self.assertEqual(tuple(svc.engine_settings.guarded.values()), counts)
+                    self.assertEqual([c["loop_guard"] for c in out if "loop_guard" in c], told if console else [])
+        svc = self.service(closed)                                  # it stands between the thinking and the answer
+        out = self.chunks(svc, {"console": True}, True)
+        at = next(i for i, c in enumerate(out) if "loop_guard" in c)
+        said = lambda rows, key: "".join((c["choices"][0]["delta"].get(key) or "") for c in rows if c["choices"])
+        self.assertIn("Again again.", said(out[:at], "reasoning_content"))
+        self.assertEqual((said(out[:at], "content"), said(out[at:], "content").strip()), ("", "17"))
+
+    def test_a_call_that_is_only_too_long_is_not_the_guards(self):
+        svc = self.service([("Plan.</think>Answer: " + LONG_CALL, None), ("17" + IM_END, None)])
+        svc.request_ctx.prepared = {"mini": ""}
+        self.chunks(svc, {}, True)
+        self.assertEqual(len(svc.engine.passes), 2)
+        self.assertEqual(svc.engine_settings.guarded, {"thinking": 0, "answers": 0, "calls": 0})
 
 
 if __name__ == "__main__":

@@ -874,6 +874,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     svc.lora_library = lora_library_of(a, cfg, svc, engine, svc.skills)
     if svc.lora_library is not None:
         svc.lora_library.system_tools = svc.system_tools
+        svc.lora_library.loop_guard = svc.guard_mode
         svc.lora_library.thinking_switch = svc.can_switch_thinking      # asked later: the notes store comes below
     svc.loop_depth, engine.loop_of = cfg.get("loop_depth") or 0, loop_of(a, cfg)
     svc.decisions = a.decisions

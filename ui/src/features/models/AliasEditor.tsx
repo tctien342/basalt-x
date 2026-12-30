@@ -24,13 +24,14 @@ import { AliasKnowledge } from "./AliasKnowledge"
 import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
 import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SwitchArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
+import { LoopGuard } from "./LoopGuard"
 import { CopyButton, StillTesting } from "./bits"
 import { Closeness } from "./Closeness"
 import { contextOf, ownContext, sizeName, withContext } from "./context"
 import { ContextSize } from "./ContextSize"
 import {
-  changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
-  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
+  changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, LOOP_GUARD, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
+  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type LoopGuardMode, type MissedQ2, type Section, type Skill,
 } from "./domain"
 import { AdaptiveK, ExpertMode, MissedExperts, PromptMode, countRange, expertCount } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
@@ -100,6 +101,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Thinking modes", own.modes.map(titleOf).join(", ")],
     ["Auto thinking", own.auto ? `${BY[own.auto.by].title}, ${own.auto.by === "model" ? "beginning with" : "else"} ${titleOf(own.auto.start)}` : ""],
     ["Context size", ownContext(row.defaults)],
+    ["Loop guard", LOOP_GUARD[row.defaults?.loop_guard as LoopGuardMode]],
     ["Tools", changedTools(tools, row.tools)],
     ["Most tool calls in one reply", row.defaults?.max_tool_calls as number | undefined],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
@@ -358,6 +360,10 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 </Field>
                 </div>
               ) : null}
+              {data.loop_guard ? <LoopGuard value={draft.defaults.loop_guard as LoopGuardMode | undefined} engine={data.loop_guard} onChange={(mode) => {
+                const { loop_guard: _, ...rest } = draft.defaults
+                set({ defaults: mode ? { ...rest, loop_guard: mode } : rest })
+              }} /> : null}
               <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
               <div className="grid gap-3">
                 <Explained art={<LoopArt on={draft.status === "live" && draft.looped} />}>The looped form sends each word through the layers again before it answers: slower, for harder questions.</Explained>
