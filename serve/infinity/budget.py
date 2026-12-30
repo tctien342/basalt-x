@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 NATIVE = 262144             # up to here the upper limits stay; above they grow with the base
 LEAST = 10_000              # below this a fold has no room to work in
-GROW = 1.0                  # THE THRESHOLD: a fold is due when the verbatim end has grown by this many steps over its budget
+GROW = 1.5                  # THE THRESHOLD: a fold is due when the verbatim end has grown by this many steps over its budget
 
 
 class Budget(NamedTuple):
