@@ -114,6 +114,9 @@ class ChatRoutes:
                         yield None
                     elif kind == "event":
                         yield from asm.feed(x)
+                    elif kind == "user":                 # a message to this reply (serve/steering.py): what follows one behind the answer is a new item
+                        yield from asm.close() if x.get("at") == "answer" else ()
+                        yield asm.event("response.basalt_steer", **x)
                     elif kind == "logprobs":
                         asm.logprob(*x)
                     elif kind == "done":

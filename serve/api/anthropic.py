@@ -57,7 +57,12 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
         if not started and (kind != "ping" or tokens_known(ids)):
             started = True
             yield start()
-        if kind == "event":
+        if kind == "user":                         # a message to this reply (serve/steering.py): what follows one behind the answer is a new block
+            if open_kind is not None and x.get("at") == "answer":
+                yield close()
+                open_kind = None
+            yield "basalt_steer", {"type": "basalt_steer", **x}
+        elif kind == "event":
             ev: Event = x
             ev_kind = ev.kind
             if ev_kind == "tool_args":

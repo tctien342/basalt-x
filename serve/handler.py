@@ -17,7 +17,7 @@ from serve.api import systemone
 from serve.adapted import base_of, on_replica
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
-from serve import ROOT, background, expert_modes, file_store, notes_api
+from serve import ROOT, background, expert_modes, file_store, notes_api, steering
 from serve.api import lora as lora_api
 from serve.api import ple as ple_api
 from serve.api import skills as skills_api
@@ -37,7 +37,7 @@ from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStar
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
                             peer_of, remote_reason)
-from serve.live import AnswerNowRefused
+from serve.live import AnswerNowRefused, SteerRefused
 from serve.monitor import clear as clear_monitor, gather, more as monitor_more, conversation, conversations
 from serve.prompt import ContextOverflow
 from serve.router import POOL_PREFIX_CHARS, Router
@@ -250,6 +250,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _open_live(self, rid: str, req: dict, session=None) -> None:
             """Register this request under its response id (and the client's x-client-request-id) for answer now."""
             self.live = router.live.open(rid, self._session_id(req) if session is None else session, (self.headers.get("x-client-request-id") or "").strip()[:256] or None)
+            if req.get("stream") and request_path(self.path) in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
+                self.live.no_steer = steering.refusal(self.svc, req)
 
         def parse_request(self):
             """Without an API key, check the Host header (DNS-rebinding protection); a key makes the check moot."""
@@ -377,6 +379,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _stream_error(self, obj) -> None:
             """An error after the stream's headers went out, in the API's own form."""
             path = request_path(self.path)
+            for x in self.live.over() if self.live is not None else ():      # messages that came in before the reply began
+                more = b"event: basalt_steer\ndata: " + json.dumps({"type": "basalt_steer", **x}, ensure_ascii=False).encode() if path == "/v1/messages" else \
+                    b"event: response.basalt_steer\ndata: " + json.dumps({"type": "response.basalt_steer", **x}, ensure_ascii=False).encode() if path == "/v1/responses" else \
+                    b"data: " + json.dumps({"object": "chat.completion.chunk", "choices": [], "basalt_steer": x}, ensure_ascii=False).encode()
+                self.wfile.write(more + b"\n\n")
             err = obj.get("error") if isinstance(obj.get("error"), dict) else {"message": str(obj)}
             if path == "/v1/messages":
                 data = b"event: error\ndata: " + json.dumps({"type": "error", "error": err}, ensure_ascii=False).encode() + b"\n\n"
@@ -846,6 +853,15 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     result = router.pause(unload)
                     self._json(200, {"status": "paused"} if result == "paused"
                                 else {"status": "paused", "unload": result})
+                    return
+                if path == "/v1/responses/steer":            # a message to a running reply (serve/steering.py)
+                    target, back = req.get("previous_response_id"), req.get("cancel")
+                    try:
+                        if any(x is not None and not isinstance(x, str) for x in (target, back)):
+                            raise SteerRefused(400, "invalid_input", "previous_response_id and cancel: strings")
+                        self._json(200, router.live.steered(target, None if target else self._session_id(req), req.get("input"), req.get("mode") or "instant", back))
+                    except SteerRefused as e:
+                        self._json(e.status, e.body(target, req.get("input")))
                     return
                 if path.startswith("/v1/responses/"):        # nothing is stored
                     self._json(404, responses_error_body("this server keeps no responses (stateless); send the "

@@ -87,14 +87,18 @@ class ServiceStatus:
         return view if isinstance(view, list) and len(view) == total else None
 
     @contextlib.contextmanager
-    def at_tool(self, st: dict, calls: list[dict]):
+    def at_tool(self, st: dict, calls: list[dict], live=None):
         """While a request's private calls run its slot writes nothing: the status says which tool, of how many calls."""
         name = str(calls[0].get("tool") or "tool").removeprefix("internal_")[:40] if calls else "tool"
         with self.status_lock:
             st["at_tool"] = {"name": name, "calls": max(len(calls), 1), "since": time.time()}
+        if live is not None:
+            live.tool = True
         try:
             yield
         finally:
+            if live is not None:
+                live.tool = False
             with self.status_lock:
                 st["at_tool"] = None
 

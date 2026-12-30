@@ -13,7 +13,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, thinking_templates, tool_jobs, tool_prompt, workspace
+from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, steering, thinking_templates, tool_jobs, tool_prompt, workspace
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -64,6 +64,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         self.monitor = primary.monitor
         self.request_ctx = primary.request_ctx
 
+    @steering.heard
     @scratch.heard
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
             live=None, stream_tools: bool = True, pin_session: bool = False, on_taken=None, page: bool = False) -> Iterator[tuple[str, object]]:
@@ -74,12 +75,14 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
         (serve/api/logprobs.py). A reply that a thinking template leads also gets ("steer", mark) (ThinkingSteer.events), a mark with text
         ahead of the reasoning event that is that text. `page`: the console's chat asks; it also gets ("step", ...) (Monitor.told) when the server's own
-        tools begin to run and when they are done, and once ("fold", ...) when the old part of the conversation is folded (serve/folds.py). `on_taken` (a call, or None): run on the engine's first token, the moment it has
+        tools begin to run and when they are done, and once ("fold", ...) when the old part of the conversation is folded (serve/folds.py). A message of the user that `live` took in meanwhile
+        gives ("user", event) where it is read, or at the end if it was not (serve/steering.py). `on_taken` (a call, or None): run on the engine's first token, the moment it has
         the prompt and answers it. A progress line or a heartbeat is no evidence of that — the engine's PT line
         comes before it asks the KV pool for room — so a request that ends before a token never runs it."""
 
         if live is not None:
             live.thinking = bool(thinking)
+            live.no_steer = live.no_steer or steering.refusal(self, sampling) or ("" if "stop_soon" in inspect.signature(self.engine.generate).parameters else "this engine cannot be steered")
         spec = (sampling or {}).get(GRAMMAR_KEY)
         prepared = self.request_ctx.__dict__.pop("prepared", {})
         parallel = (sampling or {}).get("parallel_tool_calls") is not False
@@ -151,8 +154,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     sampling["think_close_seq"] = ",".join(str(i) for i in seq)
         prepared["expert_mode"] = (sampling or {}).get("expert_mode")
         prepared["adaptive_k"] = (sampling or {}).get("adaptive_k") or None
+        inbox = live if live is not None and not live.no_steer else None       # messages of the user to this reply (serve/steering.py)
         hold_ids = None             # the engine ends a pass at a paragraph's end until one of these tokens comes
-        if steer is not None and (getattr(self.engine, "info", None) or {}).get("think_hold"):
+        if (steer is not None or inbox is not None) and (getattr(self.engine, "info", None) or {}).get("think_hold"):
             close = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)
             if len(close) == 1:
                 hold_ids = (close[0], call_open[0] if len(call_open) == 1 else -1)
@@ -216,6 +220,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         jobs = None                                     # serve/tool_jobs.py: calls that go on beside the reply
         if mini_tools is not None and tool_prompt.JOB in mini_tools.names and mini_tools.place is not None and not mini_tools.fixed and stops is None and lp_channels is None:
             jobs = mini_tools.jobs = tool_jobs.Jobs(self.system_tools.jobs, mini_tools.place).came_back()
+        pausing, waited = False, 0                      # the thinking goes on to a paragraph's end, for a message of the user; its tokens since
+        first_max, thought_first, bias = None, thinking, (sampling or {}).get(BIAS_KEY)     # what a new answer behind such a message starts with again
         to_client = False                               # a call of the client's tools went out: the reply ends with it
         said, gap = "", False                           # the answer's last characters out; a batch ran after them
 
@@ -299,6 +305,27 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 self.waiting[id(wait_key)] = {"api": "anthropic" if path == "/v1/messages" else "openai",
                                               "model": getattr(self.request_ctx, "model", None) or self.model,
                                               "prompt_tokens": len(ids), "started": time.time()}
+
+        def anew():
+            """A message of the user ended the answer: the next one starts as a reply does, with its own limits."""
+            nonlocal thought, budget, budget_ready, closed_by_server, batches, sampling, thinking_closed, reopen_closes, closed_early, quoted_n, watch, guard_dropped, call_n, hold, stops
+            nonlocal answered, call_start, steer, left_thinking, was_thinking, detok, tail, said, gap, parser_done, finish
+            thought, budget, budget_ready = 0, budget_asked if thinking else None, False
+            closed_by_server = thinking_closed = closed_early = guard_dropped = answered = left_thinking = was_thinking = gap = parser_done = False
+            batches = reopen_closes = quoted_n = call_n = 0
+            sampling = {k: v for k, v in {**(sampling or {}), BIAS_KEY: bias}.items() if k != GPROMPT_KEY and (k != BIAS_KEY or v is not None)}
+            watch, hold, stops, call_start = ThinkWatch(), ToolMarkupHold(armed=bool(declared) and isinstance(parser, OutputParser)), StopMatcher(stop_list) if stop_list else None, None
+            detok, tail, said, finish = Detokenizer(self.tok, self.marks), "", "", "length"
+            parser.reopen_thinking() if thinking else parser.reopen_answer()
+            parser.mini_ok, parser.think_open = True, False
+            if steer is not None:
+                steer.close()
+                steer = thinking_templates.ThinkingSteer(steer.template) if thinking and steer.template is not None else None
+                if steer is not None:
+                    steer.start()
+                st["steer"] = steer
+            live.answer_now.clear()
+            live.state = "thinking" if thinking else "answering"
         try:
             turn = contextlib.ExitStack()
             if not (yield from self._wait_turn(cancel, wait_key, turn)):    # cancelled while queued
@@ -407,6 +434,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         steer_capped = room is not None and room < cap      # a thinking that never ends: the template's limit
                         if steer_capped:
                             cap = room
+                        pausing = inbox is not None and inbox.due and n > 0 and parser.state == "reasoning"
+                        if pausing:                     # past PAUSE one by one: the words go in at the first line or sentence that ends
+                            cap = min(cap, max(1, steering.PAUSE - waited))
                         # The request's own budget may cap a clipped text prompt's pass before the answer room lowers
                         # that budget (below): the pass still ends on it, and the reply goes on after it.
                         cut_pass = capped
@@ -427,7 +457,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         if guard_markers is not None and guard_free(sampling) and not force:
                             pass_sampling = {**(pass_sampling or {}), "_loop_guard_wire": (
                                 guard_mode, int(parser.state == "reasoning"), *guard_markers)}
-                        if hold_ids is not None and parser.state == "reasoning" and (stop_at := steer.hold()) is not None:
+                        if hold_ids is not None and pausing:
+                            pass_sampling = {**(pass_sampling or {}), "_think_hold": (1, *hold_ids, bool(parser.fence) | (2 if tail.endswith("\n") else 0))}
+                        elif hold_ids is not None and steer is not None and parser.state == "reasoning" and (stop_at := steer.hold()) is not None:
                             pass_sampling = {**(pass_sampling or {}), "_think_hold": (stop_at[0], *hold_ids, stop_at[1])}
                         if think_wide is not None and thinking and may_think:
                             pass_sampling = {**(pass_sampling or {}), "_think_wide": think_wide}
@@ -460,6 +492,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         loop_reason = ""                # human-readable reason for the loop/stagnation wrap log line
                         steered = False                 # a template's text goes in at the paragraph's end this pass stopped at
                         reopened = False                # the wrap is for a second thinking block: write a forced call
+                        halted = False                  # the pass was asked to end for a message of the user
+                        paused = False                  # it wrote the end of a paragraph, and that is what it was to do
+                        cut_here = False                # the answer ends here, for such a message
+                        words = []                      # those that go into the thinking here
                         asked = False                   # the wrap is the client's answer now
                         drained = False                 # the pass ran to the engine's DONE
                         resumed = False                 # stopped for answer now, but not at a point to close: go on
@@ -550,6 +586,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     continue
                                 if steer is not None and steer.asked is not None:
                                     break               # the engine wrote past the paragraph's end (it takes no `think_hold`): dropped
+                                if paused:
+                                    break               # as above
                                 if on_taken is not None and not notified:
                                     notified = True
                                     on_taken()               # the engine has the prompt: it is answering it
@@ -603,6 +641,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 piece = detok.push(t)
                                 tail = (tail + piece)[-2:]
                                 state0 = parser.state
+                                if inbox is not None and inbox.due and not to_client and not soft.is_set() and (state0 == "content" or state0 == "reasoning" and not pausing):
+                                    soft.set()          # what the engine still writes is kept
+                                    halted = True
                                 more_now = has_more is not None and has_more()
                                 think_stagnated = None
                                 if (more_now and len(pending_pieces) < 64
@@ -613,6 +654,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                         and not one_call
                                         and not (phase_thinking and not phase_stopped)
                                         and not budget
+                                        and not pausing
                                         and not thinking_closed
                                         and not rejected
                                         and state0 in ("content", "reasoning")
@@ -637,6 +679,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     mini_call = evs.pop()   # private: run below, never sent
                                 if steer is not None:
                                     steer.token(piece, state0, parser.state)
+                                paused = pausing and tail == "\n\n" and not parser.fence and can_close_thinking(parser, detok)
                                 if retry_call and call_start is None and parser.state == "call":
                                     call_start = len(raw_ids) - 1
                                 # A buffered parser can reject a call at the next opener, before EOS. Hold
@@ -811,6 +854,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     raise
                             run_last = getattr(self.engine, "last", None)
                             self._count_pass(st, run_last, pass_last0, n - n_pass0)
+                        first_max = first_max or max_new
+                        waited = waited + n - n_pass0 if pausing else 0
                         rest_of_ctx = is_rest_of_ctx()
                         pass_cap, room_left, pass_hit_cap = pass_effective(
                             self.engine, pass_last0, cap, max_new, n, len(seg),
@@ -851,7 +896,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             # pings while its items run: a client's stream must not fall silent, and one that left ends them
                             script = magic_call.code_of(mini_call.text) if mini_tools is not None and magic_call.NAME in mini_tools.names and batches <= most_calls else None
                             calls = [{"tool": magic_call.NAME, "code": script}] if script is not None else private_calls.calls_of(mini_call.text)
-                            with self.at_tool(st, calls), self.monitor.step(calls) as step:
+                            with self.at_tool(st, calls, live), self.monitor.step(calls) as step:
                                 if page:
                                     yield "step", self.monitor.told(step)
                                 if script is not None:
@@ -931,6 +976,17 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 limit = self._limit_in_context(max_new, n, len(held) + len(extra))
                             if limit - n < 1:
                                 break                   # no room to go on: "length"
+                            if inbox is not None and inbox.waiting:        # the user's words stand behind the result
+                                words = inbox.take()
+                                opens_next = self.tok.encode(turns.close[turns.close.rindex("<|im_start|>assistant"):] + (turns.answer if final else ""), parse_special=True)
+                                longer = extra[:-len(opens_next)] + steering.turn_ids(self.tok, self.dialect.user_turn, steering.joined(words)) + opens_next
+                                room = self._limit_in_context(max_new, n, len(held) + len(longer))
+                                if room - n >= max(1, min(max_new - n, ANSWER_RESERVE_MIN)):
+                                    extra, limit = longer, room
+                                else:
+                                    for s in words:
+                                        yield "user", s.returned()
+                                    words = []
                             max_new = limit
                             base_len = len(held) - len(seg)
                             prompt = held + extra
@@ -958,11 +1014,15 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 if told is not None and shown:
                                     told.pictures += new
                                 record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results,
-                                                            told.take(prompt, reply_at, turns.answer if final else "") if told is not None else None, news[1] if news else "")
+                                                            told.take(prompt, reply_at, turns.answer if final else "") if told is not None else None, news[1] if news else "",
+                                                            **({"user": steering.joined(words)} if words else {}))
                                 yield "event", Event("reasoning", wait.over() + record)
                             self.monitor.stepped(step, rows[:len(rows) - len(news[0])] if news else rows, record)
                             if page:
                                 yield "step", self.monitor.told(step)
+                            if words:
+                                print(f"[server] {len(words)} messages of the user behind a tool's result", flush=True)
+                                yield "user", steering.event(words, "tool", inserted=False, _mark=private_calls.ident_of(record))
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0
@@ -1007,7 +1067,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             else:                       # a split tag or character, or the thinking ended on it
                                 resumed = True
                         if drained and soft is not None and soft.is_set() and room_left >= 1 and not cancel.is_set():
-                            if can_close_thinking(parser, detok):
+                            if can_close_thinking(parser, detok) and not (halted and not over and not live.answer_now.is_set()):
                                 wrap = True
                                 asked = not over
                             else:                       # a split tag or character, or the thinking ended meanwhile
@@ -1021,13 +1081,53 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             elif drained and room_left >= 1 and (steer_capped and n - n_pass0 >= pass_cap or (
                                     isinstance(run_last, dict) and run_last is not engine_last0 and run_last.get("loop_guard") == "think_hold")):
                                 resumed = True          # no text here (the steer waits, or the thinking is over): the reply goes on
+                        if inbox is not None and not cancel.is_set() and finish == "length" and room_left >= 1 and (inbox.due or pausing) and not opens:
+                            if inbox.due and can_close_thinking(parser, detok) and (
+                                    wrap or ended_thinking or steering.place(tail, bool(parser.fence), waited) is not None):
+                                words, steered, resumed = inbox.take(instant=True), steered and wrap, False
+                            elif inbox.due and parser.state == "content" and at_text_boundary(parser, detok) and not (wrap or ended_thinking or quoted or force or to_client):
+                                cut_here, resumed = True, False
+                            elif not (wrap or ended_thinking or steered or quoted):
+                                resumed = True
+                        if cut_here or (inbox is not None and inbox.waiting and finish == "stop" and not (to_client or cancel.is_set() or quoted or resumed or opens or ended_thinking or wrap)
+                                        and (stops is None or stops.hit is None) and parser.state == "content" and not hold.held):
+                            # The answer is over, or ends here: the user's message follows, then a new answer, in the same run.
+                            words, held, final, turns = inbox.take(), prompt + seg, not thinking, self.dialect.mini_turns
+                            ended = [] if cut_here else [ev for ev in cut(parser.finish()) if ev.kind != "mini_batch"]
+                            ended += apart([Event("content", rest)]) if stops is not None and (rest := stops.flush()) else []
+                            for ev in [*ended, *apart(hold.release())]:
+                                yield "event", ev
+                            opens_next = turns.close[turns.close.rindex("<|im_start|>assistant"):] + (turns.answer if final else "")
+                            broken = cut_here and bool(said)
+                            extra = (self.tok.encode(IM_END + "\n", parse_special=True) + steering.turn_ids(self.tok, self.dialect.user_turn, (steering.CUT if broken else "") + steering.joined(words))
+                                     + self.tok.encode(opens_next, parse_special=True))
+                            limit = self._limit_in_context(n + first_max, n, len(held) + len(extra))
+                            if words and not to_client and limit - n >= max(1, min(first_max, ANSWER_RESERVE_MIN)):
+                                n -= not cut_here       # the end token is not part of the reply
+                                reply_at = len(prompt) if reply_at is None else reply_at
+                                if told.at is None and not thought_first:
+                                    told.lead = turns.answer
+                                behind = told.take(held + extra, reply_at, turns.answer if final else "")
+                                if broken:
+                                    after = private_calls.as_text(self.tok, extra, self.literals, self.dialect.image_pad)[0].removesuffix(turns.answer if final else "")
+                                    behind["cuts"] = steering.cuts(self.tok, private_calls._whole(behind), after, seg)
+                                print(f"[server] {len(words)} messages of the user {'cut the answer' if cut_here else 'behind the answer'}: {len(extra)} tokens, the reply goes on", flush=True)
+                                yield "user", steering.event(words, "answer", _behind={**behind, "cut": broken})
+                                max_new, prompt = limit, held + extra
+                                anew()
+                                sampling = {**sampling, REPLY_KEY: reply_at}
+                                continue
+                            for s in words:             # no room for it
+                                yield "user", s.returned()
+                            resumed, parser_done = cut_here, not cut_here
+                            words = []
                         # Prose can precede a fresh call. A client may already be acting on a tool event.
                         buffered = (retry_call and not hold.calls and not thinking_closed and parser.state == "call"
                                     and finish == "stop" and stops is None and not pass_hit_cap and markup_retried is None)
                         unclosed = (hold.armed and not hold.calls and parser.state == "call"
                                     and finish == "stop" and stops is None and not pass_hit_cap and markup_retried is None)
                         if ((buffered or unclosed or (hold.armed and parser.state == "content")) and not cancel.is_set()
-                                and not (wrap or opens or ended_thinking or resumed or steered or quoted)
+                                and not (wrap or opens or ended_thinking or resumed or steered or quoted or words or parser_done)
                                 and (stops is None or stops.hit is None)):
                             deferred_evs = cut(parser.finish())
                             parser_done = True
@@ -1092,7 +1192,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     continue
                             if jobs is None or not jobs.open():
                                 break
-                        if not (wrap or opens or ended_thinking or resumed or steered or quoted) or cancel.is_set():
+                        if not (wrap or opens or ended_thinking or resumed or steered or quoted or words) or cancel.is_set():
                             if finish != "stop" or jobs is None or not jobs.open() or to_client or cancel.is_set():
                                 break
                             # The reply is over but its jobs are not: the client sees that they run, then the model reads the results in a system turn and writes on.
@@ -1103,18 +1203,25 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if to_client:
                                 break
                             calls = [{"tool": j.tool, **j.args} for j in jobs.open()]
-                            with self.at_tool(st, calls), self.monitor.step(calls) as step:
+                            with self.at_tool(st, calls, live), self.monitor.step(calls) as step:
                                 if page:
                                     yield "step", self.monitor.told(step)
                                 yield from tool_jobs.waiting(jobs, cancel)
                             if cancel.is_set() or (news := jobs.news()) is None:
                                 break
-                            final = closed_by_server or not thinking
+                            final = closed_by_server and not (inbox is not None and inbox.waiting) or not thinking
                             turns = self.dialect.mini_turns
                             opens_next = turns.close[turns.close.index("<|im_start|>"):] + (turns.answer if final else "")
                             held = prompt + seg
-                            extra = self.tok.encode(IM_END + "\n" + self.dialect.system_turn.format(news[1]) + opens_next, parse_special=True)
+                            before_it = self.tok.encode(IM_END + "\n" + self.dialect.system_turn.format(news[1]), parse_special=True)
+                            words, opens_next = inbox.take() if inbox is not None else [], self.tok.encode(opens_next, parse_special=True)
+                            extra = before_it + (steering.turn_ids(self.tok, self.dialect.user_turn, steering.joined(words)) if words else []) + opens_next
                             limit = self._limit_in_context(max_new, n, len(held) + len(extra))
+                            if words and limit - n < max(1, min(max_new - n, ANSWER_RESERVE_MIN)):
+                                for s in words:
+                                    yield "user", s.returned()
+                                words, extra = [], before_it + opens_next
+                                limit = self._limit_in_context(max_new, n, len(held) + len(extra))
                             if limit - n < max(1, min(max_new - n, ANSWER_RESERVE_MIN)):
                                 jobs.back(news[0])      # the next request tells of them
                                 break
@@ -1142,6 +1249,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 live.state = "answering" if final else "thinking"
                             detok, tail, said, gap, closed_early = Detokenizer(self.tok, self.marks), "", "", False, False
                             parser_done, finish = False, "length"
+                            if words:
+                                yield "user", steering.event(words, "answer", _behind={"cut": False})
+                                limit = max_new
+                                anew()
+                                max_new = max(limit, self._limit_in_context(n + first_max, n, len(prompt)))
                             continue
                         # budget reached or turn ended in thinking: close it and continue; the next prompt extends this
                         # one, so the engine keeps its prefix
@@ -1154,7 +1266,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             thinking_closed = True
                         marks = []
                         lead = forced_answer_lead if forced_answer_lead is not None else self.dialect.answer_lead_for(tools)
-                        if steered and not wrap:
+                        if words and not (wrap or ended_thinking):
+                            extra, close_n, stop = [], 0, None
+                        elif steered and not wrap:
                             extra, close_n, stop = self.tok.encode(steer.asked[0], parse_special=False), 0, None
                             if room_left - len(extra) < 1:      # no room for it: the thinking goes on unled
                                 extra, steered = [], False
@@ -1166,6 +1280,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 looped=looped, asked=asked, reopened=reopened, loop_reason=loop_reason, run_n=watch.run_n,
                                 marker=marker, max_thinking=max_thinking, native_close=native_close,
                                 handover=steer.asked[0] if steered else "", answer_lead=lead)
+                        if stop is not None:
+                            for s in words:
+                                yield "user", s.returned()
                         if stop == "stop":
                             finish = "stop"
                             break
@@ -1175,6 +1292,28 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         if steer is not None:
                             steer.wrote() if steered else steer.unasked()
                             marks = steer.take()
+                        heard = []                      # the user's words, in front of what the server writes itself
+                        if words:
+                            text, mark = steering.tagged(words)
+                            text = steering.lead(tail) + text
+                            heard = self.tok.encode(text, parse_special=False)
+                            limit = self._limit_in_context(max_new, n, (len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)) + len(seg) + len(heard) + len(extra))
+                            if limit - n - len(extra) >= max(1, min(max_new - n - len(extra), ANSWER_RESERVE_MIN)):
+                                max_new, waited = limit, 0
+                                print(f"[server] {len(words)} messages of the user in the thinking: {len(heard)} tokens", flush=True)
+                                yield "user", steering.event(words, "thinking", _mark=mark)
+                                ev, ok = Event("reasoning", text), parser.mini_ok
+                                self._note(n, [ev], st, rate)
+                                yield "event", ev
+                                parser.reopen_thinking()
+                                parser.mini_ok = ok
+                                detok, tail = Detokenizer(self.tok, self.marks), "\n\n"
+                                if steer is not None:
+                                    steer.heard(text)
+                            else:
+                                for s in words:
+                                    yield "user", s.returned()
+                                heard = []
                         led = []                        # a template's text goes out whole, with its mark
                         if wrap and not (ended_thinking or asked or reopened):
                             wrap_up = wrap_up or ("loop" if looped else "budget")
@@ -1224,15 +1363,15 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             finish = "stop"
                             break
                         base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
-                        prompt = prompt + seg + extra
+                        prompt = prompt + seg + heard + extra
                         # the engine takes no turn checkpoint inside the reply this prompt now carries
                         reply_at = base_len if reply_at is None else reply_at
                         sampling = {**(sampling or {}), REPLY_KEY: reply_at}
                         if has_grammar:
-                            if resumed or quoted or (steered and not wrap):
+                            if resumed or quoted or ((steered or words) and not (wrap or ended_thinking)):
                                 gprompt0 = gprompt0 if gprompt0 is not None else base_len
                             elif opens or forced_here:
-                                gprompt0 = base_len + len(seg) + close_n
+                                gprompt0 = base_len + len(seg) + len(heard) + close_n
                                 if self.dialect.closes_message_for_call and isinstance((sampling or {}).get(GRAMMAR_KEY), dict):
                                     sampling = {**(sampling or {}), GRAMMAR_KEY: dict(sampling[GRAMMAR_KEY], think=False)}
                             else:

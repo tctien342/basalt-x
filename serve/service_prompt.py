@@ -14,7 +14,7 @@ from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import ModelBusy
-from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_jobs, tool_prompt, uploads, workspace
+from serve import magic_call, mini_batch, private_calls, steering, thinking_modes, thinking_pick, thinking_templates, tool_jobs, tool_prompt, uploads, workspace
 from serve import context_size, skills as skills_mod
 from serve.frontend import (AFTER, EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
@@ -1030,10 +1030,13 @@ class ServicePrompt:
         self.request_ctx.__dict__.pop("prepared", None)
         tmp = self.system_tools.scratch
         place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm else None
+        said = messages                                    # as the client sent them
         if not warm:
             self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)
         if place is not None:
             messages = self.system_tools.jobs.told(place, messages)
+        if not warm and self.dialect.user_turn:
+            messages = steering.known(messages, self.system_tools.calls)
         messages, files = workspace.seen(messages, tmp.given if tmp is not None else {}, self.system_tools.files)
         messages, sent_files = uploads.named(messages, lambda: place is not None and self._runs_in_tmp(mini == "python"))
         if place is not None:
@@ -1046,7 +1049,7 @@ class ServicePrompt:
         if warm and self.switches_thinking() and not self.thinking_on(effective):
             kwargs = effective = self._unasked(effective)      # a chat that begins without thinking has the opening of one with it
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
-        prepared, client = {"reasoning_effort": effort, **({"script_calls": waiting} if waiting else {}), **({"scratch": place} if place else {})}, None
+        prepared, client = {"reasoning_effort": effort, **({"script_calls": waiting} if waiting else {}), **({"scratch": place} if place else {}), "sent_as": said}, None
         if mode.ran is not None:
             prepared.update(thinking_mode=mode.ran, thinking_switcher=mode.switcher)
         switch = self._thinking_switch(messages, effective, mode.auto, mode.hints) if (mini or prefs or mode.auto) and not warm and self.switches_thinking() else None
@@ -1090,6 +1093,7 @@ class ServicePrompt:
         kept, whole = self.system_tools.calls, self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False
 
         def restored(rows):
+            rows = steering.restored(rows, kept, bool(batch), whole)
             return private_calls.restored(tool_jobs.restored(rows, kept), kept, bool(batch), whole, self.vision is not None and not kwargs.get("add_vision_id"))
         due = None                                         # a fold of the conversation's old part, to be worked on beside the reply
         if not warm and self.folds_chats() and getattr(self.request_ctx, "keep", True) and getattr(self.request_ctx, "decides", None) is None:      # not for the server's own calls

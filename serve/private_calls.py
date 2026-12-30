@@ -138,18 +138,23 @@ class Held:
         return {k: v for k, v in part.items() if v}
 
 
-def keep(runs, shown: str, body: str | None, results: list, held: dict | None = None, told: str = "") -> str:
+def keep(runs, shown: str, body: str | None, results: list, held: dict | None = None, told: str = "", user: str = "") -> str:
     """The record `shown` with an id under which the call (its arguments as JSON text) and its results are kept; as it was when they cannot be. `held`: of `Held.take`.
-    `told`: what the system said behind the result."""
+    `told`: what the system said behind the result; `user`: what the user did (serve/steering.py)."""
     try:
         args = _arguments(body)
         head, rest = shown.lstrip("\n").split("\n", 1)
         ident = uuid.uuid4().hex[:12]
         shown = shown[:len(shown) - len(shown.lstrip("\n"))] + f"{head.rstrip()} · {ident}{head[len(head.rstrip()):]}\n{rest}"
-        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **(held or {}), **({"told": told} if told else {})})
+        runs.put({"id": ident, "shown": shown.strip(), "args": args, "result": mini_batch.packed(results), **(held or {}), **({"told": told} if told else {}), **({"user": user} if user else {})})
     except Exception as exc:                    # noqa: BLE001 - the reply goes on without it
         print(f"[server] a private call is not kept: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
     return shown
+
+
+def ident_of(record: str) -> str | None:
+    """The id in a record of `keep`."""
+    return m[1] if (m := _HEAD.search(record)) else None
 
 
 def _arguments(body: str | None) -> dict:
@@ -193,7 +198,8 @@ def _stands(thought: str, call: dict) -> bool:
     return "".join(_whole(call).split()).startswith("".join(thought.split()))
 
 
-HELD, PLAIN = "_held", "_held_plain"
+HELD, PLAIN, CUTS = "_held", "_held_plain", "_held_cuts"
+THEN = "_then"                          # at an answer: the message of the user that ended it (serve/steering.py)
 
 
 def _noted(text: str, plain: list, parts: list, picture: str) -> tuple[str, list]:
@@ -224,7 +230,7 @@ def put_back(prompt: str, plain: list, cuts: list, messages: list[dict], between
         end += len(rest) if prompt.startswith(rest, end) else 0
         prompt, by = prompt[:at] + text + prompt[end:], len(text) - (end - at)
         plain = sorted([(a + by, b + by) if a >= end else (a, b) for a, b in plain] + [(at + a, at + b) for a, b in spans])
-        cuts = [c + by if c >= end else c for c in cuts]
+        cuts = [c + by if c >= end else c for c in cuts] + [at + c for c in m.get(CUTS) or () if not parts]
     return prompt, plain, cuts
 
 
@@ -249,13 +255,36 @@ def _held(parts: list, message: dict, rest: str, pictures: bool) -> tuple[int, i
 def restored(messages: list[dict], runs, offered: bool, whole: bool = False, pictures: bool = False) -> list[dict]:
     """The messages with the kept calls in the place of their records. `offered`: this prompt has the tool; else, and for a call that is gone, the record says that it ran.
     `whole`: the template writes a thinking as the engine holds it, so a call may stand as `held`: a message with a mark for a thinking, which `put_back` replaces.
-    `pictures`: this prompt can have those that the model saw in a call."""
-    out = []
-    for m in messages:
+    `pictures`: this prompt can have those that the model saw in a call. An answer that a message of the user ended (THEN) stands as `held` with that message."""
+    out, taken = [], False
+
+    def as_held(calls):
+        text, plain, seen, cuts = "", [], [], []
+        for call in calls:
+            plain += [(a + len(text), b + len(text)) for a, b in call.get("plain", ())]
+            cuts += [c + len(text) for c in call.get("cuts", ())]
+            text += _whole(call)
+            seen += _pictures(call)
+        return {"role": "assistant", "content": seen or "", "reasoning_content": f"held-{secrets.token_hex(12)}", HELD: text, PLAIN: plain, **({CUTS: cuts} if cuts else {})}
+    for i, m in enumerate(messages):
+        if taken:
+            taken = False
+            continue
+        then = m.get(THEN) if isinstance(m, dict) else None
+        if then:
+            m = {k: v for k, v in m.items() if k != THEN}
         thought = m.get("reasoning_content") if isinstance(m, dict) and m.get("role") == "assistant" else None
         if isinstance(thought, str) and "⏳ " in thought:
             thought = _WAITED.sub("", thought)
             m = {**m, "reasoning_content": thought}
+        if then and whole and not m.get("tool_calls") and isinstance(m.get("content"), str) and [x.get("role") for x in messages[i + 1:i + 3]] == ["user", "assistant"] \
+                and not set(messages[i + 1]) - {"role", "content"}:
+            parts, rest = _parts(thought or "", runs) if offered else ([], thought or "")
+            n, at = _held([*parts, (rest, then)], m, ".", pictures)
+            if n > len(parts) and not m["content"][at:].strip():
+                out.append(as_held([call for _, call in (*parts, (rest, then))]))
+                taken = True
+                continue
         if not isinstance(thought, str) or "** ·" not in thought:
             out.append(m)
             continue
@@ -263,17 +292,12 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False, pic
         goes_on = bool(rest.strip() or m.get("content") or m.get("tool_calls"))
         n, at = _held(parts, m, rest, pictures) if whole else (0, 0)
         if n:
-            text, plain, seen = "", [], []
-            for _, call in parts[:n]:
-                plain += [(a + len(text), b + len(text)) for a, b in call.get("plain", ())]
-                text += _whole(call)
-                seen += _pictures(call)
-            out.append({"role": "assistant", "content": seen or "", "reasoning_content": f"held-{secrets.token_hex(12)}", HELD: text, PLAIN: plain})
+            out.append(as_held([call for _, call in parts[:n]]))
         if at:
             m = {**m, "content": m["content"][at:].lstrip("\n")}
         for before, call in parts[n:]:
             out += [{"role": "assistant", "content": "", "reasoning_content": _RECORD.sub(_RAN, before), "tool_calls": [{"function": {"name": mini_batch.TOOL_NAME, "arguments": call["args"]}}]},
-                    {"role": "tool", "content": [{"type": "text", "text": call["result"]}, *_pictures(call)] if pictures and call.get("pictures") else call["result"], **({AFTER: [call["told"]]} if call.get("told") else {})}]
-        if not parts or goes_on:
+                    {"role": "tool", "content": [{"type": "text", "text": call["result"]}, *_pictures(call)] if pictures and call.get("pictures") else call["result"], **({AFTER: [call["told"]]} if call.get("told") else {})}, *([{"role": "user", "content": call["user"]}] if call.get("user") else [])]
+        if not parts or goes_on or then:
             out.append({**m, "reasoning_content": _RECORD.sub(_RAN, rest)})
     return out
