@@ -10,8 +10,9 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ProcessPoolExecutor
+from unittest import mock
 
-from serve.infinity import Infinity, Lost, Store, core, fold, history, machine, render, tree
+from serve.infinity import Infinity, Lost, Store, budget as budgets, core, fold, history, machine, render, tree
 from serve.infinity.budget import budget
 
 CASES, JOBS = int(os.environ.get("INFINITY_CASES", 100)), int(os.environ.get("INFINITY_JOBS", 4))
@@ -201,9 +202,13 @@ class Random(unittest.TestCase):
 
 
 class Folded(unittest.TestCase):
+    """Conversations made to measure for a threshold of one step, whatever it is set to."""
     base, fixed = 32768, 2000
 
     def setUp(self):
+        grow = mock.patch.object(budgets, "GROW", 1.0)
+        grow.start()
+        self.addCleanup(grow.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = os.path.join(tmp.name, "i.sqlite")
@@ -459,7 +464,7 @@ class Files(Folded):
         want = Infinity(Store(self.path + "2"), count).settle(messages, self.base, self.fixed).messages
         with open(self.path + ".json", "w") as f:
             json.dump(messages, f)
-        script = ("import json,os,signal,sys\nfrom serve.infinity import *\nfrom serve.tests.test_infinity import count\n"
+        script = ("import json,os,signal,sys\nfrom serve.infinity import *\nfrom serve.tests.test_infinity import budgets, count\nbudgets.GROW = 1.0\n"
                   f"inf = Infinity(Store({self.path!r}), count)\nt = inf.turn(json.load(open({self.path + '.json'!r})), {self.base}, {self.fixed})\n"
                   "if t.work is None: sys.exit(7)\nt.work.step()\ninf.store.db.execute('BEGIN IMMEDIATE')\ninf.store.db.execute('DELETE FROM messages')\nos.kill(os.getpid(), signal.SIGKILL)\n")
         for _ in range(30):
