@@ -66,7 +66,8 @@ class Setting(unittest.TestCase):
                 (engine({}, 0, configured_ctx=M1, rope_given=2), (M1,) * 3, {"max": M1, "rope": [0, 2, 4], "infinity": True})):
             with self.subTest(cells=cells):
                 self.assertEqual(cs.cells(e), cells)
-                self.assertEqual(cs.choices(cells), choices)
+                self.assertEqual(cs.choices(cells, True), choices)
+                self.assertFalse(cs.choices(cells, False)["infinity"])            # nothing there that folds
 
     def test_a_starting_engine_is_taken_by_what_it_is_started_with(self):
         """Its INFO facts come one by one: an alias is not refused in between."""

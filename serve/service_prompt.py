@@ -15,7 +15,7 @@ from pathlib import Path
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import ModelBusy
 from serve import magic_call, mini_batch, private_calls, thinking_modes, thinking_pick, thinking_templates, tool_jobs, tool_prompt, uploads, workspace
-from serve import skills as skills_mod
+from serve import context_size, skills as skills_mod
 from serve.frontend import (AFTER, EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
@@ -712,6 +712,7 @@ class ServicePrompt:
             if line is None:
                 return prompt
             if self.dialect.late_system:
+                prepared["ctx_told"] = line
                 return self._before_open(prompt, self.dialect.system_turn.format(line), k0 if text else len(prompt) - len(gen))
             prepared["ctx_line"] = line
             return self._longer(prompt, line + "\n")
@@ -888,8 +889,15 @@ class ServicePrompt:
         slow = [t["name"] for t in chosen.own if t.get("async")] + [f"{mini_batch.RUN_SKILL} with {e['name']}" for e in runs if e.get("async")]
         if slow and self.dialect.late_system and self.dialect.system_turn:
             chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, {"name": tool_prompt.JOB, "of": slow}))
+        if self.folds_chats():
+            chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, *({"name": name} for name in tool_prompt.PAST)))
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
+
+    def folds_chats(self) -> bool:
+        """Whether this request's alias has a context size that folds long conversations, and this server can (serve/folds.py)."""
+        spec = self._context_of(self._asking()) if self.folds is not None else None
+        return spec is not None and spec["size"] == context_size.INFINITY
 
     def _runs_in_tmp(self, python: bool) -> bool:
         """Whether this request's alias has something that reaches the files in the conversation's /tmp."""
@@ -915,6 +923,7 @@ class ServicePrompt:
             batch = self.batch_tool(False)
             session = self.system_tools.session(batch[2]["mini_tools"] if batch else tool_prompt.ToolSet(), self.request_model, self.mini_sandbox)
             session.place = place
+            session.past = self.folds.look_up(self, messages) if self.folds_chats() else None
             session.asked.update(c["name"] for c in run["calls"])
             session.skills = skills = self.alias_skill_session() if self.alias_skills_requested() else None
             waiting = mini_batch.ended(magic_call.steps(self.system_tools.scripts, run, session.around(tools, mini_batch.user_text(messages), skills)))
@@ -1074,7 +1083,15 @@ class ServicePrompt:
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
-        messages = private_calls.restored(tool_jobs.restored(messages, self.system_tools.calls), self.system_tools.calls, bool(batch), self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False)
+        kept, whole = self.system_tools.calls, self.dialect.whole_calls and kwargs.get("preserve_thinking") is not False
+
+        def restored(rows):
+            return private_calls.restored(tool_jobs.restored(rows, kept), kept, bool(batch), whole)
+        due = None                                         # a fold of the conversation's old part, to be worked on beside the reply
+        if not warm and self.folds_chats() and getattr(self.request_ctx, "keep", True) and getattr(self.request_ctx, "decides", None) is None:      # not for the server's own calls
+            prepared["past"] = self.folds.look_up(self, sent) if batch else None
+            messages, max_new, prepared["context_fold"], due = self.folds.fit(self, messages, tools, kwargs, restored, image_access or self.image_sources, max_thinking, max_new)
+        messages = restored(messages)
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
                                    max_thinking=max_thinking, report=prepared)
@@ -1099,6 +1116,8 @@ class ServicePrompt:
             if template is not None and result[1]:
                 self._lead(result[0], prepared, template, sent, mode.choice)
             result = (*result[:2], self.limited(result[0], result[2]))
+            if due is not None:
+                self.folds.begin(due, prepared.get("ctx_told") or "")
             self.request_ctx.prepared = prepared
             return result
         except BaseException:

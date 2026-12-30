@@ -74,7 +74,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
         (serve/api/logprobs.py). A reply that a thinking template leads also gets ("steer", mark) (ThinkingSteer.events), a mark with text
         ahead of the reasoning event that is that text. `page`: the console's chat asks; it also gets ("step", ...) (Monitor.told) when the server's own
-        tools begin to run and when they are done. `on_taken` (a call, or None): run on the engine's first token, the moment it has
+        tools begin to run and when they are done, and once ("fold", ...) when the old part of the conversation is folded (serve/folds.py). `on_taken` (a call, or None): run on the engine's first token, the moment it has
         the prompt and answers it. A progress line or a heartbeat is no evidence of that — the engine's PT line
         comes before it asks the KV pool for room — so a request that ends before a token never runs it."""
 
@@ -172,7 +172,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         if mini_tools is not None:
             mini_tools.skills, mini_tools.place = mini_skills, prepared.get("scratch")
             mini_tools.fixed, mini_tools.terminal, mini_tools.agent = isinstance(spec, dict) and spec.get("kind") != "tools", workspace.in_terminal(tools), bool(tools)
-            mini_tools.page = page
+            mini_tools.page, mini_tools.past = page, prepared.get("past")
         call_most = workspace.CALL_TOKENS if mini_tools is not None and mini_tools.works else mini_batch.MAX_CALL_TOKENS
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
@@ -367,6 +367,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         opening = [Event("reasoning", prepared["ctx_line"] + "\n"), *opening]
                     room_exhausted = False
                     pass_hit_cap = False
+                    if page and prepared.get("context_fold"):
+                        yield "fold", prepared["context_fold"]
                     for ev in opening:
                         yield "event", ev
                     if steer is not None:               # that it began; the first words are the model's

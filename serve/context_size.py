@@ -67,7 +67,7 @@ def refusal(spec: dict | None, has: tuple[int, ...]) -> str | None:
     return None
 
 
-def choices(has: tuple[int, ...]) -> dict:
-    """What an alias can be set to now, for the page."""
+def choices(has: tuple[int, ...], folds: bool) -> dict:
+    """What an alias can be set to now, for the page. `folds`: this server folds conversations (serve/folds.py)."""
     return {"max": has[0], "rope": [0, *(rope for size, rope in STRETCH.items() if any(has) and refusal({"size": size, "rope": rope}, has) is None)],
-            "infinity": has[0] >= BASES[0]}
+            "infinity": folds and has[0] >= BASES[0]}

@@ -146,7 +146,7 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/caches", "/v1/caches/reset", "/v1/engine/settings", "/v1/engine/guard", "/v1/engine/experts", "/v1/engine/profile",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, benchmarks_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, benchmarks_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -291,6 +291,24 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             why = "remote-only" if shared.image_sources.remote_only else remote_reason(self.client_address, self.headers)
             return replace(shared.image_sources, local=not why, why=why, peer=peer_of(self.client_address))
 
+        def _beat(self, stream: bool):
+            """To be called again and again while the request waits: a stream gets its headers and keep-alives; ClientGone when the client has left."""
+            cancel, last = self._client_cancel(), time.monotonic()
+
+            def beat():
+                nonlocal last
+                if cancel.is_set():
+                    raise ClientGone
+                if stream and time.monotonic() - last >= QUEUE_BEAT_S:
+                    last = time.monotonic()
+                    try:
+                        self._sse()
+                        self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.flush()
+                    except OSError:
+                        raise ClientGone from None
+            return beat
+
         def _take_turn(self, stream: bool = False, *, messages=None, prompt: str = "", forced: bool = False) -> None:
             """Wait for this request's model to be loaded and its turn to come, which may take a swap. A stream gets
             its headers and keep-alives while it waits; a client that leaves gives its place up (ClientGone)."""
@@ -313,20 +331,12 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                                     prefix=prefix, forced=forced, inside=self.headers.get(background.HEADER) in (background.ONCE, background.INSIDE),
                                     own=getattr(self.svc.request_ctx, "background", None) is not None)
             if not router.wait(self.turn, 0):
-                cancel, beat = self._client_cancel(), time.monotonic()
+                beat = self._beat(stream)
                 while not router.wait(self.turn, router.poll_s(self.turn, TURN_POLL_S)):
-                    if cancel.is_set():
-                        raise ClientGone
                     router.check_timeout(self.turn)
-                    if stream and time.monotonic() - beat >= QUEUE_BEAT_S:
-                        beat = time.monotonic()
-                        try:
-                            self._sse()
-                            self.wfile.write(b": keep-alive\n\n")
-                            self.wfile.flush()
-                        except OSError:
-                            raise ClientGone from None
+                    beat()
             self.svc = on_replica(self.svc, self.turn.replica)
+            self.svc.request_ctx.waiting = lambda: self._beat(stream)       # for what `prepare` waits for (serve/folds.py)
 
         def _split_page(self, origin) -> bool:
             """On the API listener of split ports: `origin` is this server's own page, on the web port."""
@@ -1191,6 +1201,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.__dict__.pop("background", None)
                 self.svc.request_ctx.__dict__.pop("keep", None)
                 self.svc.request_ctx.__dict__.pop("knowledge", None)
+                self.svc.request_ctx.__dict__.pop("waiting", None)
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None

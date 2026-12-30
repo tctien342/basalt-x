@@ -4,8 +4,9 @@
     GET  /v1/chats/<id>           {id, title, rev, updated, settings, messages}
     POST /v1/chats/<id>           {rev, title, settings, messages} -> {id, rev, updated}; `rev`: the one it was made from, 0 for a new one
     POST /v1/chats/<id>/delete
+    GET  /v1/context/<id>         what the model has of it when its alias folds old parts (serve/folds.py): {budget, used, nodes, archived}
 
-404: no such conversation, or this server keeps none; 409: another page saved it since ({"rev"})."""
+404: no such conversation, or this server keeps none, or nothing of it is folded; 409: another page saved it since ({"rev"})."""
 from __future__ import annotations
 
 import re
@@ -14,14 +15,15 @@ from serve.api.train import _call, _error
 from serve.chats import BODY_MAX, Newer
 
 PREFIX = "/v1/chats"
+CONTEXT = "/v1/context/"
 OWN_WHAT = "the conversations of the console can be read and changed"
 ONE = re.compile(r"/v1/chats/([a-z0-9-]+)(/delete)?")
 OFF = "this server keeps no conversations"
-__all__ = ["BODY_MAX", "OWN_WHAT", "PREFIX", "get", "owns", "post"]
+__all__ = ["BODY_MAX", "CONTEXT", "OWN_WHAT", "PREFIX", "get", "owns", "post"]
 
 
 def owns(path: str) -> bool:
-    return path == PREFIX or path.startswith(PREFIX + "/")
+    return path == PREFIX or path.startswith((PREFIX + "/", CONTEXT))
 
 
 def get(svc, path: str) -> tuple[int, dict]:
@@ -30,8 +32,26 @@ def get(svc, path: str) -> tuple[int, dict]:
         return (200, {"available": False, "chats": []}) if path == PREFIX else _error(404, OFF)
     if path == PREFIX:
         return _call(lambda: (200, chats.list()))
+    if path.startswith(CONTEXT):
+        return _call(lambda: _folded(svc, chats.get(path.removeprefix(CONTEXT))))
     m = ONE.fullmatch(path)
     return _call(lambda: (200, chats.get(m[1]))) if m and not m[2] else _error(404, "not found")
+
+
+def _folded(svc, chat: dict) -> tuple[int, dict]:
+    view = svc.folds.view(svc, chat) if svc.folds is not None else None
+    return (200, view) if view is not None else _error(404, "nothing of this conversation is folded")
+
+
+def _delete(svc, ident: str) -> dict:
+    """With what was folded of it."""
+    if svc.folds is not None:
+        chat = svc.chats.get(ident)
+        try:
+            svc.folds.forget(svc, chat)
+        except Exception as exc:                # noqa: BLE001 - the chat goes all the same; its notes go by their age
+            print(f"[server] infinity: the notes of {ident} stay: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+    return svc.chats.delete(ident)
 
 
 def post(svc, path: str, req: dict) -> tuple[int, dict]:
@@ -39,6 +59,6 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
     if chats is None or not m:
         return _error(404, OFF if chats is None else "not found")
     try:
-        return _call(lambda: (200, chats.delete(m[1]) if m[2] else chats.save(m[1], req)))
+        return _call(lambda: (200, _delete(svc, m[1]) if m[2] else chats.save(m[1], req)))
     except Newer as exc:
         return 409, {"error": {"message": str(exc)}, "rev": exc.rev}

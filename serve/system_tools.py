@@ -26,7 +26,7 @@ from serve import file_store, image_view, magic_call, mini_batch, private_calls,
 from serve.knowledge import lookup
 from serve.helper import ADVISOR as ENDPOINT, AWAY_S, Away, Helper
 from serve.sandbox import USER as JAILED
-from serve.tool_prompt import JOB, ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, jailed, scripted
+from serve.tool_prompt import JOB, ADVISOR, ADVISOR_CALLS, ADVISOR_S, EXTRA, FETCH, KNOWLEDGE, KNOWLEDGE_CALLS, KNOWLEDGE_S, MAGIC, PAST, SEARCH, VIEW, VIEWS, WEB_CALLS, WEB_S, ToolSet, jailed, scripted
 from serve.tool_runner import RESULT_MAX, TALK_MAX, USER, run_tool
 from serve.train.store import Invalid
 
@@ -657,6 +657,7 @@ class Session:
         self.agent = False                      # the client brings tools of its own
         self.page = False                       # the client is the console's chat
         self.skills = None                      # the reply's serve.skills.SkillSession
+        self.past = None                        # `ask(tool, args)` over the conversation so far (serve/folds.py `look_up`)
         self.jobs = None                        # the conversation's serve.tool_jobs.Jobs; None: every call is waited for
 
     def start(self, tool: str, args: dict, deadline: float, stop: threading.Event) -> tuple:
@@ -675,6 +676,10 @@ class Session:
                 raise ValueError("not in this reply: go on as you are")
             row = self.thinking.change(args)
             return lambda: row, deadline, "", ""
+        if tool in PAST:
+            if self.past is None:
+                raise ValueError("nothing can be looked up in this reply")
+            return lambda: self.past(tool, args), deadline, f"{tool} failed", f"{tool} did not answer in time"
         if tool == MAGIC:
             raise ValueError(f"call {MAGIC} by itself, not beside other items")
         if tool == ADVISOR:

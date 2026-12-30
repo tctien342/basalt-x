@@ -105,6 +105,11 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
                            pin_session=pin_session, on_taken=on_taken,
                            stream_tools=bool(req.get("stream")), **({"page": True} if req.get("console") is True else {})):
+        if kind == "fold":                         # for the console's chat: what became of the old part of the conversation
+            c = chunk({})
+            c["context_fold"] = x
+            yield c
+            continue
         if reading and kind != "ping":
             reading = False                        # the first answer: the read is over
             c = progress_chunk(final=True)

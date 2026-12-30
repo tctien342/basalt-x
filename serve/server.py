@@ -668,6 +668,21 @@ def notes_of(a, svc):
     return store
 
 
+def folds_of(a, svc):
+    """What folds long conversations (serve/folds.py), one for the whole server, beside the notes' database; None without one."""
+    if a.mock_engine or not a.mini_tools_notes:
+        return None
+    from serve import dream, folds
+    path, busy = os.path.join(os.path.dirname(os.path.abspath(a.mini_tools_notes["path"])), "context.sqlite"), dream.busy_of(svc)
+    try:
+        out = folds.Folds(svc, path, lambda: busy(requests=False))
+    except (OSError, sqlite3.Error) as exc:
+        print(tagged("warning", f"context size Infinity is off: {path}: {exc}"), flush=True)
+        return None
+    out.start()
+    return out
+
+
 def guard_of(a, svc) -> None:
     """What looks at the pages that an alias reads (serve/web_guard.py); it judges by this server's own decisions."""
     if a.mock_engine or not a.decisions:
@@ -1263,6 +1278,7 @@ def main() -> int:
             print(tagged("engine", line), flush=True)
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
+        folds = None
         mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
         helper = helper_mod.Helper(helper_mod.path_of(a.config))
         system_tools = system_tools_mod.Tools(system_tools_mod.path_of(a.config), system=HostRunner(), scratch=scratch_of(a), net=NetSandbox(**({"venv": a.mini_tools_python["venv"]} if a.mini_tools_python else {})), helper=helper)
@@ -1305,9 +1321,13 @@ def main() -> int:
             s.engine_settings = EngineSettings(settings_path_of(a.config, s.model if own_settings else None))
             s.engine_settings.attach(s)
             s.warm = warm_of(a, s, s.engine_settings.path)
+            folds = s.folds = folds or folds_of(a, s)
+            if s.lora_library is not None:
+                s.lora_library.folds = folds is not None
             for replica in replicas:
                 replica.engine_settings = s.engine_settings
                 replica.warm = s.warm
+                replica.folds = s.folds
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
                 replica.on_loaded = announcer(replica, m)

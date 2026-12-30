@@ -625,6 +625,7 @@ class ServiceCore:
         self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
         self.system_tools = Tools()                      # which internal_ tools an alias has, and those made here (serve/system_tools.py); the server gives it its file
         self.warm = None                                 # reads the server's own part of the prompt ahead (serve/warm.py)
+        self.folds = None                                # folds the conversations of aliases of context size Infinity (serve/folds.py)
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
         self.engine_settings = EngineSettings()          # the live settings; the server gives it its overrides file
         self.caches = Caches(self)                       # the console's Cache Prune page (serve/caches.py)
