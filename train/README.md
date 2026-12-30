@@ -99,7 +99,8 @@ are. Same job folder, control words, exit codes, stall guard and `vram_reserve_m
 - Sizes, measured on 2026-12-26 with the guards and 384 experts: a list from 32K tokens a set is as good as one from 64K (KL differs by less than its
   error on four of five sets, by 0.005 on tools). A check of 10 to 15 rows a set is too small: knowledge had KL 0.138 on the first 1,600 tokens and 0.084 on 4,100.
 - `LIMITS` lie between what is known to be good and bad, no closer: the live lists that got 1 and 2 of 6 Vietnamese facts right have KL 4.4 and 1.7 there. No
-  list with a KL near 0.1 has been tried on questions yet.
+  list with a KL near 0.1 has been tried on questions yet. One of 384 with 0.059 on Vietnamese wrote 24 of 24 Vietnamese pages whole and passed as many code tasks as all experts
+  within the noise (136 and 145 of 180), but wrote no faster in one chat (+3 %, 95 %: -3 to +10; 2026-12-31).
 - What it cannot see: rare names, invented facts and pictures. A list is to be tried on the engine before it is trusted.
 
 ## Speed and memory
