@@ -205,6 +205,10 @@ class Store(unittest.TestCase):
         self.assertIn("](data:image/png;base64,", self.send("a.png", png, page=True)[1])        # no storage
         self.post(**self.doc)
         self.assertIn("](data:image/png;base64,", self.send("a.png", png, page=True, agent=True)[1])        # its links end, the chat does not
+        large = b"<p>" + b"x" * workspace.SHOWN_BYTES
+        self.assertRegex(self.send("site.html", large, page=True)[1], r"\A📎 \[/tmp/site\.html\]\(http")        # the page asks for a fix of it by its path
+        self.assertRegex(self.send("a [b].html", large, page=True)[1], r"\A📎 \[a _b_\.html\]\(http")          # no path that is another one
+        self.assertRegex(self.send("site.html", large)[1], r"\A📎 \[site\.html\]\(http")
         self.far.open = True
         self.assertEqual(self.post(**{**self.doc, "days": 0})[0], 200)
         row, text = self.send("a.png", png, page=True, agent=True)
@@ -214,6 +218,8 @@ class Store(unittest.TestCase):
         self.assertEqual((told["content"], files["/tmp/a.png"]()), ("Here.", png))
         self.assertIn("/tmp/a.png", told[workspace.AFTER][0])
         self.assertNotIn("as a link", told[workspace.AFTER][0])
+        page = workspace.seen([{"role": "assistant", "content": self.send("site.html", large, page=True)[1]}], {}, self.tools.files)[1]
+        self.assertEqual(page["/tmp/site.html"](), large)               # and a large page, by its path
         elsewhere = text.replace("http://", "http://evil.example/")
         self.assertEqual(workspace.seen([{"role": "assistant", "content": elsewhere}], {}, self.tools.files)[1], {})     # no other address is opened
         self.far.held.clear()

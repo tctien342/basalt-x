@@ -29,7 +29,7 @@ export type InlineNode =
   | { t: "code"; v: string }
   | { t: "a"; href: string; c: InlineNode[] }
   | { t: "img"; src: string; alt: string }
-  | { t: "file"; href: string; /** As the reply calls it. */ name: string; /** To save it as. */ file: string; size: string }
+  | { t: "file"; href: string; /** As the reply calls it. */ name: string; /** To save it as. */ file: string; size: string; /** Where the model has it on the server, when the link says so. */ path?: string }
   | { t: "strong" | "em" | "del"; c: InlineNode[] }
 
 export type Block =
@@ -202,7 +202,7 @@ function fileNode(href: string, label: string): Extract<InlineNode, { t: "file" 
   const kept = storedName(href)
   if (!kept) return null
   const name = label.trim() === href ? kept : label.trim().split("/").at(-1) || kept
-  return { t: "file", href, name, file: extOf(name) === extOf(kept) ? name : kept, size: "" }
+  return { t: "file", href, name, file: extOf(name) === extOf(kept) ? name : kept, size: "", ...(label.trim().startsWith("/tmp/") ? { path: label.trim() } : {}) }
 }
 
 /** Markdown text → inline nodes: text, br, code, strong, em, del, a (links
@@ -616,10 +616,13 @@ function inlineDom(doc: MdDoc, nodes: InlineNode[], parent: HTMLElement): HTMLEl
       const box = mk(doc, "span", "md-file"), a = small(doc, "md-file-name", "Preview", n.href, n.file)
       a.removeAttribute("aria-label")
       a.setAttribute("title", n.name)
+      if (n.path) a.setAttribute("data-path", n.path)
       a.setAttribute("data-kind", KINDS.find(([is]) => is.test(extOf(n.file)))?.[1] ?? "file")
       a.append(mk(doc, "span", "md-file-text", n.name))
       if (n.size) a.append(mk(doc, "span", "md-file-size", n.size))
-      box.append(a, small(doc, "md-file-see", "Preview", n.href, n.file), small(doc, "md-get", "Download", n.href, n.file))
+      const see = small(doc, "md-file-see", "Preview", n.href, n.file)
+      if (n.path) see.setAttribute("data-path", n.path)
+      box.append(a, see, small(doc, "md-get", "Download", n.href, n.file))
       parent.append(box)
     } else if (n.t === "a") {
       const a = mk(doc, "a")

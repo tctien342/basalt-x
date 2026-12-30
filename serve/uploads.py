@@ -1,6 +1,7 @@
 """The files a user attached to a message, for the working folder of the conversation: /tmp/upload. A picture or document goes into the prompt as pixels or text; a command that
 needs the file itself finds it there. `keep` holds on to the parts where a request's messages are read (they are text afterwards), `named` gives each its path, the same in
-every request of the conversation, and tells it behind the message. The bytes are written when something runs there (serve/scratch.py, workspace.bring_back)."""
+every request of the conversation, and tells it behind the message. A file that says `"in_prompt": false` and has a path in /tmp for its name is for the folder alone (`aside`): its text
+stands in the conversation already, and the message itself says what the file is. The bytes are written when something runs there (serve/scratch.py, workspace.bring_back)."""
 from __future__ import annotations
 
 import base64
@@ -16,6 +17,17 @@ FOLDER = "/tmp/upload"
 NAME_MAX = 100
 _EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "application/pdf": ".pdf", "text/plain": ".txt", "text/markdown": ".md"}
 _DATA = re.compile(r"data:([^;,]*)((?:;[^,;]*)*),", re.I)
+
+
+def aside(part) -> bool:
+    """Whether this part is a file for the working folder alone, and no document to read. ValueError without a path there."""
+    kind = part.get("type") if isinstance(part, dict) else None
+    spec = part.get("file") if kind == "file" else part if kind == "input_file" else None
+    if not isinstance(spec, dict) or spec.get("in_prompt") is not False:
+        return False
+    if not str(spec.get("filename")).startswith("/tmp/"):
+        raise ValueError(f"{kind}: a file with in_prompt false needs a path in /tmp as its filename")
+    return True
 
 
 def _source(part: dict) -> tuple[str, str, str, bool | None] | None:
@@ -48,8 +60,8 @@ def _source(part: dict) -> tuple[str, str, str, bool | None] | None:
 def keep(message: dict, content) -> dict:
     """`message` with the files that a user's `content` brings along, which its text does not have any more."""
     if message.get("role") == "user" and isinstance(content, (list, dict)):
-        found = [got for p in ([content] if isinstance(content, dict) else content) if isinstance(p, dict) and (got := _source(p)) is not None]
-        found = [(name, media, "".join(data.split()) if coded else data, coded) for name, media, data, coded in found]      # some clients wrap base64
+        found = [(*got, aside(p)) for p in ([content] if isinstance(content, dict) else content) if isinstance(p, dict) and (got := _source(p)) is not None]
+        found = [(name, media, "".join(data.split()) if coded else data, coded, alone) for name, media, data, coded, alone in found]      # some clients wrap base64
         if found:
             message[KEY] = found
     return message
@@ -97,7 +109,10 @@ def named(messages: list, told) -> tuple[list, dict]:
             out.append(m)
             continue
         found, m, paths = m[KEY], {k: v for k, v in m.items() if k != KEY}, []
-        for name, media, data, coded in found:
+        for name, media, data, coded, alone in found:
+            if alone:
+                files[name] = _bytes(data, coded)        # a later one of the same path is newer
+                continue
             n += 1
             base = _file_name(name, media, n)
             stem, dot, end = base.rpartition(".")
@@ -109,7 +124,7 @@ def named(messages: list, told) -> tuple[list, dict]:
             files[path] = _bytes(data, coded)
             if path not in paths:
                 paths.append(path)
-        if tell:
+        if tell and paths:
             m[AFTER] = [*m.get(AFTER, ()), f"[Attached here, and saved for your internal_ tools as: {', '.join(paths)}]"]
         out.append(m)
     return out, files if tell else {}

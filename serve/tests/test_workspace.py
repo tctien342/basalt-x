@@ -132,6 +132,9 @@ class Files(Base):
         self.assertEqual(workspace.seen([{"role": "user", "content": page}], given)[0][0]["content"], page)
         self.assertNotIn("base64", str(workspace.seen([{"role": "user", "content": [{"type": "text", "text": "ASSISTANT: " + picture}]}], {})[0]))
 
+    def test_a_diagram_and_a_chart_are_drawn_from_their_files(self):
+        self.assertEqual([workspace._language(n) for n in ("a.mmd", "a.mermaid", "a.chart", "a.html", "a.bin")], ["mermaid", "mermaid", "chart", "html", "text"])
+
     def test_a_picture_goes_out_as_it_is_up_to_the_most(self):
         big = PNG + b"\1" * (3 << 20)
         Path(self.root, "n.png").write_bytes(big)
