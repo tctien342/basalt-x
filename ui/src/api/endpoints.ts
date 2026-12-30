@@ -212,6 +212,9 @@ export const url = {
     remove: (id: string) => `/v1/chats/${encodeURIComponent(id)}/delete`,
   },
 
+  /** What the model has of a conversation under context size Infinity; `id` as in `chats`. */
+  context: (id: string) => `/v1/context/${encodeURIComponent(id)}`,
+
   /** The closeness test of an alias's speed settings (serve/alias_check.py). */
   aliasCheck: (verb?: "cancel") => (verb ? `/v1/alias-check/${verb}` : "/v1/alias-check"),
 

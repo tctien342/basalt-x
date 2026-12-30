@@ -16,6 +16,7 @@ import type {
   AliasValidation,
   ChatCompletionRequest,
   ChatStream,
+  ContextView,
   Health,
   LoraAliasesResponse,
   LoraAliasRow,
@@ -363,6 +364,9 @@ export interface Api {
     upload(id: string, file: File): Promise<unknown>
   }
 
+  /** GET /v1/context/<id>: 404 when nothing of it is folded. */
+  context(id: string): Promise<ContextView>
+
   chat: {
     /** POST /v1/chat/completions (non-streamed). */
     completions(body: ChatCompletionRequest, signal?: AbortSignal): Promise<unknown>
@@ -558,6 +562,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
     },
 
     notes: { ...notesIn(""), in: notesIn },
+
+    context: (id) => get<ContextView>(url.context(id)),
 
     lora: {
       list: () => get<LoraListResponse>(url.lora.list()),
