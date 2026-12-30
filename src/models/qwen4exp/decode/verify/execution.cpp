@@ -184,7 +184,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (ucen_rows_h_) ucen_rows_h_[t] = ss_->ucen;
         if (lora_rows_h_) lora_rows_h_[t] = ss_->lora;
         if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) solo_slot_;
-        if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || ss_->adapt > basalt::kernels::kTrimOwn;
+        if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || basalt::kernels::trim_ceiling(ss_->adapt) > basalt::kernels::kTrimOwn;
         trim_rows_h_[t] = basalt::kernels::trim_word(solo_slot_, ss_->adapt);
         mode_rows_h_[t] = ss_->quality;
         q2_rows_[(size_t) t] = ss_->q2miss == 3 ? 2 : ss_->q2miss > (t == 0 ? 1 : 0);
@@ -325,7 +325,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     }
     if (!refresh_ar(err)) return false;
     lora_win_ = lora_classes(ss.lora & lora_layers_);   // the slot's adapters change this stage's layers: their graphs
-    pick_wide_window(T, ss.wide || ss.adapt > kTrimOwn, false, false);
+    pick_wide_window(T, ss.wide || basalt::kernels::trim_ceiling(ss.adapt) > kTrimOwn, false, false);
     pick_mode_window(T, ss.quality != 0, false);
     set_win_ = ss.experts != 0;
     pick_trim_window(T, ss.adapt != 0, false);

@@ -57,7 +57,7 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
     {   // max thinking: a window with a thinking row is a wide window (a looped piece never is); the other rows keep the model's picks
         bool any_wide = false, all_wide = true;
         for (int s = 0; s < S; ++s) {
-            const bool w = slots_[(size_t) fs[s]]->wide || slots_[(size_t) fs[s]]->adapt > basalt::kernels::kTrimOwn;
+            const bool w = slots_[(size_t) fs[s]]->wide || basalt::kernels::trim_ceiling(slots_[(size_t) fs[s]]->adapt) > basalt::kernels::kTrimOwn;
             any_wide = any_wide || w;
             all_wide = all_wide && w;
         }
@@ -167,7 +167,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (ucen_rows_h_) ucen_rows_h_[t] = sf.ucen;
             if (lora_rows_h_) lora_rows_h_[t] = sf.lora | piece_bits;
             if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) fs[sg];
-            if (wide_rows_h_) wide_rows_h_[t] = sf.wide || sf.adapt > kTrimOwn;
+            if (wide_rows_h_) wide_rows_h_[t] = sf.wide || basalt::kernels::trim_ceiling(sf.adapt) > kTrimOwn;
             trim_rows_h_[t] = trim_word(fs[sg], sf.adapt);
             mode_rows_h_[t] = sf.quality;
             q2_rows_[(size_t) t] = pc != nullptr ? 0 : sf.q2miss == 3 ? 2 : sf.q2miss > (j == 0 ? 1 : 0);

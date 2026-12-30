@@ -88,7 +88,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     const bool guarded = sl.loop_guard && sl.loop_guard->suppress_drafts();
     if (guarded) limit = 1;
     const int adaptk = sl.wide_close >= 0 ? 0 : sl.adaptk;   // (max thinking uses the whole wide count)
-    const int wide_cap = sl.wide_close >= 0 || adaptk > 10 ? s.wide_rows_cap() : 0;   // max thinking, adaptive K: a wide window's rows
+    const int wide_cap = sl.wide_close >= 0 || (adaptk & 31) > 10 ? s.wide_rows_cap() : 0;   // max thinking, adaptive K: a wide window's rows
     const int room = (int) std::min<int64_t>({slot_context(b) - sl.p, limit, own_limit > 0 ? (int64_t) own_limit : INT64_MAX,
                                               wide_cap > 0 ? (int64_t) wide_cap : INT64_MAX});
     const int most = std::min({s.max_window(), room, (int) std::size(sl.dr) + 1});

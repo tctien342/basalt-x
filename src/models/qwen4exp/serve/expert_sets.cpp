@@ -55,13 +55,14 @@ void Session::set_experts_kept(const ExpertsKept& kept) {
     looked_ = -1;
 }
 
-bool Session::can_adapt_k(int ceiling) const {
-    return ceiling == 0 || (e_.ver.has_modes() && e_.g.n_expert_used == basalt::kernels::kTrimOwn && b_ < basalt::kernels::kTrimSlots && ceiling >= basalt::kernels::kTrimOwn &&
+bool Session::can_adapt_k(int ask) const {
+    const int ceiling = basalt::kernels::trim_ceiling(ask);
+    return ask == 0 || (ask > 0 && ask < 32 * basalt::kernels::kTrimLevels && e_.ver.has_modes() && e_.g.n_expert_used == basalt::kernels::kTrimOwn && b_ < basalt::kernels::kTrimSlots && ceiling >= basalt::kernels::kTrimOwn &&
                             ceiling <= std::max<int64_t>(basalt::kernels::kTrimOwn, e_.o.target_k_thinking_num));
 }
 
-void Session::set_adapt_k(int ceiling) {
-    const uint8_t c = (uint8_t) (can_adapt_k(ceiling) ? ceiling : 0);
+void Session::set_adapt_k(int ask) {
+    const uint8_t c = (uint8_t) (can_adapt_k(ask) ? ask : 0);
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).adapt = c;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].adapt = c;
 }

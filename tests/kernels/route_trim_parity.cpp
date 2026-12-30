@@ -51,13 +51,13 @@ int main() {
         const float wide = 0.5f + (float) (rng() % 30) / 10.0f;
         for (auto& v : l) v = std::normal_distribution<float>(0.0f, wide)(rng);
         if (it % 5 == 0) for (int e = 40; e < NE; ++e) l[e] = -INFINITY;   // a small set's row
-        for (int t = 0; t < n; ++t) rows[t] = rng() % 4 == 0 ? (uint16_t) 0 : trim_word((int) (rng() % SLOTS), 10 + (int) (rng() % 7));
+        for (int t = 0; t < n; ++t) rows[t] = rng() % 4 == 0 ? (uint16_t) 0 : trim_word((int) (rng() % SLOTS), 10 + (int) (rng() % 7) + 32 * (int) (rng() % kTrimLevels));
         cudaMemcpy(d_l, l.data(), l.size() * 4, cudaMemcpyHostToDevice);
         if (K == 10) native_router_multi(d_l, d_i, d_w, n, NE, K, st, true);
         else native_router_wide(d_l, d_i, d_w, n, NE, 10, K, all_wide, st, true);
         cudaStreamSynchronize(st);
         cudaMemcpy(id.data(), d_i, id.size() * 4, cudaMemcpyDeviceToHost); cudaMemcpy(w.data(), d_w, w.size() * 4, cudaMemcpyDeviceToHost);
-        route_trim(d_l, rows, late, kTrimRule, d_i, d_w, n, K, true, st);
+        route_trim(d_l, rows, late, kTrimRules, d_i, d_w, n, K, true, st);
         cudaStreamSynchronize(st);
         cudaMemcpy(id2.data(), d_i, id.size() * 4, cudaMemcpyDeviceToHost); cudaMemcpy(w2.data(), d_w, w.size() * 4, cudaMemcpyDeviceToHost);
         for (int t = 0; t < n; ++t) {
@@ -68,13 +68,14 @@ int main() {
             std::sort(v.begin(), v.end(), std::greater<float>());
             double sum = 0, before = 0, kept = 0;
             for (int k = 0; k < 16; ++k) sum += std::exp((double) v[k] - v[0]);
-            const int most = std::min(late ? rows[t] & 255 : 10, K);
+            const TrimRule rule = kTrimRules.of[(rows[t] >> 5) & 7];
+            const int most = std::min(late ? rows[t] & 31 : 10, K);
             int stay = 0;
             bool edge = false;   // a cut within the rounding of the sums
             for (int k = 0; k < K; ++k) {
                 const double q = std::exp((double) v[k] - v[0]) / sum;
-                if (k >= kTrimRule.fewest && k < most) edge = edge || std::fabs(before - kTrimRule.share) < 1e-5;
-                if (k < kTrimRule.fewest || (k < most && before < kTrimRule.share)) { ++stay; kept += q; }
+                if (k >= rule.fewest && k < most) edge = edge || std::fabs(before - rule.share) < 1e-5;
+                if (k < rule.fewest || (k < most && before < rule.share)) { ++stay; kept += q; }
                 before += q;
             }
             picks[rows[t] >> 8] += stay; ++seen[rows[t] >> 8]; ++checked;

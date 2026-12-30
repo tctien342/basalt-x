@@ -23,10 +23,11 @@ __device__ __forceinline__ float over_warp(float v) {
 
 // one warp a row, a lane a pick
 __launch_bounds__(32, 1)
-__global__ void route_trim_kernel(const float* logits, const uint16_t* rows, int late, TrimRule rule, int32_t* ids, float* w, int stride, bool norm, uint32_t* count) {
+__global__ void route_trim_kernel(const float* logits, const uint16_t* rows, int late, TrimRules rules, int32_t* ids, float* w, int stride, bool norm, uint32_t* count) {
     const int row = blockIdx.x, lane = threadIdx.x;
     const unsigned word = rows[row];
     if (word == 0) return;
+    const TrimRule rule = rules.of[(word >> 5) & 7u];
     ids += (int64_t) row * stride; w += (int64_t) row * stride;
     const int e = lane < stride ? ids[lane] : -1;
     const float x = e >= 0 ? w[lane] : 0.0f;
@@ -64,7 +65,7 @@ __global__ void route_trim_kernel(const float* logits, const uint16_t* rows, int
         const float y = __shfl_sync(0xffffffffu, x, k);
         if (k < lane) before += y;
     }
-    const int most = late ? (int) (word & 255u) : kTrimOwn;
+    const int most = late ? (int) (word & 31u) : kTrimOwn;
     const bool stay = e >= 0 && (lane < rule.fewest || (lane < most && before < rule.share * whole));
     const float kept = over_warp(stay ? x : 0.0f);
     if (lane < stride) {
@@ -92,11 +93,11 @@ bool route_trim_ready(std::string& err) {
     return true;
 }
 
-void route_trim(const float* logits, const uint16_t* rows, bool late, const TrimRule& rule, int32_t* ids, float* weights, int n_tok, int stride, bool norm, void* stream) {
+void route_trim(const float* logits, const uint16_t* rows, bool late, const TrimRules& rules, int32_t* ids, float* weights, int n_tok, int stride, bool norm, void* stream) {
     int d = 0;
     if (n_tok < 1 || rows == nullptr || stride < kTrimOwn || stride > 32 || cudaGetDevice(&d) != cudaSuccess || counts().count(d) == 0)
         throw std::invalid_argument("route_trim: needs its rows, 10 to 32 picks a row and this card's counts");
-    route_trim_kernel<<<(unsigned) n_tok, 32, 0, (cudaStream_t) stream>>>(logits, rows, late, rule, ids, weights, stride, norm, counts()[d].at);
+    route_trim_kernel<<<(unsigned) n_tok, 32, 0, (cudaStream_t) stream>>>(logits, rows, late, rules, ids, weights, stride, norm, counts()[d].at);
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
 }
 

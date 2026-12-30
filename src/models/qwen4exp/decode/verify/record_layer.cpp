@@ -446,7 +446,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     if (dm && v_.trim_win_) {   // adaptive K: what each row does without
         PdlScope pt(false);
         try {
-            route_trim(v_.logits_, v_.trim_rows_d_, l >= v_.wide_from_, kTrimRule, v_.ids_, v_.w_, n, (int) k_at(l), g.norm_topk, cs);
+            route_trim(v_.logits_, v_.trim_rows_d_, l >= v_.wide_from_, kTrimRules, v_.ids_, v_.w_, n, (int) k_at(l), g.norm_topk, cs);
         } catch (const std::exception& e) { err = "verify adaptive K: " + std::string(e.what()); return false; }
     }
     if (dm && v_.mode_win_ && !wide_at(l)) {   // the rows' quality modes: what each leaves out of its picks
