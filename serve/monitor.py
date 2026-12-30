@@ -22,6 +22,7 @@ from serve.talks import file_note, slim
 
 RECORDS = 100                  # requests kept in memory, per model and kind (`_kind`): a run of decisions pushes out no chat
 TAIL = 160                     # characters of what a running request has written, in the list
+KEPT_WHOLE = 4_000_000         # characters of a request that the log keeps whole; of a longer one only what the page can show
 CHARS = 131072                 # per field (input, output, reasoning, response, each tool call's arguments)
 TOOLS = 128                    # offered tools kept per request
 TOOL_PARAMS = 64               # parameters kept per tool
@@ -243,7 +244,7 @@ class Monitor:
                   "wallclock_s": None, "first_token_s": None, "wrote_s": None, "engine": None,
                   "session": "", "fresh": [], "before": 0, "steps": [],
                   "_clock": time.perf_counter(), "_cleared": False, "_said": None, "_now": None,
-                  "_raw": raw if cut and log is not None else None, "_saved": False,      # the log keeps the whole request
+                  "_raw": raw if cut and log is not None and len(raw) <= KEPT_WHOLE else None, "_saved": False,      # the log keeps the whole request
                   "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
         with self.lock:
             self.records.append(record)

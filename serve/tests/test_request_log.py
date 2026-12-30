@@ -69,6 +69,11 @@ class Kept(unittest.TestCase):
         self.assertEqual(text_only(body)["source"]["data"], "[image/jpeg, 3 KB]")
         self.assertEqual(text_only(body)["data"], "C" * 4096)                       # no part says what it is: text
 
+    def test_of_a_very_long_request_only_what_the_page_can_show_is_kept(self):
+        rec = self.ask("word " * (monitor.KEPT_WHOLE // 5 + 1))
+        got = monitor.gather([self.svc], rec["id"])
+        self.assertEqual((len(got["input"]), got["input_truncated"]), (monitor.CHARS, True))
+
     def test_a_picture_inside_a_text_is_a_note_also_in_older_records(self):
         data = "QUJD" * 100_000
         said = f"Here.\n\n![/tmp/cat.png](data:image/png;base64,{data})\n\nDone."
