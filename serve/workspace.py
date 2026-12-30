@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import codecs
 import contextlib
+import difflib
 import hashlib
 import io
 import os
@@ -26,6 +27,7 @@ _USERS = re.compile(r"(?:/home|/Users|/root|/mnt|/workspaces?)/|\b[A-Za-z]:\\")
 READ_BYTES, EDIT_BYTES, PICTURE_BYTES, LISTED = 32 << 10, 2 << 20, 40 << 20, 200
 SIDE, PIXELS = 1536, 100_000_000            # a picture is shown with at most this many pixels on its longer side; a larger one than PIXELS is not opened
 FIELDS = {BASH: ({"command"}, {"timeout_s"}), READ: ({"path"}, {"offset"}), WRITE: ({"path", "text"}, set()), EDIT: ({"path", "old", "new"}, set()), SEND: ({"path"}, set())}
+NEAR_LINES, NEAR_CHARS = 20_000, 1500        # of a file that is searched for the place an edit meant, and shown of it
 SHOWN_BYTES, SHOWN_PICTURE = 256 << 10, 20 << 20        # of a text and of a picture in an answer; both go out as they are
 SEND_S = 600                                 # for a large file on its way to the storage
 _SHELLS = frozenset(("bash", "shell", "shell_command", "exec_command", "local_shell", "unified_exec"))
@@ -213,6 +215,30 @@ def write(root: str, path: str, text: str | bytes, mode: int | None = None) -> d
     return {"path": path, "bytes": len(data), "summary": f"{path}: {len(data):,} bytes written"}
 
 
+def _places(text: str, old: str) -> dict:
+    """The lines that `old` begins on."""
+    lines, at = [], -1
+    while len(lines) < 10 and (at := text.find(old, at + 1)) >= 0:
+        lines.append(text.count("\n", 0, at) + 1)
+    return {"lines": lines, "note": "take in more of the text around the one you mean"}
+
+
+def _near(text: str, old: str) -> dict:
+    """The place in the file that is most like `old`, found by the longest line of it; empty: none is."""
+    want, have = old.strip("\n").split("\n"), text.split("\n")
+    if len(have) > NEAR_LINES:
+        return {}
+    k = max(range(len(want)), key=lambda i: len(want[i].strip()))
+    found = difflib.get_close_matches(want[k].strip(), dict.fromkeys(x.strip() for x in have), 1)
+    if not found:
+        return {}
+    rows = [max(0, i - k) for i, x in enumerate(have) if x.strip() == found[0]]
+    alike = lambda at: sum(a.strip() == b.strip() for a, b in zip(want, have[at:]))
+    at = max(rows, key=alike)
+    there = "\n".join(have[at:at + len(want)])
+    return {"line": at + 1, "there": there[:NEAR_CHARS], "note": "this is the nearest place, as the file has it" + (", its beginning" if len(there) > NEAR_CHARS else "")}
+
+
 def edit(root: str, path: str, old: str, new: str) -> dict:
     with opened(root, path) as f:
         data, mode = f.read(EDIT_BYTES + 1), stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o777
@@ -223,7 +249,7 @@ def edit(root: str, path: str, old: str, new: str) -> dict:
     if text is None or len(data) > EDIT_BYTES:
         raise ValueError(f"{path} is no text of at most {EDIT_BYTES >> 20} MiB: change it with {BASH}")
     if (n := text.count(old)) != 1:
-        raise ValueError(f"old stands {n} times in {path}: it must be there exactly once" + (", as it is in the file" if not n else ""))
+        return {"error": f"old stands {n} times in {path}: it must be there exactly once", **(_places(text, old) if n else _near(text, old))}
     return {**write(root, path, text.replace(old, new), mode), "summary": f"{path}: changed"}
 
 

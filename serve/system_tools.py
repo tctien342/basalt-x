@@ -758,6 +758,8 @@ class Session:
                 row = workspace.write(held.path, args["path"], args["text"])
             elif tool == workspace.EDIT:
                 row = workspace.edit(held.path, args["path"], args["old"], args["new"])
+                if "there" in row:
+                    row["there"] = self.tools.hide(row["there"])
             else:
                 row, self.place.given[args["path"]] = workspace.send(held.path, args["path"], self.place.store.given, self.tools.hide, self.tools.files if self.tools.files.ready() else None, self.terminal, self.agent, self.page)
         return {**row, "ms": round((time.monotonic() - began) * 1000), **({"note": held.note} if held.note else {})}
