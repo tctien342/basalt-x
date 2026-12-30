@@ -44,13 +44,26 @@ class Files(Base):
         workspace.write(self.root, "/tmp/site/index.html", PAGE)
         workspace.edit(self.root, "site/index.html", "hi", "hello")
         self.assertEqual(workspace.read(self.root, "/tmp/site/index.html")["text"], PAGE.replace("hi", "hello"))
-        self.refused("0 times", workspace.edit, self.root, "site/index.html", "nope", "x")
-        self.refused("2 times", workspace.edit, self.root, "site/index.html", "```", "x")
+        self.assertIn("0 times", workspace.edit(self.root, "site/index.html", "nope", "x")["error"])
+        self.assertIn("2 times", workspace.edit(self.root, "site/index.html", "```", "x")["error"])
         self.assertEqual(workspace.read(self.root, "/tmp")["entries"], ["site/"])
         self.assertEqual(os.listdir(self.root + "/site"), ["index.html"])          # nothing of the writing is left
         workspace.write(self.root, "run.sh", "#!/bin/sh\n")
         workspace.edit(self.root, "run.sh", "sh\n", "sh\nls\n")
         self.assertTrue(os.access(self.root + "/run.sh", os.X_OK))
+
+    def test_an_edit_that_does_not_fit_says_where_it_would(self):
+        body = "import os\n\ndef first(a):\n    return a + 1\n\ndef second(a):\n    return a + 1\n"
+        workspace.write(self.root, "a.py", body)
+        row = workspace.edit(self.root, "a.py", "return a + 1", "return a")
+        self.assertEqual(row["lines"], [4, 7])
+        row = workspace.edit(self.root, "a.py", "def second(a, b):\n  return a + 1", "x")        # another indent and another word
+        self.assertEqual((row["line"], row["there"]), (6, "def second(a):\n    return a + 1"))
+        workspace.edit(self.root, "a.py", row["there"], "def second(a):\n    return a")
+        self.assertEqual(workspace.read(self.root, "a.py")["text"], body[:-5] + "\n")
+        row = workspace.edit(self.root, "a.py", "#### 0123456789 ####", "x")
+        self.assertNotIn("there", row)
+        self.assertEqual(workspace.read(self.root, "a.py")["text"], body[:-5] + "\n")            # a refused edit changes nothing
 
     def test_a_long_text_is_read_in_parts_that_cut_no_character(self):
         text = "ộ" * 20_000

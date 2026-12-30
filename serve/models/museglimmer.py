@@ -313,8 +313,7 @@ class GlimmerParser:
         args = native = None
         if not self.mini_over:
             batch = {n: mini_batch.TOOL for n in (mini_batch.TOOL_NAME, mini_batch.OLD_TOOL_NAME)}
-            fields = mini_batch.SEARCH_TOOLS[True, False]["parameters"]["properties"]["calls"]["items"]
-            calls = parse_calls(body, {**{n: {"parameters": fields} for n in mini_batch.private_names(self.mini_items, ())}, **batch})
+            calls = parse_calls(body, {**{n: {"parameters": mini_batch.item_fields(n)} for n in mini_batch.private_names(self.mini_items, ())}, **batch})
             name, value = calls[0] if calls else (self.recipient, {"calls": body.strip()})
             if calls and name not in batch:
                 name = mini_batch.canonical_tool(name)

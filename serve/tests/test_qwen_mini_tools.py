@@ -88,6 +88,18 @@ class Parser(unittest.TestCase):
                     self.assertNotIn(mini_batch.TOOL_NAME, joined(evs, "reasoning") + joined(evs, "content"))
 
 
+    def test_a_text_of_the_working_folder_written_by_its_own_name_stays_as_it_is(self):
+        for old, new in (('"a"', "5"), ("true", '{"a": "b\\d"}'), ("[1]", 'x = "\\n"\n  y')):
+            text = ("Changing it.\n<tool_call>\n<function=internal_edit>\n<parameter=path>\n/tmp/a.json\n</parameter>\n"
+                    f"<parameter=old>\n{old}\n</parameter>\n<parameter=new>\n{new}\n</parameter>\n</function>\n</tool_call>")
+            p = Qwen().parser(True, [], True)
+            p.mini, p.mini_items = True, ("internal_edit",)
+            call = [e for e in p.feed(text) + p.finish() if e.kind == "mini_batch"]
+            with self.subTest(old=old):
+                self.assertEqual(json.loads(call[0].text), {"calls": [{"id": "n1", "tool": "internal_edit", "path": "/tmp/a.json", "old": old, "new": new}]})
+        self.assertNotIn("old", mini_batch.item_fields("own_tool")["properties"])        # another tool's fields are read as before
+
+
 class Continuation(unittest.TestCase):
     def test_results_extend_the_exact_ids_in_the_template_s_tool_turn(self):
         first = "Checking.\n" + frame(calc("a", "2+3"), calc("b", "a*2"))

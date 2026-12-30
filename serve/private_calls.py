@@ -64,7 +64,7 @@ def calls_of(body: str | None) -> list[dict]:
     """The calls in the arguments of a private batch, as far as they can be read."""
     try:
         calls = json.loads(body or "").get("calls")
-        calls = json.loads(calls) if isinstance(calls, str) else calls
+        calls = mini_batch.given(calls)[0] if isinstance(calls, str) else calls
     except (ValueError, AttributeError):
         return []
     return [c for c in calls if isinstance(c, dict)] if isinstance(calls, list) else []

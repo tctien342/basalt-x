@@ -797,8 +797,7 @@ class OutputParser(CodeTracker):
                         else:
                             name = mini_batch.canonical_tool(name)
                             native = ToolCall(name=name, arguments={})
-                            fields = mini_batch.SEARCH_TOOLS[True, False]["parameters"]["properties"]["calls"]["items"]
-                            params = parse_tool_call(body, {"parameters": fields}).arguments
+                            params = parse_tool_call(body, {"parameters": mini_batch.item_fields(name)}).arguments
                             args = json.dumps({"calls": [{"id": "n1", "tool": name, **params}]})
                     except ValueError:          # the batch's own check names what is wrong with the text
                         args = json.dumps({"calls": body})

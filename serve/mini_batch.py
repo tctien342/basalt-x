@@ -39,6 +39,7 @@ MAX_CALL_TOKENS = 2048     # tokens of one call as the model writes it; past thi
 MAX_BATCHES = 16            # batches per reply (python debug loops) unless the alias says otherwise (its `defaults.max_tool_calls`); later ones are answered with an error
 MOST_BATCHES = 256          # what an alias may ask for
 MAX_ITEMS = 8
+MOST_SAID = 640             # characters of what is said of a batch that cannot be read: it shows the place
 MAX_CODE = 65536            # bytes of one python item's code (scripts that embed the user's data)
 PYTHON_BUDGET_S = 30.0      # a batch's wall deadline for its python items, which run in parallel
 SEARCH_S = 14.0             # one note search in plain words (serve/note_search.py), or all of a batch together
@@ -134,6 +135,7 @@ NOTE_TOOLS = ("internal_take_notes", "internal_get_note", "internal_get_note_sta
 SEARCH_TOOL = "internal_search_notes"
 SKILL_TOOLS = ("internal_load_skill", "internal_read_skill_file")
 RUN_SKILL = "internal_run_skill"                     # serve/skill_run.py, through serve/system_tools.py: there for an alias with a skill that can run
+_WRITTEN_AS_IS = frozenset(("internal_bash", "internal_read", "internal_write", "internal_edit", "internal_send_file", RUN_SKILL))
 CTX_MILESTONES = (30, 45, 65, 80, 90)   # percent of the request's context at which the thinking gets a [context: ...] line
 _TOOLS = {on: _tool(*on) for on in itertools.product((False, True), repeat=4)}      # by python, notes, skills, search
 TOOL, TOOL_PYTHON = _TOOLS[False, False, False, False], _TOOLS[True, False, False, False]
@@ -723,6 +725,24 @@ def _context_row(context) -> dict:
             "summary": f"{round(used / 1000)}K / {round(ctx / 1000)}K ({100 * used // ctx}%)"}
 
 
+def given(calls: str) -> tuple[list, dict[int, str]]:
+    """(the calls in a text that the parser could not read as JSON, what was mended by the item's number); ValueError: they cannot be read."""
+    from serve import call_repair
+    try:
+        json.loads(calls)
+    except ValueError:
+        return call_repair.read(calls)
+    raise ValueError("calls must be a JSON array of objects; it was passed as a string; send the array itself, not quoted text")
+
+
+def item_fields(name: str) -> dict:
+    """The schema that an item called by its own name is read with. The texts of the working folder and a command stay as they are written: read as JSON, `old` = "a" lost its quotes."""
+    fields = SEARCH_TOOLS[True, False]["parameters"]["properties"]["calls"]["items"]
+    if name not in _WRITTEN_AS_IS:
+        return fields
+    return {**fields, "properties": {**fields["properties"], **{k: {"type": "string"} for k in ("command", "path", "old", "new")}}}
+
+
 def execute(*args, **kw):
     """`running` to its end: the rows."""
     return ended(running(*args, **kw))
@@ -757,25 +777,20 @@ def running(body, source, batch_number, sandbox=None, notes=None, context=None, 
             raise ValueError(f"invalid JSON in the call arguments: {exc}") from None
         if not isinstance(value, dict) or set(value) != {"calls"}:
             raise ValueError('the arguments must be an object {"calls": [...]}')
-        calls = value["calls"]
+        calls, mended = value["calls"], {}
         if isinstance(calls, str):    # the parser passes the raw text when the model's JSON was invalid
-            try:
-                json.loads(calls)
-                why = "it was passed as a string; send the array itself, not quoted text"
-            except ValueError as exc:
-                why = f"the text is not valid JSON: {exc}"
-            raise ValueError(f"calls must be a JSON array of objects; {why}")
+            calls, mended = given(calls)
         if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_ITEMS:
             raise ValueError("calls must be a JSON array of 1-8 objects")
     except (ValueError, RecursionError) as exc:
-        return [{"error": str(exc)[:160]}]
+        return [{"error": str(exc)[:MOST_SAID]}]
 
     offered = tuple(t for t in CORE_TOOLS if tools is None or t not in tools.off) + (("internal_python",) if sandbox is not None else ()) \
         + (NOTE_TOOLS if notes is not None else ()) + ((SEARCH_TOOL,) if notes is not None and notes.searched else ()) + (SKILL_TOOLS if skills is not None else ()) \
         + (tools.names if tools is not None else ())
     results, values, seen, jobs, searches_end, ran, ends, stop = [], {}, set(), [], None, [], {}, threading.Event()
-    for call in calls:
-        row, began = {}, time.monotonic()
+    for n, call in enumerate(calls):
+        row, began = {"mended": mended[n]} if n in mended else {}, time.monotonic()
         try:
             if not isinstance(call, dict):
                 raise ValueError("each call must be an object with id and tool")
