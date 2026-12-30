@@ -119,6 +119,7 @@ test("`next` goes to the server in its order, all of one moment together; what c
   replies[0].end(ev({ id: "steer_3", state: "returned", input: "three" }), stop)
   await until(() => replies.length === 2)
   expect(askedWith(1)).toEqual(["u:hello", "a:A", "u:one\n\ntwo", "a:B", "u:three"])
+  expect(c.get().messages[1].meta?.cut).toBeUndefined()          // it had said all it wanted
   replies[1].end(say("C"), stop)
   await over
   expect([says(c).at(-1), c.get().busy, waits(c)]).toEqual(["a:C", false, []])

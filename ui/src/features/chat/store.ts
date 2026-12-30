@@ -368,7 +368,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
       thought()
       order.said()
       draft.order = order.all()
-      const cut = draft.content || draft.reasoning || draft.steps ? reply(draft, { meta: { cut: true } }) : null
+      const cut = draft.content || draft.reasoning || draft.steps ? reply(draft, list.some((w) => w.mode === "instant") ? { meta: { cut: true } } : {}) : null       // `next` waited for its end
       before += draft.reasoning.length
       order = noted(since)
       steps = new Map()

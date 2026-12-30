@@ -76,7 +76,7 @@ The address names the open chat, `#/chat/<id>` (`index.tsx` `useAddress`, `threa
 - Files never go into a reply, nor does anything on a server that does not know or take steering (`plain`): it waits for the same `put`. Behind a `next` with files the later ones wait too, so that the order holds.
 - After Stop, an error or a reload all that is left is `stopped`: only the user sends it. A chat in the background works its list off.
 - Applied in the thinking or at a tool of the engine, the words are a step of the reply (`meta.steps`, with `user` in place of calls); its `from` and `to` are what the engine wrote around them, which is hidden and goes back to it as it was. Until that reply is in the conversation the message stays in the list as `in`, so a reload does not lose it. Ask again and Retry put the words of a reply that goes behind the question (`upTo`).
-- Applied in the answer, the reply so far is a message of its own (`meta.cut`), then the user's, then a new reply; the places of the engine's steps are counted from there.
+- Applied in the answer, the reply so far is a message of its own (`meta.cut` when an *instant* broke it off), then the user's, then a new reply; the places of the engine's steps are counted from there.
 - `meta.waited` marks a message that waited: the page does not jump to it. `heard` (`web.ts`) is everything the user wrote, for *Auto* and for addresses: use it instead of asking for the role.
 - A message that goes through the server carries no note of the open page; one that the page puts in does.
 
