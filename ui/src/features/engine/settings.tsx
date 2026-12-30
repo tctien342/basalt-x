@@ -37,7 +37,7 @@ import { Tokens, tokensText, useTokens } from "./token"
 /** What the loop guard did, in one line. */
 export function guardedText({ thinking, answers, calls }: NonNullable<EngineSetting["did"]>): string {
   const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${int(n)} times`)
-  const did = [thinking && `closed the thinking ${times(thinking)}`, answers && `ended ${answers === 1 ? "1 reply" : `${int(answers)} replies`}`, calls && `dropped ${calls === 1 ? "1 call" : `${int(calls)} calls`} of the engine's own tools`].filter(Boolean)
+  const did = [thinking && `closed the thinking ${times(thinking)}`, answers && `ended ${answers === 1 ? "1 reply" : `${int(answers)} replies`}`, calls && `dropped ${calls === 1 ? "1 call" : `${int(calls)} calls`} that repeated themselves`].filter(Boolean)
   return `Since the server started it ${did.length ? did.join(", ") : "has not stepped in"}.`
 }
 

@@ -3,7 +3,6 @@
 #include "loop_guard_detector.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <string_view>
 
@@ -29,6 +28,9 @@ public:
         if (!hit) {
             level = 0;
             answer_ = 0;
+            if (detector_.fenced()) return in_code(id, closing_room);
+            code_.clear();
+            code_hit_ = false;
             return None;
         }
         // A window-clipped start may move forward, but a new cycle cannot begin after the preceding hit's end.
@@ -62,8 +64,16 @@ public:
     int events = 0, level = 0, period = 0, tokens = 0;
 
     // A call's arguments are exempt from the detector (records, code and lists repeat legitimately), but a short cycle
-    // repeated token for token this long is no argument: the pass stops as an answer loop does.
-    static constexpr int call_period = 16, call_repeat = 256;
+    // (ShortRepeat) repeated token for token this long is no argument: the pass stops as an answer loop does.
+    static constexpr int call_repeat = 256;
+
+    // So does a longer block (BlockRepeat) that fills this many tokens and stands there this many times. Measured
+    // 2026-12-30: none in 943 calls that the model wrote, one in 13,419 files of up to 200 KB (an icon).
+    static constexpr int block_repeat = 2048, block_times = 8;
+
+    // A code block, which the detector skips: a short cycle this long closes the thinking or ends the answer. The longest
+    // in those files was 477 tokens; 4 KB of base64 zeros are 512, 300 zeros on one line 900.
+    static constexpr int code_repeat = 1024;
 
     // An answer ends only when it has done nothing but repeat itself for this many tokens.
     static constexpr int answer_repeat = 2048;
@@ -74,23 +84,30 @@ private:
         at_ = 0;
         level = 0;
         answer_ = 0;
+        code_.clear();
+        code_hit_ = false;
     }
 
     Action in_call(int32_t id) {
-        const int n = call_n_++;
-        int hit = 0;
-        for (int p = 1; p <= call_period; ++p) {
-            run_[p] = n >= p && call_ids_[(n - p) % call_period] == id ? run_[p] + 1 : 0;
-            if (hit == 0 && run_[p] + p >= call_repeat) hit = p;
-        }
-        call_ids_[n % call_period] = id;
-        if (hit == 0 || call_hit_) return None;
+        const int cycle = call_.push(id, call_repeat), block = block_.push(id, block_repeat, block_times);
+        if ((cycle == 0 && block == 0) || call_hit_) return None;
         call_hit_ = true;
+        return cycle != 0 ? stopped(cycle, call_.tokens(cycle), Terminate) : stopped(block, block_.tokens(), Terminate);
+    }
+
+    Action in_code(int32_t id, bool closing_room) {
+        const int cycle = code_.push(id, code_repeat);
+        if (cycle == 0 || code_hit_ || (mode_ == 2 && thinking_ && !closing_room)) return None;
+        code_hit_ = true;
+        return stopped(cycle, code_.tokens(cycle), thinking_ ? Close : Terminate);
+    }
+
+    Action stopped(int cycle, int length, Action action) {
         ++events;
-        period = hit;
-        tokens = run_[hit] + hit;
+        period = cycle;
+        tokens = length;
         level = mode_ == 1 ? 0 : 4;
-        return mode_ == 1 ? Observed : Terminate;
+        return mode_ == 1 ? Observed : action;
     }
 
     Detector detector_;
@@ -101,10 +118,9 @@ private:
     size_t at_ = 0, since_ = 0;
     int next_ = -1;
     int answer_ = 0;                                // tokens in a row that repeat, in an answer
-    std::array<int32_t, call_period> call_ids_{};   // the call's last ids, for the exact repeat in it
-    std::array<int, call_period + 1> run_{};        // [p]: the call's last ids that equal the id p before them
-    int call_n_ = 0;
-    bool call_hit_ = false;
+    detail::ShortRepeat call_, code_;               // of the call's arguments; of the open code block
+    detail::BlockRepeat block_;
+    bool call_hit_ = false, code_hit_ = false;      // one event per call pass and per code block
 };
 
 }  // namespace basalt::serve::loop_guard

@@ -507,6 +507,11 @@ class Monitor:
                 delta = choice.get("delta") or {}
                 content, reasoning = delta.get("content") or "", delta.get("reasoning_content") or ""
                 usage, timings = item.get("usage"), item.get("timings")
+                if item.get("loop_guard") == "call":        # the chat takes the last call back
+                    with self.lock:
+                        if record["tool_calls"]:
+                            record["tool_calls"].pop()
+                            (record.get("_bufs") or self._bufs(record))["calls"].pop()
                 for part in delta.get("tool_calls") or []:
                     fn = part.get("function") or {}
                     calls.append((part.get("index", 0), part.get("id"), fn.get("name"), fn.get("arguments") or "", False))

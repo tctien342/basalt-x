@@ -111,27 +111,29 @@ class Qwen4LoopGuard(unittest.TestCase):
                 self.assertEqual((passes[1][2].get(BIAS_KEY) or {}).get(call), -100.0 if banned else None)
                 self.assertEqual(body["choices"][0]["message"]["content"], "17")
 
-    def test_a_private_call_the_guard_stops_is_dropped_and_the_reply_goes_on_without_calls(self):
+    def test_a_second_private_call_the_guard_stops_is_dropped_and_the_reply_goes_on_without_calls(self):
+        # the first is written again: test_call_again.py
         for lead, thinking_after in (("Plan.</think>\n\n", False), ("Plan.\n", True)):
             with self.subTest(in_thinking=thinking_after):
                 rest = ("Answer: 17" + IM_END) if not thinking_after else ("Done.</think>\n\n17" + IM_END)
-                body, passes, tok = self.run_passes([(lead + MINI_LOOP, "loop_stop"), (rest, None)], mini=True)
+                body, passes, tok = self.run_passes([(lead + MINI_LOOP, "loop_stop"), (lead + MINI_LOOP, "loop_stop"), (rest, None)], mini=True)
                 (call,) = tok.encode("<tool_call>", parse_special=True)
-                self.assertEqual(len(passes), 2)
-                first = passes[0][0] + tok.encode(lead, parse_special=True)
-                self.assertEqual(passes[1][0], first)             # resumes from before the call's opener
-                self.assertEqual(passes[1][2][BIAS_KEY][call], -100.0)
-                self.assertEqual(passes[1][1].count(" loop_phase=1"), int(thinking_after))
+                self.assertEqual(len(passes), 3)
+                self.assertNotIn(BIAS_KEY, passes[1][2])
+                first = passes[1][0] + tok.encode(lead, parse_special=True)
+                self.assertEqual(passes[2][0], first)             # resumes from before the call's opener
+                self.assertEqual(passes[2][2][BIAS_KEY][call], -100.0)
+                self.assertEqual(passes[2][1].count(" loop_phase=1"), int(thinking_after))
                 msg = body["choices"][0]["message"]
                 self.assertEqual(msg["content"].strip(), "Answer: 17" if not thinking_after else "17")
                 self.assertNotIn("internal_mini_batch", (msg.get("reasoning_content") or "") + msg["content"])
                 self.assertEqual(body["choices"][0]["finish_reason"], "stop")
                 self.assertNotIn("loop_guard", body["usage"])
 
-    def test_a_second_stopped_private_call_ends_the_reply(self):
-        body, passes, _ = self.run_passes([("Plan.</think>\n\n" + MINI_LOOP, "loop_stop"), (MINI_LOOP, "loop_stop")],
-                                          mini=True)
-        self.assertEqual(len(passes), 2)
+    def test_a_third_stopped_private_call_ends_the_reply(self):
+        body, passes, _ = self.run_passes([("Plan.</think>\n\n" + MINI_LOOP, "loop_stop")] * 2 + [(MINI_LOOP, "loop_stop")],
+                                          mini=True, max_new=2400)
+        self.assertEqual(len(passes), 3)
         self.assertEqual(body["choices"][0]["finish_reason"], "stop")
         self.assertEqual(body["usage"]["loop_guard"], "terminated")
 
@@ -317,7 +319,7 @@ class WhoSetsTheMode(unittest.TestCase):
     def test_what_it_did_is_counted_and_told_to_the_console_alone(self):
         closed = [("Again again. ", "loop_close"), ("17" + IM_END, None)]
         ended = [("Again again. ", "loop_stop")]
-        dropped = [("Plan.</think>\n\n" + MINI_LOOP, "loop_stop"), ("17" + IM_END, None)]
+        dropped = [("Plan.</think>\n\n" + MINI_LOOP, "loop_stop"), ("Hm.</think>\n\n17" + IM_END, None)]
         for script, thinking, counts, told in ((closed, True, (1, 0, 0), ["thinking"]), (ended, False, (0, 1, 0), ["answer"]), (dropped, True, (0, 0, 1), []),
                                                ([("17" + IM_END, None)], False, (0, 0, 0), [])):
             for console in (True, False):

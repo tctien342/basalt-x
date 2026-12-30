@@ -157,6 +157,8 @@ class Place:
                         text.append(item[1].text or "")
                     elif item[1].kind in ("tool_start", "tool_call"):       # a call that is streamed has a start alone
                         calls[item[1].call.id] = item[1].call.name
+                elif item == ("guard", "call") and calls:       # the last one is taken back
+                    calls.popitem()
                 elif item[0] == "user" and item[1].get("at") == "answer":
                     before.append(("".join(text), "\n\n".join(item[1]["messages"])))
                     text = []

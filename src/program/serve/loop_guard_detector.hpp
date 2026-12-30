@@ -286,6 +286,65 @@ private:
     std::size_t count_ = 0, last_content_ = 0;
 };
 
+// Where the detector above is off (code, a call's arguments) only a repeat token for token counts: records, tables and
+// lists repeat legitimately. One of a period up to `longest`.
+class ShortRepeat {
+public:
+    static constexpr int longest = 16;
+
+    void clear() {
+        if (count_ != 0) *this = {};
+    }
+
+    // The shortest period that fills the last `least` tokens or more, 0: none.
+    int push(std::int32_t id, int least) {
+        const int n = count_++;
+        int hit = 0;
+        for (int p = 1; p <= longest; ++p) {
+            run_[p] = n >= p && ids_[(n - p) % longest] == id ? run_[p] + 1 : 0;
+            if (hit == 0 && run_[p] + p >= least) hit = p;
+        }
+        ids_[n % longest] = id;
+        return hit;
+    }
+
+    int tokens(int period) const { return run_[period] + period; }
+
+private:
+    std::array<std::int32_t, longest> ids_{};
+    std::array<int, longest + 1> run_{};    // [p]: the last ids in a row that equal the id p before them
+    int count_ = 0;
+};
+
+// A block of up to `longest` tokens written again and again. Follows one period at a time: the distance to the last place
+// of the newest `seed` ids. A repeat inside the block can only mislead it until that breaks off.
+class BlockRepeat {
+public:
+    static constexpr int longest = 512;
+
+    // The period, once it fills `least` tokens and stands there `times` times; else 0.
+    int push(std::int32_t id, int least, int times) {
+        const bool on = period_ != 0 && ids_[(count_ - period_) % ring] == id;
+        ids_[count_++ % ring] = id;
+        run_ = on ? run_ + 1 : 0;
+        if (count_ < seed) return 0;
+        std::uint32_t key = 0;
+        for (unsigned i = 1; i <= seed; ++i) key = (key ^ static_cast<std::uint32_t>(ids_[(count_ - i) % ring])) * 0x9e3779b1u;
+        auto& place = places_[key >> 22];
+        if (!on) period_ = place != 0 && count_ - place <= longest ? count_ - place : 0;
+        place = count_;
+        return period_ != 0 && tokens() >= std::max(least, times * static_cast<int>(period_)) ? static_cast<int>(period_) : 0;
+    }
+
+    int tokens() const { return static_cast<int>(run_ + period_); }
+
+private:
+    static constexpr unsigned ring = 1024, seed = 8;
+    std::array<std::int32_t, ring> ids_{};
+    std::array<unsigned, 1024> places_{};   // by the hash of `seed` ids: the count when they last ended here
+    unsigned count_ = 0, period_ = 0, run_ = 0;
+};
+
 class Sentence {
 public:
     Sentence() = default;
@@ -411,7 +470,8 @@ class Detector {
 public:
     std::optional<Hit> push(std::int32_t id, std::string_view piece, bool allow_counters = true) {
         ++end_;
-        if (fence_.push(piece)) {
+        fenced_ = fence_.push(piece);
+        if (fenced_) {
             if (at_ != 0) clear_history();
             return std::nullopt;
         }
@@ -424,9 +484,12 @@ public:
 
     void clear() {
         fence_ = {};
+        fenced_ = false;
         end_ = 0;
         clear_history();
     }
+
+    bool fenced() const { return fenced_; } // The last token was part of a code block, which this detector skips.
 
 private:
     void clear_history() {
@@ -436,6 +499,7 @@ private:
     }
 
     std::size_t at_ = 0, end_ = 0;
+    bool fenced_ = false;
     detail::Fence fence_;
     detail::Cycle cycle_;
     detail::Sentence sentence_;

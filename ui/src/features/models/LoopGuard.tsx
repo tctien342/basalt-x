@@ -5,7 +5,7 @@ import { Explained, GuardArt } from "./Art"
 import { guardOf, LOOP_GUARD, type LoopGuardMode } from "./domain"
 
 const DOES: Record<LoopGuardMode, string> = {
-  full: "Thinking that repeats itself is closed, so that the answer begins. An answer that repeats itself for very long is ended.",
+  full: "Thinking that repeats itself is closed, so that the answer begins. An answer that repeats itself for very long is ended. A tool call that repeats itself is dropped and written again.",
   observe: "A reply that repeats itself goes on. The engine only writes it to its log.",
   off: "Nobody watches: a reply that repeats itself runs to its token limit.",
 }
