@@ -475,6 +475,8 @@ class Weights(Base):
         self.assertEqual(self.lib.aliases()["context_choices"], {"max": 0, "rope": [0], "infinity": False})       # nothing known: nothing refused
         far = {"size": 1048576, "rope": 4}
         self.engine.max_context, self.engine.info = 1048576, {"rope_context_profiles": 2, "rope_ctx": "1048576,524288,1048576"}
+        self.assertEqual(self.lib.aliases()["context_choices"], {"max": 1048576, "rope": [0, 2, 4], "infinity": False})      # this server folds nothing
+        self.lib.folds = True
         self.assertEqual(self.lib.aliases()["context_choices"], {"max": 1048576, "rope": [0, 2, 4], "infinity": True})
         row = self.lib.create_alias({"name": "qwen4-35b-far", "adapters": ["multi"], "defaults": {"context": far, "temperature": 0.5}})
         self.assertEqual((row["defaults"]["context"], row["served"], "refused" in row), (far, True, False))
