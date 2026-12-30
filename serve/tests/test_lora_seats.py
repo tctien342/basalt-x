@@ -9,6 +9,7 @@ import struct
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -90,7 +91,7 @@ class PoolEngine:
 
 class Svc:
     """The service's alias methods over a library and an engine (ServiceCore's, without the rest of the service)."""
-    model = "m"
+    model, engine_settings = "m", types.SimpleNamespace(loop_passes=lambda depth: depth)
     variants, adapter_seats = ServiceCore.variants, ServiceCore.adapter_seats
     request_adapter, request_loras, lora_seats = ServiceCore.request_adapter, ServiceCore.request_loras, ServiceCore.lora_seats
 
