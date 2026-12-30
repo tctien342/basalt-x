@@ -25,6 +25,7 @@ _RECORD = re.compile(r"\*\*(🧮 Tools|🐍 Python|📚 Knowledge)\*\* ·(?! mag
 _RAN = r"**\1, run by the server, real results** ·"
 _WAITED = re.compile(r"\n{0,2}⏳ (?:Writing|Running) [^\n]*\n?")        # what Waiting wrote
 QUIET_S, DOT_S, SAY_S = 1.0, 2.0, 30.0       # seconds: a shorter wait is not shown, a dot, how long it takes so far
+AGAIN = "Your last tool call repeated itself, so it was stopped and not run: write it again, shorter or in parts."       # the system's words where it was dropped (Service.run)
 _SAID = ("command", "path", "expr", "code", "query", "question", "name", "url", "operation")        # what stands for a call, the first that it has
 
 
@@ -152,6 +153,18 @@ def keep(runs, shown: str, body: str | None, results: list, held: dict | None = 
     return shown
 
 
+def dropped(runs, held: dict | None) -> str:
+    """The record of a call that was dropped because it repeated itself, private or the client's: kept with what stands in its place, the words AGAIN. `held`: of
+    `Held.take`. `args` and `result` are for a release before this one, which writes every record as a call."""
+    ident = uuid.uuid4().hex[:12]
+    shown = f"**🧮 Tools** · a call repeated itself, so it was dropped and is written again · {ident}"
+    try:
+        runs.put({"id": ident, "shown": shown, "dropped": True, "args": {}, "result": AGAIN, **(held or {})})
+    except Exception as exc:                    # noqa: BLE001 - the reply goes on without it
+        print(f"[server] a dropped call is not kept: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
+    return f"\n\n{shown}\n\n"
+
+
 def ident_of(record: str) -> str | None:
     """The id in a record of `keep`."""
     return m[1] if (m := _HEAD.search(record)) else None
@@ -166,12 +179,12 @@ def _arguments(body: str | None) -> dict:
     return args if isinstance(args, dict) else {"calls": body or ""}
 
 
-def _parts(thought: str, runs) -> tuple[list, str]:
-    """([(the thinking before a call, the kept call)], the thinking after the last)."""
+def _parts(thought: str, runs, offered: bool) -> tuple[list, str]:
+    """([(the thinking before a call, the kept call)], the thinking after the last). Not `offered`: only of calls that were dropped."""
     parts, at, begin = [], 0, 0
     while m := _HEAD.search(thought, at):
         call = runs.get(m[1])
-        if call and thought.startswith(call["shown"], m.start()):
+        if call and (offered or call.get("dropped")) and thought.startswith(call["shown"], m.start()):
             parts.append((thought[begin:m.start()].strip(), call))
             at = begin = m.start() + len(call["shown"])
         else:
@@ -279,7 +292,7 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False, pic
             m = {**m, "reasoning_content": thought}
         if then and whole and not m.get("tool_calls") and isinstance(m.get("content"), str) and [x.get("role") for x in messages[i + 1:i + 3]] == ["user", "assistant"] \
                 and not set(messages[i + 1]) - {"role", "content"}:
-            parts, rest = _parts(thought or "", runs) if offered else ([], thought or "")
+            parts, rest = _parts(thought or "", runs, offered)
             n, at = _held([*parts, (rest, then)], m, ".", pictures)
             if n > len(parts) and not m["content"][at:].strip():
                 out.append(as_held([call for _, call in (*parts, (rest, then))]))
@@ -288,7 +301,7 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False, pic
         if not isinstance(thought, str) or "** ·" not in thought:
             out.append(m)
             continue
-        parts, rest = _parts(thought, runs) if offered else ([], thought)
+        parts, rest = _parts(thought, runs, offered)
         goes_on = bool(rest.strip() or m.get("content") or m.get("tool_calls"))
         n, at = _held(parts, m, rest, pictures) if whole else (0, 0)
         if n:
@@ -296,6 +309,9 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False, pic
         if at:
             m = {**m, "content": m["content"][at:].lstrip("\n")}
         for before, call in parts[n:]:
+            if call.get("dropped"):             # nothing ran: the system's words alone
+                out.append({"role": "assistant", "content": "", "reasoning_content": _RECORD.sub(_RAN, before), AFTER: [AGAIN]})
+                continue
             out += [{"role": "assistant", "content": "", "reasoning_content": _RECORD.sub(_RAN, before), "tool_calls": [{"function": {"name": mini_batch.TOOL_NAME, "arguments": call["args"]}}]},
                     {"role": "tool", "content": [{"type": "text", "text": call["result"]}, *_pictures(call)] if pictures and call.get("pictures") else call["result"], **({AFTER: [call["told"]]} if call.get("told") else {})}, *([{"role": "user", "content": call["user"]}] if call.get("user") else [])]
         if not parts or goes_on or then:

@@ -124,6 +124,10 @@ class Qwen4Parser(frontend.OutputParser):
     _orphans = ("\n</parameter>\n</function>\n" + call_close,
                 "\r\n</parameter>\r\n</function>\r\n" + call_close)
 
+    def _reset_scan(self):
+        super()._reset_scan()
+        self.holding = False
+
     def _hold(self, text, tags):
         if self.schemas and tags == (self.call_open,):
             trimmed = text.rstrip("\r\n")

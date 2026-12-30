@@ -160,6 +160,8 @@ def heard(run):
                     yield from (("user", e) for e in live.taken_back())
                 if kind == "event":
                     kept.event(x)
+                elif (kind, x) == ("guard", "call") and kept.calls:     # the last one is taken back
+                    kept.calls.popitem()
                 elif kind == "user" and x["state"] == "applied":
                     x = dict(x)
                     kept.applied(x, x.pop("_mark", None), x.pop("_behind", None))

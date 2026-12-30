@@ -76,7 +76,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         (serve/api/logprobs.py). A reply that a thinking template leads also gets ("steer", mark) (ThinkingSteer.events), a mark with text
         ahead of the reasoning event that is that text. `page`: the console's chat asks; it also gets ("step", ...) (Monitor.told) when the server's own
         tools begin to run and when they are done, and once ("fold", ...) when the old part of the conversation is folded (serve/folds.py),
-        and ("guard", "thinking" or "answer") where the loop guard closed the thinking or ended the reply. A message of the user that `live` took in meanwhile
+        and ("guard", "thinking" or "answer") where the loop guard closed the thinking or ended the reply, ("guard", "call") when the last call, of which
+        parts went out, is taken back. A message of the user that `live` took in meanwhile
         gives ("user", event) where it is read, or at the end if it was not (serve/steering.py). `on_taken` (a call, or None): run on the engine's first token, the moment it has
         the prompt and answers it. A progress line or a heartbeat is no evidence of that — the engine's PT line
         comes before it asks the KV pool for room — so a request that ends before a token never runs it."""
@@ -134,7 +135,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             return close_ids[0] if len(close_ids) == 1 else None
         think_wide = wide_until() if self.dialect.max_thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)) else None
         guard_terminated = False
-        guard_dropped = False   # a private call the loop guard stopped, or one too long, was dropped (once per reply)
+        guard_dropped = False   # a call the loop guard stopped, or a private one too long, was dropped and no further one is allowed (once per reply)
+        redone = False          # before that: a call that repeated itself was dropped, and the model told to write it again (once per reply)
+        chosen = bool(force)    # the client asked for a call: the server wrote its opening
         call_n = 0              # tokens of the private call being written (across passes)
         call_open = self.tok.encode(self.dialect.call_open, parse_special=True)   # its opener, where a dropped call resumes
         closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
@@ -225,15 +228,20 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         pausing, waited = False, 0                      # the thinking goes on to a paragraph's end, for a message of the user; its tokens since
         first_max, thought_first, bias = None, thinking, (sampling or {}).get(BIAS_KEY)     # what a new answer behind such a message starts with again
         to_client = False                               # a call of the client's tools went out: the reply ends with it
+        open_call, whole_call = None, False             # the one of which only parts went out so far; whether one went out whole
         said, gap = "", False                           # the answer's last characters out; a batch ran after them
 
         def apart(evs):
             """Answer text that resumes after a private batch is set apart from the answer text before it (a paragraph,
             mini_batch.resume_gap) in the client's stream only: the model's ids stay as it wrote them."""
-            nonlocal said, gap, to_client
+            nonlocal said, gap, to_client, open_call, whole_call
             out = []
             for ev in evs:
-                to_client = to_client or ev.kind in ("tool_start", "tool_call")
+                if ev.kind == "tool_start":
+                    to_client, open_call = True, ev.call.id
+                elif ev.kind == "tool_call":
+                    to_client = whole_call = True
+                    open_call = None
                 if ev.kind == "content" and ev.text:
                     if gap:
                         ev, gap = Event("content", mini_batch.resume_gap(said, ev.text) + ev.text), False
@@ -310,10 +318,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
 
         def anew():
             """A message of the user ended the answer: the next one starts as a reply does, with its own limits."""
-            nonlocal thought, budget, budget_ready, closed_by_server, batches, sampling, thinking_closed, reopen_closes, closed_early, quoted_n, watch, guard_dropped, call_n, hold, stops
+            nonlocal thought, budget, budget_ready, closed_by_server, batches, sampling, thinking_closed, reopen_closes, closed_early, quoted_n, watch, guard_dropped, redone, call_n, hold, stops
             nonlocal answered, call_start, steer, left_thinking, was_thinking, detok, tail, said, gap, parser_done, finish
             thought, budget, budget_ready = 0, budget_asked if thinking else None, False
-            closed_by_server = thinking_closed = closed_early = guard_dropped = answered = left_thinking = was_thinking = gap = parser_done = False
+            closed_by_server = thinking_closed = closed_early = guard_dropped = redone = answered = left_thinking = was_thinking = gap = parser_done = False
             batches = reopen_closes = quoted_n = call_n = 0
             sampling = {k: v for k, v in {**(sampling or {}), BIAS_KEY: bias}.items() if k != GPROMPT_KEY and (k != BIAS_KEY or v is not None)}
             watch, hold, stops, call_start = ThinkWatch(), ToolMarkupHold(armed=bool(declared) and isinstance(parser, OutputParser)), StopMatcher(stop_list) if stop_list else None, None
@@ -1032,29 +1040,63 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0
                                          and not cancel.is_set()):
                             cause = "call_long" if long_call else run_last.get("loop_guard")
-                            at = None                   # where the private call opens, maybe in an earlier pass of this reply
-                            if (cause in ("loop_stop", "call_long") and parser.state == "mini" and not guard_dropped
-                                    and len(call_open) == 1):
+                            private = parser.state == "mini"
+                            in_call = private or cause == "loop_stop" and (parser.state in ("call", "skill") or getattr(parser, "holding", False))
+                            if private:
+                                in_thinking = parser.mini_from == "reasoning"
+                            else:
+                                in_thinking = parser.skill_think if parser.state == "skill" else parser.state == "reasoning" or getattr(parser, "think_open", False)
+                            at = None                   # where the call opens, maybe in an earlier pass of this reply
+                            if (cause in ("loop_stop", "call_long") and in_call and not guard_dropped and len(call_open) == 1
+                                    and (private or not chosen and lp_channels is None and (open_call is None or page))):
                                 held = prompt + seg
                                 begin = len(held) - len(seg) if reply_at is None else reply_at
                                 at = next((i for i in reversed(range(begin, len(held))) if held[i] == call_open[0]), None)
                             if at is not None:
-                                # The private call repeated itself, or ran past its token limit or into the answer's
-                                # reserve: it is dropped unrun and the reply goes on from before its opener with no
-                                # call for the rest of it, in the thinking or the answer it was written in.
-                                guard_dropped = True
-                                why = ("the private call repeated itself" if cause == "loop_stop" else
+                                # The call repeated itself, or a private one ran past its token limit or into the answer's
+                                # reserve: it is dropped unrun. The first that repeated itself is written again: a turn of
+                                # the system says so. After any other the reply goes on from before its opener with no call
+                                # for the rest of it, in the thinking or the answer it was written in.
+                                why = (f"the {'private ' if private else ''}call repeated itself" if cause == "loop_stop" else
                                        f"the private call ran {call_n} tokens, past its limit or the answer's room")
-                                print(f"[server] loop guard: {why}, {len(held) - at} tokens "
-                                      "dropped; the reply goes on without calls", flush=True)
+                                print(f"[server] loop guard: {why}, {len(held) - at} tokens dropped", flush=True)
                                 if cause == "loop_stop":
                                     self.engine_settings.guard_did("calls")
+                                if open_call is not None:       # the console's chat takes back what it has of it
+                                    open_call, to_client, hold.calls = None, whole_call, whole_call
+                                    yield "guard", "call"
+                                if whole_call and not private:  # the client runs those that are whole, and the reply ends with them
+                                    parser.reopen_answer()
+                                    finish = "stop"
+                                    break
                                 call_n = 0
-                                parser.reopen_thinking() if parser.mini_from == "reasoning" else parser.reopen_answer()
-                                detok, tail = Detokenizer(self.tok, self.marks), ""
                                 base_len = len(held) - len(seg)
-                                prompt = held[:at]
                                 reply_at = base_len if reply_at is None else reply_at
+                                detok, tail = Detokenizer(self.tok, self.marks), ""
+                                held, turns = held[:at], self.dialect.mini_turns
+                                if cause == "loop_stop" and not redone and not to_client and turns is not None and self.dialect.system_turn:
+                                    final = closed_by_server or not thinking
+                                    extra = self.tok.encode((self.dialect.reasoning_close.lstrip("\n") if in_thinking else "") + IM_END + "\n"
+                                                            + self.dialect.system_turn.format(private_calls.AGAIN)
+                                                            + turns.close[turns.close.index("<|im_start|>"):] + (turns.answer if final else ""), parse_special=True)
+                                    limit = self._limit_in_context(max_new, n, len(held) + len(extra))
+                                    redone = limit - n >= max(1, min(max_new - n, ANSWER_RESERVE_MIN, self.answer_reserve(max_new, max_thinking=max_thinking)))
+                                    if redone:
+                                        max_new, prompt, ok = limit, held + extra, parser.mini_ok
+                                        sampling = {k: v for k, v in {**(sampling or {}), REPLY_KEY: reply_at}.items() if k != GPROMPT_KEY}
+                                        parser.reopen_answer() if final else parser.reopen_thinking()
+                                        parser.mini_ok, gap, closed_early = ok, bool(said), False
+                                        if steer is not None:
+                                            steer.close() if final else steer.reopened()
+                                        if live is not None:
+                                            live.state = "answering" if final else "thinking"
+                                        if thinking:        # a client that asked for no thinking is shown none
+                                            record = private_calls.dropped(self.system_tools.calls, told.take(prompt, reply_at, turns.answer if final else "") if told is not None else None)
+                                            yield "event", Event("reasoning", wait.over() + record)
+                                        continue
+                                guard_dropped = True            # no further call
+                                parser.reopen_thinking() if in_thinking else parser.reopen_answer()
+                                prompt = held
                                 sampling = self._ban_ids({**(sampling or {}), REPLY_KEY: reply_at}, call_open)
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
                                 continue
@@ -1063,7 +1105,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 self.engine_settings.guard_did("answers")
                                 if page:
                                     yield "guard", "answer"
-                                finish = "stop"
+                                # a call that cannot be taken back is cut off, as at the token limit: every client knows that
+                                finish = "length" if in_call and not private else "stop"
                                 break
                             if cause == "loop_close":
                                 if can_close_thinking(parser, detok):

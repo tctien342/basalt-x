@@ -605,6 +605,7 @@ class OutputParser(CodeTracker):
         another private call."""
         self.buf, self.state, self.lead = "", "reasoning", False
         self._reset_track()
+        self._reset_scan()
         self.rtail = "\n"
         self.mini_ok = True
 
@@ -613,6 +614,7 @@ class OutputParser(CodeTracker):
         writes its answer; a private call in it is dropped unrun."""
         self.buf, self.state, self.lead, self.think_open = "", "content", self.trim_newlines, False
         self._reset_track()
+        self._reset_scan()
         self.mini_ok = False
 
     def _reasoning(self, text: str) -> Event:
