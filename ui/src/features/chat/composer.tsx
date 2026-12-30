@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
 import { IconAdjustmentsHorizontal, IconArrowUp, IconEngine, IconShieldCheck, IconShieldOff, IconShieldQuestion, IconCheck, IconChevronDown, IconPlayerStopFilled } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Command } from "cmdk"
@@ -13,6 +13,8 @@ import { Tip } from "@/components/ui/tooltip"
 import { Attach, Files } from "./files"
 import { PERMITS, PERMIT_WORDS } from "./permit"
 import { effortFor, effortsOf, MODE_ABOUT, MODES } from "./store"
+import { KEYS, SENDS, Stacks } from "./stacks"
+import { SEND_MODES, type Mode, type Waiting } from "./steer"
 import { chat, useChat } from "./threads"
 
 /** `bare`: inside the quick chat, which is its own frame. */
@@ -40,9 +42,9 @@ export function Composer({ bare = false }: { bare?: boolean }) {
   // the quick chat was just opened to type in; on a phone the page should not raise the keyboard by itself
   useEffect(() => { if (bare || matchMedia("(pointer: fine)").matches) box.current!.focus() }, [bare])
   const write = (v: string) => { chat().draft = v; setText(v) }
-  const submit = (e?: FormEvent) => {
+  const submit = (e?: FormEvent, mode: Mode = "next") => {
     e?.preventDefault()
-    if (busy || reading || empty || due) return
+    if (reading || empty || due) return
     if (part) {
       const mine = chat()
       setDue(true)
@@ -53,7 +55,25 @@ export function Composer({ bare = false }: { bare?: boolean }) {
       })
     }
     write("")
-    void chat().send(text)
+    void chat().say(text, mode)
+  }
+  /** A waiting message comes back; what is in the field stays, below it. */
+  const edit = (w: Waiting) => {
+    write([w.text, chat().draft].filter((t) => t.trim()).join("\n\n"))
+    if (w.files) chat().addFiles(w.files)
+    box.current?.focus()
+  }
+  const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return        // 229: Safari ends the composition before the key
+    if (e.altKey) {
+      e.preventDefault()
+      const el = e.currentTarget
+      el.setRangeText("\n", el.selectionStart, el.selectionEnd, "end")
+      return write(el.value)
+    }
+    if (e.shiftKey && !busy) return
+    e.preventDefault()
+    submit(undefined, e.shiftKey ? "queue" : e.ctrlKey || e.metaKey ? "instant" : "next")
   }
   // the whole frame is the field: a press beside the buttons writes too (the pop-ups' presses arrive here as well, from outside the frame)
   const press = (e: MouseEvent<HTMLFormElement>) => {
@@ -64,10 +84,11 @@ export function Composer({ bare = false }: { bare?: boolean }) {
   }
   return (
     <form onSubmit={submit} onMouseDown={press} className={cn("cursor-text", !bare && "hud hud-solid transition-colors has-[textarea:focus-visible]:border-ember")}>
+      <Stacks onEdit={edit} className={cn("px-3.5 py-2.5", bare && "px-2 pt-0 pb-2")} />
       <Files files={files} reading={reading} onRemove={(i) => chat().detach(i)} className={cn("px-3.5 pt-3.5", bare && "px-2 pt-2")} />
-      <textarea ref={box} aria-label="Message" placeholder={work ? "Ask about the engine" : "Message the model"}
+      <textarea ref={box} aria-label="Message" placeholder={busy ? "Send while it works" : work ? "Ask about the engine" : "Message the model"}
         onPaste={(e) => { const got = [...e.clipboardData.files]; if (got.length && !e.clipboardData.types.includes("text/plain")) { e.preventDefault(); void chat().attach(got) } }} rows={bare ? 1 : 2} value={text} onChange={(e) => write(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
+        onKeyDown={keys}
         className={cn("block max-h-[30dvh] w-full resize-none overflow-hidden bg-transparent px-3.5 [overflow-wrap:anywhere] pt-3 pb-1.5 text-lg outline-none placeholder:text-fg-3", bare && "px-2 pt-1 text-base")} />
       <div className={cn("flex items-center gap-1 px-2 pb-2", bare && "px-0 pb-0")}>
         <Attach />
@@ -76,10 +97,33 @@ export function Composer({ bare = false }: { bare?: boolean }) {
         <Work short={bare} />
         {work ? <Permission short={bare} /> : null}
         {busy
-          ? <Button size="sm" className="ml-auto" onClick={() => chat().stop()}><IconPlayerStopFilled />Stop</Button>
+          ? <div className="ml-auto flex shrink-0 gap-1">
+              <Button size="sm" aria-label="Stop" onClick={() => chat().stop()}><IconPlayerStopFilled /><span className={cn("max-sm:hidden", bare && "hidden")}>Stop</span></Button>
+              <SendWhile off={empty || reading > 0} files={files.length > 0} onSend={(mode) => submit(undefined, mode)} />
+            </div>
           : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={empty || reading > 0 || due} aria-label="Send"><IconArrowUp /><span className={cn(!due && "max-sm:hidden")}>{due ? "Loading the chat…" : "Send"}</span></Button>}
       </div>
     </form>
+  )
+}
+
+/** While a reply runs: the plain way to send, and beside it the choice of three. */
+function SendWhile({ off, files, onSend }: { off: boolean; files: boolean; onSend(mode: Mode): void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="flex">
+      <Button size="sm" variant="primary" disabled={off} aria-label="Send next" className="rounded-r-none" onClick={() => onSend("next")}><IconArrowUp /></Button>
+      <Pop open={open} onOpenChange={setOpen} className="w-80 p-1"
+        trigger={<Button size="sm" variant="primary" aria-label="Ways to send" className="rounded-l-none border-l border-on-solid/30 px-1.5"><IconChevronDown /></Button>}>
+        {SEND_MODES.map((m) => (
+          <button key={m} type="button" disabled={off} onClick={() => { setOpen(false); onSend(m) }} className="block w-full rounded-md px-2.5 py-2 text-left hover:bg-raised disabled:hover:bg-transparent">
+            <span className="flex items-baseline gap-2 text-base font-medium">{SENDS[m].title}<kbd className="ml-auto font-sans text-xs font-normal text-fg-3">{KEYS[m]}</kbd></span>
+            <span className="block text-sm text-pretty text-fg-3">{files && m === "instant" ? "Files cannot go into a reply: this goes in as a message of its own once the text or the tool is done." : SENDS[m].about}</span>
+          </button>
+        ))}
+        <p className="border-t border-line px-2.5 pt-2 pb-1.5 text-sm text-fg-3">{off ? "Write a message first. " : ""}Alt Enter makes a new line.</p>
+      </Pop>
+    </div>
   )
 }
 
@@ -131,7 +175,7 @@ function Work({ short }: { short: boolean }) {
   const work = useChat((s) => s.work), busy = useChat((s) => s.busy), begun = useChat((s) => s.messages.length > 0)
   return (
     <Tip label={`${work ? "Engine work is on: the model can read this engine and change it with your yes." : "Engine work is off: a plain chat. The model keeps the tools, skills and notes of its alias, but cannot read or change this engine."}${begun ? "\nChanging it makes the engine read this chat again." : ""}`}>
-      <Button size="sm" variant="ghost" aria-label="Engine work" aria-pressed={work} disabled={busy} onClick={() => chat().setWork(!work)} className={cn(work ? "bg-raised text-fg" : "text-fg-3")}>
+      <Button size="sm" variant="ghost" aria-label="Engine work" aria-pressed={work} disabled={busy} onClick={() => chat().setWork(!work)} className={cn(work ? "bg-raised text-fg" : "text-fg-3", busy && "max-sm:hidden")}>
         <IconEngine /><span className={cn("max-md:hidden", short && "hidden")}>Engine work</span>
       </Button>
     </Tip>

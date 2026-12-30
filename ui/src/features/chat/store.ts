@@ -18,6 +18,8 @@ import { doubt, PERMIT_NOTES, PERMITS, type Permit } from "./permit"
 import { parse, toolLine } from "./words"
 import { noted, type Stretch } from "./stretches"
 import { step, type Way } from "./way"
+import { due, fits, handOver, named, newName, restored, saved, takeBack, type Mode, type SteerEvent, type Waiting } from "./steer"
+import { heard } from "./web"
 
 /** Highest first. `max` is the engine's own level over the model's `xhigh`: it also lets more experts answer. */
 export const EFFORTS = ["auto", "max", "xhigh", "high", "medium", "low", "none"]
@@ -53,7 +55,7 @@ export const SYSTEM =
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } }
 /** `meta` is for the console only and is not sent to the engine. */
-export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Where thinking and tools went on behind text of the reply (stretches.ts). */ order?: Stretch[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[] }
+export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The user's next message broke this reply off. */ cut?: true; /** It waited while the reply before it ran (steer.ts), so the page does not jump to it. */ waited?: true; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Where thinking and tools went on behind text of the reply (stretches.ts). */ order?: Stretch[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[] }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta; /** What goes with a question. */ files?: Attachment[] }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; tool?: ToolCall; nth?: number; of?: number }
@@ -93,6 +95,8 @@ export interface State {
   /** Chosen for the next question, and how many are still being read. */
   files: Attachment[]
   reading: number
+  /** Written while a reply ran, and not in the conversation yet. */
+  waiting: Waiting[]
 }
 
 /** A message as the engine gets it. The text of a skill is put behind a question here, so that it is always this page's own. */
@@ -128,7 +132,7 @@ export function tidy(messages: Message[]): Message[] {
 export const lastUser = (messages: Message[]): number => messages.findLastIndex((m) => m.role === "user")
 
 /** What is kept of a conversation. */
-export type Kept = Pick<State, "messages" | "model" | "effort" | "mode" | "permit" | "temp" | "work">
+export type Kept = Pick<State, "messages" | "model" | "effort" | "mode" | "permit" | "temp" | "work"> & { waiting?: Waiting[] }
 /** `j`: as it was saved, by this console or an earlier one. */
 export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
   const messages = (j?.messages ?? []).filter((m) => m && ["user", "assistant", "tool"].includes(m.role) && !m.parts) as unknown as Message[]
@@ -140,6 +144,7 @@ export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
     permit: PERMITS.find((p) => p === j?.permit) ?? "ask",
     temp: Number.isFinite(j?.temp) ? j!.temp! : DEFAULT_TEMP,
     work: j?.work !== false,
+    waiting: restored(j?.waiting),
   }
 }
 
@@ -147,7 +152,7 @@ export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
 export interface Seat { start: Kept; /** `start` has only the end of the messages: so many come before them. */ before?: number | null; save(kept: Kept): void; status: { set(patch: Partial<Status>): void } }
 
 export function createChat({ start = kept(), before = null, save: keep = setChat, status = chatStatus }: Partial<Seat> = {}) {
-  let state: State = { ...start, before, live: null, way: null, busy: false, cards: [], questions: null, notice: null, models: [], files: [], reading: 0 }
+  let state: State = { ...start, waiting: start.waiting ?? [], before, live: null, way: null, busy: false, cards: [], questions: null, notice: null, models: [], files: [], reading: 0 }
   let ctl: AbortController | null = null
   let answer: ((yes: ReadonlySet<string>) => void) | null = null, replied: ((answers: Answer[] | null) => void) | null = null
   let cards: Promise<unknown> = Promise.resolve()
@@ -162,7 +167,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
     for (const f of subscribers) f()
   }
   const save = () => {
-    keep({ model: state.model, effort: state.effort, mode: state.mode, permit: state.permit, temp: state.temp, work: state.work, messages: state.messages })
+    keep({ model: state.model, effort: state.effort, mode: state.mode, permit: state.permit, temp: state.temp, work: state.work, messages: state.messages, ...(state.waiting.length ? { waiting: saved(state.waiting) as Waiting[] } : {}) })
   }
   /** What the reply is at now; null while it stands. */
   const at = (phase: Phase | null) => {
@@ -176,6 +181,47 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
     set({ messages: cut ? tidy(messages.slice(-MAX_MSGS)) : messages })
     save()
   }
+  const wait = (waiting: Waiting[]) => { set({ waiting }); save() }
+  const turn = (id: string, now: Partial<Waiting>) => wait(state.waiting.map((w) => (w.id === id ? { ...w, ...now } : w)))
+  /** The request that is answered now, by the name this page gave it. `open`: it may take messages; `deaf`: it takes none at all. */
+  let asked: { name: string; open: boolean; deaf: boolean } | null = null
+  let old = false, giving = false         // a server without steering; a message is on its way to it
+  /** Gives the reply that runs what can go into it, one after another, so that they get there in their order. What it does not take goes as an ordinary message once it is over. */
+  async function pump() {
+    if (giving) return
+    giving = true
+    try {
+      for (let w: Waiting | undefined; asked?.open && (w = due(state.waiting));) {
+        const to = asked, { id } = w
+        if (old || to.deaf) { turn(id, { plain: true, mode: "next" }); continue }
+        turn(id, { state: "asked" })
+        const got = await handOver(to.name, w.text, w.mode), still = state.waiting.find((x) => x.id === id)?.state === "asked"        // or its place came, or the reply ended, before this answer
+        if ("id" in got) { if (still) turn(id, { state: "accepted", steer: got.id, at: got.at }); continue }
+        if (got.why === "old") old = true
+        else if (got.all) to.deaf = true
+        else if (got.why === "later") to.open = false
+        if (still) turn(id, { state: "held", ...(got.why === "later" ? {} : { plain: true, mode: "next" }) })
+      }
+    } finally { giving = false }
+  }
+  /** The reply takes messages (again). */
+  const opened = () => { if (asked) { asked.open = true; void pump() } }
+  /** Its stream is over: what it did not take is the page's again. */
+  const closed = () => {
+    asked = null
+    if (state.waiting.some((w) => w.state === "asked" || w.state === "accepted")) wait(state.waiting.map((w) => (w.state === "asked" || w.state === "accepted" ? { ...w, state: "held", steer: undefined, at: undefined } : w)))
+  }
+  /** Puts what waits into the conversation, as one message of the user: all for `next`, or, when the reply is `over`, else the first of the queue. */
+  function put(over: boolean): boolean {
+    const ready = state.waiting.filter((w) => w.state === "held" && !w.stopped), next = ready.filter((w) => w.mode !== "queue"), now = next.length ? next : over ? ready.slice(0, 1) : []
+    if (!now.length) return false
+    const files = now.flatMap((w) => w.files ?? []), open = now.findLast((w) => w.open)?.open, skills = open && open === openNote() ? openSkill(state.messages) : []
+    set({ waiting: state.waiting.filter((w) => !now.includes(w)) })
+    push({ role: "user", content: now.map((w) => w.text).filter((t) => t.trim()).join("\n\n"), ...(files.length ? { files } : {}), meta: { waited: true, ...(open ? { open } : {}), ...(skills.length ? { skills } : {}) } })
+    return true
+  }
+  /** A finished or broken-off reply: what the user said in it is kept with it from now on. */
+  const pushReply = (m: Message) => { set({ waiting: state.waiting.filter((w) => w.state !== "in") }); push(m) }
   const patch = (at: number, meta: Meta) => { set({ messages: state.messages.map((m, i) => (i === at ? { ...m, meta: { ...m.meta, ...meta } } : m)) }); save() }
 
   async function loadModels() {
@@ -290,7 +336,9 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
   /** One request: streams into `live`, then returns what the reply was. */
   async function round(signal: AbortSignal, draft: Live) {
     const calls: ToolCall[] = []
-    const asked = Date.now(), order = noted(() => (Date.now() - asked) / 1000)
+    const started = Date.now(), since = () => (Date.now() - started) / 1000, name = `page-${newName()}`
+    let order = noted(since), steps = new Map<number, number>(), before = 0        // places of the engine's steps in `draft`; so much thinking went to messages that this request has finished
+    const insert: { step: PrivateStep | null } = { step: null }       // the next piece of thinking is what the engine wrote around the user's words
     let finish = "", tokens = 0, ms = 0, began = 0, now: Phase = "reading"
     const show = () => {
       set({ live: { ...draft } })
@@ -302,21 +350,62 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     // without engine work no `tool_choice`: "none" would also take from the alias its own tools, skills and notes, which the server runs
     // `console`: pictures come as links into the file storage, and the engine says which of its own tools it runs
-    const stream = await api.chat.stream({
+    asked = { name, open: false, deaf: false }
+    let stream: Awaited<ReturnType<typeof api.chat.stream>> | undefined
+    /** The user's words came into this reply. */
+    const applied = (e: SteerEvent) => {
+      const list = named(state.waiting, e), said = e.messages?.length ? e.messages : list.map((w) => w.text)
+      if (e.at !== "answer") {
+        set({ waiting: state.waiting.map((w) => (list.includes(w) ? { ...w, state: "in" } : w)) })
+        order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0)
+        const here: PrivateStep = { at_s: since(), ms: 0, from: draft.reasoning.length, to: draft.reasoning.length, calls: [], user: said }
+        draft.steps = [...(draft.steps ?? []), here]
+        draft.order = order.all()
+        if (e.inserted !== false) insert.step = here
+        now = "thinking"
+        return
+      }
+      thought()
+      order.said()
+      draft.order = order.all()
+      const cut = draft.content || draft.reasoning || draft.steps ? reply(draft, { meta: { cut: true } }) : null
+      before += draft.reasoning.length
+      order = noted(since)
+      steps = new Map()
+      began = 0
+      now = "reading"
+      Object.assign(draft, { content: "", reasoning: "", thought: undefined, steps: undefined, order: undefined, fold: undefined })
+      set({ live: { ...draft }, waiting: state.waiting.filter((w) => !list.includes(w)) })
+      if (cut) pushReply(cut)
+      push({ role: "user", content: said.join("\n\n"), meta: { waited: true } })
+    }
+    try {
+      stream = await api.chat.stream({
       console: true,
       ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : {}), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}),
       messages: [{ role: "system", content: state.work ? SYSTEM + PERMIT_NOTES[state.permit] : SHOWS }, ...state.messages.map(sent)],
-    }, signal)
-    try {
+      }, signal, name)
+      opened()
       for await (const event of stream.read()) {
-        let j: { private_step?: PrivateStep & { index: number }; context_fold?: ContextFold; error?: unknown; usage?: { completion_tokens?: number }; timings?: { predicted_ms?: number }; choices?: { finish_reason?: string; delta?: Obj }[] }
+        let j: { basalt_steer?: SteerEvent; private_step?: PrivateStep & { index: number }; context_fold?: ContextFold; error?: unknown; usage?: { completion_tokens?: number }; timings?: { predicted_ms?: number }; choices?: { finish_reason?: string; delta?: Obj }[] }
         try { j = JSON.parse(event.data) } catch { continue }
         if (j.error) throw new Error(errText(j) || "The engine reported an error while writing.")
         tokens += j.usage?.completion_tokens ?? 0
         ms += j.timings?.predicted_ms ?? 0
+        if (j.basalt_steer?.state === "returned") {
+          const back = named(state.waiting, j.basalt_steer).filter((w) => w.state !== "leaving")
+          if (back.length) wait(state.waiting.map((w) => (back.includes(w) ? { ...w, state: "held", steer: undefined, at: undefined } : w)))
+        } else if (j.basalt_steer?.state === "applied") {
+          applied(j.basalt_steer)
+          opened()
+          drawn.ask()
+        }
         if (j.private_step) {
-          const { index, ...step } = j.private_step
-          if (!draft.steps?.[index]) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); now = "thinking" }
+          const { index: nth, ...step } = j.private_step, fresh = !steps.has(nth), index = steps.get(nth) ?? draft.steps?.length ?? 0
+          steps.set(nth, index)
+          if (step.from !== null) step.from -= before
+          if (step.to !== null) step.to -= before
+          if (fresh) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); now = "thinking" }
           draft.order = order.all()
           draft.steps = [...(draft.steps ?? [])]
           draft.steps[index] = step
@@ -330,6 +419,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
           began ||= Date.now()
           if (reasoning.trim()) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); now = "thinking" }
           draft.reasoning += reasoning
+          if (insert.step) { insert.step.to = draft.reasoning.length; insert.step = null; draft.steps = [...draft.steps!] }
         }
         if (content || parts.length) thought()
         if (content.trim() || parts.length) { order.said(); now = "writing" }
@@ -349,7 +439,8 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
       order.said()
       draft.order = order.all()
       drawn.stop()
-      stream.close()
+      stream?.close()
+      closed()
     }
     if (!finish && !signal.aborted) throw new Error("The connection closed before the reply was finished.")
     return { calls: finish === "tool_calls" ? calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) : [], tokens, ms }
@@ -381,11 +472,16 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
         tokens += got.tokens
         ms += got.ms
         if (!draft.content && !draft.reasoning && !draft.steps && !got.calls.length) { notice = { text: "The engine sent an empty reply.", failed: true }; break }
-        push(reply(draft, got.calls.length ? { tool_calls: got.calls } : {}))
+        pushReply(reply(draft, got.calls.length ? { tool_calls: got.calls } : {}))
         draft = null
         if (!got.calls.length) {
           if (tokens) patch(state.messages.length - 1, { tokens, ...(ms > 0 ? { speed: tokens / (ms / 1000) } : {}) })
-          break
+          if (mine.signal.aborted || !put(true)) break
+          n = 1
+          tokens = ms = 0
+          tries.clear()
+          set({ way: { at: "reading", since: Date.now(), spent: {} } })
+          continue
         }
         const said = state.messages, now = new Set<string>()
         let fresh = 0, other = 0       // calls that brought a skill, and calls that did something else
@@ -436,6 +532,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
           i++
         }
         if (mine.signal.aborted) break
+        if (put(false)) { n = 1; tries.clear(); continue }        // the user goes on with it, so it may go on as long as after a question
         if (fresh && !other) continue       // a load is no round: each skill is new only once
         if (n++ === MAX_ROUNDS) { notice = { text: `Stopped after ${MAX_ROUNDS} rounds of tool calls. Send a message to go on.`, failed: false }; break }
       }
@@ -445,7 +542,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
       if ((e as Error).name === "AbortError") notice = { text: "Stopped.", failed: false }
       // the browser's own words for a lost connection ("network error", "Failed to fetch") say nothing
       else notice = { text: e instanceof ApiError && e.status === 401 ? LOCKED : isLost(e) ? LOST : (e as Error).message, failed: true }
-      if (draft && (draft.content || draft.reasoning || draft.steps)) push(reply(draft, { meta: { partial: true } }))   // keep what arrived
+      if (draft && (draft.content || draft.reasoning || draft.steps)) pushReply(reply(draft, { meta: { partial: true } }))   // keep what arrived
     } finally {
       openPage()?.tool?.arriving?.(null)
       if (current()) {
@@ -453,7 +550,8 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
         answerQuestions(null)
         at(null)
         ctl = null
-        set({ messages: tidy(state.messages), live: null, busy: false, notice })
+        // what waits now goes only when the user says so
+        set({ messages: tidy(state.messages), live: null, busy: false, notice, waiting: state.waiting.map((w) => (w.state === "held" ? { ...w, stopped: true } : w)) })
         save()
         status.set({ working: false, failed: !!notice?.failed, done: !notice })
       }
@@ -472,7 +570,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
     running?.abort()
     decide(false)
     answerQuestions(null)
-    set({ messages, live: null, way: null, busy: false, notice: null })
+    set({ messages, live: null, way: null, busy: false, notice: null, waiting: [] })
     status.set({ working: false, failed: false, done: false })
     save()
   }
@@ -486,7 +584,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
     if (state.before !== null) await whole       // the files of the chat count too
     for (const file of take) {
       try {
-        const a = await readFile(file), held = [...state.files, ...state.messages.flatMap((m) => m.files ?? [])].reduce((n, x) => n + x.url.length, 0)
+        const a = await readFile(file), held = [...state.files, ...[...state.messages, ...state.waiting].flatMap((m) => m.files ?? [])].reduce((n, x) => n + x.url.length, 0)
         if (held + a.url.length > CHAT_MAX) throw new Error("the files of this chat would be too many to keep. Start a new chat for it")
         set({ files: [...state.files, a] })
       } catch (e) { toast(`${file.name || "The file"} was not attached: ${(e as Error).message}.`, { tone: "err" }) }
@@ -504,16 +602,70 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
     await run()
   }
 
+  /** From the field. While a reply runs it waits as `mode` says; else it is an ordinary question. */
+  async function say(text: string, mode: Mode = "next", files = state.files) {
+    if (!state.busy) return send(text, files)
+    if (state.reading || (!text.trim() && !files.length)) return
+    const open = state.work ? openNote() : ""
+    if (files === state.files) set({ files: [] })
+    wait([...state.waiting, { id: newName(), text, mode, ...(files.length ? { files } : {}), ...(open ? { open } : {}), state: "held" }])
+    void pump()
+  }
+  /** Takes a waiting message out, from the server too when it has it. Null: the model has read it, or the server does not answer. */
+  async function take(id: string): Promise<Waiting | null> {
+    const w = state.waiting.find((x) => x.id === id), from = asked
+    if (!w || w.state === "asked" || w.state === "in" || w.state === "leaving") return null
+    if (w.state === "accepted" && from) {
+      turn(id, { state: "leaving" })
+      const ok = await takeBack(from.name, w.steer!)
+      if (!state.waiting.some((x) => x.id === id && x.state === "leaving")) return null
+      if (!ok && asked === from) { turn(id, { state: "accepted" }); return null }
+    }
+    wait(state.waiting.filter((x) => x.id !== id))
+    return w
+  }
+  /** Sends what a stopped reply left waiting: that for `next` at once, then the queue. */
+  async function go() {
+    if (state.before !== null) await whole
+    wait(state.waiting.map(({ stopped: _, ...w }) => w))
+    if (state.busy) return void pump()
+    if (put(true)) await run()
+  }
+  /** One of them ahead of all others. */
+  async function sendNow(id: string) {
+    if (state.before !== null) await whole
+    const w = await take(id)
+    if (!w) return
+    const { stopped: _, steer: __, at: ___, ...rest } = w
+    wait([{ ...rest, state: "held", mode: fits(w) ? "instant" : "next" }, ...state.waiting])
+    if (state.busy) return void pump()
+    if (put(true)) await run()
+  }
+
+  /** `messages` without what comes from `at` on. What the user said inside a reply that goes stays, behind the question. */
+  const upTo = (messages: Message[], at: number): Message[] => {
+    const words = messages.slice(at).filter((m) => m.role === "assistant").flatMap(heard)
+    return [...messages.slice(0, at), ...(words.length ? [{ role: "user" as const, content: words.join("\n\n"), meta: { waited: true as const } }] : [])]
+  }
+
   return {
     get: () => state,
     subscribe(f: () => void) { subscribers.add(f); return () => { subscribers.delete(f) } },
     /** Text typed but not sent, kept while the user moves between pages. */
     draft: "",
     send,
+    say,
+    take,
+    go,
+    sendNow,
+    /** A message that was taken out waits again, for Undo. */
+    putBack(w: Waiting) { const { steer: _, at: __, ...rest } = w; wait([...state.waiting, { ...rest, state: "held", ...(state.busy ? {} : { stopped: true as const }) }]); void pump() },
+    /** Files of a message that was taken back into the field. */
+    addFiles(files: Attachment[]) { set({ files: [...state.files, ...files] }) },
     /** Kept once all of the chat is here. */
     whole,
     /** The rest of a chat that was opened with its end only. */
-    fill(k: Partial<Kept>) { set({ ...k, before: null }); filled() },
+    fill(k: Partial<Kept>) { set({ ...k, waiting: k.waiting ?? [], before: null }); filled() },
     attach,
     detach(i: number) { set({ files: state.files.filter((_, k) => k !== i) }) },
     stop,
@@ -524,14 +676,14 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
     async retry() {
       const at = lastUser(state.messages)
       if (state.busy || state.before !== null || at < 0) return
-      set({ messages: state.messages.slice(0, at + 1) })
+      set({ messages: upTo(state.messages, at + 1) })
       await run()
     },
     /** Go on after a failure: finished tool calls are not run again. */
     async resume() {
       if (state.busy || state.before !== null) return
       let messages = state.messages
-      while (messages.at(-1)?.meta?.partial) messages = messages.slice(0, -1)
+      while (messages.at(-1)?.meta?.partial) messages = upTo(messages, messages.length - 1)
       if (!messages.length) return
       set({ messages })
       await run()

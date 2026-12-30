@@ -228,5 +228,7 @@ export const url = {
 
   chat: {
     completions: () => "/v1/chat/completions",
+    /** A message for a reply that runs. */
+    steer: () => "/v1/responses/steer",
   },
 } as const

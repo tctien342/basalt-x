@@ -376,8 +376,8 @@ export interface Api {
   chat: {
     /** POST /v1/chat/completions (non-streamed). */
     completions(body: ChatCompletionRequest, signal?: AbortSignal): Promise<unknown>
-    /** POST /v1/chat/completions with `stream: true` — the SSE reader handle. */
-    stream(body: ChatCompletionRequest, signal?: AbortSignal): Promise<ChatStream>
+    /** POST /v1/chat/completions with `stream: true` — the SSE reader handle. `name`: the client's own name for the request. */
+    stream(body: ChatCompletionRequest, signal?: AbortSignal, name?: string): Promise<ChatStream>
   }
 }
 
@@ -745,8 +745,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
     chat: {
       completions: (body, signal) =>
         request<unknown>(url.chat.completions(), { method: "POST", body: { ...body, stream: false }, signal }),
-      stream: async (body, signal) => {
-        const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "text/event-stream" }
+      stream: async (body, signal, name) => {
+        const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "text/event-stream", ...(name ? { "x-client-request-id": name } : {}) }
         const key = getKey()
         if (key) headers.Authorization = `Bearer ${key}`
         const response = await doFetch(base + url.chat.completions(), {

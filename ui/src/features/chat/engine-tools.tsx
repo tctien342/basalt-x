@@ -12,6 +12,7 @@ import { duration } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { waitingOf } from "@/lib/waiting"
 import { Orb } from "./orb"
+import { SaidHere } from "./stacks"
 
 /** Icon, what it says while it runs, and after it. What it was about stands behind. */
 const KINDS: [RegExp, ReactNode, string, string][] = [
@@ -83,6 +84,7 @@ export function Worked({ reasoning, steps, from, to, running, open, thinks }: { 
     <div className="flex min-w-0 flex-col gap-0.5">
       {hide ? <Button size="sm" variant="ghost" className="mb-1 -ml-2.5 w-fit" onClick={() => setAll(true)}>Show {hide} earlier steps</Button> : null}
       {list.map((p, i) => {
+        if (p.kind === "own" && p.step.user) return <SaidHere key={i} texts={p.step.user} />
         if (i < hide) return null
         const last = running && i === list.length - 1
         return p.kind === "own" ? <Batch key={i} step={p.step} record={p.record} live={open && p.step.ms === null} began={seen.get(p.step.at_s)!} />

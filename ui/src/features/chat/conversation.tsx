@@ -33,6 +33,7 @@ import { Markdown } from "./markdown"
 import { PERMIT_WORDS } from "./permit"
 import { lastUser, type Message, type ToolCall } from "./store"
 import { chat, threads, useChat, useThreads } from "./threads"
+import { Bubble } from "./stacks"
 import { partsOf } from "./stretches"
 import { INVERSE, isObj, type Obj } from "./tools"
 import { running, waiting } from "./waiting"
@@ -57,7 +58,8 @@ const PLAIN: [typeof IconActivity, string][] = [
 export function Conversation({ compact = false }: { compact?: boolean }) {
   useEffect(() => threads.watch(), [])
   const busy = useChat((s) => s.busy), empty = useChat((s) => !s.messages.length && !s.busy)
-  const question = useChat((s) => s.messages[lastUser(s.messages)])
+  // one that waited goes to its place without a jump
+  const question = useChat((s) => s.messages.findLast((m) => m.role === "user" && !m.meta?.waited))
   const { scroller, content, away, jump, onScroll, hold } = useFollow(!empty)
   useLayoutEffect(jump, [question, jump])
   return (
@@ -240,7 +242,7 @@ const Question = memo(function Question({ at, text, files, fresh, again }: { at:
       </div>
       <div className="flex max-w-[80%] min-w-0 flex-col items-end gap-2">
         {files ? <Files files={files} className="justify-end" /> : null}
-        {text ? <p className="max-w-full rounded-lg bg-raised px-3.5 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p> : null}
+        {text ? <Bubble text={text} /> : null}
       </div>
     </div>
   )
@@ -265,6 +267,7 @@ const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: 
           </Fragment>
         )
       })}
+      {meta?.cut ? <p className="text-sm text-fg-3">You interrupted this reply.</p> : null}
       {meta?.partial ? <p className="text-sm text-fg-3">This reply was not finished.</p> : null}
       {message && content && !tool_calls ? (
         <div className={cn("flex min-h-7.5 flex-wrap items-center gap-x-3", !last && quiet)}>
