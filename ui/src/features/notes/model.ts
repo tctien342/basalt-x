@@ -1,5 +1,5 @@
 /** The Notes page without React: routes, labels, search, what a write sends, inbox and dream readings. */
-import type { DreamRun, DreamState, InboxItem, NoteDetail, NotesOverview, NoteSummary } from "@/api/types"
+import type { DreamRun, DreamState, FactFields, InboxItem, NoteDetail, NotesOverview, NoteSummary } from "@/api/types"
 import { ago, int, isNum } from "@/lib/format"
 
 export const PAGE = 50, SEARCH_MAX = 20, TEXT_MAX = 1000, TITLE_MAX = 80, ABOUT_MAX = 120, MAX_TAGS = 3, STALE_DAYS = 14
@@ -140,6 +140,28 @@ export function projectBody(category: string, before: { about: string; aliases: 
   if (about.trim() !== before.about) body.about = about.trim()
   if (JSON.stringify(names) !== JSON.stringify(before.aliases)) body.aliases = names
   return Object.keys(body).length ? { category, ...body } : null
+}
+
+/* ---- facts ---- */
+
+/** The name of their switch among the server's tools. */
+export const FACTS = "facts"
+/** Who gets them, and how the switch says it. */
+export const FACTS_WHO = {
+  off: { label: "Nobody", about: "Switched off for every alias.", set: { enabled: false } },
+  chosen: { label: "Chosen aliases", about: "An alias gets them when it is switched on there, under Tools.", set: { enabled: true, default: false } },
+  all: { label: "Every alias", about: "Every alias gets them that is not switched off itself.", set: { enabled: true, default: true } },
+} as const
+export const factsWho = (t: { enabled: boolean; default: boolean }): keyof typeof FACTS_WHO => (!t.enabled ? "off" : t.default ? "all" : "chosen")
+
+export interface FactForm { name: string; relation: string; answer: string; names: string; words: string }
+export const factForm = (f: FactFields): FactForm => ({ name: f.name, relation: f.relation, answer: f.answer, names: f.names.join(", "), words: f.words.join(", ") })
+/** Only what was changed; null: nothing. */
+export function factChange(f: FactFields, form: FactForm): Partial<FactFields> | null {
+  const list = (s: string) => [...new Set(s.split(",").map((x) => x.trim()).filter(Boolean))]
+  const now: FactFields = { name: form.name.trim(), relation: form.relation, answer: form.answer.trim(), names: list(form.names), words: list(form.words) }
+  const out = Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(f[k as keyof FactFields])))
+  return Object.keys(out).length ? out : null
 }
 
 /* ---- revisions and inbox ---- */

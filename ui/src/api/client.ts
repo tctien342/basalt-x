@@ -30,7 +30,9 @@ import type {
   Session,
   SessionsResponse,
   SessionTurn,
+  FactFields,
   NoteDetail,
+  NoteFacts,
   DreamLogResponse,
   EngineSettingsResponse,
   GuardMode,
@@ -87,6 +89,13 @@ export interface NotesApi {
   project(body: Record<string, unknown>): Promise<NotesBatchResult>
   /** The notes for a question in plain words; writes nothing. */
   search(body: { question: string }): Promise<NoteSearch>
+  /** The short rows made from the notes (serve/facts.py), those that contradict each other first. */
+  facts(query?: { note?: string; q?: string; limit?: number; offset?: number }): Promise<NoteFacts>
+  factEdit(body: { id: number } & Partial<FactFields>): Promise<unknown>
+  factDelete(id: number): Promise<unknown>
+  factRestore(id: number): Promise<unknown>
+  /** Have the notes read that were not yet. */
+  factsRead(): Promise<unknown>
   inboxRestore(body: Record<string, unknown>): Promise<NotesBatchResult>
   inboxDismiss(body: Record<string, unknown>): Promise<NotesBatchResult>
   dream: {
@@ -541,6 +550,11 @@ export function createApi(options: ApiClientOptions = {}): Api {
       decide: (body) => write<NotesBatchResult>(url.notes.decide(), body),
       project: (body) => write<NotesBatchResult>(url.notes.project(), body),
       search: (body) => write<NoteSearch>(url.notes.search(), body),
+      facts: (query) => read<NoteFacts>(url.notes.facts(query)),
+      factEdit: (body) => write(url.notes.fact("edit"), body),
+      factDelete: (id) => write(url.notes.fact("delete"), { id }),
+      factRestore: (id) => write(url.notes.fact("restore"), { id }),
+      factsRead: () => write(url.notes.fact("read"), {}),
       inboxRestore: (body) => write<NotesBatchResult>(url.notes.inboxRestore(), body),
       inboxDismiss: (body) => write<NotesBatchResult>(url.notes.inboxDismiss(), body),
       dream: {

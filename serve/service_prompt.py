@@ -14,8 +14,8 @@ from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import ModelBusy
-from serve import magic_call, mini_batch, private_calls, steering, thinking_modes, thinking_pick, thinking_templates, tool_jobs, tool_prompt, uploads, workspace
-from serve import chat_templates, context_size, skills as skills_mod
+from serve import magic_call, mini_batch, private_calls, steering, system_tools, thinking_modes, thinking_pick, thinking_templates, tool_jobs, tool_prompt, uploads, workspace
+from serve import chat_templates, context_size, facts, skills as skills_mod
 from serve.frontend import (AFTER, EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
@@ -600,6 +600,25 @@ class ServicePrompt:
                 out[i] = self._told(out[i], text)
         return out
 
+    def _fact_lines(self, messages, record: bool = True) -> dict[int, str]:
+        """{place in `messages`: the facts put behind that question}: those of the last message, looked up now, and those that earlier ones were given, the same
+        bytes in every later request (clients do not send them back), so the prompt before and after them is found again. A line stands once in a conversation. `record` False: nothing is written down."""
+        store, keys = self.note_store(), [f"facts:{k}" for k in conversation_keys(messages)]
+        try:
+            told = {i: rows[k][1] for rows in (store.notices(keys),) for i, k in enumerate(keys) if k in rows}
+            last = len(messages) - 1
+            if last >= 0 and last not in told and messages[last].get("role") == "user":
+                said = {line for text in told.values() for line in text.split("\n")}
+                found = [r for r in store.facts.look_up(thinking_pick.words(messages[last])) if facts.line(r) not in said]
+                if found:
+                    told[last] = facts.text_of(found)
+                    if record:
+                        store.notice_put(keys[last], 0, told[last])
+            return told
+        except sqlite3.Error as exc:
+            print(f"[server] notes facts: store error: {str(exc)[:160]}", flush=True)
+            return {}
+
     @staticmethod
     def _told(message: dict, text: str) -> dict:
         """The message with words of the server behind it (`frontend.AFTER`), which are nobody's in the conversation; `_server_turns` gives them their place."""
@@ -941,6 +960,19 @@ class ServicePrompt:
         """Whether this request's alias uses the saved notes: its switch and the tool's, on unless the owner turned one off."""
         return self.system_tools.has("notes", self._alias_meta()) and self.note_store() is not None
 
+    def uses_facts(self) -> bool:
+        """Whether a question to this request's alias is looked up among the notes' facts (serve/facts.py); not for the server's own calls, nor a `bare` reply."""
+        ctx = self.request_ctx
+        return not getattr(ctx, "bare", False) and getattr(ctx, "keep", True) is not False and getattr(ctx, "path", None) not in OWN_PATHS and self.system_tools.has(facts.SWITCH, self._alias_meta()) and self.note_store() is not None
+
+    def fact_stores(self) -> list:
+        """The note stores whose notes are read for facts: those of the aliases that use them, and those the owner asked for on the Notes page."""
+        if self.notes is None:
+            return []
+        spaces = {meta.get("note_space") or "" for _, meta in system_tools.served(self) if self.system_tools.has(facts.SWITCH, meta)}
+        stores = self.note_spaces.all() if self.note_spaces is not None else [self.notes]
+        return [s for s in stores if s.space in spaces or s.facts.wanted]
+
     def note_store(self):
         """The note store of this request's alias: the shared one, or that of its namespace (serve/note_spaces.py); None for none."""
         name = self._alias_meta().get("note_space") if self.notes is not None and self.note_spaces is not None else ""
@@ -1161,6 +1193,10 @@ class ServicePrompt:
         if switch:
             kwargs, front, messages = {**effective, "top_effort": switch[0]}, len(messages) - len(sent), list(messages)
             for i, text in switch[1].items():
+                messages[front + i] = self._told(messages[front + i], text)
+        if not warm and self.uses_facts() and (lines := self._fact_lines(sent, record=not look)):
+            front, messages = len(messages) - len(sent), list(messages)
+            for i, text in lines.items():
                 messages[front + i] = self._told(messages[front + i], text)
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count

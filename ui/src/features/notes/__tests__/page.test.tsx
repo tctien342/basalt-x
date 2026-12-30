@@ -1,6 +1,6 @@
 /** The write flows against a fake engine: what is sent, and that unsaved text and refusals are handled. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { createMemoryRouter, RouterProvider } from "react-router"
 
 import { Toaster } from "@/components/ui/toast"
@@ -12,7 +12,7 @@ const EVIL = "<img src=x onerror=alert(1)>"
 const note = (n: number, category: string, over: object = {}) =>
   ({ id: `${category}#${n}`, note: n, category, title: `Note ${n}`, kind: "fact", tags: ["testing"], text: `text ${n}`, created: 1, updated: 2, hits: 1, deleted: null, revs: 1, history: [], ...over })
 let notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
-let asked: object[] = [], waiting: object[] = []
+let asked: object[] = [], waiting: object[] = [], facts: object[] = []
 let spaces: object[] | undefined
 let reads: string[] = []
 let posts: [string, Record<string, unknown>][] = []
@@ -20,9 +20,10 @@ let reply: Record<string, [number, object]> = {}
 const realFetch = globalThis.fetch
 
 beforeEach(() => {
-  sessionStorage.clear(); spaces = undefined; reads = []; posts = []; reply = {}; asked = []; waiting = []; notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
+  sessionStorage.clear(); spaces = undefined; reads = []; posts = []; reply = {}; asked = []; waiting = []; facts = []; notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     const url = new URL(input, "http://localhost"), path = url.pathname
+    if (init?.method === "PUT") { posts.push([path, JSON.parse(String(init.body))]); return new Response(JSON.stringify({ tool: { name: "facts", enabled: false, default: false, aliases: [] } })) }
     if (init?.method === "POST") {
       posts.push([path, JSON.parse(String(init.body))])
       const [status, body] = reply[path] ?? [200, { batch: "ui-1", result: { id: "quizlm#2" }, results: [{}], reverted: 1 }]
@@ -36,6 +37,8 @@ beforeEach(() => {
       : path === "/notes/note" ? one
       : path === "/notes/inbox" ? { total: waiting.length, items: waiting }
       : path === "/v1/helper" ? null
+      : path === "/notes/facts" ? { total: facts.length, clashes: 0, waiting: 0, reading: false, facts, relations: { value: "an amount", place: "where it is" } }
+      : path === "/v1/tools" ? { available: true, tools: [{ name: "facts", label: "Facts", about: "", kind: "builtin", available: true, why: null, enabled: true, default: false, aliases: ["code"], leaves: false }], system: { ready: false, why: null, user: "" } }
       : { runs: [] }
     return new Response(JSON.stringify(data), { status: data ? 200 : 400 })
   }) as typeof fetch
@@ -212,6 +215,7 @@ test("what the curator is checking stands over the notes of its project alone", 
 test("the notes of a namespace are read and written apart from the shared ones", async () => {
   spaces = [{ name: "", live: 2, aliases: [] }, { name: "trading", live: 2, aliases: ["trader", "trader-fast"] }]
   const { router } = await open("/notes/quizlm/3")
+  await waitFor(() => expect(reads.some((r) => r.startsWith("/notes/facts"))).toBe(true))      // the last thing read of the open note
   expect(reads.some((r) => r.includes("space="))).toBe(false)
   reads = []
   await pickOption(screen.getByLabelText("Whose notes"), "trading")
@@ -232,4 +236,24 @@ test("one store shows no choice", async () => {
   spaces = [{ name: "", live: 2, aliases: [] }]
   await open("/notes/quizlm/3")
   expect(screen.queryByLabelText("Whose notes")).toBeNull()
+})
+
+test("facts: a changed field is sent alone, a deleted one can come back, and the switch for all", async () => {
+  facts = [{ id: 7, note: "quizlm#3", title: "Note 3", name: "Orion", names: [], relation: "value", words: ["port"], answer: "listens on 7081", by: "model", updated: 1, clash: [] }]
+  await open("/notes/quizlm/3")
+  expect(reads.some((r) => r.startsWith("/notes/facts?note=quizlm%233"))).toBe(true)
+  await click("Facts")
+  const sheet = within(await screen.findByRole("dialog"))
+  await sheet.findByText("listens on 7081")
+  await act(async () => { fireEvent.click(sheet.getByRole("button", { name: "Edit the fact about Orion" })) })
+  fireEvent.change(sheet.getByLabelText("Answer"), { target: { value: "listens on 9000" } })
+  await act(async () => { fireEvent.click(sheet.getByRole("button", { name: "Save fact" })) })
+  expect(posts.at(-1)).toEqual(["/notes/facts/edit", { id: 7, answer: "listens on 9000" }])
+  await act(async () => { fireEvent.click(sheet.getByRole("button", { name: "Delete the fact about Orion" })) })
+  expect(posts.at(-1)).toEqual(["/notes/facts/delete", { id: 7 }])
+  await screen.findByText("Deleted the fact about Orion")
+  await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Undo", hidden: true }).at(-1)!) })
+  expect(posts.at(-1)).toEqual(["/notes/facts/restore", { id: 7 }])
+  await act(async () => { fireEvent.click(sheet.getByRole("button", { name: "Nobody" })) })
+  expect(posts.at(-1)).toEqual(["/v1/tools/facts", { enabled: false }])
 })

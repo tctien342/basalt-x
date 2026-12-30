@@ -366,6 +366,7 @@ class Notes:
         self._turn_lock = threading.Lock()
         self.on_inbox = None                # callable: woken after take_notes queued a note for the curator (the server's curator)
         self.searcher = None                # serve/note_search.py: the search in plain words
+        self.facts = None                   # serve/facts.py: the short rows made from the notes, once the store is open
         self._grev = None                   # (MAX(revs.id) it was made at, rev, text) of the global block
         self._near_lock = threading.Lock()  # one near-hint pass at a time
         self._near_cache = (None, {})       # (key it was made for, {note id: near}); replaced whole, never edited
@@ -428,6 +429,8 @@ class Notes:
                 for table, column in _ADDED:
                     if column not in [r[1] for r in db.execute(f"PRAGMA table_info({table})")]:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            from serve.facts import Facts
+            self.facts = Facts(self)
             self.prune()
             return None
         except (OSError, sqlite3.Error) as exc:
@@ -1796,12 +1799,13 @@ class Notes:
         return out
 
     def stamp(self) -> int:
-        """MAX(revs.id) plus the count of inbox changes (0 on an empty store): it changes with every note write and
-        every inbox insert or verdict, from any process (the notes page polls it)."""
+        """MAX(revs.id) plus the counts of inbox and of fact changes (0 on an empty store): it changes with every note write,
+        every inbox insert or verdict and every fact written, from any process (the notes page polls it)."""
         with closing(self._db()) as db:
             revs = db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0]
             row = db.execute("SELECT value FROM meta WHERE key = 'inbox_stamp'").fetchone()
-        return revs + (int(row[0]) if row else 0)
+            facts = db.execute("SELECT n FROM facts_rev").fetchone()[0]
+        return revs + (int(row[0]) if row else 0) + facts
 
     def stats(self) -> dict:
         """Counts for the notes page: live and deleted notes, per category (with its `about`, `aliases` and whether it is

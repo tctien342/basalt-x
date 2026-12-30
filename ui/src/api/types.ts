@@ -589,6 +589,30 @@ export interface NotesListResponse {
 }
 
 /** POST /notes/search (serve/note_search.py). `plain`: why it is only what the ordinary search finds. */
+/** One row made from a note: what a question that names `name` is answered with. */
+export interface FactFields { name: string; names: string[]; relation: string; words: string[]; answer: string }
+export interface NoteFact extends FactFields {
+  id: number
+  note: string
+  title: string
+  /** "ui": the owner wrote it. */
+  by: string
+  updated: number
+  /** Other rows that say something else of the same thing; none of them is used. */
+  clash: number[]
+}
+export interface NoteFacts {
+  total: number
+  clashes: number
+  /** Notes that were not read for facts yet. */
+  waiting: number
+  /** Whether they are being read. */
+  reading: boolean
+  facts: NoteFact[]
+  /** {relation: what it says} */
+  relations: Record<string, string>
+}
+
 export interface NoteSearch {
   notes: NoteSummary[]
   searched: string
