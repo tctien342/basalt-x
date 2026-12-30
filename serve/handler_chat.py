@@ -34,6 +34,7 @@ class ChatRoutes:
         messages, tools, kw = self.svc.dialect.openai_to_messages(req)
         template = self.svc.thinking_template(req)        # an unknown one is a 400 before streaming
         self.svc.takes_knowledge(req)
+        self.svc.takes_chat_template(req)
         session = self._session_id(req)
         prompt_tools, tools, force = self.svc.chat_tools(req.get("tool_choice"), tools, req.get("tools"))
         check_format(req.get("response_format"))
@@ -230,6 +231,10 @@ class ChatRoutes:
         except ValueError as e:
             raise ResponsesError(str(e), "knowledge") from None
         try:
+            self.svc.takes_chat_template(req)
+        except ValueError as e:
+            raise ResponsesError(str(e), "chat_template") from None
+        try:
             check_format(responses_api.text_format(req))
         except ValueError as e:
             raise ResponsesError(str(e).replace("response_format", "text.format"), "text.format") from None
@@ -300,6 +305,7 @@ class ChatRoutes:
         messages, tools, kw = anthropic_to_messages(req, self.svc.thinks_unasked(), self.svc.dialect.late_system)
         template = self.svc.thinking_template(req)        # an unknown one is a 400 before streaming
         self.svc.takes_knowledge(req)
+        self.svc.takes_chat_template(req)
         session = self._session_id(req)
         prompt_tools, tools, force = self.svc.chat_tools(req.get("tool_choice"), tools, req.get("tools"))
         max_new = _checked_max_tokens(req, "max_tokens")           # 0/-1: the rest of the context

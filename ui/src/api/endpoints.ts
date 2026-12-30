@@ -164,6 +164,18 @@ export const url = {
 
   thinkingPick: () => "/v1/thinking/pick",
 
+  /** The templates that make the prompt out of a conversation (serve/chat_templates.py). */
+  chatTemplates: {
+    all: () => "/v1/chat-templates",
+    one: (id: string) => `/v1/chat-templates/${encodeURIComponent(id)}`,
+    version: (id: string, rev: number) => `/v1/chat-templates/${encodeURIComponent(id)}/versions/${rev}`,
+    check: () => "/v1/chat-templates/check",
+    render: () => "/v1/chat-templates/render",
+    words: () => "/v1/chat-templates/words",
+    samples: () => "/v1/chat-templates/samples",
+    docs: () => "/v1/chat-templates/docs",
+  },
+
   /** Documentation and files the server keeps up to date (serve/knowledge). */
   knowledge: {
     overview: () => "/v1/knowledge",

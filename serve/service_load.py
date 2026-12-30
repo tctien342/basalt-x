@@ -379,7 +379,9 @@ class ServiceLoad:
 
     def takes_notes(self, tool_choice, response_format=None, own_grammar: bool = False) -> bool:
         """Whether a request may get what the owner saved: an ordinary one, with tool choice auto, no structured output and
-        no grammar of its own (a program reads those answers). The server's own calls say tool choice none."""
+        no grammar of its own (a program reads those answers), and not a `bare` one. The server's own calls say tool choice none."""
+        if getattr(self.request_ctx, "bare", False):
+            return False
         kind = response_format.get("type") if isinstance(response_format, dict) else None
         return not own_grammar and tool_choice_of(tool_choice)[0] == "auto" and kind not in ("json_schema", "json_object")
 

@@ -29,6 +29,7 @@ from serve.util.text import Detokenizer, control_literals
 from serve.engine.image_source import ImageSources
 from serve.engine.vision import VIDEO_MAX_TOKENS, Vision
 from serve.config import GRAMMAR_DEFAULT
+from serve.chat_templates import Templates
 from serve.monitor import Monitor
 from serve.image_ids import ImageIds
 
@@ -584,6 +585,7 @@ class ServiceCore:
         # parallel mode: each running request's own status and rate window; self.status shows the newest
         self.live_reqs: dict[int, tuple[dict, collections.deque]] = {}
         self.request_ctx = threading.local()            # .path, .model: the API path and model name of this request
+        self.chat_templates = Templates(self)           # the owner's own templates in the place of `template` (serve/chat_templates.py)
         self.slot_last: dict[int, dict] = {}            # per slot: context held and draft counts of its last request
         self.waiting: dict[int, dict] = {}              # single stream: requests waiting for the turn
         self.background = Background()                  # the server's own calls, held while a request of the owner runs
@@ -735,7 +737,7 @@ class ServiceCore:
     def with_defaults(self, sampling):
         """The request's sampling with the server's defaults in the fields it leaves out. A greedy request
         (temperature 0) takes no default penalty: its own penalties stay, a preset's would still move its argmax."""
-        alias = {k: v for k, v in self.alias_defaults().items() if k not in ("reasoning_effort", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context", "loop_guard")}
+        alias = {k: v for k, v in self.alias_defaults().items() if k not in ("reasoning_effort", "thinking_switch", "chat_template", "thinking_modes", "auto_thinking", "max_tool_calls", "context", "loop_guard")}
         defaults = {**self.sampling_defaults, **alias}
         if not defaults:
             return sampling

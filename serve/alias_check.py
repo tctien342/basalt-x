@@ -399,6 +399,7 @@ class AliasCheck:
     # -- what it stands on --
     def texts(self) -> list[dict]:
         """The same PER_KIND texts of each kind every time, spread over the file: {kind, ids, first: where the first scored token stands, target}."""
+        self.svc.request_ctx.template_now = self.svc.template       # the same texts for every alias
         out = []
         for kind, name in KINDS.items():
             fit = []

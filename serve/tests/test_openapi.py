@@ -24,7 +24,8 @@ COVERED = (set(POST_ONLY_PATHS) - notes_api.POST - {"/notes/dream"}) | {
     "/v1/models", "/v1/models/{model}", "/health", "/metrics", "/props", "/slots", "/status", "/v1/status",
     "/v1/load", "/v1/unload", "/sleep", "/wake", "/pause", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/answer_now", "/v1/responses/steer",
     "/apply-template", "/v1/systemone", "/v1beta/decisions",
-    "/v1/thinking/templates", "/v1/thinking/pick", "/v1/thinking/templates/{name}", "/v1/knowledge/search", "/v1/knowledge/passage", "/v1/tools", "/v1/tools/{name}", "/v1/tools/{name}/history", "/v1/tools/{name}/restore", "/v1/tools/{name}/state", "/v1/tools/try", "/v1/tools/runs",
+    "/v1/thinking/templates", "/v1/chat-templates", "/v1/chat-templates/{id}", "/v1/chat-templates/{id}/versions/{rev}", "/v1/chat-templates/check", "/v1/chat-templates/render", "/v1/chat-templates/words",
+           "/v1/chat-templates/samples", "/v1/chat-templates/docs", "/v1/thinking/pick", "/v1/thinking/templates/{name}", "/v1/knowledge/search", "/v1/knowledge/passage", "/v1/tools", "/v1/tools/{name}", "/v1/tools/{name}/history", "/v1/tools/{name}/restore", "/v1/tools/{name}/state", "/v1/tools/try", "/v1/tools/runs",
 }
 
 

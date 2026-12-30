@@ -28,6 +28,7 @@ from serve.api import helper as helper_api
 from serve.api import thinking as thinking_api
 from serve.api import tools as tools_api
 from serve.api import alias_check as alias_check_api
+from serve.api import chat_templates as chat_templates_api
 from serve.api import benchmarks as benchmarks_api
 from serve.api import model_choice as model_choice_api
 from serve.api import chats as chats_api
@@ -149,7 +150,7 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/caches", "/v1/caches/reset", "/v1/engine/settings", "/v1/engine/guard", "/v1/engine/experts", "/v1/engine/profile",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, benchmarks_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, chat_templates_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, benchmarks_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -596,6 +597,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*thinking_api.get(router.shown(), path))
                 return
+            if chat_templates_api.owns(path):               # the chat templates: a key is needed
+                if self._authorized():
+                    self._json(*chat_templates_api.get(router.shown(), path))
+                return
             if chats_api.owns(path):                        # the console's conversations: a key is needed
                 if self._authorized():
                     self._json(*chats_api.get(router.shown(), path), packed=True)
@@ -718,8 +723,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._unsupported(family)
 
         def do_PUT(self):
-            """The Tools page's and the thinking templates': the same guards and the same way as a POST. No other route has a PUT or DELETE."""
-            if not (tools_api.owns(path := request_path(self.path)) or thinking_api.owns(path)):
+            """The Tools page's, the thinking templates' and the chat templates': the same guards and the same way as a POST. No other route has a PUT or DELETE."""
+            if not (tools_api.owns(path := request_path(self.path)) or thinking_api.owns(path) or chat_templates_api.owns(path)):
                 return self.send_error(501, f"Unsupported method ({self.command!r})")
             self.do_POST()
 
@@ -745,6 +750,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         helper_api.OWN_WHAT if helper_api.owns(path) else
                         tools_api.OWN_WHAT if tools_api.owns(path) else
                         thinking_api.OWN_WHAT if thinking_api.owns(path) else
+                        chat_templates_api.OWN_WHAT if chat_templates_api.owns(path) else
                         web_api.OWN_WHAT if web_api.owns(path) else
                         chats_api.OWN_WHAT if chats_api.owns(path) else
                         benchmarks_api.OWN_WHAT if benchmarks_api.owns(path) else
@@ -792,7 +798,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._end_request()
                 return
             try:
-                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else chats_api.BODY_MAX if chats_api.owns(path) else tools_api.BODY_MAX if tools_api.owns(path) else skills_api.BODY_MAX if skills_api.owns(path) else CONTROL_BODY_MAX
+                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else chats_api.BODY_MAX if chats_api.owns(path) else tools_api.BODY_MAX if tools_api.owns(path) else chat_templates_api.BODY_MAX if chat_templates_api.owns(path) else skills_api.BODY_MAX if skills_api.owns(path) else CONTROL_BODY_MAX
                 if path == "/v1/completions/stream":
                     req, stream_lines = stream_request(self)     # the first NDJSON line; the rest streams in
                 else:
@@ -828,6 +834,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*tools_api.change(router.shown(), self.command, path, req, self._client_cancel))
                 if thinking_api.owns(path):
                     return self._json(*thinking_api.change(router.shown(), self.command, path, req))
+                if chat_templates_api.owns(path):
+                    return self._json(*chat_templates_api.change(router.shown(), self.command, path, req))
                 if chats_api.owns(path):
                     return self._json(*chats_api.post(router.shown(), path, req))
                 if benchmarks_api.owns(path):
@@ -1043,6 +1051,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if variant is not None and variant.refused is not None:
                     return self._model_not_available(
                         path, f"The model '{requested}' is not available on this server yet: {variant.refused}")
+                if req.get("console") is True and (req.get("chat_template_source") is not None or req.get("bare") is not None) and not self._own_page("a draft of a template is tried"):
+                    return                                   # without `console` takes_chat_template refuses them
                 self._whose(path in background.GENERATES)
                 if path in background.GENERATES:
                     self.svc.monitor.begin(path, req)
@@ -1260,6 +1270,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.__dict__.pop("background", None)
                 self.svc.request_ctx.__dict__.pop("keep", None)
                 self.svc.request_ctx.__dict__.pop("knowledge", None)
+                for name in ("template_asked", "template_now", "bare"):
+                    self.svc.request_ctx.__dict__.pop(name, None)
                 self.svc.request_ctx.__dict__.pop("waiting", None)
             if self.turn is not None:
                 router.leave(self.turn)

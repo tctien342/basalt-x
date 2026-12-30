@@ -567,7 +567,7 @@ const listAliases: Run = async (a, { signal }) => {
       const said = String(x.instructions || ""), instructions = a.name || said.length <= BRIEF ? said : `${said.slice(0, BRIEF)}... (${said.length} letters, all with name)`
       return { name: x.name, adapters: x.adapters || [], weights: x.weights || {}, effective: x.effective || {}, status: x.status, hidden: !!x.hidden, served: !!x.served,
         prefill: x.prefill, looped: !!x.looped, protected: x.protected || "", instructions, skills: x.skills || [], ...(list(x.knowledge).length ? { knowledge: x.knowledge } : {}), ...(x.note_space ? { note_space: x.note_space } : {}), ...(obj(x.defaults).thinking_template ? { thinking_template: obj(x.defaults).thinking_template } : {}),
-        ...(obj(x.defaults).thinking_modes ? { thinking_modes: obj(x.defaults).thinking_modes } : {}), ...(obj(x.defaults).reasoning_effort ? { default_mode: obj(x.defaults).reasoning_effort } : {}),
+        ...(obj(x.defaults).chat_template ? { chat_template: obj(x.defaults).chat_template } : {}), ...(obj(x.defaults).thinking_modes ? { thinking_modes: obj(x.defaults).thinking_modes } : {}), ...(obj(x.defaults).reasoning_effort ? { default_mode: obj(x.defaults).reasoning_effort } : {}),
         ...(obj(x.defaults).auto_thinking ? { auto_thinking: obj(obj(x.defaults).auto_thinking).by, auto_start: obj(obj(x.defaults).auto_thinking).start } : {}), ...(obj(x.defaults).max_tool_calls ? { max_tool_calls: obj(x.defaults).max_tool_calls } : {}), ...(x.generated ? { auto_generated: true } : {}) }
     }),
   }

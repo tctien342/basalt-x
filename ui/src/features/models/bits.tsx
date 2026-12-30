@@ -25,11 +25,12 @@ async function copy(text: string): Promise<boolean> {
   }
 }
 
-export function CopyButton({ text, label, className }: { text: string; label: string; className?: string }) {
+/** `what`: what the message calls it, for a text that is too long to be named by itself. */
+export function CopyButton({ text, label, what = text, className }: { text: string; label: string; what?: string; className?: string }) {
   return (
     <IconButton label={label} size="sm" className={className} onClick={(e) => {
       e.stopPropagation()
-      void copy(text).then((ok) => (ok ? toast(`Copied ${text}`) : toast("This browser did not allow copying.", { tone: "err" })))
+      void copy(text).then((ok) => (ok ? toast(`Copied ${what}`) : toast("This browser did not allow copying.", { tone: "err" })))
     }}><IconCopy /></IconButton>
   )
 }

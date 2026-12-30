@@ -161,6 +161,11 @@ def _remember(child: subprocess.Popen) -> subprocess.Popen:
     return child
 
 
+def lasting(make):
+    """``make()`` on the thread that stays: for a child with a death signal of its own (bwrap --die-with-parent) that must outlive the request that starts it."""
+    return _the_anchor().call(make)
+
+
 def popen(args, **kw) -> subprocess.Popen:
     """``subprocess.Popen(args, **kw)`` for a process that must not outlive the server."""
     if WINDOWS:

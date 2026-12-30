@@ -28,6 +28,7 @@ import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt
 import { AutoDialog } from "./AutoAlias"
 import { LoopGuard } from "./LoopGuard"
 import { CopyButton, StillTesting } from "./bits"
+import { ChatTemplate } from "./ChatTemplate"
 import { Closeness } from "./Closeness"
 import { contextOf, ownContext, sizeName, withContext } from "./context"
 import { ContextSize } from "./ContextSize"
@@ -103,6 +104,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Thinking modes", own.modes.map(titleOf).join(", ")],
     ["Auto thinking", own.auto ? `${BY[own.auto.by].title}, ${own.auto.by === "model" ? "beginning with" : "else"} ${titleOf(own.auto.start)}` : ""],
     ["Context size", ownContext(row.defaults)],
+    ["Chat template", row.defaults?.chat_template as string | undefined],
     ["Loop guard", LOOP_GUARD[row.defaults?.loop_guard as LoopGuardMode]],
     ["Tools", changedTools(tools, row.tools)],
     ["Most tool calls in one reply", row.defaults?.max_tool_calls as number | undefined],
@@ -339,6 +341,10 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               <ThinkingTemplate value={namesOf(draft.defaults.thinking_template)} onChange={(names) => {
                 const { thinking_template: _, ...rest } = draft.defaults, value = valueOf(names)
                 set({ defaults: value ? { ...rest, thinking_template: value } : rest })
+              }} />
+              <ChatTemplate value={draft.defaults.chat_template as string | undefined} problem={row?.defaults?.chat_template === draft.defaults.chat_template ? row?.chat_template_problem : null} onChange={(id) => {
+                const { chat_template: _, ...rest } = draft.defaults
+                set({ defaults: id ? { ...rest, chat_template: id } : rest })
               }} />
               {data.thinking_switch ? (
                 <div className="grid gap-3">

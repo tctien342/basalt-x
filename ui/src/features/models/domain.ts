@@ -45,6 +45,8 @@ export interface AliasRow {
   generated?: { at: string; why: string; request: string } | null
   /** Why it cannot be changed, or null. */
   protected: string | null
+  /** Why its chat template is not used now and the original is, when that is so. */
+  chat_template_problem?: string | null
 }
 export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** A chat can change its thinking level without being read again (an alias's `thinking_switch`). */ thinking_switch?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[]; /** What the engine can do for an alias's context size; absent on an older server. */ context_choices?: ContextChoices; /** The engine's loop guard now; absent on an older server. */ loop_guard?: LoopGuardMode }
 /** The bounds of `auto-<least>-<most>`, whose number of experts follows the reply (serve/expert_modes.py); null for any other mode. */
@@ -59,7 +61,7 @@ export type MissedQ2 = "off" | "drafts" | "all"
 /** What an alias sets for the requests that say nothing; `thinking_template` may be a list, `thinking_modes` is one, `auto_thinking` and `context` are objects. */
 export type Defaults = Record<string, number | string | string[] | Auto | Context>
 /** An alias's defaults that the form has a control for. */
-export const MODEL_DEFAULTS = ["context", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "reasoning_effort", "max_tool_calls", "loop_guard"]
+export const MODEL_DEFAULTS = ["context", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "reasoning_effort", "max_tool_calls", "loop_guard", "chat_template"]
 /** What the engine does with a reply that repeats itself, from the least to the most (Engine, Settings, Loop guard). An alias can only lower it. */
 export const LOOP_GUARD = { off: "Off", observe: "Watch only", full: "Full" } as const
 export type LoopGuardMode = keyof typeof LOOP_GUARD
@@ -279,7 +281,7 @@ export function sectionOf(message: string): Section {
   if (/^(name|display|purpose|about|status|avatar)\b/.test(message)) return "basics"
   if (/^(defaults\.)?max_tool_calls\b/.test(message)) return "tools"
   if (/^(defaults\.)?context\b/.test(message)) return "context"
-  if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template|thinking_switch|thinking_modes|auto_thinking|reasoning_effort|loop_guard)\b/.test(message)) return "model"
+  if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template|thinking_switch|thinking_modes|auto_thinking|reasoning_effort|loop_guard|chat_template)\b/.test(message)) return "model"
   if (/^(notes|note_space)\b/.test(message)) return "notes"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"

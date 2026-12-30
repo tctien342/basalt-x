@@ -15,14 +15,10 @@ from collections import OrderedDict
 from itertools import groupby
 from pathlib import Path
 
-import jinja2
-from jinja2 import nodes
-from jinja2.ext import Extension
-from jinja2.sandbox import ImmutableSandboxedEnvironment
-
 from serve import magic_call, uploads
 from serve.uploads import AFTER  # noqa: F401
 from serve.api.documents import expand_documents, has_document
+from serve.template_env import TemplateRequestError, environment  # noqa: F401
 from serve.output_parser import CodeTracker, JsonPrefix, OutputParser, ends_in_a_quote  # noqa: F401
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
                               THINK_END, THINK_QUOTE_WINDOW, Event, ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
@@ -33,25 +29,6 @@ from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_
 
 
 # ------------------------------------------------------------------------------------------------ template
-class TemplateRequestError(jinja2.exceptions.TemplateError, ValueError):
-    """The template refused the messages; a ValueError so the client gets a 400 with its message."""
-
-
-class _Generation(Extension):
-    """transformers' `{% generation %}` block (it marks the assistant's tokens for training masks): its body renders as
-    it is."""
-
-    tags = {"generation"}
-
-    def parse(self, parser):
-        lineno = next(parser.stream).lineno
-        body = parser.parse_statements(("name:endgeneration",), drop_needle=True)
-        return nodes.CallBlock(self.call_method("_body"), [], [], body).set_lineno(lineno)
-
-    def _body(self, caller):
-        return caller()
-
-
 class ChatTemplate:
     """The model's chat template, rendered with the Jinja settings of transformers' apply_chat_template."""
 
@@ -60,18 +37,8 @@ class ChatTemplate:
         return cls(Path(path).read_text(encoding="utf-8"))
 
     def __init__(self, source: str):
-        def raise_exception(message):
-            raise TemplateRequestError(message)
-
-        def tojson(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False):
-            return json.dumps(x, ensure_ascii=ensure_ascii, indent=indent, separators=separators, sort_keys=sort_keys)
-
-        env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
-                                            extensions=["jinja2.ext.loopcontrols", _Generation])
-        env.filters["tojson"] = tojson
-        env.globals["raise_exception"] = raise_exception
         self.source = source
-        self.template = env.from_string(self.source)
+        self.template = environment().from_string(self.source)
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:

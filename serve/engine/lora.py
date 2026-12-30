@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from serve.engine.errors import AdapterNoRoom
-from serve import context_size, expert_modes, thinking_modes, thinking_templates
+from serve import chat_templates, context_size, expert_modes, thinking_modes, thinking_templates
 from serve.mini_batch import MOST_BATCHES
 from serve.engine.flags import MISSED_Q2, PROMPT_MODES, QUALITY_MODES
 
@@ -110,8 +110,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context", "loop_guard"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, thinking_switch, thinking_modes, auto_thinking, max_tool_calls, context and loop_guard")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "chat_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context", "loop_guard"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, chat_template, thinking_switch, thinking_modes, auto_thinking, max_tool_calls, context and loop_guard")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -149,6 +149,11 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k == "thinking_template":
             try:
                 thinking_templates.alias_value(v)
+            except ValueError as e:
+                raise AdapterError(f"aliases.{name}.defaults.{e}") from None
+        elif k == "chat_template":
+            try:
+                chat_templates.alias_value(v)
             except ValueError as e:
                 raise AdapterError(f"aliases.{name}.defaults.{e}") from None
         elif k == "expert_mode":
