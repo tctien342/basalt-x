@@ -693,6 +693,7 @@ get-nonce: Copyright (c) 2020 Anton Korzunov
 mermaid-ascii (ported in @mermaid-js/core): Copyright (c) 2023 Alexander Grooff
 venn.js (ported in @mermaid-js/diagram-venn): Copyright (c) 2013 Ben Frederickson; Copyright (c) 2021 Samuel Gratzl
 ZenUML Core (adapted in @mermaid-js/diagram-zenuml): Copyright (c) 2022 Peng Xiao
+open-bot-avatar: Copyright (c) 2026 Dominik Scholz
 
 Each under the MIT License:
 

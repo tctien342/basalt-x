@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router"
-import { IconArrowDown, IconArrowLeft, IconArrowUp, IconArrowsHorizontal, IconBook2, IconBooks, IconCopyPlus, IconGridDots, IconId, IconMessage2, IconNote, IconPlus, IconSparkles, IconStack2, IconTool, IconTrash, IconX } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowLeft, IconArrowUp, IconArrowsHorizontal, IconArrowsShuffle, IconBook2, IconBooks, IconCopyPlus, IconGridDots, IconId, IconMessage2, IconNote, IconPlus, IconSparkles, IconStack2, IconTool, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Page } from "@/app/page"
+import { Avatar } from "@/components/avatar"
 import { Outcome, Progress, Rows, Swap } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
@@ -15,6 +16,7 @@ import { Meter } from "@/components/ui/meter"
 import { Empty, Panel } from "@/components/ui/panel"
 import { PartTabs, type Part } from "@/components/ui/part-tabs"
 import { toast } from "@/components/ui/toast"
+import { anotherLook, lookOf, looksOf } from "@/lib/avatar"
 import { bytes, familyStem, int } from "@/lib/format"
 import { namesOf, valueOf } from "@/features/thinking/domain"
 import { autoOf, BY, settingsOf, titleOf, withSettings } from "@/features/thinking/modes"
@@ -29,8 +31,8 @@ import { Closeness } from "./Closeness"
 import { contextOf, ownContext, sizeName, withContext } from "./context"
 import { ContextSize } from "./ContextSize"
 import {
-  changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
-  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
+  aliasLooks, changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
+  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, withDraft, type Adapter, type AliasesData, type AliasRow, type Draft, type MissedQ2, type Section, type Skill,
 } from "./domain"
 import { AdaptiveK, ExpertMode, MissedExperts, PromptMode, countRange, expertCount } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
@@ -105,7 +107,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
   ]
   return (
-    <Page title={row.name} note={heading(row.name)} actions={<>{toTry}<Link to={`/models/aliases/new?from=${encodeURIComponent(row.name)}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 font-medium hover:bg-hover"><IconCopyPlus className="size-4" />Duplicate</Link></>}>
+    <Page mark={<Avatar look={lookOf(aliasLooks(data), row.name)} size={32} />} title={row.name} note={heading(row.name)} actions={<>{toTry}<Link to={`/models/aliases/new?from=${encodeURIComponent(row.name)}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 font-medium hover:bg-hover"><IconCopyPlus className="size-4" />Duplicate</Link></>}>
       <Columns side={<><TryIt key={row.name} name={row.name} base={data.base} disabled={tryDisabled(row)} />{row.served ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} /> : null}</>}>
         <Panel title="Settings" note="Read only">
           <p className="mb-3 text-pretty text-fg-2">{protectedSentence(row.protected!)} Duplicate it to make your own version.</p>
@@ -215,6 +217,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = expertCount(draft.defaults.adaptive_k), [fewest, most] = countRange(adaptiveK)
   const context = contextOf(draft.defaults), missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2
   const count = (n: number) => (n ? int(n) : undefined)
+  // in the head and in the form: the saved one, or the one just picked
+  const named = withDraft(data, draft), look = lookOf(looksOf(named), draft.name.trim())
   const parts = ([
     { value: "basics", label: "General", icon: <IconId /> },
     { value: "model", label: "Model", icon: <IconGridDots /> },
@@ -230,7 +234,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   const arena = data.arena?.map((a) => `card ${a.dev} ${a.total_mib} MiB`).join(", ")
 
   return (
-    <Page title={isNew ? "New alias" : row!.name} note={row ? heading(row.name) : toList} actions={<>
+    <Page mark={isNew ? undefined : <Avatar look={look} size={32} />} title={isNew ? "New alias" : row!.name} note={row ? heading(row.name) : toList} actions={<>
       {toTry}
       {isNew && canGenerate ? <Button onClick={() => setGenerate(true)}><IconSparkles />Auto generate</Button> : null}
       {row ? <>
@@ -252,6 +256,16 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
           <Swap id={part} order={parts.findIndex((p) => p.value === part)}><div id="alias-part" role="tabpanel" aria-labelledby={`alias-part-${part}`} className="flex flex-col gap-4">
           {part === "basics" ? <Panel title="General" note="How clients see it">
             <div className="grid gap-4 sm:grid-cols-2">
+              {data.aliases.some((a) => a.avatar !== undefined) ? (
+                <div className="flex items-center gap-4 sm:col-span-2">
+                  <Avatar look={look} size={64} />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-fg-2">Avatar</p>
+                    <p className="mb-2 text-sm text-pretty text-fg-3">Stands beside the name, here and in the chat.</p>
+                    <Button size="sm" onClick={() => set({ avatar: anotherLook(named) })}><IconArrowsShuffle />Another one</Button>
+                  </div>
+                </div>
+              ) : null}
               {isNew ? (
                 <Field label="Model id" hint="What a client asks for. Letters, digits, - _ and ." className="sm:col-span-2">
                   {(c) => <Input {...c} autoFocus autoComplete="off" spellCheck={false} placeholder={`${familyStem(data.base)}my-mix`} className="font-mono" value={draft.name} onChange={(e) => set({ name: e.target.value })} />}

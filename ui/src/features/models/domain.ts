@@ -1,6 +1,7 @@
 /** Aliases, adapters and skills as the page reads and writes them. No React here. */
 import { ApiError } from "@/api/client"
 import type { Limit } from "@/components/ui/failure"
+import { looksOf, type Look, type Named } from "@/lib/avatar"
 import { familyStem, isNum } from "@/lib/format"
 import type { Auto } from "@/features/thinking/modes"
 import type { AliasTools } from "@/features/tools/domain"
@@ -26,11 +27,15 @@ export interface AliasRow {
   notes?: boolean
   /** The notes it has for itself and the other aliases with the same name; empty for the shared ones. */
   note_space?: string
+  /** The avatar that was picked for it (`lib/avatar.ts`), empty when it follows from the name; absent on an older server. */
+  avatar?: string
   /** The sources it looks things up in; absent on an older server. */
   knowledge?: string[]
   /** The server's tools it has other than by default; absent on an older server. */
   tools?: AliasTools
   status: string
+  /** Left out of the model list. */
+  hidden?: boolean
   looped: boolean
   routing_mode: string
   served: boolean
@@ -151,6 +156,18 @@ export function groupAliases(rows: AliasRow[]): { groups: Group[]; off: AliasRow
   return { groups, off: rows.filter((a) => !served(a)) }
 }
 
+/** The aliases in the order of the model list, which has only the first ones of these, so that an alias looks the same there (`modelLooks` in the chat). */
+export function inListOrder(data: Pick<AliasesData, "aliases" | "base">): AliasRow[] {
+  const place = (a: AliasRow) => (a.name === data.base ? 0 : a.status === "live" && a.served && !a.hidden ? 1 : 2)
+  return [0, 1, 2].flatMap((p) => data.aliases.filter((a) => place(a) === p))
+}
+export const aliasLooks = (data: AliasesData): Map<string, Look> => looksOf(inListOrder(data))
+/** The same rows with a draft in them: a new alias stands at the end. */
+export function withDraft(data: AliasesData, d: Pick<Draft, "name" | "avatar">): Named[] {
+  const rows: Named[] = inListOrder(data), mine = { name: d.name.trim(), avatar: d.avatar }
+  return rows.some((r) => r.name === mine.name) ? rows.map((r) => (r.name === mine.name ? mine : r)) : [...rows, mine]
+}
+
 export function matches(a: AliasRow, query: string): boolean {
   const q = query.trim().toLowerCase()
   if (!q) return true
@@ -202,6 +219,8 @@ export interface Draft {
   tools?: AliasTools
   /** Likewise. */
   note_space?: string
+  /** Likewise. */
+  avatar?: string
   /** Likewise. The packs are not here: they are saved apart (`/v1/ple`). */
   knowledge?: string[]
 }
@@ -212,7 +231,7 @@ export function draftOf(a?: AliasRow): Draft {
     status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped, notes: a?.notes !== false,
     adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) }, defaults: { ...(a?.defaults ?? {}) },
     skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
-    ...(a?.tools ? { tools: a.tools } : {}), ...(a?.note_space !== undefined ? { note_space: a.note_space } : {}), ...(a?.knowledge ? { knowledge: [...a.knowledge] } : {}),
+    ...(a?.tools ? { tools: a.tools } : {}), ...(a?.note_space !== undefined ? { note_space: a.note_space } : {}), ...(a?.avatar !== undefined ? { avatar: a.avatar } : {}), ...(a?.knowledge ? { knowledge: [...a.knowledge] } : {}),
   }
 }
 
@@ -221,7 +240,7 @@ function free(name: string, taken: readonly string[]): string {
   for (let i = 2, one = name; ; one = `${name}${i++}`) if (!taken.includes(one)) return one
 }
 /** A new alias starting from another one. */
-export const copyOf = (a: AliasRow, taken: readonly string[]): Draft => ({ ...draftOf(a), name: free(`${a.name}-copy`, taken), display: "", status: "live" })
+export const copyOf = (a: AliasRow, taken: readonly string[]): Draft => ({ ...draftOf(a), name: free(`${a.name}-copy`, taken), display: "", status: "live", ...(a.avatar !== undefined ? { avatar: "" } : {}) })
 /** The page of a new alias that starts with one adapter in it. */
 export const newAliasWith = (adapter: string): string => `/models/aliases/new?adapter=${encodeURIComponent(adapter)}`
 /** That start: named after the adapter, and in testing as long as the adapter is. */
@@ -237,7 +256,7 @@ export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
   for (const id of d.adapters) if (isNum(d.weights[id]) && d.weights[id] !== defaults[id]) weights[id] = d.weights[id]
   return {
     name: d.name.trim(), display: d.display.trim(), purpose: d.purpose.trim(), about: d.about.trim(), instructions: d.instructions.trim(),
-    status: d.status, looped: d.status === "live" && d.looped, notes: d.notes, ...(d.note_space !== undefined ? { note_space: d.note_space.trim().toLowerCase() } : {}),
+    status: d.status, looped: d.status === "live" && d.looped, notes: d.notes, ...(d.note_space !== undefined ? { note_space: d.note_space.trim().toLowerCase() } : {}), ...(d.avatar !== undefined ? { avatar: d.avatar } : {}),
     adapters: d.adapters, weights, defaults: d.defaults,
     skills: d.skills.map((s) => (s.force ? { id: s.id, force: true } : s.id)),
     ...(d.knowledge ? { knowledge: [...d.knowledge].sort() } : {}),
@@ -251,7 +270,7 @@ export type Section = "basics" | "model" | "context" | "adapters" | "instruction
 
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
-  if (/^(name|display|purpose|about|status)\b/.test(message)) return "basics"
+  if (/^(name|display|purpose|about|status|avatar)\b/.test(message)) return "basics"
   if (/^(defaults\.)?max_tool_calls\b/.test(message)) return "tools"
   if (/^(defaults\.)?context\b/.test(message)) return "context"
   if (/^(looped|defaults|quality_mode|expert_mode|expert_reads|adaptive_k|missed_q2|prompt_mode|thinking_template|thinking_switch|thinking_modes|auto_thinking|reasoning_effort)\b/.test(message)) return "model"
@@ -265,7 +284,7 @@ export function sectionOf(message: string): Section {
 }
 
 const FIELDS: Record<Exclude<Section, "other">, readonly string[]> = {
-  basics: ["name", "display", "purpose", "about", "status"], model: ["defaults", "looped"], context: ["context"], adapters: ["adapters", "weights"],
+  basics: ["name", "display", "purpose", "about", "status", "avatar"], model: ["defaults", "looped"], context: ["context"], adapters: ["adapters", "weights"],
   instructions: ["instructions"], skills: ["skills"], knowledge: ["knowledge"], notes: ["notes", "note_space"], tools: ["tools", "max_tool_calls"],
 }
 /** The parts of the form that a save would change. */
