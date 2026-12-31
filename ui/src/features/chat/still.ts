@@ -121,21 +121,21 @@ export interface Drawn {
 const SMALL = 0.8, FINE = 1.4, THUMB = [240, 150], SIDE = 16000
 
 /**
- * In the frame, before the page: counts what goes on in it. Once it is loaded: waits until the frame has its size (a busy browser gives it late), lets a page that moves play for a moment, walks once down one that is wanted
+ * In the frame, before the page: counts what goes on in it. Once it is loaded: waits until the frame has its size (a busy browser gives it late) and has drawn some frames (counted, not timed: a busy one may give none for a second), lets a page that moves play for a moment, walks once down one that is wanted
  * whole so that what appears on the way has appeared, brings movements that end to their end, describes it and draws that. The drawing is done here because it may take long, and this is not the console's process.
  */
-const tells = (picture: boolean, whole: boolean) => `(()=>{const still=${still.toString()},rest=t=>new Promise(r=>setTimeout(r,t)),drawn=()=>Promise.race([new Promise(r=>raf(()=>raf(r))),rest(400)]);
+const tells = (picture: boolean, whole: boolean) => `(()=>{const still=${still.toString()},rest=t=>new Promise(r=>setTimeout(r,t)),frames=(n,most=2500)=>Promise.race([(async()=>{for(;n--;)await new Promise(r=>raf(r))})(),rest(most)]);
 let beats=0;const raf=requestAnimationFrame.bind(window),every=setInterval.bind(window),stop=clearInterval.bind(window),clocks=new Set(),W=${whole};
 window.requestAnimationFrame=f=>raf(t=>{beats++;f(t)});window.setInterval=(f,t,...a)=>{const id=every(f,t,...a);if(!(t>5000))clocks.add(id);return id};window.clearInterval=id=>{clocks.delete(id);stop(id)};
 const made=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(k,o){return made.call(this,k,/^webgl|^experimental/.test(k)?{...o,preserveDrawingBuffer:true}:o)};
 addEventListener("load",async()=>{let told,files=[];try{
-for(let i=0;i<60&&!innerWidth;i++)await rest(50);await rest(120);await drawn();
-const was=beats;await rest(150);const endless=document.getAnimations().some(a=>a.effect&&!(a.effect.getComputedTiming().endTime<1e5)),moves=beats-was>2||clocks.size>0||endless||[...document.querySelectorAll("video")].some(v=>!v.paused)||!!document.querySelector("svg animate,svg animateTransform,svg animateMotion");
+for(let i=0;i<60&&!innerWidth;i++)await rest(50);await rest(120);await frames(3);
+const was=beats;await frames(5);const endless=document.getAnimations().some(a=>a.effect&&!(a.effect.getComputedTiming().endTime<1e5)),moves=beats-was>2||clocks.size>0||endless||[...document.querySelectorAll("video")].some(v=>!v.paused)||!!document.querySelector("svg animate,svg animateTransform,svg animateMotion");
 if(moves)await rest(600);
 const svg=${picture}&&document.querySelector("body>svg"),down=document.documentElement.scrollHeight;
 if(svg){const b=svg.viewBox.baseVal;if(b&&b.width>0&&b.height>0){const k=Math.min(innerWidth/b.width,innerHeight/b.height);svg.style.cssText+=";width:"+b.width*k+"px;height:"+b.height*k+"px";document.body.style.padding="0"}}
 if(W&&!svg&&down>innerHeight*1.2){for(let y=0,i=0;y<down&&i<12;y+=innerHeight*.8,i++){scrollTo({top:y,behavior:"instant"});await rest(40)}scrollTo({top:0,behavior:"instant"});await rest(150)}
-for(const a of document.getAnimations())if(a.effect&&a.effect.getComputedTiming().endTime<1e5)try{a.finish()}catch{}await drawn();
+for(const a of document.getAnimations())if(a.effect&&a.effect.getComputedTiming().endTime<1e5)try{a.finish()}catch{}await frames(2);
 const s=still(svg||document.documentElement),h=svg||W?s.h:Math.min(s.h,innerHeight),w=s.w;
 const doc='<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'"><foreignObject x="0" y="0" width="'+w+'" height="'+s.h+'">'+s.xml+'</foreignObject></svg>';
 told={w,h,moves};
@@ -149,7 +149,7 @@ parent.postMessage({basaltPreview:1,still:told,files},"*")})})()`
 let host: HTMLElement | null = null
 /** Where the frames stand. It is there from the beginning and stays: each thing that comes to or leaves the body itself has the browser work out the styles of the whole console again. */
 export function hosted(): HTMLElement {
-  if (!host?.isConnected) { host = document.createElement("div"); host.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;contain:layout style"; document.body.append(host) }
+  if (!host?.isConnected) { host = document.createElement("div"); host.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;contain:layout style"; document.body.append(host) }
   return host
 }
 if (typeof document !== "undefined" && document.body) hosted()
@@ -189,8 +189,8 @@ export async function pageStill(source: string, { picture, width, height, whole 
       f.referrerPolicy = "no-referrer"
       f.tabIndex = -1
       f.ariaHidden = "true"
-      // in the window, for a frame out of sight gets no frames; but seen by nobody, so that nothing of it is painted
-      f.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0;z-index:-1;opacity:0;pointer-events:none;color-scheme:light;background:#fff`
+      // A browser gives a frame that it does not draw on the screen one frame a second, and one out of sight none: so one pixel of it lies over the corner of the window, all but clear.
+      f.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0;clip-path:inset(0 ${width - 1}px ${height - 1}px 0);opacity:.01;pointer-events:none;color-scheme:light;background:#fff`
       f.srcdoc = wholeDoc(source, false, picture, tells(picture, whole))
       hosted().append(f)
     })
