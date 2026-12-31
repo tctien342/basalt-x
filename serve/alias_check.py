@@ -28,6 +28,7 @@ What keeps it honest and out of the way:
   finds more of its text already read than the head all texts share (the chat template's) ends the test.
 - The engine counts the 2-bit copies used while reading and while writing apart. A path whose switch is on and that used none, or that used the other switch's, or had other
   requests beside it, gets no verdict. `adaptive_k`, `quality_mode` and the lists have no count: the engine refuses a request whose setting it cannot follow, and that is all.
+- The engine leaves the copies of a reply's writing out while it runs alone, as every text here does: the test asks for them all the same (`flags.Q2_ALONE_KEY`).
 - `drafts` allows copies in drafted rows only and a request of one token has none: it is measured as `all`, which is more than it can do (`upper`).
 - Calls of the server's own (serve/background.py): a request of the owner goes first. `_keep` 0: nothing enters the conversation cache. No notes, no request log.
   The rows count in the experts' use like those of any reply, and fade like them.
@@ -51,6 +52,7 @@ from serve import expert_modes
 from serve.api.logprobs import KEEP_KEY, LPIDS_KEY, MAX_TOP, REQUEST_KEY, TURN_KEY
 from serve.config import checked_sampling
 from serve.engine.errors import EngineDied, EngineError
+from serve.engine.flags import Q2_ALONE_KEY
 from serve.frontend import openai_to_messages
 from serve.train.manager import Conflict
 from serve.train.runner import Cancelled
@@ -337,7 +339,7 @@ class AliasCheck:
         svc, mine, reread = self.svc, threading.Event(), 0
         svc.request_ctx.path, svc.request_ctx.model, svc.request_ctx.arrived = PATH, job["alias"], time.time()      # this thread's own
         job["calls"].append(mine)
-        sampling = expert_modes.with_digest({**settings, "temperature": 0.0, TURN_KEY: 0, KEEP_KEY: 0})
+        sampling = expert_modes.with_digest({**settings, "temperature": 0.0, TURN_KEY: 0, KEEP_KEY: 0, Q2_ALONE_KEY: True})
         with svc.background.call(mine, WHAT) as call:
             call.svc = svc
             for t in texts:

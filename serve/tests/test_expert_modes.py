@@ -98,6 +98,7 @@ class ExpertModes(unittest.TestCase):
 
     def test_missed_q2_on_the_wire_and_in_a_request(self):
         self.assertEqual([flags.experts_key({"missed_q2": v}) for v in (None, "off", "drafts", "all")], ["", "", " q2miss=1", " q2miss=2"])
+        self.assertEqual([flags.experts_key({"missed_q2": v, "_q2_alone": True}) for v in ("off", "all")], ["", " q2miss=2 q2alone=1"])
         self.assertEqual(flags.experts_key({"_experts": "ab", "adaptive_k": 14, "missed_q2": "all"}), " experts=ab adaptk=14 q2miss=2")
         for good in (None, "off", "drafts", "all"):
             config.checked_sampling({"missed_q2": good})

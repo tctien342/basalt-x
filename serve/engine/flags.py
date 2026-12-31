@@ -31,6 +31,9 @@ QUALITY_MODES = {"quality": 0, "performance": 2}
 # a request's or an alias's `missed_q2` as the engine's `q2miss=` numbers it: which tokens may use the 2-bit copy of a light expert
 # that no card holds
 MISSED_Q2 = {"off": 0, "drafts": 1, "all": 2}
+# the server's own mark, never a request's or an alias's (the engine's `q2alone=1`): the copies serve this reply although it runs alone, where
+# the engine leaves them out. The closeness test (serve/alias_check.py) sends it: it asks what the copies change, one text after the other
+Q2_ALONE_KEY = "_q2_alone"
 # a request's or an alias's `prompt_mode`: `performance` (the engine's `pmode=1`) reads new prompt parts under about 6,000 tokens with the 2-bit
 # copy of every expert that no card holds
 PROMPT_MODES = ("quality", "performance")
@@ -55,7 +58,7 @@ def experts_key(sampling) -> str:
     k = (sampling or {}).get("adaptive_k")
     adapt = f" adaptk={expert_modes.adapt_word(k)}" if k else ""         # as many experts a token as it needs, at most this many in the last layers
     if q2 := MISSED_Q2.get((sampling or {}).get("missed_q2") or "off"):
-        adapt += f" q2miss={q2}"
+        adapt += f" q2miss={q2}" + (" q2alone=1" if sampling.get(Q2_ALONE_KEY) else "")
     if (sampling or {}).get("prompt_mode") == "performance":
         adapt += " pmode=1"
     if digest and digest.startswith("keep"):

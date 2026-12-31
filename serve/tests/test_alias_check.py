@@ -168,7 +168,7 @@ class Test(unittest.TestCase):
         fast = [ProcessEngine.sampling_keys(s) for *_, s, _, _ in asked if s["missed_q2"] != "off"]
         whole = [ProcessEngine.sampling_keys(s) for *_, s, _, _ in asked if s["missed_q2"] == "off"]
         self.assertEqual((len(fast), len(whole)), (texts * ac.SCORED, 3 * texts * ac.SCORED))
-        self.assertTrue(all(" q2miss=2" in w and " adaptk=12" in w for w in fast))
+        self.assertTrue(all(" q2miss=2 q2alone=1" in w and " adaptk=12" in w for w in fast))
         self.assertTrue(all(" qmode=0" in w and not any(k in w for k in ("q2miss", "adaptk", "pmode", "experts", "expkeep")) for w in whole))
         self.assertEqual((self.svc.live_reqs, list(self.svc.history), self.svc.background.calls), ({}, [], {}))
         self.svc.alias_check = self.made()                      # after a restart
