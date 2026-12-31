@@ -2,7 +2,7 @@
 import type { Model } from "@/features/chat/store"
 import type { Line } from "@/features/script/domain"
 import type { Kind } from "./kinds"
-import type { By, Check, Order, RunState, Why } from "./wire"
+import type { By, Check, Order, RunState, Was, Why } from "./wire"
 
 export { NOTES, type Kind } from "./kinds"
 export const KINDS: { value: Kind; label: string }[] = [{ value: "text", label: "Text" }, { value: "html", label: "HTML" }, { value: "svg", label: "SVG" }]
@@ -39,7 +39,7 @@ export interface Kept { name: string; type: string; size: number; file: number }
 export interface Run {
   id: string; title: string; state: RunState; why: Why; /** In the queue; null when it does not wait. */ place: number | null; by: By; /** Seconds. */ at: number; kind: Kind; prompt: string; /** What went behind the prompt. */ note: string; files: Kept[]
   /** How often each alias was asked. */ times: number; way: Order; /** With `way` "measured": of each alias, in the order of `columns`. */ speeds: (Speeds | null)[]; measured: Measured | null; temperature: number | null; seed: number | null; /** How often a faulty page or drawing goes back to its alias. */ retries: number; /** The model that was served, for the signature of its picture. */ model?: string
-  /** The aliases as they were asked, with the avatar they had. */ columns: (Pick & { avatar?: string })[]
+  /** The aliases as they were asked, with the avatar they had. */ columns: (Pick & { avatar?: string; was?: Was })[]
   /** Round after round: the first answer of every alias, then the second ones. */ sides: Side[]
   /** The columns from left to right, by the place of their alias in a round. */ order: number[]; hidden: boolean
 }

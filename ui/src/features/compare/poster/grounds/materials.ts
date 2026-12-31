@@ -4,10 +4,10 @@ import { css, loud, mix, noise, ramp, raster, smooth, tint, veil, wash } from ".
 
 /** A sheet that was folded and opened again. */
 export const paper: Ground = (x, at) => {
-  const { w, h, random } = at, n = noise(random), cols = Math.max(3, Math.round(w / 400)), rows = Math.max(2, Math.round(h / 300)), cw = w / cols, ch = h / rows
+  const { w, h, random } = at, n = noise(random), cols = Math.max(4, Math.round(w / 210)), rows = Math.max(3, Math.round(h / 170)), cw = w / cols, ch = h / rows
   wash(x, at, ["#f5f1ea", "#efeae1"], "corner")
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const X = c * cw, Y = r * ch, up = (r + c) % 2 ? 1 : -1, k = 0.05 + random() * 0.05
+    const X = c * cw, Y = r * ch, up = (r + c) % 2 ? 1 : -1, k = 0.08 + random() * 0.06
     for (const [x0, y0, x1, y1, s] of [[X, Y, X + cw * 0.9, Y, up], [X, Y, X, Y + ch * 0.9, (c % 2 ? 1 : -1) * 0.8]]) { const g = x.createLinearGradient(x0, y0, x1, y1), ink = s > 0 ? "255 255 255" : "88 70 52"; g.addColorStop(0, `rgb(${ink} / ${s > 0 ? k * 8 : k * 1.5})`); g.addColorStop(1, `rgb(${ink} / 0)`); x.fillStyle = g; x.fillRect(X, Y, cw + 0.5, ch + 0.5) }
   }
   const crease = (x0: number, y0: number, x1: number, y1: number) => { for (const [by, ink, wide] of [[1.4, "rgb(255 255 255 / 0.95)", 1.8], [0, "rgb(104 84 62 / 0.34)", 1.1]] as const) { x.strokeStyle = ink; x.lineWidth = wide; x.beginPath(); for (let i = 0; i <= 60; i++) { const k = i / 60; x.lineTo(mix(x0, x1, k) + by + 1.1 * n(k * 9, y0 + by), mix(y0, y1, k) + by + 1.1 * n(k * 9, x0 + 50)) } x.stroke() } }
@@ -92,7 +92,7 @@ export const forms: Ground = (x, at) => {
   const { w, h, random } = at, s = w / Math.round(w / 134), hues = ["#d8432e", "#1f4e8c", "#f0b429", "#1d1d1b", "#e9dcc3"]
   x.fillStyle = "#f3ead8"; x.fillRect(0, 0, w, h)
   for (let r = 0; r * s < h; r++) for (let c = 0; c * s < w - 1; c++) {
-    const X = c * s, Y = r * s, clear = [at.title, ...at.foot].every((b) => X > b.x + b.w + 12 || Y > b.y + b.h + 12 || X + s < b.x - 12 || Y + s < b.y - 12), a = Math.floor(random() * 5), b = (a + 1 + Math.floor(random() * 4)) % 5, kind = Math.floor(random() * 8), turn = Math.floor(random() * 4), skip = random() < 0.16
+    const X = c * s, Y = r * s, clear = at.foot.every((b) => X > b.x + b.w + 12 || Y > b.y + b.h + 12 || X + s < b.x - 12 || Y + s < b.y - 12), a = Math.floor(random() * 5), b = (a + 1 + Math.floor(random() * 4)) % 5, kind = Math.floor(random() * 8), turn = Math.floor(random() * 4), skip = random() < 0.16
     if (!clear || skip) continue
     x.save(); x.translate(X + s / 2, Y + s / 2); x.rotate((turn * Math.PI) / 2); x.translate(-s / 2, -s / 2); x.beginPath(); x.rect(-0.3, -0.3, s + 0.6, s + 0.6); x.clip()
     x.fillStyle = a === 3 ? "#e9dcc3" : tint(hues[a], a === 4 ? 1 : 0.94); if (kind !== 7) x.fillRect(-1, -1, s + 2, s + 2)

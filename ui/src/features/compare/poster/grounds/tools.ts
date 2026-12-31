@@ -41,10 +41,10 @@ export function contours(field: (x: number, y: number) => number, w: number, h: 
   return out
 }
 /** Lays the ground's own colour softly over the places where words stand, for patterns that go on under them. */
-export function veil(x: Ctx, at: At, hex: string, a = 0.9, places = [at.title, ...at.foot]): void {
+export function veil(x: Ctx, at: At, hex: string, a = 0.9, places = at.foot): void {
   const [r, g, b] = rgb(hex)
   for (const p of places) {
-    const far = p === at.title ? 80 : 34, X = p.x - far, Y = p.y - far, W = p.w + 2 * far, H = p.h + 2 * far, k = 80 / Math.max(W, H), w = Math.ceil(W * k), h = Math.ceil(H * k), c = new OffscreenCanvas(w, h), y = c.getContext("2d")!, d = y.createImageData(w, h)
+    const far = 34, X = p.x - far, Y = p.y - far, W = p.w + 2 * far, H = p.h + 2 * far, k = 80 / Math.max(W, H), w = Math.ceil(W * k), h = Math.ceil(H * k), c = new OffscreenCanvas(w, h), y = c.getContext("2d")!, d = y.createImageData(w, h)
     for (let q = 0, i = 0; q < h; q++) for (let c = 0; c < w; c++, i += 4) { const px = X + ((c + 0.5) / w) * W, py = Y + ((q + 0.5) / h) * H, away = Math.hypot(Math.max(p.x - px, 0, px - p.x - p.w), Math.max(p.y - py, 0, py - p.y - p.h)); d.data[i] = r; d.data[i + 1] = g; d.data[i + 2] = b; d.data[i + 3] = 255 * a * (1 - smooth(far * 0.12, far * 0.92, away)) }
     y.putImageData(d, 0, 0); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high"; x.drawImage(c, X, Y, W, H)
   }
