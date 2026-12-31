@@ -20,7 +20,7 @@ function later(load: () => Promise<{ default: ComponentType }>) {
 }
 const PAGES = {
   requests: later(() => import("@/features/requests")), sessions: later(() => import("@/features/requests/Sessions")), notes: later(() => import("@/features/notes")), models: later(() => import("@/features/models")), tools: later(() => import("@/features/tools")),
-  thinking: later(() => import("@/features/thinking")), templates: later(() => import("@/features/templates")), chat: later(() => import("@/features/chat")), engine: later(() => import("@/features/engine")), cache: later(() => import("@/features/cache")),
+  thinking: later(() => import("@/features/thinking")), templates: later(() => import("@/features/templates")), chat: later(() => import("@/features/chat")), engine: later(() => import("@/features/engine")), cache: later(() => import("@/features/cache")), compare: later(() => import("@/features/compare")),
 }
 
 /** Fetches the other pages while nothing else goes on, one after the other: the server takes few connections at a time. */
@@ -63,6 +63,7 @@ const router = createHashRouter([{
     { path: "templates/:id?", element: PAGES.templates.element },
     { path: "chat/:id?", element: PAGES.chat.element },
     { path: "engine/:section?", element: PAGES.engine.element },
+    { path: "compare", element: PAGES.compare.element },
     { path: "cache", element: PAGES.cache.element },
     { path: "*", element: <Unknown /> },
   ] }],
