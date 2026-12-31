@@ -39,7 +39,7 @@ async function play(id: string, n: number, go: number) {
   if (what === "text") return
   await rest(900)
   const tried = w.answers[n].try, bad = query.has("faulty") && ((column === 1 && tried < 3 - round) || (column === 2 && round < 2))
-  if (alive()) server.check(id, n, bad ? [{ kind: "script", text: "Uncaught TypeError: Cannot read properties of null (reading 'getContext')", line: 41, source: "const ctx = document.getElementById('cup').getContext('2d')" }, ...(tried < 2 ? [{ kind: "outside" as const, text: "https://fonts.googleapis.com/css2?family=Lora", line: 7, source: "<link href=\"https://fonts.googleapis.com/css2?family=Lora\" rel=\"stylesheet\">" }] : [])] : [], column !== 3, query.has("faulty") && column === 0 && round === 0 ? ["WebGL"] : [])
+  if (alive()) server.check(id, n, bad ? [{ kind: "script", text: "Uncaught TypeError: Cannot read properties of null (reading 'getContext')", line: 41, source: "const ctx = document.getElementById('cup').getContext('2d')" }, ...(tried < 2 ? [{ kind: "outside" as const, text: "https://fonts.googleapis.com/css2?family=Lora", line: 7, source: "<link href=\"https://fonts.googleapis.com/css2?family=Lora\" rel=\"stylesheet\">" }] : [])] : [], column !== 3, query.has("faulty") && column === 0 && round === 0 ? ["WebGL"] : [], query.has("faulty") && column > 0 ? ["asks for a font from the internet; without it another one is shown"] : [])
 }
 const flow = (lines: AsyncIterable<unknown> | Iterable<unknown>, stay = false, signal?: AbortSignal | null) => new Response(new ReadableStream({
   async start(c) {

@@ -261,3 +261,19 @@ test("temperature: each alias its own, 0, or a number for all; one set by hand i
   await shows("Runs")
   within(screen.getByRole("dialog", { name: "Queue and history" })).getByText("Temperature 0")
 })
+test("what the check saw but does not count as a fault can be read, beside a sound answer and under the errors of a faulty one", async () => {
+  const { s, id } = await open({ kind: "html", names: ["m-base", "m-coder", "m-writer"] }), html = "<!doctype html><html><body><p>a</p></body></html>", font = "asks for a font from the internet; without it another one is shown"
+  now.choose({ retries: 0 })
+  await ask("A page")
+  for (const n of [0, 1, 2]) { s.say(id(), n, html); s.end(id(), n) }
+  s.check(id(), 0, [], true, [], [font]); s.check(id(), 1, [{ kind: "script", text: "x is null" }], true, [], [font]); s.check(id(), 2)
+  await shows("All done: 2 sound at once, 1 failed")
+  const at = (name: string) => within(screen.getByRole("region", { name, hidden: true }))
+  expect(at("writer").queryByRole("button", { name: /note|error/ })).toBeNull()
+  fireEvent.click(at("base").getByRole("button", { name: "1 note" }))
+  screen.getByText("Seen, but no fault"); screen.getByText(font)
+  expect(screen.queryByText(/What was wrong/)).toBeNull()
+  fireEvent.click(at("coder").getByRole("button", { name: "1 error", hidden: true }))
+  await shows("What was wrong")
+  screen.getByText(font)
+})

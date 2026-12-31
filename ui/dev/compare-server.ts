@@ -155,10 +155,10 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     think: (id: string, n: number, t: string) => more(id, n, "thinking", t), say: (id: string, n: number, t: string) => more(id, n, "text", t),
     end(id: string, n: number, { thinking = 10, answer: said = 30, finish = "stop" } = {}) { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; Object.assign(f.a, { why: null, finish, figures: { prompt_tokens: 812, tokens: thinking + said, thinking_tokens: thinking, answer_tokens: said }, ...(f.w.kind === "text" ? { state: "done", ended: now() } : { state: "checking" }) }); if (f.w.kind === "text") f.a.total = spent(f.a); answer(f.w, f.a); step() },
     /** A page or drawing at its end was checked: sound, faulty and back to its alias, or faulty for good. */
-    check(id: string, n: number, errors: Partial<Fault>[] = [], browser = true, gaps: string[] = []) {
+    check(id: string, n: number, errors: Partial<Fault>[] = [], browser = true, gaps: string[] = [], notes: string[] = []) {
       const f = at(id, n)
       if (f?.a.state !== "checking") return
-      const { w, a } = f, check: Check = { sound: errors.length ? false : gaps.length ? null : true, browser, gaps, errors: errors.map((e) => ({ kind: "script", text: "", line: null, source: null, ...e })), notes: [] }
+      const { w, a } = f, check: Check = { sound: errors.length ? false : gaps.length ? null : true, browser, gaps, errors: errors.map((e) => ({ kind: "script", text: "", line: null, source: null, ...e })), notes }
       a.check = check
       if (check.sound !== false) Object.assign(a, { state: "done", total: spent(a), ended: now() })
       else if (a.try > w.asked.retries) Object.assign(a, { state: "failed", why: "faulty", error: `Still faulty after ${a.try - 1} retries.`, total: spent(a), ended: now() })

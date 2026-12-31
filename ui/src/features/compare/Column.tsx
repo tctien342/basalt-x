@@ -73,7 +73,7 @@ const FAULTS: Record<Fault["kind"], string> = { none: "There is nothing to show 
 const TONE = { once: "ok", mended: "warn", partly: "neutral", faulty: "err" } as const
 /** What the check of a page or drawing found, and its tries to look at. Facts only: whether it is good is for the reader to say. */
 export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: number): void }) {
-  const verdict = verdictOf(side), n = side.earlier.length, check = atTry(side, at).check, faults = check?.errors ?? []
+  const verdict = verdictOf(side), n = side.earlier.length, check = atTry(side, at).check, faults = check?.errors ?? [], notes = check?.notes ?? [], count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
   if (!verdict && !n) return null
   return (
     <div className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-line py-1 pr-1.5 pl-3 text-sm">
@@ -81,15 +81,16 @@ export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: nu
       {verdict?.because ? <span className="text-fg-2">It {verdict.because}</span> : null}
       {check && !check.browser ? <span className="text-fg-3">Not checked in a browser</span> : null}
       <span className="ml-auto flex items-center gap-1.5">
-        {faults.length ? (
-          <Pop className="max-h-96 w-96 overflow-y-auto p-3.5" trigger={<Button size="sm" variant="ghost" className="text-err">{faults.length} {faults.length === 1 ? "error" : "errors"}</Button>}>
-            <p className="font-medium">What was wrong{n ? ` with try ${at + 1}` : ""}</p>
-            <ul className="mt-2 grid gap-3">
+        {faults.length || notes.length ? (
+          <Pop className="max-h-96 w-96 overflow-y-auto p-3.5" trigger={<Button size="sm" variant="ghost" className={cn(faults.length && "text-err")}>{faults.length ? count(faults.length, "error") : count(notes.length, "note")}</Button>}>
+            {faults.length ? <p className="font-medium">What was wrong{n ? ` with try ${at + 1}` : ""}</p> : null}
+            <ul className="mt-2 grid gap-3 empty:hidden">
               {faults.map((f, i) => (
                 <li key={i} className="text-sm"><p>{FAULTS[f.kind] ?? "It is faulty"}{f.line === null ? "" : `, line ${f.line}`}.</p>
                   <p className="mt-0.5 font-mono text-xs text-fg-2 [overflow-wrap:anywhere]">{f.text}</p>{f.source ? <p className="mt-1 rounded-sm bg-raised px-2 py-1 font-mono text-xs text-fg-3 [overflow-wrap:anywhere]">{f.source}</p> : null}</li>
               ))}
             </ul>
+            {notes.length ? <div className={cn("text-sm", faults.length && "mt-3.5 border-t border-line pt-3")}><p className="font-medium">Seen, but no fault</p>{notes.map((t, i) => <p key={i} className="mt-1 text-fg-2 first-letter:uppercase [overflow-wrap:anywhere]">{t}</p>)}</div> : null}
           </Pop>
         ) : null}
         {n ? <span role="group" aria-label="Tries" className="flex items-center gap-0.5"><span className="mr-1 text-fg-3">Try</span>{[...side.earlier, side].map((_, k) => <button key={k} type="button" aria-pressed={k === at} onClick={() => onAt(k)} className={cn("num grid size-6.5 place-items-center rounded-sm", k === at ? "bg-raised font-semibold" : "text-fg-3 hover:text-fg")}>{k + 1}</button>)}</span> : null}
