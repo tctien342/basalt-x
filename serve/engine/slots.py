@@ -5,20 +5,20 @@ import itertools
 from collections.abc import Callable, Set
 
 class Waiter:
-    __slots__ = ("ticket", "pinned_session", "blocked")
+    __slots__ = ("ticket", "pinned_session", "blocked", "own")
 
-    def __init__(self, ticket: int, pinned_session: str | None, blocked: Callable[[], bool] | None = None):
-        self.ticket = ticket
+    def __init__(self, ticket: int, pinned_session: str | None, blocked: Callable[[], bool] | None = None, own: bool = False):
+        self.ticket, self.own = ticket, own         # own: a call of the server's own, no request of the owner
         self.pinned_session = pinned_session
         self.blocked = blocked
 
 
 class RoomWaiter:
     """A request's place in the line for KV room: `arrival` orders it, `ends` is the slot-end count when it last asked."""
-    __slots__ = ("arrival", "ends")
+    __slots__ = ("arrival", "ends", "own")
 
-    def __init__(self, arrival: int):
-        self.arrival, self.ends = arrival, None
+    def __init__(self, arrival: int, own: bool = False):
+        self.arrival, self.ends, self.own = arrival, None, own
 
 
 class AdmissionQueue:
@@ -28,8 +28,8 @@ class AdmissionQueue:
         self.waiters, self._tickets = [], itertools.count()
         self.room, self._arrivals = [], itertools.count()
 
-    def join(self, pinned_session: str | None = None, blocked: Callable[[], bool] | None = None) -> Waiter:
-        w = Waiter(next(self._tickets), pinned_session, blocked)
+    def join(self, pinned_session: str | None = None, blocked: Callable[[], bool] | None = None, own: bool = False) -> Waiter:
+        w = Waiter(next(self._tickets), pinned_session, blocked, own)
         self.waiters.append(w)
         return w
 
@@ -46,9 +46,13 @@ class AdmissionQueue:
                       not (waiter.blocked and waiter.blocked())), None)
         return first is w
 
-    def arrive(self) -> RoomWaiter:
+    def asked_for(self) -> bool:
+        """Whether a request of the owner waits for a slot that any end may give it, or for KV room."""
+        return any(not w.own and w.pinned_session is None for w in self.waiters) or any(not w.own for w in self.room)
+
+    def arrive(self, own: bool = False) -> RoomWaiter:
         """A request's place for KV room, fixed for its life: older requests are served first."""
-        return RoomWaiter(next(self._arrivals))
+        return RoomWaiter(next(self._arrivals), own)
 
     def _room_enter(self, w: RoomWaiter) -> None:
         if w not in self.room:

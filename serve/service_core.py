@@ -373,7 +373,8 @@ class ServiceCore:
         """A block with this request's engine keywords (request_adapter), its adapters seated in the engine until the block
         ends, and its knowledge packs and the list of experts that `sampling` names (`_experts`) ready there. The engine must be loaded."""
         seats = self.lora_seats
-        with contextlib.nullcontext(self.request_adapter()) if seats is None else seats.hold(self.request_loras, self.request_adapter) as keywords:
+        crowded = {} if getattr(getattr(self, "request_ctx", None), "background", True) else {"crowded": self.background.make_room}
+        with contextlib.nullcontext(self.request_adapter()) if seats is None else seats.hold(self.request_loras, self.request_adapter, **crowded) as keywords:
             if digest := (sampling or {}).get("_experts"):
                 expert_modes.LIBRARY.ready(digest)
             if keywords.get("packs"):
@@ -400,14 +401,14 @@ class ServiceCore:
 
     def loop_reply(self, adapter: dict, thinking: bool, effort, background=None) -> dict:
         """`adapter` (request_adapter) with or without the loop, as the Engine page's settings say for a reply that thinks this much. A name with
-        `:looped` loops from `loop-from` on. With `loop-auto` any other name does too, from that level on, but for background work, an alias
+        `:looped` loops from `loop-from` on. With `loop-auto` any other name does too, from that level on, but for background work (a comparison's answer is none: it is what the owner would get), an alias
         whose looped form is turned off, and while no loop seat is free: it then runs plain instead of waiting for one."""
         own = self.engine_settings.stored
         level = loop_level(effort) if thinking else 0
         if adapter.get("loop"):
             return adapter if level >= own.get("loop-from", LOOP_FROM) else {k: v for k, v in adapter.items() if k != "loop"}
         auto, name = own.get("loop-auto", 0), self.request_model or ""
-        if not auto or level < auto or background or getattr(self.engine, "loop_depth", 0) < 2:
+        if not auto or level < auto or background and getattr(background, "share", None) is None or getattr(self.engine, "loop_depth", 0) < 2:
             return adapter
         looped = self.variants().get(name + LOOPED)
         if looped is None or looped.refused:
@@ -579,6 +580,7 @@ class ServiceCore:
         self.chats = None                               # the console's conversations (serve/chats.py), kept where the training pages keep theirs
         self.alias_check = None                         # the closeness test of an alias's speed settings (serve/alias_check.py)
         self.benchmarks = None                          # past runs of the console's benchmark (serve/benchmarks.py), beside them
+        self.comparisons = None                         # the comparisons (serve/compare/center.py), beside them
         self.knowledge = None                           # the same page's knowledge sources (serve/knowledge/center.py)
         self.train = None                               # --train: the training pages' operations (serve/train/manager.py)
         self.rate = collections.deque(maxlen=RATE_SAMPLES)   # (time, generated) samples

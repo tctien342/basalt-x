@@ -231,9 +231,10 @@ class ServicePrompt:
         return thinking_modes.AliasModes(levels, thinking_modes.AUTO if by and default == thinking_modes.AUTO else start, start, by)
 
     def alias_modes(self) -> thinking_modes.AliasModes | None:
-        """The modes of this request's alias. None also for the server's own calls (a decision, the notes' night): they ask for what they need."""
+        """The modes of this request's alias. None also for the server's own calls (a decision, the notes' night): they ask for what they need. A comparison's
+        answer is what the owner would get."""
         ctx = self.request_ctx
-        if getattr(ctx, "keep", True) is False or getattr(ctx, "path", None) in OWN_PATHS:
+        if getattr(ctx, "keep", True) is False and getattr(getattr(ctx, "background", None), "share", None) is None or getattr(ctx, "path", None) in OWN_PATHS:
             return None
         return self._modes_of(self.alias_defaults())
 
