@@ -7,7 +7,7 @@ import type { Tone } from "@/components/ui/badge"
 import { ledName, type Led } from "@/features/thinking/domain"
 import type { RanIn } from "@/features/thinking/modes"
 import { finder } from "@/lib/find"
-import { aliasName, duration, int, isNum, percent } from "@/lib/format"
+import { aliasName, duration, fixed, int, isNum, percent } from "@/lib/format"
 
 /** One record of /api/monitor; the text fields come with the detail only. */
 export type Rec = MonitorRequestRecord & {
@@ -523,6 +523,7 @@ export function ran(e: MetricsRequest | undefined): string[] {
     slot !== null ? `slot ${slot + 1}` : "",
     offered ? `${percent(n("drafts_accepted"), offered)} of the drafts accepted` : "",
     hit !== null ? `${percent(hit)} of the experts found on the cards` : "",
+    isNum(e.experts?.k?.mean) ? `${fixed(e.experts.k.mean, 1)} experts for each word` : "",
     pcie ? `${percent(pcie)} read over PCIe` : "",
     ssd ? `${percent(ssd)} from the SSD` : "",
     isNum(e.vision_encode_ms) ? `pictures read in ${duration(e.vision_encode_ms / 1000)}` : "",

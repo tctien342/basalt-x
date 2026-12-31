@@ -110,14 +110,14 @@ it("tells the kinds apart, filters by kind and alias, and shows a decision with 
 it("with a log on the server: its counts, its filters, older ones on demand, and a request as it was when it ended", async () => {
   const kept = records
   records = [rec("k1", { kind: "chat", asked: "last week", first_token_s: 0.5, wrote_s: 0.75, reasoning: "hm", timings: { prompt_ms: 400 },
-    engine: { finish: "length", slot: 2, reasoning_effort: "high", quality_mode: "performance", left_out: ["adaptive_k"], drafts_offered: 10, drafts_accepted: 6, hit_rate: 0.84 } })]
+    engine: { finish: "length", slot: 2, reasoning_effort: "high", quality_mode: "performance", left_out: ["adaptive_k"], experts: { kept: 512, of: 512, k: { least: 1, most: 10, mean: 5.42 } }, drafts_offered: 10, drafts_accepted: 6, hit_rate: 0.84 } })]
   log = { days: 7, more: true, groups: [{ kind: "chat", model: "model-k1", state: "completed", count: 230 }, { kind: "decision", model: "base", state: "error", count: 4 }] }
   const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/k1"] })
   render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
   await screen.findByText("Show older", undefined, { timeout: 4000 })
   expect((await optionsOf(screen.getByLabelText("Kind of request"))).map((o) => o.text)).toContain("Chats (230)")
   expect(screen.getByText("234 kept, for 7 days")).toBeTruthy()
-  for (const text of ["high effort", "slot 3", "60% of the drafts accepted", "84% of the experts found on the cards", "performance mode"]) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
+  for (const text of ["high effort", "slot 3", "60% of the drafts accepted", "84% of the experts found on the cards", "5.4 experts for each word", "performance mode"]) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
   expect(screen.getAllByText(/Not applied: experts for each word/).length).toBeGreaterThan(0)
   expect(screen.getAllByText("Hit the limit").length).toBeGreaterThan(0)
   expect(screen.getByText(/^20 tokens, 0\.50 s$/)).toBeTruthy()

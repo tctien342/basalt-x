@@ -112,6 +112,8 @@ export interface MetricsRequest {
   left_out?: string[] | null
   /** The passes of a looped reply; null for a plain one. */
   loop?: number | null
+  /** The experts it ran with, as the engine counted them last; null with the whole model and its own number a word. Absent from older servers. */
+  experts?: SlotExperts | null
   vision_route?: string | null
   vision_encode_ms?: number | null
   error?: string | null

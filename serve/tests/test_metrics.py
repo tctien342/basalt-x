@@ -12,7 +12,10 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
+from serve import expert_modes
 from serve.util import telemetry
 from serve.frontend import ChatTemplate
 from serve.util.logbuf import LogBuffer
@@ -142,12 +145,21 @@ class Http(unittest.TestCase):
         self.assertEqual(set(rows[0]), {"id", "path", "slot", "time", "duration_s", "finish", "prompt_tokens", "reused",
                                         "output_tokens", "decode_tok_s", "prompt_ms", "hit_rate",
                                         "pcie_share", "ssd_share", "drafts_offered", "drafts_accepted", "ttft_s", "draft_len",
-                                        "model", "quality_mode", "expert_mode", "adaptive_k", "left_out", "missed_q2", "prompt_mode", "loop", "thinking_template", "thinking_mode", "n_ctx", "reasoning_effort", "vision_route", "vision_encode_ms"})
+                                        "model", "quality_mode", "expert_mode", "adaptive_k", "experts", "left_out", "missed_q2", "prompt_mode", "loop", "thinking_template", "thinking_mode", "n_ctx", "reasoning_effort", "vision_route", "vision_encode_ms"})
         self.assertEqual((rows[0]["reused"], rows[0]["hit_rate"], rows[0]["drafts_accepted"]), (3, 0.9, 2))
         self.assertEqual(rows[0]["slot"], 0)
         self.assertGreaterEqual(rows[0]["ttft_s"], 0)
         self.assertIsNone(rows[0]["draft_len"])                     # the mock engine reports no windows
         self.assertEqual(rows[0]["finish"], "stop")
+
+    def test_a_finished_request_says_how_many_experts_a_word_it_used(self):
+        self.engine.info.update(modes=1, experts_slot0="0:5.42")
+        with mock.patch.object(expert_modes, "LIBRARY", SimpleNamespace(experts=512)):
+            for more in ({"adaptive_k": "faster"}, {}):
+                self.call("/v1/chat/completions", {"model": "basalt", "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}], **more})
+        plain, faster = self.call("/metrics")[1]["requests"]
+        self.assertEqual((faster["adaptive_k"], faster["experts"]["k"]["mean"]), ("faster", 5.42))
+        self.assertIsNone(plain["experts"])                         # what an earlier reply left in the slot is not this one's
 
     def test_only_the_newest_are_listed(self):
         for _ in range(REQUESTS_SHOWN + 3):
