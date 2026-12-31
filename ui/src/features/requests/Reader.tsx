@@ -27,7 +27,7 @@ import { Journey } from "./Journey"
 import { Logo } from "./Logo"
 import { OwnCalls } from "./OwnCalls"
 import { pieces } from "./trace"
-import { conversation, copyable, counts, decision, isLive, kindOf, KINDS, ledOf, leftOut, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
+import { conversation, copyable, counts, decision, isLive, kindOf, KINDS, ledOf, leftByRule, leftOut, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
@@ -119,7 +119,7 @@ function Summary({ d, base, slot, seen, ended, state, onNamed }: { d: Rec; base?
             </>}
             <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} note={first !== null ? `first token after ${duration(first)}` : undefined} />
           </dl>
-          {leftOut(slot, ended) ? <p className="mt-2.5 text-pretty text-sm text-warn">{leftOut(slot, ended)}. The engine could not follow this part of the alias's settings.</p> : null}
+          {leftOut(slot, ended) ? <p className={cn("mt-2.5 text-pretty text-sm", leftByRule(slot, ended) ? "text-fg-3" : "text-warn")}>{leftOut(slot, ended)}. {leftByRule(slot, ended) ? "The engine uses them only when several chats write at once, and never in a looped reply." : "The engine could not follow this part of the alias's settings."}</p> : null}
           {ranIn ? <ModeLine ran={ranIn} /> : null}
           {led ? <LedLine led={led} /> : null}
           {ran(ended).length ? <p className="num mt-2.5 flex flex-wrap gap-x-4 text-sm text-fg-3">{ran(ended).map((f) => <span key={f}>{f}</span>)}</p> : null}

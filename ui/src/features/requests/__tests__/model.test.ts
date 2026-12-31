@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import type { SlotRow } from "@/api/types"
-import { conversation, copyable, counts, endedOf, filtered, finishOf, journey, parsePartial, readOn, rowState, slotOf, spans, watch, type Rec, type Seen } from "../model"
+import { conversation, copyable, counts, endedOf, filtered, finishOf, journey, leftByRule, leftOut, parsePartial, readOn, rowState, slotOf, spans, watch, type Rec, type Seen } from "../model"
 
 const rec = (extra: Partial<Rec> = {}): Rec => ({ id: "a1", path: "/v1/responses", model: "m-base", state: "completed", started_at: 1000, ...extra })
 
@@ -160,4 +160,13 @@ it("a running request is read on from where the page is; an older server's whole
   const had = { id: "a", input: "{}", output: "so ", reasoning: "hm", state: "generating" } as Rec
   expect(readOn(had, { id: "a", output: "far", reasoning: "", state: "generating" } as Rec)).toMatchObject({ input: "{}", output: "so far", reasoning: "hm" })
   expect(readOn(had, { id: "a", input: "{}", output: "so far", reasoning: "hm" } as Rec).output).toBe("so far")
+})
+
+it("what a reply left out: a setting not followed is a warning, copies left out by rule are not, and it goes when the engine takes it back", () => {
+  const slot = (left_out: string[]) => ({ left_out }) as unknown as Parameters<typeof leftOut>[0]
+  expect([slot(["missed_q2"]), slot(["adaptive_k", "missed_q2"]), slot([])].map((s) => [leftOut(s), leftByRule(s)])).toEqual([
+    ["Not applied: the 2-bit copies while it ran alone or looped", true],
+    ["Not applied: experts for each word, the 2-bit copies while it ran alone or looped", false],
+    ["", true],
+  ])
 })

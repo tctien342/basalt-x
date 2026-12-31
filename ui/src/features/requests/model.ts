@@ -507,12 +507,14 @@ export const lossyMode = (slot?: SlotRow, ended?: MetricsRequest): string => {
   return [mode && mode !== "quality" ? `${mode} mode` : "", slot?.loop ?? ended?.loop ? "looped" : ""].filter(Boolean).join(", ")
 }
 
-const LEFT: Record<string, string> = { adaptive_k: "experts for each word", quality_mode: "the quality mode", wide: "more than ten experts", missed_q2: "the 2-bit copies while writing" }
+const LEFT: Record<string, string> = { adaptive_k: "experts for each word", quality_mode: "the quality mode", wide: "more than ten experts", missed_q2: "the 2-bit copies while it ran alone or looped" }
 /** Settings that the engine could not follow in this reply (`left_out`; serve/expert_modes.py). */
 export const leftOut = (slot?: SlotRow, ended?: MetricsRequest): string => {
   const names = (slot?.left_out ?? ended?.left_out ?? []).map((n) => LEFT[n] ?? n)
   return names.length ? `Not applied: ${names.join(", ")}` : ""
 }
+/** Whether what was left out is all by the engine's own rule (the copies serve several chats at once), so nothing went wrong. */
+export const leftByRule = (slot?: SlotRow, ended?: MetricsRequest): boolean => (slot?.left_out ?? ended?.left_out ?? []).every((n) => n === "missed_q2")
 
 /** What the engine says of a finished request beyond the figures: how it ran. */
 export function ran(e: MetricsRequest | undefined): string[] {

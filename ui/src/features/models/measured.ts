@@ -15,7 +15,7 @@ export const MEASURED: Record<Optimisation, string | null> = {
   fast: "about 11% faster, with one chat as with four. Answers stay close to the full model.",
   faster: null,           // a new rule since 1 Jan 2027: the figures of 31g do not hold for it
   "copies-drafts": null,
-  "copies-all": "no gain in speed found with one chat. Answers stay close to the full model.",
+  "copies-all": "no gain in speed found with one chat, so a reply that runs alone does not use them.",
   "copies-prompt": "a new prompt of up to about 900 tokens is read in 12 to 26% less time. No gain found at 2,600 tokens.",
   performance: null,      // the same
   looped: null,
