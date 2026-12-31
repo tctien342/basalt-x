@@ -26,7 +26,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
   const row = (w: Whole): Row => {
     const counts = { all: w.answers.length, waiting: 0, reading: 0, writing: 0, checking: 0, paused: 0, done: 0, stopped: 0, failed: 0 }
     for (const a of w.answers) counts[a.state]++
-    const ended = w.answers.filter((a) => a.check && (a.state === "done" || a.why === "faulty")), checked = w.kind === "text" ? null : { at_once: ended.filter((a) => a.state === "done" && a.try === 1).length, mended: ended.filter((a) => a.state === "done" && a.try > 1).length, faulty: ended.filter((a) => a.why === "faulty").length, no_browser: ended.filter((a) => !a.check!.browser).length, retries: w.answers.reduce((n, a) => n + a.try - 1, 0) }
+    const ended = w.answers.filter((a) => a.check && (a.state === "done" || a.why === "faulty")), checked = w.kind === "text" ? null : { at_once: ended.filter((a) => a.check!.sound && a.try === 1).length, mended: ended.filter((a) => a.check!.sound && a.try > 1).length, partly: ended.filter((a) => a.check!.sound === null).length, faulty: ended.filter((a) => a.why === "faulty").length, no_browser: ended.filter((a) => !a.check!.browser).length, retries: w.answers.reduce((n, a) => n + a.try - 1, 0) }
     return { checked, ...head(w), prompt: w.asked.prompt.slice(0, 300), repeats: w.asked.repeats, files: w.asked.files.length, columns: w.columns.map((c) => ({ model: c.model, effort: c.effort, display: c.was.display, avatar: c.was.avatar })), counts, error: w.answers.find((a) => a.state === "failed")?.error ?? null } as Row
   }
   const runs = () => order.map((id) => all.get(id)!).find((w) => w.state !== "queued")
@@ -155,12 +155,12 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     think: (id: string, n: number, t: string) => more(id, n, "thinking", t), say: (id: string, n: number, t: string) => more(id, n, "text", t),
     end(id: string, n: number, { thinking = 10, answer: said = 30, finish = "stop" } = {}) { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; Object.assign(f.a, { why: null, finish, figures: { prompt_tokens: 812, tokens: thinking + said, thinking_tokens: thinking, answer_tokens: said }, ...(f.w.kind === "text" ? { state: "done", ended: now() } : { state: "checking" }) }); if (f.w.kind === "text") f.a.total = spent(f.a); answer(f.w, f.a); step() },
     /** A page or drawing at its end was checked: sound, faulty and back to its alias, or faulty for good. */
-    check(id: string, n: number, errors: Partial<Fault>[] = [], browser = true) {
+    check(id: string, n: number, errors: Partial<Fault>[] = [], browser = true, gaps: string[] = []) {
       const f = at(id, n)
       if (f?.a.state !== "checking") return
-      const { w, a } = f, check: Check = { sound: !errors.length, browser, errors: errors.map((e) => ({ kind: "script", text: "", line: null, source: null, ...e })), notes: [] }
+      const { w, a } = f, check: Check = { sound: errors.length ? false : gaps.length ? null : true, browser, gaps, errors: errors.map((e) => ({ kind: "script", text: "", line: null, source: null, ...e })), notes: [] }
       a.check = check
-      if (check.sound) Object.assign(a, { state: "done", total: spent(a), ended: now() })
+      if (check.sound !== false) Object.assign(a, { state: "done", total: spent(a), ended: now() })
       else if (a.try > w.asked.retries) Object.assign(a, { state: "failed", why: "faulty", error: `Still faulty after ${a.try - 1} retries.`, total: spent(a), ended: now() })
       else { a.earlier = [...a.earlier, { try: a.try, seed: a.seed, thinking: a.thinking, text: a.text, finish: a.finish, figures: a.figures, check }]; a.try++; a.check = null; clear(w, a); return step() }
       answer(w, a); step()

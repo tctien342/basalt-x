@@ -39,20 +39,23 @@ export const sideAt = (run: globalThis.Pick<Run, "order">, place: number, round:
 export const scaleOf = (run: globalThis.Pick<Run, "sides">): number => Math.max(1, ...run.sides.map((s) => s.figures.tokens ?? 0))
 export const RETRIES = [0, 1, 2, 3, 4, 5]
 const times = (n: number) => `${n} ${n === 1 ? "retry" : "retries"}`
+/** `because`: why it could not be checked to its end. */
+export interface Verdict { said: string; end: "once" | "mended" | "partly" | "faulty"; because?: string }
 /** How a page or drawing came through its checks; null while it is not over, for a text and for one that was stopped. */
-export function verdictOf(s: globalThis.Pick<Side, "state" | "check" | "earlier" | "faulty">): { said: string; end: "once" | "mended" | "faulty" } | null {
+export function verdictOf(s: globalThis.Pick<Side, "state" | "check" | "earlier" | "faulty">): Verdict | null {
   const n = s.earlier.length
   if (s.faulty) return { said: n ? `Failed after ${times(n)}` : "Faulty, not sent back", end: "faulty" }
   if (s.state !== "done" || !s.check) return null
+  if (s.check.sound === null) return { said: `Not fully checked${n ? ` after ${times(n)}` : ""}`, end: "partly", because: s.check.gaps?.length ? `uses ${s.check.gaps.join(", ").replace(/, ([^,]*)$/, " and $1")}` : undefined }
   return n ? { said: `Sound after ${times(n)}`, end: "mended" } : { said: "Sound at once", end: "once" }
 }
 /** "2 sound at once, 1 after retries, 1 failed": what there is of them. */
-export const tally = (t: { once: number; mended: number; faulty: number }): string => {
-  const said = [t.once && `${t.once} sound at once`, t.mended && `${t.mended} ${t.once ? "" : "sound "}after retries`, t.faulty && `${t.faulty} failed`].filter(Boolean)
+export const tally = (t: Record<Verdict["end"], number>): string => {
+  const said = [t.once && `${t.once} sound at once`, t.mended && `${t.mended} ${t.once ? "" : "sound "}after retries`, t.partly && `${t.partly} not fully checked`, t.faulty && `${t.faulty} failed`].filter(Boolean)
   return said.join(", ")
 }
 export function tallyOf(sides: readonly Side[]): string {
-  const t = { once: 0, mended: 0, faulty: 0 }
+  const t = { once: 0, mended: 0, partly: 0, faulty: 0 }
   for (const s of sides) { const v = verdictOf(s); if (v) t[v.end]++ }
   return tally(t)
 }

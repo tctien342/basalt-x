@@ -30,9 +30,10 @@ export function Doing({ side, hidden, retries }: { side: Side; hidden: boolean; 
 }
 export function Name({ who, size = 26 }: { who: Who; size?: number }) {
   return (
-    <span className="flex min-w-0 items-center gap-2">
+    // The level gives way first: with no room beside the name it falls into a second line, which is not seen.
+    <span className="flex min-w-0 flex-wrap items-center gap-2 overflow-hidden" style={{ height: size }}>
       {who.hidden ? <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-full bg-raised font-semibold" style={{ width: size, height: size }}>{who.name}</span> : <Avatar look={who.look} size={size} />}
-      <span className="truncate font-semibold" title={who.name}>{who.hidden ? `Alias ${who.name}` : who.name}</span>
+      <span className="truncate font-semibold" style={{ maxWidth: `calc(100% - ${size + 8}px)` }} title={who.level && !who.hidden ? `${who.name}, ${who.level}` : who.name}>{who.hidden ? `Alias ${who.name}` : who.name}</span>
       {who.level && !who.hidden ? <Badge>{who.level}</Badge> : null}
     </span>
   )
@@ -69,7 +70,7 @@ export const Column = memo(function Column({ kind, side, who, round, retries, sc
 })
 
 const FAULTS: Record<Fault["kind"], string> = { none: "There is nothing to show in the answer", cut: "It stops before its end", form: "It is not well formed", script: "A script fails", outside: "It asks for something from outside", empty: "Nothing is to be seen", endless: "It never comes to rest" }
-const TONE = { once: "ok", mended: "warn", faulty: "err" } as const
+const TONE = { once: "ok", mended: "warn", partly: "neutral", faulty: "err" } as const
 /** What the check of a page or drawing found, and its tries to look at. Facts only: whether it is good is for the reader to say. */
 export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: number): void }) {
   const verdict = verdictOf(side), n = side.earlier.length, check = atTry(side, at).check, faults = check?.errors ?? []
@@ -77,6 +78,7 @@ export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: nu
   return (
     <div className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-line py-1 pr-1.5 pl-3 text-sm">
       {verdict ? <Status tone={TONE[verdict.end]} className="font-medium">{verdict.said}</Status> : <span className="text-fg-3">The try before was faulty</span>}
+      {verdict?.because ? <span className="text-fg-2">It {verdict.because}</span> : null}
       {check && !check.browser ? <span className="text-fg-3">Not checked in a browser</span> : null}
       <span className="ml-auto flex items-center gap-1.5">
         {faults.length ? (

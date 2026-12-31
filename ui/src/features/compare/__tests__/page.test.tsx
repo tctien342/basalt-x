@@ -215,3 +215,15 @@ test("a faulty page is mended: checking, the count of retries, what was wrong, a
   await tick(50)
   expect(screen.getByRole("region", { name: "base", hidden: true }).querySelector("code")!.textContent).toBe(html("first"))
 })
+test("not fully checked is neither sound nor failed, and says what it uses; one the engine lost is not passed over", async () => {
+  const { s, id } = await open({ kind: "html", names: ["m-base", "m-coder", "m-writer"] }), html = "<!doctype html><html><body><p>a</p></body></html>"
+  await ask("A cube")
+  s.say(id(), 0, html); s.end(id(), 0); s.check(id(), 0, [], true, ["WebGL", "Web Audio filters"])
+  s.say(id(), 1, html); s.end(id(), 1); s.check(id(), 1)
+  s.fail(id(), 2, "The engine ended.")
+  await tick(100)
+  const one = within(screen.getByRole("region", { name: "base" }))
+  one.getByText("Not fully checked"); one.getByText("It uses WebGL and Web Audio filters")
+  expect(one.queryByText(/Sound|Failed|error/)).toBeNull()
+  screen.getByText("All done: 1 sound at once, 1 not fully checked, 1 without an answer")
+})

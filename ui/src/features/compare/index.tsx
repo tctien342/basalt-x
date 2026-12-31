@@ -53,9 +53,9 @@ export default function ComparePage() {
 
 /** How it goes on, in one line. */
 function Course({ run }: { run: Run }) {
-  const away = useCompare((s) => s.link === "away"), over = run.sides.filter((s) => isOver(s.state)).length, all = run.sides.length, failed = run.sides.filter((s) => s.state === "failed").length, sound = tallyOf(run.sides), done = `${over} of ${all} done`
+  const away = useCompare((s) => s.link === "away"), over = run.sides.filter((s) => isOver(s.state)).length, all = run.sides.length, failed = run.sides.filter((s) => s.state === "failed").length, lost = run.sides.filter((s) => s.state === "failed" && !s.faulty).length, sound = tallyOf(run.sides), done = `${over} of ${all} done`
   const said = run.state === "queued" ? run.why === "hand" ? `The queue is paused. Place ${run.place ?? 1}` : run.why === "model" ? `Waits until ${run.model ?? "its model"} is in use again` : run.why === "engine" ? "The engine takes no requests now. It goes on by itself" : `In the queue, place ${run.place ?? 1}`
-    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
+    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}${lost ? `, ${lost} without an answer` : ""}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
   return (
     <p role="status" className="flex min-w-0 flex-1 items-center gap-x-2.5 text-sm text-fg-2 max-md:basis-full">
       {away ? <span className="text-warn">The server does not answer. What is here stays, and it is asked again.</span> : <><span className="num md:whitespace-nowrap">{said}</span>{isOpen(run.state) ? <span className="truncate text-fg-3 max-xl:hidden">You may close this page, it goes on.</span> : null}</>}

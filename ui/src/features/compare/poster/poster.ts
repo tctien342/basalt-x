@@ -1,7 +1,7 @@
 // The picture of a comparison to share: where everything stands, and how it is drawn. No React and no reading of the page: what it shows is given to it.
 import { MARK_AT, MARK_BLOCK, MARK_BOX, MARK_TONES } from "@/lib/mark"
 import { away, dice, inset, stones, trace, type Box, type Stone } from "./stone"
-import type { Kind } from "../domain"
+import type { Kind, Verdict } from "../domain"
 
 export type Look = "ember" | "stone" | "blueprint"
 /** `full`: every output from its beginning to its end. */
@@ -9,7 +9,7 @@ export type Shape = "wide" | "tall" | "full"
 
 /** An output as an image; `lines`: how many it has, when it is a text. */
 export interface Shown { image: CanvasImageSource; w: number; h: number; lines?: number }
-export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string; /** What it put out; null when it is not known. */ tokens: { all: number; thought: number; answer: number; more: number; cut: boolean } | null; /** What its check found; null for a text. */ verdict: { said: string; end: "once" | "mended" | "faulty" } | null }
+export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string; /** What it put out; null when it is not known. */ tokens: { all: number; thought: number; answer: number; more: number; cut: boolean } | null; /** What its check found; null for a text. */ verdict: Verdict | null }
 /** An alias with the answers that are shown. `gave`: how many it gave. */
 export interface Plate { name: string; /** Empty while names are hidden. */ colour: string; avatar?: CanvasImageSource; level: string; /** Its figures over all its answers, the longest way to say them first. */ figures: string[]; outs: Out[]; gave: number }
 export interface Poster { seed: number; prompt: string; kind: Kind; about: string; model: string; at: number; plates: Plate[]; /** Tokens of the longest answer, for all bars; 0 when no figures are shown. */ scale: number; /** Pages and drawings were checked. */ checked: boolean }
@@ -230,10 +230,11 @@ function hatch(x: Ctx, left: number, top: number, w: number, hue: string) {
 /** What the check found, on every answer; one that is still faulty has an edge of that colour. */
 function found(x: Ctx, c: Paint, o: Box, { verdict: v }: Out) {
   if (!v) return
-  const hue = { once: c.ok, mended: c.warn, faulty: c.err }[v.end]
+  const hue = { once: c.ok, mended: c.warn, partly: c.slabQuiet, faulty: c.err }[v.end]
   if (v.end === "faulty") { x.strokeStyle = hue; x.lineWidth = 2.5; x.strokeRect(o.x, o.y, o.w, o.h) }
   x.fillStyle = hue; x.beginPath(); x.arc(o.x + 4, o.y + o.h + 14, 4, 0, 7); x.fill()
-  font(x, "0", 13.5, 600); x.fillStyle = c.slabInk; x.fillText(short(x, v.said, o.w - 16), o.x + 15, o.y + o.h + 18.5)
+  font(x, "0", 13.5, 600); x.fillStyle = c.slabInk; const whole = v.because ? `${v.said}: ${v.because}` : v.said
+  x.fillText(x.measureText(whole).width <= o.w - 16 ? whole : short(x, v.said, o.w - 16), o.x + 15, o.y + o.h + 18.5)
 }
 /** The bar of an answer on the scale of all, split into thinking and answer, and the numbers under it: as many words as there is room for. */
 function counted(x: Ctx, d: Poster, c: Paint, o: Box, { tokens: t }: Out) {

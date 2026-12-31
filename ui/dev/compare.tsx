@@ -3,7 +3,7 @@
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `n=4`: so many aliases are chosen; `kind=text|html|svg`; `times=3`; `speed=3`: so many times faster; `go`: one is started at once;
  * `places=2`: the engine has so many places, the others wait; `fail`: the second alias ends with an error; `cut`: the first one ends at its token limit; `endless`: the second page has a script that never ends;
  * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `anew`: the first answer was asked again;
- * `faulty`: some pages have an error at first, one of them to the end; `file`: a picture goes with it; `away`: the server is lost after a moment, for some seconds.
+ * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `away`: the server is lost after a moment, for some seconds.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -39,7 +39,7 @@ async function play(id: string, n: number, go: number) {
   if (what === "text") return
   await rest(900)
   const tried = w.answers[n].try, bad = query.has("faulty") && ((column === 1 && tried < 3 - round) || (column === 2 && round < 2))
-  if (alive()) server.check(id, n, bad ? [{ kind: "script", text: "Uncaught TypeError: Cannot read properties of null (reading 'getContext')", line: 41, source: "const ctx = document.getElementById('cup').getContext('2d')" }, ...(tried < 2 ? [{ kind: "outside" as const, text: "https://fonts.googleapis.com/css2?family=Lora", line: 7, source: "<link href=\"https://fonts.googleapis.com/css2?family=Lora\" rel=\"stylesheet\">" }] : [])] : [], column !== 3)
+  if (alive()) server.check(id, n, bad ? [{ kind: "script", text: "Uncaught TypeError: Cannot read properties of null (reading 'getContext')", line: 41, source: "const ctx = document.getElementById('cup').getContext('2d')" }, ...(tried < 2 ? [{ kind: "outside" as const, text: "https://fonts.googleapis.com/css2?family=Lora", line: 7, source: "<link href=\"https://fonts.googleapis.com/css2?family=Lora\" rel=\"stylesheet\">" }] : [])] : [], column !== 3, query.has("faulty") && column === 0 && round === 0 ? ["WebGL"] : [])
 }
 const flow = (lines: AsyncIterable<unknown> | Iterable<unknown>, stay = false, signal?: AbortSignal | null) => new Response(new ReadableStream({
   async start(c) {

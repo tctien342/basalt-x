@@ -60,7 +60,7 @@ export function Line({ row, shown, onOpen, onRename, onDelete }: { row: Row; sho
           <span className="num">{TIME.format((row.ended ?? row.at) * 1000)}</span>
           <Whom row={row} />
         </div>
-        {row.checked && !open ? <p className="num mt-1 text-sm text-fg-2">{[tally({ once: row.checked.at_once, mended: row.checked.mended, faulty: row.checked.faulty }), row.checked.retries ? `${row.checked.retries} ${row.checked.retries === 1 ? "retry" : "retries"} in all` : ""].filter(Boolean).join(", ")}</p> : null}
+        {row.checked && !open ? <p className="num mt-1 text-sm text-fg-2">{[tally({ once: row.checked.at_once, mended: row.checked.mended, partly: row.checked.partly ?? 0, faulty: row.checked.faulty }), row.checked.retries ? `${row.checked.retries} ${row.checked.retries === 1 ? "retry" : "retries"} in all` : ""].filter(Boolean).join(", ")}</p> : null}
         {row.error ? <p className="mt-1 line-clamp-2 text-sm text-pretty text-err">{compare.hides(row.id) ? "Why is said with the names." : row.error}</p> : null}
       </div>
       {onRename && onDelete ? <span className="relative shrink-0"><Menu trigger={<IconButton label={`More for ${row.title || row.prompt}`} size="sm"><IconDots /></IconButton>} items={[{ label: "Rename", icon: <IconPencil />, onSelect: onRename }, null, { label: "Delete", icon: <IconTrash />, danger: true, onSelect: onDelete }]} /></span> : null}

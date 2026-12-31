@@ -19,6 +19,7 @@
 - `go` counts the beginnings of an answer, a retry is one more in `earlier`. Both name the frame of a page: the try before stays under the new one until that shows something.
 - With hidden names nothing may tell who it is: no avatar, level, thinking, tokens or reason. What the check found is shown.
 - Figures are tokens, never time or speed, which tell of the server and the moment. The count of an answer is the sum of its tries; thinking and answer are those of the first one, the retries stand apart. All bars of a comparison have one scale (`scaleOf`). No answer is marked as the best.
+- "Not fully checked" (`sound` null) is neither sound nor failed: nothing was found, but the page uses something the checker cannot try, and that is said.
 - Words of errors come from the model's page and are shown as text only.
 - Pages and drawings run only in the shut frames of `features/chat` (`live-view.tsx`; `still.ts` for the picture).
 - The picture is made in the browser and sent nowhere. The same prompt always gives the same ground. One in which the answers would be too small gets taller than its shape. Its signature is drawn from `src/lib/mark.ts`.
