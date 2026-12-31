@@ -151,7 +151,8 @@ bool kv_save_to_host(const QsaAttnPools& stage, const KvHostPools& host, int fmt
 /// multiple of 4 B).
 bool kv_stage_selected_ready(int fmt, const QsaShapes& s);
 
-/// Copy only the selected historical pages in `[0, past)` from a linear host copy (`host.ring_blocks == 0`) into an
+/// Copy only the selected historical pages in `[0, past)` from a linear host copy (`host.ring_blocks == 0`), or from the shared pool's
+/// pages of it (`host_pages`), into an
 /// identity-layout staging pool (after top-k selection), preserving cells `>= past` already appended into a partial
 /// final page. When `resident` is non-null with valid pool pointers and `page_table`, pages already resident in VRAM
 /// (`page_table[page] >= 0`) are copied device-to-device instead of over PCIe from `host` (requires resident slots to

@@ -33,25 +33,26 @@ using namespace detail;
 // Full-history DMA runs on `history_copy` behind `gdn_ahead` intervening GDN layers, sharing the link with any
 // non-resident expert transfers during those layers; sparse staging runs synchronously after top-k over the estimated
 // unique pages. Pricing uses the fixed link and memory bandwidth figures so dispatch stays deterministic.
-bool Prefill::Run::Chunk::use_sparse_history(const core::QsaState& st, int64_t gdn_ahead, int stage_mode) const {
+bool Prefill::Run::Chunk::use_sparse_history(const core::QsaState& st, int64_t past, int64_t rows, int64_t gdn_ahead) const {
+    static const int stage_mode = (int) basalt::core::exp_flag("kv_stage_mode", 0);
     constexpr int64_t kSparseMinPast = 16384;
     constexpr int64_t kSparseMaxT = 16384;
-    if (st.kv_mode != 1 || st.kv_disk != nullptr || st.kv_hybrid || st.host.host_pages || p0 <= 0 || T <= 0) return false;
+    if (st.kv_mode != 1 || st.kv_disk != nullptr || st.kv_hybrid || past <= 0 || rows <= 0) return false;
     const int fmt = core::qsa_kv_format(st);
     if (!basalt::kernels::kv_stage_selected_ready(fmt, s)) return false;
-    const int64_t history_pages = (p0 + s.page_size - 1) / s.page_size;
+    const int64_t history_pages = (past + s.page_size - 1) / s.page_size;
     const uint64_t mask_bytes = (uint64_t) ((history_pages + 31) / 32) * sizeof(uint32_t);
     if (mask_bytes > m.attn_bytes) return false;
     if (stage_mode == 3) return true;
-    if (stage_mode == 2) return false;
-    if (p0 < kSparseMinPast || T > kSparseMaxT) return false;
+    if (stage_mode == 1 || stage_mode == 2) return false;
+    if (past < kSparseMinPast || rows > kSparseMaxT) return false;
 
     const double block_bytes = (double) basalt::kernels::kv_block_bytes(s, fmt);
     const double h2d_gbps = m.link_gbps > 0.0 ? m.link_gbps : 28.0;
     const double bw_gbps = m.card_bw_gbps > 0.0 ? std::clamp(m.card_bw_gbps, 200.0, 4000.0) : 1800.0;
     // Intervening GDN+MoE compute window vs PCIe H2D time already occupied by non-resident experts.
     constexpr double kGdnLayerWeightGb = 1.55;
-    const double gdn_layer_ms = (kGdnLayerWeightGb / bw_gbps) * 1e3 + 0.0004 * (double) T * (1800.0 / bw_gbps);
+    const double gdn_layer_ms = (kGdnLayerWeightGb / bw_gbps) * 1e3 + 0.0004 * (double) rows * (1800.0 / bw_gbps);
     const double gdn_hide_ms = gdn_ahead > 0 ? (double) gdn_ahead * gdn_layer_ms : 0.0;
     double expert_pcie_ms = 0.0;
     if (gdn_ahead > 0 && m.src != nullptr && !g.dense() && g.n_expert > 0 && lay0.max_blob > 0) {
@@ -60,18 +61,19 @@ bool Prefill::Run::Chunk::use_sparse_history(const core::QsaState& st, int64_t g
         const int64_t res_slots = m.cache != nullptr ? std::min<int64_t>(m.cache->slots(), total_exp) : 0;
         const double ram_frac = (double) (total_exp - res_slots) / (double) total_exp;
         if (ram_frac > 0.0) {
-            const double active_frac = stream_all ? 1.0 : std::min(1.0, (double) (T * K) / (double) g.n_expert);
+            const double active_frac = stream_all ? 1.0 : std::min(1.0, (double) (rows * K) / (double) g.n_expert);
             const double expert_bytes = (double) gdn_ahead * active_frac * ram_frac * (double) g.n_expert * (double) lay0.max_blob;
             expert_pcie_ms = expert_bytes / (h2d_gbps * 1e6);
         }
     }
     // When RAM-streamed experts already saturate the H2D copy engine, async full DMA stalls behind queued expert
-    // transfers; the SM sparse kernel bypasses the copy engine FIFO and skips unselected/resident pages.
-    if (expert_pcie_ms > 0.0 && expert_pcie_ms >= gdn_hide_ms) return true;
+    // transfers; the SM sparse kernel bypasses the copy engine FIFO and skips unselected/resident pages.  (Pages of the
+    // shared host pool come by a kernel either way: there the bytes decide, below.)
+    if (st.host.host_pages == nullptr && expert_pcie_ms > 0.0 && expert_pcie_ms >= gdn_hide_ms) return true;
 
     const double full_dma_ms = ((double) history_pages * block_bytes) / (h2d_gbps * 1e6);
     const double exposed_ov_ms = std::max(0.0, full_dma_ms - std::max(0.0, gdn_hide_ms - expert_pcie_ms));
-    const int64_t est_unique = std::min<int64_t>(history_pages, 5000 + T * 22);
+    const int64_t est_unique = std::min<int64_t>(history_pages, 5000 + rows * 22);
     const double sparse_ms = ((double) est_unique * block_bytes) / (0.85 * h2d_gbps * 1e6);
     return sparse_ms < exposed_ov_ms;
 }
@@ -95,7 +97,7 @@ bool Prefill::Run::Chunk::stage_history(int64_t l) {
     int64_t gdn_ahead = qsa_l - l;
     // The first chunk runs a device-wide checkpoint after layer LB, ending any concurrent copy overlap there.
     if (c0 == 0 && l == LB && gdn_ahead > 1) gdn_ahead = 1;
-    if (use_sparse_history(st, gdn_ahead, stage_mode)) {
+    if (use_sparse_history(st, p0, T, gdn_ahead)) {
         history_stage = HistoryStage::Sparse;
         return true;
     }

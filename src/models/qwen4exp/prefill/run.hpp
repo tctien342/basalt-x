@@ -146,7 +146,7 @@ struct Prefill::Run::Chunk {
     /// where a half's output product writes: under TP this rank's FP32 partial (tp_bo32), else the BF16 rows of bo
     void* out_rows() const { return m.tp_sync != nullptr ? (void*) m.tp_bo32 : (void*) m.bo; }
     i8::Epilogue out_epi() const { return m.tp_sync != nullptr ? i8::Epilogue::Store : i8::Epilogue::StoreBF16; }
-    bool use_sparse_history(const core::QsaState& st, int64_t gdn_ahead, int stage_mode) const;
+    bool use_sparse_history(const core::QsaState& st, int64_t past, int64_t rows, int64_t gdn_ahead) const;
     bool stage_history(int64_t l);
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);

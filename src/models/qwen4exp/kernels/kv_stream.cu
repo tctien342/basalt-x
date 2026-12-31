@@ -318,7 +318,7 @@ __device__ void copy_selected_history_stage(const Runs& planes, const ResidentRu
     if (page >= pages || !(mask[page >> 5] & (1u << (page & 31)))) return;
     const int sl = res.page_table != nullptr ? res.page_table[page] : -1;
     const bool from_res = sl >= 0;
-    const size_t src_idx = from_res ? (size_t) sl : (size_t) page;
+    const size_t src_idx = (size_t) (from_res ? sl : kv_host_page(planes.host_pages, page));
     const bool is_partial = (page + 1 == pages && partial != 0);
     if (!is_partial && planes.n == 4 && planes.len[0] == 2048 && planes.len[1] == 2048 && planes.len[2] == 64 &&
         planes.len[3] == 64) {

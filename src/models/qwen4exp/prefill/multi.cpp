@@ -309,7 +309,8 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
             return false;
         }
         const basalt::kernels::KvHostPools* const stage = staged ? &m.stage : nullptr;
-        if (staged && !basalt::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table), st.host, core::qsa_kv_format(st),
+        const bool sparse = staged && use_sparse_history(st, pi, Ti, 0);   // (its selected pages, once they are known)
+        if (staged && !sparse && !basalt::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table), st.host, core::qsa_kv_format(st),
                                                            (pi + s.page_size - 1) / s.page_size, s, m.cs)) {
             err = "prefill: staging KV history";
             return false;
@@ -377,6 +378,16 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
             if (!(bf_call && basalt::kernels::qsa_block_topk_part(m.sel_scores, steps0, nb, sel_stride, m.cap, s, m.sel_ids + ra * m.cap,
                                                                   m.attn, tp_bytes, m.cs, active)))
                 basalt::kernels::qsa_block_topk(m.sel_scores, steps0, nb, sel_stride, m.cap, s, m.sel_ids + ra * m.cap, m.cs, active);
+        }
+        if (sparse) {
+            const basalt::kernels::QsaAttnPools resident = core::qsa_attn_pools(st);
+            if (!basalt::kernels::kv_stage_selected(pools_of(m.stage, m.ident_table), st.host, core::qsa_kv_format(st), s, pi, Ti, m.cap,
+                                                    m.sel_ids + r * m.cap, m.steps_dev + r * basalt::kernels::kStepCount,
+                                                    reinterpret_cast<uint32_t*>(m.attn), m.cs,
+                                                    resident.page_table != nullptr ? &resident : nullptr)) {
+                err = "prefill: staging selected KV history";
+                return false;
+            }
         }
         basalt::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table) : core::qsa_attn_pools(st);
         pools.kv_fp4 = st.kv_fp4;

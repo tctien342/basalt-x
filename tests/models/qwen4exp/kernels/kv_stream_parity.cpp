@@ -847,14 +847,20 @@ bool run_prefill_staging(bool bench) {
         std::shuffle(perm.begin(), perm.end(), rng); std::shuffle(slots.begin(), slots.end(), rng);
         for (int64_t i = 0; i < kPages / 2; ++i) res_pt[(size_t) perm[(size_t) i]] = slots[(size_t) i];
         ck(cudaMemcpy(res_pt_d, res_pt.data(), (size_t) kPages * 4, cudaMemcpyHostToDevice), "res_pt");
+        int32_t* host_pt_d = dalloc<int32_t>(kPages);   // the shared pool's page of each block: `perm`
+        ck(cudaMemcpy(host_pt_d, perm.data(), (size_t) kPages * 4, cudaMemcpyHostToDevice), "host_pt");
 
         for (const int rem : {0, 1, 2, 3}) {
             const int64_t past = 4096 + rem, hist_pages = (past + s.page_size - 1) / s.page_size;
-            for (int mode = 0; mode < 3; ++mode) {   // 0: host only, 1: resident D2D, 2: resident D2D canary (^0x3C)
-                const bool with_res = mode > 0, canary = mode == 2;
+            // 0: host only, 1: resident D2D, 2: resident D2D canary (^0x3C), 3: as 1 with the host copy in a shared pool's pages
+            for (int mode = 0; mode < 4; ++mode) {
+                const bool with_res = mode > 0, canary = mode == 2, shared = mode == 3;
+                host.p.host_pages = shared ? host_pt_d : nullptr;
                 for (size_t a = 0; a < sp.size(); ++a) {
                     const size_t pb = sp[a].page_bytes, total = (size_t) kPages * pb;
-                    std::memcpy(const_cast<uint8_t*>(host_of(hp[a].ptr)), src_bytes[a].data(), total);
+                    for (int64_t p = 0; p < kPages; ++p)
+                        std::memcpy(const_cast<uint8_t*>(host_of(hp[a].ptr)) + (size_t) (shared ? perm[(size_t) p] : p) * pb,
+                                    src_bytes[a].data() + (size_t) p * pb, pb);
                     std::vector<uint8_t> rbuf((size_t) (kPages / 2) * pb), st_init(total, 0x5A);
                     for (int64_t p = 0; p < kPages; ++p)
                         if (res_pt[(size_t) p] >= 0) {
@@ -931,6 +937,7 @@ bool run_prefill_staging(bool bench) {
                 }
             }
         }
+        host.p.host_pages = nullptr;
         // 2b. Single-row selection (rows == 1) with exclusive tail columns 2048..2050.
         {
             const int64_t past = 4096, hist_pages = past / s.page_size;
