@@ -32,7 +32,7 @@ class ServiceStatus:
         with self.status_lock:
             many = [(dict(st), list(rt)) for st, rt in self.live_reqs.values()]
         if many:
-            return sum(self._rate_of(st, rt, stood=self._stood(st, calls)) for st, rt in many if not self._stands(st, calls))
+            return sum(self._rate_of(st, rt, stood=self._stood(st, calls)) for st, rt in many if not self._still(st, calls))
         with self.status_lock:
             s = dict(self.status)
             rate = list(self.rate)
@@ -43,6 +43,12 @@ class ServiceStatus:
         """Why this request stands still (Call.stands): it writes and reads nothing now. `calls`: Background.threads."""
         call = calls.get(st.get("thread"))
         return call.stands if call is not None else None
+
+    @staticmethod
+    def _still(st, calls) -> bool:
+        """Whether it writes nothing now: it stands still, or rests for the limit of the comparisons (Call.rests)."""
+        call = calls.get(st.get("thread"))
+        return call is not None and (call.stands is not None or call.rests)
 
     @staticmethod
     def _stood(st, calls) -> float:
@@ -218,7 +224,7 @@ class ServiceStatus:
                 row.update(state="decoding" if decoding else "prefill", n_ctx=st.get("n_ctx") or row["n_ctx"], background=st.get("background"), api=st.get("api"), model=st.get("model"),
                            reasoning_effort=st.get("reasoning_effort"), quality_mode=st.get("quality_mode"), expert_mode=st.get("expert_mode"), missed_q2=st.get("missed_q2"), loop=st.get("loop"), prompt_mode=st.get("prompt_mode"), experts=expert_modes.shown(st.get("expert_mode"), st.get("adaptive_k"), moving.get("experts_slot%d" % i)), left_out=expert_modes.left_out(moving.get("left_slot%d" % i)), loras=list(st.get("loras") or ()), thinking_template=st["steer"].now() if st.get("steer") else None, thinking_mode=st["ran"].row() if st.get("ran") else None, vision_route=st.get("vision_route"),
                            vision_encode_ms=st.get("vision_encode_ms"),
-                           tok_s=0.0 if self._stands(st, calls) else round(self._rate_of(st, rate, stood=self._stood(st, calls)), 1), generated=gen, max_tokens=st.get("max_tokens"),
+                           tok_s=0.0 if self._still(st, calls) else round(self._rate_of(st, rate, stood=self._stood(st, calls)), 1), generated=gen, max_tokens=st.get("max_tokens"),
                            prompt_tokens=prompt, prefill_done=done, ctx_used=prompt + gen, reused=st.get("reused"),
                            ttft_s=round(st["first_token"] - st["started"], 2) if decoding and st.get("started")
                            else None,

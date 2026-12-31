@@ -9,6 +9,8 @@ first), after HELD_S, before a sleep, an unload or a change of the adapters, for
 An answer of a comparison (`Call.share` set, serve/compare) keeps its text instead: it gives its slot up when a request needs one and goes on in another later, and it may run beside
 the owner's requests. It too is dropped after HELD_S, before a sleep and for another model. One whose speed is measured (`Call.alone`) runs only while
 nothing else does (`Background.free`): it gives its slot up for whatever comes, and what the engine says of the stretches between is added up in `wrote`.
+`Background.limit` holds all that share together to a part of the engine: the engine does it (`tell`; GEN key `aside=1`, src/program/serve/row_budget.hpp), but for the
+reading of a prompt, which it does in one go: the next one waits here, before it asks for the control lines, until the last one is paid for (`Call.rests`).
 
 Nobody goes on with such a call, so the engine keeps none of them (`_keep` 0 in Service.run): what one has read stays in its slot, for the next one
 with the same start, until a request wants the slot, and goes to no cache. The same for a call with ONCE as its id. Only the read-ahead
@@ -74,6 +76,11 @@ class Call:
         """Why it stands still, None when it does not: the owner paused it, a request goes first, or it is measured and something else runs."""
         return None if self.since is None else "hand" if self.by_hand else "busy" if self.alone else "request"
 
+    @property
+    def rests(self) -> bool:
+        """Whether the limit keeps it still for a prompt that one of those that share has read."""
+        return bool(self.share) and not self.alone and self.hub.owes()
+
     def stood_s(self) -> float:
         return self.stood + (self.hub.clock() - since if (since := self.since) is not None else 0.0)
 
@@ -114,6 +121,8 @@ class Background:
         self.places = threading.Semaphore(AT_ONCE)
         self.owners, self.ended = 0, float("-inf")
         self.uses, self.used_at = 0, float("-inf")      # what else uses the engine now; when something last did, but for the answers that are measured
+        self.limit, self.telling = None, threading.Lock()       # {"unit": "percent" | "tokens", "value"} for all that share together, while something else runs
+        self.read_s, self.read_at = 0.0, float("-inf")  # the last prompt that one of them read beside something else, in seconds, and when it was read
         self.tenant = lambda: False                     # whether something else computes on the cards (serve/train/runner.py)
 
     @contextlib.contextmanager
@@ -172,6 +181,37 @@ class Background:
         if self.tenant():
             self.used_at = self.clock()
         return not busy and self.clock() - self.used_at >= QUIET_S
+
+    def tell(self, engine) -> None:
+        """The limit, to an engine that can hold to it (INFO aside=1): after each start and wake, for it keeps none, and at a change."""
+        if (getattr(engine, "info", None) or {}).get("aside") != 1 or getattr(engine, "asleep", False) is True:
+            return
+        with self.telling:
+            limit = self.limit
+            lines = [f"SET aside-{'share' if limit['unit'] == 'percent' else 'tokens'} {limit['value']}"] if limit else ["SET aside-share 0", "SET aside-tokens 0"]
+            try:
+                for line in lines:
+                    engine.set_command(line, timeout=10.0)
+            except (EngineDied, TimeoutError, ValueError) as exc:       # late: it is on its way to the engine; ended or asleep: told at the next start
+                print(f"[server] warning: the limit of the comparisons: {exc}", flush=True)
+
+    def _beside(self) -> bool:
+        """Whether something runs that is not one of those that share."""
+        with self.lock:
+            return self.owners > 0 or any(c.share is None and c.in_slot and c.since is None for c in self.calls.values())
+
+    def _due(self) -> float:
+        """Seconds until the last prompt that was read is paid for; 0 without a limit on the engine's time."""
+        limit = self.limit
+        return max(0.0, self.read_at + self.read_s * (100 / limit["value"] - 1) - self.clock()) if limit and limit["unit"] == "percent" else 0.0
+
+    def owes(self) -> bool:
+        return self._due() > 0 and self._beside()
+
+    def read(self, ms: float) -> None:
+        """The engine's: one of those that share has read a prompt for so long. What an earlier one still owes comes on top."""
+        if (limit := self.limit) and limit["unit"] == "percent" and self._beside():
+            self.read_s, self.read_at = ms / 1000 + self._due() / (100 / limit["value"] - 1), self.clock()
 
     def _clear(self, by: Call | None = None) -> None:
         """Something comes: an answer that is measured is out of its slot before it reaches the engine."""

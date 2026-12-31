@@ -12,10 +12,13 @@ from serve.engine.lora import ALIAS_EFFORT
 from serve.train.store import Invalid
 
 KINDS, ORDERS, WAYS = ("text", "html", "svg"), ("all", "one", "measured"), ("share", "pause")
+LIMITS = {"percent": 50, "tokens": 1000}       # the most of each; of the engine's time, or written in a second
+SETTING = {"when_busy": "share", "limit": None}
 ALIASES, REPEATS, RETRIES, RETRIES_DEFAULT = (2, 6), 3, 5, 2
 PROMPT_MAX, INSTRUCTION_MAX, TITLE_MAX, FILES_MAX = 200_000, 8_000, 120, 8
 BODY_MAX = 32 << 20
-FIELDS = {"prompt", "kind", "instruction", "title", "aliases", "repeats", "order", "when_busy", "temperature", "seed", "retries", "files", "by"}
+GONE = "when_busy"               # each comparison had its own: taken from older pages, without effect
+FIELDS = {"prompt", "kind", "instruction", "title", "aliases", "repeats", "order", GONE, "temperature", "seed", "retries", "files", "by"}
 _DATA = re.compile(r"data:([^;,]*)((?:;[^,;]*)*),", re.I)
 
 
@@ -39,7 +42,7 @@ def checked(spec, served) -> dict:
     for k, most, need in (("prompt", PROMPT_MAX, True), ("instruction", INSTRUCTION_MAX, False), ("title", TITLE_MAX, False)):
         if text(k, most, need):
             wrong[k] = f"a text of at most {most:,} characters" + (", not empty" if need else "")
-    for k, choices in (("kind", KINDS), ("order", ORDERS), ("when_busy", WAYS)):
+    for k, choices in (("kind", KINDS), ("order", ORDERS)):
         if k in spec and spec[k] not in choices:
             wrong[k] = "one of " + ", ".join(choices)
     kind = spec.get("kind", "text")
@@ -73,8 +76,25 @@ def checked(spec, served) -> dict:
     prompt = spec["prompt"].strip()
     return {"prompt": prompt, "kind": kind, "instruction": spec.get("instruction", "").strip(), "title": spec.get("title", "").strip() or title_of(prompt),
             "aliases": [{"model": a["model"], "effort": a.get("effort")} for a in aliases], "repeats": spec.get("repeats", 1), "order": spec.get("order", "all"),
-            "when_busy": spec.get("when_busy", "share"), "temperature": spec.get("temperature"), "seed": spec.get("seed"),
+            "temperature": spec.get("temperature"), "seed": spec.get("seed"),
             "retries": 0 if kind == "text" else spec.get("retries", RETRIES_DEFAULT), "files": files, "by": {"who": by["who"], "chat": by.get("chat")}}
+
+
+def setting_of(change, now: dict) -> dict:
+    """`now`, the setting for all comparisons, with `change` in it. Invalid names the fields."""
+    if not isinstance(change, dict):
+        raise Invalid({"body": "an object"})
+    wrong, limit = {k: "unknown field" for k in set(change) - set(SETTING)}, change.get("limit")
+    if "when_busy" in change and change["when_busy"] not in WAYS:
+        wrong["when_busy"] = "one of " + ", ".join(WAYS)
+    if limit is not None:
+        if not isinstance(limit, dict) or set(limit) != {"unit", "value"} or not isinstance(limit["unit"], str) or limit["unit"] not in LIMITS:
+            wrong["limit"] = 'null, or {"unit": "percent" or "tokens", "value": a whole number}'
+        elif type(limit["value"]) is not int or not 1 <= limit["value"] <= LIMITS[limit["unit"]]:
+            wrong["limit"] = f"a whole number from 1 to {LIMITS[limit['unit']]}" + (" percent" if limit["unit"] == "percent" else " tokens a second")
+    if wrong:
+        raise Invalid(wrong)
+    return {**now, **change}
 
 
 def file_of(part, stored) -> tuple[str, str, bytes]:

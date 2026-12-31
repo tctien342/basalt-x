@@ -1,8 +1,11 @@
 """An answer that the owner reads later (serve/compare) beside their requests: it shares the engine or stands still, and keeps its text when a request needs its slot."""
+import subprocess
+import sys
 import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 from serve import background
 from serve.engine.process_batch import goes_on
@@ -76,6 +79,62 @@ class Rate(unittest.TestCase):
             call.waits()
             self.assertAlmostEqual(ServiceStatus._tok_s(books), 20.0, 0)
             self.assertAlmostEqual(ServiceStatus._tok_s_mean(books), 20.0, 0)
+
+
+class Limit(unittest.TestCase):
+    def test_a_read_is_paid_for_before_the_next_one(self):
+        now, svc = [100.0], types.SimpleNamespace(engine=types.SimpleNamespace(can_hold=True))
+        hub = background.Background(lambda: now[0])
+        with hub.call(threading.Event()) as answer, hub.call(threading.Event()) as own:
+            answer.share = True
+            hub.limit = {"unit": "percent", "value": 10}
+            hub.read(5000.0)
+            hub.begin(svc)
+            self.assertFalse(answer.rests)              # nothing ran beside it when it was read
+            hub.read(5000.0)
+            self.assertEqual((answer.rests, own.rests, hub._due()), (True, False, 45.0))
+            now[0] += 36
+            hub.read(1000.0)                            # what is owed comes on top
+            self.assertAlmostEqual(hub._due(), 18.0)
+            hub.limit = {"unit": "percent", "value": 50}
+            self.assertAlmostEqual(hub._due(), 2.0)     # the limit as it is now
+            for limit in (None, {"unit": "tokens", "value": 1}):
+                hub.limit = limit
+                self.assertFalse(answer.rests)
+            hub.limit = {"unit": "percent", "value": 10}
+            self.assertTrue(answer.rests)
+            answer.alone = True
+            self.assertFalse(answer.rests)
+            answer.alone = False
+            hub.end()
+            self.assertFalse(answer.rests)              # alone at the engine
+            own.in_slot = True
+            self.assertTrue(answer.rests)               # the server's own work is something else too
+            own.since = 1.0
+            self.assertFalse(answer.rests)
+            hub.begin(svc)
+            now[0] += 18.1
+            self.assertFalse(answer.rests)
+
+    def test_what_the_engine_is_told(self):
+        hub, told = background.Background(), []
+        engine = types.SimpleNamespace(info={}, set_command=lambda line, timeout: told.append(line))
+        hub.limit = {"unit": "percent", "value": 10}
+        hub.tell(engine)
+        hub.tell(types.SimpleNamespace())
+        self.assertEqual(told, [])                      # one that does not know it
+        engine.info = {"aside": 1}
+        for limit in (hub.limit, {"unit": "tokens", "value": 12}, None):
+            hub.limit = limit
+            hub.tell(engine)
+        self.assertEqual(told, ["SET aside-share 10", "SET aside-tokens 12", "SET aside-share 0", "SET aside-tokens 0"])
+        engine.asleep = True
+        hub.tell(engine)
+        self.assertEqual(len(told), 4)
+        engine.asleep = False
+        for exc in (ValueError("no"), TimeoutError("late"), background.EngineDied("gone")):
+            engine.set_command = mock.Mock(side_effect=exc)
+            hub.tell(engine)                            # the server goes on
 
 
 class Counted(unittest.TestCase):
@@ -202,6 +261,100 @@ class Shared(Held):
         self.assertFalse(self.cancels[0].is_set())  # not idle for so long
         self.svc._let_go(50)
         self.until(lambda: not self.svc.live_reqs)
+
+    def limited(self, slots=3, **kw):
+        self.begin(slots, aside=True, **kw)
+        self.hub.limit = {"unit": "percent", "value": 10}
+        self.hub.tell(self.engine)
+        self.addCleanup(self.stop_all)
+
+    def stop_all(self):
+        for cancel in self.cancels:
+            cancel.set()
+
+    def owe(self, seconds=1000.0):
+        self.hub.read_s, self.hub.read_at = seconds, self.hub.clock()
+
+    def test_only_a_comparisons_answers_are_marked(self):
+        self.limited()
+        sent, send = [], self.engine._send
+        self.engine._send = lambda line, **kw: (sent.append(line), send(line, **kw))[1]
+        self.chat("hi")
+        for share in (True, False):                     # one that stands still for requests may share later
+            self.compare(share=share).join(20)
+        self.ask().join(20)
+        self.assertEqual([" aside=1 " in x for x in sent if x.startswith("BGEN")], [False, True, True, False])
+        self.engine.proc.kill()                         # a new one knows nothing of it
+        self.engine.proc.wait()
+        real, script = subprocess.Popen, str(self.log.parent / "fake_engine.py")
+        with mock.patch.object(subprocess, "Popen", lambda cmd, **kw: real([sys.executable, script, *cmd[1:]], **kw)):
+            self.chat("hi")
+        self.assertEqual([x.split()[0] for x in self.lines() if x != "BYIELD"][-2:], ["SET", "BGEN"])       # before any request
+        self.assertEqual(self.lines().count("SET aside-share 10"), 2)
+
+    def test_an_engine_without_it_is_told_nothing(self):
+        self.begin(3)
+        sent, send = [], self.engine._send
+        self.engine._send = lambda line, **kw: (sent.append(line), send(line, **kw))[1]
+        self.hub.limit = {"unit": "percent", "value": 10}
+        self.hub.begin(self.svc)
+        self.owe()
+        self.compare().join(20)                         # and nothing waits
+        self.hub.end()
+        self.assertEqual(self.got, [LONG])
+        self.assertFalse([x for x in sent if x.startswith("SET") or "aside" in x])
+
+    def test_the_next_prompt_waits_and_no_request_behind_it(self):
+        self.limited()
+        self.hub.begin(self.svc)                        # a request that runs on
+        first = self.compare()
+        self.until(lambda: self.hub.read_s > 0)         # the engine's own time for it
+        self.assertLess(self.hub.read_s, 1.0)
+        first.join(20)
+        self.owe()
+        second = self.compare("hello again LONGREPLY")
+        time.sleep(0.4)
+        self.assertEqual((len(self.begins()), self.calls[1].in_slot, self.calls[1].rests), (1, False, True))
+        self.assertEqual([self.chat(t)["choices"][0]["message"]["content"] for t in ("hi", "and " * 300)], ["ok, done."] * 2)
+        self.assertEqual((len(self.begins()), second.is_alive()), (3, True))
+        self.assertEqual(self.svc._tok_s(), 0)
+        self.hub.limit = {"unit": "tokens", "value": 10}        # holds at once
+        self.until(lambda: self.calls[1].in_slot)
+        second.join(20)
+        self.hub.end()
+        self.assertEqual(self.got, [LONG] * 2)
+
+    def test_of_two_that_wait_one_goes(self):
+        self.limited()
+        self.hub.begin(self.svc)
+        self.owe()
+        threads = [self.compare(f"hello {i} LONGREPLY") for i in "ab"]
+        time.sleep(0.4)
+        self.assertEqual(self.begins(), [])
+        with mock.patch.object(self.hub, "read", lambda ms: self.owe()):
+            self.owe(0.0)
+            self.until(lambda: len(self.begins()) == 1)
+            time.sleep(0.5)
+            self.assertEqual((len(self.begins()), sum(c.in_slot for c in self.calls)), (1, 1))
+        self.hub.end()                                  # nothing else runs: at once
+        for t in threads:
+            t.join(20)
+        self.assertEqual((self.got, len(self.begins()), self.engine.slot_busy), ([LONG] * 2, 2, [False] * 3))
+
+    def test_a_word_comes_while_it_waits(self):
+        self.limited()
+        self.hub.begin(self.svc)
+        self.owe()
+        thread, clock = self.compare(), time.monotonic
+        time.sleep(0.3)
+        shift = types.SimpleNamespace(**{**vars(time), "monotonic": lambda: clock() + 20 * (clock() % 1 > 0.5)})
+        with mock.patch("serve.engine.process_batch.time", shift):
+            time.sleep(1.1)
+        self.assertEqual((self.begins(), thread.is_alive()), ([], True))
+        self.calls[0].drop()
+        thread.join(20)
+        self.assertEqual((self.engine.waiting, self.engine.slot_busy), (0, [False] * 3))
+        self.hub.end()
 
     def test_it_gives_its_slot_up_and_goes_on_with_the_same_text(self):
         self.begin(2)

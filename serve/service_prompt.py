@@ -1479,7 +1479,7 @@ class ServicePrompt:
             reqs = list(self.live_reqs.values()) or ([(self.status, list(self.rate))] if self.status.get("busy") else [])
             rows = []
             for st, rate in sorted(reqs, key=lambda x: x[0].get("started") or 0):
-                if not st.get("busy") or st.get("first_token") is None or self._stands(st, calls):
+                if not st.get("busy") or st.get("first_token") is None or self._still(st, calls):
                     continue
                 slot = self._slot_of(st)
                 rows.append((-1 if slot is None else slot, dict(st), list(rate)))

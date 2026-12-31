@@ -32,11 +32,12 @@ Times (`at`, `started`, `ended`) are seconds since 1970 (float), for order and h
     GET  /v1/comparisons/<id>/files/<k>                       the bytes of its file k (application/octet-stream, nosniff; the type stands in `asked.files`)
     POST /v1/comparisons/<id>/pause | /resume | /stop         {} -> the whole comparison
     POST /v1/comparisons/<id>/move                            {"to": "first"|"up"|"down"|"last"} or {"before": "<id>"} -> QUEUE
-    POST /v1/comparisons/<id>/set                             {"title"?: "…", "when_busy"?: "share"|"pause"} -> the whole comparison
+    POST /v1/comparisons/<id>/set                             {"title": "…"} -> the whole comparison
     POST /v1/comparisons/<id>/delete                          {} -> {"id": "…", "deleted": true}; stops it first; its files go too
     POST /v1/comparisons/<id>/answers/<n>/stop | /again       {} -> the whole comparison (n = the answer's `n`)
-    GET  /v1/comparisons/queue                                QUEUE = {"paused": false, "running": ROW|null, "waiting": [ROW in order]}
+    GET  /v1/comparisons/queue                                QUEUE = {"paused": false, "setting": SETTING, "running": ROW|null, "waiting": [ROW in order]}
     POST /v1/comparisons/queue/pause | /resume | /skip        {} -> QUEUE
+    GET  /v1/comparisons/setting                              SETTING; POST {"when_busy"?, "limit"?} -> SETTING: what all comparisons do while another request runs (below)
 
 A whole column: the page makes the call for each of its answers. "Run again" of a whole comparison: POST a new one made of the old one's `asked` (files: see below).
 
@@ -48,13 +49,12 @@ A whole column: the page makes the call for each of its answers. "Run again" of 
      "aliases": [{"model": "assistant"}, {"model": "coder", "effort": "high"}],   // 2..6 in the order of the columns; the same one may be there twice; effort left out = what the alias has
      "repeats": 1,                                                          // 1..3
      "order": "all",                                                        // all (at once) | one (after another)
-     "when_busy": "share",                                                  // share | pause
      "temperature": 0.7, "seed": 42,                                        // both optional; repeat r is asked with seed + r - 1
      "retries": 2,                                                          // 0..5, html and svg only (text: always 0); 0 = checked, not mended
      "files": [PART, …],                                                    // optional, at most 8
      "by": {"who": "agent", "chat": "<chat id>"}}                           // optional; default {"who": "hand", "chat": null}
 
-Only prompt and aliases are needed; the others default to text, no instruction, 1, all, share, 2 retries. An alias that is not served is a 400 with `fields.aliases`.
+Only prompt and aliases are needed; the others default to text, no instruction, 1, all, 2 retries. (`when_busy` of older pages is taken and has no effect, here and in `/set`.) An alias that is not served is a 400 with `fields.aliases`.
 In a list the field names carry the place of the faulty SPEC, from 0: `{"2.aliases": "…"}`; nothing is taken in then.
 At most 100 may wait; more is a 409. A new one is `queued` at the end with its `place`; when nothing runs it starts at once.
 
@@ -78,7 +78,6 @@ In `asked.files` stands `[{"name": "shop.png", "type": "image/png", "size": 4821
      "place": null,                 // 1, 2, … while queued, else null
      "at": 1767150000.1, "started": 1767150001.0, "ended": null,
      "by": {"who": "hand", "chat": null},
-     "when_busy": "share",
      "seq": 57,                     // number of the last change that is in here
      "base": "qwen38-flash-next", "pack": "….gguf",      // the served model when it was added
      "asked": {…the SPEC with every default filled in, without "by"; "files" as above…},
@@ -148,9 +147,22 @@ The form of a patch, any number of these:
     what takes their place
     >>>>>>> REPLACE
 
+### SETTING
+
+    {"when_busy": "share",          // share (default) | pause: what comparisons do while another request runs
+     "limit": null,                 // null (default) | {"unit": "percent", "value": 1..50} | {"unit": "tokens", "value": 1..1000}, whole numbers
+     "can_limit": true,             // whether the engine can hold to a limit (INFO aside=1)
+     "why_not": null}               // a sentence for people when it cannot
+
+One for all, at once for running, waiting and future comparisons, kept in the store (fact `setting`). "Measure speed" (`order` "measured") is not touched by it.
+The limit is for all answers together and counts with "share" only, while something else runs: a part of the engine's time, the reading of their prompts whole, or so many tokens written a second.
+The engine holds the windows to it (GEN key `aside=1`; `Background.tell` sends `SET aside-share` or `SET aside-tokens` after each start and wake and at a change; `src/program/serve/row_budget.hpp`).
+A prompt it reads in one go, so for "percent" the next one waits in the server, without a slot and without the control lines, until the last one is paid for: its time x (100 / percent - 1). No request waits behind it.
+Until then the answers have `why` "limit" with their state as it is, and the comparison too when all of them do. A wrong value is a 400 with `error.fields`; a limit that the engine cannot hold a 409 with `why_not`.
+
 ### ROW
 
-    {"id", "title", "kind", "state", "why", "place", "at", "started", "ended", "by", "when_busy", "base", "repeats", "retries", "temperature": null,      // null: each alias kept its own
+    {"id", "title", "kind", "state", "why", "place", "at", "started", "ended", "by", "base", "repeats", "retries", "temperature": null,      // null: each alias kept its own
      "files": 1,                   // how many
      "prompt": "the first 300 characters",
      "columns": [{"model", "effort", "display", "avatar"}],
@@ -168,7 +180,7 @@ The form of a patch, any number of these:
 **Every connection starts with one `snapshot`; put it in the place of what you have.** After it come changes only, `seq` always rising (with gaps: small changes are put together, at most about 20 a second). A page that comes back simply connects again: nothing is missed or doubled. No `Last-Event-ID` is needed.
 
     event: snapshot     data: {"seq": 57, "comparison": {…whole, with texts…}}
-    event: comparison   data: {"seq": 60, "comparison": {…as whole, without "answers"…}}       state, why, place, title, when_busy, ended
+    event: comparison   data: {"seq": 60, "comparison": {…as whole, without "answers"…}}       state, why, place, title, ended
     event: answer       data: {"seq": 61, "answer": {…as above WITHOUT "thinking", "text" and "patch"…}, "cleared": false}
     event: text         data: {"seq": 62, "n": 0, "thinking": "more", "text": "more", "patch": "more"}   to be added at the end; each may be ""
     event: gone         data: {"seq": 63}                                                        it was deleted; the stream ends

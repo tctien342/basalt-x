@@ -274,7 +274,7 @@ class EngineBatch:
                 epoch = snap
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
-            return keys + (f" gprompt={n}" if out and " grammar=" in keys and " gprompt=" not in keys else "")
+            return keys + (" aside=1" if limited else "") + (f" gprompt={n}" if out and " grammar=" in keys and " gprompt=" not in keys else "")
 
         def can_yield() -> bool:
             return not embeddings or self.info.get("prefill_yield_media") == 1
@@ -344,6 +344,7 @@ class EngineBatch:
                     and not getattr(self, "starting", False))
 
         returns = background is not None and background.share is not None      # it gives its slot up with its text kept, and comes back
+        limited = returns and not background.alone and self.info.get("aside") == 1       # the engine holds it to the limit of all that share (Background.limit)
 
         def hold_again():           # newer requests may have pushed the held prompt out while this one waited
             nonlocal handle
@@ -537,8 +538,10 @@ class EngineBatch:
                         extra = list(out)                   # continues in a batch slot
                 ticket = None
                 yielded_read = None
+                quiet = time.monotonic()
                 try:
                     while True:
+                        fresh, aside_yet = slot is None, False
                         if slot is None:
                             # prefer the slot holding this prompt's start, else the longest unused
                             refresh = False
@@ -554,9 +557,9 @@ class EngineBatch:
                                         refresh = True
                                         self.slot_cv.notify_all()
                                         break
-                                    if returns and (background.waits() or background.hub.lately()
+                                    if returns and (background.waits() or limited and background.rests or background.hub.lately()
                                                     and sum(not self.slot_busy[b] for b in self.slots_for(None)) < 2):
-                                        # a request waits, or the next one of an agent is about to come for the only free slot
+                                        # a request waits, or the next one of an agent is about to come for the only free slot, or the limit lets it read no prompt yet
                                         if ticket is not None:
                                             seats.leave(ticket)
                                             ticket = None
@@ -569,6 +572,9 @@ class EngineBatch:
                                         self.slot_cv.wait(timeout=0.25)
                                         if background.cancel.is_set():
                                             return
+                                        if time.monotonic() - quiet >= 10.0:
+                                            aside_yet = True
+                                            break
                                         continue
                                     if any(not self.slot_busy[b] and self.slot_held[b] > 0
                                            and (b >= len(epoch) or epoch[b] != self.slot_epoch[b])
@@ -608,6 +614,10 @@ class EngineBatch:
                                         holding = False
                                         self.slot_cv.notify_all()
                                     self.slot_cv.wait(timeout=0.25 if seats.room else 10.0)
+                            if aside_yet:                       # a word for whoever reads along
+                                quiet = time.monotonic()
+                                yield None
+                                continue
                             if refresh:
                                 if holding and (held["gen"] != self.gen or getattr(self, "starting", False)):
                                     self._release_control()
@@ -690,8 +700,11 @@ class EngineBatch:
                             ask_ends = self.slot_ends
                             # BDONE or head cancellation may have changed priority while we took control.
                             idle = not any(b != slot and busy for b, busy in enumerate(self.slot_busy))
-                            if not seats.room_may_ask(place, ask_ends, idle):
+                            # Or another of those that share has read its prompt meanwhile, which is to be paid for first.
+                            if not seats.room_may_ask(place, ask_ends, idle) or limited and fresh and background.rests:
                                 self.slot_busy[slot] = False
+                                if returns:
+                                    background.in_slot = background.leaving = False
                                 slot, slot_gen = None, None
                                 self.slot_cv.notify_all()
                                 continue
@@ -745,6 +758,7 @@ class EngineBatch:
                             if not stopped and (background.cancel.is_set() or now - waits_since >= self.YIELD_WAIT_S):
                                 stopped = True
                                 self._send("STOP")
+                        read_before = self.read_ms
                         if background is not None:
                             background.turn = ask_yield
                         for x in self._control(cancel, token, idle=look, prompt_len=size()):
@@ -757,6 +771,8 @@ class EngineBatch:
                             if x is None:
                                 look()
                                 yield None
+                        if limited:
+                            background.hub.read(self.read_ms - read_before)
                         if stopped and self._yielded is None and not cancel.is_set() and self._ctl_result and self._ctl_result[0] == "badm" and not self._ctl_result[1] \
                                 and len(out) == admit0 and (getattr(self, "_last_done", None) or "").split()[5:6] == ["cancel"]:
                             # stopped for the owner: the slot is free, and the prompt is asked for again after it

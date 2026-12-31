@@ -76,6 +76,8 @@ class Center:
         self.seq = int(time.time())                     # rises over a restart too
         self.known = weakref.WeakValueDictionary()
         self.paused, self.closing, self.running, self.thread = store.fact("paused") == "1", False, None, None
+        self.setting = {**specs.SETTING, **json.loads(store.fact("setting") or "{}")}
+        self._limit()
         with self.cv:
             self.queue = [self._live(ident) for ident in store.waiting()]
             for live in self.queue:
@@ -89,6 +91,7 @@ class Center:
                     store.save(live.head)
 
     def start(self) -> None:
+        self._tell()
         self.thread = threading.Thread(target=self._work, daemon=True, name="comparisons")
         self.thread.start()
 
@@ -179,6 +182,8 @@ class Center:
             return "paused", call.stands
         if live.held == a["n"] and a["state"] == "waiting" and not self.paused:
             return "waiting", "busy"
+        if call is not None and a["state"] in ("reading", "writing") and call.rests:
+            return a["state"], "limit"
         return a["state"], a["why"]
 
     def _whole_state(self, live: Live) -> tuple[str, str | None, int | None]:
@@ -192,6 +197,8 @@ class Center:
                 return "running", "engine", None
             if live.held is not None or shown and all(s == ("paused", "busy") for s in shown):
                 return "running", "busy", None
+            if shown and all(why == "limit" for _, why in shown):
+                return "running", "limit", None
             return ("paused", "request", None) if shown and all(s == ("paused", "request") for s in shown) else ("running", None, None)
         if state == "queued":
             line = [x for x in self.queue if x is not self.running]
@@ -218,7 +225,7 @@ class Center:
 
     def _whole(self, live: Live, answers: bool = True) -> dict:
         state, why, place = self._whole_state(live)
-        out = {**live.head, "columns": [{**c, "speed": self._speeds(live.head, live.answers, i)} for i, c in enumerate(live.head["columns"])],
+        out = {**{k: v for k, v in live.head.items() if k != specs.GONE}, "columns": [{**c, "speed": self._speeds(live.head, live.answers, i)} for i, c in enumerate(live.head["columns"])],
                "state": state, "why": why, "place": place, "seq": max(live.at, *live.seqs)}
         return {**out, "answers": [self._answer(live, a, True) for a in live.answers]} if answers else out
 
@@ -230,7 +237,7 @@ class Center:
         """`answers` as they are shown."""
         asked, over = head["asked"], [a for a in answers if a["check"] is not None and a["state"] in ("done", "failed")]
         counts = {"all": len(answers), **{s: sum(a["state"] == s for a in answers) for s in ("waiting", "reading", "writing", "checking", "paused", "done", "stopped", "failed")}}
-        return {**{k: head[k] for k in ("id", "title", "kind", "at", "started", "ended", "by", "when_busy", "base")}, "order": asked["order"], "state": shown[0], "why": shown[1], "place": shown[2],
+        return {**{k: head[k] for k in ("id", "title", "kind", "at", "started", "ended", "by", "base")}, "order": asked["order"], "state": shown[0], "why": shown[1], "place": shown[2],
                 "repeats": asked["repeats"], "retries": asked["retries"], "temperature": asked["temperature"], "files": len(asked["files"]), "prompt": asked["prompt"][:300],
                 "columns": [{"model": c["model"], "effort": c["effort"], "display": c["was"].get("display", ""), "avatar": c["was"].get("avatar", ""),
                              "speed": self._speeds(head, answers, i)} for i, c in enumerate(head["columns"])], "counts": counts,
@@ -254,7 +261,7 @@ class Center:
 
     def line(self) -> dict:
         with self.cv:
-            return {"paused": self.paused, "running": self._live_row(self.running) if self.running else None, "waiting": [self._live_row(x) for x in self.queue if x is not self.running]}
+            return {"paused": self.paused, "setting": self.shown_setting(), "running": self._live_row(self.running) if self.running else None, "waiting": [self._live_row(x) for x in self.queue if x is not self.running]}
 
     # -- adding --
     def _served(self, name: str) -> str | None:
@@ -288,7 +295,7 @@ class Center:
         for spec, parts in zip(good, files):
             ident, title, by = secrets.token_hex(6), spec.pop("title"), spec.pop("by")
             spec["files"] = [{"name": name, "type": media, "size": len(data), "file": k} for k, (name, media, data) in enumerate(parts)]
-            head = {"id": ident, "title": title, "kind": spec["kind"], "state": "queued", "at": self.clock(), "started": None, "ended": None, "by": by, "when_busy": spec["when_busy"],
+            head = {"id": ident, "title": title, "kind": spec["kind"], "state": "queued", "at": self.clock(), "started": None, "ended": None, "by": by,
                     "base": self.svc.model, "pack": self._pack(), "measured_on": None, "asked": {**spec, "title": title}, "columns": [{**c, "was": self._was(c["model"])} for c in spec["aliases"]]}
             seed, answers = spec["seed"], []
             every = [(column, repeat) for repeat in range(1, spec["repeats"] + 1) for column in range(len(spec["aliases"]))]
@@ -403,25 +410,52 @@ class Center:
             self._order()
 
     def set(self, ident: str, change: dict) -> None:
-        wrong = {k: "unknown field" for k in set(change) - {"title", "when_busy"}}
+        wrong = {k: "unknown field" for k in set(change) - {"title", specs.GONE}}
         title = change.get("title")
         if "title" in change and (not isinstance(title, str) or not title.strip() or len(title) > specs.TITLE_MAX):
             wrong["title"] = f"a text of at most {specs.TITLE_MAX} characters, not empty"
-        if "when_busy" in change and change["when_busy"] not in specs.WAYS:
-            wrong["when_busy"] = "one of " + ", ".join(specs.WAYS)
         if wrong:
             raise Invalid(wrong)
         with self.cv:
             live = self._live(ident)
             if title is not None:
                 live.head["title"] = title.strip()
-            if "when_busy" in change:
-                live.head["when_busy"] = change["when_busy"]
-                for run in live.runs.values():
-                    if run.call is not None and not run.call.alone:
-                        run.call.share = change["when_busy"] == "share"
-                        run.call.look()
             self._save(live)
+
+    # -- the setting for all --
+    def _limit(self) -> None:
+        self.svc.background.limit = self.setting["limit"] if self.setting["when_busy"] == "share" else None
+
+    def _tell(self) -> None:
+        for svc in getattr(self.router, "engines", None) or [self.svc]:
+            self.svc.background.tell(svc.engine)
+
+    def _why_not(self) -> str | None:
+        """Why the engine cannot hold comparisons to a limit; None when it can."""
+        info = getattr(self.svc.engine, "info", None) or {}
+        return None if info.get("aside") == 1 else "This engine cannot hold comparisons to a limit" if info else "The engine has not started yet"
+
+    def shown_setting(self) -> dict:
+        why = self._why_not()
+        return {**self.setting, "can_limit": why is None, "why_not": why}
+
+    def set_all(self, change: dict) -> dict:
+        """What comparisons do while another request runs: at once, for those under way too."""
+        with self.cv:
+            now = specs.setting_of(change, self.setting)
+            if change.get("limit") is not None and (why := self._why_not()):
+                raise Conflict(why)
+            self.setting = now
+            self.store.set_fact("setting", json.dumps(now))
+            self._limit()
+            for run in self.running.runs.values() if self.running is not None else ():
+                if run.call is not None and not run.call.alone:
+                    run.call.share = now["when_busy"] == "share"
+                    run.call.look()
+            self._look()
+            self.cv.notify_all()
+        self._tell()            # it may wait for the engine
+        return self.shown_setting()
 
     def stop(self, ident: str, n: int | None = None) -> None:
         """One answer, or all that are not over."""
@@ -641,7 +675,7 @@ class Center:
                 if not wanted():
                     return True
                 measured = live.head["asked"]["order"] == "measured"
-                run.call, call.share, call.alone, call.by_hand = call, live.head["when_busy"] == "share" and not measured, measured, self.paused
+                run.call, call.share, call.alone, call.by_hand = call, self.setting["when_busy"] == "share" and not measured, measured, self.paused
                 if measured and a["try"] == 1:
                     on, before = self._measured_on(), live.head["measured_on"]
                     live.head["measured_on"] = {**on, "mixed": before is not None and (before["mixed"] or any(before[k] != on[k] for k in on))}

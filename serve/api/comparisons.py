@@ -6,6 +6,7 @@ sends otherwise. The whole contract: serve/compare/README.md.
     GET  /v1/comparisons/<id>[/events | /files/<k>]        one whole; its live events; the bytes of a file
     POST /v1/comparisons/<id>/pause | resume | stop | move | set | delete, /v1/comparisons/<id>/answers/<n>/stop | again
     GET  /v1/comparisons/queue, POST /v1/comparisons/queue/pause | resume | skip
+    GET  /v1/comparisons/setting, POST the same            what all comparisons do while another request runs
 
 400 with `error.fields` for bad input, 404 for what is not there, 409 for what cannot be done now."""
 from __future__ import annotations
@@ -17,6 +18,7 @@ from serve.compare.spec import BODY_MAX
 from serve.train.store import Invalid
 
 PREFIX = "/v1/comparisons"
+SETTING = PREFIX + "/setting"
 OWN_WHAT = "comparisons can be read and changed"
 OFF = "this server keeps no comparisons"
 IDS_MAX, LIST_MAX = 100, 100
@@ -59,6 +61,8 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
             return 200, center.rows(ids) if "ids" in query else center.rows(None, number("before", None, None), asked("q").strip()[:200], number("limit", 30, LIST_MAX))
         if path == PREFIX + "/queue":
             return 200, center.line()
+        if path == SETTING:
+            return 200, center.shown_setting()
         m = ONE.fullmatch(path)
         if not m or m[2] or m[3]:
             return _error(404, "not found")
@@ -76,6 +80,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             if set(req) != {"comparisons"} or not isinstance(many, list) or not many:
                 raise Invalid({"comparisons": "a list with at least one, and nothing beside it"})
             return 200, {"comparisons": center.rows(center.add(many, False))["comparisons"]}
+        if path == SETTING:
+            return 200, center.set_all(req)
         if path in (PREFIX + "/queue/pause", PREFIX + "/queue/resume"):
             center.pause(path.endswith("pause"))
             return 200, center.line()
