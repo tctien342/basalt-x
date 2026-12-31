@@ -4,7 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 
 import { comparisonsServer } from "../../../../dev/comparisons-server"
-import { aliasesOf, piece, shortened, testOf } from "../comparing"
+import { aliasesOf, shortened, span, testOf, testsOf } from "../comparing"
 import { comparedIds, Comparisons } from "../comparisons"
 import { partOf, type Attachment } from "../attach"
 import { HELD_BACK } from "../screen"
@@ -57,7 +57,7 @@ test("the whole message, an earlier one, and the user's words typed anew by the 
   expect(testOf({ from: "own", text: 'Giải thích "vì sao trời xanh" cho một em bé 8 tuổi.' }, said)).toEqual({ prompt: "Giải thích  “vì sao trời xanh”\n\n\tcho một em bé 8 tuổi.", files: [], source: "part of your message", out: [] })
   // accents written as marks of their own stay as they are
   const apart = TEST.normalize("NFD")
-  expect(piece(apart, "Giải thích", "8 tuổi.")).toBe(apart.slice(0, apart.indexOf("tuổi.".normalize("NFD")) + "tuổi.".normalize("NFD").length))
+  expect(span(apart, "Giải thích", "8 tuổi.")).toEqual({ from: 0, to: apart.indexOf("tuổi.".normalize("NFD")) + "tuổi.".normalize("NFD").length })
 })
 
 test("words that stand nowhere or twice are not guessed", () => {
@@ -78,6 +78,47 @@ test("ten at once: one request, in their order; one that is not found keeps all 
   expect(posts.map((p) => p.body.comparisons.map((c: Obj) => c.prompt))).toEqual([lines])
   expect(got.added.map((x: Obj) => [x.title, x.state, x.place])).toEqual(lines.map((_, i) => [`Number ${i + 1}`, i ? "queued" : "running", i || null]))
   expect(cards[0].code!.length).toBe(10)
+})
+
+const TASKS = ["A landing page for a tea shop", "A pomodoro timer with a ring", "A solar system on a canvas", "A dashboard for five bakeries", "A page for a small museum", "A form that books a table", "A memory game with 16 cards", "A clock that shows three cities", "A page that explains tides", "A gallery for ten photos"]
+const asTests = (starts: string[]) => starts.map((x) => ({ from: "message", starts: x }))
+const cut = (tests: Obj[], text: string) => { const got = testsOf(tests, [user(text)]); return Array.isArray(got) ? got.map((t) => t.prompt) : got.error }
+
+test("ten numbered lines with first words alone: each ends before the next, in any order of the call", async () => {
+  const text = `add these ten for assistant and coder\n${TASKS.map((t, i) => `${i + 1}. ${t}`).join("\n")}\n`, whole = TASKS.map((t, i) => (i === 9 ? `${t}\n` : t))
+  expect(cut(asTests(TASKS.map((t) => t.slice(0, 14))), text)).toEqual(whole)
+  const mixed = [3, 9, 0, 7, 1, 5, 2, 8, 6, 4]
+  expect(cut(asTests(mixed.map((i) => TASKS[i].slice(0, 14))), text)).toEqual(mixed.map((i) => whole[i]))
+  // the number copied with the words stays with its own test alone
+  expect(cut(asTests(TASKS.map((t, i) => `${i + 1}. ${t.slice(0, 14)}`)), text)).toEqual(whole.map((t, i) => `${i + 1}. ${t}`))
+  said = [user(text)]
+  await call("add_comparisons", { tests: TASKS.map((t) => ({ title: t, from: "message", starts: t })), aliases: two })
+  expect([posts[0].body.comparisons.map((c: Obj) => c.prompt), cards[0].code!.map((c) => c.text)]).toEqual([whole, whole])
+  const file10 = file("ten.txt", "text/plain", text)
+  expect((testsOf(TASKS.map((t) => ({ from: "file", file: "ten.txt", starts: t })), [user("these", [file10])]) as { prompt: string }[]).map((t) => t.prompt)).toEqual(whole)
+})
+
+test("marks before the next test go, the steps of a test stay", () => {
+  const a = "Write a recipe:\n1. list what is needed\n2. say how long it takes\n\nKeep it under 100 words.", b = "Explain it in steps:\n1. to a child\n2. to a cook"
+  for (const mark of ["2) ", "- ", "• ", "Bài 2: ", "Bài 2:\n", "**Test 2:** ", "### Test 2\n\n", "\n"]) expect(cut(asTests(["Write a recipe", "Explain it in"]), `${a}\n\n${mark}${b}`)).toEqual([a, b])
+  expect(cut(asTests(["Write a recipe", "Explain it in"]), `Bài 1: ${a}\nBài 2: ${b}`)).toEqual([a, b])
+  // words in the line before the next test are the test's own
+  expect(cut(asTests(["Name", "Name two"]), "Name one: 5. Name two.")).toContain("2 times")
+  expect(cut(asTests(["Count to", "Say why"]), "Count to 5. Say why.")).toEqual(["Count to 5.", "Say why."])
+  // a number alone in the last line belongs to the test above
+  expect(cut(asTests(["Which is odd", "Say why"]), "Which is odd?\n4.\n7.\nSay why.")).toEqual(["Which is odd?\n4.\n7.", "Say why."])
+})
+
+test("ends by hand hold, one test alone goes to the end, and two that overlap are refused by name", async () => {
+  const text = "One riddle. Not this. Two riddles. Three riddles."
+  expect(cut([{ from: "message", starts: "One", ends: "One riddle." }, { from: "message", starts: "Two" }], text)).toEqual(["One riddle.", "Two riddles. Three riddles."])
+  expect(cut(asTests(["Two"]), text)).toEqual(["Two riddles. Three riddles."])
+  said = [user(text)]
+  const got = await call("add_comparisons", { tests: [{ title: "B", from: "message", starts: "Two riddles" }, { title: "A", from: "message", starts: "One", ends: "Three" }], aliases: two })
+  expect(got.error).toStartWith('Tests 2 ("A") and 1 ("B") overlap in your message.')
+  expect(got.error).toEndWith("Nothing was added.")
+  expect(cut([{ from: "message" }, { from: "message" }], text)).toContain("overlap")
+  expect([posts.length, cards.length]).toEqual([0, 0])
 })
 
 test("a text file is the test; a picture goes along; what does not go is said", async () => {
@@ -167,8 +208,8 @@ test("an answer that could not be fully checked is called neither sound nor faul
 })
 
 test("pause, stop and delete: a card each, and Auto never deletes alone", async () => {
-  said = [user("a riddle")]
-  const ids = (await call("add_comparisons", { tests: [{ title: "One", from: "message" }, { title: "Two", from: "message" }], aliases: two })).added.map((x: Obj) => x.id)
+  said = [user("a riddle and a poem")]
+  const ids = (await call("add_comparisons", { tests: [{ title: "One", from: "message" }, { title: "Two", from: "message", starts: "a poem" }], aliases: two })).added.map((x: Obj) => x.id)
   await call("control_comparison", { action: "pause" })
   await call("control_comparison", { action: "resume", id: ids[0] })
   await call("control_comparison", { action: "stop", id: ids[1] })
@@ -215,8 +256,8 @@ test("an answer that gives orders does not reach the model in Auto, and every la
 })
 
 test("in the chat: each with its aliases, place and progress, and a link", async () => {
-  said = [user("a riddle")]
-  const got = await call("add_comparisons", { tests: [{ title: "First", from: "message" }, { title: "Second", from: "message" }], aliases: two, repeats: 2 })
+  said = [user("a riddle and a poem")]
+  const got = await call("add_comparisons", { tests: [{ title: "First", from: "message" }, { title: "Second", from: "message", starts: "a poem" }], aliases: two, repeats: 2 })
   server.step()
   render(<MemoryRouter><Comparisons ids={comparedIds(got)} /></MemoryRouter>)
   await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
