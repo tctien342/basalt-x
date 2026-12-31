@@ -2,7 +2,7 @@
 import type { Model } from "@/features/chat/store"
 import type { Line } from "@/features/script/domain"
 import type { Kind } from "./kinds"
-import type { By, Check, RunState, WhenBusy, Why } from "./wire"
+import type { By, Check, Order, RunState, WhenBusy, Why } from "./wire"
 
 export { NOTES, type Kind } from "./kinds"
 export const KINDS: { value: Kind; label: string }[] = [{ value: "text", label: "Text" }, { value: "html", label: "HTML" }, { value: "svg", label: "SVG" }]
@@ -16,20 +16,29 @@ export const TIMES = [1, 2, 3]
 export type State = "waits" | "reads" | "thinks" | "writes" | "checks" | "paused" | "done" | "stopped" | "failed"
 export const isOver = (s: State): boolean => s === "done" || s === "stopped" || s === "failed"
 
-/** Tokens, counted by the engine; what is not known is left out. Time and speed are not here on purpose: they tell of the server and the moment, not of the alias. */
+/** Tokens, counted by the engine; what is not known is left out. Time and speed are not here on purpose: they tell of the server and the moment, not of the alias. Only a comparison that measures has a speed, see `Speed`. */
 export interface Figures { /** All it put out. */ tokens?: number; thought?: number; answer?: number; prompt?: number }
 /** What an alias spent on an answer: `tokens` over all its tries, `thought` and `answer` of the first one, `more` for the retries. */
 export interface Spent extends Figures { more?: number }
+/** How fast the first try of an answer was written while nothing else ran. */
+export interface Speed { /** Tokens a second, by the engine's own time; null: there is no clean number, `why` says it. */ rate: number | null; why: string | null; /** How often it gave way to something else. */ interrupted: number; /** Seconds from asking to its first token. */ first: number | null; /** Of the prompt: read, and still had by the engine. */ read: number | null; reused: number | null }
+/** Of all answers of an alias that have one. */
+export interface Speeds { median: number | null; low: number | null; high: number | null; of: number }
+/** What the speed was measured on. `mixed`: it changed in between, these are the last ones. */
+export interface Measured { cards: string[]; pack: string; release: string; mixed: boolean }
+export const rateSaid = (rate: number): string => `${rate.toFixed(1)} t/s`
+export const measuredOn = (m: Measured): string => [m.cards.join(" + "), m.pack, m.release && `release ${m.release}`].filter(Boolean).join(", ")
+export const interruptedSaid = (n: number): string => (n ? `Interrupted ${n === 1 ? "once" : n === 2 ? "twice" : `${n} times`}` : "")
 /** One try at an answer; `check` null: a text, or not checked yet. */
 export interface Try extends Mended { text: string; thinking: string; figures: Figures; check: Check | null }
 /** How a retry was made. `by` null: the first try, or a text; "file": it was written again in full. */
 export interface Mended { by: "patch" | "file" | null; /** What the alias wrote as changes. Never a page: `text` is the whole file they led to. */ patch: string; /** How many places they changed, once they are in the file. */ places: number | null }
-export interface Side extends Mended { /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one, which were faulty. */ earlier: Try[]; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still. */ held?: "hand" | "request"; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
+export interface Side extends Mended { /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one, which were faulty. */ earlier: Try[]; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still; `busy`: one that is measured waits until nothing else runs, before it begins or in its middle. */ held?: "hand" | "request" | "busy"; speed: Speed | null; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
 /** A file that goes with the prompt, by its number. */
 export interface Kept { name: string; type: string; size: number; file: number }
 export interface Run {
   id: string; title: string; state: RunState; why: Why; /** In the queue; null when it does not wait. */ place: number | null; by: By; /** Seconds. */ at: number; kind: Kind; prompt: string; /** What went behind the prompt. */ note: string; files: Kept[]
-  /** How often each alias was asked. */ times: number; oneByOne: boolean; temperature: number | null; seed: number | null; whenBusy: WhenBusy; /** How often a faulty page or drawing goes back to its alias. */ retries: number; /** The model that was served, for the signature of its picture. */ model?: string
+  /** How often each alias was asked. */ times: number; way: Order; /** With `way` "measured": of each alias, in the order of `columns`. */ speeds: (Speeds | null)[]; measured: Measured | null; temperature: number | null; seed: number | null; whenBusy: WhenBusy; /** How often a faulty page or drawing goes back to its alias. */ retries: number; /** The model that was served, for the signature of its picture. */ model?: string
   /** The aliases as they were asked, with the avatar they had. */ columns: (Pick & { avatar?: string })[]
   /** Round after round: the first answer of every alias, then the second ones. */ sides: Side[]
   /** The columns from left to right, by the place of their alias in a round. */ order: number[]; hidden: boolean

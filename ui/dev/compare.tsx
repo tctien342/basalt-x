@@ -3,7 +3,7 @@
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `n=4`: so many aliases are chosen; `kind=text|html|svg`; `times=3`; `speed=3`: so many times faster; `go`: one is started at once;
  * `places=2`: the engine has so many places, the others wait; `fail`: the second alias ends with an error; `cut`: the first one ends at its token limit; `endless`: the second page has a script that never ends;
  * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `anew`: the first answer was asked again;
- * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `away`: the server is lost after a moment, for some seconds.
+ * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `measured`: the speed is measured, `norate`: one answer has none; `away`: the server is lost after a moment, for some seconds.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -18,14 +18,14 @@ document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 const NAMES = [["flash-base", "The model as it is."], ["flash-coder", "For work on code: short answers, low temperature."], ["flash-writer", "Vietnamese prose with an adapter of its own."], ["flash-uncen", "Answers without refusing."], ["flash-agent", "For agents with many tools."], ["flash-teacher", "Explains step by step."]]
 const kind = query.get("kind"), n = Number(query.get("n") ?? 0)
-if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, whenBusy: query.get("busy") ?? "share", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
+if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, whenBusy: query.get("busy") ?? "share", way: query.has("measured") ? "measured" : "all", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 const rest = (ms: number) => new Promise((r) => setTimeout(r, ms / speed))
 const server = comparisons({ models: NAMES.map(([id]) => id), slots: places, play: (id, n, go) => void play(id, n, go) })
 
 /** One answer: it reads, thinks and writes; it stands still while the server holds it. */
 async function play(id: string, n: number, go: number) {
-  const w = server.get(id)!, column = n % w.columns.length, hand = Math.max(0, NAMES.findIndex(([m]) => m === w.columns[column].model)), what = w.asked.kind, { thinking, text } = made(what, hand), pace = [58, 71, 84, 50, 66, 78][hand], alive = () => server.writes(id, n, go)
+  const w = server.get(id)!, { column, repeat } = w.answers[n], round = repeat - 1, hand = Math.max(0, NAMES.findIndex(([m]) => m === w.columns[column].model)), what = w.asked.kind, { thinking, text } = made(what, hand), pace = [58, 71, 84, 50, 66, 78][hand], alive = () => server.writes(id, n, go)
   const wait = async (ms: number) => { await rest(ms); while (server.still(id, n)) await new Promise((r) => setTimeout(r, 60)) }
   await wait(500 + hand * 90)
   // some four characters a token; several tokens go into one step, as timers are not finer
@@ -43,8 +43,7 @@ async function play(id: string, n: number, go: number) {
   }
   const said = mends ? "" : query.has("faulty") && column === 1 && what !== "text" ? spoilt(now) : query.has("endless") && column === 1 ? text.replace("<script>", "<script>while (true) {}\n") : text
   for (let i = 0; i < said.length && alive(); i += step) { server.say(id, n, said.slice(i, i + step)); await wait((step / 4 / pace) * 1000 * (what === "html" ? 0.35 : 1)) }
-  const round = Math.floor(n / w.columns.length)
-  if (alive() && !mends) server.end(id, n, { thinking: Math.round((thinking.length / 4) * (1 + round * 0.7)), answer: Math.round(said.length / 3.6) + round * 41, finish: query.has("cut") && column === 0 ? "length" : "stop" })
+  if (alive() && !mends) server.end(id, n, { thinking: Math.round((thinking.length / 4) * (1 + round * 0.7)), answer: Math.round(said.length / 3.6) + round * 41, finish: query.has("cut") && column === 0 ? "length" : "stop", rate: query.has("norate") && column === 1 && round === 1 ? null : Math.round((pace * 0.7 - (round ? 0 : 1.9) + round * 0.4) * 10) / 10, why: query.has("norate") && column === 1 && round === 1 ? "The engine gave no time for it" : null, first: 1.4 + hand * 0.3 })
   if (what === "text") return
   await rest(900)
   const tried = w.answers[n].try, bad = query.has("faulty") && ((column === 1 && tried < 3 - round) || (column === 2 && round < 2))
@@ -74,11 +73,12 @@ const { EXAMPLES, NOTES } = await import("../src/features/compare/domain")
 const TITLES = ["A coffee shop's page", "Vì sao trời xanh?", "A pelican riding a bicycle", "Pomodoro timer", "Email báo dự án trễ", "Lantern street in Hội An", "Find the bug", "Bảng điều khiển trà sữa"]
 for (let i = Number(query.get("old") ?? 0); i > 0; i--) {
   const kinds = ["html", "text", "svg", "html", "text", "svg", "text", "html"] as const, k = (i * 5) % 8, what = kinds[k], size = 2 + (i % 5)
-  server.old({ prompt: EXAMPLES[what][i % 4].prompt, title: `${TITLES[k]}${i > 8 ? ` ${i}` : ""}`, kind: what, instruction: NOTES[what], repeats: 1 + (i % 3), temperature: i % 4 === 1 ? 0 : null, aliases: Array.from({ length: size }, (_, c) => ({ model: NAMES[(c + i) % 6][0] })), by: i % 4 === 2 ? { who: "agent", chat: "tea" } : undefined }, (w) => {
+  server.old({ prompt: EXAMPLES[what][i % 4].prompt, title: `${TITLES[k]}${i > 8 ? ` ${i}` : ""}`, kind: what, instruction: NOTES[what], repeats: 1 + (i % 3), temperature: i % 4 === 1 ? 0 : null, order: i % 4 === 3 ? "measured" : "all", aliases: Array.from({ length: size }, (_, c) => ({ model: NAMES[(c + i) % 6][0] })), by: i % 4 === 2 ? { who: "agent", chat: "tea" } : undefined }, (w) => {
     w.at = Date.now() / 1000 - i * 5400; w.started = w.at + 60; w.ended = w.at + 900
     for (const a of w.answers) { const m = made(what, a.column); Object.assign(a, { state: "done", finish: "stop", ...m, figures: { prompt_tokens: 900, tokens: 700 + a.n * 90, thinking_tokens: 200 + a.n * 30, answer_tokens: 500 + a.n * 60 }, ...(what === "text" ? {} : { check: { sound: true, browser: true, errors: [], notes: [] } }) }) }
     if (what !== "text" && i % 3 === 0) w.answers[0].try = 3
     if (i % 5 === 3) Object.assign(w.answers[1], { state: "failed", text: "", error: "The alias flash-coder is gone.", figures: { prompt_tokens: null, tokens: null, thinking_tokens: null, answer_tokens: null } })
+    if (i % 4 === 3) w.columns.forEach((c, k) => { const v = 52.4 - k * 6.3; c.speed = { median: v, low: v - 1.2, high: v + 0.8, of: w.asked.repeats } })
     if (i % 11 === 7) { w.state = "stopped"; for (const a of w.answers.slice(1)) a.state = "stopped" }
   })
 }

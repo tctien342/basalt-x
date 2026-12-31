@@ -20,7 +20,7 @@ async function begin({ picks = ["m-base", "m-coder"], slots, more = {}, s = serv
 }
 
 test("what is sent: the prompt with what goes with it, the aliases as chosen and only the settings that were set", async () => {
-  const { s, c, start } = await begin({ more: { kind: "svg", seed: 7, times: 2, whenBusy: "pause", oneByOne: true } })
+  const { s, c, start } = await begin({ more: { kind: "svg", seed: 7, times: 2, whenBusy: "pause", way: "one" } })
   c.pick(1, { effort: "none" })
   await start()
   expect(s.calls[0].body).toEqual({ prompt: "Why is the sky blue?", kind: "svg", instruction: expect.stringMatching(/^Answer with one self-contained SVG/), aliases: [{ model: "m-base" }, { model: "m-coder", effort: "none" }], repeats: 2, order: "one", when_busy: "pause", retries: 2, seed: 7 })
@@ -244,4 +244,25 @@ test("retries: what is sent, the tries with their own tokens and the sum; asked 
   c.choose({ kind: "text" })
   await c.start()
   expect(s.calls.at(-1)!.body).not.toHaveProperty("retries")
+})
+test("measured: alias by alias, each answer in its own place on the page; it gives way, says so and goes on; the median comes with each answer", async () => {
+  const { s, c, start, run, states } = await begin({ picks: ["m-base", "m-coder"], more: { times: 2, way: "measured" } }), id = await start()
+  expect(s.calls[0].body).toMatchObject({ order: "measured", repeats: 2 })
+  expect(run().sides.map((x) => x.n)).toEqual([0, 2, 1, 3])                            // round after round here, alias by alias there
+  expect(states()).toEqual(["reads", "waits", "waits", "waits"])
+  s.say(id, 0, "one"); s.busy(true)
+  await settle(80)
+  expect([run().state, run().why, run().sides[0].state, run().sides[0].held]).toEqual(["running", "busy", "paused", "busy"])
+  s.busy(false); s.end(id, 0, { rate: 41 })
+  await settle(80)
+  expect(run().sides[sideAt(run(), 0, 0)].speed).toMatchObject({ rate: 41, interrupted: 1, first: 1.8, read: 812, reused: 0 })
+  expect([run().speeds[0], states()]).toEqual([{ median: 41, low: 41, high: 41, of: 1 }, ["done", "waits", "reads", "waits"]])
+  s.end(id, 1, { rate: 44 }); s.end(id, 2, { rate: null, why: "The engine gave no time for it" }); s.end(id, 3, { rate: 30 })
+  await settle(80)
+  expect(run().speeds).toEqual([{ median: 42.5, low: 41, high: 44, of: 2 }, { median: 30, low: 30, high: 30, of: 1 }])
+  expect(run().measured?.cards).toEqual(["RTX 5080", "RTX 3090"])
+  await c.rows()
+  expect(c.get().rows![0]).toMatchObject({ order: "measured", columns: [{ speed: { median: 42.5 } }, { speed: { median: 30 } }] })
+  await c.repeat(); await settle(5)
+  expect(s.calls.at(-1)!.body).toMatchObject({ order: "measured" })
 })

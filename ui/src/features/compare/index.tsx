@@ -18,7 +18,7 @@ import { aliasName } from "@/lib/format"
 import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
 import { Column, Head, type Who } from "./Column"
 import { Composer, Gives, Strip } from "./Composer"
-import { EXAMPLES, isOpen, isOver, letter, levelName, scaleOf, sideAt, tallyOf, type Run } from "./domain"
+import { EXAMPLES, isOpen, isOver, letter, levelName, measuredOn, scaleOf, sideAt, tallyOf, type Run } from "./domain"
 import { Large, type At } from "./Large"
 import { createTogether, Together, type View } from "./Output"
 import { Line, Lists, QueueList } from "./Lists"
@@ -55,7 +55,7 @@ export default function ComparePage() {
 function Course({ run }: { run: Run }) {
   const away = useCompare((s) => s.link === "away"), over = run.sides.filter((s) => isOver(s.state)).length, all = run.sides.length, failed = run.sides.filter((s) => s.state === "failed").length, lost = run.sides.filter((s) => s.state === "failed" && !s.faulty).length, sound = tallyOf(run.sides), done = `${over} of ${all} done`
   const said = run.state === "queued" ? run.why === "hand" ? `The queue is paused. Place ${run.place ?? 1}` : run.why === "model" ? `Waits until ${run.model ?? "its model"} is in use again` : run.why === "engine" ? "The engine takes no requests now. It goes on by itself" : `In the queue, place ${run.place ?? 1}`
-    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}${lost ? `, ${lost} without an answer` : ""}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
+    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : run.why === "busy" ? `Waits until the engine is free. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}${lost ? `, ${lost} without an answer` : ""}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
   return (
     <p role="status" className="flex min-w-0 flex-1 items-center gap-x-2.5 text-sm text-fg-2 max-md:basis-full md:basis-72">
       {away ? <span className="text-warn">The server does not answer. What is here stays, and it is asked again.</span> : <><span className="num max-w-full shrink-0">{said}{run.temperature === null ? null : <span className="ml-2.5 whitespace-nowrap text-fg-3">Temperature {run.temperature}</span>}</span>{isOpen(run.state) ? <span className="truncate text-fg-3 max-xl:hidden">You may close this page, it goes on.</span> : null}</>}
@@ -84,14 +84,14 @@ function Results({ run }: { run: Run }) {
   const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), large: (place: number, round: number) => setLarge({ place, round }) }), [])
   const cell = (place: number, r: number, className: string) => {
     const k = sideAt(run, place, r)
-    return <div key={k} className={className}><Column kind={run.kind} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onLarge={acts.large} /></div>
+    return <div key={k} className={className}><Column kind={run.kind} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onLarge={acts.large} /></div>
   }
   const scrolling = run.kind === "text" || view === "code"
   return (
     <>
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
         <Course run={run} />
-        {isOpen(run.state) ? <Pop className="w-84 p-3.5" trigger={<Button size="sm" variant="ghost">{run.whenBusy === "share" ? "Shares the engine" : "Pauses for requests"}</Button>}><Gives value={run.whenBusy} onChange={(v) => tried(compare.whenBusy(run.id, v))} /></Pop> : null}
+        {run.way === "measured" ? <Alone run={run} /> : isOpen(run.state) ? <Pop className="w-84 p-3.5" trigger={<Button size="sm" variant="ghost">{run.whenBusy === "share" ? "Shares the engine" : "Pauses for requests"}</Button>}><Gives value={run.whenBusy} onChange={(v) => tried(compare.whenBusy(run.id, v))} /></Pop> : null}
         {times > 1 ? <Segmented<string> label="Which answers" value={String(round)} onChange={(v) => setRound(v === "all" ? v : Number(v))} options={[...Array.from({ length: times }, (_, i) => ({ value: String(i), label: i ? String(i + 1) : "Answer 1" })), { value: "all", label: "All" }]} /> : null}
         {scrolling ? <label className="flex items-center gap-2 text-sm text-fg-2"><Switch label="Scroll together" checked={together} onCheckedChange={setTogether} />Scroll together</label> : null}
         {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={setView} />}
@@ -103,7 +103,7 @@ function Results({ run }: { run: Run }) {
         {round === "all" ? (
           <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
             <div className={cn("grid min-h-full gap-3", CORNER)} style={{ gridTemplateColumns: `repeat(${n}, minmax(${run.kind === "html" && width === "desktop" ? 21 : 18}rem, 1fr))`, gridTemplateRows: `auto repeat(${times}, minmax(20rem, 1fr))` }}>
-              {whos.map((w, place) => <div key={run.order[place]} className="sticky top-0 z-10 min-w-0"><Head kind={run.kind} who={w} scale={scale} sides={Array.from({ length: times }, (_, r) => run.sides[sideAt(run, place, r)])} onStop={acts.stop} onAgain={acts.again} /></div>)}
+              {whos.map((w, place) => <div key={run.order[place]} className="sticky top-0 z-10 min-w-0"><Head kind={run.kind} who={w} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} sides={Array.from({ length: times }, (_, r) => run.sides[sideAt(run, place, r)])} onStop={acts.stop} onAgain={acts.again} /></div>)}
               {Array.from({ length: times }, (_, r) => run.order.map((_, place) => cell(place, r, "min-h-0 min-w-0")))}
             </div>
           </div>
@@ -121,6 +121,18 @@ function Results({ run }: { run: Run }) {
       {shares ? <Share run={run} whos={whos} width={width} onClose={() => setShares(false)} /> : null}
       {large === null ? null : <Large run={run} whos={whos} at={large} onAt={setLarge} view={view} onView={setView} width={width} onWidth={setWidth} onClose={() => setLarge(null)} />}
     </>
+  )
+}
+/** That the speed is measured, on what, and what the number depends on. */
+function Alone({ run }: { run: Run }) {
+  const { measured: m } = run
+  return (
+    <Pop className="grid w-84 gap-2.5 p-3.5 text-sm text-pretty" trigger={<Button size="sm" variant="ghost" className={cn(m?.mixed && "text-warn")}>{isOpen(run.state) ? "Measures speed" : "Speed measured"}</Button>}>
+      {m ? <div><p className="font-medium">Measured on</p><p className="mt-0.5 text-fg-2">{measuredOn(m)}</p></div> : null}
+      {m?.mixed ? <p className="text-warn">This changed in between, so the answers are not measured alike.</p> : null}
+      <p className="text-fg-2">Tokens a second while the first try of an answer is written, with nothing else at the engine. Reading the prompt, waiting and retries are not in it.</p>
+      <p className="text-fg-3">Longer answers, code and thinking change it, and the first answer of an alias may be slower than its next. The median of three answers says more than one.</p>
+    </Pop>
   )
 }
 /** On a phone one column fills the screen: who else there is, and which one it is now. */

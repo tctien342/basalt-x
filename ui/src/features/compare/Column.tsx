@@ -10,7 +10,7 @@ import { Button, IconButton } from "@/components/ui/button"
 import { copy } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-view"
 import { int } from "@/lib/format"
-import { atTry, codeOf, isOver, letter, placesSaid, spread, tallyOf, verdictOf, withFile, type Kind, type Side, type State } from "./domain"
+import { atTry, codeOf, interruptedSaid, isOver, letter, placesSaid, rateSaid, spread, tallyOf, verdictOf, withFile, type Kind, type Side, type Speeds, type State } from "./domain"
 import { Output, type View } from "./Output"
 import type { Fault } from "./wire"
 
@@ -39,11 +39,11 @@ export function Name({ who, size = 26 }: { who: Who; size?: number }) {
   )
 }
 
-const HELD = { hand: "Paused by you. It goes on from here.", request: "Stands still while a request has its place. It goes on from here." }
+const HELD = { hand: "Paused by you. It goes on from here.", request: "Stands still while a request has its place. It goes on from here.", busy: "Waits until the engine is free. It goes on from here." }
 const ANEW = { restart: "the server was restarted.", dropped: "it stood still too long, or the model was changed.", skipped: "another comparison went first." }
 
-export const Column = memo(function Column({ kind, side, who, round, retries, scale, bare = false, view, width, onStop, onAgain, onLarge }: {
-  kind: Kind; side: Side; who: Who; round: number; /** How many it may have. */ retries: number; /** Tokens of the longest answer. */ scale: number; /** The head over it says whose it is. */ bare?: boolean; view: View; width: Width; onStop(place: number, round: number): void; onAgain(place: number, round: number): void; onLarge(place: number, round: number): void
+export const Column = memo(function Column({ kind, side, who, round, retries, scale, speeds, bare = false, view, width, onStop, onAgain, onLarge }: {
+  kind: Kind; side: Side; who: Who; round: number; /** How many it may have. */ retries: number; /** Tokens of the longest answer. */ scale: number; /** Its speed is measured: that of all answers of its alias; null while there is none. */ speeds?: Speeds | null; /** The head over it says whose it is. */ bare?: boolean; view: View; width: Width; onStop(place: number, round: number): void; onAgain(place: number, round: number): void; onLarge(place: number, round: number): void
 }) {
   const over = isOver(side.state), has = !!side.text.trim() || side.earlier.length > 0, [look, setLook] = useState<number | null>(null), at = Math.min(look ?? side.earlier.length, side.earlier.length), shown = atTry(side, at)
   const title = `Output ${letter(who.place)}${round ? `, answer ${round + 1}` : ""}`, name = who.hidden ? `Alias ${who.name}` : `${who.name}${who.level ? `, ${who.level}` : ""}`
@@ -61,10 +61,10 @@ export const Column = memo(function Column({ kind, side, who, round, retries, sc
       <div className="relative min-h-0 flex-1">{has ? <Output kind={kind} side={shown} view={view} width={width} title={title} /> : <Before side={side} hidden={who.hidden} />}</div>
       {kind === "text" ? null : <Verdict side={side} at={at} onAt={(k) => setLook(k === side.earlier.length ? null : k)} />}
       {side.why && has && !side.faulty ? <p role="status" className={cn("border-t border-line px-3 py-1.5 text-sm text-pretty", side.state === "failed" ? "text-err" : side.cut ? "text-warn" : "text-fg-2")}>{who.hidden ? "It was not finished. Why is said with the names." : side.why}</p> : null}
-      {side.held && has ? <p role="status" className="border-t border-line px-3 py-1.5 text-sm text-fg-2">{HELD[side.held]}</p> : null}
+      {side.held && has && side.state === "paused" ? <p role="status" className="border-t border-line px-3 py-1.5 text-sm text-fg-2">{HELD[side.held]}</p> : null}
       {side.anew ? <p className="border-t border-line px-3 py-1.5 text-sm text-pretty text-fg-3">Asked again from its start: {ANEW[side.anew]}</p> : null}
       {side.changed && !who.hidden ? <p className="border-t border-line px-3 py-1.5 text-sm text-pretty text-fg-3">Changed on the alias after this was added: {side.changed.join(", ").replaceAll("_", " ")}.</p> : null}
-      {who.hidden ? null : <Foot side={side} scale={scale} />}
+      {who.hidden ? null : <Foot side={side} scale={scale} speeds={speeds} bare={bare} />}
     </section>
   )
 })
@@ -101,7 +101,7 @@ export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: nu
 }
 
 /** Over the answers of one alias: who it is, their figures together, and what is done with all of them. */
-export function Head({ kind, sides, who, scale, onStop, onAgain }: { kind: Kind; sides: Side[]; who: Who; scale: number; onStop(place: number): void; onAgain(place: number): void }) {
+export function Head({ kind, sides, who, scale, speeds, onStop, onAgain }: { kind: Kind; sides: Side[]; who: Who; scale: number; speeds?: Speeds | null; onStop(place: number): void; onAgain(place: number): void }) {
   const over = sides.every((s) => isOver(s.state))
   // read out of the replies only when it is asked for: this is drawn with every piece that comes
   const all = () => sides.map(withFile).map((s) => (kind === "text" ? s.text : codeOf(s.text, kind, !isOver(s.state)) || s.text).trim()).filter(Boolean).join("\n\n")
@@ -120,6 +120,7 @@ export function Head({ kind, sides, who, scale, onStop, onAgain }: { kind: Kind;
       {sound ? <p className="num border-t border-line px-3 py-1.5 text-sm font-medium">{sound}</p> : null}
       {who.hidden ? null : (
         <div className="border-t border-line px-3 pt-2 pb-1.5">
+          {speeds === undefined ? null : <p className="num mb-1.5 flex flex-wrap items-baseline gap-x-2.5"><span className="text-3xl font-semibold">{speeds?.median == null ? <span className="text-fg-3">– t/s</span> : rateSaid(speeds.median)}</span><span className="text-sm text-fg-3">{speeds?.median == null ? over ? "No speed" : "Not measured yet" : `${range(speeds)}of ${speeds.of}`}</span></p>}
           <Bar scale={scale} thought={thought?.mean} answer={answer?.mean} more={more?.mean} />
           <p className="num mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-xs text-fg-2">
             {tokens ? <><span className="font-medium text-fg">{sides.length > 1 ? "mean " : ""}{int(tokens.mean)} tokens{tokens.low === tokens.high ? null : <span className="font-normal text-fg-3"> ({int(tokens.low)} to {int(tokens.high)})</span>}</span><Split thought={thought?.mean} answer={answer?.mean} more={more?.mean} /></> : <span className="text-fg-3">{over ? "No token counts" : "Tokens are counted at the end"}</span>}
@@ -145,7 +146,7 @@ function Thinking({ side }: { side: Side }) {
 /** The place of the output before there is any. */
 function Before({ side, hidden }: { side: Side; hidden: boolean }) {
   const { state } = side, failed = state === "failed"
-  const said = state === "waits" ? "Not asked yet." : side.held ? HELD[side.held] : hidden && !isOver(state) ? "It works on the answer."
+  const said = state === "waits" ? side.held === "busy" ? "Waits until the engine is free." : "Not asked yet." : side.held ? HELD[side.held] : hidden && !isOver(state) ? "It works on the answer."
     : state === "reads" ? "Reads the prompt." : state === "thinks" ? "Thinks before it answers." : state === "stopped" ? side.why ?? "Stopped before it wrote anything." : failed ? hidden ? "It failed. Why is said with the names." : side.why : ""
   return (
     <div className="grid h-full place-items-center p-6 text-center">
@@ -167,10 +168,24 @@ const Split = ({ thought, answer, more }: { thought?: number; answer?: number; m
     {([[thought, "thinking", "bg-ember"], [answer, "answer", "bg-fg-2"], [more || undefined, "retries", RETRY]] as const).map(([v, said, look]) => (v === undefined ? null : <span key={said} className="flex items-center gap-1.5 whitespace-nowrap"><i aria-hidden="true" className={cn("size-1.5 rounded-full", look)} />{int(v)} {said}</span>))}
   </>
 )
-export function Foot({ side, scale }: { side: Side; scale: number }) {
+/** "median, 39.8 to 42.0, " in front of how many there are. */
+const range = ({ low, high, of }: Speeds) => (of < 2 ? "" : low === high ? "median " : `median, ${low?.toFixed(1)} to ${high?.toFixed(1)}, `)
+/** How fast it was written, alone at the engine; under it nothing that is not known. */
+function Rate({ side, speeds, bare }: { side: Side; speeds: Speeds | null; bare: boolean }) {
+  const s = side.speed, more = s ? [s.interrupted ? interruptedSaid(s.interrupted) : "", s.first === null ? "" : `first token after ${s.first.toFixed(1)} s`].filter(Boolean).join(", ") : ""
+  return (
+    <p className="num mb-1.5 flex flex-wrap items-baseline gap-x-2.5" title={s && s.read !== null ? `${int(s.read)} tokens of the prompt were read${s.reused === null ? "" : `, ${int(s.reused)} were still there`}.` : undefined}>
+      {s?.rate != null ? <span className="text-lg font-semibold">{rateSaid(s.rate)}</span> : <span className="text-sm text-fg-3">{s ? `No speed${s.why ? `: ${s.why.charAt(0).toLowerCase()}${s.why.slice(1).replace(/\.$/, "")}` : ""}` : isOver(side.state) ? "No speed" : "Speed is known at the end"}</span>}
+      {more ? <span className="text-xs text-fg-3 first-letter:uppercase">{more}</span> : null}
+      {!bare && speeds?.median != null && speeds.of > 1 ? <span className="ml-auto text-xs text-fg-2">median of {speeds.of}: {rateSaid(speeds.median)}</span> : null}
+    </p>
+  )
+}
+export function Foot({ side, scale, speeds, bare = false }: { side: Side; scale: number; speeds?: Speeds | null; bare?: boolean }) {
   const f = side.figures
   return (
     <div data-foot className="shrink-0 border-t border-line px-3 pt-2 pb-1.5" title={[f.prompt !== undefined && `The prompt with the alias's instructions: ${int(f.prompt)} tokens.`, f.more && "Thinking and answer are those of the first try."].filter(Boolean).join(" ") || undefined}>
+      {speeds === undefined ? null : <Rate side={side} speeds={speeds} bare={bare} />}
       <Bar thought={f.thought} answer={f.answer} more={f.more} scale={scale} />
       <p className="num mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-xs text-fg-2">
         {f.tokens === undefined ? <span className="text-fg-3">{isOver(side.state) ? "Tokens not known" : "Tokens are counted at the end"}</span> : <><span className="font-medium text-fg">{int(f.tokens)} tokens</span><Split thought={f.thought} answer={f.answer} more={f.more} /></>}
