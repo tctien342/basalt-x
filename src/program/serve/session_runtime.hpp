@@ -420,7 +420,7 @@ private:
     Flow prepare_image() override;
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
-    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expreads, req_expkeep.name())), quality.mode, req_pmode); }
+    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expreads, req_expkeep.name())), basalt::core::written_mode(quality.mode, req_adaptk), req_pmode); }
     uint32_t cvec_wanted() const override {
         if (const uint64_t a = adapter_wanted(); a != 0) return adapter_cvec(a);   // a model with upstream's adapters: the adapter is the profile
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |

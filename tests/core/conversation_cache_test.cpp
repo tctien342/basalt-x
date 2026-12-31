@@ -816,6 +816,13 @@ int run_conversation_cache_test() {
                 for (const uint32_t w : {0u, 77u, 0x20000000u, 0xE0000005u})
                     check(tag_serves(mode_tag(w, held / 2, held % 2 != 0), mode_tag(w, want / 2, want % 2 != 0)) == (held / 2 <= want / 2 && held % 2 <= want % 2),
                           "a prompt read from copies serves only requests that read so, whatever their mode");
+        // adaptive K writes less exactly than the whole model, so it counts as a mode: as needed (10 to 16), fast, faster
+        check(written_mode(0, 0) == 0 && written_mode(2, 0) == 2, "a reply without it is of its quality mode");
+        check(written_mode(0, 16) == 1 && written_mode(0, 32 + 10) == 2 && written_mode(0, 64 + 10) == 3 && written_mode(2, 10) == 2, "fewer experts a token, further from the model; the furthest counts");
+        for (const int adaptk : {10, 16, 32 + 10, 64 + 10}) {
+            const uint32_t held = mode_tag(77, written_mode(0, adaptk)), plain = mode_tag(77, written_mode(0, 0));
+            check(!tag_serves(held, plain) && tag_serves(plain, held) && tag_serves(held, held), "what it wrote serves no plain request; a plain conversation serves it");
+        }
         ConversationCache modes(1 << 20, 8);
         const std::vector<int32_t> next{1, 2, 3, 4};
         const auto park = [&](int mode) { auto s = image({1, 2, 3}, 1); s.wtag = mode_tag(0, mode); return modes.put(std::move(s)); };
