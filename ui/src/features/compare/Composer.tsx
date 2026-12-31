@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { tried } from "@/components/ui/failure"
 import { Field, Input, Textarea } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
+import { Sideways } from "@/components/ui/sideways"
 import { toast } from "@/components/ui/toast"
 import { baseOf, effortsOf, type Model, modelLooks } from "@/features/chat/store"
 import { Attach, DropHere, Files } from "@/features/chat/files"
@@ -130,33 +131,36 @@ function Note({ kind }: { kind: Kind }) {
 }
 
 function Picks() {
-  const picks = useCompare((s) => s.picks), models = useCompare((s) => s.models), about = useCompare((s) => s.about), [open, setOpen] = useState(false)
+  const picks = useCompare((s) => s.picks), models = useCompare((s) => s.models), about = useCompare((s) => s.about), [open, setOpen] = useState(false), [added, setAdded] = useState(-1)
   if (!models) return <span className="sweep h-9 w-64 rounded-md bg-raised" aria-hidden="true" />
   const looks = modelLooks(models), base = baseOf(models), of = (id: string) => models.find((m) => m.id === id)
   return (
-    <ul aria-label="Aliases" className="flex min-w-0 flex-wrap items-center gap-1.5">
-      {picks.map((p, i) => (
-        <li key={i} className="flex h-9 min-w-0 items-center rounded-md border border-line-strong bg-surface pl-1.5">
-          <Avatar look={lookOf(looks, p.model)} size={24} />
-          <span className="max-w-44 truncate pl-2 font-medium" title={p.model}>{aliasName(p.model, base)}</span>
-          <Level model={of(p.model)} value={p.effort} name={aliasName(p.model, base)} onChange={(effort) => compare.pick(i, { effort })} />
-          {picks.length > FEWEST ? <button type="button" aria-label={`Take out ${aliasName(p.model, base)}`} onClick={() => compare.drop(i)} className="grid h-full w-7 place-items-center text-fg-3 hover:text-fg"><IconX className="size-3.5" /></button> : null}
-        </li>
-      ))}
+    // on a phone the aliases are one line; what adds another stays beside it
+    <div className="flex min-w-0 items-center gap-1.5 max-md:w-full">
+      <Sideways at={`${added} ${picks.length}`} row="md:w-full">
+        <ul aria-label="Aliases" className="flex items-center gap-1.5 md:flex-wrap">
+          {picks.map((p, i) => (
+            <li key={i} data-on={i === added ? "" : undefined} className="flex h-9 min-w-0 items-center rounded-md border border-line-strong bg-surface pl-1.5">
+              <Avatar look={lookOf(looks, p.model)} size={24} />
+              <span className="max-w-44 truncate pl-2 font-medium" title={p.model}>{aliasName(p.model, base)}</span>
+              <Level model={of(p.model)} value={p.effort} name={aliasName(p.model, base)} onChange={(effort) => compare.pick(i, { effort })} />
+              {picks.length > FEWEST ? <button type="button" aria-label={`Take out ${aliasName(p.model, base)}`} onClick={() => { setAdded(-1); compare.drop(i) }} className="grid h-full w-7 place-items-center text-fg-3 hover:text-fg"><IconX className="size-3.5" /></button> : null}
+            </li>
+          ))}
+        </ul>
+      </Sideways>
       {picks.length < MOST && models.length ? (
-        <li>
-          <Pop open={open} onOpenChange={setOpen} className="max-h-96 w-80 overflow-y-auto p-1" trigger={<Button variant="ghost" className="px-2.5"><IconPlus />Add alias</Button>}>
-            {models.map((m) => (
-              <button key={m.id} type="button" onClick={() => { compare.add(m.id); setOpen(false) }} className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-raised">
-                <Avatar look={lookOf(looks, m.id)} size={28} className="mt-0.5" />
-                <span className="min-w-0 flex-1"><span className="block font-medium [overflow-wrap:anywhere]">{aliasName(m.id, base)}{picks.some((p) => p.model === m.id) ? <span className="font-normal text-fg-3">, once more</span> : null}</span>
-                  {about[m.id] ? <span className="line-clamp-2 text-sm text-pretty text-fg-3">{about[m.id]}</span> : null}</span>
-              </button>
-            ))}
-          </Pop>
-        </li>
+        <Pop open={open} onOpenChange={setOpen} className="max-h-96 w-80 overflow-y-auto p-1" trigger={<Button variant="ghost" className="shrink-0 px-2.5" aria-label="Add alias"><IconPlus /><span className="max-md:hidden">Add alias</span></Button>}>
+          {models.map((m) => (
+            <button key={m.id} type="button" onClick={() => { setAdded(picks.length); compare.add(m.id); setOpen(false) }} className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-raised">
+              <Avatar look={lookOf(looks, m.id)} size={28} className="mt-0.5" />
+              <span className="min-w-0 flex-1"><span className="block font-medium [overflow-wrap:anywhere]">{aliasName(m.id, base)}{picks.some((p) => p.model === m.id) ? <span className="font-normal text-fg-3">, once more</span> : null}</span>
+                {about[m.id] ? <span className="line-clamp-2 text-sm text-pretty text-fg-3">{about[m.id]}</span> : null}</span>
+            </button>
+          ))}
+        </Pop>
       ) : null}
-    </ul>
+    </div>
   )
 }
 
