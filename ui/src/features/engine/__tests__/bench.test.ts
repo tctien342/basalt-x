@@ -93,6 +93,9 @@ test("what was set for an alias, in words", () => {
   expect(setupOf(alias(["ucen", "swift"], { expert_mode: "auto-256-512", missed_q2: "drafts", prompt_mode: "performance", quality_mode: "quality", thinking_template: "chat" })))
     .toEqual(["Adapters ucen, swift", "Auto 256 to 512 experts", "2-bit copies for drafts", "Short prompts in Performance", "Quality mode"])
   expect(setupOf(alias([], { expert_mode: "code", adaptive_k: 16 }), { expert_modes: [{ id: "code", name: "Code" }] as never })).toEqual(["Code experts", "Adaptive K up to 16"])
+  // as the server stores it: "full"; an automatic list always reads so, and does not say it
+  expect(setupOf(alias([], { expert_mode: "code", expert_reads: "full" }))).toEqual(["code experts", "Prompts read with all experts"])
+  expect(setupOf(alias([], { expert_mode: "auto-256-512", expert_reads: "full" }))).toEqual(["Auto 256 to 512 experts"])
   expect([setupOf(alias([], {})), setupOf(undefined)]).toEqual([[], []])
 })
 
