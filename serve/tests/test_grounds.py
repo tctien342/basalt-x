@@ -212,8 +212,10 @@ class Written(Scripted):
     def test_it_goes_on_after_a_restart(self):
         self.httpd.gate.clear()
         ident = self.grounds.add({"prompt": "a"})["id"]
-        self.over(ident, "writing")
+        self.until(lambda: self.httpd.asked)                                    # it is "writing" a moment before the request is there
+        old = self.grounds.threads
         self.fresh(start=False)
+        self.assertFalse([t for t in old if t.is_alive()])                      # an answer that has begun and says nothing is hung up too
         self.assertEqual(self.grounds.get(ident)["state"], "waiting")
         self.httpd.gate.set()
         self.grounds.start()

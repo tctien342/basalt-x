@@ -25,11 +25,12 @@ def stream(host: str, port: int, key: str | None, body: dict, ident: str, cancel
     def hang_up():
         while not done.is_set():
             if cancel.wait(0.2):
-                with contextlib.suppress(OSError, AttributeError):
-                    conn.sock.shutdown(socket.SHUT_RDWR)
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
                 return
     try:
         conn.connect()
+        sock = conn.sock                    # `conn` lets go of it as soon as the answer begins
         threading.Thread(target=hang_up, daemon=True).start()
         conn.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json", HEADER: ident, **({"Authorization": f"Bearer {key}"} if key else {})})
         reply = conn.getresponse()
