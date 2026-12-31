@@ -1,0 +1,178 @@
+/**
+ * Comparisons on a made-up server, for the development page and the tests: it keeps them, runs the queue and sends the events as serve/comparisons.py does. What the aliases say is given by hand (`say`, `end`, ...)
+ * or by `play`, which is called for each answer that begins.
+ */
+import type { Answer, Asked, Check, Fault, Queue, Row, Start, Whole } from "../src/features/compare/wire"
+
+type Files = { name: string; type: string; bytes: string }[]
+const ACTIVE = new Set(["reading", "writing", "checking", "paused"]), over = (s: string) => s === "done" || s === "stopped" || s === "failed", NONE = { prompt_tokens: null, tokens: null, thinking_tokens: null, answer_tokens: null }, FIRST = { try: 1, check: null, earlier: [], total: null }
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
+class Refused extends Error {
+  status: number; fields?: object
+  constructor(status: number, message: string, fields?: object) { super(message); this.status = status; this.fields = fields }
+}
+
+export function comparisons({ models, base = "flash-next", slots = Infinity, play }: { models: string[]; base?: string; /** So many answers are asked at once. */ slots?: number; play?(id: string, n: number, go: number): void }) {
+  const all = new Map<string, Whole>(), files = new Map<string, Files>(), order: string[] = [], watchers = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>(), goes = new Map<string, number>(), calls: { method: string; path: string; body: unknown }[] = [], text = new TextEncoder()
+  let paused = false, request = false, away = false, count = 0
+
+  const strip = (a: Answer) => { const { text: _, thinking: __, earlier, ...rest } = a; return { ...rest, earlier: earlier.map(({ text: _t, thinking: _k, ...t }) => t) } }
+  const head = (w: Whole) => { const { answers: _, ...rest } = w; return { ...rest, place: placeOf(w) } }
+  const placeOf = (w: Whole) => (w.state === "queued" ? order.filter((id) => all.get(id)!.state === "queued").indexOf(w.id) + 1 : null)
+  const emit = (w: Whole, event: string, data: object) => { w.seq++; for (const c of watchers.get(w.id) ?? []) c.enqueue(text.encode(`event: ${event}\nid: ${w.seq}\ndata: ${JSON.stringify({ seq: w.seq, ...data })}\n\n`)) }
+  const told = (w: Whole) => emit(w, "comparison", { comparison: head(w) })
+  const answer = (w: Whole, a: Answer, cleared = false) => emit(w, "answer", { answer: strip(a), cleared })
+  const now = () => Date.now() / 1000
+  const row = (w: Whole): Row => {
+    const counts = { all: w.answers.length, waiting: 0, reading: 0, writing: 0, checking: 0, paused: 0, done: 0, stopped: 0, failed: 0 }
+    for (const a of w.answers) counts[a.state]++
+    const ended = w.answers.filter((a) => a.check && (a.state === "done" || a.why === "faulty")), checked = w.kind === "text" ? null : { at_once: ended.filter((a) => a.check!.sound && a.try === 1).length, mended: ended.filter((a) => a.check!.sound && a.try > 1).length, partly: ended.filter((a) => a.check!.sound === null).length, faulty: ended.filter((a) => a.why === "faulty").length, no_browser: ended.filter((a) => !a.check!.browser).length, retries: w.answers.reduce((n, a) => n + a.try - 1, 0) }
+    return { checked, ...head(w), prompt: w.asked.prompt.slice(0, 300), repeats: w.asked.repeats, files: w.asked.files.length, columns: w.columns.map((c) => ({ model: c.model, effort: c.effort, display: c.was.display, avatar: c.was.avatar })), counts, error: w.answers.find((a) => a.state === "failed")?.error ?? null } as Row
+  }
+  const runs = () => order.map((id) => all.get(id)!).find((w) => w.state !== "queued")
+  const queue = (): Queue => { const r = runs(); return { paused, running: r ? row(r) : null, waiting: order.map((id) => all.get(id)!).filter((w) => w.state === "queued").map(row) } }
+
+  /** Does what may be done now: begins the next one, asks its answers, ends it. */
+  function step() {
+    let w = runs()
+    if (!w && !paused && order.length) { w = all.get(order[0])!; w.state = "running"; w.why = null; w.started ??= now(); told(w) }
+    for (const id of order) { const q = all.get(id)!; if (q.state === "queued") { const why = paused ? "hand" : "queue"; if (q.why !== why) { q.why = why; told(q) } } }
+    if (!w) return
+    if (w.answers.every((a) => over(a.state))) {
+      w.state = w.answers.some((a) => a.state === "stopped") && !w.answers.some((a) => a.state === "done") ? "stopped" : "done"
+      w.why = null; w.ended = now(); order.splice(order.indexOf(w.id), 1); told(w)
+      for (const id of order) told(all.get(id)!)
+      return step()
+    }
+    // share: the newest gives way; pause: all of them
+    const still = paused ? "hand" : request ? "request" : null, on = w.answers.filter((a) => ACTIVE.has(a.state)), gives = still === "hand" || (still && w.when_busy === "pause") ? on : still ? on.slice(-1) : []
+    for (const a of on) {
+      if (gives.includes(a) && a.why !== still) { a.state = "paused"; a.why = still; answer(w, a) }
+      if (!gives.includes(a) && a.state === "paused") { a.state = a.figures.tokens !== null ? "checking" : a.text || a.thinking ? "writing" : "reading"; a.why = null; answer(w, a) }
+    }
+    const state = still === "hand" || (still && w.when_busy === "pause") ? "paused" : "running"
+    if (w.state !== state || w.why !== (state === "paused" ? still : null)) { w.state = state; w.why = state === "paused" ? still : null; told(w) }
+    if (still) return
+    for (const a of w.answers) {
+      if (a.state !== "waiting" || w.answers.filter((b) => ACTIVE.has(b.state)).length >= (w.asked.order === "one" ? 1 : slots)) continue
+      a.state = "reading"; a.started = now(); answer(w, a)
+      const key = `${w.id} ${a.n}`, go = (goes.get(key) ?? 0) + 1
+      goes.set(key, go)
+      play?.(w.id, a.n, go)
+    }
+  }
+  const clear = (w: Whole, a: Answer, anew: Answer["anew"] = null) => { goes.set(`${w.id} ${a.n}`, (goes.get(`${w.id} ${a.n}`) ?? 0) + 1); Object.assign(a, { state: "waiting", why: null, text: "", thinking: "", finish: null, error: null, anew, started: null, ended: null, figures: NONE }); answer(w, a, true) }
+  const stop = (w: Whole, a: Answer) => { if (over(a.state)) return; Object.assign(a, { state: "stopped", why: null, ended: now() }); answer(w, a) }
+  function add(s: Start & { by?: Whole["by"] }): Whole {
+    const strange = s.aliases.filter((a) => !models.includes(a.model)).map((a) => a.model)
+    if (!s.prompt?.trim()) throw new Refused(400, "A prompt is needed.")
+    if (strange.length) throw new Refused(400, `Not served: ${strange.join(", ")}.`, { aliases: "not served" })
+    const id = `c${String(++count).padStart(4, "0")}`, kept: Files = (s.files ?? []).map((p) => {
+      const f = p as { type: string; from?: string; file?: number | { filename: string; file_data: string }; image_url?: { url: string }; filename?: string }
+      if (f.type === "kept") return files.get(f.from!)![f.file as number]
+      const url = f.image_url?.url ?? (f.file as { file_data: string }).file_data
+      return { name: f.filename ?? (f.file as { filename: string }).filename, type: /^data:([^;,]*)/.exec(url)?.[1] ?? "", bytes: url.slice(url.indexOf(",") + 1) }
+    })
+    files.set(id, kept)
+    const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", when_busy: "share", temperature: null, seed: null, ...s, retries: (s.kind ?? "text") === "text" ? 0 : s.retries ?? 2, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
+    const w: Whole = {
+      id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, when_busy: asked.when_busy, seq: 0, base, asked, columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "" } })),
+      answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c): Answer => ({ n: r * asked.aliases.length + c, column: c, repeat: r + 1, seed: asked.seed === null ? null : asked.seed + r, state: "waiting", why: null, thinking: "", text: "", finish: null, error: null, anew: null, changed: [], ...FIRST, started: null, ended: null, figures: NONE }))).flat(),
+    }
+    all.set(id, w)
+    order.push(id)
+    return w
+  }
+
+  function answered(method: string, path: string, query: URLSearchParams, body: Record<string, unknown>, signal?: AbortSignal | null): Response {
+    const [, , , id = "", verb = "", n = "", what = ""] = path.split("/"), w = all.get(id)
+    if (!id && method === "GET") {
+      const q = query.get("q")?.toLowerCase(), limit = Number(query.get("limit") ?? 30), rows = [...all.values()].reverse().filter((r) => !q || `${r.title} ${r.asked.prompt}`.toLowerCase().includes(q)), from = query.get("before") ? rows.findIndex((r) => r.id === query.get("before")) + 1 : 0
+      return json({ comparisons: rows.slice(from, from + limit).map(row), next: rows[from + limit] ? rows[from + limit - 1].id : null })
+    }
+    if (!id) { const made = add(body as never); step(); return json({ ...made, place: placeOf(made) }) }
+    if (id === "queue") {
+      if (verb === "pause" || verb === "resume") paused = verb === "pause"
+      if (verb === "skip") {
+        const r = runs()
+        if (!r || order.length < 2) throw new Refused(409, "Nothing waits behind it.")
+        for (const a of r.answers) if (!over(a.state) && a.state !== "waiting") clear(r, a, { why: "skipped", at: now(), times: 1 })
+        r.state = "queued"; r.why = "queue"; order.splice(order.indexOf(r.id), 1); order.splice(1, 0, r.id); told(r)
+      }
+      step()
+      return json(queue())
+    }
+    if (!w) throw new Refused(404, "No such comparison.")
+    if (verb === "events") {
+      let mine: ReadableStreamDefaultController<Uint8Array>
+      const set = watchers.get(id) ?? new Set()
+      watchers.set(id, set)
+      return new Response(new ReadableStream<Uint8Array>({
+        start(c) { mine = c; set.add(c); c.enqueue(text.encode(`event: snapshot\nid: ${w.seq}\ndata: ${JSON.stringify({ seq: w.seq, comparison: { ...w, place: placeOf(w) } })}\n\n`)); signal?.addEventListener("abort", () => { if (set.delete(c)) c.error(new DOMException("stopped", "AbortError")) }) },
+        cancel() { set.delete(mine) },
+      }), { headers: { "Content-Type": "text/event-stream" } })
+    }
+    if (verb === "files") { const f = files.get(id)![Number(n)]; return new Response(Uint8Array.from(atob(f.bytes), (c) => c.charCodeAt(0))) }
+    if (verb === "delete") { all.delete(id); if (order.includes(id)) order.splice(order.indexOf(id), 1); emit(w, "gone", {}); for (const c of watchers.get(id) ?? []) c.close(); watchers.delete(id); step(); return json({ id, deleted: true }) }
+    if (verb === "move") {
+      const wait = order.filter((x) => all.get(x)!.state === "queued"), at = wait.indexOf(id), to = body.to === "first" ? 0 : body.to === "last" ? wait.length - 1 : at + (body.to === "up" ? -1 : 1)
+      if (at < 0) throw new Refused(409, "Only one that waits can be moved.")
+      wait.splice(at, 1); wait.splice(Math.max(0, to), 0, id)
+      order.splice(0, order.length, ...order.filter((x) => !wait.includes(x)), ...wait)
+      for (const x of wait) told(all.get(x)!)
+      return json(queue())
+    }
+    if (verb === "set") { if (typeof body.title === "string") w.title = body.title; if (body.when_busy) w.when_busy = body.when_busy as Whole["when_busy"]; told(w) }
+    if (verb === "pause" || verb === "resume") { if (w !== runs()) throw new Refused(409, "It does not run now."); paused = verb === "pause" }
+    if (verb === "stop") for (const a of w.answers) stop(w, a)
+    if (verb === "stop" && w.state === "queued") { w.state = "stopped"; w.why = null; w.ended = now(); order.splice(order.indexOf(id), 1); told(w) }
+    if (verb === "answers") {
+      const a = w.answers[Number(n)]
+      if (what === "stop") stop(w, a)
+      else { if (!over(a.state)) throw new Refused(409, "It is not over yet."); Object.assign(a, FIRST); clear(w, a); if (!order.includes(id)) { w.state = "queued"; w.why = "queue"; w.ended = null; order.splice(runs() ? 1 : 0, 0, id); told(w) } }
+    }
+    step()
+    return json({ ...w, place: placeOf(w) })
+  }
+
+  const spent = (a: Answer) => { const all = [...a.earlier.map((t) => t.figures), a.figures], sum = (k: "tokens" | "thinking_tokens" | "answer_tokens") => all.reduce((v, f) => v + (f[k] ?? 0), 0); return { tokens: sum("tokens"), thinking_tokens: sum("thinking_tokens"), answer_tokens: sum("answer_tokens") } }
+  const at = (id: string, n: number) => { const w = all.get(id); return w ? { w, a: w.answers[n] } : null }
+  const more = (id: string, n: number, k: "text" | "thinking", said: string) => { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; if (f.a.state === "checking") return; if (f.a.state !== "writing") { f.a.state = "writing"; f.a.why = null; answer(f.w, f.a) } f.a[k] += said; emit(f.w, "text", { n, thinking: "", text: "", [k]: said }) }
+  return {
+    calls,
+    /** A `fetch` for its addresses; null for any other. */
+    async handle(input: string, init: RequestInit = {}): Promise<Response | null> {
+      const { pathname, searchParams } = new URL(input, "http://x"), method = init.method ?? "GET"
+      if (!pathname.startsWith("/v1/comparisons")) return null
+      if (away) throw new TypeError("Failed to fetch")
+      const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {}
+      if (method === "POST") calls.push({ method, path: pathname, body })
+      try { return answered(method, pathname, searchParams, body, init.signal) } catch (e) { if (e instanceof Refused) return json({ error: { message: e.message, ...(e.fields ? { fields: e.fields } : {}) } }, e.status); throw e }
+    },
+    get: (id: string) => all.get(id), queue, add(s: Parameters<typeof add>[0]) { const w = add(s); step(); return w.id },
+    /** One from another day, as it was left. */
+    old(s: Parameters<typeof add>[0], change: (w: Whole) => void) { const w = add(s); order.splice(order.indexOf(w.id), 1); Object.assign(w, { state: "done", why: null, started: w.at, ended: w.at }); change(w); return w.id },
+    think: (id: string, n: number, t: string) => more(id, n, "thinking", t), say: (id: string, n: number, t: string) => more(id, n, "text", t),
+    end(id: string, n: number, { thinking = 10, answer: said = 30, finish = "stop" } = {}) { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; Object.assign(f.a, { why: null, finish, figures: { prompt_tokens: 812, tokens: thinking + said, thinking_tokens: thinking, answer_tokens: said }, ...(f.w.kind === "text" ? { state: "done", ended: now() } : { state: "checking" }) }); if (f.w.kind === "text") f.a.total = spent(f.a); answer(f.w, f.a); step() },
+    /** A page or drawing at its end was checked: sound, faulty and back to its alias, or faulty for good. */
+    check(id: string, n: number, errors: Partial<Fault>[] = [], browser = true, gaps: string[] = []) {
+      const f = at(id, n)
+      if (f?.a.state !== "checking") return
+      const { w, a } = f, check: Check = { sound: errors.length ? false : gaps.length ? null : true, browser, gaps, errors: errors.map((e) => ({ kind: "script", text: "", line: null, source: null, ...e })), notes: [] }
+      a.check = check
+      if (check.sound !== false) Object.assign(a, { state: "done", total: spent(a), ended: now() })
+      else if (a.try > w.asked.retries) Object.assign(a, { state: "failed", why: "faulty", error: `Still faulty after ${a.try - 1} retries.`, total: spent(a), ended: now() })
+      else { a.earlier = [...a.earlier, { try: a.try, seed: a.seed, thinking: a.thinking, text: a.text, finish: a.finish, figures: a.figures, check }]; a.try++; a.check = null; clear(w, a); return step() }
+      answer(w, a); step()
+    },
+    fail(id: string, n: number, error: string) { const f = at(id, n); if (!f) return; Object.assign(f.a, { state: "failed", why: null, error, ended: now() }); answer(f.w, f.a); step() },
+    /** It was cut, and is asked again from its start. */
+    cut(id: string, n: number, why: "restart" | "dropped") { const f = at(id, n)!; clear(f.w, f.a, { why, at: now(), times: 1 }); step() },
+    /** Another request runs, or is done. */
+    busy(on: boolean) { request = on; step() },
+    /** Whether this answer goes on now, and is still the one that began as number `go`. */
+    writes: (id: string, n: number, go: number) => goes.get(`${id} ${n}`) === go && !over(at(id, n)?.a.state ?? "done"), still: (id: string, n: number) => at(id, n)?.a.state === "paused",
+    /** The server is away: every connection breaks and none is made. */
+    away(on: boolean) { away = on; if (on) for (const set of watchers.values()) { for (const c of set) c.error(new TypeError("network error")); set.clear() } },
+  }
+}

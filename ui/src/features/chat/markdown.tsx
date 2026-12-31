@@ -31,8 +31,8 @@ const sentAs = (el: HTMLElement): string | undefined => /^📄 (\/tmp\/.+)$/.exe
 
 interface Place { id: number; el: HTMLElement; block: CodeBlock; settled: boolean }
 
-/** Model text is untrusted: lib/md only ever builds DOM nodes. A growing text is drawn on from where it was. `drawn`: diagrams, charts and pages are shown as such, not only as code. */
-export const Markdown = memo(function Markdown({ text, writing = false, drawn = true }: { text: string; writing?: boolean; drawn?: boolean }) {
+/** Model text is untrusted: lib/md only ever builds DOM nodes. A growing text is drawn on from where it was. `drawn`: diagrams, charts and pages are shown as such, not only as code. `mend`: it stands in the chat, which can be asked to mend one. */
+export const Markdown = memo(function Markdown({ text, writing = false, drawn = true, mend = true }: { text: string; writing?: boolean; drawn?: boolean; mend?: boolean }) {
   const box = useRef<HTMLDivElement>(null), stream = useRef<ReturnType<typeof createStream>>(null)
   const places = useRef({ all: new Map<HTMLElement, Place>(), next: 1, news: false }), [list, setList] = useState<Place[]>([])
   const [open, setOpen] = useState<{ list: Attachment[]; at: Attachment; stored?: boolean; path?: string } | null>(null), home = usePictureHome(), from = useRef(home)
@@ -69,7 +69,7 @@ export const Markdown = memo(function Markdown({ text, writing = false, drawn = 
   return (
     <>
       <div ref={box} data-writing={writing || undefined} className="md" onClick={show} />
-      {list.map((p) => createPortal(<Block lang={p.block.lang} text={p.block.text} settled={p.settled} drawn={drawn} path={sentAs(p.el)} />, p.el, String(p.id)))}
+      {list.map((p) => createPortal(<Block lang={p.block.lang} text={p.block.text} settled={p.settled} drawn={drawn} mend={mend} path={sentAs(p.el)} />, p.el, String(p.id)))}
       {open ? <Opened file={open.at} among={open.list} stored={open.stored} path={open.path} onGo={(at) => setOpen({ ...open, at })} onClose={() => setOpen(null)} /> : null}
     </>
   )

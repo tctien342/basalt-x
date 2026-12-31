@@ -36,7 +36,7 @@ const SHOWN: Record<Kind, string> = { diagram: "Diagram", chart: "Chart", page: 
 /** Read as this language. */
 const READ: Record<string, string> = { chart: "json", chartjs: "json", "chart.js": "json", svg: "xml", htm: "xml" }
 
-function Code({ lang, text, settled }: { lang: string; text: string; settled: boolean }) {
+export function Code({ lang, text, settled }: { lang: string; text: string; settled: boolean }) {
   const box = useRef<HTMLElement>(null), view = useRef<ReturnType<typeof createCode>>(null), [ready, setReady] = useState(() => !languages())
   useEffect(() => { let on = true; void languages()?.then(() => { if (on) setReady(true) }); return () => { on = false } }, [])
   useLayoutEffect(() => { (view.current ??= createCode(box.current!)).draw(READ[lang] ?? lang, text, settled) }, [lang, text, settled, ready])
@@ -55,7 +55,7 @@ function useFull() {
 }
 
 /** `file`: it is shown in a window of its own, `onAsked` closes that. A file is only mended as a file. */
-function Problem({ of, file, onAsked }: { of: Broken; file: boolean; onAsked?(): void }) {
+function Problem({ of, file, mend, onAsked }: { of: Broken; file: boolean; mend: boolean; onAsked?(): void }) {
   const busy = useChat((s) => s.busy), folder = useChat(patches), { kind, lang, text, why } = of
   const path = useMemo(() => pathOf({ kind, lang, text, why, path: of.path }), [kind, lang, text, why, of.path]), asked = useChat((s) => isAsked(s, path, why))
   const ask = async (mode: Mode = "next") => {
@@ -67,7 +67,7 @@ function Problem({ of, file, onAsked }: { of: Broken; file: boolean; onAsked?():
     <div role="status" className="flex flex-wrap items-start gap-x-3 gap-y-2 border-t border-line px-3 py-2.5 text-sm text-fg-2">
       <IconAlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
       <p className="min-w-0 flex-1 font-mono text-xs/5 whitespace-pre-wrap [font-variant-ligatures:none] [overflow-wrap:anywhere]">{why}</p>
-      {file && !folder ? null
+      {!mend || (file && !folder) ? null
         : asked ? <Button size="sm" disabled>Asked for a fix</Button>
         : busy ? <SendWhile press off={false} files={folder} onSend={(mode) => void ask(mode)}>Ask for a fix</SendWhile>
         : <Button size="sm" onClick={() => void ask()}>Ask for a fix</Button>}
@@ -77,8 +77,8 @@ function Problem({ of, file, onAsked }: { of: Broken; file: boolean; onAsked?():
 
 const Wait = ({ children }: { children: ReactNode }) => <p className="grid min-h-40 place-items-center text-sm text-fg-3">{children}</p>
 
-/** `settled`: nothing more comes. Until then a block is code, whatever it becomes. `file`: it is a file in its own window, which has the download, and not a part of the reply. `path`: where the model has it, when it sent it as a file. `onAsked`: the user asked for a fix. */
-export const Block = memo(function Block({ lang: called, text, settled, drawn, file = false, path, onAsked }: { lang: string; text: string; settled: boolean; drawn: boolean; file?: boolean; path?: string; onAsked?(): void }) {
+/** `settled`: nothing more comes. Until then a block is code, whatever it becomes. `file`: it is a file in its own window, which has the download, and not a part of the reply. `path`: where the model has it, when it sent it as a file. `onAsked`: the user asked for a fix. `mend`: a fix can be asked for in the open chat. */
+export const Block = memo(function Block({ lang: called, text, settled, drawn, file = false, path, mend = true, onAsked }: { lang: string; text: string; settled: boolean; drawn: boolean; file?: boolean; path?: string; mend?: boolean; onAsked?(): void }) {
   const lang = called.toLowerCase().replace(/^\{?\.?|\}$/g, ""), kind = drawn && settled && text.trim() ? kindOf(lang, text) : null
   const [choice, setChoice] = useState<View | null>(null), [failed, setFailed] = useState<{ of: string; why: string } | null>(null)
   const [narrow, setNarrow] = useState(false), [runs, setRuns] = useState(0), { box, full, can, turn } = useFull()
@@ -115,7 +115,7 @@ export const Block = memo(function Block({ lang: called, text, settled, drawn, f
             : <PageView key={runs} source={text} narrow={narrow} full={full} onFail={fail} />}
         </Suspense>
       )}
-      {kind && (broken || (why && view === "shown")) ? <Problem of={{ kind, lang, text, why, path }} file={file} onAsked={onAsked} /> : null}
+      {kind && (broken || (why && view === "shown")) ? <Problem of={{ kind, lang, text, why, path }} file={file} mend={mend} onAsked={onAsked} /> : null}
     </div>
   )
 })

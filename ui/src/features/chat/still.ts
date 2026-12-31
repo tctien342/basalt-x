@@ -1,0 +1,180 @@
+// A picture of a page that this console may not read: the page describes itself from inside its frame, and what it says is only ever the source of an image, never part of a document here.
+import { watch } from "./frames"
+import { wholeDoc } from "./preview"
+
+/** What an element looks like, as XHTML with its styles. */
+export interface Still { xml: string; w: number; h: number }
+
+/**
+ * Describes `root` as it stands: every style as the browser worked it out (so a movement stays where it is, and nothing depends on a window's size), a canvas as a picture, a
+ * form with what is in it, no scripts. It runs inside the shut frame by its source text and here for texts of our own: it may use nothing from outside itself.
+ */
+export function still(root: Element, most = 9000): Still {
+  const doc = root.ownerDocument, win = doc.defaultView!, XH = "http://www.w3.org/1999/xhtml", SVG = "http://www.w3.org/2000/svg"
+  const page = root === doc.documentElement, box = root.getBoundingClientRect(), names = new Map<string, string>(), sheet: string[] = [], pinned: Element[] = []
+  const skip = /^(?:animation|transition|-webkit-locale|cursor|pointer-events|user-select|will-change|content-visibility|view-|scroll-|timeline|offset-|page|speak|orphans|widows)|(?:^|-)(?:block|inline)(?:-|$)/
+  const probe = doc.createElement("i")
+  probe.style.setProperty("all", "initial")
+  root.append(probe)
+  const plain = new Map<string, string>(), first = win.getComputedStyle(probe), keys: string[] = []
+  for (let i = 0; i < first.length; i++) if (!skip.test(first[i])) { keys.push(first[i]); plain.set(first[i], /^(?:border|outline|column-rule).*-width$/.test(first[i]) ? "" : first.getPropertyValue(first[i])) }   // such a width reads 0 while there is no line, and is not
+  probe.remove()
+
+  /** `lent`: a part that is drawn elsewhere (`use`) takes from there what it does not say itself. */
+  const looks = (of: CSSStyleDeclaration, more: string, lent = false) => {
+    let css = lent ? "" : "all:initial;"
+    for (const k of keys) { const v = of.getPropertyValue(k); if (v !== plain.get(k)) css += `${k}:${v};` }
+    return css + more
+  }
+  const named = (css: string, part = "") => {
+    let name = names.get(part + css)
+    if (!name) { name = `s${names.size}`; names.set(part + css, name); sheet.push(`.${name}${part}{${css}}`) }
+    return name
+  }
+  const clean = (t: string) => t.replace(/[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, "")
+  /** Words on one line stay on it, though the width is told a hair too small. */
+  const oneLine = (el: Element, s: CSSStyleDeclaration) => {
+    if (s.whiteSpace !== "normal" || ![...el.childNodes].some((n) => n.nodeType === 3 && n.nodeValue!.trim())) return false
+    const range = doc.createRange()
+    range.selectNodeContents(el)
+    const rows = [...range.getClientRects()].filter((r) => r.width > 0)
+    return rows.length > 0 && Math.max(...rows.map((r) => r.bottom)) - Math.min(...rows.map((r) => r.top)) < Math.max(...rows.map((r) => r.height)) * 1.5
+  }
+  let many = 0
+  const copy = (el: Element): Node | null => {
+    if (++many > most) throw new Error("The page has too many parts for a picture.")
+    const tag = el.localName, svg = el.namespaceURI === SVG, s = win.getComputedStyle(el)
+    if (/^(?:script|style|link|meta|title|head|base|noscript|template|iframe|object|embed|audio)$/.test(tag) && !(svg && tag === "title")) return null
+    if (!svg && s.display === "none") return null
+    let out: Element
+    if (tag === "canvas" || tag === "img" || tag === "video") {
+      out = doc.createElementNS(XH, "img")
+      try {
+        let from = el as HTMLCanvasElement
+        if (tag !== "canvas") {
+          from = doc.createElement("canvas")
+          const m = el as HTMLImageElement & HTMLVideoElement
+          from.width = m.naturalWidth || m.videoWidth || Math.round(m.clientWidth)
+          from.height = m.naturalHeight || m.videoHeight || Math.round(m.clientHeight)
+          from.getContext("2d")!.drawImage(m, 0, 0, from.width, from.height)
+        }
+        out.setAttribute("src", from.toDataURL())
+      } catch { /* a picture it may not read either: its place stays */ }
+    } else {
+      out = doc.createElementNS(svg ? SVG : XH, svg ? tag : page && (el === root || el === doc.body) || !/^[a-z][a-z0-9]*$/.test(tag) ? "div" : tag)
+      for (const a of el.attributes) if (/^(?:xlink:)?[a-zA-Z_][\w-]*$/.test(a.name) && !/^(?:on.*|style|class|srcset|src|autofocus|checked|selected)$/i.test(a.name) && !(a.name === "value" && tag === "input")) out.setAttributeNS(a.namespaceURI, a.name, clean(a.value))
+    }
+    if (/^(?:br|wbr|option|optgroup)$/.test(tag)) { /* the browser's own */ }
+    else {
+      let more = oneLine(el, s) ? "white-space:nowrap;" : ""
+      if (s.position === "fixed") { more += "position:absolute;"; if (page) pinned.push(out) }
+      if (page && (el === root || el === doc.body)) more += "background:none;overflow:visible;"
+      let css = named(looks(s, more, svg && !!el.closest("symbol,defs")))
+      for (const part of ["::before", "::after"]) {
+        const p = win.getComputedStyle(el, part)
+        if (p.content !== "none" && p.content !== "normal" && p.display !== "none") css += ` ${named(looks(p, ""), part)}`
+      }
+      const letter = !svg && s.display !== "inline" && el.firstChild?.nodeType === 3 ? win.getComputedStyle(el, "::first-letter") : s
+      if (letter.fontSize !== s.fontSize || letter.color !== s.color || letter.cssFloat !== s.cssFloat) css += ` ${named(looks(letter, "", true), "::first-letter")}`
+      out.setAttribute("class", css)
+    }
+    if (tag === "input") {
+      const i = el as HTMLInputElement
+      if (i.type === "checkbox" || i.type === "radio") { if (i.checked) out.setAttribute("checked", "") } else if (i.type !== "file") out.setAttribute("value", clean(i.type === "password" ? "•".repeat(i.value.length) : i.value))
+    } else if (tag === "option") { if ((el as HTMLOptionElement).selected) out.setAttribute("selected", "") }
+    if (tag === "textarea") out.textContent = clean((el as HTMLTextAreaElement).value)
+    else if (out.localName !== "img" || svg) for (const n of el.childNodes) {
+      if (n.nodeType === 3) out.append(doc.createTextNode(clean(n.nodeValue!)))
+      else if (n.nodeType === 1) { const c = copy(n as Element); if (c && !pinned.includes(c as Element)) out.append(c) }
+    }
+    return out
+  }
+
+  const made = copy(root), w = page ? win.innerWidth : box.width, h = page ? Math.max(win.innerHeight, doc.documentElement.scrollHeight) : box.height
+  const sheetOf = doc.createElementNS(XH, "div")
+  let ground = ""
+  if (page) {
+    // the ground of the page is that of its root, or else of its body, and goes on over all of it
+    const of = [root, doc.body].map((e) => win.getComputedStyle(e)).find((s) => s.backgroundImage !== "none" || !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(s.backgroundColor))
+    const r = root.getBoundingClientRect(), fixed = of?.backgroundAttachment.includes("fixed")
+    if (of) ground = `background-color:${of.backgroundColor};background-image:${of.backgroundImage};background-position:${of.backgroundPosition};background-repeat:${of.backgroundRepeat};background-size:${of.backgroundSize.split(",").map((x) => (x.trim() === "auto" ? `${w}px ${fixed ? win.innerHeight : r.height}px` : x)).join(",")};`
+  }
+  sheetOf.setAttribute("style", `position:relative;isolation:isolate;overflow:hidden;width:${w}px;height:${h}px;${ground || (page ? "background:#fff;" : "")}`)
+  const faces: string[] = []
+  if (page) for (const s of doc.styleSheets) try { for (const r of s.cssRules) if (r.cssText.startsWith("@font-face") && r.cssText.includes("data:")) faces.push(r.cssText) } catch { /* one from elsewhere */ }
+  const style = doc.createElementNS(XH, "style")
+  style.textContent = clean(faces.concat(sheet).join("\n"))
+  sheetOf.append(style)
+  if (made) sheetOf.append(made)
+  sheetOf.append(...pinned)
+  return { xml: new win.XMLSerializer().serializeToString(sheetOf), w, h }
+}
+
+/** In the frame, once the page is loaded: waits until the frame has its size (a busy browser gives it late), walks once down the page so that what appears on the way has appeared, brings movements that end to their end, and describes it. */
+const tells = (picture: boolean) => `(()=>{const still=${still.toString()},rest=t=>new Promise(r=>setTimeout(r,t)),drawn=()=>Promise.race([new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))),rest(400)]);
+addEventListener("load",async()=>{let told;try{
+for(let i=0;i<60&&!innerWidth;i++)await rest(50);await rest(120);await drawn();
+const svg=${picture}&&document.querySelector("body>svg"),down=document.documentElement.scrollHeight;
+if(svg){const b=svg.viewBox.baseVal;if(b&&b.width>0&&b.height>0){const k=Math.min(innerWidth/b.width,3*innerWidth/b.height);svg.style.cssText+=";width:"+b.width*k+"px;height:"+b.height*k+"px";document.body.style.padding="0"}}
+if(!svg&&down>innerHeight*1.2){for(let y=0,i=0;y<down&&i<12;y+=innerHeight*.8,i++){scrollTo({top:y,behavior:"instant"});await rest(40)}scrollTo({top:0,behavior:"instant"});await rest(150)}
+for(const a of document.getAnimations())if(a.effect&&a.effect.getComputedTiming().endTime<1e5)try{a.finish()}catch{}await drawn();
+told=still(svg||document.documentElement)}catch(x){told={fault:String(x&&x.message||x)}}
+parent.postMessage({basaltPreview:1,still:told},"*")})})()`
+
+/** The longest it may take, ms: loading, then telling. */
+const LONGEST = 9000
+/** A page as it looks in a window of this size, or a drawing. It has no network. Rejects with a reason to show. */
+export async function pageStill(source: string, { picture, width, height }: { picture: boolean; width: number; height: number }, signal: AbortSignal): Promise<Still> {
+  const f = document.createElement("iframe")
+  let lost = () => {}
+  const eye = watch({ ask() { f.contentWindow?.postMessage({ basaltAlive: true }, "*") }, down() { lost() } }), free = await eye.turn()
+  try {
+    signal.throwIfAborted()
+    return await new Promise<Still>((done, fail) => {
+      const timer = setTimeout(() => fail(new Error("The page did not get ready in time.")), LONGEST)
+      let hellos = 0
+      const hear = (e: MessageEvent) => {
+        const m = e.data
+        if (e.source !== f.contentWindow || m?.basaltPreview !== 1) return
+        eye.heard()
+        if (m.hello && ++hellos > 4) fail(new Error("The page loads itself again and again."))
+        const s = m.still
+        if (!s) return
+        if (typeof s.xml === "string" && s.w > 0 && s.h > 0 && s.xml.length < 4e7) done({ xml: s.xml, w: Math.min(+s.w, 4000), h: Math.min(+s.h, 40000) })
+        else fail(new Error(typeof s.fault === "string" ? s.fault.slice(0, 200) : "The page could not be drawn."))
+      }
+      window.addEventListener("message", hear)
+      signal.addEventListener("abort", () => fail(signal.reason))
+      const stop = () => { clearTimeout(timer); window.removeEventListener("message", hear) }
+      const end = <T extends unknown[]>(fn: (...a: T) => void) => (...a: T) => { stop(); fn(...a) }
+      done = end(done); fail = end(fail)
+      lost = () => fail(new Error("One of its scripts did not come to an end."))
+      f.setAttribute("sandbox", "allow-scripts allow-forms")
+      f.referrerPolicy = "no-referrer"
+      f.tabIndex = -1
+      f.ariaHidden = "true"
+      // under everything, but in the window: a frame out of sight draws nothing more
+      f.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0;z-index:-1;pointer-events:none;color-scheme:light;background:#fff`
+      f.srcdoc = wholeDoc(source, false, picture, tells(picture))
+      document.body.append(f)
+    })
+  } finally { f.remove(); free(); eye.stop() }
+}
+
+let fonts: Promise<string> | null = null
+/** Our own letters, for texts of ours: an image may load nothing. */
+const ourFonts = () => fonts ??= Promise.all([["Geist", "/fonts/geist-latin-wght.woff2"], ["Geist Mono", "/fonts/geist-mono-latin-wght.woff2"]].map(async ([name, at]) => {
+  const bytes = new Uint8Array(await (await fetch(at)).arrayBuffer())
+  let s = ""
+  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return `@font-face{font-family:"${name}";src:url(data:font/woff2;base64,${btoa(s)}) format("woff2");font-weight:100 900}`
+})).then((f) => f.join(""), () => { fonts = null; return "" })
+
+/** The image of it. An image runs no scripts and loads nothing, whatever stands in it. */
+export async function stillImage(s: Still, own = false): Promise<HTMLImageElement> {
+  const img = new Image()
+  // as a data: address: with a blob: one Chrome takes the canvas for tainted
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${s.w}" height="${s.h}" viewBox="0 0 ${s.w} ${s.h}">${own ? `<style>${await ourFonts()}</style>` : ""}<foreignObject x="0" y="0" width="${s.w}" height="${s.h}">${s.xml}</foreignObject></svg>`)}`
+  await img.decode()
+  return img
+}

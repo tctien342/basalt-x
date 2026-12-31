@@ -13,7 +13,7 @@ import { aliasName } from "@/lib/format"
 import { Tip } from "@/components/ui/tooltip"
 import { Attach, Files } from "./files"
 import { PERMITS, PERMIT_WORDS } from "./permit"
-import { effortFor, effortsOf, MODE_ABOUT, MODES, modelLooks } from "./store"
+import { baseOf, effortFor, effortsOf, MODE_ABOUT, MODES, modelLooks } from "./store"
 import { Pop, SendWhile } from "./send-while"
 import { Stacks } from "./stacks"
 import type { Mode, Waiting } from "./steer"
@@ -114,8 +114,7 @@ function ModelPicker() {
   const model = useChat((s) => s.model), models = useChat((s) => s.models), busy = useChat((s) => s.busy), looks = modelLooks(models)
   const [open, setOpen] = useState(false)
   useEffect(() => { void chat().loadModels() }, [])
-  // the family's base: named "-base", or the model the others' names extend
-  const base = (models.find((m) => m.id.endsWith("-base")) ?? models.find((m) => models.some((o) => o.id.startsWith(`${m.id}-`))))?.id
+  const base = baseOf(models)
   const name = model ? aliasName(model, base) : "Engine's model"
   return (
     <Pop open={open} onOpenChange={(o) => { setOpen(o); if (o) void chat().loadModels() }} className="w-72"

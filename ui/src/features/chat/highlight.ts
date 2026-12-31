@@ -22,7 +22,7 @@ function node(t: Token): Node {
 export function createCode(box: HTMLElement) {
   let parts: { key: string; node: Node }[] = [], shown = "", at = -Infinity, cost = 0
   const plain = (text: string) => {
-    if (!shown || !text.startsWith(shown)) { box.replaceChildren(document.createTextNode(text)); parts = [] }
+    if (!shown || !text.startsWith(shown)) { const all = document.createTextNode(text); box.replaceChildren(all); parts = [{ key: "", node: all }] }
     else if (text.length > shown.length) { const more = document.createTextNode(text.slice(shown.length)); box.append(more); parts.push({ key: "", node: more }) }
   }
   return {

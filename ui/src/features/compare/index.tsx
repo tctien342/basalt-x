@@ -1,4 +1,168 @@
-import { Soon } from "@/app/soon"
+// Comparison: one prompt, several aliases, their outputs beside each other.
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
+import { IconEye, IconEyeOff, IconHistory, IconPhotoShare, IconPlus } from "@tabler/icons-react"
+import { cn } from "cn"
+import { useNavigate, useParams } from "react-router"
 
-/** Holds the place of the page until its own code is merged. */
-export default function ComparePage() { return <Soon title="Comparison" /> }
+import { Page } from "@/app/page"
+import { Avatar } from "@/components/avatar"
+import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/fields"
+import { Empty, Panel, Skeleton } from "@/components/ui/panel"
+import { Segmented } from "@/components/ui/segmented"
+import { baseOf, modelLooks } from "@/features/chat/store"
+import { Pop } from "@/features/chat/send-while"
+import type { Width } from "@/features/chat/live-view"
+import { lookOf } from "@/lib/avatar"
+import { aliasName } from "@/lib/format"
+import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
+import { Column, Head, type Who } from "./Column"
+import { Composer, Gives, Strip } from "./Composer"
+import { EXAMPLES, isOpen, isOver, letter, levelName, scaleOf, sideAt, tallyOf, type Run } from "./domain"
+import { Large, type At } from "./Large"
+import { createTogether, Together, type View } from "./Output"
+import { Line, Lists, QueueList } from "./Lists"
+import { Share } from "./poster/Share"
+import { compare, tried, useCompare } from "./store"
+
+const READS_MS = 4000
+
+export default function ComparePage() {
+  const { id = "" } = useParams(), go = useNavigate(), run = useCompare((s) => (s.run?.id === id ? s.run : null)), link = useCompare((s) => s.link), [list, setList] = useState(false), [asks, setAsks] = useState("")
+  const open = useCompare((s) => (s.queue ? (s.queue.running ? 1 : 0) + s.queue.waiting.length : 0))
+  useEffect(() => { void compare.open(); void compare.rows() }, [])
+  useEffect(() => compare.watch(id), [id])
+  useEffect(() => {
+    const read = () => { if (!document.hidden) void compare.queue().catch(() => { /* the next one may come */ }) }
+    read()
+    const every = setInterval(read, READS_MS)
+    return () => clearInterval(every)
+  }, [])
+  const show = (to: string) => void go(`/compare/${to}`), form = !id || asks === id
+  return (
+    <Page fill title="Comparison" note={id ? run && !run.prompt.startsWith(run.title.replace(/\s*…$/, "")) ? run.title : null : "One prompt, several aliases, side by side"} className="flex flex-col gap-3"
+      actions={<>{id ? <Button variant="ghost" onClick={() => void go("/compare")}><IconPlus /><span className="max-sm:sr-only">New</span></Button> : null}<Button variant="ghost" onClick={() => setList(true)}><IconHistory /><span className="max-sm:sr-only">Queue and history</span>{open ? <span className="num rounded-full bg-raised px-1.5 text-sm text-fg-2">{open}</span> : null}</Button></>}>
+      {run && !form ? <Strip run={run} onOpen={() => { compare.reuse(run); setAsks(id) }} onRepeat={() => tried(compare.repeat().then((to) => { if (to) show(to) }))} /> : form ? <Composer small={!!id} onRun={(to) => { setAsks(""); show(to) }} /> : null}
+      {!id ? <Welcome onAll={() => setList(true)} /> : run ? <Results key={id} run={run} /> : link === "missing"
+        ? <Empty title="This comparison is not there" action={<Button onClick={() => void go("/compare")}>Make a new one</Button>}>It was deleted, or its address is not whole.</Empty>
+        : <><Skeleton className="h-12 shrink-0" /><div className="grid min-h-0 flex-1 gap-3 md:grid-cols-2"><Skeleton className="min-h-40" /><Skeleton className="min-h-40 max-md:hidden" /></div>{link === "away" ? <p role="status" className="text-sm text-warn">The server does not answer. It is asked again.</p> : null}</>}
+      <Lists open={list} onOpenChange={setList} shown={id} />
+    </Page>
+  )
+}
+
+/** How it goes on, in one line. */
+function Course({ run }: { run: Run }) {
+  const away = useCompare((s) => s.link === "away"), over = run.sides.filter((s) => isOver(s.state)).length, all = run.sides.length, failed = run.sides.filter((s) => s.state === "failed").length, lost = run.sides.filter((s) => s.state === "failed" && !s.faulty).length, sound = tallyOf(run.sides), done = `${over} of ${all} done`
+  const said = run.state === "queued" ? run.why === "hand" ? `The queue is paused. Place ${run.place ?? 1}` : run.why === "model" ? `Waits until ${run.model ?? "its model"} is in use again` : run.why === "engine" ? "The engine takes no requests now. It goes on by itself" : `In the queue, place ${run.place ?? 1}`
+    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}${lost ? `, ${lost} without an answer` : ""}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
+  return (
+    <p role="status" className="flex min-w-0 flex-1 items-center gap-x-2.5 text-sm text-fg-2 max-md:basis-full">
+      {away ? <span className="text-warn">The server does not answer. What is here stays, and it is asked again.</span> : <><span className="num md:whitespace-nowrap">{said}</span>{isOpen(run.state) ? <span className="truncate text-fg-3 max-xl:hidden">You may close this page, it goes on.</span> : null}</>}
+    </p>
+  )
+}
+
+/** Side by side while each stays readable; the grid asks for the room it has, not for the window. */
+const GRID: Record<number, string> = {
+  2: "@2xl:grid-cols-2", 3: "@2xl:grid-cols-2 @5xl:grid-cols-3 @max-5xl:[&>:last-child]:col-span-full", 4: "@2xl:grid-cols-2 @min-[96rem]:grid-cols-4",
+  5: "@2xl:grid-cols-2 @5xl:grid-cols-3 @max-5xl:[&>:last-child]:col-span-full", 6: "@2xl:grid-cols-2 @5xl:grid-cols-3",
+}
+
+/** The round button of the chat stands over the last corner: the figures there keep clear of it. */
+const CORNER = "[&>:last-child_[data-foot]]:pr-16"
+
+function Results({ run }: { run: Run }) {
+  const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [large, setLarge] = useState<At | null>(null), [shares, setShares] = useState(false), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
+  useEffect(() => { scrolls.turn(together) }, [scrolls, together])
+  const whos = useMemo<Who[]>(() => {
+    const looks = modelLooks(models ?? []), base = baseOf(models ?? [])
+    return run.order.map((at, place) => { const c = run.columns[at]; return run.hidden ? { name: letter(place), level: "", hidden: true, place } : { name: aliasName(c.model, base), look: c.avatar || lookOf(looks, c.model), level: c.effort ? levelName(c.effort) : "", hidden: false, place } })
+  }, [models, run.order, run.hidden, run.columns])
+  const over = run.sides.every((s) => isOver(s.state)), n = run.order.length, times = run.times, scale = scaleOf(run), [chosen, setRound] = useState<"all" | number>(() => (matchMedia("(max-width: 47.99rem)").matches ? 0 : "all")), round = times === 1 ? 0 : chosen
+  // kept as they are while it goes on, so that only a column with news is drawn anew
+  const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), large: (place: number, round: number) => setLarge({ place, round }) }), [])
+  const cell = (place: number, r: number, className: string) => {
+    const k = sideAt(run, place, r)
+    return <div key={k} className={className}><Column kind={run.kind} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onLarge={acts.large} /></div>
+  }
+  const scrolling = run.kind === "text" || view === "code"
+  return (
+    <>
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <Course run={run} />
+        {isOpen(run.state) ? <Pop className="w-84 p-3.5" trigger={<Button size="sm" variant="ghost">{run.whenBusy === "share" ? "Shares the engine" : "Pauses for requests"}</Button>}><Gives value={run.whenBusy} onChange={(v) => tried(compare.whenBusy(run.id, v))} /></Pop> : null}
+        {times > 1 ? <Segmented<string> label="Which answers" value={String(round)} onChange={(v) => setRound(v === "all" ? v : Number(v))} options={[...Array.from({ length: times }, (_, i) => ({ value: String(i), label: i ? String(i + 1) : "Answer 1" })), { value: "all", label: "All" }]} /> : null}
+        {scrolling ? <label className="flex items-center gap-2 text-sm text-fg-2"><Switch label="Scroll together" checked={together} onCheckedChange={setTogether} />Scroll together</label> : null}
+        {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={setView} />}
+        {run.kind === "html" && view === "shown" ? <WidthChoice value={width} onChange={setWidth} /> : null}
+        <Button size="sm" className="ml-auto" aria-pressed={run.hidden} onClick={() => compare.hide(!run.hidden)}>{run.hidden ? <><IconEye />Show names</> : <><IconEyeOff />Hide names</>}</Button>
+        {over ? <Button size="sm" onClick={() => setShares(true)}><IconPhotoShare />Share your comparison</Button> : null}
+      </div>
+      <Together value={scrolls}>
+        {round === "all" ? (
+          <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
+            <div className={cn("grid min-h-full gap-3", CORNER)} style={{ gridTemplateColumns: `repeat(${n}, minmax(${run.kind === "html" && width === "desktop" ? 21 : 18}rem, 1fr))`, gridTemplateRows: `auto repeat(${times}, minmax(20rem, 1fr))` }}>
+              {whos.map((w, place) => <div key={run.order[place]} className="sticky top-0 z-10 min-w-0"><Head kind={run.kind} who={w} scale={scale} sides={Array.from({ length: times }, (_, r) => run.sides[sideAt(run, place, r)])} onStop={acts.stop} onAgain={acts.again} /></div>)}
+              {Array.from({ length: times }, (_, r) => run.order.map((_, place) => cell(place, r, "min-h-0 min-w-0")))}
+            </div>
+          </div>
+        ) : (
+          <>
+            <Dots run={run} whos={whos} row={row} />
+            <div className="@container min-h-0 flex-1 overflow-y-auto @max-2xl:overflow-hidden">
+              <div ref={row} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full md:auto-rows-[minmax(20rem,1fr)]", GRID[n], CORNER)}>
+                {run.order.map((_, place) => cell(place, round, "min-h-0 min-w-0 max-md:w-full max-md:shrink-0 max-md:snap-center"))}
+              </div>
+            </div>
+          </>
+        )}
+      </Together>
+      {shares ? <Share run={run} whos={whos} width={width} onClose={() => setShares(false)} /> : null}
+      {large === null ? null : <Large run={run} whos={whos} at={large} onAt={setLarge} view={view} onView={setView} width={width} onWidth={setWidth} onClose={() => setLarge(null)} />}
+    </>
+  )
+}
+/** On a phone one column fills the screen: who else there is, and which one it is now. */
+function Dots({ run, whos, row }: { run: Run; whos: Who[]; row: RefObject<HTMLDivElement | null> }) {
+  const [at, setAt] = useState(0)
+  useEffect(() => {
+    const el = row.current!, seen = () => setAt(Math.round(el.scrollLeft / Math.max(1, el.clientWidth)))
+    el.addEventListener("scroll", seen, { passive: true })
+    return () => el.removeEventListener("scroll", seen)
+  }, [row])
+  return (
+    <div role="group" aria-label="Columns" className="flex shrink-0 gap-1 md:hidden">
+      {whos.map((w, i) => (
+        <button key={run.order[i]} type="button" aria-label={w.hidden ? `Alias ${w.name}` : w.name} aria-pressed={i === at} onClick={() => row.current?.children[i]?.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" })}
+          className={cn("grid h-9 flex-1 place-items-center border-b-2 text-sm font-semibold", i === at ? "border-ember" : "border-line text-fg-3")}>{w.hidden ? w.name : <Avatar look={w.look} size={22} />}</button>
+      ))}
+    </div>
+  )
+}
+
+/** Before there is anything to see: prompts to begin with, what runs and waits, and the last ones. */
+function Welcome({ onAll }: { onAll(): void }) {
+  const kind = useCompare((s) => s.kind), Icon = KIND_ICON[kind], queue = useCompare((s) => s.queue), rows = useCompare((s) => s.rows), busy = !!queue && (!!queue.running || !!queue.waiting.length || queue.paused), last = (rows ?? []).filter((r) => !isOpen(r.state)).slice(0, 6)
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+      <ul key={kind} aria-label="Prompts to begin with" className="stagger grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {EXAMPLES[kind].map((e) => (
+          <li key={e.title}>
+            <button type="button" onClick={() => { compare.write(e.prompt); document.querySelector<HTMLElement>("textarea[aria-label=Prompt]")?.focus() }} className="group flex h-full w-full flex-col gap-1 hud px-4 py-3.5 text-left transition-colors hover:bg-hover">
+              <span className="flex items-center gap-2 font-medium"><Icon aria-hidden="true" className="size-4 text-fg-3 transition-colors group-hover:text-fg" />{e.title}</span>
+              <span className="text-sm text-fg-3">{e.about}</span>
+              <span className="mt-1 line-clamp-2 text-sm text-pretty text-fg-2">{e.prompt}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {busy || last.length ? (
+        <div className={cn("grid items-start gap-3", busy && last.length > 0 && "xl:grid-cols-2")}>
+          {busy ? <Panel title="Queue"><QueueList /></Panel> : null}
+          {last.length ? <Panel title="Last comparisons" actions={<Button size="sm" variant="ghost" onClick={onAll}>All of them</Button>}><ul className="flex flex-col gap-0.5">{last.map((r) => <Line key={r.id} row={r} />)}</ul></Panel> : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
