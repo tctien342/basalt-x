@@ -543,6 +543,8 @@ def _left_out(defaults: dict, looped: bool, routed: list[str]) -> list[str]:
                                 ("the performance quality mode", defaults.get("quality_mode") not in (None, "quality"))) if on]
         if fast + copies:
             out.append(f"looped: a reply that loops runs without {', '.join(fast + copies)}; every other reply uses all of it")
+    if defaults.get("quality_mode") == "performance" and isinstance(k := defaults.get("adaptive_k"), int) and k > 10:
+        out.append(f"adaptive_k {k}: with more than ten experts for a word the performance quality mode does nothing in the last third of the layers")
     if routed and copies:
         out.append(f"adapter {routed[0]!r}: it changes experts, and those are always read whole; {' and '.join(copies)} help only with the other experts")
     return out

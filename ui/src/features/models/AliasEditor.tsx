@@ -358,7 +358,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                       const { thinking_switch: _, ...rest } = draft.defaults
                       set({ defaults: on ? rest : { ...rest, thinking_switch: "off" } })
                     }} />
-                    <span>Change thinking without reading again<span className="block text-sm text-fg-3">Replies without thinking then have the server's tools in their prompt too.</span></span>
+                    <span>Change thinking without reading again<span className="block text-sm text-fg-3">Replies without thinking then have the server's tools in their prompt too. A request that allows no tools is still read again when its level changes.</span></span>
                   </label>
                 </div>
               ) : null}
@@ -387,7 +387,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               }} /> : null}
               <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
               <div className="grid gap-3">
-                <Explained art={<LoopArt on={draft.status === "live" && draft.looped} />}>The looped form sends each word through the layers again before it answers: slower, for harder questions.</Explained>
+                <Explained art={<LoopArt on={draft.status === "live" && draft.looped} />}>For harder questions: in the looped form a reply that thinks goes through the middle layers more than once for each word, which is slower. When it loops and how often is set on the Engine page.</Explained>
               <label className="flex items-start gap-3">
                 <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>

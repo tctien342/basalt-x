@@ -91,7 +91,7 @@ export function SideBySide({ name, speed, disabled, onBusy }: { name: string; sp
           {both ? <p className="text-sm text-pretty text-fg-3">
             {run.speed !== JSON.stringify(speed) ? "The settings in the form have changed since. " : ""}
             {same ? "" : "Other words are not always worse: one early change moves everything after it, and the full model does not repeat itself word for word either. "}
-            The second answer finds the prompt's experts already on the cards, so do not compare the speeds.
+            The second answer finds the prompt read and its experts already on the cards: do not compare the speeds, and look at the test above for what 2-bit copies do while a prompt is read.
           </p> : null}
         </div>
       ) : null}
