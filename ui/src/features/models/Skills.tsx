@@ -201,7 +201,7 @@ function ReadSheet({ skill, onClose }: { skill: Skill; onClose(): void }) {
     return () => { gone = true }
   }, [id])
   return (
-    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={skill.name || skill.id} className="max-w-180"
+    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={skill.name || skill.id} size="medium"
       description={skill.source?.url ? <a href={skill.source.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3 [overflow-wrap:anywhere]">{skill.source.url}</a> : undefined}>
       {!body ? <Skeleton className="h-60" /> : body.error ? <ErrorNote>Could not read SKILL.md: {body.error}</ErrorNote> : (
         <>

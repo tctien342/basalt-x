@@ -39,7 +39,7 @@ function Manager({ open, setOpen }: { open: boolean; setOpen(on: boolean): void 
   const close = () => { setTyping(false); setOpen(false) }
   return (
     <>
-      <Modal open={open} onOpenChange={(o) => { if (o) setOpen(true); else if (typing) setLeaving(true); else close() }} className="max-w-200" title="Environment"
+      <Modal open={open} onOpenChange={(o) => { if (o) setOpen(true); else if (typing) setLeaving(true); else close() }} size="medium" title="Environment"
         description="One store of API keys and settings for all tools and skills. Each of them picks the ones it gets, as environment variables in Python, Node and shell alike.">
         {open ? <Variables typing={setTyping} leave={close} /> : null}
       </Modal>

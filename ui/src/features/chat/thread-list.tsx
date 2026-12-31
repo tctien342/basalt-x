@@ -1,6 +1,8 @@
 /** The list of conversations: a column beside the open one on a very wide window, else behind a button. */
 import { useEffect, useState } from "react"
 import { Popover } from "radix-ui"
+
+import { Comes } from "@/components/motion/comes"
 import { IconChevronRight, IconMessages, IconPlus, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
@@ -81,7 +83,8 @@ export function ThreadsButton({ short = false }: { short?: boolean }) {
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild><Button size="sm" variant={short ? "ghost" : "secondary"} aria-label={label}><IconMessages />{short ? null : "Chats"}{dot}</Button></Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content onEscapeKeyDown={keepForSearch} align="end" sideOffset={6} collisionPadding={8} className="arrive-plate z-50 flex max-h-[min(28rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-1rem)] flex-col hud hud-solid p-2 shadow-float outline-none">
+        <Popover.Content onEscapeKeyDown={keepForSearch} align="end" sideOffset={6} collisionPadding={8} className="z-50 origin-(--radix-popover-content-transform-origin) flex max-h-[min(28rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-1rem)] flex-col hud hud-solid p-2 shadow-float outline-none">
+          <Comes kind="menu" />
           <List then={() => setOpen(false)} />
         </Popover.Content>
       </Popover.Portal>

@@ -455,8 +455,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
           <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
             {busy ? <div className="w-full"><Progress value={null} label="Saving the alias" /></div> : null}
             <div className="min-w-0 flex-1 text-sm max-sm:basis-full">
-              {done && !dirty && !failed ? <p className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
-                : failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
+              {done && !dirty && !failed ? <p key="saved" className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
+                : failed ? <p key="failed" role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
                 : unnamed ? <p className="text-fg-3">Give the alias a model id to create it.</p>
                 : errors.length ? <p className="text-err">{errors.length === 1 ? "1 problem" : `${errors.length} problems`} to fix{elsewhere.length ? " in " : "."}{elsewhere.map((p, i) => <span key={p.value}>{i ? ", " : ""}<button type="button" className="underline underline-offset-3" onClick={() => setPart(p.value)}>{p.label}</button></span>)}{elsewhere.length ? "." : ""}</p>
                 : <p className="text-fg-3">{!check ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}

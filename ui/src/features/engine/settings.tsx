@@ -30,7 +30,7 @@ import { GuardPanel } from "./guard-panel"
 import { helperText, type HelperState } from "./helper"
 import { HelperPanel } from "./helper-panel"
 import { machineFacts } from "./info"
-import { FixedRow, Fold, labelOf, LiveRow, say, type Draft } from "./settings-fields"
+import { FixedRow, labelOf, LiveRow, More, say, type Draft } from "./settings-fields"
 import { GROUP_OF, GROUPS, SETTING_TEXT, type GroupId } from "./settings-text"
 import { MachineFacts } from "./setup"
 import { WebSearch } from "./search-panel"
@@ -172,10 +172,10 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
             <ul aria-label={`${g.title}, fixed at start`} className="divide-y divide-line">{facts}</ul>
           </>
         ) : (
-          <Fold title={<>Fixed at start <span className="num text-fg-3">{cold.length}</span></>}>
+          <More title={<>Fixed at start <span className="num text-fg-3">{cold.length}</span></>}>
             <p className="text-sm text-pretty text-fg-3">Read from the config when the engine starts. A change needs a restart.</p>
             <ul aria-label={`${g.title}, fixed at start`} className="divide-y divide-line">{facts}</ul>
-          </Fold>
+          </More>
         )}
       </>
     )
@@ -233,11 +233,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
                 {badge(g)}
               </button>
             </h3>
-            {shownOpen ? (
-              <div className="unfold"><div className="min-w-0 pb-4 md:pl-7">
-                {body(g)}
-              </div></div>
-            ) : null}
+            {shownOpen ? <div className="min-w-0 pb-4 md:pl-7">{body(g)}</div> : null}
           </section>
         )
       }) : (

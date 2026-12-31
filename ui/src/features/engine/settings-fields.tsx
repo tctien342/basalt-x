@@ -29,13 +29,13 @@ export function say(s: EngineSetting, v: SettingValue): string {
 export const noteText = (note: string) => note.replace(/\b(\d+) MiB\b/g, (_m, n: string) => shown({ unit: "MiB" } as EngineSetting, Number(n)))
 export const labelOf = (s: EngineSetting) => SETTING_TEXT[s.key]?.label ?? s.label
 
-export function Fold({ title, children }: { title: ReactNode; children: ReactNode }) {
+export function More({ title, children }: { title: ReactNode; children: ReactNode }) {
   return (
     <details>
       <summary className="flex min-h-8 w-fit cursor-pointer items-center gap-1 rounded-sm text-sm text-fg-2 hover:text-fg">
         <IconChevronRight aria-hidden="true" className="size-4 text-fg-3 transition-transform [details[open]>summary>&]:rotate-90" />{title}
       </summary>
-      <div className="[details[open]>&]:unfold"><div className="min-w-0">{children}</div></div>
+      <div className="min-w-0">{children}</div>
     </details>
   )
 }
@@ -62,11 +62,11 @@ function Explain({ s, t }: { s: EngineSetting; t?: SettingText }) {
     ["Flag", <code key="f" className="font-mono text-sm">--{s.key}</code>],
   ]
   return (
-    <Fold title={<>Explain<span className="sr-only"> {labelOf(s)}</span></>}>
+    <More title={<>Explain<span className="sr-only"> {labelOf(s)}</span></>}>
       <dl className="mb-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 border-l border-line pl-3 text-sm text-pretty">
         {rows.filter(([, v]) => v).map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="text-fg-2">{v}</dd></div>)}
       </dl>
-    </Fold>
+    </More>
   )
 }
 

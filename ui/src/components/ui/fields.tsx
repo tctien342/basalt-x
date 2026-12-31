@@ -39,7 +39,7 @@ export function Field({ label, hint, error, children, className }: {
     <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
       <label htmlFor={id} className="text-sm font-medium text-fg-2">{label}</label>
       {children({ id, "aria-describedby": note ? `${id}-n` : undefined, "aria-invalid": error ? true : undefined })}
-      {note ? <p id={`${id}-n`} className={cn("text-sm", error ? "text-err" : "text-fg-3")}>{note}</p> : null}
+      {note ? <p id={`${id}-n`} className={cn("text-sm transition-colors", error ? "text-err" : "text-fg-3")}>{note}</p> : null}
     </div>
   )
 }

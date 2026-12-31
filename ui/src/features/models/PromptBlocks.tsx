@@ -50,7 +50,7 @@ export function PromptBlocks({ name, stamp, skills }: { name: string; stamp: str
                   <IconChevronRight aria-hidden="true" className="size-4 shrink-0 text-fg-3 transition-transform group-open:rotate-90" />
                   <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{title(b)}</span><span className="num text-sm text-fg-3">{int(b.tokens)}</span>
                 </summary>
-                <div className="group-open:unfold"><pre className="mb-3 max-h-96 overflow-y-auto font-mono text-sm leading-6 break-words whitespace-pre-wrap text-fg-2">{b.text}</pre></div>
+                <div><pre className="mb-3 max-h-96 overflow-y-auto font-mono text-sm leading-6 break-words whitespace-pre-wrap text-fg-2">{b.text}</pre></div>
               </details>
             </li>
           ))}
