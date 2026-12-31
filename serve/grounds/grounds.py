@@ -1,0 +1,413 @@
+"""The owner's own backgrounds for the shared picture of a comparison: small programs that draw on a canvas, written, changed and mended by a model as background work, one at a time. It
+stands still for requests, is limited and paused as the comparisons are (serve/compare/center.py). The contract of the API: README.md. Stdlib only."""
+from __future__ import annotations
+
+import re
+import secrets
+import threading
+import time
+from pathlib import Path
+
+from serve.compare import check as checks
+from serve.compare import patch as patches
+from serve.compare.ask import Refused, Trouble, stream
+from serve.grounds.check import code_of, fault
+from serve.train.manager import Conflict
+from serve.train.store import Invalid
+
+GUIDE = Path(__file__).parent / "guide.md"
+MENDINGS = 2                                        # for one wish
+ATTEMPTS, AGAIN_S = 3, 5.0                          # an engine that fails to answer
+LOOK_S = 0.5                                        # how often what must wait is looked at
+MOST, PROMPT_MAX, NAME_MAX, CODE_MAX = 100, 4000, 60, 200_000
+FAULTS_MAX, FAULT_MAX = 10, 300
+BUSY, OWN = ("waiting", "writing", "checking", "mending"), ("hand", "back")
+KINDS = re.compile(r"[a-z]{1,20}")
+WHOLE = "Answer with the whole code in one code block."
+CHANGE = "Change the picture: {}\n\nChange only what this needs. {}"
+
+
+class Run:
+    def __init__(self, ident: str):
+        self.id, self.cancel, self.call, self.text, self.thought = ident, threading.Event(), None, "", 0
+
+
+def _words(value, field: str, most: int, needed: bool = True) -> str:
+    if not isinstance(value, str) or len(value) > most or needed and not value.strip():
+        raise Invalid({field: f"a text of 1 to {most:,} characters"})
+    return value.strip()
+
+
+def _only(asked: dict, *names: str) -> None:
+    if wrong := set(asked) - {*names}:
+        raise Invalid({sorted(wrong)[0]: "there is no such field"})
+
+
+class Grounds:
+    """`check`: grounds.check.Check. A ground is a dict as the store keeps it; `task` is what the model is to do: {"kind": "write" | "change" | "mend", "by": "patch" | "file", "on": the version
+    it begins from or None, "since", "failed": how often the engine did not answer, "not_before"}."""
+
+    def __init__(self, store, center, check, clock=time.time):
+        self.store, self.center, self.check, self.clock = store, center, check, clock
+        self.cv, self.places = threading.Condition(threading.RLock()), threading.Semaphore(1)
+        self.all = {g["id"]: g for g in store.all()}
+        self.run, self.closing, self.threads = None, False, []
+        self.seq, self.told = int(time.time()), None    # rises over a restart too
+        for g in self.all.values():
+            if g["state"] == "writing":
+                g["state"] = "waiting"
+        center.followers.append(self.follow)
+
+    def start(self) -> None:
+        self.threads = [threading.Thread(target=self._work, args=x, daemon=True, name="grounds") for x in ((self._to_write, self._write), (self._to_check, self._look))]
+        for t in self.threads:
+            t.start()
+
+    def close(self) -> None:
+        """What was being written is asked anew after the start."""
+        with self.cv:
+            self.closing = True
+            self._halt()
+            self.cv.notify_all()
+        for t in self.threads:
+            t.join(5)
+
+    def follow(self) -> None:
+        """The setting of the comparisons has changed, or they are paused or go on."""
+        with self.cv:
+            if (run := self.run) is not None and (call := run.call) is not None:
+                call.share = self.center.setting["when_busy"] == "share"
+                call.pause(self.center.paused)
+            self.cv.notify_all()
+
+    # -- the caller holds cv --
+    def _one(self, ident: str) -> dict:
+        if ident not in self.all:
+            raise KeyError("no such background")
+        return self.all[ident]
+
+    def _free(self, ident: str) -> dict:
+        g = self._one(ident)
+        if g["state"] in BUSY:
+            raise Conflict("it is being written: stop it first")
+        return g
+
+    def _save(self, g: dict, codes: dict[int, str] | None = None) -> None:
+        g["changed"] = self.clock()
+        self.store.save(g, codes or {})
+        self.cv.notify_all()
+
+    def _halt(self) -> None:
+        """Its thread finds that it is not wanted any more and writes nothing."""
+        if (run := self.run) is not None:
+            self.run = None
+            run.cancel.set()
+            if run.call is not None:
+                run.call.drop()
+
+    @staticmethod
+    def _current(g: dict) -> dict | None:
+        """The newest version, but not one of the model with faults or not yet looked at while there is another."""
+        last = g["versions"][-1] if g["versions"] else None
+        good = [v for v in g["versions"] if v["by"] in OWN or v["sound"] is not False and not (v is last and g["state"] == "checking")]
+        return good[-1] if good else last
+
+    def _why(self, g: dict) -> str | None:
+        if g["state"] not in ("waiting", "writing", "mending"):
+            return g["why"]
+        run = self.run
+        if run is None or run.id != g["id"]:
+            return "hand" if self.center.paused else "engine" if self.center.closed() else "queue" if run is not None or self.center.measures() else None
+        call = run.call
+        return None if call is None else call.stands or ("limit" if call.rests else None)
+
+    def _row(self, g: dict) -> dict:
+        run, now = self.run if self.run is not None and self.run.id == g["id"] else None, self._current(g)
+        return {**{k: g[k] for k in ("id", "name", "prompt", "alias", "state", "error", "wish", "mended", "at", "changed")}, "why": self._why(g), "written": len(run.text) if run else 0,
+                "thought": run.thought if run else 0, "version": now and now["number"], "look": now is not None and now["by"] == "model" and not now["seen"] and g["state"] not in BUSY}
+
+    def _add(self, g: dict, by: str, asked: str, code: str, **more) -> dict:
+        v = {"number": len(g["versions"]) + 1, "by": by, "asked": asked, "at": self.clock(), "sound": None, "faults": [], "seen": by == "back", **more}
+        g["versions"].append(v)
+        self._save(g, {v["number"]: code})
+        return v
+
+    def _task(self, g: dict, kind: str, by: str, on: int | None) -> None:
+        g.update(state="mending" if kind == "mend" else "waiting", why=None, error=None, task={"kind": kind, "by": by, "on": on, "since": self.clock(), "failed": 0, "not_before": 0.0})
+
+    # -- what is asked --
+    def list(self) -> dict:
+        with self.cv:
+            rows = sorted(map(self._row, self.all.values()), key=lambda r: -r["at"])
+            if rows != self.told:
+                self.told, self.seq = rows, self.seq + 1
+            return {"grounds": rows, "seq": self.seq}
+
+    def get(self, ident: str) -> dict:
+        with self.cv:
+            g = self._one(ident)
+            row = self._row(g)
+            return {**row, "code": self.store.code(ident, row["version"]) if row["version"] else None, "text": self.run.text if self.run is not None and self.run.id == ident else "", "versions": [dict(v) for v in g["versions"]]}
+
+    def version(self, ident: str, n: int) -> dict:
+        with self.cv:
+            v = next((v for v in self._one(ident)["versions"] if v["number"] == n), None)
+            if v is None:
+                raise KeyError("no such version")
+            return {**v, "code": self.store.code(ident, n)}
+
+    def add(self, asked: dict) -> dict:
+        _only(asked, "prompt", "alias", "name")
+        prompt, alias, name = _words(asked.get("prompt"), "prompt", PROMPT_MAX), asked.get("alias"), asked.get("name")
+        name = None if name is None else _words(name, "name", NAME_MAX)
+        if alias is not None and (why := self.center.served(alias) if isinstance(alias, str) else "a name or null"):
+            raise Invalid({"alias": why})
+        with self.cv:
+            if len(self.all) >= MOST:
+                raise Conflict(f"there are {MOST} backgrounds already: delete one first")
+            g = {"id": secrets.token_hex(6), "name": name or _short(prompt), "named": name is not None, "prompt": prompt, "alias": alias, "wish": prompt, "mended": 0, "at": self.clock(), "versions": []}
+            self._task(g, "write", "file", None)
+            self.all[g["id"]] = g
+            self._save(g)
+            return self.get(g["id"])
+
+    def change(self, ident: str, asked: dict) -> dict:
+        _only(asked, "prompt", "code")
+        wish, code = _words(asked.get("prompt"), "prompt", PROMPT_MAX), asked.get("code")
+        with self.cv:
+            g = self._free(ident)
+            if code is not None:
+                self._by_hand(g, code)
+            now = self._current(g)
+            g.update(wish=wish, mended=0, **({} if now else {"prompt": wish}))
+            self._task(g, *(("change", "patch", now["number"]) if now else ("write", "file", None)))
+            self._save(g)
+            return self.get(ident)
+
+    def _by_hand(self, g: dict, code) -> bool:
+        """A version of its own when it is not what the current one has."""
+        if not isinstance(code, str) or not code.strip() or len(code) > CODE_MAX:
+            raise Invalid({"code": f"a text of 1 to {CODE_MAX:,} characters"})
+        now = self._current(g)
+        if now is not None and self.store.code(g["id"], now["number"]) == code:
+            return False
+        self._add(g, "hand", "", code)
+        return True
+
+    def save(self, ident: str, asked: dict) -> dict:
+        _only(asked, "code", "name")
+        if not asked:
+            raise Invalid({"code": "code or name"})
+        name = _words(asked["name"], "name", NAME_MAX) if "name" in asked else None
+        with self.cv:
+            g = self._free(ident) if "code" in asked else self._one(ident)
+            if "code" in asked and self._by_hand(g, asked["code"]):
+                g.update(state="checking", why=None, error=None)
+            if name is not None:
+                g.update(name=name, named=True)
+            self._save(g)
+            return self.get(ident)
+
+    def back(self, ident: str, asked: dict) -> dict:
+        _only(asked, "version")
+        with self.cv:
+            g = self._free(ident)
+            was = next((v for v in g["versions"] if v["number"] == asked.get("version")), None)
+            if was is None:
+                raise Invalid({"version": "the number of a version"})
+            self._add(g, "back", f"Version {was['number']}", self.store.code(ident, was["number"]), sound=was["sound"], faults=was["faults"])
+            g.update(state="done", why=None, error=None)
+            self._save(g)
+            return self.get(ident)
+
+    def seen(self, ident: str, asked: dict) -> dict:
+        """What the page saw in the pixels of the current version."""
+        _only(asked, "version", "faults")
+        rows = asked.get("faults")
+        good = isinstance(rows, list) and all(isinstance(f, dict) and isinstance(f.get("text"), str) and f["text"].strip() and KINDS.fullmatch(str(f.get("kind"))) and type(f.get("line", 1)) in (int, type(None)) for f in rows)
+        if not good:
+            raise Invalid({"faults": "a list of {kind, text}"})
+        with self.cv:
+            g = self._one(ident)
+            now = self._current(g)
+            if now is None or now["number"] != asked.get("version") or g["state"] in BUSY or now["seen"]:
+                return self.get(ident)
+            now["seen"] = True
+            if rows:
+                now.update(sound=False, faults=[*now["faults"], *(fault(f["kind"], " ".join(f["text"].split())[:FAULT_MAX], f.get("line")) for f in rows)][:FAULTS_MAX])
+                if now["by"] == "model" and g["state"] == "done":
+                    self._faulty(g, now)
+            self._save(g)
+            return self.get(ident)
+
+    def stop(self, ident: str) -> dict:
+        with self.cv:
+            g = self._one(ident)
+            if g["state"] not in BUSY:
+                raise Conflict("it is over")
+            if self.run is not None and self.run.id == ident:
+                self._halt()
+            g.update(state="stopped", why=None, error=None)
+            self._save(g)
+            return self.get(ident)
+
+    def delete(self, ident: str) -> dict:
+        with self.cv:
+            self._one(ident)
+            if self.run is not None and self.run.id == ident:
+                self._halt()
+            del self.all[ident]
+            self.store.delete(ident)
+            self.cv.notify_all()
+            return {"id": ident, "deleted": True}
+
+    # -- the work: one thread asks the model, another looks at what was written --
+    def _work(self, pick, do) -> None:
+        while True:
+            with self.cv:
+                while not self.closing and (g := pick()) is None:
+                    self.cv.wait(LOOK_S if any(g["state"] in BUSY for g in self.all.values()) else None)
+                if self.closing:
+                    return
+                if do == self._write:
+                    self.run = Run(g["id"])
+            try:
+                do(g)
+            except Exception as exc:        # noqa: BLE001 - a full disk: said, and tried again
+                print(f"[server] warning: backgrounds: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+                time.sleep(LOOK_S)
+
+    def _to_write(self) -> dict | None:
+        if self.center.paused or self.center.closed() or self.center.measures():
+            return None
+        due = [g for g in self.all.values() if g["state"] in ("waiting", "mending") and g["task"]["not_before"] <= self.clock()]
+        return min(due, key=lambda g: (g["state"] == "waiting", g["task"]["since"]), default=None)      # one that is mended goes first
+
+    def _to_check(self) -> dict | None:
+        return next((g for g in self.all.values() if g["state"] == "checking"), None)
+
+    def _write(self, g: dict) -> None:
+        run = self.run
+        fail = finish = None
+        if run is None:
+            return
+        try:
+            finish = self._ask(g, run)
+        except Refused as exc:
+            fail = str(exc)
+        except Exception as exc:            # noqa: BLE001 - Trouble, a connection that broke: tried again a few times; not counted when the background hub dropped it
+            with self.cv:
+                if self.run is run and not self.closing:
+                    task = g["task"]
+                    task["failed"] += not run.cancel.is_set() and not self.center.closed()
+                    task["not_before"] = self.clock() + AGAIN_S
+                    if task["failed"] >= ATTEMPTS:
+                        fail = f"The engine did not answer: {str(exc) or type(exc).__name__}"[:500]
+        with self.cv:
+            if self.run is not run:
+                return
+            self.run = None
+            if fail is not None:
+                g.update(state="failed", why="engine", error=fail)
+            elif finish is not None:
+                self._keep(g, run.text, finish)
+            elif g["state"] == "writing":
+                g["state"] = "waiting"
+            self._save(g)
+
+    def _messages(self, g: dict) -> list[dict]:
+        task = g["task"]
+        messages = [{"role": "system", "content": GUIDE.read_text()}, {"role": "user", "content": g["prompt"]}]
+        if task["on"] is None:
+            return messages
+        code, on = self.store.code(g["id"], task["on"]), next(v for v in g["versions"] if v["number"] == task["on"])
+        if task["kind"] == "change":
+            ask = CHANGE.format(g["wish"], patches.FORM if task["by"] == "patch" else WHOLE)
+        else:
+            if g["wish"] != g["prompt"]:
+                messages[-1]["content"] += f"\n\nChanged since: {g['wish']}"
+            lines = code.split("\n")
+            ask = checks.mending({"errors": [{**f, "source": lines[f["line"] - 1].strip()[:200] if f["line"] and f["line"] <= len(lines) else "", "line": f["line"] if f["line"] and f["line"] <= len(lines) else None} for f in on["faults"]]},
+                                 patches.HOW if task["by"] == "patch" else WHOLE)
+        return [*messages, {"role": "assistant", "content": checks.fenced(code, "js")}, {"role": "user", "content": ask}]
+
+    def _ask(self, g: dict, run: Run) -> str:
+        """The finish of the answer; its text is in `run`."""
+        center = self.center
+        if g["alias"] is not None and (why := center.served(g["alias"])):
+            raise Refused(f"{g['alias']}: {why}")
+
+        def add(thinking: str, text: str) -> None:
+            with self.cv:
+                if self.run is not run or run.cancel.is_set():
+                    raise Trouble("dropped")
+                run.thought += len(thinking)
+                run.text += text
+        with center.svc.background.call(run.cancel, "Background picture", self.places) as call:
+            with self.cv:
+                if self.run is not run:
+                    raise Trouble("dropped")
+                run.call, call.share, call.by_hand = call, center.setting["when_busy"] == "share", center.paused
+                if g["state"] == "waiting":
+                    g["state"] = "writing"
+                body = {"model": g["alias"] or center.svc.model, "messages": self._messages(g), "stream": True, "stream_options": {"include_usage": True}, "tool_choice": "none"}
+            return stream(center.host, center.port, center.key(), body, call.id, run.cancel, add)[0]
+
+    def _keep(self, g: dict, answer: str, finish: str) -> None:
+        """An answer that is whole: a new version, to be looked at. The caller holds cv and saves."""
+        task = g["task"]
+        code, wrong = code_of(answer, finish)
+        if task["by"] == "patch" and (patches.blocks(answer) != [] or code is None):
+            got = patches.patched(self.store.code(g["id"], task["on"]), answer) if finish == "stop" else None
+            if got is None or got[2]:           # a part of it does not fit: the whole code, for the same wish
+                task["by"] = "file"
+                g["state"] = "mending" if task["kind"] == "mend" else "waiting"
+                return
+            code = got[0]
+        if code is None or len(code) > CODE_MAX:
+            return self._again(g, wrong or fault("cut", "The code is too long"))
+        first = not g["versions"]
+        if first and not g["named"] and (m := re.match(r"\s*//[ \t]*(\S.{0,59}?)[ \t]*\n", code)):
+            g["name"] = m[1]
+        g["state"] = "checking"
+        self._add(g, "model", "Mending" if task["kind"] == "mend" else g["wish"], code)
+
+    def _again(self, g: dict, wrong: dict) -> None:
+        """There is no code to mend: asked once more for the same, as long as there are mendings left."""
+        if g["mended"] >= MENDINGS:
+            return self._fail(g, wrong)
+        g["mended"] += 1
+        g["state"], g["task"]["by"] = "mending", "file"
+
+    def _faulty(self, g: dict, v: dict) -> None:
+        if g["mended"] >= MENDINGS:
+            return self._fail(g, v["faults"][0])
+        g["mended"] += 1
+        self._task(g, "mend", "patch", v["number"])
+
+    @staticmethod
+    def _fail(g: dict, wrong: dict) -> None:
+        g.update(state="failed", why="faulty", error=f"Still faulty after {MENDINGS} mendings: {wrong['text']}")
+
+    def _look(self, g: dict) -> None:
+        with self.cv:
+            if g["state"] != "checking":
+                return
+            v = g["versions"][-1]
+            code = self.store.code(g["id"], v["number"])
+        sound, faults = self.check(code)
+        with self.cv:
+            if self.closing or self.all.get(g["id"]) is not g or g["state"] != "checking" or g["versions"][-1] is not v:
+                return
+            v.update(sound=sound, faults=faults[:FAULTS_MAX])
+            if sound is False and v["by"] == "model":
+                self._faulty(g, v)
+            else:
+                g.update(state="done", why=None, error=None)
+            self._save(g)
+
+
+def _short(prompt: str) -> str:
+    """A name until the model gives one."""
+    line = " ".join(prompt.split())
+    return line if len(line) <= 40 else line[:40].rsplit(" ", 1)[0] + "…"

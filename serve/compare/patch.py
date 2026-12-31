@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import re
 
-HOW = """Mend only what is listed above and change nothing else. Answer with changes only, not with the whole file. A change is one block of this form:
+FORM = """Answer with changes only, not with the whole file. A change is one block of this form:
 <<<<<<< SEARCH
   color: blu;
 =======
   color: blue;
 >>>>>>> REPLACE
 SEARCH holds words of your file, copied exactly, and enough of them to stand there only once. REPLACE holds what takes their place. Write one block for each place."""
+HOW = "Mend only what is listed above and change nothing else. " + FORM
 _SEARCH, _DIVIDER, _REPLACE = (re.compile(rf"[ \t]*{mark}[ \t\r]*") for mark in ("<{7} ?SEARCH", "={7}", ">{7} ?REPLACE"))
 
 

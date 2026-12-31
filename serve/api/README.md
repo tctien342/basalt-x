@@ -8,6 +8,8 @@ OpenAI and Anthropic protocol adapters format responses and report the requested
 
 `comparisons.py` is the comparisons' API (`/v1/comparisons`: list, start, queue, one with its live events and files, pause, move, stop, again, delete, the setting for all; `serve/compare/`), guarded as `/v1/benchmarks`. `events` and `file` are sent by the handler itself, everything else is JSON.
 
+`grounds.py` is the API of the backgrounds of their shared picture (`/v1/grounds`: list, write one, change by words, save, back to a version, what the page saw, stop, delete; `serve/grounds/`), guarded the same.
+
 `tools.py` is the Tools page's API (`GET /v1/tools`, `/runs`, `/<name>/history`; `PUT` and `DELETE /v1/tools/<name>`, `POST /<name>/restore`, `/try`, `/storage/file`, `/storage/page`, `/storage/text`; `serve/system_tools.py`): the switches of the server's own `internal_` tools and the tools made here with their versions. With `thinking.py` the only routes with a PUT or DELETE; those pass the same guards as a POST. A changed or deleted tool is a 409 with the entry as it is now.
 
 `responses.py` also serves the WebSocket on the same path (`serve/responses_ws.py`): its `Assembler` makes the events of each response. A message to a running reply (`("user", event)` of `Service.run`) is `basalt_steer` on a chat chunk (`openai.py`), an SSE event of that name (`anthropic.py`) or `response.basalt_steer` (`Assembler.user`).

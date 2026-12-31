@@ -24,6 +24,7 @@ from serve.api import lora as lora_api
 from serve.api import ple as ple_api
 from serve.api import skills as skills_api
 from serve.api import train as train_api
+from serve.api import grounds as grounds_api
 from serve.api import helper as helper_api
 from serve.api import thinking as thinking_api
 from serve.api import tools as tools_api
@@ -151,7 +152,7 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/caches", "/v1/caches/reset", "/v1/engine/settings", "/v1/engine/guard", "/v1/engine/experts", "/v1/engine/profile",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, chat_templates_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, benchmarks_api.PREFIX, comparisons_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, chat_templates_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, benchmarks_api.PREFIX, comparisons_api.PREFIX, grounds_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -614,6 +615,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._comparisons(path)
                 return
+            if grounds_api.owns(path):                      # the backgrounds of the shared picture: a key is needed
+                if self._authorized():
+                    self._json(*grounds_api.get(router.shown(), path), packed=True)
+                return
             if model_choice_api.owns(path):                 # the model in use and the others: a key is needed, no model
                 if self._authorized():
                     self._json(*model_choice_api.get(router))
@@ -760,6 +765,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         chats_api.OWN_WHAT if chats_api.owns(path) else
                         benchmarks_api.OWN_WHAT if benchmarks_api.owns(path) else
                         comparisons_api.OWN_WHAT if comparisons_api.owns(path) else
+                        grounds_api.OWN_WHAT if grounds_api.owns(path) else
                         alias_check_api.OWN_WHAT if alias_check_api.owns(path) else
                         model_choice_api.OWN_WHAT if model_choice_api.owns(path) else
                         lora_api.OWN_WHAT if lora_api.owns(path) else
@@ -804,7 +810,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._end_request()
                 return
             try:
-                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else chats_api.BODY_MAX if chats_api.owns(path) else comparisons_api.BODY_MAX if comparisons_api.owns(path) else tools_api.BODY_MAX if tools_api.owns(path) else chat_templates_api.BODY_MAX if chat_templates_api.owns(path) else skills_api.BODY_MAX if skills_api.owns(path) else CONTROL_BODY_MAX
+                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else chats_api.BODY_MAX if chats_api.owns(path) else comparisons_api.BODY_MAX if comparisons_api.owns(path) else grounds_api.BODY_MAX if grounds_api.owns(path) else tools_api.BODY_MAX if tools_api.owns(path) else chat_templates_api.BODY_MAX if chat_templates_api.owns(path) else skills_api.BODY_MAX if skills_api.owns(path) else CONTROL_BODY_MAX
                 if path == "/v1/completions/stream":
                     req, stream_lines = stream_request(self)     # the first NDJSON line; the rest streams in
                 else:
@@ -848,6 +854,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*benchmarks_api.post(router.shown(), path, req))
                 if comparisons_api.owns(path):
                     return self._json(*comparisons_api.post(router.shown(), path, req))
+                if grounds_api.owns(path):
+                    return self._json(*grounds_api.post(router.shown(), path, req))
                 if model_choice_api.owns(path):
                     return self._json(*model_choice_api.post(router, req))
                 if alias_check_api.owns(path):

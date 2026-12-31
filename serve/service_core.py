@@ -581,6 +581,7 @@ class ServiceCore:
         self.alias_check = None                         # the closeness test of an alias's speed settings (serve/alias_check.py)
         self.benchmarks = None                          # past runs of the console's benchmark (serve/benchmarks.py), beside them
         self.comparisons = None                         # the comparisons (serve/compare/center.py), beside them
+        self.grounds = None                             # the owner's backgrounds for their shared picture (serve/grounds), beside them
         self.knowledge = None                           # the same page's knowledge sources (serve/knowledge/center.py)
         self.train = None                               # --train: the training pages' operations (serve/train/manager.py)
         self.rate = collections.deque(maxlen=RATE_SAMPLES)   # (time, generated) samples
