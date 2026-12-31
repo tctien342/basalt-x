@@ -800,7 +800,7 @@ public:
     struct ExpertsNow { float kept = 0, k = 0; };   ///< a layer may pick among; a row uses (0: not counted)
     /// Before a reply's window of this slot (none that reads its prompt) whose first row is at `pos`: every few tokens its list of experts follows what its rows ask for. True when `now` has news.
     virtual bool experts_step(int64_t pos, ExpertsNow& now) { (void) pos; (void) now; return false; }
-    /// Before a reply's window: the settings its last windows did not follow, a bit each (1 adaptive K, 2 the quality mode, 4 the wide count), once
+    /// Before a reply's window: the settings its last windows did not follow, a bit each (1 adaptive K, 2 the quality mode, 4 the wide count, 8 the quality mode in the last layers), once
     /// several in a row left them out; 0: an earlier reply's no longer hold; -1: no news.
     virtual int settings_left_out() { return -1; }
     /// Adaptive K: its following decode rows use as many experts as they need, at most 10, and at most `ceiling` in the last layers; 0: the model's own number.
