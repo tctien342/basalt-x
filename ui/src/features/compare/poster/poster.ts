@@ -52,6 +52,9 @@ function headline(x: Ctx, prompt: string, box: { w: number; h: number }, most: n
 }
 
 export const CAPTION = 58, PAD = 12
+/** From the edge of an answer to its words, on both sides; all that stands under a text keeps to the same edges. */
+export const INSET = 7
+const within = (d: Poster, o: Box): Box => (d.kind === "text" ? { ...o, x: o.x + INSET, w: o.w - 2 * INSET } : o)
 /** Under each answer: its bar and its tokens, and what its check found. */
 export const COUNT = 26, FOUND = 20, SPEED = 24
 /** How large an answer has to be, so that one can still tell what it is; `want`: how high one should be for its width. */
@@ -207,7 +210,7 @@ function answer(x: Ctx, d: Poster, look: Look, o: Box, q: Out) {
       fade.addColorStop(0, tint(c.slab, 0)); fade.addColorStop(1, c.slab)
       x.fillStyle = fade; x.fillRect(o.x, o.y + o.h - 96, o.w, 97)
       const more = Math.max(1, Math.round(lines * (1 - (o.h - 40) / dh))), t = `${more} more ${more === 1 ? "line" : "lines"}`
-      font(x, t, 14, 500); x.fillStyle = c.slabQuiet; x.fillText(t, o.x + 6, o.y + o.h - 6)
+      font(x, t, 14, 500); x.fillStyle = c.slabQuiet; x.fillText(t, o.x + INSET, o.y + o.h - 6)
     }
   } else {
     // a stone with a crack through it: nothing to see here, and why
@@ -286,14 +289,14 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
     answer(x, d, look, o, q.outs[k])
     // texts under each other have no edge of their own on a dark slab
     if (d.checked) found(x, c, o, q.outs[k])
-    if (d.measured) paced(x, d, c, o, q.outs[k])
-    if (d.scale) counted(x, d, c, o, q.outs[k])
+    if (d.measured) paced(x, d, c, within(d, o), q.outs[k])
+    if (d.scale) counted(x, d, c, within(d, o), q.outs[k])
     if (k && d.kind === "text" && look !== "stone") { x.fillStyle = tint(c.slabQuiet, 0.4); if (o.y > outs[0].y) x.fillRect(o.x, o.y - PAD / 2 - 0.5, o.w, 1); else x.fillRect(o.x - PAD / 2 - 0.5, o.y, 1, o.h) }
   })
 
   // whose it is
-  const mid = s.y + s.h - CAPTION / 2 + 1, right = s.x + s.w - PAD - 4
-  let left = s.x + PAD + 2 + (q.avatar ? 40 : 0), room = right
+  const mid = s.y + s.h - CAPTION / 2 + 1, text = d.kind === "text", right = s.x + s.w - PAD - (text ? INSET : 4)
+  let left = s.x + PAD + (text ? INSET : 2) + (q.avatar ? 40 : 0), room = right
   x.textBaseline = "middle"
   if (q.avatar) x.drawImage(q.avatar, left - 40, mid - 15, 30, 30)
   font(x, q.name, 18.5, 600, -0.01)

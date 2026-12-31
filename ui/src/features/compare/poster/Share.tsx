@@ -1,5 +1,6 @@
 // "Share your comparison": the run as one picture, made here in the browser. Nothing is sent anywhere.
 import { useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { cn } from "cn"
 import { IconCopy, IconDownload, IconShare2 } from "@tabler/icons-react"
 
@@ -16,11 +17,11 @@ import { COLOURS, hash, partsOf } from "@/lib/avatar"
 import { int } from "@/lib/format"
 import type { Who } from "../Column"
 import { codeOf, measuredOn, rateSaid, scaleOf, sideAt, spread, verdictOf, withFile, type Run, type Side } from "../domain"
-import { draw, PAINT, plan, sans, type Look, type Out, type Plate, type Poster, type Shape, type Shown } from "./poster"
+import { draw, INSET, PAINT, plan, sans, type Look, type Out, type Plate, type Poster, type Shape, type Shown } from "./poster"
 
 const HIGH = { desktop: 800, phone: 780 }
 /** A text is set as wide as it stands in the picture, times this: larger than the page's own letters. */
-const LETTERS = 1.22, EDGE = 6
+const LETTERS = 1.22, EDGE = INSET / LETTERS
 /** What a browser still draws: one side of a canvas, and all of it (Safari on a phone draws less and gets a coarser picture). */
 const SIDE = 16000, AREA = 9e7
 
@@ -133,10 +134,11 @@ export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Wh
           {fault ? <p role="alert" className="p-6 text-center text-fg-2">{fault}</p> : shown ? <img src={shown.url} alt={`The comparison as a picture: ${run.prompt}`} aria-busy={!ready} className={cn("transition-opacity duration-200", !ready && "opacity-40", shown.of.startsWith("full") ? "w-full max-w-4xl" : "max-h-full max-w-full object-contain")} /> : <p role="status" className="p-6 text-fg-3">The picture is being made{run.kind === "text" ? "" : <span className="num">, {Math.min(drawn, run.sides.length)} of {run.sides.length} answers drawn</span>}</p>}
         </div>
       </div>
-      {/* the texts as they stand in the picture; seen by nobody here */}
-      <div ref={texts} aria-hidden="true" inert className="pointer-events-none fixed top-0 left-[-200vw]">
-        {run.sides.map((s, at) => <div key={at} className="bg-transparent px-1.5 py-1 text-fg [&_button]:hidden! [&_div]:overflow-visible! [&_pre]:overflow-visible! [&_pre]:whitespace-pre-wrap! [&_code]:whitespace-pre-wrap!" style={{ padding: EDGE }}><Markdown text={s.text} mend={false} /></div>)}
-      </div>
+      {/* The texts as they stand in the picture; seen by nobody here. Not in the dialog: it grows while it opens, and what is measured in it is too small then. */}
+      {createPortal(
+        <div ref={texts} aria-hidden="true" inert className="pointer-events-none fixed top-0 left-[-200vw]">
+          {run.sides.map((s, at) => <div key={at} className="bg-transparent text-fg [&_button]:hidden! [&_div]:overflow-visible! [&_pre]:overflow-visible! [&_pre]:whitespace-pre-wrap! [&_code]:whitespace-pre-wrap!" style={{ padding: EDGE }}><Markdown text={s.text} mend={false} /></div>)}
+        </div>, document.body)}
     </Modal>
   )
 }
