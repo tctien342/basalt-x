@@ -23,7 +23,7 @@ function stateOf({ state, why, place, counts }: Row): { tone: Tone; live?: boole
   if (state === "stopped") return { tone: "neutral", text: `Stopped, ${some}` }
   if (state === "queued") return { tone: "neutral", text: why === "queue" || !why ? `Place ${place ?? 1} in the queue` : why === "hand" ? "The queue is paused" : (COMPARE_WHY[why] ?? "Waits").replace(/^w/, "W") }
   if (state === "paused") return { tone: "warn", text: `${why === "request" ? "Stands still for a request" : "Paused"}, ${some}` }
-  return { tone: "ember", live: true, text: why === "engine" ? COMPARE_WHY.engine.replace(/^w/, "W") : `${some}${failed}` }
+  return { tone: "ember", live: true, text: why === "engine" || why === "busy" ? COMPARE_WHY[why].replace(/^w/, "W") : `${some}${failed}` }
 }
 
 const whoOf = (r: Row) => `${r.columns.map((c) => `${c.display || c.model}${c.effort ? ` (${c.effort})` : ""}`).join(", ")}${TIMES[r.repeats] ?? ""}`
