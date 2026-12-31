@@ -20,6 +20,7 @@ the kit. Look at both before writing a page.
   in squares of 3 px, also to colour-blind eyes. Its legend says each place in words.
 - Time on the Profile view: a lane has the colour of its place, the SSD `fg-2`. Work is a full bar, waiting is striped in `fg-3` and has no hue, idle is empty.
 - An alias's avatar has one of twelve colours of its own (`lib/avatar.ts`, the same on both themes, in hex because the package wants it). They tell aliases apart and mean nothing else; nothing else has them.
+- The mark of Basalt-X (`lib/mark.ts`, drawn by `components/mark.tsx`) has colours of its own, from yellow to red, in hex because files and canvases draw from them too. It is the one thing that is not data and still has a hue: it is the name of the product in a picture, in the menu, the tab and the README, and must look the same there. Nothing else has these colours. What it does is data: still when idle, its middle in `read` while slots only read, the blocks going round while one writes, dropping in while a model loads, dim when the engine is asleep or away. It moves by transitions of transform and opacity, with no timer while idle.
 - Only these tokens exist; no raw hex, no `dark:` variants. Both themes come from `index.css`. Check both.
 
 ## Type

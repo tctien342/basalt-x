@@ -3,6 +3,7 @@ import { Link, Outlet, useLocation } from "react-router"
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconSearch } from "@tabler/icons-react"
 import { cn } from "cn"
 
+import { Mark } from "@/components/mark"
 import { Glider } from "@/components/motion"
 import { watchHidden } from "@/components/motion/clock"
 import { DOTS, Status } from "@/components/ui/badge"
@@ -16,7 +17,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { watchSystemTheme } from "@/lib/theme"
 import { perf } from "@/lib/perf"
 import { Backdrop } from "@/scene/backdrop"
-import { EngineProvider, engineState, useEngine } from "./engine"
+import { EngineProvider, engineState, markState, useEngine } from "./engine"
 import { LockScreen } from "./lock"
 import { Palette } from "./palette"
 import { PerfPanel } from "./perf-panel"
@@ -28,22 +29,11 @@ export function Shell() {
   return <TooltipProvider delayDuration={350}><EngineProvider><Frame /></EngineProvider></TooltipProvider>
 }
 
-/** Basalt columns seen from above. */
-function Mark({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
-      <path d="M12 1.8 16.4 4.3v5L12 11.8 7.6 9.3v-5Z" fill="var(--ember)" />
-      <path d="M7 10.4l4.4 2.5v5L7 20.4l-4.4-2.5v-5Z" fill="currentColor" opacity=".85" />
-      <path d="M17 10.4l4.4 2.5v5L17 20.4l-4.4-2.5v-5Z" fill="currentColor" opacity=".45" />
-    </svg>
-  )
-}
-
 function Frame() {
   const [palette, setPalette] = useState(false), { pathname } = useLocation(), engine = useEngine()
   useEffect(watchSystemTheme, [])
   useEffect(watchHidden, [])
-  const here = placeOf(pathname)?.entry, state = engineState(engine), rate = engine.frame?.live.state === "generating" ? engine.frame.live.tok_s : null
+  const here = placeOf(pathname)?.entry, state = engineState(engine), mark = markState(engine), rate = engine.frame?.live.state === "generating" ? engine.frame.live.tok_s : null
   useEffect(() => { document.title = titleOf(pathname) }, [pathname])
   const roomy = useMediaQuery("(min-width: 80rem)"), [chosen, setChosen] = useState(getSidebar), open = chosen ?? roomy
   const toggle = () => { setChosen(!open); setSidebar(!open) }
@@ -56,7 +46,7 @@ function Frame() {
       <a href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus() }} className="sr-only focus:not-sr-only focus:absolute focus:z-60 focus:m-2 focus:rounded-md focus:bg-solid focus:px-3 focus:py-2 focus:text-on-solid">Skip to content</a>
 
       <aside className={cn("hud m-4 mr-0 hidden shrink-0 flex-col overflow-hidden transition-[width] duration-200 md:flex", open ? "w-52" : "w-15")}>
-        <div className={cn("flex items-center gap-2.5 py-3", open ? "h-14 pr-2.5 pl-4" : "flex-col gap-1.5 px-2.5")}><Mark className="size-6 shrink-0" />{open ? <span className="flex-1 text-lg font-semibold tracking-tight">Basalt-X</span> : null}<IconButton label={open ? "Collapse the menu" : "Expand the menu"} aria-expanded={open} onClick={toggle}>{open ? <IconLayoutSidebarLeftCollapse /> : <IconLayoutSidebarLeftExpand />}</IconButton></div>
+        <div className={cn("flex items-center gap-2.5 py-3", open ? "h-14 pr-2.5 pl-4" : "flex-col gap-1.5 px-2.5")}><Mark state={mark} className="size-6 shrink-0" />{open ? <span className="flex-1 text-lg font-semibold tracking-tight">Basalt-X</span> : null}<IconButton label={open ? "Collapse the menu" : "Expand the menu"} aria-expanded={open} onClick={toggle}>{open ? <IconLayoutSidebarLeftCollapse /> : <IconLayoutSidebarLeftExpand />}</IconButton></div>
         <nav aria-label="Pages" className="relative flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 pb-2 [scrollbar-width:thin]">
           <Glider className="rounded-md bg-raised/80 before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:bg-ember" />
           {AREAS.map((area, i) => (
@@ -94,7 +84,7 @@ function Frame() {
       </aside>
 
       <header className="flex h-13 shrink-0 items-center gap-2.5 border-b border-line bg-bg/70 px-4 md:hidden">
-        <Mark className="size-6" /><span className="text-lg font-semibold">Basalt-X</span>
+        <Mark state={mark} className="size-6" /><span className="text-lg font-semibold">Basalt-X</span>
         <span className="ml-auto text-sm text-fg-2"><Status tone={state.tone} live={state.busy}>{state.word}</Status></span>
         <IconButton label="Go to" onClick={() => setPalette(true)}><IconSearch /></IconButton><ThemeButton />
       </header>

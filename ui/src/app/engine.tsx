@@ -2,6 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
 import type { Indexing, Metrics, SlotRow } from "@/api/types"
+import type { MarkState } from "@/components/mark"
 import type { Tone } from "@/components/ui/badge"
 import { aliasName, duration, fixed, int, isNum, percent } from "@/lib/format"
 import { indexing } from "@/lib/indexing"
@@ -86,6 +87,17 @@ export function engineState({ frame, status }: Pick<EngineValue, "frame" | "stat
       return x ? say("Indexing", "index", `${x.name}, ${percent(x.done, x.total)}`, true) : say("Ready", "ok", frame.engine.model ?? "")
     }
   }
+}
+
+/** What the mark in the menu does: it writes when one slot writes, and reads when slots only read. */
+export function markState({ frame, status }: Pick<EngineValue, "frame" | "status">): MarkState {
+  if (!frame || status === "locked" || status === "offline") return "off"
+  const { state } = frame.live, slots = frame.slots ?? []
+  if (state === "loading") return "load"
+  if (state === "asleep" || state === "unloaded") return "off"
+  if (!slots.length) return state === "generating" ? "write" : state === "reading" ? "read" : "idle"
+  const tones = slots.map((s) => slotState(s).tone)
+  return tones.includes("ember") ? "write" : tones.includes("read") ? "read" : "idle"
 }
 
 /** The requests of the user that wait for a slot. The server counts its own waiting work too. */

@@ -56,6 +56,7 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
 
 - `src/app/routes.tsx`: `AREAS`, the one table of areas, menu entries and views. The menu, the switch between the views of a page, the phone bar with its *More* sheet, the palette (also by old names, `also`) and the window's title are all made from it.
 - `src/app/joined.tsx`: pages that share a head. The title, the views and the actions stay where they are while the view changes; a view's `Page` puts its line and its actions in there. The page of one thing (`detail`) has its own head, and its menu entry stays lit.
+- `src/components/mark.tsx`: the mark of Basalt-X, which does what the engine does (`markState` in `src/app/engine.tsx`); shape and colours in `src/lib/mark.ts`, which `public/favicon.svg`, `public/mark.svg` and the README's pictures repeat. Every state: `/dev/show.html?play=idle&mark=idle|read|write|load|off`.
 - `src/components/ui/find.tsx`: the search of a list, the same everywhere: `useFind("a name of its own")`, `ListSearch` at the head of the list (`/` goes there, Esc empties it, it says how many of how many), `NothingFound` in place of the rows. What was typed is still there when one opens a row and comes back. `src/lib/find.ts` compares without case and marks; give it all that a person remembers of a row.
 
 To add a page: a folder in `src/features`, a route in `src/App.tsx`, an entry or a view in `AREAS`. A list that can grow past a handful has a search.

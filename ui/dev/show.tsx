@@ -4,7 +4,8 @@
  * `copies=busy|still|unused|grow|shrink|empty|off`: what the 2-bit copies do (busy in a chat, else still); `cold`: their size is fixed at the start, as on an older engine.
  * `index=5|45|98|waits|cards|end`: search vectors are made, so many percent done, and `reading=0..4` sources are read (knowledge.ts); also at #/knowledge and #/knowledge/nextjs. `flip=6`: a chat comes and goes every 6 s.
  * `profile=ready|empty|waiting|running|refused|broken|cannot|old`: the Profile view at #/engine/profile (profile.ts); Measure works there, also with a test prompt.
- * `caches=up|unloaded|refused|old`: the Cache Prune page at #/engine/cache (caches.ts); a reset empties its row for a while.
+ * `caches=up|unloaded|refused|old`: the Cache view at #/engine/cache (caches.ts); a reset empties its row for a while.
+ * `mark=idle|read|write|load|off`: what the engine does, for the mark in the menu; it may be changed in the address while the page runs.
  * `heat=cool|warm|ram|cpu|card|ssd|cap|all`: what is throttled. `guard=ready|start|hold|full`: the device guard.
  * The settings are at #/engine/settings?open=speed; a new size for the copies is carried out.
  * The bar tells what a frame costs: open it full screen on an ordinary laptop after a change to the picture.
@@ -21,6 +22,11 @@ import "../src/index.css"
 const query = new URLSearchParams(location.search), play = (query.get("play") ?? "lora") as Play, at = (query.get("at") ?? "run") as At
 const speed = Number(query.get("speed") ?? 1), opened = performance.now(), seconds = () => ((performance.now() - opened) / 1000) * speed, flip = Number(query.get("flip") ?? 0), playing = (): Play => (flip ? (Math.floor(seconds() / flip) % 2 ? "chat" : "idle") : play), now = () => world(playing(), at, seconds())
 const know = () => knowledge({ index: query.get("index") ?? "none", reading: Number(query.get("reading") ?? 0) }, seconds(), playing() !== "idle")
+/** Read anew at every reading, so that the address can be changed while the page runs. */
+const marked = (live: object) => {
+  const as = { idle: ["idle", "idle"], read: ["reading", "prefill"], write: ["generating", "decoding"], load: ["loading", "idle"], off: ["asleep", "idle"] }[new URLSearchParams(location.search).get("mark") ?? ""]
+  return as ? { live: { ...live, state: as[0], slots: { active: Number(as[1] !== "idle"), total: 4 } }, slots: [0, 1, 2, 3].map((id) => ({ id, n_ctx: 131072, is_processing: !id && as[1] !== "idle", state: id ? "idle" : as[1], ctx_used: 0 })) } : {}
+}
 const kind = (query.get("copies") ?? (play === "chat" || play === "experts" ? "busy" : "still")) as Copies, store = copyStore(kind), profile = profiler((query.get("profile") ?? "ready") as Show), caches = cacheStore(query.get("caches") ?? "up")
 const setting = (key: string, group: string, label: string, value: number, max: number, unit: string, more: object = {}) => ({ key, group, label, help: label, type: "int", value, default: value, min: 0, max, step: 1, unit, hot: true, source: "engine", changed: false, ...more })
 const settings = [setting("adapt-every", "cpu", "Windows between expert swaps", 8, 64, "windows"), setting("q2-cache-gib", "cpu", "Memory for 2-bit copies", kind === "shrink" ? 6 : kind === "empty" ? 0 : 24, 32, "GiB", { default: 8, changed: true, hot: !query.has("cold") }), setting("vram-reserve-mib", "gpu", "Free memory", 700, 4096, "MiB", { hot: false })]
@@ -35,7 +41,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     let timer = 0
     const text = new TextEncoder(), body = new ReadableStream({
       start(c) {
-        const send = () => { const { frame } = now(); c.enqueue(text.encode(`data: ${JSON.stringify({ ...frame, ...(query.has("guard") ? { hardware: { ...frame.hardware, guard: devices } } : {}), ...(query.has("heat") ? { hardware: { ...frame.hardware, ...(query.has("guard") ? { guard: devices } : {}), thermals: heated(query.get("heat")!).thermals, gpus: frame.hardware.gpus.map((g, i) => ({ ...g, throttle: heated(query.get("heat")!).throttle[i] })) } } : {}), live: { ...frame.live, indexing: know().now }, expert_copies: store.at(seconds()) })}\n\n`)) }
+        const send = () => { const { frame } = now(); c.enqueue(text.encode(`data: ${JSON.stringify({ ...frame, ...(query.has("guard") ? { hardware: { ...frame.hardware, guard: devices } } : {}), ...(query.has("heat") ? { hardware: { ...frame.hardware, ...(query.has("guard") ? { guard: devices } : {}), thermals: heated(query.get("heat")!).thermals, gpus: frame.hardware.gpus.map((g, i) => ({ ...g, throttle: heated(query.get("heat")!).throttle[i] })) } } : {}), live: { ...frame.live, indexing: know().now }, expert_copies: store.at(seconds()), ...marked(frame.live) })}\n\n`)) }
         send(); timer = window.setInterval(send, 1000)
         init?.signal?.addEventListener("abort", () => { clearInterval(timer); try { c.close() } catch { /* closed */ } })
       },
