@@ -101,14 +101,6 @@ const WORDS: Record<string, SettingText> = {
     more: "Fewer experts come from the copies. Closer to the full model, and slower.", less: "More experts come from the copies. Faster, and further from the full model.",
     cost: "No memory. It trades speed against exactness.", when: "Raise it when answers with 2-bit copies get worse, lower it when speed matters more.",
   },
-  "q2-draft-cost": {
-    group: "speed", label: "Drafting with 2-bit copies", line: "How the drafter decides whether one more guessed token is worth its time while a reply uses 2-bit copies.",
-    choices: {
-      "0": ["Usual rule", "The same rule as for replies without the copies."],
-      "1": ["Measured cost", "Goes by the time that such tokens took."],
-    },
-    cost: "No memory. Only how many tokens are guessed at a time.", when: "Leave it on Measured cost. The usual rule is there to compare the two.",
-  },
   "q2-cache-gib": {
     group: "speed", label: "Memory for 2-bit copies", line: "RAM that holds thin 2-bit copies of experts, for aliases and requests that may use them.",
     more: "More experts have a copy ready. The new places fill up while the engine runs.", less: "More RAM stays free, and fewer experts have a copy.",

@@ -70,10 +70,6 @@ export const MEASURED: Record<string, Measured> = {
     result: "0.4, 0.5, 0.6 and 0.7 wrote about equally fast", date: "26 Dec", setup: `${IQ4}, copies allowed for every token. Alone and four at once, all cases added up.`,
     more: `458.0, 459.6, 448.6 and 441.1 tokens/s. ${NOISE} How the value changes the answers was not compared.`,
   },
-  "q2-draft-cost": {
-    result: "the two rules showed no clear difference", date: "26 Dec", setup: `${IQ4}. Alone and four at once, median of three rounds, all cases added up.`,
-    more: `457.0 against 450.3 tokens/s with copies for every token, 436.2 against 433.9 with copies for drafts only. ${NOISE}`,
-  },
   "q2-cache-gib": {
     result: "24 GiB had a copy ready for 56% of the missing experts, 8 GiB for 38%", date: "26 Dec", setup: `${IQ4}, replies that may use copies.`,
     more: "With 24 GiB, copies for every token wrote 457.0 tokens/s against 422.3 without (all cases added up; other pairs of runs gave 4.7 and 10.6% more). Copies for drafts only: 436.2. 98.9% of the first choices were those of the full model. " +
