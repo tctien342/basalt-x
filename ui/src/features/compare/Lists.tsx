@@ -15,7 +15,7 @@ import { modelLooks } from "@/features/chat/store"
 import { lookOf } from "@/lib/avatar"
 import { useNow } from "@/lib/useNow"
 import { KIND_ICON } from "./choices"
-import { isOpen, tally } from "./domain"
+import { isOpen, rateSaid, tally } from "./domain"
 import { compare, tried, useCompare, words } from "./store"
 import { ended, type Row } from "./wire"
 
@@ -36,6 +36,7 @@ function Whom({ row }: { row: Row }) {
       {compare.hides(row.id) ? <span>{row.columns.length} aliases, names hidden</span> : <span className="flex -space-x-1.5" title={row.columns.map((c) => c.display || c.model).join(", ")}>{row.columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={20} />)}</span>}
       {row.repeats > 1 ? <span className="num">{row.repeats}x</span> : null}
       {row.temperature == null ? null : <span className="num">Temperature {row.temperature}</span>}
+      {row.order === "measured" && !row.columns.some((c) => c.speed?.median) ? <span>Measures speed</span> : null}
       {row.by.who === "agent" ? row.by.chat ? <Link to={`/chat/${row.by.chat}`} className="relative flex items-center gap-1 underline underline-offset-3 hover:text-fg"><IconMessageCircle aria-hidden="true" className="size-3.5" />By the web agent</Link> : <span>By the web agent</span> : null}
     </>
   )
@@ -46,6 +47,17 @@ function Ended({ row }: { row: Row }) {
   const { all, done, failed } = row.counts
   if (row.state === "stopped") return <Status tone="neutral">Stopped, {done} of {all} done</Status>
   return failed ? <Status tone="err">{failed === all ? "Failed" : `${failed} of ${all} failed`}</Status> : <Status tone="ok">Done</Status>
+}
+
+/** The median speed of each alias, of one that measured. */
+function Medians({ row }: { row: Row }) {
+  const looks = modelLooks(useCompare((s) => s.models) ?? [])
+  if (row.order !== "measured" || compare.hides(row.id) || !row.columns.some((c) => c.speed?.median)) return null
+  return (
+    <p className="num mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg-2">
+      {row.columns.map((c, i) => <span key={i} className="flex items-center gap-1.5" title={`${c.display || c.model}${c.speed?.of ? `, median of ${c.speed.of}` : ""}`}><Avatar look={c.avatar || lookOf(looks, c.model)} size={16} /><span className="sr-only">{c.display || c.model}</span>{c.speed?.median ? rateSaid(c.speed.median) : "no speed"}</span>)}
+    </p>
+  )
 }
 
 /** One of the history. */
@@ -62,6 +74,7 @@ export function Line({ row, shown, onOpen, onRename, onDelete }: { row: Row; sho
           <Whom row={row} />
         </div>
         {row.checked && !open ? <p className="num mt-1 text-sm text-fg-2">{[tally({ once: row.checked.at_once, mended: row.checked.mended, partly: row.checked.partly, faulty: row.checked.faulty }), row.checked.retries ? `${row.checked.retries} ${row.checked.retries === 1 ? "retry" : "retries"} in all` : ""].filter(Boolean).join(", ")}</p> : null}
+        <Medians row={row} />
         {row.error ? <p className="mt-1 line-clamp-2 text-sm text-pretty text-err">{compare.hides(row.id) ? "Why is said with the names." : row.error}</p> : null}
       </div>
       {onRename && onDelete ? <span className="relative shrink-0"><Menu trigger={<IconButton label={`More for ${row.title || row.prompt}`} size="sm"><IconDots /></IconButton>} items={[{ label: "Rename", icon: <IconPencil />, onSelect: onRename }, null, { label: "Delete", icon: <IconTrash />, danger: true, onSelect: onDelete }]} /></span> : null}
@@ -90,7 +103,7 @@ export function QueueList({ onOpen }: { onOpen?(): void }) {
             </span>
           </div>
           <div className="mt-1.5 mb-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-fg-3">
-            <Status tone={running.state === "paused" ? "warn" : "ember"} live={running.state === "running"}>{running.state === "paused" ? running.why === "hand" ? "Paused" : "Paused while a request runs" : running.why === "engine" ? "The engine takes no requests now" : "Runs"}</Status>
+            <Status tone={running.state === "paused" ? "warn" : "ember"} live={running.state === "running"}>{running.state === "paused" ? running.why === "hand" ? "Paused" : "Paused while a request runs" : running.why === "engine" ? "The engine takes no requests now" : running.why === "busy" ? "Waits until the engine is free" : "Runs"}</Status>
             <span className="num">{ended(running)} of {running.counts.all} done</span><Whom row={running} />
           </div>
           <Progress value={ended(running) / Math.max(1, running.counts.all)} label={`${ended(running)} of ${running.counts.all} answers done`} live={running.state === "running"} />

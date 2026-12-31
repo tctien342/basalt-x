@@ -15,7 +15,7 @@ import { pageStill, still, stillImage } from "@/features/chat/still"
 import { COLOURS, hash, partsOf } from "@/lib/avatar"
 import { int } from "@/lib/format"
 import type { Who } from "../Column"
-import { codeOf, scaleOf, sideAt, spread, verdictOf, withFile, type Run, type Side } from "../domain"
+import { codeOf, measuredOn, rateSaid, scaleOf, sideAt, spread, verdictOf, withFile, type Run, type Side } from "../domain"
 import { draw, PAINT, plan, sans, type Look, type Out, type Plate, type Poster, type Shape, type Shown } from "./poster"
 
 const HIGH = { desktop: 800, phone: 780 }
@@ -65,9 +65,9 @@ export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Wh
       const set = (at: number, w: number) => { const el = texts.current!.children[at] as HTMLElement; el.dataset.theme = theme; el.style.fontFamily = sans(run.sides[at].text); el.style.width = `${w / LETTERS}px`; return el }
       const high = async (at: number, w: number) => { const g = all[at]; return g.text ? set(at, w).offsetHeight * LETTERS : g.shown ? (g.shown.h / g.shown.w) * w : 0 }
       const canvas = document.createElement("canvas"), x = canvas.getContext("2d")!, ratio = run.kind === "svg" ? Math.max(...await Promise.all(wants.flat().map((at) => high(at, 1)))) || 1 : wide ? 0.64 : run.kind === "text" ? 0.9 : 1.15
-      const checked = run.sides.some((s) => verdictOf(s)), scale = run.hidden || !run.sides.some((s) => s.figures.tokens) ? 0 : scaleOf(run), p = await plan(x, { ...run, scale, checked }, wants.map((w) => w.length), shape, ratio, (i, k, w) => high(wants[i][k], w))
+      const checked = run.sides.some((s) => verdictOf(s)), scale = run.hidden || !run.sides.some((s) => s.figures.tokens) ? 0 : scaleOf(run), measured = run.way === "measured" && !run.hidden ? `Speed measured alone at the engine${run.measured ? `, on ${measuredOn(run.measured)}${run.measured.mixed ? "; this changed in between" : ""}` : ""}` : "", p = await plan(x, { prompt: run.prompt, kind: run.kind, scale, checked, measured }, wants.map((w) => w.length), shape, ratio, (i, k, w) => high(wants[i][k], w))
       const plates = await Promise.all(wants.map(async (ats, i): Promise<Plate> => {
-        const who = whos[i], tokens = spread(ats.map((at) => run.sides[at].figures.tokens))
+        const who = whos[i], v = measured ? run.speeds[run.order[i]] : null, median = v?.median != null && times > 1 ? `median ${rateSaid(v.median)}` : "", tokens = spread(ats.map((at) => run.sides[at].figures.tokens))
         const outs = await Promise.all(ats.map(async (at, k): Promise<Out> => {
           const g = all[at]
           let of = g.shown
@@ -75,15 +75,15 @@ export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Wh
             const el = set(at, p.places[i].outs[k].w), s = still(el), row = parseFloat(getComputedStyle(el).lineHeight) || 22
             of = { image: await stillImage(s, true), w: s.w, h: s.h, lines: Math.round(s.h / row) }
           }
-          return { shown: of, why: who.hidden && g.why === run.sides[at].why ? "It was not finished." : g.why, size: run.kind === "html" && of ? `${of.w} px` : run.kind === "svg" ? /viewBox\s*=\s*["']\s*\S+?[\s,]+\S+?[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(run.sides[at].text)?.slice(1).join(" × ") ?? "" : "", tokens: tokensOf(run.sides[at]), verdict: run.kind === "text" ? null : verdictOf(run.sides[at]) }
+          return { shown: of, why: who.hidden && g.why === run.sides[at].why ? "It was not finished." : g.why, size: run.kind === "html" && of ? `${of.w} px` : run.kind === "svg" ? /viewBox\s*=\s*["']\s*\S+?[\s,]+\S+?[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(run.sides[at].text)?.slice(1).join(" × ") ?? "" : "", tokens: tokensOf(run.sides[at]), verdict: run.kind === "text" ? null : verdictOf(run.sides[at]), speed: run.sides[at].speed?.rate == null ? "" : rateSaid(run.sides[at].speed.rate) }
         }))
         return {
           name: who.hidden ? `Alias ${who.name}` : who.name, colour: who.look ? COLOURS[partsOf(who.look)[1]] : "", avatar: who.look ? await avatarOf(who.look).then(loaded).catch(() => undefined) : undefined, level: who.level, outs, gave: times,
-          figures: !who.hidden && tokens && ats.length > 1 ? [`mean ${int(tokens.mean)} tokens${tokens.low === tokens.high ? "" : ` (${int(tokens.low)} to ${int(tokens.high)})`}`, `mean ${int(tokens.mean)}`] : [],
+          figures: median ? [...(v!.low === v!.high ? [] : [`${median} (${v!.low!.toFixed(1)} to ${v!.high!.toFixed(1)}, of ${v!.of})`]), median, rateSaid(v!.median!)] : !who.hidden && tokens && ats.length > 1 ? [`mean ${int(tokens.mean)} tokens${tokens.low === tokens.high ? "" : ` (${int(tokens.low)} to ${int(tokens.high)})`}`, `mean ${int(tokens.mean)}`] : [],
         }
       }))
       if (gone) return
-      const d: Poster = { seed: hash(run.prompt), prompt: run.prompt, kind: run.kind, about: `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`, temperature: run.temperature, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale, checked }
+      const d: Poster = { seed: hash(run.prompt), prompt: run.prompt, kind: run.kind, about: `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`, temperature: run.temperature, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale, checked, measured }
       draw(canvas, d, p, look, Math.min(2, SIDE / p.h, Math.sqrt(AREA / (p.w * p.h))))
       const png = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"))
       if (gone) return

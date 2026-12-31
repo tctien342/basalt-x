@@ -21,6 +21,7 @@
 - `check.notes` is what the check saw but does not count as a fault; it stands with the errors, behind one button.
 - With hidden names nothing may tell who it is: no avatar, level, thinking, tokens or reason. What the check found is shown.
 - Figures are tokens, never time or speed, which tell of the server and the moment. The count of an answer is the sum of its tries; thinking and answer are those of the first one, the retries stand apart. All bars of a comparison have one scale (`scaleOf`). No answer is marked as the best.
+- The one exception is a comparison with `way` "measured" (order "measured" of the server): each answer runs alone at the engine, alias by alias, and has its `speed`, each alias its `speeds`. They come from the server and are never worked out here. The answers come in the order they are asked; `toldOf` puts them round after round, as `sideAt` finds them. With the names hidden no speed is shown, as no other figure is.
 - "Not fully checked" (`sound` null) is neither sound nor failed: nothing was found, but the page uses something the checker cannot try, and that is said.
 - Words of errors come from the model's page and are shown as text only.
 - Pages and drawings run only in the shut frames of `features/chat` (`live-view.tsx`; `still.ts` for the picture).

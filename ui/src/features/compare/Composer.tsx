@@ -17,7 +17,7 @@ import { aliasName } from "@/lib/format"
 import { FEWEST, KINDS, isOpen, levelName, MOST, NOTES, RETRIES, TIMES, type Kind, type Run } from "./domain"
 import { KIND_ICON } from "./choices"
 import { compare, FILES_MOST, tried, useCompare } from "./store"
-import type { WhenBusy } from "./wire"
+import type { Order, WhenBusy } from "./wire"
 
 const PLACEHOLDER: Record<Kind, string> = { text: "Ask all of them the same", html: "Describe a page to build", svg: "Describe a picture to draw" }
 
@@ -189,7 +189,7 @@ export function Gives({ value, onChange }: { value: WhenBusy; onChange(v: WhenBu
 /** Where an own temperature begins. */
 const FIRST_OWN = 0.7
 function More() {
-  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), oneByOne = useCompare((s) => s.oneByOne), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), whenBusy = useCompare((s) => s.whenBusy), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), oneByOne && "one by one", whenBusy === "pause" && "pauses for requests", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
+  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), way = useCompare((s) => s.way), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), whenBusy = useCompare((s) => s.whenBusy), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), way === "one" && "one by one", way === "measured" ? "measures speed" : whenBusy === "pause" && "pauses for requests", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
   const warmth = temperature === null ? "alias" : temperature === 0 ? "zero" : "own"
   const num = (v: string, low: number, high: number) => (v.trim() && Number.isFinite(Number(v)) ? Math.min(high, Math.max(low, Number(v))) : null)
   return (
@@ -204,8 +204,8 @@ function More() {
       </div>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Order</p>
-        <Segmented label="Order" value={oneByOne ? "one" : "all"} onChange={(v) => compare.choose({ oneByOne: v === "one" })} options={[{ value: "all", label: "All at once" }, { value: "one", label: "One after another" }]} />
-        <p className="mt-1.5 text-sm text-pretty text-fg-3">One after another leaves more of the engine to others.</p>
+        <Segmented<Order> label="Order" value={way} onChange={(v) => compare.choose({ way: v })} options={[{ value: "all", label: "All at once" }, { value: "one", label: "One by one" }, { value: "measured", label: "Measure speed" }]} />
+        <p className="mt-1.5 text-sm text-pretty text-fg-3">{way === "measured" ? "One answer at a time, alias by alias, only while the engine does nothing else. Takes longest." : "One by one leaves more of the engine to others. Neither says anything of speed."}</p>
       </div>
       {kind === "text" ? null : (
         <div>
@@ -214,7 +214,7 @@ function More() {
           <p className="mt-1.5 text-sm text-pretty text-fg-3">{retries ? "Each answer is checked for errors. A faulty one goes back to its alias with what is wrong, so many times at most." : "Each answer is checked for errors, and stays as it is."}</p>
         </div>
       )}
-      <Gives value={whenBusy} onChange={(v) => compare.choose({ whenBusy: v })} />
+      {way === "measured" ? null : <Gives value={whenBusy} onChange={(v) => compare.choose({ whenBusy: v })} />}
       <div>
         <Field label="Seed">{(c) => <Input {...c} key={seed} type="number" step={1} placeholder="Random" defaultValue={seed ?? ""} className="num" onBlur={(e) => { const v = num(e.target.value, 0, Number.MAX_SAFE_INTEGER); compare.choose({ seed: v === null ? null : Math.round(v) }) }} />}</Field>
         <p className="mt-1.5 text-sm text-pretty text-fg-3">With 2x or 3x the second and third answers take the next seeds. A seed does not promise the same answer twice.</p>

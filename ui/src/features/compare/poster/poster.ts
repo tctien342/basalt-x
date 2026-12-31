@@ -9,10 +9,10 @@ export type Shape = "wide" | "tall" | "full"
 
 /** An output as an image; `lines`: how many it has, when it is a text. */
 export interface Shown { image: CanvasImageSource; w: number; h: number; lines?: number }
-export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string; /** What it put out; null when it is not known. */ tokens: { all: number; thought: number; answer: number; more: number; cut: boolean } | null; /** What its check found; null for a text. */ verdict: Verdict | null }
+export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string; /** What it put out; null when it is not known. */ tokens: { all: number; thought: number; answer: number; more: number; cut: boolean } | null; /** What its check found; null for a text. */ verdict: Verdict | null; /** "41.3 t/s"; empty when it has none. */ speed: string }
 /** An alias with the answers that are shown. `gave`: how many it gave. */
 export interface Plate { name: string; /** Empty while names are hidden. */ colour: string; avatar?: CanvasImageSource; level: string; /** Its figures over all its answers, the longest way to say them first. */ figures: string[]; outs: Out[]; gave: number }
-export interface Poster { seed: number; prompt: string; kind: Kind; about: string; /** Set by hand for all of them; null: each kept its own. */ temperature: number | null; model: string; at: number; plates: Plate[]; /** Tokens of the longest answer, for all bars; 0 when no figures are shown. */ scale: number; /** Pages and drawings were checked. */ checked: boolean }
+export interface Poster { seed: number; prompt: string; kind: Kind; about: string; /** Set by hand for all of them; null: each kept its own. */ temperature: number | null; model: string; at: number; plates: Plate[]; /** Tokens of the longest answer, for all bars; 0 when no figures are shown. */ scale: number; /** Pages and drawings were checked. */ checked: boolean; /** The speed was measured, on this; empty: it was not, and none is shown. */ measured: string }
 
 export interface Place { /** The slab. */ slab: Box; /** The answers in it. */ outs: Box[] }
 export interface Plan { w: number; h: number; head: Box; size: number; lines: string[]; places: Place[]; foot: number; margin: number; /** Where words stand on the ground itself: it is calm there. */ calm: Box[] }
@@ -53,7 +53,7 @@ function headline(x: Ctx, prompt: string, box: { w: number; h: number }, most: n
 
 export const CAPTION = 58, PAD = 12
 /** Under each answer: its bar and its tokens, and what its check found. */
-export const COUNT = 26, FOUND = 20
+export const COUNT = 26, FOUND = 20, SPEED = 24
 /** How large an answer has to be, so that one can still tell what it is; `want`: how high one should be for its width. */
 const LEAST: Record<Kind, number> = { text: 285, html: 330, svg: 190 }
 export interface Grid { /** Slabs beside each other. */ cols: number; /** Answers beside each other in a slab. */ across: number }
@@ -74,8 +74,8 @@ export function gridOf(n: number, times: number, shape: Shape, want: number, roo
  * Where everything stands. `counts`: how many answers of each alias are shown. `high`: how high one is at a width, in the picture's own pixels; 0 for one that has nothing to show.
  * A picture in which the answers would be too small to tell apart gets taller than its shape.
  */
-export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind" | "scale" | "checked">, counts: number[], shape: Shape, want: number, high: (i: number, k: number, width: number) => Promise<number>): Promise<Plan> {
-  const n = counts.length, times = Math.max(...counts), W = shape === "tall" ? 1200 : 1600, margin = shape === "tall" ? 60 : 64, gap = shape === "tall" ? 34 : 36, foots = 44, count = (p.scale ? COUNT : 0) + (p.checked ? FOUND : 0)
+export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind" | "scale" | "checked" | "measured">, counts: number[], shape: Shape, want: number, high: (i: number, k: number, width: number) => Promise<number>): Promise<Plan> {
+  const n = counts.length, times = Math.max(...counts), W = shape === "tall" ? 1200 : 1600, margin = shape === "tall" ? 60 : 64, gap = shape === "tall" ? 34 : 36, foots = 44, count = (p.scale ? COUNT : 0) + (p.checked ? FOUND : 0) + (p.measured ? SPEED : 0)
   const beside = shape === "wide" && times === 1 && (n >= 4 || (n === 2 && want > 0.7))
   let H = shape === "wide" ? 900 : 1500
   const headW = beside ? 372 : W - 2 * margin, headH = beside ? H - 2 * margin - foots - 90 : shape === "tall" ? 230 : 150
@@ -107,7 +107,7 @@ export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind" | "scale" |
   // what is left over stands above and below in equal parts
   if (shape !== "full") { const spare = Math.max(0, room.y + room.h - end), by = spare / (beside ? 2 : 2.6); for (const q of places) { q.slab.y += by; for (const o of q.outs) o.y += by } if (!beside) head.y += by * 0.6 }
   font(x, p.prompt, line.size, 600, -0.022)
-  const said: Box = { ...head, w: Math.max(150, ...line.lines.map((t) => x.measureText(t).width)) }, calm = [said, { x: margin, y: all - margin - 20, w: 120, h: 16 }, { x: W - margin - 250, y: all - margin - 20, w: 250, h: 16 }, ...(p.scale ? [{ x: W / 2 - 190, y: all - margin - 20, w: 400, h: 16 }] : [])]
+  const said: Box = { ...head, w: Math.max(150, ...line.lines.map((t) => x.measureText(t).width)) }, calm = [said, { x: margin, y: all - margin - 20, w: 120, h: 16 }, { x: W - margin - 250, y: all - margin - 20, w: 250, h: 16 }, ...(p.scale ? [{ x: W / 2 - 190, y: all - margin - 20, w: 400, h: 16 }] : []), ...(p.measured ? [{ x: W - margin - 480, y: all - margin + 2, w: 480, h: 16 }] : [])]
   return { w: W, h: all, head, size: line.size, lines: line.lines, places, foot: all - margin, margin, calm }
 }
 
@@ -236,9 +236,15 @@ function found(x: Ctx, c: Paint, o: Box, { verdict: v }: Out) {
   font(x, "0", 13.5, 600); x.fillStyle = c.slabInk; const whole = v.because ? `${v.said}: ${v.because}` : v.said
   x.fillText(x.measureText(whole).width <= o.w - 16 ? whole : short(x, v.said, o.w - 16), o.x + 15, o.y + o.h + 18.5)
 }
+/** How fast it was written, larger than its other figures: it was asked for. */
+function paced(x: Ctx, d: Poster, c: Paint, o: Box, { speed }: Out) {
+  const said = speed || "no speed"
+  font(x, said, speed ? 17 : 13.5, speed ? 600 : 400); x.fillStyle = speed ? c.slabInk : c.slabQuiet
+  x.fillText(said, o.x, o.y + o.h + (d.checked ? FOUND : 0) + 19)
+}
 /** The bar of an answer on the scale of all, split into thinking and answer, and the numbers under it: as many words as there is room for. */
 function counted(x: Ctx, d: Poster, c: Paint, o: Box, { tokens: t }: Out) {
-  const y = o.y + o.h + (d.checked ? FOUND : 0) + 7, k = o.w / d.scale
+  const y = o.y + o.h + (d.checked ? FOUND : 0) + (d.measured ? SPEED : 0) + 7, k = o.w / d.scale
   x.fillStyle = tint(c.slabQuiet, 0.22); x.fillRect(o.x, y, o.w, 4)
   let at = o.x
   if (t) for (const [v, hue] of [[t.thought, c.accent], [t.answer, c.slabInk]] as const) { x.fillStyle = hue; x.fillRect(at, y, v * k, 4); at += v * k }
@@ -280,6 +286,7 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
     answer(x, d, look, o, q.outs[k])
     // texts under each other have no edge of their own on a dark slab
     if (d.checked) found(x, c, o, q.outs[k])
+    if (d.measured) paced(x, d, c, o, q.outs[k])
     if (d.scale) counted(x, d, c, o, q.outs[k])
     if (k && d.kind === "text" && look !== "stone") { x.fillStyle = tint(c.slabQuiet, 0.4); if (o.y > outs[0].y) x.fillRect(o.x, o.y - PAD / 2 - 0.5, o.w, 1); else x.fillRect(o.x - PAD / 2 - 0.5, o.y, 1, o.h) }
   })
@@ -292,9 +299,10 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
   font(x, q.name, 18.5, 600, -0.01)
   // the name comes first, then the longest way to say the figures that there is room for
   const own = x.measureText(q.name).width
-  font(x, "0", 13.5, 400)
+  const loud = d.measured ? 600 : 400          // a median of what was measured is what one looks for
+  font(x, "0", 13.5, loud)
   const said = q.figures.find((f) => left + own + 8 + x.measureText(f).width <= right)
-  if (said) { x.fillStyle = c.slabQuiet; x.textAlign = "right"; x.fillText(said, right, mid); x.textAlign = "left"; room -= x.measureText(said).width + 14 }
+  if (said) { x.fillStyle = d.measured ? c.slabInk : c.slabQuiet; x.textAlign = "right"; x.fillText(said, right, mid); x.textAlign = "left"; room -= x.measureText(said).width + 14 }
   font(x, q.name, 18.5, 600, -0.01); x.fillStyle = c.slabInk
   const name = short(x, q.name, room - left); x.fillText(name, left, mid)
   left += x.measureText(name).width + 10
@@ -336,5 +344,7 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, look: Look, 
     x.fillRect(p.margin + left * k, y - 23 + top * k, MARK_BLOCK * k, MARK_BLOCK * k)
   }))
   font(x, "Basalt-X", 19, 600, -0.01); x.fillStyle = c.ink; x.fillText("Basalt-X", p.margin + 38, y - 3)
-  font(x, told, 15, 400); x.fillStyle = c.quiet; x.textAlign = "right"; x.fillText(told, p.w - p.margin, y - 3); x.textAlign = "left"
+  font(x, told, 15, 400); x.fillStyle = c.quiet; x.textAlign = "right"; x.fillText(told, p.w - p.margin, y - 3)
+  if (d.measured) { font(x, "0", 13, 400); x.fillText(short(x, d.measured, p.w - 2 * p.margin - 140), p.w - p.margin, y + 17) }
+  x.textAlign = "left"
 }
