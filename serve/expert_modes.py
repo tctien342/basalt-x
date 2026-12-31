@@ -118,7 +118,7 @@ def shown(mode: str | None, k: int | str | None = None, now: str | None = None) 
     return out
 
 
-LEFT = ((1, "adaptive_k"), (2, "quality_mode"), (4, "wide"), (8, "quality_mode_late"))     # the engine's left_slot bits: settings that a reply's windows did not follow
+LEFT = ((1, "adaptive_k"), (2, "quality_mode"), (4, "wide"), (8, "quality_mode_late"), (16, "missed_q2"))     # the engine's left_slot bits: settings that a reply's windows did not follow
 
 
 def left_out(bits) -> list[str]:

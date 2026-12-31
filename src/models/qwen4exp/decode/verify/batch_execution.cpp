@@ -70,7 +70,7 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         pick_trim_window(R, any_trim && pc == nullptr, true);
         set_win_ = false;
         for (int s = 0; s < S; ++s) set_win_ = set_win_ || slots_[(size_t) fs[s]]->experts != 0;
-        for (int s = 0; s < S; ++s) note_left_out(*slots_[(size_t) fs[s]]);
+        for (int s = 0; s < S; ++s) note_left_out(*slots_[(size_t) fs[s]], pc != nullptr);
     }
     if (!refresh_ar(err)) return false;
     if (!graph_room) return true;

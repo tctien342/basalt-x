@@ -858,12 +858,15 @@ int run_batch_plan_test() {
     }
     {   // what a window leaves out of a slot's settings is said (SessionState::left_out)
         using S = basalt::core::SessionState;
-        const auto left = [](int adapt, int quality, bool wants_wide, bool trims, bool modes, bool wide) { return (int) S::left_out_of(adapt, quality, wants_wide, trims, modes, wide, true); };
+        const auto left = [](int adapt, int quality, bool wants_wide, bool trims, bool modes, bool wide) { return (int) S::left_out_of(adapt, quality, wants_wide, 0, trims, modes, wide, true, false); };
         check(left(42, 2, false, true, true, false) == 0, "a window that does all of it leaves nothing out");
         check(left(16, 2, true, true, true, true) == S::kLeftModeLate, "a reply that may use up to 16 experts: no performance in the last layers, and it is said");
         check(left(0, 2, false, false, true, true) == S::kLeftModeLate, "... nor beside a neighbour that thinks at max");
         check(left(16, 0, true, true, true, true) == 0 && left(0, 0, false, false, false, true) == 0, "without a quality mode a wide window leaves nothing out");
         check(left(16, 2, true, false, false, false) == (S::kLeftAdapt | S::kLeftMode | S::kLeftWide), "a window too wide for the settings leaves out all of them");
+        const auto copies = [](int q2miss, bool looped) { return (int) S::left_out_of(0, 0, false, q2miss, false, false, false, true, looped); };
+        check(copies(1, true) == S::kLeftCopies && copies(2, true) == S::kLeftCopies, "a looped reply uses no 2-bit copies while it writes, and it is said");
+        check(copies(2, false) == 0 && copies(0, true) == 0 && copies(3, true) == 0, "nothing is said where they act, were not asked for, or only read a prompt");
     }
 
     std::printf("%s\n", failures ? "FAILED" : "all passed");
