@@ -2,11 +2,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useEffect, useState } from "react"
-import { createPortal } from "react-dom"
 import { createMemoryRouter, Link, RouterProvider, useLocation } from "react-router"
 
 import { usePoll } from "@/lib/usePoll"
 import { KeptPages } from "../kept"
+import { Page, type Head } from "../page"
 
 let asked: string[] = [], drawn: string[] = [], ended: string[] = []
 beforeEach(() => { asked = []; drawn = []; ended = [] })
@@ -17,12 +17,16 @@ function View() {
   usePoll(`kept-test:${pathname}`, async () => { asked.push(pathname); return {} }, { intervalMs: 20 })
   useEffect(() => () => { ended.push(pathname) }, [pathname])
   drawn.push(pathname + search)
-  return <section data-testid={pathname}><input aria-label={`words of ${pathname}`} /><button onClick={() => setN(n + 1)}>{pathname} {n}</button>{createPortal(<b data-testid={`head ${pathname}`} />, document.body)}</section>
+  return <Page title="A page"><Inside pathname={pathname} n={n} more={() => setN(n + 1)} /></Page>
 }
+function Inside({ pathname, n, more }: { pathname: string; n: number; more(): void }) {
+  return <section data-testid={pathname}><input aria-label={`words of ${pathname}`} /><button onClick={more}>{pathname} {n}</button></section>
+}
+const HEAD: Head = { note: null, actions: null, tell: () => {} }
 function Frame() {
   const { pathname } = useLocation()
   return <><Link to="/a">to a</Link><Link to="/b">to b</Link><Link to="/loose">to loose</Link>{["c", "d", "e", "f"].map((x) => <Link key={x} to={`/${x}`}>to {x}</Link>)}
-    <main id="main"><KeptPages id={pathname} of="" kept={pathname !== "/loose"} order={0} head={null} /></main></>
+    <main id="main"><KeptPages id={pathname} of="" kept={pathname !== "/loose"} order={0} head={HEAD} /></main></>
 }
 const open = (at: string) => render(<RouterProvider router={createMemoryRouter([{ element: <Frame />, children: [{ path: "*", element: <View /> }] }], { initialEntries: [at] })} />)
 const main = () => document.querySelector("main")!

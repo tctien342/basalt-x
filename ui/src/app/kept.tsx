@@ -13,16 +13,19 @@ import { HeadContext, type Head } from "./page"
 /** So many are kept at most, with the open one; the one left longest ago goes. */
 const MOST = 5
 
-interface Place { id: string; of: string; kept: boolean; order: number; /** It was here before and is shown again. */ again: boolean; page: ReactNode; at: React.ContextType<typeof LocationContext> }
+/** What a hidden page has for its head: still one, or `Page` would draw all of itself anew, but nowhere to put anything. */
+const AWAY: Head = { note: null, actions: null, tell: () => {} }
+
+interface Place { id: string; of: string; kept: boolean; order: number; /** It was here before and is shown again. */ again: boolean; headed: boolean; page: ReactNode; at: React.ContextType<typeof LocationContext> }
 
 /** Under `id` a page goes on; another one of the same entry (`of`) comes in from the side its tab lies on (`order`). */
 export function KeptPages({ id, of, kept, order, head, className }: { id: string; of: string; kept: boolean; order: number; head: Head | null; className?: string }) {
   const page = useOutlet(), at = use(LocationContext)
-  const [places, setPlaces] = useState<Place[]>(() => [{ id, of, kept, order, again: false, page, at }]), [from, setFrom] = useState(0)     // the open one is the last
+  const [places, setPlaces] = useState<Place[]>(() => [{ id, of, kept, order, again: false, headed: !!head, page, at }]), [from, setFrom] = useState(0)     // the open one is the last
   const open = places.at(-1)!
-  if (open.id !== id || open.page !== page || open.at !== at) {
+  if (open.id !== id || open.page !== page || open.at !== at || open.headed !== !!head) {
     const again = open.id === id ? open.again : places.some((p) => p.id === id)
-    setPlaces([...places.filter((p) => p.id !== id && p.kept), { id, of, kept, order, again, page, at }].slice(-MOST))
+    setPlaces([...places.filter((p) => p.id !== id && p.kept), { id, of, kept, order, again, headed: !!head, page, at }].slice(-MOST))
     if (open.id !== id) setFrom(open.of === of ? Math.sign(order - open.order) || 1 : 0)
   }
   const tops = useRef(new Map<string, number>())
@@ -43,7 +46,7 @@ export function KeptPages({ id, of, kept, order, head, className }: { id: string
     return (
       <EngineHeld key={p.id} held={!shown}>
         <LocationContext value={p.at}>
-          <HeadContext value={shown ? head : null}>
+          <HeadContext value={shown ? head : p.headed ? AWAY : null}>
             <Activity mode={shown ? "visible" : "hidden"}>
               <Shown again={p.again} from={from} className={shown ? className : undefined}>{p.page}</Shown>
             </Activity>

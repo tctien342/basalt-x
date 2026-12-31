@@ -24,7 +24,7 @@ export function Joined() {
   return (
     <div className={bare ? "contents" : cn("mx-auto flex w-full max-w-440 flex-col px-4 pt-4", fill ? "h-full min-h-0 pb-4" : "min-h-full pb-20")}>
       {bare ? null : (
-        <div key={at.entry.to} data-page className="arrive mb-3 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-4">
+        <div key={at.entry.to} data-page data-still className="arrive mb-3 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-4">
           <div className="flex min-h-9 items-center"><h1 className="border-l border-ember pl-3 text-xl font-semibold tracking-tight">{at.entry.label}</h1></div>
           <div className="order-3 w-full lg:order-1 lg:w-auto"><Views entry={at.entry} at={view} counts={counts} /></div>
           <div ref={setActions} className="order-2 ml-auto flex flex-wrap items-center justify-end gap-2 empty:hidden" />
