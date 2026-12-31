@@ -12,6 +12,7 @@
 | `Composer.tsx`, `choices.tsx` | The form, its settings, and the line over the results |
 | `Column.tsx`, `Output.tsx`, `Large.tsx` | An answer, the head over the answers of an alias, what is shown of it, one with the whole window |
 | `Lists.tsx` | The queue and the history |
+| `Setting.tsx` | "All comparisons": what they do while another request runs, and the quiet line that says it |
 | `poster/` | "Share your comparison": `poster.ts` plans and draws the picture on a canvas, `stone.ts` its ground, `Share.tsx` the view |
 
 - `sides` lie round after round: the first answer of every alias, then the second ones. `order` gives the columns from left to right; hiding the names mixes it. Which ones are hidden is kept in this browser only (`basalt.compare.views`).
@@ -23,6 +24,7 @@
 - With hidden names nothing may tell who it is: no avatar, level, thinking, tokens or reason. What the check found is shown.
 - Figures are tokens, never time or speed, which tell of the server and the moment. The count of an answer is the sum of its tries; thinking and answer are those of the first one, the retries stand apart. All bars of a comparison have one scale (`scaleOf`). No answer is marked as the best.
 - The one exception is a comparison with `way` "measured" (order "measured" of the server): each answer runs alone at the engine, alias by alias, and has its `speed`, each alias its `speeds`. They come from the server and are never worked out here. The answers come in the order they are asked; `toldOf` puts them round after round, as `sideAt` finds them. With the names hidden no speed is shown, as no other figure is.
+- What comparisons do beside other requests is one setting for all of them on the server. It comes with the queue (`queue.setting`), so a change made elsewhere is seen with the next reading. An answer that rests to keep to the limit keeps its state and has `held` "limit".
 - "Not fully checked" (`sound` null) is neither sound nor failed: nothing was found, but the page uses something the checker cannot try, and that is said.
 - Words of errors come from the model's page and are shown as text only.
 - Pages and drawings run only in the shut frames of `features/chat` (`live-view.tsx`; `still.ts` for the picture).

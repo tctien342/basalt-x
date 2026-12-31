@@ -277,7 +277,9 @@ export interface Api {
     move(id: string, to: "first" | "up" | "down" | "last"): Promise<unknown>
     /** One of the files that go with its prompt. */
     file(id: string, k: number): Promise<Blob>
-    set(id: string, body: { title?: string; when_busy?: string }): Promise<unknown>
+    set(id: string, body: { title?: string }): Promise<unknown>
+    /** What all of them do while another request runs; with `change` it is changed, and what is left out stays. */
+    setting(change?: object): Promise<unknown>
     remove(id: string): Promise<unknown>
     answer(id: string, n: number, verb: "stop" | "again"): Promise<unknown>
   }
@@ -719,6 +721,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
         return response.blob()
       },
       set: (id, body) => post(url.comparisons.one(id, "set"), body),
+      setting: (change) => (change ? post(url.comparisons.setting(), change) : get(url.comparisons.setting())),
       remove: (id) => post(url.comparisons.one(id, "delete"), {}),
       answer: (id, n, verb) => post(url.comparisons.answer(id, n, verb), {}),
     },

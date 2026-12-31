@@ -2,7 +2,7 @@
  * Comparisons on a made-up server, for the development page and the tests: it keeps them, runs the queue and sends the events as serve/comparisons.py does. What the aliases say is given by hand (`say`, `end`, ...)
  * or by `play`, which is called for each answer that begins.
  */
-import type { Answer, Asked, Check, Fault, Queue, Row, Start, Whole } from "../src/features/compare/wire"
+import type { Answer, Asked, Check, Fault, Queue, Row, Setting, Start, Whole } from "../src/features/compare/wire"
 
 type Files = { name: string; type: string; bytes: string }[]
 const ACTIVE = new Set(["reading", "writing", "checking", "paused"]), over = (s: string) => s === "done" || s === "stopped" || s === "failed", NONE = { prompt_tokens: null, tokens: null, thinking_tokens: null, answer_tokens: null }, FIRST = { try: 1, check: null, earlier: [], total: null }
@@ -14,7 +14,9 @@ class Refused extends Error {
 
 export function comparisons({ models, base = "flash-next", slots = Infinity, play }: { models: string[]; base?: string; /** So many answers are asked at once. */ slots?: number; play?(id: string, n: number, go: number): void }) {
   const all = new Map<string, Whole>(), files = new Map<string, Files>(), order: string[] = [], watchers = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>(), goes = new Map<string, number>(), calls: { method: string; path: string; body: unknown }[] = [], text = new TextEncoder()
-  let paused = false, request = false, away = false, count = 0
+  let paused = false, request = false, away = false, count = 0, able = true, setting: Pick<Setting, "when_busy" | "limit"> = { when_busy: "share", limit: null }
+  const WHY_NOT = "The engine that runs now cannot hold comparisons to a limit. A newer one can."
+  const settingNow = (): Setting => ({ ...setting, can_limit: able, why_not: able ? null : WHY_NOT })
 
   const strip = (a: Answer) => { const { text: _, thinking: __, patch: ___, earlier, ...rest } = a; return { ...rest, earlier: earlier.map(({ text: _t, thinking: _k, patch: _p, ...t }) => t) } }
   const head = (w: Whole) => { const { answers: _, ...rest } = w; return { ...rest, place: placeOf(w) } }
@@ -30,7 +32,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     return { checked, ...head(w), prompt: w.asked.prompt.slice(0, 300), repeats: w.asked.repeats, temperature: w.asked.temperature, order: w.asked.order, files: w.asked.files.length, columns: w.columns.map((c) => ({ speed: c.speed ?? null, model: c.model, effort: c.effort, display: c.was.display, avatar: c.was.avatar })), counts, error: w.answers.find((a) => a.state === "failed")?.error ?? null } as Row
   }
   const runs = () => order.map((id) => all.get(id)!).find((w) => w.state !== "queued")
-  const queue = (): Queue => { const r = runs(); return { paused, running: r ? row(r) : null, waiting: order.map((id) => all.get(id)!).filter((w) => w.state === "queued").map(row) } }
+  const queue = (): Queue => { const r = runs(); return { setting: settingNow(), paused, running: r ? row(r) : null, waiting: order.map((id) => all.get(id)!).filter((w) => w.state === "queued").map(row) } }
 
   /** Does what may be done now: begins the next one, asks its answers, ends it. */
   function step() {
@@ -45,12 +47,12 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
       return step()
     }
     // share: the newest gives way; pause: all of them
-    const alone = w.asked.order === "measured", still = paused ? "hand" : request ? alone ? "busy" : "request" : null, on = w.answers.filter((a) => ACTIVE.has(a.state)), gives = still && (still === "hand" || alone || w.when_busy === "pause") ? on : still ? on.slice(-1) : []
+    const alone = w.asked.order === "measured", still = paused ? "hand" : request ? alone ? "busy" : "request" : null, on = w.answers.filter((a) => ACTIVE.has(a.state)), gives = still && (still === "hand" || alone || setting.when_busy === "pause") ? on : still ? on.slice(-1) : []
     for (const a of on) {
       if (gives.includes(a) && a.why !== still) { a.state = "paused"; a.why = still; gaveWay.set(a, (gaveWay.get(a) ?? 0) + 1); answer(w, a) }
       if (!gives.includes(a) && a.state === "paused") { a.state = a.figures.tokens !== null ? "checking" : a.text || a.thinking ? "writing" : "reading"; a.why = null; answer(w, a) }
     }
-    const state = still === "hand" || (still === "request" && w.when_busy === "pause") ? "paused" : "running", why = state === "paused" || alone ? still : null
+    const state = still === "hand" || (still === "request" && setting.when_busy === "pause") ? "paused" : "running", why = state === "paused" || alone ? still : on.length && on.every((a) => a.why === "limit") ? "limit" : null
     if (w.state !== state || w.why !== why) { w.state = state; w.why = why; told(w) }
     const next = alone && !on.length ? w.answers.find((a) => a.state === "waiting") : undefined, waits = still === "busy" ? "busy" : null
     if (next && next.why !== waits) { next.why = waits; answer(w, next) }
@@ -87,9 +89,9 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
       return { name: f.filename ?? (f.file as { filename: string }).filename, type: /^data:([^;,]*)/.exec(url)?.[1] ?? "", bytes: url.slice(url.indexOf(",") + 1) }
     })
     files.set(id, kept)
-    const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", when_busy: "share", temperature: null, seed: null, ...s, retries: (s.kind ?? "text") === "text" ? 0 : s.retries ?? 2, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
+    const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", temperature: null, seed: null, ...s, retries: (s.kind ?? "text") === "text" ? 0 : s.retries ?? 2, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
     const w: Whole = {
-      id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, when_busy: asked.when_busy, seq: 0, base, asked, columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "" } })),
+      id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, seq: 0, base, asked, columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "" } })),
       answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c): Answer => ({ n: asked.order === "measured" ? c * asked.repeats + r : r * asked.aliases.length + c, speed: null, column: c, repeat: r + 1, seed: asked.seed === null ? null : asked.seed + r, state: "waiting", why: null, thinking: "", text: "", by: null, patch: "", places: null, left_out: null, finish: null, error: null, anew: null, changed: [], ...FIRST, started: null, ended: null, figures: NONE }))).flat().sort((a, b) => a.n - b.n), measured_on: null,
     }
     all.set(id, w)
@@ -115,6 +117,14 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
       step()
       return json(queue())
     }
+    if (id === "setting") {
+      const { when_busy, limit } = body as Partial<Setting>, most = limit?.unit === "percent" ? 50 : 1000
+      if (limit && !(Number.isInteger(limit.value) && limit.value >= 1 && limit.value <= most)) throw new Refused(400, `The limit is a whole number from 1 to ${most}.`, { limit: `A whole number from 1 to ${most}.` })
+      if (limit && !able) throw new Refused(409, WHY_NOT)
+      setting = { when_busy: when_busy ?? setting.when_busy, limit: limit === undefined ? setting.limit : limit }
+      step()
+      return json(settingNow())
+    }
     if (!w) throw new Refused(404, "No such comparison.")
     if (verb === "events") {
       let mine: ReadableStreamDefaultController<Uint8Array>
@@ -135,7 +145,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
       for (const x of wait) told(all.get(x)!)
       return json(queue())
     }
-    if (verb === "set") { if (typeof body.title === "string") w.title = body.title; if (body.when_busy) w.when_busy = body.when_busy as Whole["when_busy"]; told(w) }
+    if (verb === "set") { if (typeof body.title === "string") w.title = body.title; told(w) }
     if (verb === "pause" || verb === "resume") { if (w !== runs()) throw new Refused(409, "It does not run now."); paused = verb === "pause" }
     if (verb === "stop") for (const a of w.answers) stop(w, a)
     if (verb === "stop" && w.state === "queued") { w.state = "stopped"; w.why = null; w.ended = now(); order.splice(order.indexOf(id), 1); told(w) }
@@ -189,8 +199,12 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     cut(id: string, n: number, why: "restart" | "dropped") { const f = at(id, n)!; clear(f.w, f.a, { why, at: now(), times: 1 }); step() },
     /** Another request runs, or is done. */
     busy(on: boolean) { request = on; step() },
+    /** The setting for all, as it is changed elsewhere; `can`: whether the engine can keep to a limit. */
+    set(change: Partial<Setting>, can = true) { setting = { ...setting, ...change }; able = can; step() },
+    /** An answer rests to keep to the limit, or goes on. */
+    rests(id: string, n: number, on: boolean) { const f = at(id, n)!; f.a.why = on ? "limit" : null; answer(f.w, f.a); step() },
     /** Whether this answer goes on now, and is still the one that began as number `go`. */
-    writes: (id: string, n: number, go: number) => goes.get(`${id} ${n}`) === go && !over(at(id, n)?.a.state ?? "done"), still: (id: string, n: number) => at(id, n)?.a.state === "paused",
+    writes: (id: string, n: number, go: number) => goes.get(`${id} ${n}`) === go && !over(at(id, n)?.a.state ?? "done"), still: (id: string, n: number) => at(id, n)?.a.state === "paused" || at(id, n)?.a.why === "limit",
     /** The server is away: every connection breaks and none is made. */
     away(on: boolean) { away = on; if (on) for (const set of watchers.values()) { for (const c of set) c.error(new TypeError("network error")); set.clear() } },
   }

@@ -20,10 +20,10 @@ async function begin({ picks = ["m-base", "m-coder"], slots, more = {}, s = serv
 }
 
 test("what is sent: the prompt with what goes with it, the aliases as chosen and only the settings that were set", async () => {
-  const { s, c, start } = await begin({ more: { kind: "svg", seed: 7, times: 2, whenBusy: "pause", way: "one" } })
+  const { s, c, start } = await begin({ more: { kind: "svg", seed: 7, times: 2, way: "one" } })
   c.pick(1, { effort: "none" })
   await start()
-  expect(s.calls[0].body).toEqual({ prompt: "Why is the sky blue?", kind: "svg", instruction: expect.stringMatching(/^Answer with one self-contained SVG/), aliases: [{ model: "m-base" }, { model: "m-coder", effort: "none" }], repeats: 2, order: "one", when_busy: "pause", retries: 2, seed: 7 })
+  expect(s.calls[0].body).toEqual({ prompt: "Why is the sky blue?", kind: "svg", instruction: expect.stringMatching(/^Answer with one self-contained SVG/), aliases: [{ model: "m-base" }, { model: "m-coder", effort: "none" }], repeats: 2, order: "one", retries: 2, seed: 7 })
 })
 test("an answer from waiting to done, with its tokens; one that fails harms no other", async () => {
   const { s, start, run, states } = await begin({ picks: ["m-base", "m-coder", "m-writer"], slots: 2 }), id = await start()
@@ -90,15 +90,19 @@ test("asked anew: the old text goes, it says why, and its page is drawn anew", a
   await settle(80)
   expect(run().sides[0]).toMatchObject({ text: "whole", anew: "restart", go: 1, state: "writes" })
 })
-test("a request comes: share holds the newest answer, pause holds all, both go on after it; the choice can change on the way", async () => {
+test("a request comes: share holds the newest answer, pause holds all, both go on after it; the setting for all can change on the way, and an answer that was asked before it says nothing of it", async () => {
   const { s, c, start, run, states } = await begin(), id = await start()
   s.say(id, 0, "a"); s.say(id, 1, "b")
   s.busy(true)
   await settle(80)
   expect([states(), run().sides[1].held, run().state]).toEqual([["writes", "paused"], "request", "running"])
-  await c.whenBusy(id, "pause")
+  await c.queue()
+  const late = c.queue()
+  await c.setting({ when_busy: "pause" })
+  await late
+  expect(c.get().queue!.setting).toEqual({ when_busy: "pause", limit: null, can_limit: true, why_not: null })
   await settle(80)
-  expect([states(), run().state, run().why, run().whenBusy]).toEqual([["paused", "paused"], "paused", "request", "pause"])
+  expect([states(), run().state, run().why]).toEqual([["paused", "paused"], "paused", "request"])
   s.busy(false)
   s.say(id, 1, "c")
   await settle(80)

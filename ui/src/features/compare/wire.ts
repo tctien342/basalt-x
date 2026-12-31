@@ -3,25 +3,27 @@ import { isOver } from "./domain"
 import type { Figures, Kept, Measured, Mended, Run, Side, Speeds, State, Try } from "./domain"
 import type { Kind } from "./kinds"
 
-/** What the comparison does when a request comes: `share` gives its places in the engine to those that need them, `pause` stands still. */
+/** What comparisons do while another request runs: `share` gives their places in the engine to those that need them, `pause` stands still. */
 export type WhenBusy = "share" | "pause"
+/** One for all comparisons. `limit` is for all their answers together, with "share", while something else runs: percent of the engine's time, or tokens a second. `why_not`: a sentence, when the engine cannot keep to one. */
+export interface Setting { when_busy: WhenBusy; limit: { unit: "percent" | "tokens"; value: number } | null; can_limit: boolean; why_not: string | null }
 /** All at once, one after another, or alias by alias, each answer alone at the engine so that its speed can be measured. */
 export type Order = "all" | "one" | "measured"
-export interface Asked { prompt: string; kind: Kind; instruction: string; title: string; aliases: { model: string; effort?: string | null }[]; repeats: number; order: Order; when_busy: WhenBusy; retries: number; temperature: number | null; seed: number | null; files: Kept[] }
+export interface Asked { prompt: string; kind: Kind; instruction: string; title: string; aliases: { model: string; effort?: string | null }[]; repeats: number; order: Order; retries: number; temperature: number | null; seed: number | null; files: Kept[] }
 /** What was sent to start one: what is left out is as usual. */
 export type Start = globalThis.Pick<Asked, "prompt" | "kind" | "aliases"> & Partial<Omit<Asked, "files">> & { files?: object[] }
 
 export type RunState = "queued" | "running" | "paused" | "done" | "stopped"
-/** Of `paused`: hand, request. Of `queued`: queue (others go first), hand (the queue is paused), model (its model is not in use). Of both and of `running`: engine (it takes no requests now). `busy`: one that measures waits until nothing else runs. */
-export type Why = "hand" | "request" | "busy" | "queue" | "model" | "engine" | null
+/** Of `paused`: hand, request. Of `queued`: queue (others go first), hand (the queue is paused), model (its model is not in use). Of both and of `running`: engine (it takes no requests now). `busy`: one that measures waits until nothing else runs. `limit`: all that is under way rests, to keep to the limit. */
+export type Why = "hand" | "request" | "busy" | "limit" | "queue" | "model" | "engine" | null
 /** `agent`: the web agent, in this chat. */
 export interface By { who: "hand" | "agent"; chat: string | null }
 interface Was { display?: string | null; avatar?: string | null }
 interface Head { id: string; title: string; kind: Kind; state: RunState; why: Why; place: number | null; by: By; at: number; started: number | null; ended: number | null; base?: string | null }
 /** One in the history. */
-export interface Row extends Head { prompt: string; repeats: number; /** Set by hand for all; null: each alias kept its own. */ temperature: number | null; when_busy: WhenBusy; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null; speed?: Speeds | null }[]; order?: Order; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
+export interface Row extends Head { prompt: string; repeats: number; /** Set by hand for all; null: each alias kept its own. */ temperature: number | null; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null; speed?: Speeds | null }[]; order?: Order; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
 /** One runs, the others wait in this order. */
-export interface Queue { paused: boolean; running: Row | null; waiting: Row[] }
+export interface Queue { setting?: Setting; paused: boolean; running: Row | null; waiting: Row[] }
 /** Its answers that are over. */
 export const ended = (r: Row): number => r.counts.done + r.counts.failed + r.counts.stopped
 /** What was found wrong, as facts. Its words come from the model's page. */
@@ -40,7 +42,7 @@ export interface Answer extends How {
   thinking: string; text: string; finish: string | null; error: string | null; /** It was cut and asked again from its start. */ anew: { why: "restart" | "dropped" | "skipped"; at: number; times: number } | null; /** What of its alias was not any more as in `was`. */ changed?: string[]
   started: number | null; ended: number | null; figures: Counts; /** Of its first try, and only with `order` "measured". */ speed?: { rate: number | null; why: string | null; interrupted: number; first_s: number | null; read: number | null; reused: number | null } | null
 }
-export interface Whole extends Head { seq: number; when_busy: WhenBusy; measured_on?: Measured | null; asked: Asked; columns: { model: string; effort: string | null; was: Was; speed?: Speeds | null }[]; /** In the order they are asked, which `order` decides: go by `column` and `repeat`. */ answers: Answer[] }
+export interface Whole extends Head { seq: number; measured_on?: Measured | null; asked: Asked; columns: { model: string; effort: string | null; was: Was; speed?: Speeds | null }[]; /** In the order they are asked, which `order` decides: go by `column` and `repeat`. */ answers: Answer[] }
 
 const STATE: Record<Answer["state"], State> = { waiting: "waits", reading: "reads", writing: "writes", checking: "checks", paused: "paused", done: "done", stopped: "stopped", failed: "failed" }
 const known = (v: number | null | undefined) => v ?? undefined
@@ -59,7 +61,7 @@ export function sideOf(a: Head_, { text, thinking, patch }: Words, earlier: Try[
   else if (state === "done" && a.finish === "length") why = "Cut off at its token limit: its count is no fair one."
   const tokens = known(a.total?.tokens) ?? (earlier.length ? undefined : own.tokens)
   return {
-    n: a.n, state, text, thinking, patch, by: a.by ?? null, places: a.places ?? null, leftOut: a.left_out ?? null, why, go, own, earlier, faulty: faulty || undefined, check: a.check ?? null, cut: a.finish === "length" || undefined, held: a.why === "busy" ? "busy" : a.state === "paused" ? (a.why === "hand" ? "hand" : "request") : undefined, speed: a.speed ? { rate: a.speed.rate, why: a.speed.why, interrupted: a.speed.interrupted, first: a.speed.first_s, read: a.speed.read, reused: a.speed.reused } : null, anew: a.anew?.why, changed: a.changed?.length ? a.changed : undefined,
+    n: a.n, state, text, thinking, patch, by: a.by ?? null, places: a.places ?? null, leftOut: a.left_out ?? null, why, go, own, earlier, faulty: faulty || undefined, check: a.check ?? null, cut: a.finish === "length" || undefined, held: a.why === "busy" || a.why === "limit" ? a.why : a.state === "paused" ? (a.why === "hand" ? "hand" : "request") : undefined, speed: a.speed ? { rate: a.speed.rate, why: a.speed.why, interrupted: a.speed.interrupted, first: a.speed.first_s, read: a.speed.read, reused: a.speed.reused } : null, anew: a.anew?.why, changed: a.changed?.length ? a.changed : undefined,
     figures: { tokens, thought: first.thought, answer: first.answer, prompt: first.prompt, more: earlier.length && tokens !== undefined && first.tokens !== undefined ? tokens - first.tokens : undefined },
   }
 }
@@ -67,7 +69,7 @@ export function sideOf(a: Head_, { text, thinking, patch }: Words, earlier: Try[
 type Told = Omit<Run, "order" | "hidden">
 const head = (w: Omit<Whole, "answers">): Omit<Told, "sides" | "columns"> => ({
   id: w.id, title: w.title, state: w.state, why: w.why, place: w.place ?? null, by: w.by ?? { who: "hand", chat: null }, at: w.at, kind: w.kind, prompt: w.asked.prompt, note: w.asked.instruction ?? "", files: w.asked.files ?? [], times: w.asked.repeats, way: w.asked.order, speeds: w.columns.map((c) => c.speed ?? null), measured: w.measured_on ?? null,
-  temperature: w.asked.temperature ?? null, seed: w.asked.seed ?? null, retries: w.asked.retries ?? 0, whenBusy: w.when_busy, model: w.base ?? undefined,
+  temperature: w.asked.temperature ?? null, seed: w.asked.seed ?? null, retries: w.asked.retries ?? 0, model: w.base ?? undefined,
 })
 /** A whole one, in the place of what the page had. A page or drawing that did not merely grow since then is drawn from its beginning. */
 export function toldOf(w: Whole, had?: Told | null): Told {
