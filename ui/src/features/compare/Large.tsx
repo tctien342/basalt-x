@@ -4,7 +4,9 @@ import { IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, Icon
 import { cn } from "cn"
 import { Dialog } from "radix-ui"
 
+import { Comes } from "@/components/motion/comes"
 import { IconButton } from "@/components/ui/button"
+import { Scrim } from "@/components/ui/overlay"
 import { int } from "@/lib/format"
 import { copy } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-page"
@@ -36,8 +38,9 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
   return (
     <Dialog.Root open onOpenChange={(o) => { if (!o) onClose() }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] duration-150 animate-in fade-in-0" />
-        <Dialog.Content aria-describedby={undefined} onKeyDown={keys} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }} className="fixed inset-0 z-50 flex flex-col hud hud-solid shadow-float outline-none duration-150 animate-in fade-in-0 zoom-in-98 sm:inset-3">
+        <Scrim />
+        <Dialog.Content aria-describedby={undefined} onKeyDown={keys} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }} className="fixed inset-0 z-50 flex flex-col hud hud-solid shadow-float outline-none sm:inset-3">
+          <Comes kind="dialog" />
           <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 py-1.5">
             <Dialog.Title asChild><h2 className="flex min-w-0 items-center"><Name who={whos[at.place]} /></h2></Dialog.Title>
             <Doing side={side} hidden={run.hidden} retries={run.retries} />
