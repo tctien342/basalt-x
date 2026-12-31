@@ -16,7 +16,7 @@ export interface By { who: "hand" | "agent"; chat: string | null }
 interface Was { display?: string | null; avatar?: string | null }
 interface Head { id: string; title: string; kind: Kind; state: RunState; why: Why; place: number | null; by: By; at: number; started: number | null; ended: number | null; base?: string | null }
 /** One in the history. */
-export interface Row extends Head { prompt: string; repeats: number; when_busy: WhenBusy; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null }[]; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
+export interface Row extends Head { prompt: string; repeats: number; /** Set by hand for all; null: each alias kept its own. A server without it sends none. */ temperature?: number | null; when_busy: WhenBusy; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null }[]; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
 /** One runs, the others wait in this order. */
 export interface Queue { paused: boolean; running: Row | null; waiting: Row[] }
 /** Its answers that are over. */

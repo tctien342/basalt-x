@@ -82,7 +82,7 @@ export function Share({ run, whos, width, onClose }: { run: Run; whos: Who[]; wi
         }
       }))
       if (gone) return
-      const d: Poster = { seed: hash(run.prompt), prompt: run.prompt, kind: run.kind, about: `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale, checked }
+      const d: Poster = { seed: hash(run.prompt), prompt: run.prompt, kind: run.kind, about: `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`, temperature: run.temperature, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale, checked }
       draw(canvas, d, p, look, Math.min(2, SIDE / p.h, Math.sqrt(AREA / (p.w * p.h))))
       const png = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"))
       if (gone) return

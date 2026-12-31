@@ -18,7 +18,7 @@ document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 const NAMES = [["flash-base", "The model as it is."], ["flash-coder", "For work on code: short answers, low temperature."], ["flash-writer", "Vietnamese prose with an adapter of its own."], ["flash-uncen", "Answers without refusing."], ["flash-agent", "For agents with many tools."], ["flash-teacher", "Explains step by step."]]
 const kind = query.get("kind"), n = Number(query.get("n") ?? 0)
-if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, whenBusy: query.get("busy") ?? "share", picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
+if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, whenBusy: query.get("busy") ?? "share", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 const rest = (ms: number) => new Promise((r) => setTimeout(r, ms / speed))
 const server = comparisons({ models: NAMES.map(([id]) => id), slots: places, play: (id, n, go) => void play(id, n, go) })
@@ -65,7 +65,7 @@ const { EXAMPLES, NOTES } = await import("../src/features/compare/domain")
 const TITLES = ["A coffee shop's page", "Vì sao trời xanh?", "A pelican riding a bicycle", "Pomodoro timer", "Email báo dự án trễ", "Lantern street in Hội An", "Find the bug", "Bảng điều khiển trà sữa"]
 for (let i = Number(query.get("old") ?? 0); i > 0; i--) {
   const kinds = ["html", "text", "svg", "html", "text", "svg", "text", "html"] as const, k = (i * 5) % 8, what = kinds[k], size = 2 + (i % 5)
-  server.old({ prompt: EXAMPLES[what][i % 4].prompt, title: `${TITLES[k]}${i > 8 ? ` ${i}` : ""}`, kind: what, instruction: NOTES[what], repeats: 1 + (i % 3), aliases: Array.from({ length: size }, (_, c) => ({ model: NAMES[(c + i) % 6][0] })), by: i % 4 === 2 ? { who: "agent", chat: "tea" } : undefined }, (w) => {
+  server.old({ prompt: EXAMPLES[what][i % 4].prompt, title: `${TITLES[k]}${i > 8 ? ` ${i}` : ""}`, kind: what, instruction: NOTES[what], repeats: 1 + (i % 3), temperature: i % 4 === 1 ? 0 : null, aliases: Array.from({ length: size }, (_, c) => ({ model: NAMES[(c + i) % 6][0] })), by: i % 4 === 2 ? { who: "agent", chat: "tea" } : undefined }, (w) => {
     w.at = Date.now() / 1000 - i * 5400; w.started = w.at + 60; w.ended = w.at + 900
     for (const a of w.answers) { const m = made(what, a.column); Object.assign(a, { state: "done", finish: "stop", ...m, figures: { prompt_tokens: 900, tokens: 700 + a.n * 90, thinking_tokens: 200 + a.n * 30, answer_tokens: 500 + a.n * 60 }, ...(what === "text" ? {} : { check: { sound: true, browser: true, errors: [], notes: [] } }) }) }
     if (what !== "text" && i % 3 === 0) w.answers[0].try = 3

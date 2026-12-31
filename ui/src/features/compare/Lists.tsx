@@ -35,6 +35,7 @@ function Whom({ row }: { row: Row }) {
     <>
       {compare.hides(row.id) ? <span>{row.columns.length} aliases, names hidden</span> : <span className="flex -space-x-1.5" title={row.columns.map((c) => c.display || c.model).join(", ")}>{row.columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={20} />)}</span>}
       {row.repeats > 1 ? <span className="num">{row.repeats}x</span> : null}
+      {row.temperature == null ? null : <span className="num">Temperature {row.temperature}</span>}
       {row.by.who === "agent" ? row.by.chat ? <Link to={`/chat/${row.by.chat}`} className="relative flex items-center gap-1 underline underline-offset-3 hover:text-fg"><IconMessageCircle aria-hidden="true" className="size-3.5" />By the web agent</Link> : <span>By the web agent</span> : null}
     </>
   )

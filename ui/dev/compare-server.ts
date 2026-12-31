@@ -27,7 +27,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     const counts = { all: w.answers.length, waiting: 0, reading: 0, writing: 0, checking: 0, paused: 0, done: 0, stopped: 0, failed: 0 }
     for (const a of w.answers) counts[a.state]++
     const ended = w.answers.filter((a) => a.check && (a.state === "done" || a.why === "faulty")), checked = w.kind === "text" ? null : { at_once: ended.filter((a) => a.check!.sound && a.try === 1).length, mended: ended.filter((a) => a.check!.sound && a.try > 1).length, partly: ended.filter((a) => a.check!.sound === null).length, faulty: ended.filter((a) => a.why === "faulty").length, no_browser: ended.filter((a) => !a.check!.browser).length, retries: w.answers.reduce((n, a) => n + a.try - 1, 0) }
-    return { checked, ...head(w), prompt: w.asked.prompt.slice(0, 300), repeats: w.asked.repeats, files: w.asked.files.length, columns: w.columns.map((c) => ({ model: c.model, effort: c.effort, display: c.was.display, avatar: c.was.avatar })), counts, error: w.answers.find((a) => a.state === "failed")?.error ?? null } as Row
+    return { checked, ...head(w), prompt: w.asked.prompt.slice(0, 300), repeats: w.asked.repeats, temperature: w.asked.temperature, files: w.asked.files.length, columns: w.columns.map((c) => ({ model: c.model, effort: c.effort, display: c.was.display, avatar: c.was.avatar })), counts, error: w.answers.find((a) => a.state === "failed")?.error ?? null } as Row
   }
   const runs = () => order.map((id) => all.get(id)!).find((w) => w.state !== "queued")
   const queue = (): Queue => { const r = runs(); return { paused, running: r ? row(r) : null, waiting: order.map((id) => all.get(id)!).filter((w) => w.state === "queued").map(row) } }

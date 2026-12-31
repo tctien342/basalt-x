@@ -12,7 +12,7 @@ export interface Shown { image: CanvasImageSource; w: number; h: number; lines?:
 export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string; /** What it put out; null when it is not known. */ tokens: { all: number; thought: number; answer: number; more: number; cut: boolean } | null; /** What its check found; null for a text. */ verdict: Verdict | null }
 /** An alias with the answers that are shown. `gave`: how many it gave. */
 export interface Plate { name: string; /** Empty while names are hidden. */ colour: string; avatar?: CanvasImageSource; level: string; /** Its figures over all its answers, the longest way to say them first. */ figures: string[]; outs: Out[]; gave: number }
-export interface Poster { seed: number; prompt: string; kind: Kind; about: string; model: string; at: number; plates: Plate[]; /** Tokens of the longest answer, for all bars; 0 when no figures are shown. */ scale: number; /** Pages and drawings were checked. */ checked: boolean }
+export interface Poster { seed: number; prompt: string; kind: Kind; about: string; /** Set by hand for all of them; null: each kept its own. */ temperature: number | null; model: string; at: number; plates: Plate[]; /** Tokens of the longest answer, for all bars; 0 when no figures are shown. */ scale: number; /** Pages and drawings were checked. */ checked: boolean }
 
 export interface Place { /** The slab. */ slab: Box; /** The answers in it. */ outs: Box[] }
 export interface Plan { w: number; h: number; head: Box; size: number; lines: string[]; places: Place[]; foot: number; margin: number; /** Where words stand on the ground itself: it is calm there. */ calm: Box[] }
@@ -317,11 +317,15 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, look: Look, 
   p.lines.forEach((t, i) => x.fillText(t, p.head.x, p.head.y + 34 + p.size * 0.86 + i * p.size * 1.14))
 
   // signed like a print
-  const y = p.foot
+  const y = p.foot, date = new Date(d.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }), told = [d.temperature === null ? "" : `temperature ${d.temperature}`, d.model, date].filter(Boolean).join(", ")
+  font(x, told, 15, 400)
+  const wide = x.measureText(told).width
   if (d.scale) {
     font(x, "0", 14, 400)
-    let at = p.w / 2 - 180
-    for (const [said, hue] of [["Output tokens:", ""], ["thinking", c.accent], ["answer", c.ink], ...(d.plates.some((q) => q.outs.some((o) => o.tokens?.more)) ? [["retries", c.warn]] : []), ["one scale for all", ""]]) {
+    const words = [["Output tokens:", ""], ["thinking", c.accent], ["answer", c.ink], ...(d.plates.some((q) => q.outs.some((o) => o.tokens?.more)) ? [["retries", c.warn]] : []), ["one scale for all", ""]]
+    // in the middle, or further left when the signature needs the room
+    let at = Math.min(p.w / 2 - 180, p.w - p.margin - wide - 10 - words.reduce((w, [said, hue]) => w + x.measureText(said).width + (hue ? 34 : 14), 0))
+    for (const [said, hue] of words) {
       if (hue) { x.fillStyle = hue; if (said === "retries") hatch(x, at, y - 10, 14, hue); else x.fillRect(at, y - 10, 14, 4); at += 20 }
       x.fillStyle = c.quiet; x.fillText(said, at, y - 3); at += x.measureText(said).width + 14
     }
@@ -332,6 +336,5 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, look: Look, 
     x.fillRect(p.margin + left * k, y - 23 + top * k, MARK_BLOCK * k, MARK_BLOCK * k)
   }))
   font(x, "Basalt-X", 19, 600, -0.01); x.fillStyle = c.ink; x.fillText("Basalt-X", p.margin + 38, y - 3)
-  const date = new Date(d.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }), told = [d.model, date].filter(Boolean).join(", ")
   font(x, told, 15, 400); x.fillStyle = c.quiet; x.textAlign = "right"; x.fillText(told, p.w - p.margin, y - 3); x.textAlign = "left"
 }

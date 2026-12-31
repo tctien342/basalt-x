@@ -57,8 +57,8 @@ function Course({ run }: { run: Run }) {
   const said = run.state === "queued" ? run.why === "hand" ? `The queue is paused. Place ${run.place ?? 1}` : run.why === "model" ? `Waits until ${run.model ?? "its model"} is in use again` : run.why === "engine" ? "The engine takes no requests now. It goes on by itself" : `In the queue, place ${run.place ?? 1}`
     : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}${lost ? `, ${lost} without an answer` : ""}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
   return (
-    <p role="status" className="flex min-w-0 flex-1 items-center gap-x-2.5 text-sm text-fg-2 max-md:basis-full">
-      {away ? <span className="text-warn">The server does not answer. What is here stays, and it is asked again.</span> : <><span className="num md:whitespace-nowrap">{said}</span>{isOpen(run.state) ? <span className="truncate text-fg-3 max-xl:hidden">You may close this page, it goes on.</span> : null}</>}
+    <p role="status" className="flex min-w-0 flex-1 items-center gap-x-2.5 text-sm text-fg-2 max-md:basis-full md:basis-72">
+      {away ? <span className="text-warn">The server does not answer. What is here stays, and it is asked again.</span> : <><span className="num max-w-full shrink-0">{said}{run.temperature === null ? null : <span className="ml-2.5 whitespace-nowrap text-fg-3">Temperature {run.temperature}</span>}</span>{isOpen(run.state) ? <span className="truncate text-fg-3 max-xl:hidden">You may close this page, it goes on.</span> : null}</>}
     </p>
   )
 }

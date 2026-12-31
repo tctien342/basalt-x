@@ -56,7 +56,7 @@ function With({ run }: { run: Run }) {
 
 /** `small`: results stand below. `onRun`: one was started, with its id. */
 export function Composer({ small, onRun }: { small: boolean; onRun(id: string): void }) {
-  const prompt = useCompare((s) => s.prompt), kind = useCompare((s) => s.kind), files = useCompare((s) => s.files), reading = useCompare((s) => s.reading), starting = useCompare((s) => s.starting), queued = useCompare((s) => !!s.queue && (!!s.queue.running || !!s.queue.waiting.length)), noModels = useCompare((s) => s.noModels)
+  const prompt = useCompare((s) => s.prompt), kind = useCompare((s) => s.kind), files = useCompare((s) => s.files), reading = useCompare((s) => s.reading), starting = useCompare((s) => s.starting), queued = useCompare((s) => !!s.queue && (!!s.queue.running || !!s.queue.waiting.length)), noModels = useCompare((s) => s.noModels), alike = useCompare((s) => (s.temperature === 0 && s.times > 1 ? s.times : 0))
   const ready = useCompare((s) => s.picks.length >= FEWEST && !!s.models?.length && !!s.prompt.trim() && !s.reading && !s.starting)
   const box = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
@@ -90,6 +90,7 @@ export function Composer({ small, onRun }: { small: boolean; onRun(id: string): 
           <Button type="submit" variant="primary" disabled={!ready} aria-busy={starting}><IconPlayerPlayFilled />Run</Button>
         </div>
       </div>
+      {alike ? <p className="px-3.5 pb-2.5 text-sm text-fg-3">At temperature 0 the answers of an alias will be much alike, so {alike}x shows little.</p> : null}
       {noModels ? <p role="alert" className="border-t border-line px-3.5 py-2 text-sm text-err">The list of aliases did not come: {noModels} <button type="button" className="font-medium underline underline-offset-3" onClick={() => void compare.open()}>Ask again</button></p> : null}
       <DropHere take={take} />
     </form>
@@ -185,11 +186,22 @@ export function Gives({ value, onChange }: { value: WhenBusy; onChange(v: WhenBu
   )
 }
 
+/** Where an own temperature begins. */
+const FIRST_OWN = 0.7
 function More() {
   const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), oneByOne = useCompare((s) => s.oneByOne), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), whenBusy = useCompare((s) => s.whenBusy), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), oneByOne && "one by one", whenBusy === "pause" && "pauses for requests", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
+  const warmth = temperature === null ? "alias" : temperature === 0 ? "zero" : "own"
   const num = (v: string, low: number, high: number) => (v.trim() && Number.isFinite(Number(v)) ? Math.min(high, Math.max(low, Number(v))) : null)
   return (
-    <Pop className="grid w-84 gap-4 p-3.5" trigger={<Button variant="ghost" aria-label={`More${said ? `: ${said}` : ""}`} className={cn(said && "text-fg")}><IconAdjustmentsHorizontal /><span className="max-sm:hidden">{said ? said.charAt(0).toUpperCase() + said.slice(1) : "More"}</span></Button>}>
+    <Pop className="grid max-h-[var(--radix-popover-content-available-height)] w-84 gap-4 overflow-y-auto overscroll-contain p-3.5" trigger={<Button variant="ghost" aria-label={`More${said ? `: ${said}` : ""}`} className={cn(said && "text-fg")}><IconAdjustmentsHorizontal /><span className="max-sm:hidden">{said ? said.charAt(0).toUpperCase() + said.slice(1) : "More"}</span></Button>}>
+      <div>
+        <p className="mb-1.5 text-sm font-medium text-fg-2">Temperature</p>
+        <div className="flex items-center gap-2">
+          <Segmented label="Temperature" value={warmth} onChange={(v) => compare.choose({ temperature: v === "alias" ? null : v === "zero" ? 0 : FIRST_OWN })} options={[{ value: "alias", label: "As each alias has it" }, { value: "zero", label: "0" }, { value: "own", label: "Own" }]} />
+          {warmth === "own" ? <Input key={temperature} aria-label="Own temperature" type="number" min={0} max={2} step={0.1} defaultValue={temperature ?? ""} className="num h-8 min-w-0 flex-1 px-2" onBlur={(e) => compare.choose({ temperature: num(e.target.value, 0, 2) })} /> : null}
+        </div>
+        <p className="mt-1.5 text-sm text-pretty text-fg-3">{warmth === "own" ? "The same for every alias, from 0 to 2. Higher: more varied words." : "0: the likeliest word each time. For fair tests of facts and code; with 2x or 3x the answers will be much alike."}</p>
+      </div>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Order</p>
         <Segmented label="Order" value={oneByOne ? "one" : "all"} onChange={(v) => compare.choose({ oneByOne: v === "one" })} options={[{ value: "all", label: "All at once" }, { value: "one", label: "One after another" }]} />
@@ -203,11 +215,11 @@ function More() {
         </div>
       )}
       <Gives value={whenBusy} onChange={(v) => compare.choose({ whenBusy: v })} />
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Temperature">{(c) => <Input {...c} key={temperature} type="number" min={0} max={2} step={0.1} placeholder="Usual" defaultValue={temperature ?? ""} className="num" onBlur={(e) => compare.choose({ temperature: num(e.target.value, 0, 2) })} />}</Field>
+      <div>
         <Field label="Seed">{(c) => <Input {...c} key={seed} type="number" step={1} placeholder="Random" defaultValue={seed ?? ""} className="num" onBlur={(e) => { const v = num(e.target.value, 0, Number.MAX_SAFE_INTEGER); compare.choose({ seed: v === null ? null : Math.round(v) }) }} />}</Field>
+        <p className="mt-1.5 text-sm text-pretty text-fg-3">With 2x or 3x the second and third answers take the next seeds. A seed does not promise the same answer twice.</p>
       </div>
-      <p className="text-sm text-pretty text-fg-3">Each alias answers with its own instructions, adapters and settings. Its notes, tools and knowledge stay out, so a comparison never writes a note. With 2x or 3x and a seed, the second and third answers take the next seeds: with the same one they would be equal.</p>
+      <p className="text-sm text-pretty text-fg-3">Each alias answers with its own instructions, adapters and settings. Its notes, tools and knowledge stay out, so a comparison never writes a note.</p>
     </Pop>
   )
 }
