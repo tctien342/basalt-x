@@ -2,7 +2,8 @@
 import { createApi } from "@/api/client"
 import { comparisons } from "../../../../dev/compare-server"
 
-export const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms))
+/** In short rounds, not in one: on a busy machine what is sent, read and drawn one after another gets its turns too. */
+export async function settle(ms = 0) { for (let left = ms; left >= 0; left -= 8) await new Promise((r) => setTimeout(r, Math.min(left, 8))) }
 export const MODELS = ["m-base", "m-coder", "m-writer", "m-agent", "m-uncen", "m-teacher"]
 export function server(models = MODELS, slots?: number) {
   const s = comparisons({ models, slots }), json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } })
