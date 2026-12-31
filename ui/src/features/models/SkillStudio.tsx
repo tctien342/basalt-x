@@ -29,7 +29,7 @@ import {
   type OwnSkill, type Problems, type RunKind, type SkillDraft, type SkillTried,
 } from "./skillDraft"
 
-const back = <Link to="/models/skills" className="inline-flex items-center gap-1 rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline"><IconArrowLeft className="size-4" />All skills</Link>
+const back = <Link to="/skills" className="inline-flex items-center gap-1 rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline"><IconArrowLeft className="size-4" />All skills</Link>
 
 const REPAIR = "The last try failed. Find out why, repair the skill and try it again."
 /** What a try depends on: a new name or description changes nothing in a run. */
@@ -86,7 +86,7 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
   const takeSaved = (of: SkillDraft, now: OwnSkill) => {
     setBase(now); setNewer(null); setGone(false); takeIt(); setWish(""); setFailed(""); setRefused({}); setDone(true); setEdited((d) => (!d || sameDraft(d, of) ? null : d))
     onChange()
-    if (now.id !== id) void unsaved.saved(() => navigate(`/models/skills/${encodeURIComponent(now.id)}`, { replace: true, state: { kept: true } }))
+    if (now.id !== id) void unsaved.saved(() => navigate(`/skills/${encodeURIComponent(now.id)}`, { replace: true, state: { kept: true } }))
   }
   const tried = got && got.of === running(draft, got.command) ? { command: got.command, got: got.result } : null
   useOpenPage({
@@ -198,7 +198,7 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
         <Button type="submit" form="skill" variant="primary" disabled={busy || !!newer || (!!before && !first) || (!!base && !gone && !dirty)}>{busy ? "Saving…" : base && !gone ? "Save skill" : "Create skill"}</Button>
       </div>
       {remove && base ? <Confirm open onOpenChange={(o) => { if (!o) setRemove(false) }} title={`Delete ${base.name}?`} description="Its files are deleted for good." action="Delete skill"
-        onConfirm={async () => { await api.skills.remove(base.id); toast(`Deleted ${base.name}`); onChange(); await unsaved.saved(() => navigate("/models/skills", { replace: true })) }} /> : null}
+        onConfirm={async () => { await api.skills.remove(base.id); toast(`Deleted ${base.name}`); onChange(); await unsaved.saved(() => navigate("/skills", { replace: true })) }} /> : null}
       {unsaved.dialog}
     </Page>
   )

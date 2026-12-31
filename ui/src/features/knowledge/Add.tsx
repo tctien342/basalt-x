@@ -65,7 +65,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
     if (got.links.length === 1) return lookAt(got.links[0].link, got.name)
     setDocs(got)
   }
-  const shown = (id: string) => { onClose(); void navigate(`/models/knowledge/${encodeURIComponent(id)}`) }
+  const shown = (id: string) => { onClose(); void navigate(`/knowledge/${encodeURIComponent(id)}`) }
   const more = { ...(about.trim() ? { about: about.trim() } : {}), ...(byClaude ? { origin_note: "claude" } : teach ? { wants_pack: true } : {}) }
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -150,7 +150,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
               <p className="text-pretty">{lookText(look)}.</p>
               {look.sample.length > 1 ? <p className="mt-1 line-clamp-2 text-fg-3 [overflow-wrap:anywhere]">{look.sample.join(", ")}</p> : null}
               <p className="mt-1 text-fg-3">{look.licence ? `Licence: ${look.licence}` : "No licence is stated: check that you may use it."}</p>
-              {look.same ? <p className="mt-1 text-warn">This link is <Link to={`/models/knowledge/${encodeURIComponent(look.same)}`} onClick={onClose} className="underline underline-offset-3">a source already</Link>.</p> : null}
+              {look.same ? <p className="mt-1 text-warn">This link is <Link to={`/knowledge/${encodeURIComponent(look.same)}`} onClick={onClose} className="underline underline-offset-3">a source already</Link>.</p> : null}
             </div>
             <MovedFields fields={fields} />
             {look.dataset ? <DatasetChoice key={`${look.dataset.config} ${look.dataset.split} ${turn}`} of={look.dataset} limit={look.limit} rows={rows} setRows={setRows} busy={!!busy} refused={refused} again={again} script={!!script} write={() => setWriting(true)} /> : null}

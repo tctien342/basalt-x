@@ -7,6 +7,8 @@ import { EngineProvider } from "@/app/engine"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { pickOption } from "@/test-select"
 import ModelsPage from "../index"
+import SourcesPage from "@/features/knowledge"
+import SkillsPage from "../SkillsPage"
 import { streamReply } from "../stream"
 
 const row = (name: string, over: object = {}) => ({
@@ -42,7 +44,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 
 function open(path: string) {
-  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
+  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }, { path: "/knowledge/:id?", element: <SourcesPage /> }, { path: "/skills/:id?", element: <SkillsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
   return router
 }
@@ -260,7 +262,7 @@ describe("libraries", () => {
     const until = 1_800_000_000, update = { error: "check failed: GitHub's limit is reached, again at 08:00 UTC", limit: { until, named: false } }, at = new Date((until + 59) * 1000).toTimeString().slice(0, 5)
     skills = [{ id: "s", name: "Shown", update }]
     refusal = { error: { message: "raw", limit: { until, named: true } } }
-    open("/models/skills")
+    open("/skills")
     const line = await screen.findByText(/again at/)
     expect([line.textContent, line.querySelector("a")!.getAttribute("href")]).toEqual([`GitHub’s limit is reached, again at ${at}; a token raises it`, "/engine/settings?open=access"])
     expect(screen.getByText("Update check waits")).toBeDefined()
@@ -270,7 +272,7 @@ describe("libraries", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(`GitHub’s limit is reached, again at ${at}`)
   })
   it("asks which skills of a repository to add", async () => {
-    open("/models/skills")
+    open("/skills")
     await click((await screen.findAllByRole("button", { name: "Add from skills.sh" }))[0])
     type(await screen.findByLabelText("Source"), "o/repo")
     await click(button("Add skill"))

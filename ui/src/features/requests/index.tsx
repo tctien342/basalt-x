@@ -27,7 +27,6 @@ import { Spans } from "./Journey"
 import { ranShort } from "@/features/thinking/modes"
 import { copyable, copyText, counts, done, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, leftOut, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
-import { Views } from "./Views"
 
 /** Rows asked for at first, and more at each "Show older"; the server sends 1,000 at most. */
 const PAGE = 100, MOST = 1000
@@ -132,7 +131,6 @@ export default function RequestsPage() {
     <Page title="Requests" fill
       note={feed.data && wide ? `${kept.running ? `${kept.running} running, ` : ""}${int(kept.all)} kept${feed.data.days ? `, for ${feed.data.days} days` : ` in memory, the last ${int(feed.data.capacity)} of each kind`}` : undefined}
       actions={<>
-        <Views at="requests" />
         <span className="hidden md:block"><Shortcuts /></span>
         {wide || !id ? <Button disabled={!finished} onClick={() => setClearing(true)}>Clear list</Button> : null}
       </>}>

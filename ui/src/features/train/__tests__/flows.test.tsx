@@ -8,6 +8,8 @@ import { runTool } from "@/features/chat/tools"
 import { toolLine } from "@/features/chat/words"
 import { Tokens } from "@/features/engine/token"
 import ModelsPage from "@/features/models"
+import SourcesPage from "@/features/knowledge"
+import SkillsPage from "@/features/models/SkillsPage"
 import { showOf } from "@/scene/feed"
 import type { Overview } from "../domain"
 import { CONFIG, DEFAULTS, detail, overview, PLAN, REPORT, summary } from "./fixtures"
@@ -38,7 +40,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 
 function open(path: string) {
-  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
+  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }, { path: "/knowledge/:id?", element: <SourcesPage /> }, { path: "/skills/:id?", element: <SkillsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
   return router
 }
@@ -246,7 +248,7 @@ describe("training view", () => {
     expect(await screen.findByText("31 of 40")).toBeDefined()
     expect(screen.getByText("Round 3 of at most 40")).toBeDefined()
     expect(screen.getByText(/^at most 10 min/)).toBeDefined()
-    expect((screen.getByRole("link", { name: "its source" }) as HTMLAnchorElement).getAttribute("href")).toBe("/models/knowledge/next")
+    expect((screen.getByRole("link", { name: "its source" }) as HTMLAnchorElement).getAttribute("href")).toBe("/knowledge/next")
     for (const name of ["Train again", "Duplicate"]) expect(screen.queryByRole("button", { name })).toBeNull()
     cleanup()
     open("/models/training")

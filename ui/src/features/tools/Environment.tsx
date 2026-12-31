@@ -30,7 +30,7 @@ export const inSandbox = (name: string, value: string): string | null =>
 
 const valueOf = async (name: string) => ((await api.tools.env(name)) as { value: string }).value
 export const useEnv = () => usePoll("tools-env", async () => (await api.tools.env()) as EnvData, { intervalMs: 60_000 })
-const linkOf = (u: User): string => (u.kind === "tool" ? `/tools/${encodeURIComponent(u.id)}` : u.kind === "skill" ? `/models/skills/${encodeURIComponent(u.id)}` : u.kind === "storage" ? "/engine/settings" : "/tools")
+const linkOf = (u: User): string => (u.kind === "tool" ? `/tools/${encodeURIComponent(u.id)}` : u.kind === "skill" ? `/skills/${encodeURIComponent(u.id)}` : u.kind === "storage" ? "/engine/settings" : "/tools")
 
 function Manager({ open, setOpen }: { open: boolean; setOpen(on: boolean): void }) {
   const [typing, setTyping] = useState(false), [leaving, setLeaving] = useState(false)
@@ -48,7 +48,7 @@ function Manager({ open, setOpen }: { open: boolean; setOpen(on: boolean): void 
 
 export function EnvironmentButton() {
   const [open, setOpen] = useState(false)
-  return <><Button onClick={() => setOpen(true)}><IconKey />Environment</Button><Manager open={open} setOpen={setOpen} /></>
+  return <><Button aria-label="Environment" onClick={() => setOpen(true)}><IconKey /><span className="max-sm:hidden">Environment</span></Button><Manager open={open} setOpen={setOpen} /></>
 }
 
 /** The variables that one thing gets, out of the store. A server without the store shows nothing. */

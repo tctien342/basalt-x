@@ -1,25 +1,23 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useNavigate } from "react-router"
 import { Command } from "cmdk"
-import { IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowRight, IconPlus, IconPuzzle, IconSearch, IconStack2, IconSunMoon, IconTool } from "@tabler/icons-react"
+import { IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowRight, IconPlus, IconPuzzle, IconSearch, IconStack2, IconSunMoon } from "@tabler/icons-react"
 import { Dialog } from "radix-ui"
 
 import { api } from "@/api/client"
 import type { LoraAdapterRow, LoraAliasRow } from "@/api/types"
 import { useTheme } from "@/lib/theme"
 import { useEngine } from "./engine"
-import { NAV } from "./routes"
+import { AREAS, type Area } from "./routes"
 
 const row = "group/row flex h-10 cursor-pointer items-center gap-3 rounded-md px-3 text-base data-[selected=true]:bg-raised [&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-fg-3 data-[selected=true]:[&_svg]:text-ember"
 const group = "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-fg-3"
 
-/** The views inside a page. */
-const VIEWS = [
-  ["/models/adapters", "Adapters", "Models"], ["/models/knowledge", "Knowledge", "Models"], ["/models/skills", "Skills", "Models"], ["/models/training", "Training", "Models"],
-  ["/tools/runs", "Tool runs", "Tools"],
-  ["/tools/shared", "Shared state of the tools", "Tools"],
-  ["/engine/settings", "Settings", "Engine"], ["/engine/benchmark", "Benchmark", "Engine"], ["/engine/profile", "Profile", "Engine"], ["/engine/log", "Log", "Engine"],
-] as const
+/** The pages of an area, each with its views under it: found by its own name, that of its page and the ones it had before. A view named like its page is the page. */
+export const placesIn = (area: Area) => area.entries.flatMap((n) => [
+  { to: n.to, label: n.label, value: n.label, page: "", icon: n.icon, keywords: [n.also ?? "", n.views?.find((v) => v.label === n.label)?.also ?? ""] },
+  ...(n.views ?? []).filter((v) => v.label !== n.label).map((v) => ({ to: v.to, label: v.label, value: v.label, page: n.label, icon: n.icon, keywords: [n.label, v.also ?? ""] })),
+])
 
 /** Every word typed must be in the entry; an entry whose name starts with them comes first. Letters scattered through a long name are no match. */
 export function rank(value: string, search: string, keywords: string[] = []): number {
@@ -69,10 +67,11 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange(op
               <Command.Input value={query} onValueChange={setQuery} placeholder="A page, an alias, a setting, words in your notes" className="h-14 min-w-0 flex-1 bg-transparent text-lg outline-none placeholder:text-fg-3" />
             </div>
             <Command.List className="max-h-[min(32rem,64dvh)] overflow-y-auto p-1.5">
-              <Command.Group heading="Pages" className={group}>
-                {NAV.map((n) => <Item key={n.to} value={n.label} icon={n.icon} kind={n.to === "/requests" && running ? <span className="num text-ember">{running} running</span> : undefined} onSelect={go(n.to)}>{n.label}</Item>)}
-                {VIEWS.map(([to, label, page]) => <Item key={to} value={label} keywords={[page]} icon={page === "Models" ? <IconStack2 /> : page === "Tools" ? <IconTool /> : <IconAdjustmentsHorizontal />} kind={page} onSelect={go(to)}>{label}</Item>)}
-              </Command.Group>
+              {AREAS.map((area) => (
+                <Command.Group key={area.label ?? ""} heading={area.label} className={group}>
+                  {placesIn(area).map((p) => <Item key={p.value} value={p.value} keywords={p.keywords} icon={p.icon} kind={p.to === "/requests" && running ? <span className="num text-ember">{running} running</span> : p.page} onSelect={go(p.to)}>{p.label}</Item>)}
+                </Command.Group>
+              ))}
               {found.aliases.length ? (
                 <Command.Group heading="Aliases" className={group}>
                   {found.aliases.map((a) => a.name ? <Item key={a.name} value={a.name} keywords={["alias", a.display ?? ""]} icon={<IconStack2 />} kind={a.status === "testing" ? "Testing" : a.display && a.display !== a.name ? a.display : "Alias"} onSelect={go(a.protected ? "/models" : `/models/aliases/${encodeURIComponent(a.name)}`)}>{a.name}</Item> : null)}

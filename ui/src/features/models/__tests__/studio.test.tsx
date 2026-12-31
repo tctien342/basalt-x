@@ -33,7 +33,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); globalThis.fetch = real })
 
 function open(id: string, skills: SkillsData["skills"] = [{ ...own, users: [] }]) {
-  const router = createMemoryRouter([{ path: "/models/skills/:name", element: <SkillStudio id={id} data={{ skills, user: "basalt-tools", kinds: { sandbox: null, system: null } }} aliases={aliases} onChange={() => {}} /> }, { path: "*", element: <p>elsewhere</p> }], { initialEntries: [`/models/skills/${id}`] })
+  const router = createMemoryRouter([{ path: "/skills/:name", element: <SkillStudio id={id} data={{ skills, user: "basalt-tools", kinds: { sandbox: null, system: null } }} aliases={aliases} onChange={() => {}} /> }, { path: "*", element: <p>elsewhere</p> }], { initialEntries: [`/skills/${id}`] })
   render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider><Toaster /></TooltipProvider>)
   return router
 }

@@ -1059,7 +1059,7 @@ const toolWrite: Run = async (a) => {
 }
 /* the skill in the Skill studio (features/models): the page's own until it is saved */
 
-const NO_OPEN_SKILL = { error: "no skill is open: the user opens the Skill studio with New skill or Edit under Models, Skills (#/models/skills/new)" }
+const NO_OPEN_SKILL = { error: "no skill is open: the user opens the Skill studio with New skill or Edit under Models, Skills (#/skills/new)" }
 const SKILL_CHARS = 24_000
 const skillWrong = (d: SkillDraft, at: OpenSkill): string[] => [...Object.entries(skillProblems(d, at.taken)).map(([k, v]) => `${k}: ${v}`), ...d.files.flatMap((f) => { const why = pathError(f.path, d.files.filter((x) => x !== f).map((x) => x.path)); return why ? [`${f.path}: ${why}`] : [] }),
   ...(d.body.trim() ? [] : ["SKILL.md is empty."]), ...(d.run !== "none" && at.kinds?.[d.run] ? [`run: ${d.run} cannot run here: ${at.kinds[d.run]}`] : [])]

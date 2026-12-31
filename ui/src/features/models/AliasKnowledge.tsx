@@ -42,7 +42,7 @@ export function AliasKnowledge({ alias, look, setLook, edits, setEdits, children
         ) : <p className="text-sm text-fg-3">There are no sets yet.</p>}
       {unread ? <p className="mt-2 text-sm text-warn">The packs did not load: {errorText(packs.error)}</p> : null}
       {children}
-      <p className="mt-3 text-sm text-fg-3">Sets are added, and searches tried, on the <Link to="/models/knowledge" className="rounded-sm underline underline-offset-3 hover:text-fg">Knowledge page</Link>.</p>
+      <p className="mt-3 text-sm text-fg-3">Sets are added, and searches tried, on the <Link to="/knowledge" className="rounded-sm underline underline-offset-3 hover:text-fg">Knowledge page</Link>.</p>
     </Panel>
   )
 }
@@ -53,7 +53,7 @@ function SetRow({ r, on, setOn, place, setPack }: { r: Row; on: boolean; setOn(o
     <li className="py-3">
       <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
-          <p className="font-medium [overflow-wrap:anywhere]">{s ? <Link to={`/models/knowledge/${encodeURIComponent(s.id)}`} className="rounded-sm underline-offset-3 hover:underline">{r.name}</Link> : r.name}</p>
+          <p className="font-medium [overflow-wrap:anywhere]">{s ? <Link to={`/knowledge/${encodeURIComponent(s.id)}`} className="rounded-sm underline-offset-3 hover:underline">{r.name}</Link> : r.name}</p>
           <p className="text-sm text-pretty text-fg-3 [overflow-wrap:anywhere]">{r.gone ? "This set is not there any more." : !s ? pack?.[1].about || "A pack without a source here." : s.about || (state ? state.note : "")}</p>
           {state && !state.ready ? <Status tone={state.tone} live={state.live} className="text-sm">{state.text}</Status> : null}
         </div>

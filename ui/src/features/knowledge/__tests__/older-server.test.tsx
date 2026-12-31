@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it } from "bun:test"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import ModelsPage from "@/features/models"
+import SourcesPage from "@/features/knowledge"
+import SkillsPage from "@/features/models/SkillsPage"
 import type { SourceDetail } from "../domain"
 
 const NOW = Date.now() / 1000
@@ -27,7 +29,7 @@ afterEach(() => { cleanup(); globalThis.fetch = real })
 function open(path: string, sources: SourceDetail[]) {
   reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md"], languages: { en: "English" }, trained: ["en"], who: {} }
   for (const s of sources) reads[`/v1/knowledge/sources/${s.id}`] = s
-  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
+  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }, { path: "/knowledge/:id?", element: <SourcesPage /> }, { path: "/skills/:id?", element: <SkillsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
   return router
 }
@@ -35,11 +37,11 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 
 it("is as before on a server that looks nothing up", async () => {
   const { index: _, about: _a, trainable: _t, why_not: _w, origin_note: _o, looked_up_by: _l, ...old } = source()
-  open("/models/knowledge/gdb", [old as SourceDetail])
+  open("/knowledge/gdb", [old as SourceDetail])
   expect(await screen.findByRole("navigation", { name: "From the source to its use" })).toBeTruthy()
   for (const name of ["Look up", "Try a search", "Pack"]) expect(screen.queryByRole("heading", { name })).toBeNull()
   cleanup()
-  open("/models/knowledge", [old as SourceDetail])
+  open("/knowledge", [old as SourceDetail])
   expect(await screen.findByRole("img", { name: /^Stage \d of \d$/ })).toBeTruthy()
   await waitFor(() => expect((screen.getByRole("button", { name: "Add source" }) as HTMLButtonElement).disabled).toBe(false))
   await click(screen.getByRole("button", { name: "Add source" }))

@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
-import { createHashRouter, Navigate, RouterProvider, useLocation, useRouteError } from "react-router"
+import { createHashRouter, Navigate, RouterProvider, useLocation, useRouteError, type RouteObject } from "react-router"
 
+import { Joined } from "@/app/joined"
 import { Page } from "@/app/page"
-import { OLD_ROUTES } from "@/app/routes"
+import { MOVED, movedTo } from "@/app/routes"
 import { Shell } from "@/app/shell"
 import { Button } from "@/components/ui/button"
 import { Empty, ErrorNote, Skeleton } from "@/components/ui/panel"
@@ -19,8 +20,8 @@ function later(load: () => Promise<{ default: ComponentType }>) {
   return { fetch, element: <Later /> }
 }
 const PAGES = {
-  requests: later(() => import("@/features/requests")), sessions: later(() => import("@/features/requests/Sessions")), notes: later(() => import("@/features/notes")), models: later(() => import("@/features/models")), tools: later(() => import("@/features/tools")),
-  thinking: later(() => import("@/features/thinking")), templates: later(() => import("@/features/templates")), chat: later(() => import("@/features/chat")), engine: later(() => import("@/features/engine")), cache: later(() => import("@/features/cache")),
+  requests: later(() => import("@/features/requests")), sessions: later(() => import("@/features/requests/Sessions")), notes: later(() => import("@/features/notes")), sources: later(() => import("@/features/knowledge")), models: later(() => import("@/features/models")), skills: later(() => import("@/features/models/SkillsPage")), tools: later(() => import("@/features/tools")),
+  thinking: later(() => import("@/features/thinking")), templates: later(() => import("@/features/templates")), chat: later(() => import("@/features/chat")), compare: later(() => import("@/features/compare")), engine: later(() => import("@/features/engine")),
 }
 
 /** Fetches the other pages while nothing else goes on, one after the other: the server takes few connections at a time. */
@@ -33,8 +34,8 @@ function fetchAhead(): () => void {
 }
 
 function Unknown() {
-  const { pathname } = useLocation(), old = OLD_ROUTES[pathname.slice(1)]
-  if (old) return <Navigate to={old} replace />
+  const { pathname, search, hash, state } = useLocation(), now = movedTo(pathname)
+  if (now) return <Navigate to={{ pathname: now, search, hash }} state={state} replace />
   return <Page title="Not found"><Empty title="There is no page here">Pick one from the menu.</Empty></Page>
 }
 
@@ -49,24 +50,29 @@ function Broken() {
   )
 }
 
-const router = createHashRouter([{
+export const ROUTES: RouteObject[] = [{
   path: "/", element: <Shell />,
   // an error stays in its page: the menu around it goes on working
-  children: [{ errorElement: <Broken />, children: [
+  children: [{ element: <Joined />, errorElement: <Broken />, children: [
     { index: true, element: <OverviewPage /> },
     { path: "requests/sessions/:session?", element: PAGES.sessions.element },
     { path: "requests/:id?", element: PAGES.requests.element },
     { path: "notes/:category?/:note?", element: PAGES.notes.element },
+    { path: "knowledge/:id?", element: PAGES.sources.element },
     { path: "models/:section?/:name?", element: PAGES.models.element },
+    { path: "skills/:id?", element: PAGES.skills.element },
     { path: "tools/:name?", element: PAGES.tools.element },
     { path: "thinking/:name?", element: PAGES.thinking.element },
     { path: "templates/:id?", element: PAGES.templates.element },
     { path: "chat/:id?", element: PAGES.chat.element },
+    { path: "compare/:id?", element: PAGES.compare.element },
     { path: "engine/:section?", element: PAGES.engine.element },
-    { path: "cache", element: PAGES.cache.element },
+    // before "models/:section?/:name?" in rank, so they lead on
+    ...Object.keys(MOVED).map((old) => ({ path: `${old.slice(1)}/*`, element: <Unknown /> })),
     { path: "*", element: <Unknown /> },
   ] }],
-}])
+}]
+const router = createHashRouter(ROUTES)
 
 // not as a transition: the engine's frames keep React busy, and a page change would wait behind them
 export default function App() {

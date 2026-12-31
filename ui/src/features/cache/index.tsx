@@ -1,4 +1,4 @@
-/** Cache Prune: how much of the cards, the RAM and the SSD each cache holds, and a reset for each. */
+/** The Cache view of the Engine page: how much of the cards, the RAM and the SSD each cache holds, and a reset for each. */
 import { useState } from "react"
 import { IconDatabaseOff } from "@tabler/icons-react"
 import { Link } from "react-router"
@@ -7,7 +7,6 @@ import { cn } from "cn"
 import { api, ApiError } from "@/api/client"
 import type { CacheRow, CachesResponse } from "@/api/types"
 import { useEngine } from "@/app/engine"
-import { Page } from "@/app/page"
 import { Button } from "@/components/ui/button"
 import { Meter } from "@/components/ui/meter"
 import { Confirm } from "@/components/ui/overlay"
@@ -34,7 +33,7 @@ const show = (key: string) => {
 /** The experts as the learned profile has placed them. */
 const Learned = () => <ExpertMatrix main={useEngine().frame?.hardware?.gpus?.[0]?.index} />
 
-export default function CachePage() {
+export default function CacheView() {
   const feed = usePoll<CachesResponse>("caches", () => api.control.caches(), { intervalMs: 4000 }), [ask, setAsk] = useState<CacheRow | null>(null), [open, setOpen] = useState(false)
   const old = feed.error instanceof ApiError && feed.error.status === 404, d = feed.data
 
@@ -46,7 +45,8 @@ export default function CachePage() {
   }
 
   return (
-    <Page title="Cache Prune" note="Kept to be faster. Each fills again by itself, so a reset costs time, never your data.">
+    <>
+      <p className="mb-3 text-sm text-pretty text-fg-3">Kept to be faster. Each fills again by itself, so a reset costs time, never your data.</p>
       {old ? <Empty icon={<IconDatabaseOff />} title="This server cannot list its caches">It is older than this page. The next release brings it.</Empty>
         : !d ? (feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>The caches could not be read: {feed.error instanceof Error ? feed.error.message : String(feed.error)}</ErrorNote>
           : <div className="grid gap-4"><Skeleton className="h-48" /><Skeleton className="h-80" /></div>)
@@ -64,7 +64,7 @@ export default function CachePage() {
           </div>
         )}
       <Confirm open={open} onOpenChange={setOpen} title={ask ? `Reset "${textOf(ask.key).label}"?` : ""} description={ask ? textOf(ask.key).lost : ""} action="Reset cache" onConfirm={reset} />
-    </Page>
+    </>
   )
 }
 

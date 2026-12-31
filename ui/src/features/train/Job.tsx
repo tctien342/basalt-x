@@ -204,7 +204,7 @@ function About({ job }: { job: JobDetail }) {
           {data.preview?.length ? <div className="mt-3"><Rows label="Prepared rows" rows={data.preview.slice(0, 10)} /></div> : null}
         </details>
       ) : null}
-      {job.pack ? <p className="mt-2 text-sm text-pretty text-fg-3">Trained on the learning text of <Link to={`/models/knowledge/${encodeURIComponent(job.data?.of ?? "")}`} className="text-fg-2 underline underline-offset-3 hover:text-fg">its source</Link>, with the trainer's own settings. Train it again from there.</p> : <details className="border-t border-line pt-1">
+      {job.pack ? <p className="mt-2 text-sm text-pretty text-fg-3">Trained on the learning text of <Link to={`/knowledge/${encodeURIComponent(job.data?.of ?? "")}`} className="text-fg-2 underline underline-offset-3 hover:text-fg">its source</Link>, with the trainer's own settings. Train it again from there.</p> : <details className="border-t border-line pt-1">
         <summary className="min-h-9 content-center font-medium text-fg-2">Settings</summary>
         <dl className="num divide-y divide-line text-sm">
           {settings.filter(([, v]) => v !== undefined && v !== "").map(([label, v]) => <div key={label} className="flex justify-between gap-4 py-1"><dt className="text-fg-3">{label}</dt><dd className="text-right">{v}</dd></div>)}

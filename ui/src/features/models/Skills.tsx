@@ -82,7 +82,7 @@ export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; 
 
 export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Skill[]; onChange(): void; adding: boolean; setAdding(v: boolean): void }) {
   const [busy, setBusy] = useState(""), [remove, setRemove] = useState<Skill | null>(null), [read, setRead] = useState<Skill | null>(null), navigate = useNavigate()
-  const edit = (id: string) => void navigate(`/models/skills/${encodeURIComponent(id)}`)
+  const edit = (id: string) => void navigate(`/skills/${encodeURIComponent(id)}`)
   const copy = async (s: Skill) => {
     setBusy(s.id)
     const made = (got: { skill: Skill }) => { toast(`Copied as ${got.skill.name ?? got.skill.id}. Its scripts do not run until you choose where.`); onChange(); edit(got.skill.id) }

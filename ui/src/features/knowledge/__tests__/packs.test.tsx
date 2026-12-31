@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { runTool } from "@/features/chat/tools"
 import ModelsPage from "@/features/models"
+import SourcesPage from "@/features/knowledge"
+import SkillsPage from "@/features/models/SkillsPage"
 import { MEMORISED } from "@/features/train/domain"
 import { changed, rowsOf, sharedText, testLines, type Pack, type PacksData } from "../packData"
 import { pickOption } from "../../../test-select"
@@ -32,7 +34,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 const open = (path: string) => {
-  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
+  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }, { path: "/knowledge/:id?", element: <SourcesPage /> }, { path: "/skills/:id?", element: <SkillsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
   return router
 }
@@ -67,19 +69,19 @@ describe("packs on the page", () => {
     expect([testLines({ all: 1, learnt: 1, missed: [], weak: [] }), testLines({ free_questions: "35 of 98" }), testLines(null)]).toEqual([["1 of 1 name memorised", MEMORISED], ["free questions: 35 of 98"], []])
     reads["/v1/ple/packs"] = { packs: { react: pack({ tests, versions: [{ version: 2, digest: "d1", rows: 14032, tests }] }) }, aliases: {} }
     reads["/v1/knowledge/sources/react"] = { learnt: { v: 5 }, names: ["cache life", "request proxy", "route handler"] }
-    open("/models/knowledge?pack=react")
+    open("/knowledge?pack=react")
     expect(await screen.findByText("Not memorised: cache life")).toBeDefined()
     expect(await screen.findByText("cache life (not memorised), request proxy, route handler")).toBeDefined()
     expect(screen.getByText(/14,032 rows, 2 of 3 names memorised/)).toBeDefined()
   })
   it("shows nothing for an engine without packs", async () => {
     delete reads["/v1/ple/packs"]
-    open("/models/knowledge")
+    open("/knowledge")
     await screen.findByText("No sources yet")
     expect(screen.queryByText("Packs")).toBeNull()
   })
   it("switches a pack on, says what it shares, and saves a strength when the slider is let go", async () => {
-    open("/models/knowledge")
+    open("/knowledge")
     const onM = await screen.findByRole("list", { name: "Packs on m" })
     expect(onM.textContent).toContain("Stock table")
     expect([onM.textContent!.includes("hit 3%"), onM.textContent!.includes("hit –")]).toEqual([true, true])
@@ -99,7 +101,7 @@ describe("packs on the page", () => {
     await waitFor(() => expect((screen.getByLabelText("Strength of React") as HTMLInputElement).value).toBe("0.4"))
   })
   it("goes back to an older version in one click, and does not remove a pack in use", async () => {
-    const router = open("/models/knowledge?pack=react")
+    const router = open("/knowledge?pack=react")
     const sheet = within(await screen.findByRole("dialog"))
     expect(sheet.getByText("free questions: 35 of 98")).toBeDefined()
     expect((sheet.getByRole("button", { name: "Remove pack" }) as HTMLButtonElement).disabled).toBe(true)
@@ -113,19 +115,19 @@ describe("packs on the page", () => {
   })
   it("shows the names that wake a pack, while its source still has the text it was taught", async () => {
     reads["/v1/knowledge/sources/react"] = { id: "react", learnt: { v: 5 }, names: ["Activity", "useOptimistic"] }
-    open("/models/knowledge?pack=react")
+    open("/knowledge?pack=react")
     const sheet = within(await screen.findByRole("dialog"))
     expect(await sheet.findByText("Names that wake it (2)")).toBeDefined()
     expect(sheet.getByText("Activity, useOptimistic")).toBeDefined()
     cleanup()
     reads["/v1/knowledge/sources/react"] = { id: "react", learnt: { v: 6 }, names: ["Fragment"] }
-    open("/models/knowledge?pack=react")
+    open("/knowledge?pack=react")
     expect((await screen.findByRole("dialog")).textContent).toContain("Name the thing in the question")
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
     expect(screen.queryByText(/Names that wake it/)).toBeNull()
   })
   it("imports from a link", async () => {
-    open("/models/knowledge")
+    open("/knowledge")
     await click(await screen.findByRole("button", { name: "Import pack" }))
     fireEvent.change(screen.getByLabelText("Link"), { target: { value: "https://huggingface.co/a/b" } })
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Import pack" }))
@@ -133,13 +135,13 @@ describe("packs on the page", () => {
   })
   it("shows no training settings on a server that sends none", async () => {
     training()
-    open("/models/knowledge")
+    open("/knowledge")
     await screen.findByText("Stock table")
     expect(screen.queryByText("While a pack is trained")).toBeNull()
   })
   it("sets what training does while somebody chats", async () => {
     training(BESIDE)
-    open("/models/knowledge")
+    open("/knowledge")
     const choice = await screen.findByLabelText("When a chat arrives"), wait = screen.getByLabelText("Go on after, in seconds")
     expect(screen.getByText(/being trained on card 1/)).toBeDefined()
     await pickOption(choice, "keep")

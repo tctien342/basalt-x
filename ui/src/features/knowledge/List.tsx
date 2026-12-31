@@ -48,7 +48,7 @@ export function KnowledgeList() {
 }
 
 function Row({ source: s, pack, refresh }: { source: Source; pack?: Pack; refresh(): void }) {
-  const navigate = useNavigate(), to = `/models/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh), making = useMaking(s, refresh), now = useNow(10)
+  const navigate = useNavigate(), to = `/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh), making = useMaking(s, refresh), now = useNow(10)
   const failed = s.last && !s.last.ok
   return (
     <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }}

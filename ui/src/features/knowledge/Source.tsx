@@ -36,7 +36,7 @@ import { COLUMN_NAMES, count, foundText, intervals, leftOut, nextText, things, w
 
 const SHOWN = 200       // rows drawn at once; the filter finds the others
 
-const Back = () => <Link to="/models/knowledge" className="mb-3 inline-flex h-8 items-center gap-1.5 rounded-sm text-sm text-fg-2 hover:text-fg"><IconArrowLeft aria-hidden="true" className="size-4" />All sources</Link>
+const Back = () => <Link to="/knowledge" className="mb-3 inline-flex h-8 items-center gap-1.5 rounded-sm text-sm text-fg-2 hover:text-fg"><IconArrowLeft aria-hidden="true" className="size-4" />All sources</Link>
 
 export function SourcePage({ id }: { id: string }) {
   const feed = useSource(id), overview = useOverview(), navigate = useNavigate(), s = feed.data
@@ -88,7 +88,7 @@ export function SourcePage({ id }: { id: string }) {
       {asking === "name" ? <Rename source={s} onClose={() => setAsking(null)} save={(name) => run("rename it", () => api.knowledge.act(s.id, "edit", { name }), `Renamed to ${name}`)} /> : null}
       <Confirm open={asking === "delete"} onOpenChange={(o) => setAsking(o ? "delete" : null)} title={`Delete ${s.name}?`} action="Delete source"
         description={`Its ${count(s.pages, things(s))} and all versions are removed from this server.`}
-        onConfirm={async () => { await api.knowledge.act(s.id, "delete"); overview.refresh(); void navigate("/models/knowledge") }} />
+        onConfirm={async () => { await api.knowledge.act(s.id, "delete"); overview.refresh(); void navigate("/knowledge") }} />
     </Page>
   )
 }

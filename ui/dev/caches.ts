@@ -1,4 +1,4 @@
-/** A made-up `/v1/caches` for show.html#/cache: a reset empties its row and it fills again. `caches=up|unloaded|refused|old`; the expert matrix is random. */
+/** A made-up `/v1/caches` for show.html#/engine/cache: a reset empties its row and it fills again. `caches=up|unloaded|refused|old`; the expert matrix is random. */
 import type { CacheRow, CachesResponse } from "../src/api/types"
 
 const G = 1024 ** 3, M = 1024 ** 2, PAIRS = 24_576

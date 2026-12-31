@@ -125,7 +125,7 @@ function Work({ id, data, put, begin, list, back, row, whole, keep, refresh }: S
     </Panel>
   )
   return (
-    <Page title={row?.name ?? "Original"} fill={wide} note={<span className="flex flex-wrap items-center gap-x-3 gap-y-1">{wide ? null : back}{row ? <Badge tone={STATUS[row.status].tone}>{STATUS[row.status].word}</Badge> : null}{dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}{row?.about ? <span className="max-w-xl truncate max-lg:hidden" title={row.about}>{row.about}</span> : row ? null : "What every alias gets that has no other"}</span>} actions={<>
+    <Page title={row?.name ?? "Original"} fill={wide} note={<span className="flex flex-wrap items-center gap-x-3 gap-y-1">{list?.open || (wide && !list) ? null : back}{row ? <Badge tone={STATUS[row.status].tone}>{STATUS[row.status].word}</Badge> : null}{dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}{row?.about ? <span className="max-w-xl truncate max-lg:hidden" title={row.about}>{row.about}</span> : row ? null : "What every alias gets that has no other"}</span>} actions={<>
       {list ? <IconButton label={list.open ? "Hide the list" : "Show the list"} aria-expanded={list.open} onClick={list.toggle}>{list.open ? <IconLayoutSidebarLeftCollapse /> : <IconLayoutSidebarLeftExpand />}</IconButton> : null}
       <Menu trigger={<IconButton label="More actions"><IconDotsVertical /></IconButton>} items={[
         { label: "Make a copy", icon: <IconCopyPlus />, onSelect: () => begin(dirty ? { source: text, what: "The text on screen", name: `${row!.name}, copy` } : { from: id, name: row ? `${row.name}, copy` : "" }) }, { label: "Export as a file", icon: <IconDownload />, onSelect: () => exportFile(id, text) },

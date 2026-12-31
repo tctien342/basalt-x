@@ -46,8 +46,6 @@ it("opens the latest conversation with its steps, and a call shows what it was g
   fireEvent.keyDown(document.body, { key: "j" }); await settle()
   expect(where()).toBe("/requests/sessions/s2")
   expect(screen.getByRole("link", { name: /question s2/ }).getAttribute("aria-current")).toBe("true")
-  fireEvent.click(screen.getByRole("button", { name: "Requests" })); await settle()
-  expect(where()).toBe("/requests")
 })
 
 it("says when a conversation is gone, and why there are none", async () => {

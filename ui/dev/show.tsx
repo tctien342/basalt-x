@@ -2,9 +2,9 @@
  * The Overview on a made-up engine, to work on the training show: http://localhost:5180/dev/show.html?play=lora&at=run
  * Only `index.html` is built, so this page is never shipped. `play`, `at`: see engine.ts. `theme=light`, `speed=4`, `bare` (no bar).
  * `copies=busy|still|unused|grow|shrink|empty|off`: what the 2-bit copies do (busy in a chat, else still); `cold`: their size is fixed at the start, as on an older engine.
- * `index=5|45|98|waits|cards|end`: search vectors are made, so many percent done, and `reading=0..4` sources are read (knowledge.ts); also at #/models/knowledge and #/models/knowledge/nextjs. `flip=6`: a chat comes and goes every 6 s.
+ * `index=5|45|98|waits|cards|end`: search vectors are made, so many percent done, and `reading=0..4` sources are read (knowledge.ts); also at #/knowledge and #/knowledge/nextjs. `flip=6`: a chat comes and goes every 6 s.
  * `profile=ready|empty|waiting|running|refused|broken|cannot|old`: the Profile view at #/engine/profile (profile.ts); Measure works there, also with a test prompt.
- * `caches=up|unloaded|refused|old`: the Cache Prune page at #/cache (caches.ts); a reset empties its row for a while.
+ * `caches=up|unloaded|refused|old`: the Cache Prune page at #/engine/cache (caches.ts); a reset empties its row for a while.
  * `heat=cool|warm|ram|cpu|card|ssd|cap|all`: what is throttled. `guard=ready|start|hold|full`: the device guard.
  * The settings are at #/engine/settings?open=speed; a new size for the copies is carried out.
  * The bar tells what a frame costs: open it full screen on an ordinary laptop after a change to the picture.

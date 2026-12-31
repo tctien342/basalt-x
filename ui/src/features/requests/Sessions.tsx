@@ -27,7 +27,6 @@ import { CallLine, Given, OwnCalls, Output } from "./OwnCalls"
 import { Follow } from "./Reader"
 import { gist, inView, merged, since, spent, spoken, stepsOf, titleOf, toolName, type Step, type View } from "./trace"
 import { Strip } from "./Strip"
-import { Views } from "./Views"
 
 const PAGE = 60, MOST = 1000
 
@@ -76,7 +75,7 @@ export default function SessionsPage() {
   const problem = feed.error ? (feed.error instanceof Error ? feed.error.message : String(feed.error)) : ""
 
   return (
-    <Page title="Requests" fill note={feed.data && wide ? `Conversations of the last ${feed.data.days} days` : undefined} actions={<Views at="sessions" />}>
+    <Page title="Requests" fill note={feed.data && wide ? `Conversations of the last ${feed.data.days} days` : undefined}>
       <div className="grid h-full min-h-0 grid-cols-1 grid-rows-1 gap-4 md:grid-cols-[18.5rem_minmax(0,1fr)] lg:grid-cols-[23.75rem_minmax(0,1fr)]">
         {wide || !id ? (
           <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
