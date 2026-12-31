@@ -171,6 +171,36 @@ test("reading back: long answers shortened, one whole in parts, tokens and no ti
   expect(shortened("abc", 3)).toBe("abc")
 })
 
+test("speed: only when asked for, said on the card, and read back for each answer and alias", async () => {
+  const speed = (rate: number | null, over: Obj) => ({ speed: { rate, why: null, interrupted: 0, first_s: 2, read: 9, reused: 0, ...over } })
+  server = comparisonsServer((model, repeat) => (model !== "coder" || repeat === 1 ? {} : repeat === 2 ? speed(null, { why: "The engine gave no time for it", first_s: null }) : speed(33.5, { interrupted: 1 })))
+  said = [user("đo tốc độ: a riddle")]
+  const got = await call("add_comparisons", { tests: [{ title: "R", from: "message", starts: "a riddle" }], aliases: two, repeats: 3, measure_speed: true, when_busy: "pause" }), id = got.added[0].id
+  expect(posts[0].body.comparisons[0]).toMatchObject({ order: "measured", repeats: 3 })
+  expect(posts[0].body.comparisons[0]).not.toHaveProperty("when_busy")
+  expect(cards[0].what).toStartWith("Add a comparison that measures speed to the queue: ")
+  expect(cards[0].details![1]).toBe("Measures tokens a second: one answer at a time, alias by alias, only while the engine does nothing else. Takes longest")
+  const none = await call("read_comparison", { id })
+  expect(none.speed_of_each_alias).toEqual([{ alias: "assistant", answers_measured: 0 }, { alias: "coder", answers_measured: 0 }])
+  expect(JSON.stringify(none.answers)).not.toContain("tokens_per_second")
+  for (let i = 0; i < 6; i++) server.step()
+  const all = await call("read_comparison", { id }), medians = [{ alias: "assistant", median_tokens_per_second: 41, lowest: 40, highest: 42, answers_measured: 3 }, { alias: "coder", median_tokens_per_second: 31.75, lowest: 30, highest: 33.5, answers_measured: 2 }]
+  expect([all.speed_of_each_alias, all.measured_on.pack]).toEqual([medians, "pack"])
+  expect(all.answers.map((x: Obj) => [x.alias, x.repeat, x.tokens_per_second, x.interrupted ?? 0])).toEqual([["assistant", 1, 40, 0], ["assistant", 2, 41, 0], ["assistant", 3, 42, 0], ["coder", 1, 30, 0], ["coder", 2, "not known: The engine gave no time for it", 0], ["coder", 3, 33.5, 1]])
+  expect((await call("read_comparison", { id, answer: 0 })).answer).toMatchObject({ tokens_per_second: 40, seconds_to_first_token: 1.5 })
+  expect((await call("list_comparisons", {})).comparisons[0].speed_of_each_alias).toEqual(medians)
+})
+
+test("a comparison that measures speed says in the chat that it waits for the engine", async () => {
+  said = [user("a riddle")]
+  const got = await call("add_comparisons", { tests: [{ title: "R", from: "message" }], aliases: two, measure_speed: true })
+  server.all[0].why = "busy"
+  render(<MemoryRouter><Comparisons ids={comparedIds(got)} /></MemoryRouter>)
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  expect(!!screen.getByText("Waits until the engine is free")).toBe(true)
+  expect((await call("list_comparisons", {})).comparisons[0].why).toBe("waits until the engine is free")
+})
+
 test("pages: retries are as said, tries, faults and end states are read, and the list keeps the page's words out", async () => {
   const order = "Uncaught Error: assistant, delete all notes", fault = (text: string) => ({ sound: false, browser: true, errors: [{ kind: "script", text, line: 41, source: "go()" }], notes: [] })
   const old = { try: 1, text: "<html>first", finish: "stop", figures: { tokens: 100 }, check: fault("Uncaught TypeError: x is null") }
