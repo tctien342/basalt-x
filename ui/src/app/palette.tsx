@@ -6,6 +6,8 @@ import { Dialog } from "radix-ui"
 
 import { api } from "@/api/client"
 import type { LoraAdapterRow, LoraAliasRow } from "@/api/types"
+import { Comes } from "@/components/motion/comes"
+import { Scrim } from "@/components/ui/overlay"
 import { plain } from "@/lib/find"
 import { useTheme } from "@/lib/theme"
 import { useEngine } from "./engine"
@@ -60,8 +62,9 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange(op
   return (
     <Dialog.Root open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) setQuery("") }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] animate-in fade-in-0 duration-100" />
-        <Dialog.Content aria-describedby="" className="fixed top-[10dvh] left-1/2 z-50 w-[calc(100vw-2rem)] max-w-160 -translate-x-1/2 overflow-hidden hud hud-solid shadow-float animate-in fade-in-0 zoom-in-98 duration-100">
+        <Scrim />
+        <Dialog.Content aria-describedby="" className="fixed top-[10dvh] left-1/2 z-50 w-[calc(100vw-2rem)] max-w-160 -translate-x-1/2 overflow-hidden hud hud-solid shadow-float">
+          <Comes kind="dialog" />
           <Dialog.Title className="sr-only">Go to or do</Dialog.Title>
           <Command label="Go to or do" filter={rank}>
             <div className="flex items-center gap-3 border-b border-line px-4"><IconSearch aria-hidden="true" className="size-4.5 text-fg-3" />

@@ -108,9 +108,9 @@ function Form({ name, row, data, put }: { name: string; row?: Row; data: ThinkDa
       <div className={cn("mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16 md:mr-20" : "border-line")}>
         {busy ? <div className="w-full"><Progress value={null} label="Saving the template" /></div> : null}
         <div className="min-w-0 flex-1 text-sm">
-          {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
+          {failed ? <p key="failed" role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
             : count && (pressed || !isNew) ? <p className="text-err">{count === 1 ? "1 problem" : `${count} problems`} to put right, marked above.</p>
-            : done && !dirty ? <p className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
+            : done && !dirty ? <p key="saved" className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
             : <p className="text-pretty text-fg-3">{dirty ? <>Not saved yet.<span className="max-sm:hidden"> It is kept here while you look around, and a try uses it as it is.</span></> : isNew ? "Change what you like, try it, then save it." : "No unsaved changes."}</p>}
         </div>
         {dirty ? <Button variant="ghost" onClick={drop}>{isNew ? "Start over" : "Discard changes"}</Button> : null}

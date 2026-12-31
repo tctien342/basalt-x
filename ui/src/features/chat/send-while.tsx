@@ -4,6 +4,7 @@ import { IconChevronDown } from "@tabler/icons-react"
 import { Popover } from "radix-ui"
 import { cn } from "cn"
 
+import { Comes } from "@/components/motion/comes"
 import { Button, type ButtonProps } from "@/components/ui/button"
 import { KEYS, SENDS } from "./stacks"
 import { SEND_MODES, type Mode } from "./steer"
@@ -13,7 +14,8 @@ export function Pop({ trigger, children, className, open, onOpenChange }: { trig
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger asChild>{trigger}</Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={8} className={cn("z-50 max-w-[calc(100vw-1rem)] hud hud-solid shadow-float duration-100 animate-in fade-in-0 zoom-in-97", className)}>
+        <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={8} className={cn("z-50 max-w-[calc(100vw-1rem)] origin-(--radix-popover-content-transform-origin) hud hud-solid shadow-float", className)}>
+          <Comes kind="menu" />
           {children}
         </Popover.Content>
       </Popover.Portal>

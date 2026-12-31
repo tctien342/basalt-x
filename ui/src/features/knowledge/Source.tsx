@@ -191,7 +191,7 @@ function Reader({ id, page, onClose }: { id: string; page: PageRow; onClose(): v
   const got = usePoll(`knowledge-page-${id}`, async () => (await api.knowledge.page(id, page.sha!)) as PageText, { key: page.sha!, intervalMs: 3_600_000 })
   const [view, setView] = useState<"page" | "facts">("page"), facts = got.data?.facts ?? [], now = useNow(10)
   return (
-    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={page.title || page.key} description={`As it was read${page.fetched ? ` ${ago(page.fetched, now)}` : ""}`} className="max-w-180">
+    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={page.title || page.key} description={`As it was read${page.fetched ? ` ${ago(page.fetched, now)}` : ""}`} size="medium">
       {page.url ? <p className="mb-3 text-sm"><a href={page.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-fg-2 underline underline-offset-3 [overflow-wrap:anywhere]">{page.url}<IconExternalLink aria-hidden="true" className="size-4 shrink-0" /></a></p> : null}
       {facts.length ? <Segmented<"page" | "facts"> label="What to show" className="mb-3" value={view} onChange={setView} options={[{ value: "page", label: "Page" }, { value: "facts", label: "Facts", count: facts.length }]} /> : null}
       {got.data ? view === "facts" && facts.length ? <Facts page={got.data} /> : <Markdown text={got.data.text} /> : got.error ? <ErrorNote>{errorText(got.error)}</ErrorNote> : <Skeleton className="h-96" />}

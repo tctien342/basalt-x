@@ -2,7 +2,7 @@
 import { Component, createRef, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { cn } from "cn"
 
-import { EASE_OUT, run, shape, still, stop, write } from "./clock"
+import { EASE_OUT, off, reduced, run, shape, still, stop, write } from "./clock"
 import { useGlide } from "./hooks"
 
 /** A text whose number rolls to its new value. Without exactly one number, or with other words around it, it just changes. */
@@ -30,8 +30,8 @@ export function Roll({ children: text, className, ms = 500 }: { children: string
   return <span ref={ref} className={cn("num inline-block", className)}>{text}</span>
 }
 
-type Spot = { x: number; y: number }
-interface RowsProps { as?: "ul" | "ol" | "div" | "tbody"; className?: string; children: ReactNode; label?: string }
+type Spot = { x: number; y: number; w: number }
+interface RowsProps { as?: "ul" | "ol" | "div" | "tbody"; className?: string; children: ReactNode; label?: string; /** From how far above a new row comes, in px; less than 0: from below. */ above?: number }
 
 /**
  * A list whose rows arrive, change place and leave. It goes by the elements React keeps, so every row needs a `key` that stays its own.
@@ -42,37 +42,38 @@ export class Rows extends Component<RowsProps> {
 
   spots(): Map<HTMLElement, Spot> {
     const rows = [...(this.box.current?.children ?? [])] as HTMLElement[]
-    return new Map(rows.length > 200 ? [] : rows.filter((r) => !r.dataset.ghost).map((r) => [r, { x: r.offsetLeft, y: r.offsetTop }]))
+    return new Map(rows.length > 200 ? [] : rows.filter((r) => !r.dataset.ghost).map((r) => [r, { x: r.offsetLeft, y: r.offsetTop, w: r.offsetWidth }]))
   }
 
   arrive(rows: HTMLElement[]) {
-    rows.slice(0, 16).forEach((r, i) => r.animate({ opacity: [0, 1], transform: ["translateY(-8px)", "none"] }, { duration: 320, delay: i * 26, easing: EASE_OUT, fill: "backwards" }))
+    if (reduced()) { rows.forEach((r) => r.animate({ opacity: [0, 1] }, 140)); return }
+    rows.slice(0, 16).forEach((r, i) => r.animate({ opacity: [0, 1], transform: [`translateY(${-(this.props.above ?? 8)}px)`, "none"] }, { duration: 320, delay: i * 26, easing: EASE_OUT, fill: "backwards" }))
   }
 
-  componentDidMount() { if (!still()) this.arrive([...this.spots().keys()]) }
-  getSnapshotBeforeUpdate() { return still() ? null : this.spots() }
+  componentDidMount() { if (!off()) this.arrive([...this.spots().keys()]) }
+  getSnapshotBeforeUpdate() { return off() ? null : this.spots() }
 
   componentDidUpdate(_: RowsProps, __: unknown, before: Map<HTMLElement, Spot> | null) {
     if (!before?.size) { if (before) this.arrive([...this.spots().keys()]); return }
-    const now = this.spots(), box = this.box.current!
+    const now = this.spots(), box = this.box.current!, calm = reduced()
     this.arrive([...now.keys()].filter((r) => !before.has(r)))
     for (const [row, was] of before) {
       const at = now.get(row)
       if (at) {
-        if (at.x !== was.x || at.y !== was.y) row.animate({ transform: [`translate(${was.x - at.x}px, ${was.y - at.y}px)`, "none"] }, { duration: 340, easing: EASE_OUT })
+        if (!calm && (at.x !== was.x || at.y !== was.y)) row.animate({ transform: [`translate(${was.x - at.x}px, ${was.y - at.y}px)`, "none"] }, { duration: 340, easing: EASE_OUT })
       } else if (now.size && this.props.as !== "tbody") {
         const ghost = row.cloneNode(true) as HTMLElement
         ghost.dataset.ghost = "1"; ghost.inert = true; ghost.setAttribute("aria-hidden", "true")
-        Object.assign(ghost.style, { position: "absolute", left: `${was.x}px`, top: `${was.y}px`, width: `${box.clientWidth - was.x}px`, pointerEvents: "none" })
+        Object.assign(ghost.style, { position: "absolute", left: `${was.x}px`, top: `${was.y}px`, width: `${was.w}px`, margin: "0", pointerEvents: "none" })
         box.append(ghost)
-        void ghost.animate({ opacity: [0.8, 0], transform: ["none", "translateX(18px)"] }, { duration: 240, easing: "ease-in" }).finished.catch(() => {}).then(() => ghost.remove())
+        void ghost.animate({ opacity: [1, 0], transform: ["none", calm ? "none" : "translateX(18px)"] }, { duration: 160, easing: "ease-in", fill: "forwards" }).finished.catch(() => {}).then(() => ghost.remove())
       }
     }
   }
 
   render() {
     const { as: Tag = "ul", className, children, label } = this.props
-    return <Tag ref={this.box as never} aria-label={label} className={cn(Tag !== "tbody" && "relative", className)}>{children}</Tag>
+    return <Tag ref={this.box as never} data-rows aria-label={label} className={cn(Tag !== "tbody" && "relative", className)}>{children}</Tag>
   }
 }
 

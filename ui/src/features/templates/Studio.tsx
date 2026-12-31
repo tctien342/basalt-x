@@ -6,6 +6,7 @@ import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Page } from "@/app/page"
+import { Swap } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Input } from "@/components/ui/fields"
@@ -114,6 +115,7 @@ function Work({ id, data, put, begin, list, back, row, whole, keep, refresh }: S
   const beside = (
     <Panel className="min-h-0 flex-1" bodyClassName={cn("pt-4", shown === "preview" || shown === "docs" ? "min-h-0 max-lg:min-h-fit" : "overflow-y-auto max-lg:overflow-visible")}>
       <div id="side" role="tabpanel" aria-labelledby={`side-${shown}`} className={cn(shown === "preview" || shown === "docs" ? "h-full min-h-0 max-lg:h-auto" : "")}>
+        <Swap id={shown} order={parts.findIndex((p) => p.value === shown)} className={shown === "preview" || shown === "docs" ? "h-full min-h-0 max-lg:h-auto" : undefined}>
         {shown === "preview" ? <Preview source={text} view={view} setView={setView} spaces={spaces} setSpaces={setSpaces} line={cursor?.line ?? null} show={show} goTo={goTo} />
           : shown === "checks" ? <>{stopped ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={() => begin({ source: text, what: "The text on screen", name: `${row!.name}, new` })}>Save it as a new one</Button>}>Not saved: {row?.used_by.join(", ")} {row?.used_by.length === 1 ? "uses" : "use"} it, and this stops it: {stopped.filter((c) => c.level === "stop").map((c) => c.title).join(", ")}.</ErrorNote></div> : null}
             <Checks got={check} stale={stale} goTo={goTo} fix={whole ? (n) => { if (hand.current?.fix(n) === false) toast("The text has changed there. Wait for the next check.") } : null} read={read} look={(sample) => { setView({ sample, settings: {} }); go("preview") }} /></>
@@ -121,6 +123,7 @@ function Work({ id, data, put, begin, list, back, row, whole, keep, refresh }: S
           : shown === "versions" && whole ? <Versions whole={whole} original={data.original.source} screen={text} dirty={dirty} restore={async (v, source) => { const now = await saveTemplate(id, { name: row!.name, about: row!.about, source, note: `Version ${v.rev} again`, rev: whole.rev }); keep(now, source); put(id, now); keepDraft(id, null); toast(`${now.name} is version ${v.rev} again`) }} />
           : shown === "use" ? <Use row={row} data={data} put={put} dirty={dirty} />
           : <Docs at={doc} insert={whole ? (code) => { if (wide) hand.current?.insert(code); else change(`${text.replace(/\n*$/, "\n")}${code}\n`) } : null} begin={(source, title) => begin({ source, what: `The example “${title}”` })} />}
+        </Swap>
       </div>
     </Panel>
   )
@@ -146,7 +149,7 @@ function Work({ id, data, put, begin, list, back, row, whole, keep, refresh }: S
         </div>
       </div>
       {conflict ? (
-        <Modal open onOpenChange={(o) => { if (!o) setConflict(null) }} className="max-w-220" title="It was saved somewhere else" description={`Version ${conflict.theirs.rev} is newer than the one you began with. Lines with − are only there, lines with + are only in your text.`}
+        <Modal open onOpenChange={(o) => { if (!o) setConflict(null) }} size="large" title="It was saved somewhere else" description={`Version ${conflict.theirs.rev} is newer than the one you began with. Lines with − are only there, lines with + are only in your text.`}
           footer={<div className="flex flex-wrap justify-end gap-2"><Button onClick={() => setConflict(null)}>Go on writing</Button><Button onClick={() => { keepDraft(id, null); put(id, conflict.theirs); refresh(); setConflict(null) }}>Take the newer one</Button><Button variant="primary" disabled={busy} onClick={() => void save(conflict.theirs.rev)}>Save mine as the newest</Button></div>}>
           <Diff from={conflict.theirs.source} to={text} label="The newer one against your text" />
         </Modal>

@@ -6,6 +6,7 @@ import { cn } from "cn"
 import { Mark } from "@/components/mark"
 import { Glider } from "@/components/motion"
 import { watchHidden } from "@/components/motion/clock"
+import { watchSoft } from "@/components/motion/soft"
 import { DOTS, Status } from "@/components/ui/badge"
 import { IconButton } from "@/components/ui/button"
 import { Toaster } from "@/components/ui/toast"
@@ -33,6 +34,7 @@ function Frame() {
   const [palette, setPalette] = useState(false), { pathname } = useLocation(), engine = useEngine()
   useEffect(watchSystemTheme, [])
   useEffect(watchHidden, [])
+  useEffect(watchSoft, [])
   const here = placeOf(pathname)?.entry, state = engineState(engine), mark = markState(engine), rate = engine.frame?.live.state === "generating" ? engine.frame.live.tok_s : null
   useEffect(() => { document.title = titleOf(pathname) }, [pathname])
   const roomy = useMediaQuery("(min-width: 80rem)"), [chosen, setChosen] = useState(getSidebar), open = chosen ?? roomy

@@ -39,7 +39,7 @@ export function ShareImage({ card, onClose }: { card: CardData | null; onClose()
   }
 
   return (
-    <Modal open={!!card} onOpenChange={(o) => { if (!o) onClose() }} title="Share image" description="1200 × 630 pixels, ready to post." className="max-w-190"
+    <Modal open={!!card} onOpenChange={(o) => { if (!o) onClose() }} title="Share image" description="1200 × 630 pixels, ready to post." size="large"
       footer={<><Button onClick={() => void copy()}><IconCopy />Copy image</Button><Button variant="primary" onClick={() => void download()}><IconDownload />Download</Button></>}>
       <canvas ref={draw} width="1200" height="630" role="img" aria-label={card ? `${card.title} for ${card.model}: ${card.figures.map((f) => `${f.label} ${f.value} tokens per second`).join(", ")}` : ""} className="w-full rounded-md border border-line" />
     </Modal>

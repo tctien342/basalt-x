@@ -94,11 +94,11 @@ function Runner({ frame, live, state, shown: last, onRun, onShare }: { frame: Fr
         {lanes.map((l) => <Lane key={l.id} {...l} top={top(l.id)} frame={frame} run={last?.at ?? 0} own={state.parallel} />)}
       </ol>
       {now ? (
-        <div className="unfold"><div className="min-w-0 pt-4">
+        <div className="min-w-0 pt-4">
           <p className="mb-2 text-sm text-fg-2">{reads ? "Reading" : "Writing"} over the last minute, tok/s</p>
           <TimeChart height={150} label={`${reads ? "Reading" : "Writing"} speed over the last minute`} format={(v) => `${int(v)} tok/s`}
             series={[{ label: reads ? "Reading" : "Writing", color: reads ? "var(--read)" : "var(--ember)", values: reads ? readAll(h?.prefill_tok_s_mean, slotReads) : last60(h?.tok_s) }]} />
-        </div></div>
+        </div>
       ) : null}
       {!running && last?.setup.length ? <p className="mt-3 text-sm text-pretty text-fg-2">Set for {aliasName(last.model, r.model)} then: {last.setup.join(", ")}.</p> : null}
       {old && lanes.some((l) => l.row) ? <p className="mt-1 text-sm text-fg-3">“Before”, the upright mark, is this alias's run of {ago(old.at)}{old.shared ? ", measured on a busy engine" : ""}.</p> : null}

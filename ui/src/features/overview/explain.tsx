@@ -11,6 +11,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { places, sceneData, type Show } from "@/scene/feed"
 import type { Part, SceneData } from "@/scene/scene"
 import { spot } from "@/scene/spot"
+import { Comes } from "@/components/motion/comes"
 import { createArt } from "./part-art"
 import { explained, type Explained } from "./parts"
 
@@ -24,7 +25,8 @@ export function Explain({ frame, show, live, className }: { frame: Frame; show: 
         <Popover.Content side={wide ? "right" : "bottom"} align="end" sideOffset={wide ? 12 : 8} collisionPadding={8} aria-label="What the picture shows"
           onInteractOutside={(e) => { if ((e.detail.originalEvent.target as Element | null)?.closest?.("[data-stage]")) e.preventDefault() }}
           onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }}
-          className="z-50 flex max-h-[min(46rem,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-1rem))] flex-col lg:w-77 xl:w-83 hud hud-solid shadow-float outline-none duration-150 animate-in fade-in-0 slide-in-from-bottom-2 max-lg:max-h-[min(30rem,80dvh)]">
+          className="z-50 flex max-h-[min(46rem,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-1rem))] flex-col lg:w-77 xl:w-83 origin-(--radix-popover-content-transform-origin) hud hud-solid shadow-float outline-none max-lg:max-h-[min(30rem,80dvh)]">
+          <Comes kind="menu" />
           <header className="flex items-start gap-2 border-b border-line py-2.5 pr-2 pl-4">
             <div className="min-w-0 flex-1"><h2 className="font-semibold">What you see</h2><p className="text-sm text-pretty text-fg-3">Point at a part, or tap it, and it stands out in the picture.</p></div>
             <Popover.Close asChild><IconButton label="Close" size="sm"><IconX /></IconButton></Popover.Close>

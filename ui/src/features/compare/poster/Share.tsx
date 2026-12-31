@@ -108,7 +108,7 @@ export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Wh
   }
   const download = () => { if (!url) return; const a = document.createElement("a"); a.href = url; a.download = name; a.click() }
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Share your comparison" description="One picture, made in this browser. It is sent nowhere until you do it." className="h-[92dvh] max-h-none max-w-6xl"
+    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Share your comparison" description="One picture, made in this browser. It is sent nowhere until you do it." size="full" tall
       footer={<><span className="num mr-auto text-sm text-fg-3 max-sm:hidden">{shown && ready ? `${shown.w} × ${shown.h} px` : ""}</span>{sends ? <Button onClick={() => { void (file && navigator.share({ files: [file] }))?.catch(() => { /* closed again */ }) }}><IconShare2 />Share</Button> : null}<Button disabled={!ready} onClick={() => void copy()}><IconCopy />Copy</Button><Button variant="primary" disabled={!ready} onClick={download}><IconDownload />Download</Button></>}>
       <div className="flex h-full min-h-0 flex-col gap-3">
         <div className="flex flex-wrap gap-2">

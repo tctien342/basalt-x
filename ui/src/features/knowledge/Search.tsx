@@ -122,7 +122,7 @@ function Opened({ p, words, onClose }: { p: Passage; words: string[]; onClose():
   const here = useRef<HTMLElement>(null), there = !!parts
   useEffect(() => { if (there) here.current?.scrollIntoView?.({ block: "center" }) }, [there])
   return (
-    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={p.heading || p.title} description={p.source_name} className="max-w-180">
+    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={p.heading || p.title} description={p.source_name} size="medium">
       <Place p={p} />
       {error ? <div className="mt-3"><ErrorNote>The text around it did not load: {error}</ErrorNote></div> : null}
       {parts?.before ? <Button size="sm" className="mt-3" disabled={busy} onClick={() => void load(parts.before!, "before")}>Show more before it</Button> : null}

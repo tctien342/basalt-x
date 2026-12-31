@@ -11,17 +11,17 @@ import { Panel, Empty } from "@/components/ui/panel"
 import { aliasName, ago, clock, duration, fixed, int, percent } from "@/lib/format"
 import { slotBg, slotName } from "@/lib/slots"
 import { byPlace, causeWord, drafting, pauses, slotsText } from "./info"
-import { Fold } from "./settings-fields"
+import { More } from "./settings-fields"
 
 const th = "py-1.5 pr-4 font-normal whitespace-nowrap", td = "num py-1.5 pr-4 whitespace-nowrap"
 
 function Table({ title, head, children }: { title: string; head: ReactNode; children: ReactNode }) {
   return (
-    <Fold title={title}>
+    <More title={title}>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm"><thead className="text-fg-3"><tr className="border-b border-line">{head}</tr></thead><Rows as="tbody" className="divide-y divide-line">{children}</Rows></table>
       </div>
-    </Fold>
+    </More>
   )
 }
 

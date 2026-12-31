@@ -45,7 +45,7 @@ export function NewTemplate({ start, data, put, onClose, made }: { start: Start;
     setBusy(false)
   }
   return (
-    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title="New template" description="A copy to change. Nothing uses it before you say so."
+    <Modal size="medium" open onOpenChange={(o) => { if (!o && !busy) onClose() }} title="New template" description="A copy to change. Nothing uses it before you say so."
       footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" type="submit" form="new-template" disabled={busy}>{busy ? "Creating…" : "Create template"}</Button></>}>
       <form id="new-template" noValidate className="flex flex-col gap-4 pt-1" onSubmit={(e) => { e.preventDefault(); void create() }}>
         <Field label="Name" error={wrong} hint={name.trim() ? <>A request calls it <span className="font-mono">{id}</span>.</> : undefined}>{(c) => <Input {...c} maxLength={MOST.name} value={name} placeholder="Shorter tool rules" onChange={(e) => setName(e.target.value)} />}</Field>

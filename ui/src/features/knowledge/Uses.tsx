@@ -83,7 +83,7 @@ function AboutDialog({ source, onClose, save }: { source: Source; onClose(): voi
   const [about, setAbout] = useState(source.about ?? "")
   const submit = () => void save(about.trim()).then((ok) => { if (ok) onClose() })
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title={`What is ${source.name} good for?`} footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="source-about" variant="primary">Save line</Button></>}>
+    <Modal size="medium" open onOpenChange={(o) => { if (!o) onClose() }} title={`What is ${source.name} good for?`} footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="source-about" variant="primary">Save line</Button></>}>
       <form id="source-about" onSubmit={(e) => { e.preventDefault(); submit() }}>
         <Field label="Good for" hint={`One line, at most ${ABOUT_MAX} characters. The model reads it to know when to search here.`}>
           {(c) => <Textarea {...c} autoFocus rows={2} maxLength={ABOUT_MAX} placeholder="How to use the debugger GDB: commands, watchpoints, scripting" value={about} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit() } }} onChange={(e) => setAbout(e.target.value.replace(/\n/g, " "))} />}
