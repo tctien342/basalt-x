@@ -58,7 +58,7 @@ export function still(root: Element, most = 9000): Still {
           from.height = m.naturalHeight || m.videoHeight || Math.round(m.clientHeight)
           from.getContext("2d")!.drawImage(m, 0, 0, from.width, from.height)
         }
-        out.setAttribute("src", from.toDataURL())
+        if (from.width && from.height) out.setAttribute("src", from.toDataURL())
       } catch { /* a picture it may not read either: its place stays */ }
     } else {
       out = doc.createElementNS(svg ? SVG : XH, svg ? tag : page && (el === root || el === doc.body) || !/^[a-z][a-z0-9]*$/.test(tag) ? "div" : tag)
@@ -130,6 +130,7 @@ window.requestAnimationFrame=f=>raf(t=>{beats++;f(t)});window.setInterval=(f,t,.
 const made=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(k,o){return made.call(this,k,/^webgl|^experimental/.test(k)?{...o,preserveDrawingBuffer:true}:o)};
 addEventListener("load",async()=>{let told,files=[];try{
 for(let i=0;i<60&&!innerWidth;i++)await rest(50);await rest(120);await frames(3);
+if([...document.querySelectorAll("canvas")].some(c=>!c.width||!c.height)){dispatchEvent(new Event("resize"));await frames(2)}
 const was=beats;await frames(5);const endless=document.getAnimations().some(a=>a.effect&&!(a.effect.getComputedTiming().endTime<1e5)),moves=beats-was>2||clocks.size>0||endless||[...document.querySelectorAll("video")].some(v=>!v.paused)||!!document.querySelector("svg animate,svg animateTransform,svg animateMotion");
 if(moves)await rest(600);
 const svg=${picture}&&document.querySelector("body>svg"),down=document.documentElement.scrollHeight;

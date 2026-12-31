@@ -4,8 +4,8 @@ import type { At, Ctx } from "../ground"
 export const tint = (hex: string, a: number): string => `${hex}${Math.round(Math.min(1, Math.max(0, a)) * 255).toString(16).padStart(2, "0")}`
 export const mix = (a: number, b: number, k: number): number => a + (b - a) * k
 export const smooth = (from: number, to: number, v: number): number => { const k = Math.min(1, Math.max(0, (v - from) / (to - from))); return k * k * (3 - 2 * k) }
-/** How loud a ground may be at a point: 0 where words stand, 1 from `far` on. */
-export const loud = (at: At, x: number, y: number, far = 130): number => smooth(14, far, at.away(x, y))
+/** How loud a ground may be at a point: 0 where words stand, 1 from `far` on; without cards the way there is long, so that no edge is seen. */
+export const loud = (at: At, x: number, y: number, far = 130): number => smooth(14, at.cards.length ? far : Math.max(far, 290), at.away(x, y))
 /** Smooth chance over the plane, -1..1, about one hill in each unit; `bumps` layers of finer ones. */
 export function noise(random: () => number): (x: number, y: number, bumps?: number) => number {
   const p = Array.from({ length: 256 }, (_, i) => i)
@@ -44,7 +44,7 @@ export function contours(field: (x: number, y: number) => number, w: number, h: 
 export function veil(x: Ctx, at: At, hex: string, a = 0.9, places = [at.title, ...at.foot]): void {
   const [r, g, b] = rgb(hex)
   for (const p of places) {
-    const far = p === at.title ? 80 : 34, X = p.x - far, Y = p.y - far, W = p.w + 2 * far, H = p.h + 2 * far, k = 80 / Math.max(W, H), w = Math.ceil(W * k), h = Math.ceil(H * k), c = new OffscreenCanvas(w, h), y = c.getContext("2d")!, d = y.createImageData(w, h)
+    const far = at.cards.length ? 90 : 290, X = p.x - far, Y = p.y - far, W = p.w + 2 * far, H = p.h + 2 * far, k = 80 / Math.max(W, H), w = Math.ceil(W * k), h = Math.ceil(H * k), c = new OffscreenCanvas(w, h), y = c.getContext("2d")!, d = y.createImageData(w, h)
     for (let q = 0, i = 0; q < h; q++) for (let c = 0; c < w; c++, i += 4) { const px = X + ((c + 0.5) / w) * W, py = Y + ((q + 0.5) / h) * H, away = Math.hypot(Math.max(p.x - px, 0, px - p.x - p.w), Math.max(p.y - py, 0, py - p.y - p.h)); d.data[i] = r; d.data[i + 1] = g; d.data[i + 2] = b; d.data[i + 3] = 255 * a * (1 - smooth(far * 0.12, far * 0.92, away)) }
     y.putImageData(d, 0, 0); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high"; x.drawImage(c, X, Y, W, H)
   }

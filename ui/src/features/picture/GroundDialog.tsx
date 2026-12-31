@@ -4,18 +4,18 @@ import { IconArrowBackUp, IconDeviceFloppy, IconPlayerStopFilled, IconSparkles, 
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
+import { tried } from "@/components/ui/failure"
 import { Field, Input, Textarea } from "@/components/ui/fields"
 import { Confirm, Modal } from "@/components/ui/overlay"
 import { Select } from "@/components/ui/select"
 import { baseOf } from "@/features/chat/store"
 import { CodeEditor } from "@/features/script/CodeEditor"
 import { int } from "@/lib/format"
-import { tried, useCompare } from "../store"
 import { demo, type Fault } from "./ground"
 import { moves, own, saidOf, type Version, type Whole } from "./own"
 import { paintCode, Unpainted } from "./run"
 import { sampled } from "./tiles"
-import { WrittenBy } from "./WrittenBy"
+import { useWriters, WrittenBy } from "./WrittenBy"
 
 /** `id`: "" for a new one. `onUse`: with the id of it in the list. */
 export default function GroundDialog({ id, onId, onUse, onClose }: { id: string; onId(id: string): void; onUse(id: string): void; onClose(): void }) {
@@ -43,7 +43,7 @@ function New({ onId, onClose }: { onId(id: string): void; onClose(): void }) {
 const TRIES = Array.from({ length: 11 }, (_, n) => ({ value: String(n), title: n === 1 ? "once" : n ? `${n} times` : "never" }))
 /** Who writes this one and how often a fault is mended, and the way to take both for all. `mine` null: it goes with the choice for all. */
 function By({ mine, tries, row, onChange, disabled }: { mine: string | null; tries?: number; row?: Whole; onChange(c: { alias?: string | null; tries?: number }): void; disabled?: boolean }) {
-  const all = useSyncExternalStore(own.subscribe, () => own.get().setting), base = baseOf(useCompare((s) => s.models) ?? [])
+  const all = useSyncExternalStore(own.subscribe, () => own.get().setting), base = baseOf(useWriters())
   if (!all) return null
   const often = tries ?? all.tries, differs = (mine !== null && mine !== all.alias) || often !== all.tries
   return (

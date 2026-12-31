@@ -1,5 +1,5 @@
 // The backgrounds' part of a made-up server: it "writes" one of a few small programs, mends and keeps versions. For the dev page and the tests.
-import type { Setting, Version, Whole } from "../src/features/compare/poster/own"
+import type { Setting, Version, Whole } from "../src/features/picture/own"
 
 /** Paper boats on still water; `bad`: with letters that cannot be read, `broken`: with an error in line 6. */
 export const boats = (sails: string, fault: "" | "bad" | "broken" = ""): string => `// Paper boats

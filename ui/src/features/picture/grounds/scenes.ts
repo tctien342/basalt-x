@@ -51,7 +51,6 @@ export const dunes: Ground = (x, at) => {
     for (let k = 1; k < 9; k++) { x.beginPath(); for (let px = 0; px <= w; px += 8) x.lineTo(px, line(px) + k * (7 + k * 1.7) + 5 * n(px / 90, k + own)); x.strokeStyle = `rgb(120 66 36 / ${0.16 * (1 - k / 9)})`; x.stroke() }
     x.restore()
   }
-  veil(x, at, "#f7e6d0", 0.6, [at.title])
 }
 /** A map: heights in tints and lines. */
 export const contour: Ground = (x, at) => {

@@ -3,14 +3,21 @@ import { cn } from "cn"
 
 import { Avatar } from "@/components/avatar"
 import { Select } from "@/components/ui/select"
-import { baseOf, modelLooks } from "@/features/chat/store"
+import { api } from "@/api/client"
+import { baseOf, modelLooks, modelOf } from "@/features/chat/store"
 import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
-import { useCompare } from "../store"
+import { usePoll } from "@/lib/usePoll"
+
+/** The aliases that may write; empty until the server has said. */
+export function useWriters() {
+  const got = usePoll("thinking-models", async () => (await api.models()).data ?? [], { intervalMs: 60_000 }).data
+  return (got ?? []).map(modelOf)
+}
 
 /** `value`: an alias, or null for the base model. `gone`: the name of the chosen one when it is not there any more; `writer` does it then. */
 export function WrittenBy({ label = "Written by", value, writer, gone, onChange, disabled, className }: { label?: string; value: string | null; writer: string; gone: string | null; /** The alias, null for the base model; and its id in any case. */ onChange(alias: string | null, id: string): void; disabled?: boolean; className?: string }) {
-  const models = useCompare((s) => s.models) ?? [], base = baseOf(models), at = value ?? base ?? writer, name = (id: string) => (id === base ? "Base model" : aliasName(id, base))
+  const models = useWriters(), base = baseOf(models), at = value ?? base ?? writer, name = (id: string) => (id === base ? "Base model" : aliasName(id, base))
   return (
     <div className={cn("min-w-0", className)}>
       <div className="flex min-w-0 items-center gap-2 text-sm">

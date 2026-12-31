@@ -2,9 +2,10 @@
 import type { Box } from "./stone"
 
 export type Ctx = OffscreenCanvasRenderingContext2D
-/** What can be sent to where it is drawn. `scale`: pixels to a unit. */
-export interface Spec { w: number; h: number; scale: number; seed: number; title: Box; foot: Box[]; cards: (Box & { /** The colour of its alias, "" when names are hidden. */ hue: string })[] }
+/** What can be sent to where it is drawn. `scale`: pixels to a unit. `title` and `foot`: where words stand on the ground itself, `title` the most of them. There may be no cards. */
+export interface Spec { w: number; h: number; scale: number; seed: number; title?: Box; foot: Box[]; cards: (Box & { /** The colour of its alias, "" when names are hidden. */ hue: string })[] }
 export interface At extends Spec {
+  /** The first of the foot when there is none. */ title: Box
   /** 0 <= n < 1, from the seed. */ random(): number
   /** From a point to the nearest place where words stand on the ground; 0 inside. */ away(x: number, y: number): number
   /** The same for the cards, and which one it is. */ near(x: number, y: number): { far: number; card: number }
@@ -16,9 +17,10 @@ export function atOf(spec: Spec): At {
   let a = spec.seed >>> 0
   const random = () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
   const from = (x: number, y: number, b: { x: number; y: number; w: number; h: number }) => Math.hypot(Math.max(b.x - x, 0, x - b.x - b.w), Math.max(b.y - y, 0, y - b.y - b.h))
+  const words = spec.title ? [spec.title, ...spec.foot] : spec.foot
   return {
-    ...spec, random,
-    away: (x, y) => { let far = from(x, y, spec.title); for (const b of spec.foot) far = Math.min(far, from(x, y, b)); return far },
+    ...spec, random, title: words[0] ?? { x: 0, y: 0, w: 0, h: 0 },
+    away: (x, y) => { let far = Infinity; for (const b of words) far = Math.min(far, from(x, y, b)); return far },
     near: (x, y) => { let far = Infinity, card = 0; spec.cards.forEach((b, i) => { const d = from(x, y, b); if (d < far) { far = d; card = i } }); return { far, card } },
   }
 }
@@ -34,7 +36,7 @@ export const brightOf = (hex: string): number => bright(parseInt(hex.slice(1, 3)
 /** Pixels as they are read from a canvas, four numbers each. */
 export interface Pixels { data: ArrayLike<number>; width: number; height: number }
 /** 0 black, 100 white, in steps that look alike. */
-const light = (y: number) => (y > 0.008856 ? 116 * Math.cbrt(y) - 16 : 903.3 * y)
+export const light = (y: number) => (y > 0.008856 ? 116 * Math.cbrt(y) - 16 : 903.3 * y)
 /** So many steps of lightness lie between the dark and the light parts of a ground at least, and between the parts of a place that has something in it. */
 const RANGE = 6.5, FORM = 2.5
 /** What is seen of it when it is small: whether it has tones, and whether there is something in most of its places. `free`: whether a point (0..1 of the size) is ground that is seen, and not near words. */
@@ -56,7 +58,7 @@ function seenSmall({ data: d, width: w, height: h }: Pixels, free: (x: number, y
   if (bare / cells > 0.92) return [{ kind: "bare", text: `${Math.round((bare / cells) * 100)} % of the ground around the cards is empty, most of all ${Object.entries(sides).filter(([, v]) => v[1]).sort((a, b) => b[1][0] / b[1][1] - a[1][0] / a[1][1])[0][0]}. Let the forms of the subject reach there, seen at first sight; only near the words it stays calm.` }]
   return []
 }
-/** Whether the words on it are light (`dark`) or dark, and what is wrong with it. `all`: the whole picture, small; `places`: what lies under the title and each of the foot's words. */
+/** Whether the words on it are light (`dark`) or dark, and what is wrong with it. `all`: the whole picture, small; `places`: what lies under each place of words. */
 export function judged(all: Pixels, places: { name: string; pixels: Pixels }[], free: (x: number, y: number) => boolean = () => true): { dark: boolean; faults: Fault[] } {
   const faults: Fault[] = [], { data: d } = all
   let holes = 0, least = [255, 255, 255], most = [0, 0, 0]
@@ -64,12 +66,12 @@ export function judged(all: Pixels, places: { name: string; pixels: Pixels }[], 
   if (holes === d.length / 4 || (!holes && most.every((v, k) => v - least[k] < 4))) return { dark: brightOf("#1e1a17") > 0 && bright(most[0], most[1], most[2]) < 0.2, faults: [{ kind: "empty", text: holes ? "Nothing was painted." : "The whole picture has one flat colour." }] }
   if (holes > d.length / 4 / 200) faults.push({ kind: "holes", text: `${Math.round((holes / (d.length / 4)) * 100) || 1} % of the picture is see-through. Paint the whole size first.` })
   const seen = places.map(({ name, pixels: p }) => { const v: number[] = []; for (let i = 0; i < p.data.length; i += 4) v.push(bright(p.data[i], p.data[i + 1], p.data[i + 2])); v.sort((a, b) => a - b); return { name, v, mid: v[v.length >> 1] ?? 0 } })
-  const inks = { dark: brightOf(INKS.dark), light: brightOf(INKS.light) }, wants = (mid: number) => contrast(mid, inks.dark) >= contrast(mid, inks.light), votes = seen.reduce((n, s) => n + (wants(s.mid) ? 1 : -1) * (s.name === "title" ? 3 : 1), 0), dark = votes > 0
+  const inks = { dark: brightOf(INKS.dark), light: brightOf(INKS.light) }, wants = (mid: number) => contrast(mid, inks.dark) >= contrast(mid, inks.light), votes = seen.reduce((n, s) => n + (wants(s.mid) ? 1 : -1), 0), dark = votes > 0
   const other = seen.filter((s) => wants(s.mid) !== dark)
-  if (other.length) faults.push({ kind: "mixed", text: `The title needs ${dark ? "light" : "dark"} letters, but ${other.map((s) => (s.name === "title" ? "the title" : "the words at the foot")).join(" and ")} would need ${dark ? "dark" : "light"} ones. Make all these places ${dark ? "dark" : "light"}.` })
+  if (other.length) faults.push({ kind: "mixed", text: `Some of the words (at.title, at.foot) need light letters, others dark ones. Make the ground ${dark ? "dark" : "light"} under all of them.` })
   else for (const s of seen) {
     const bad = s.v.filter((v) => contrast(v, inks[dark ? "dark" : "light"]) < 4.5).length / (s.v.length || 1)
-    if (bad > 0.05) { faults.push({ kind: "contrast", text: `Under ${s.name === "title" ? "the title" : "the words at the foot"} ${Math.round(bad * 100)} % of the ground is too ${dark ? "light" : "dark"} for ${dark ? "light" : "dark"} letters. Keep it calmer there: at.away(x, y) tells how far a point is from them.` }); break }
+    if (bad > 0.05) { faults.push({ kind: "contrast", text: `Under the words of at.${s.name} ${Math.round(bad * 100)} % of the ground is too ${dark ? "light" : "dark"} for ${dark ? "light" : "dark"} letters. Keep it calmer there: at.away(x, y) tells how far a point is from them.` }); break }
   }
   if (!holes) faults.push(...seenSmall(all, free))
   return { dark, faults }
@@ -81,11 +83,16 @@ export function look(of: CanvasImageSource, spec: Spec, canvas: (w: number, h: n
     c.drawImage(of, b.x * k, b.y * k, b.w * k, b.h * k, 0, 0, w, h)
     return c.getImageData(0, 0, w, h)
   }
-  return judged(read({ x: 0, y: 0, w: spec.w, h: spec.h }, 160), [{ name: "title", pixels: read(spec.title, 260) }, ...spec.foot.map((b) => ({ name: "foot", pixels: read(b, 120) }))], (x, y) => at.away(x * spec.w, y * spec.h) > 70 && at.near(x * spec.w, y * spec.h).far > 0)
+  return judged(read({ x: 0, y: 0, w: spec.w, h: spec.h }, 160), [...(spec.title ? [{ name: "title", pixels: read(spec.title, 260) }] : []), ...spec.foot.map((b) => ({ name: "foot", pixels: read(b, 120) }))], (x, y) => at.away(x * spec.w, y * spec.h) > 40 && at.near(x * spec.w, y * spec.h).far > 0)
 }
 
-/** A made-up picture for the small demo of a ground: where a title and four cards could stand. */
+/** A made-up picture for the small demo of a ground: as three cards stand, with the prompt in the fourth place, for there most of the ground is seen. */
 export const demo = (seed: number, scale: number): Spec => ({
-  w: 1600, h: 1000, scale, seed, title: { x: 70, y: 90, w: 380, h: 260 }, foot: [{ x: 70, y: 920, w: 130, h: 16 }, { x: 1280, y: 920, w: 250, h: 16 }],
-  cards: [["#5179ea", 0, 0], ["#ee8434", 1, 0], ["#3fa65c", 0, 1], ["#dc5db4", 1, 1]].map(([hue, c, r]) => ({ x: 530 + (c as number) * 515, y: 80 + (r as number) * 405, w: 480, h: 370, hue: hue as string })),
+  w: 1600, h: 1000, scale, seed, title: { x: 815, y: 802, w: 741, h: 94 }, foot: [{ x: 44, y: 934, w: 122, h: 24 }, { x: 1300, y: 938, w: 256, h: 20 }],
+  cards: [["#5179ea", 0, 0], ["#ee8434", 1, 0], ["#3fa65c", 0, 1]].map(([hue, c, r]) => ({ x: 44 + (c as number) * 771, y: 44 + (r as number) * 441, w: 741, h: 411, hue: hue as string })),
+})
+/** The same on the tall shape, with four cards: little of the ground is seen. For looking at a new one. */
+export const tall = (seed: number, scale: number): Spec => ({
+  w: 1200, h: 1400, scale, seed, title: { x: 40, y: 1094, w: 1120, h: 130 }, foot: [{ x: 40, y: 1330, w: 166, h: 33 }, { x: 811, y: 1337, w: 349, h: 27 }],
+  cards: [["#5179ea", 0, 0], ["#ee8434", 1, 0], ["#3fa65c", 0, 1], ["#dc5db4", 1, 1]].map(([hue, c, r]) => ({ x: 40 + (c as number) * 575, y: 40 + (r as number) * 530, w: 545, h: 500, hue: hue as string })),
 })
