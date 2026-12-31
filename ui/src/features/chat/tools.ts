@@ -21,7 +21,7 @@ import { driftOf, signatureOf } from "@/features/tools/signature"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 import { NOTES } from "@/features/compare/kinds"
 import { partOf, type Attachment } from "./attach"
-import { aliasesOf, OVERVIEW, partOfText, refused, repeatsOf, retriesOf, shortened, testOf, type Refused, type Test } from "./comparing"
+import { aliasesOf, OVERVIEW, partOfText, refused, repeatsOf, retriesOf, shortened, testsOf, type Test } from "./comparing"
 import { answersOf, OPTIONS_MAX, QUESTIONS_MAX, questionsOf, type Answer, type Question } from "./ask"
 import { NOT_READ, reading, roomy, strangers, WEB_CALLS, type Said } from "./web"
 
@@ -292,7 +292,7 @@ export const TOOLS = [
     tests: { type: "array", minItems: 1, maxItems: 100, description: "one comparison each, in the order they run", items: { type: "object", required: ["title", "from"], properties: {
       title: S("a short name for it"), from: { type: "string", enum: ["message", "file", "own"], description: "message: what the user wrote in this conversation; file: an attached text file; own: only for what the user has not written" },
       starts: S("the first words of the test, copied exactly, at least five or up to the end of its line; they also find an earlier message. Leave out when the test is the whole newest message, or the whole file"),
-      ends: S("its last words, copied exactly; leave out when it goes on to the end"), file: S("name of the text file, for from: file"), text: S("the words, for from: own"),
+      ends: S("its last words, copied exactly. Leave out when it goes on to the end, or to where the next test of this call starts: of several tests in one text each ends before the next, without its number"), file: S("name of the text file, for from: file"), text: S("the words, for from: own"),
       files: { type: "array", maxItems: 8, items: { type: "string" }, description: "names of attached pictures and documents that go with it; leave out for all of its message, [] for none" },
     } } },
     aliases: { type: "array", minItems: 2, maxItems: 6, description: "who answers, 2 to 6, as the user named them", items: { type: "object", required: ["name"], properties: { name: S("the alias"), effort: S("thinking level, only when the user names one") } } },
@@ -1265,7 +1265,7 @@ const compareRow = (r: Obj): Obj => ({ id: r.id, title: r.title, kind: r.kind, s
   ...(r.error && !obj(r.checked).faulty ? { error: r.error } : {}) })
 const checkedOf = (c: Obj): Obj => (Object.keys(c).length ? { checked: { sound_at_once: c.at_once, sound_after_retries: c.mended, still_faulty: c.faulty, ...(c.partly ? { not_fully_checked: c.partly } : {}), retries_used: c.retries, ...(c.no_browser ? { not_checked_in_a_browser: c.no_browser } : {}) } } : {})
 const addComparisons: Run = async (a, { signal, approve, said = [], chat }) => {
-  const tests = list(a.tests).map(obj), wrong = (i: number, r: Refused) => ({ ...r, error: `${tests.length > 1 ? `test ${i + 1}: ` : ""}${r.error} Nothing was added.` })
+  const tests = list(a.tests).map(obj)
   if (!tests.length) return { error: "tests is required" }
   const kind = String(a.kind ?? "text"), busy = String(a.when_busy ?? "share")
   if (!Object.hasOwn(NOTES, kind)) return { error: "kind: text, html or svg" }
@@ -1274,12 +1274,8 @@ const addComparisons: Run = async (a, { signal, approve, said = [], chat }) => {
   if (typeof repeats !== "number") return repeats
   const retries = retriesOf(a.retries, kind)
   if (typeof retries === "object") return retries
-  const got: Test[] = []
-  for (const [i, t] of tests.entries()) {
-    const test = testOf(t, said)
-    if (refused(test)) return wrong(i, test)
-    got.push(test)
-  }
+  const got = testsOf(tests, said)
+  if (refused(got)) return { ...got, error: `${got.error} Nothing was added.` }
   const [models, named] = await Promise.all([http(url.models(), undefined, signal), http("/v1/lora/aliases", undefined, signal).catch(() => null)])
   if (!models.ok) return bad(models)
   const shown = new Map(list(obj(named?.data).aliases).map(obj).map((x) => [x.name, x]))

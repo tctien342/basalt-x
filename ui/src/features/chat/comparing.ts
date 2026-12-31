@@ -32,17 +32,30 @@ const places = (text: string, words: string): number[] => {
 /** How often the words stand in the text. */
 const times = (text: string, words: string) => places(flat(text).text, flat(words.trim()).text).length
 
-/** The piece from the first words to the last ones, both with it; without last words to the end. */
-export function piece(text: string, starts: string, ends: string): string | Refused {
+/** Where a test lies in a text: from its first words to its last ones, both with it; without last words to the end (`open`). */
+interface Span { from: number; to: number; open?: true }
+export function span(text: string, starts: string, ends: string): Span | Refused {
   const t = flat(text), first = flat(starts.trim()).text, last = flat(ends.trim()).text
   const begins = first ? places(t.text, first) : [0]
   if (!begins.length) return { error: `starts: "${starts}" does not stand there. Copy the first words exactly.` }
   if (begins.length > 1) return { error: `starts: "${starts}" stands there ${begins.length} times. Give more of the first words.` }
-  if (!last) return text.slice(first ? t.from[begins[0]] : 0)
+  const from = first ? t.from[begins[0]] : 0
+  if (!last) return { from, to: text.length, open: true }
   const stops = places(t.text, last).filter((p) => p >= begins[0] && p + last.length >= begins[0] + first.length)
   if (!stops.length) return { error: `ends: "${ends}" does not stand behind the first words. Copy the last words exactly.` }
   if (stops.length > 1) return { error: `ends: "${ends}" stands there ${stops.length} times. Give more of the last words.` }
-  return text.slice(first ? t.from[begins[0]] : 0, t.to[stops[0] + last.length - 1])
+  return { from, to: t.to[stops[0] + last.length - 1] }
+}
+
+/** A line that only numbers or names what comes behind it: "2.", "2)", "-", "Bài 2:", "**Test 2**", "### 2." */
+const POINT = /^[ \t]*[#*_>]*[ \t]*(?:[-*•+–]|\(?\d{1,3}[.):])[ \t]*[*_]*[ \t]*$/u, NAMED = /^[ \t]*[#*_>]*[ \t]*\p{L}\p{M}*[\p{L}\p{M}]*[ \t]+\d{1,3}[ \t]*[*_]*[.):–-]?[*_]*[ \t]*$/u
+/** The end of a test that goes on until the next one begins at `next`: without the white space before that, and the mark in its line or alone above it. */
+function until(text: string, from: number, next: number): number {
+  const line = Math.max(from, text.lastIndexOf("\n", next - 1) + 1), before = text.slice(line, next), cut = (to: number) => from + text.slice(from, to).trimEnd().length
+  if (before.trim()) return cut(POINT.test(before) || NAMED.test(before) ? line : next)
+  const to = cut(next), above = Math.max(from, text.lastIndexOf("\n", to - 1) + 1)
+  // a number alone in a line may end the test before; a name with a number ("Bài 2:") does not
+  return above > from && NAMED.test(text.slice(above, to)) ? cut(above) : to
 }
 
 /** What the user wrote and attached, the newest first. */
@@ -61,41 +74,67 @@ function fileOf(name: string, said: Said[]): Attachment | Refused {
 
 const str = (v: unknown) => (typeof v === "string" ? v : "")
 
-/** The test that a call names. `files` left out: those of its message go with it; beside a text file or words of the assistant none does. */
-export function testOf(a: Obj, said: Said[]): Test | Refused {
+/** A test as a call names it, before it is cut out of its text. `where`: the source of all of the text, in words. */
+interface Spot extends Span { text: string; where: string; own?: true; files: Attachment[]; beside: Attachment[] }
+
+/** `files` left out: those of its message go with it; beside a text file or words of the assistant none does. */
+function spotOf(a: Obj, said: Said[]): Spot | Refused {
   const starts = str(a.starts), ends = str(a.ends), all = messages(said)
-  let test: Omit<Test, "out">, beside: Attachment[] = []
+  let spot: Spot
   if (a.from === "file") {
     const file = fileOf(str(a.file), said)
     if (refused(file)) return file
     if (!isText(file)) return { error: `${file.name} is no text file: name it in files, and take the test's words from a message or write them (from: own).` }
-    const prompt = piece(textOf(file), starts, ends)
-    if (typeof prompt !== "string") return prompt
-    beside = all.find((m) => m.files.includes(file))!.files.filter((f) => f !== file)
-    test = { prompt, files: [], source: `${starts || ends ? "part of " : ""}the file ${file.name}` }
+    const text = textOf(file), at = span(text, starts, ends)
+    if (refused(at)) return at
+    spot = { ...at, text, where: `the file ${file.name}`, files: [], beside: all.find((m) => m.files.includes(file))!.files.filter((f) => f !== file) }
   } else if (a.from === "own") {
-    const text = str(a.text)
+    const text = str(a.text), beside = all[0]?.files ?? []
     // the user's words typed anew: theirs are taken
-    const theirs = text.trim() ? all.map((m) => m.text).find((t) => times(t, text) === 1) : undefined
-    beside = all[0]?.files ?? []
-    test = theirs ? { prompt: piece(theirs, text, text) as string, files: [], source: "part of your message" } : { prompt: text, files: [], source: "", own: true }
+    const theirs = text.trim() ? all.map((m) => m.text).find((t) => times(t, text) === 1) : undefined, at = theirs ? span(theirs, text, text) : null
+    spot = at && !refused(at) ? { ...at, text: theirs!, where: "your message", files: [], beside } : { from: 0, to: text.length, text, where: "", own: true, files: [], beside }
   } else if (a.from === "message") {
     const from = starts ? all.find((m) => times(m.text, starts)) : all[0]
     if (!from) return { error: starts ? `starts: "${starts}" stands in no message of the user's. Copy the first words exactly.` : "There is no message of the user's." }
-    const prompt = piece(from.text, starts, ends)
-    if (typeof prompt !== "string") return prompt
-    beside = from.files
-    test = { prompt, files: from.files, source: `${prompt.trim() === from.text.trim() ? "" : "part of "}${from === all[0] ? "your message" : "an earlier message of yours"}` }
+    const at = span(from.text, starts, ends)
+    if (refused(at)) return at
+    spot = { ...at, text: from.text, where: from === all[0] ? "your message" : "an earlier message of yours", files: from.files, beside: from.files }
   } else return { error: "from: message, file or own" }
-  if (!test.prompt.trim()) return { error: "The test is empty." }
   if (Array.isArray(a.files)) {
     const files = a.files.map((n) => fileOf(String(n), said)), bad = files.find(refused)
     if (bad) return bad
-    test.files = files as Attachment[]
+    spot.files = files as Attachment[]
   }
-  const gone = test.files.find((f) => !f.url)
-  return gone ? fileOf(gone.name, said) as Refused : { ...test, out: beside.filter((f) => !test.files.includes(f)).map((f) => f.name) }
+  const gone = spot.files.find((f) => !f.url)
+  return gone ? fileOf(gone.name, said) as Refused : spot
 }
+
+/** The tests of one call, each cut out of its text. Of several in one text, one without last words ends where the next begins; two that still overlap are refused. */
+export function testsOf(tests: Obj[], said: Said[]): Test[] | Refused {
+  const many = tests.length > 1, spots: Spot[] = []
+  for (const [i, t] of tests.entries()) {
+    const spot = spotOf(t, said)
+    if (refused(spot)) return many ? { ...spot, error: `test ${i + 1}: ${spot.error}` } : spot
+    spots.push(spot)
+  }
+  const name = (s: Spot) => { const i = spots.indexOf(s), title = str(tests[i].title); return `${i + 1}${title ? ` ("${title}")` : ""}` }
+  for (const text of new Set(spots.filter((s) => !s.own).map((s) => s.text))) {
+    const row = spots.filter((s) => !s.own && s.text === text).sort((a, b) => a.from - b.from)
+    for (const [i, s] of row.entries()) {
+      const next = row[i + 1]
+      if (!next) continue
+      if (s.open && next.from > s.from) s.to = until(text, s.from, next.from)
+      if (s.to > next.from) return { error: `Tests ${name(s)} and ${name(next)} overlap in ${s.where}. Give each its own starts, and ends where another one follows; the same words twice need a second call.` }
+    }
+  }
+  const out = spots.map(({ text, from, to, where, own, files, beside }): Test => {
+    const prompt = text.slice(from, to)
+    return { prompt, files, source: own ? "" : `${prompt.trim() === text.trim() ? "" : "part of "}${where}`, ...(own ? { own } : {}), out: beside.filter((f) => !files.includes(f)).map((f) => f.name) }
+  }), empty = out.findIndex((t) => !t.prompt.trim())
+  return empty < 0 ? out : { error: many ? `test ${empty + 1}: The test is empty.` : "The test is empty." }
+}
+/** The test of a call that names one. */
+export const testOf = (a: Obj, said: Said[]): Test | Refused => { const got = testsOf([a], said); return refused(got) ? got : got[0] }
 
 /* ---- to whom ---- */
 
