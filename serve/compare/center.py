@@ -13,6 +13,7 @@ import weakref
 
 from serve.background import HEADER, HELD_S
 from serve.compare import check as checks
+from serve.compare import patch as patches
 from serve.compare import spec as specs
 from serve.engine.lora import ALIAS_SAMPLING
 from serve.service_core import GREEDY_DROPS
@@ -28,6 +29,7 @@ SEED_STEP = 1000                # of a retry
 ATTEMPTS, AGAIN_S = 3, 5.0      # an engine that fails to answer, not the answer's fault
 OVER = ("done", "stopped", "failed")
 WAS = ("display", "about", "purpose", "avatar", "instructions", "skills", "defaults")
+TEXTS = ("thinking", "text", "patch")
 NO_FIGURES = {"tokens": None, "thinking_tokens": None, "answer_tokens": None, "prompt_tokens": None}
 
 
@@ -125,13 +127,20 @@ class Center:
             if run.call is not None:
                 run.call.drop()
 
+    @staticmethod
+    def _way(a: dict) -> str | None:
+        """How this try is asked for: as changes, unless there is no file that could take them."""
+        if not a["earlier"]:
+            return None
+        return "file" if {"none", "cut", "empty"}.intersection(e["kind"] for e in a["earlier"][-1]["check"]["errors"]) else "patch"
+
     def _clear(self, live: Live, a: dict) -> None:
-        a.update(thinking="", text="", finish=None, error=None, why=None, check=None, total=None, ended=None, figures=dict(NO_FIGURES))
+        a.update(thinking="", text="", patch="", places=None, by=self._way(a), finish=None, error=None, why=None, check=None, total=None, ended=None, figures=dict(NO_FIGURES))
         live.lives[a["n"]] += 1
 
     def _anew(self, live: Live, a: dict, why: str) -> None:
         """It was cut. Its finished tries stay."""
-        if a["thinking"] or a["text"]:
+        if any(a[k] for k in TEXTS):
             a["anew"] = {"why": why, "at": self.clock(), "times": (a["anew"] or {}).get("times", 0) + 1}
         self._clear(live, a)
         a["state"] = "waiting"
@@ -187,7 +196,7 @@ class Center:
 
     def _answer(self, live: Live, a: dict, texts: bool) -> dict:
         state, why = self._state(live, a)
-        drop = () if texts else ("thinking", "text")
+        drop = () if texts else TEXTS
         return {**{k: v for k, v in a.items() if k not in drop}, "state": state, "why": why, "earlier": [{k: v for k, v in t.items() if k not in drop} for t in a["earlier"]]}
 
     def _whole(self, live: Live, answers: bool = True) -> dict:
@@ -200,7 +209,7 @@ class Center:
         asked, over = head["asked"], [a for a in answers if a["check"] is not None and a["state"] in ("done", "failed")]
         counts = {"all": len(answers), **{s: sum(a["state"] == s for a in answers) for s in ("waiting", "reading", "writing", "checking", "paused", "done", "stopped", "failed")}}
         return {**{k: head[k] for k in ("id", "title", "kind", "at", "started", "ended", "by", "when_busy", "base")}, "state": shown[0], "why": shown[1], "place": shown[2],
-                "repeats": asked["repeats"], "retries": asked["retries"], "files": len(asked["files"]), "prompt": asked["prompt"][:300],
+                "repeats": asked["repeats"], "retries": asked["retries"], "temperature": asked["temperature"], "files": len(asked["files"]), "prompt": asked["prompt"][:300],
                 "columns": [{"model": c["model"], "effort": c["effort"], "display": c["was"].get("display", ""), "avatar": c["was"].get("avatar", "")} for c in head["columns"]], "counts": counts,
                 "checked": None if head["kind"] == "text" else {"at_once": sum(a["check"]["sound"] is True and a["try"] == 1 for a in over), "mended": sum(a["check"]["sound"] is True and a["try"] > 1 for a in over),
                                                                 "faulty": sum(a["check"]["sound"] is False for a in over), "partly": sum(a["check"]["sound"] is None for a in over), "no_browser": sum(not a["check"]["browser"] for a in over), "retries": sum(a["try"] - 1 for a in over)},
@@ -262,7 +271,7 @@ class Center:
             for repeat in range(1, spec["repeats"] + 1):
                 for column in range(len(spec["aliases"])):
                     answers.append({"n": len(answers), "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
-                                    "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES)})
+                                    "by": None, "patch": "", "places": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES)})
             made.append((head, answers, parts))
         try:
             with self.cv:
@@ -534,7 +543,7 @@ class Center:
         retries = live.head["asked"]["retries"]
         faulty = got["sound"] is False                 # None: not fully checked, which is nobody's fault
         if faulty and a["try"] <= retries:
-            a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "seed", "thinking", "text", "finish", "figures", "check")}]
+            a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "seed", "by", "patch", "places", "thinking", "text", "finish", "figures", "check")}]
             a["try"] += 1
             a["seed"] = None if a["seed"] is None else a["seed"] + SEED_STEP
             self._clear(live, a)
@@ -567,7 +576,7 @@ class Center:
         messages = [{"role": "user", "content": [*parts, {"type": "text", "text": prompt}] if parts else prompt}]
         if a["earlier"]:
             last = a["earlier"][-1]
-            messages += [{"role": "assistant", "content": last["text"]}, {"role": "user", "content": checks.mending(last["check"])}]
+            messages += [{"role": "assistant", "content": last["text"]}, {"role": "user", "content": checks.mending(last["check"], patches.HOW if a["by"] == "patch" else checks.WHOLE)}]
         effort = column["effort"] or defaults.get("reasoning_effort")
         return {"model": column["model"], "messages": messages, "stream": True, "stream_options": {"include_usage": True}, "tool_choice": "none", **sampling,
                 **({"seed": a["seed"]} if a["seed"] is not None else {}), **({"reasoning_effort": effort} if effort else {})}
@@ -576,11 +585,16 @@ class Center:
         column = live.head["columns"][a["column"]]
         if why := self._served(column["model"]):
             raise Refused(f"{column['model']}: {why}")
-        changed = self._changed(column)
+        changed, spent = self._changed(column), dict.fromkeys(NO_FIGURES, 0)
+        while not self._asked(live, a, run, wanted, changed, spent):
+            pass
+
+    def _asked(self, live: Live, a: dict, run: Run, wanted, changed: list[str], spent: dict) -> bool:
+        """One request of a try; False when its changes cannot be used and the whole file is to be asked for. `spent`: the tokens of the try so far."""
         with self.svc.background.call(run.cancel, "Comparison", self.places) as call:
             with self.cv:
                 if not wanted():
-                    return
+                    return True
                 run.call, call.share, call.by_hand = call, live.head["when_busy"] == "share", self.paused
                 a.update(state="reading", started=a["started"] or self.clock(), changed=changed)
                 self._save(live, a)
@@ -588,19 +602,40 @@ class Center:
             finish, usage = self._stream(body, call.id, live, a, run, wanted)
         with self.cv:
             if not wanted():
-                return
+                return True
             if run.cancel.is_set():
                 raise Trouble("dropped")
+            run.call = None
             tokens = usage["completion_tokens"]
             thinking = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
-            a.update(finish=finish, figures={"tokens": tokens, "thinking_tokens": thinking, "answer_tokens": tokens - thinking, "prompt_tokens": usage["prompt_tokens"]})
-            run.asks, run.call = False, None
+            for k, n in (("tokens", tokens), ("thinking_tokens", thinking), ("answer_tokens", tokens - thinking), ("prompt_tokens", usage["prompt_tokens"])):
+                spent[k] += n
             live.failed.pop(a["n"], None)
+            if a["by"] == "patch" and not self._patch(live, a, finish):
+                a.update(by="file", thinking=a["thinking"] and a["thinking"] + "\n\n")
+                self._save(live, a)
+                return False
+            a.update(finish=finish, figures=dict(spent))
+            run.asks = False
             if live.head["kind"] == "text":
                 a.update(state="done", ended=self.clock(), total={k: v for k, v in a["figures"].items() if k != "prompt_tokens"})
             else:
                 a["state"] = "checking"
             self._save(live, a)
+            return True
+
+    @staticmethod
+    def _patch(live: Live, a: dict, finish: str) -> bool:
+        """Puts the changes that were written into the file of the try before; False when they cannot be used."""
+        kind, wrote = live.head["kind"], a["patch"]
+        if patches.blocks(wrote) == [] and checks.is_whole(wrote, kind):
+            a.update(by="file", patch="", text=wrote)
+            live.lives[a["n"]] += 1                 # what was told as a patch is told once more, as the text
+            return True
+        got = patches.patched(checks.file_of(a["earlier"][-1]["text"], kind)[0], wrote) if finish == "stop" else None
+        if got is not None:
+            a.update(text=checks.fenced(got[0], kind), places=got[1])
+        return got is not None
 
     def _stream(self, body: dict, ident: str, live: Live, a: dict, run: Run, wanted) -> tuple[str, dict]:
         """(finish, usage) once the whole answer has come; its text is added to `a` meanwhile."""
@@ -651,7 +686,7 @@ class Center:
             if not wanted() or run.cancel.is_set():
                 raise Trouble("dropped")
             a["thinking"] += thinking
-            a["text"] += text
+            a["patch" if a["by"] == "patch" else "text"] += text
             a["state"] = "writing"
             if (now := time.monotonic()) - run.saved >= SAVE_S:
                 run.saved = now
@@ -666,8 +701,8 @@ class Center:
         return self._events(live)
 
     def _events(self, live: Live):
-        seen, told = -1, None                           # `told`: of each answer (its life, its try, how much of its thinking and text, what else is said of it)
-        now = lambda: [(live.lives[a["n"]], a["try"], len(a["thinking"]), len(a["text"]), self._answer(live, a, False)) for a in live.answers]     # noqa: E731
+        seen, told = -1, None                           # `told`: of each answer (its life, its try, how much of each of its TEXTS, what else is said of it)
+        now = lambda: [(live.lives[a["n"]], a["try"], [len(a[k]) for k in TEXTS], self._answer(live, a, False)) for a in live.answers]     # noqa: E731
         while True:
             out = []
             with self.cv:
@@ -684,20 +719,16 @@ class Center:
                 else:
                     if live.at > seen:
                         out.append((live.at, "comparison", {"comparison": self._whole(live, False)}))
-                    for a, (life, attempt, thinking, text, view) in zip(live.answers, told):
+                    for a, (life, attempt, sizes, view) in zip(live.answers, told):
                         n = a["n"]
                         if live.seqs[n] <= seen:
                             continue
                         cleared = live.lives[n] != life
                         if cleared and a["try"] == attempt + 1:         # the end of the try before it
-                            last = a["earlier"][-1]
-                            if last["thinking"][thinking:] or last["text"][text:]:
-                                out.append((live.seqs[n], "text", {"n": n, "thinking": last["thinking"][thinking:], "text": last["text"][text:]}))
-                        thinking, text = (0, 0) if cleared else (thinking, text)
+                            out += self._more(live, n, a["earlier"][-1], sizes)
                         if cleared:
                             out.append((live.seqs[n], "answer", {"answer": self._answer(live, a, False), "cleared": True}))
-                        if a["thinking"][thinking:] or a["text"][text:]:
-                            out.append((live.seqs[n], "text", {"n": n, "thinking": a["thinking"][thinking:], "text": a["text"][text:]}))
+                        out += self._more(live, n, a, [0] * len(TEXTS) if cleared else sizes)
                         if not cleared and self._answer(live, a, False) != view:
                             out.append((live.seqs[n], "answer", {"answer": self._answer(live, a, False), "cleared": False}))
                     out.sort(key=lambda x: x[0])
@@ -706,3 +737,9 @@ class Center:
             if out and out[-1] is not None and out[-1][1] == "gone":
                 return
             time.sleep(TELL_S)
+
+    @staticmethod
+    def _more(live: Live, n: int, a: dict, sizes: list[int]) -> list[tuple]:
+        """The event with what came of the texts of a try behind `sizes`, if anything."""
+        more = {k: a[k][size:] for k, size in zip(TEXTS, sizes)}
+        return [(live.seqs[n], "text", {"n": n, **more})] if any(more.values()) else []

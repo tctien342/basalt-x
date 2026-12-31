@@ -13,10 +13,15 @@ import unittest
 
 from serve.background import Background
 from serve.compare import center as centers
+from serve.compare import patch as patches
 from serve.compare.center import Center
 from serve.compare.store import Store
 from serve.engine.lora import Variant
 from serve.tests.test_background import LONG, Held
+
+def change(old, new):
+    return f"<<<<<<< SEARCH\n{old}\n=======\n{new}\n>>>>>>> REPLACE\n"
+
 
 HTML = "```html\n<!doctype html><p>{}</p>\n```"
 
@@ -285,6 +290,8 @@ class Queue(Scripted):
         self.center.set(ids[2], {"title": "Renamed"})
         find = lambda **kw: [r["id"] for r in self.center.rows(None, **kw)["comparisons"]]      # noqa: E731
         self.assertEqual([find(), find(find="tieng viet dep"), find(find="100%"), find(find="%"), find(find="RENAMED"), find(find="zz")], [ids[::-1], [ids[0]], [ids[1]], [ids[1]], [ids[2]], []])
+        self.assertEqual([r["temperature"] for r in self.center.rows([ids[0], self.center.add([{"prompt": "p", "aliases": [{"model": "a"}] * 2, "temperature": 0}], True)[0]])["comparisons"]], [None, 0])
+        self.center.delete(self.center.rows(None, limit=1)["comparisons"][0]["id"])
         page = self.center.rows(None, limit=2)
         self.assertEqual(([r["id"] for r in page["comparisons"]], find(before=int(page["next"]))), (ids[:0:-1], [ids[0]]))
         self.assertEqual([r["id"] for r in self.center.rows([ids[1], "0" * 12, ids[0]])["comparisons"]], [ids[1], ids[0]])
@@ -389,7 +396,8 @@ class Mending(Scripted):
         body = next(x for x in self.httpd.asked if len(x["messages"]) == 3)
         self.assertEqual((body["seed"], body["temperature"], body["messages"][1]), (1001, 0.6, {"role": "assistant", "content": one}))
         self.assertIn("- x is not defined (line 2: x())", body["messages"][2]["content"])
-        self.assertTrue(body["messages"][2]["content"].endswith("Answer with the whole corrected file."))
+        self.assertTrue(body["messages"][2]["content"].endswith(patches.HOW))
+        self.assertEqual((a["by"], a["patch"], a["places"], a["earlier"][0]["by"]), ("file", "", None, None))       # it gave the whole file
         self.assertEqual(self.center.rows()["comparisons"][0]["checked"], {"at_once": 1, "mended": 1, "faulty": 0, "partly": 0, "no_browser": 0, "retries": 1})
 
     def test_never_sound_and_no_retries(self):
@@ -417,7 +425,7 @@ class Mending(Scripted):
         self.httpd.pace = 0.01
         self.httpd.say = lambda body: ("", HTML.format("faulty" if len(body["messages"]) == 1 else "good" * 40), "stop")
         ident = self.add(kind="html")
-        mends = lambda: all(a["try"] == 2 and a["text"] for a in self.center.get(ident)["answers"])        # noqa: E731
+        mends = lambda: all(a["try"] == 2 and a["patch"] for a in self.center.get(ident)["answers"])        # noqa: E731
         self.until(mends)
         self.hub.drop_all()
         self.until(lambda: all(a["anew"] for a in self.center.get(ident)["answers"]) and mends())
@@ -430,7 +438,7 @@ class Mending(Scripted):
         self.httpd.pace = 0.01
         self.httpd.say = lambda body: ("", HTML.format("faulty" if len(body["messages"]) == 1 else "good" * 40), "stop")
         ident = self.add(kind="html")
-        self.until(lambda: self.center.get(ident)["answers"][0]["try"] == 2 and self.center.get(ident)["answers"][0]["text"])
+        self.until(lambda: self.center.get(ident)["answers"][0]["try"] == 2 and self.center.get(ident)["answers"][0]["patch"])
         self.center.stop(ident)
         a = self.center.get(ident)["answers"][0]
         self.assertEqual((a["state"], a["try"], a["earlier"][0]["check"]["sound"], a["total"]), ("stopped", 2, False, None))
@@ -452,6 +460,79 @@ class Mending(Scripted):
         self.assertEqual(([a["state"] for a in self.over(ident)["answers"]], len(self.httpd.asked)), (["done"] * 2, 2))
 
 
+class Patching(Scripted):
+    """A retry that is asked for changes. `says`: what alias a gives, one after the other; b is sound at once."""
+    PAGE = "<!doctype html>\n<p>faulty</p>\n<b>x</b>"
+
+    def mended(self, *says, first=None, **spec):
+        left = [first or f"Here:\n```html\n{self.PAGE}\n```\nEnjoy.", *says]
+        self.httpd.say = lambda body: ("", HTML.format("fine"), "stop") if body["model"] == "b" else s if isinstance(s := left.pop(0), tuple) else ("t", s, "stop")
+        a = self.over(self.add("a", "b", kind="html", seed=1, **spec))["answers"][0]
+        self.asked = [b for b in self.httpd.asked if b["model"] == "a"]
+        return a
+
+    def test_the_whole_file_is_what_is_kept_and_checked(self):
+        wrote = "Two changes.\n" + change("faulty", "good") + change("<b>x", "<b>y")
+        a = self.mended(wrote)
+        whole = "```html\n<!doctype html>\n<p>good</p>\n<b>y</b>\n```"
+        self.assertEqual((a["state"], a["try"], a["by"], a["places"], a["patch"], a["text"], a["check"]["sound"]), ("done", 2, "patch", 2, wrote, whole, True))
+        self.assertIn(whole, self.checked)
+        self.assertEqual((a["figures"]["answer_tokens"], a["total"]["tokens"]), (len(wrote), len(wrote) + len(a["earlier"][0]["text"]) + 2))
+        self.boot()
+        self.assertEqual(self.center.get(self.center.rows()["comparisons"][0]["id"])["answers"][0], a)
+
+    def test_a_patch_that_cannot_be_used_is_asked_for_as_a_file_in_the_same_try(self):
+        for wrote in (change("nowhere", "x"), "I am sorry.", ("t", change("faulty", "good"), "length")):
+            self.httpd.asked.clear()
+            a = self.mended(wrote, HTML.format("good"))
+            raw = wrote if isinstance(wrote, str) else wrote[1]
+            self.assertEqual((a["state"], a["try"], a["by"], a["places"], a["patch"], a["text"], a["thinking"], a["seed"]), ("done", 2, "file", None, raw, HTML.format("good"), "t\n\nt", 1001))
+            self.assertEqual(a["figures"], {"tokens": len(raw + HTML.format("good")) + 2, "thinking_tokens": 2, "answer_tokens": len(raw + HTML.format("good")), "prompt_tokens": 14})
+            self.assertEqual([b["messages"][-1]["content"].endswith("whole corrected file.") for b in self.asked], [False, False, True])
+            self.assertEqual((self.asked[2]["messages"][:2], self.asked[2]["seed"]), (self.asked[1]["messages"][:2], 1001))
+
+    def test_a_patch_that_breaks_it_further_is_what_the_next_one_works_on(self):
+        a = self.mended(change("<p>faulty</p>", "<p>more faulty</p>"), change("more faulty", "good"))
+        self.assertEqual((a["try"], a["text"], [t["places"] for t in a["earlier"]]), (3, "```html\n<!doctype html>\n<p>good</p>\n<b>x</b>\n```", [None, 1]))
+        self.assertEqual(self.asked[2]["messages"][1]["content"], "```html\n<!doctype html>\n<p>more faulty</p>\n<b>x</b>\n```")
+
+    def test_a_file_that_was_cut_or_is_none_is_asked_for_whole(self):
+        for kind in ("none", "cut", "empty"):
+            self.httpd.asked.clear()
+            self.center.check = lambda text, *_: {"sound": "faulty" not in text, "browser": True, "errors": [{"kind": kind, "text": "x", "line": None, "source": None}] if "faulty" in text else [], "gaps": [], "notes": []}
+            a = self.mended(HTML.format("good"))
+            self.assertEqual((a["by"], a["patch"], len(self.asked), self.asked[1]["messages"][-1]["content"].endswith("whole corrected file.")), ("file", "", 2, True))
+
+    def test_held_cut_and_stopped_in_the_middle(self):
+        page = "```html\n<!doctype html><p>faulty</p>\n```"
+        self.httpd.say = lambda body: ("t", page if len(body["messages"]) == 1 else HTML.format("good" * 9) if body["messages"][-1]["content"].endswith("whole corrected file.") else change("nowhere" * 9, "x"), "stop")
+        self.httpd.pace = 0.01
+        ident = self.add("a", "b", kind="html")
+        get = lambda: self.center.get(ident)["answers"]      # noqa: E731
+        self.until(lambda: all(a["try"] == 2 and a["patch"] for a in get()))
+        self.center.pause(True, ident)
+        self.until(lambda: self.states(ident) == ["paused"] * 2)
+        self.center.pause(False, ident)
+        self.until(lambda: all(a["by"] == "file" and "good" in a["text"] for a in get()))
+        self.boot(start=False)                          # cut in the second request: the try begins again
+        self.assertEqual([(a["try"], a["by"], a["patch"], a["text"], a["thinking"], a["anew"]["why"], a["figures"]["tokens"]) for a in get()], [(2, "patch", "", "", "", "restart", None)] * 2)
+        self.center.start()
+        self.until(lambda: all(a["patch"] for a in get()))
+        self.center.stop(ident, 1)
+        a, b = self.over(ident)["answers"]
+        self.assertEqual((a["state"], a["figures"]["tokens"], b["state"], b["text"], b["total"], b["earlier"][0]["text"]), ("done", len(change("nowhere" * 9, "x") + HTML.format("good" * 9)) + 2, "stopped", "", None, page))
+
+    def test_rows_from_before_there_were_patches(self):
+        a = self.mended(change("faulty", "good"))
+        ident = self.center.rows()["comparisons"][0]["id"]
+        old = lambda x: {k: v for k, v in x.items() if k not in ("by", "patch", "places")}       # noqa: E731
+        self.center.store.save_answer(ident, {**old(a), "earlier": []})
+        self.center.store.save_answer(ident, {**old(a), "earlier": [old(t) for t in a["earlier"]]})
+        self.boot()
+        got = self.center.get(ident)["answers"][0]
+        self.assertEqual([(x["by"], x["patch"], x["places"]) for x in (got, *got["earlier"])], [(None, "", None)] * 2)
+
+
 class Watching(Scripted):
     @staticmethod
     def follow(events, seen, until=lambda state: False):
@@ -469,21 +550,21 @@ class Watching(Scripted):
             elif name == "comparison":
                 state = {**data["comparison"], "answers": state["answers"]}
             elif name == "text":
-                for k in ("thinking", "text"):
+                for k in centers.TEXTS:
                     state["answers"][data["n"]][k] += data[k]
             else:
                 new = json.loads(json.dumps(data["answer"]))
                 old = state["answers"][new["n"]]
                 if data["cleared"]:
                     if new["try"] == old["try"] + 1:
-                        new["earlier"][-1].update(thinking=old["thinking"], text=old["text"])
+                        new["earlier"][-1].update({k: old[k] for k in centers.TEXTS})
                     for before, now in zip(old["earlier"], new["earlier"]):
-                        now.update(thinking=before["thinking"], text=before["text"])
-                    new.update(thinking="", text="")
+                        now.update({k: before[k] for k in centers.TEXTS})
+                    new.update(dict.fromkeys(centers.TEXTS, ""))
                 else:
-                    new.update(thinking=old["thinking"], text=old["text"])
+                    new.update({k: old[k] for k in centers.TEXTS})
                     for before, now in zip(old["earlier"], new["earlier"]):
-                        now.update(thinking=before["thinking"], text=before["text"])
+                        now.update({k: before[k] for k in centers.TEXTS})
                 state["answers"][new["n"]] = new
             if until(state):
                 return state
@@ -491,7 +572,11 @@ class Watching(Scripted):
 
     def test_every_watcher_ends_with_the_whole_and_misses_nothing(self):
         self.httpd.pace = 0.003
-        self.httpd.say = lambda body: ("thinking", HTML.format("faulty" if len(body["messages"]) == 1 and body["model"] == "a" else "good" * 20), "stop")
+        def say(body):
+            """a: mended by changes; b: gives the whole file at once; c: its changes cannot be used."""
+            first, whole = len(body["messages"]) == 1, body["messages"][-1]["content"].endswith("whole corrected file.")
+            return "thinking", HTML.format("faulty") if first else {"a": change("faulty", "good" * 20), "b": HTML.format("good" * 20), "c": HTML.format("fine") if whole else change("nowhere", "x")}[body["model"]], "stop"
+        self.httpd.say = say
         ident = self.add("a", "b", "c", kind="html", repeats=2)
         got, seen = [None] * 3, [[], [], []]
         done = lambda state: state["state"] == "done"         # noqa: E731
@@ -598,7 +683,7 @@ class Beside(Held):
 
 
 def load_tests(loader, tests, pattern):
-    suite = unittest.TestSuite(loader.loadTestsFromTestCase(c) for c in (Asking, Queue, Standing, Mending, Watching))
+    suite = unittest.TestSuite(loader.loadTestsFromTestCase(c) for c in (Asking, Queue, Standing, Mending, Patching, Watching))
     suite.addTests(Beside(name) for name in vars(Beside) if name.startswith("test_"))
     return suite
 

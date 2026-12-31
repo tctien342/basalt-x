@@ -6,11 +6,12 @@ Comparisons: two to six aliases answer one prompt, on the server and one compari
 - `store.py`: `comparisons.sqlite` (mode 0600) and the folder `comparison-files/<id>/<k>`, both in the training pages' folder (`--train`), so outside a release. Everything stays until it is deleted; the files go with their comparison.
 - `center.py`: `Center`, the queue on one thread and each answer under way on a thread of its own. An answer is a chat request to the server's own port, marked as a background call (`serve/background.py`, `Call.share`): with `share` it runs beside requests and gives its slot up when one waits, with `pause` it stands still for every request. Its text is saved every two seconds while it comes. `events` compares what a watcher has with what there is, so there is no list of events to keep.
 - `check.py`: whether an HTML or SVG answer is sound, and what the alias is told when it is not. The text is always looked at (`html_errors`, `svg_errors`; the XML opens no entity and loads nothing). When the server has a browser, `in_browser.py` runs with it inside the sandbox (`BrowserSandbox` in `serve/sandbox.py`: no network, own user, 2 CPUs behind everything else, 1.5 GiB, 60 s, one at a time) and is ended after the check.
+- `patch.py`: a retry is asked for changes only, blocks of SEARCH and REPLACE, and they are put into the file of the try before. White space at line ends and one common indent are forgiven, nothing else is guessed; what cannot be used is asked for once more as the whole file, in the same try.
 - `gaps.py`, `gaps.json`: what the browser has not. After an error that is not certain the page is opened a second time with a script that notes what it really touches of these things. If it touches one, the error is not held against the answer: it is "not fully checked". A name that only stands in the source, or in a function that does not run, excuses nothing.
 
 The browser is the program at `/opt/basalt-browser/lightpanda` (`tools/sandbox/browser.sh` puts it there), or at the path in `mini-tools-python`'s `browser`. It is looked for at each check, without a restart. Anything that speaks CDP will do: `chrome-headless-shell` has no gaps, needs `/etc/fonts` and about three times the disk. Without a browser, or when it fails, only the text is looked at and the answer says so.
 
-Side effects: requests to this server's own port, and the two paths above. Tests: `serve/tests/test_compare.py`, `test_compare_check.py` (with `BASALT_BROWSER=<path>` also the pages of `compare_pages.py` in that browser), `test_background_share.py`.
+Side effects: requests to this server's own port, and the two paths above. Tests: `serve/tests/test_compare.py`, `test_compare_patch.py`, `test_compare_check.py` (with `BASALT_BROWSER=<path>` also the pages of `compare_pages.py` in that browser), `test_background_share.py`.
 
 # The API
 
@@ -93,7 +94,8 @@ In `asked.files` stands `[{"name": "shop.png", "type": "image/png", "size": 4821
      "why": null,                   // of paused: "hand" | "request"; of failed: "faulty" (it was checked and is not sound) | "engine" (it could not be asked); else null
      "try": 1,                      // 1 = the first, 2 = the first retry, …; retries used = try - 1. `try` > 1 with waiting, reading or writing is "Mending, <try - 1> of <asked.retries>"
      "check": null,                 // CHECK of this try, once it was checked; always null for text
-     "earlier": [],                 // the tries before this one, the oldest first: [{"try", "seed", "thinking", "text", "finish", "figures", "check"}]
+     "earlier": [],                 // the tries before this one, the oldest first: [{"try", "seed", "by", "patch", "places", "thinking", "text", "finish", "figures", "check"}]
+     "by": null, "patch": "", "places": null,      // how it was mended: see "Mending by a patch"
      "total": null,                 // once done or faulty: {"tokens", "thinking_tokens", "answer_tokens"} of all tries together = what the alias spent. The first try's: `earlier[0].figures`, or `figures` when try is 1
      "thinking": "…", "text": "…",  // these, finish, figures and check are the present or last try's
      "finish": null,                // of done: "stop" | "length"
@@ -122,9 +124,32 @@ What is taken as the file: the longest closed ``` block that begins like HTML (k
 How an answer ends: `done` with `check.sound` null = not fully checked (`gaps` says why), at the first try or after a retry; it is not mended and not failed. `done` with try 1 = sound at once; `done` with try 3 = sound after 2 retries; `failed` why "faulty" = still faulty after try - 1 retries, its last try is shown as it is, `error` is the sentence.
 A fault of the check itself never counts against the answer: then `browser` is false and the look at the text decides.
 
+### Mending by a patch
+
+A retry is asked for changes only and the server puts them into the file of the try before: `by` "patch". It is asked for the whole file, `by` "file", when a patch makes no sense: that file was not found, cut, never closed or empty.
+
+    "by": "patch",                 // null: the first try | "patch" | "file"
+    "patch": "…",                  // what the alias wrote as changes, word for word; "" when there is none. A text, like `thinking` and `text`
+    "places": 2,                   // how many places the patch changed, once it is in the file; else null
+
+- While a patch is written it grows in `patch` and `text` is "": the picture of the last try stays. When it is in the file, `text` is the **whole** new file (in a ``` block, as an answer gives it) and the state goes to `checking`. `text` never holds a patch: draw, share, export and read `text`.
+- **A patch that cannot be used** (its words stand nowhere in the file or more than once, no block, no change, cut at the limit): within the same try the alias is asked again, now for the whole file. `by` turns to "file", `patch` keeps what it wrote, `places` stays null, `text` grows as in a first try. `figures` then counts both, and `thinking` holds both, one after the other. It is no retry of its own.
+- An alias that gives the whole file at once in place of changes: `by` "file", `patch` "". Its words came as `patch` until then, so an `answer` event with `cleared: true` and the same `try` comes, and after it everything once more as `text`.
+- Asked anew ("restart", "dropped", "skipped"), such a try begins again with the patch. Stopped while a patch is written, `text` is ""; the file of the try before is in the last row of `earlier`.
+- The rows of `earlier` have `by`, `patch` and `places` too.
+
+The form of a patch, any number of these:
+
+    <<<<<<< SEARCH
+    words of the file, copied exactly, enough to stand there once
+    =======
+    what takes their place
+    >>>>>>> REPLACE
+
 ### ROW
 
-    {"id", "title", "kind", "state", "why", "place", "at", "started", "ended", "by", "when_busy", "base", "repeats", "retries", "files": 1,     // how many
+    {"id", "title", "kind", "state", "why", "place", "at", "started", "ended", "by", "when_busy", "base", "repeats", "retries", "temperature": null,      // null: each alias kept its own
+     "files": 1,                   // how many
      "prompt": "the first 300 characters",
      "columns": [{"model", "effort", "display", "avatar"}],
      "counts": {"all": 6, "waiting": 1, "reading": 0, "writing": 2, "checking": 0, "paused": 0, "done": 3, "stopped": 0, "failed": 0},
@@ -142,18 +167,18 @@ A fault of the check itself never counts against the answer: then `browser` is f
 
     event: snapshot     data: {"seq": 57, "comparison": {…whole, with texts…}}
     event: comparison   data: {"seq": 60, "comparison": {…as whole, without "answers"…}}       state, why, place, title, when_busy, ended
-    event: answer       data: {"seq": 61, "answer": {…as above WITHOUT "thinking" and "text"…}, "cleared": false}
-    event: text         data: {"seq": 62, "n": 0, "thinking": "more", "text": "more"}            to be added at the end; either may be ""
+    event: answer       data: {"seq": 61, "answer": {…as above WITHOUT "thinking", "text" and "patch"…}, "cleared": false}
+    event: text         data: {"seq": 62, "n": 0, "thinking": "more", "text": "more", "patch": "more"}   to be added at the end; each may be ""
     event: gone         data: {"seq": 63}                                                        it was deleted; the stream ends
 
-- `cleared: true`: a new text begins. Is `try` one more than before, put the thinking and text you have into the last row of `earlier` (the event carries `earlier` without its texts); else (asked anew, or "again") they are void. Keep the old picture until the new one has something to show.
+- `cleared: true`: a new text begins. Is `try` one more than before, put the thinking, text and patch you have into the last row of `earlier` (the event carries `earlier` without its texts); else (asked anew, or "again") they are void. Keep the old picture until the new one has something to show.
 - All text of an answer is sent before the `answer` event that says done, stopped or failed.
 - The stream stays open after the end (an "again" may follow); `: keep-alive` lines come every 10 s. Close it when the page is left.
 - 404 before the stream when there is no such comparison.
 - The queue has no stream: read `GET /v1/comparisons/queue` or `?ids=` every few seconds; they carry no texts.
 
 ### What the server does
-- **Mending** (html, svg): a try is written, then checked; a faulty one goes back to the same alias with the first prompt, its last answer and the errors, until it is sound or `retries` are used up. Same settings, seed + 1000 for each retry. A retry goes before answers that have not begun. A stop, a pause, a give-way or an engine error is no try; asked anew, the answer keeps its earlier tries.
+- **Mending** (html, svg): a try is written, then checked; a faulty one goes back to the same alias with the first prompt, its last answer and the errors, for a patch or the whole file, until it is sound or `retries` are used up. Same settings, seed + 1000 for each retry. A retry goes before answers that have not begun. A stop, a pause, a give-way or an engine error is no try; asked anew, the answer keeps its earlier tries.
 - **One comparison at a time, in the order of the queue.** One whose answers failed is `done` with `error` in its row; the next one starts. The queue survives a restart and needs no page.
 - **share**: answers run beside requests. When a request would have to wait for a slot, the newest answer gives its slot up (`paused`, why `request`), keeps its text and goes on after its last token when a slot is free. Nothing is lost or doubled, and with a seed the draws count on. The engine reads the text again for that, which rounds a little differently from writing it, so what follows may be worded otherwise than in an undisturbed run, also with a seed. An answer that only stood still in its slot (**pause**) goes on exactly.
 - **pause**: all answers stand still while a request runs and one second after it.

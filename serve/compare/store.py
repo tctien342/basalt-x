@@ -12,6 +12,7 @@ from pathlib import Path
 from serve.compare.spec import folded
 
 ANSWER_TEXTS = ("thinking", "text")
+BEFORE = {"by": None, "patch": "", "places": None}       # of rows written before there were patches
 
 
 class Store:
@@ -82,8 +83,8 @@ class Store:
             raise KeyError("there is no such comparison")
         tries: dict[int, list] = {}
         for n, doc, thinking, text in self._rows("SELECT n, doc, thinking, text FROM tries WHERE id = ? ORDER BY n, try", (ident,)):
-            tries.setdefault(n, []).append({**json.loads(doc), "thinking": thinking, "text": text})
-        return json.loads(rows[0][0]), [{**json.loads(doc), "thinking": thinking, "text": text, "earlier": tries.get(n, [])}
+            tries.setdefault(n, []).append({**BEFORE, **json.loads(doc), "thinking": thinking, "text": text})
+        return json.loads(rows[0][0]), [{**BEFORE, **json.loads(doc), "thinking": thinking, "text": text, "earlier": tries.get(n, [])}
                                         for n, doc, thinking, text in self._rows("SELECT n, doc, thinking, text FROM answers WHERE id = ? ORDER BY n", (ident,))]
 
     def heads(self, ids: list[str] | None = None, before: int | None = None, find: str = "", limit: int = 30) -> list[tuple[int, dict, list[dict]]]:
