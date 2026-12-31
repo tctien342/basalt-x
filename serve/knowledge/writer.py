@@ -246,7 +246,7 @@ class Writer:
     def _ask(self, role: str, think: bool | None = None):
         """`ask` of corpus.py for a role: of the alias or the helper that the owner chose for it when the writing began. `think`: whether the helper does, None: as it is set up."""
         who, job = self.doing["models"][role], self.jobs[role]
-        return (lambda *a: self._outside(role, who, *a, think=think)) if isinstance(who, Endpoint) else lambda *a: (job.ran(who), self._call(*a, alias=who))[1]
+        return (lambda *a: self._outside(role, who, *a, think=think)) if isinstance(who, Endpoint) else lambda *a: (job.ran(who), self._call(*a, alias=who, job=job))[1]
 
     def _outside(self, role: str, e, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, think: bool | None = None) -> str:
         """One answer of the helper. It costs the engine nothing, so it goes on beside the owner's requests. When the helper is away it is asked
@@ -292,11 +292,11 @@ class Writer:
                     doing["outside"].discard(cancel)
             doing["stop"].wait(AWAY_S)
 
-    def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, alias: str | None = None) -> str:
+    def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, alias: str | None = None, job=None) -> str:
         """One answer of the engine here, from any thread, AT_ONCE at a time: a request of the owner holds it; asked again when it was dropped."""
-        return self._engine(alias or self.train.writer_alias(), prompt, schema, temperature, max_tokens)
+        return self._engine(alias or self.train.writer_alias(), prompt, schema, temperature, max_tokens, job.through(self.train.call) if job else self.train.call)
 
-    def _engine(self, alias: str, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
+    def _engine(self, alias: str, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, call) -> str:
         doing, runner = self.doing, self.train.runner
         while True:
             cancel = threading.Event()
@@ -315,7 +315,7 @@ class Writer:
                     if doing["stop"].is_set():
                         raise Stopped("stopped")
                     if not why:
-                        got = self.train.call(alias, messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
+                        got = call(alias, messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
                         return got.get("content") or ""
                 except Cancelled:
                     why = "a request is running"

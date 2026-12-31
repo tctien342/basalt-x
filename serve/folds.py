@@ -89,10 +89,10 @@ def _read(message: dict, calls) -> list:
 
 
 class Folds:
-    """`busy()`: why the engine is not free although no request runs (serve.dream.busy_of), None when it is."""
+    """`busy()`: why the engine is not free although no request runs (serve.dream.busy_of), None when it is. `job`: who writes the notes (serve/helper.py), nobody: the alias of the conversation."""
 
-    def __init__(self, svc, path: str, busy=lambda: None):
-        tools = svc.system_tools
+    def __init__(self, svc, path: str, busy=lambda: None, job=None):
+        tools, self.job = svc.system_tools, job
         self.busy, self.sizes = busy, OrderedDict()
         self.past = infinity.Infinity(infinity.Store(path), lambda text: len(svc.tok.encode(text, parse_special=False)), lambda text: tools.hide(text), lambda m: _read(m, tools.calls),
                                       lambda text: print(f"[server] infinity: {text}", flush=True))
@@ -137,27 +137,38 @@ class Folds:
                 raise TimeoutError(f"no notes in {CALL_S:.0f} s")
         call = Call(asked.svc.background, cancel, WHAT)             # in nobody's books: the request that waits for it is the owner's
         try:
-            return self.past.settle(messages, base, fixed, lambda req: self._ask(asked, req, call, tick), offered)
+            who = self._writer(asked)
+            return self.past.settle(messages, base, fixed, lambda req: self._ask(asked, req, call, tick, who), offered, alone=who is not None)
         except ClientGone:
             raise
         except Exception as exc:                                    # noqa: BLE001 - the reply goes on without the model's notes
             print(f"[server] infinity: {type(exc).__name__}: {str(exc)[:160]}; the notes come from the log", flush=True)
             return self.past.settle(messages, base, fixed, tools=offered)
 
-    def _ask(self, asked: Asked, req: dict, call: Call, tick) -> str:
+    def _writer(self, asked: Asked) -> str | None:
+        """The alias that was chosen for the notes, while it is served and has room for what the conversation's has; None: that one, which has the conversation in its cache."""
+        svc, who = asked.svc, self.job.choice() if self.job else None
+        if not who or who == asked.alias:
+            return None
+        v, own = (svc.variants().get(name) for name in (who, asked.alias))
+        return who if v is not None and v.refused is None and own is not None and svc.alias_context(v) >= svc.alias_context(own) else None
+
+    def _ask(self, asked: Asked, req: dict, call: Call, tick, who: str | None = None) -> str:
         """The model's answer to a question of serve/infinity/summary.py."""
+        if self.job:
+            self.job.ran(who or asked.alias)
         form = {"type": "json_schema", "json_schema": {"name": "notes", "strict": True, "schema": req["schema"]}}
         sampling = {"temperature": TEMPERATURE, "presence_penalty": 0.0, "frequency_penalty": 0.0, **({GRAMMAR_KEY: spec} if (spec := asked.svc.grammar_for(None, None, None, form)) else {})}
-        return self._run(asked, lambda: asked.question(req["messages"], req["max_tokens"]), req["max_tokens"], sampling, call, tick, keep=False)
+        return self._run(asked, lambda: asked.question(req["messages"], req["max_tokens"]), req["max_tokens"], sampling, call, tick, keep=False, who=who)
 
     @staticmethod
-    def _run(asked: Asked, make, max_new: int, sampling: dict, call: Call, tick, keep: bool) -> str:
-        """One run of the engine with the settings of the conversation's alias, on this thread; `tick` is called all the while and may raise."""
+    def _run(asked: Asked, make, max_new: int, sampling: dict, call: Call, tick, keep: bool, who: str | None = None) -> str:
+        """One run of the engine with the settings of the conversation's alias, or of `who`, on this thread; `tick` is called all the while and may raise."""
         svc, ctx = asked.svc, asked.svc.request_ctx
         was, text, done = dict(ctx.__dict__), [], None
         try:
             ctx.__dict__.clear()
-            ctx.path, ctx.model, ctx.session, ctx.arrived, ctx.background, ctx.keep, ctx.template_now = None, asked.alias, None, time.time(), call, keep, asked.template
+            ctx.path, ctx.model, ctx.session, ctx.arrived, ctx.background, ctx.keep, ctx.template_now = None, who or asked.alias, None, time.time(), call, keep, None if who else asked.template
             prompt, thinking = make()
             with contextlib.closing(svc.run(prompt, thinking, [], svc.limited(prompt, max_new), sampling, call.cancel)) as steps:
                 for kind, x in steps:
@@ -217,8 +228,9 @@ class Folds:
         work, began = job.work, time.monotonic()
         try:
             while work.state in machine.WORKING:
+                who = self._writer(job.asked)
                 try:
-                    work.step(lambda req: self._beside(job, lambda call, tick: self._ask(job.asked, req, call, tick)), lambda messages: self._warm(job, messages))
+                    work.step(lambda req: self._beside(job, lambda call, tick: self._ask(job.asked, req, call, tick, who)), lambda messages: self._warm(job, messages), who is not None)
                 except TimeoutError:                                # an answer that was no use, and the log has it
                     pass
             info = work.info

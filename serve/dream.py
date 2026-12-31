@@ -585,11 +585,11 @@ class Dream:
 
 
 def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int = MAX_TOKENS,
-             effort: str = EFFORT, temperature: float = TEMPERATURE, hub=None, what: str = "Notes: nightly dream"):
+             effort: str = EFFORT, temperature: float = TEMPERATURE, hub=None, what: str = "Notes: nightly dream", own=lambda alias, says: says):
     """The dream's `ask` (and the curator's, with its own `effort` and `temperature`): one chat completion with the answer constrained to `schema`, sent to
     this bridge's own port; it returns {"content", "usage"} (the reply's usage; a fake ask may return just the str). Setting `cancel` shuts the socket, which the handler's disconnect watcher turns into a
     cancelled generation; the call then raises. `model`: an alias, or a function that names one at each call. `hub` (serve/background.py): nobody waits for the
-    answer, so it gives way to the owner's requests, and may set `cancel` itself."""
+    answer, so it gives way to the owner's requests, and may set `cancel` itself. `own`: helper.Job.own, what is said to an alias that was chosen."""
     def turn(messages, schema, cancel):
         with hub.turn(cancel, what) as call:
             if cancel.is_set():
@@ -597,8 +597,10 @@ def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int
             return ask(messages, schema, cancel, call.id)
 
     def ask(messages, schema, cancel, ident=None):
-        body = json.dumps({"model": model() if callable(model) else model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
-                           "reasoning_effort": effort,
+        alias = model() if callable(model) else model
+        says = own(alias, {"effort": effort, "temperature": temperature, "max_tokens": max_tokens})
+        says = {"reasoning_effort" if k == "effort" else k: v for k, v in says.items() if v is not None}
+        body = json.dumps({"model": alias, "messages": messages, **says,
                            "response_format": {"type": "json_schema", "json_schema": {"name": "dream_ops", "strict": True, "schema": schema}}})
         headers = {"Content-Type": "application/json", HEADER: ident or ONCE, **({"Authorization": f"Bearer {key()}"} if key() else {})}
         conn, done = http.client.HTTPConnection(host, port, timeout=1800 + (HELD_S if ident else 0)), threading.Event()

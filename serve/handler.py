@@ -1227,7 +1227,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _decisions(self, path, req, served):
             """POST /v1/systemone and /v1beta/decisions (serve/api/systemone.py): each question is one engine request that
             reads the label tokens' log probabilities, nothing is generated. `model` names a decision arm or any alias;
-            without it the alias chosen on the Engine page decides, else (and with `decider`: "built-in") the config's default arm. Of an alias a decision takes
+            without it the alias chosen on the Engine page decides, else the config's default arm; with `decider` that one, or the alias chosen for the job it names. Of an alias a decision takes
             the adapters with their weights, the knowledge packs and the list of experts; its instructions, notes, skills, tools
             and thinking would change the prompt, and its sampling and quality mode are for replies.
             `served`: the services that have a `decisions` block. A client that leaves cancels the engine requests."""
@@ -1236,8 +1236,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if parsed.model is None and len(served) > 1:
                 raise ValueError("model: required, several models serve decisions")
             name = parsed.model
-            if name is None and not parsed.built_in:
-                name, why = served[0].decision_choice()
+            if name is None and parsed.decider != systemone.BUILT_IN:
+                name, why = served[0].decision_choice(parsed.decider)
                 served[0].decisions.fell_back(name, why)
                 if why:
                     name = None
@@ -1252,6 +1252,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if svc is None:
                 raise error
             self.svc = svc
+            if (job := svc.helper.jobs.get(parsed.decider)) is not None:
+                job.ran(name or systemone.BUILT_IN)
             variant = svc.variants().get(arm.alias)
             if variant is None or variant.refused is not None:
                 why = "this server does not serve it" if variant is None else variant.refused

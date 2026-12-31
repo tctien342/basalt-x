@@ -1364,7 +1364,7 @@ class Endpoints(Writing):
         self.assertIn("HTTP 503", next(j for j in self.helper.shown()["jobs"] if j["key"] == "knowledge-reader")["trouble"]["why"])
 
     def test_another_alias_writes(self):
-        self.helper.services = [mock.Mock(variants=lambda: {"other": mock.Mock(refused=None)})]
+        self.helper.services = [mock.Mock(variants=lambda: {"other": mock.Mock(refused=None)}, decision_aliases=lambda: {})]
         self.helper.save({"jobs": {"knowledge-writer": "other"}})
         seen, answer = [], self.answer
         self.center.call = lambda alias, *a, **k: seen.append(alias) or answer(alias, *a, **k)

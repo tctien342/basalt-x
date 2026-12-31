@@ -40,13 +40,13 @@ CARRIES = {"carries": {"type": "noul", "instructions": "The address itself carri
 CARRIES_MAX = 0.15       # ordinary addresses gave 0.10 at most, those with something private 0.20 at least (14 tried)
 
 
-def http_answers(host: str, port: int, key=lambda: None, seconds: float = 30.0):
-    """`answers(state, questions, **more)` -> {id: answer} by this server's own /v1/systemone, always its built-in arm: what asks it was
-    measured with that one. RuntimeError or OSError when it gives none."""
+def http_answers(host: str, port: int, key=lambda: None, seconds: float = 30.0, decider: str = BUILT_IN):
+    """`answers(state, questions, **more)` -> {id: answer} by this server's own /v1/systemone. `decider`: the job (serve/helper.py) whose alias decides, the built-in arm until one is
+    chosen; the limits of what asks were measured with that."""
     def answers(state: str, questions: dict, **more) -> dict[str, dict]:
         conn = http.client.HTTPConnection(host, port, timeout=seconds)
         try:
-            conn.request("POST", "/v1/systemone", json.dumps({"state": state, "questions": questions, "decider": BUILT_IN, **more}),
+            conn.request("POST", "/v1/systemone", json.dumps({"state": state, "questions": questions, "decider": decider, **more}),
                          {"Content-Type": "application/json", HEADER: INSIDE, **({"Authorization": f"Bearer {key()}"} if key() else {})})
             reply = conn.getresponse()
             data = reply.read()
@@ -62,9 +62,9 @@ def http_answers(host: str, port: int, key=lambda: None, seconds: float = 30.0):
     return answers
 
 
-def http_decide(host: str, port: int, key=lambda: None, seconds: float = 30.0):
+def http_decide(host: str, port: int, key=lambda: None, seconds: float = 30.0, decider: str = BUILT_IN):
     """`decide(state, questions)` -> {id: probability} for yes-or-no questions (http_answers)."""
-    answers = http_answers(host, port, key, seconds)
+    answers = http_answers(host, port, key, seconds, decider)
 
     def decide(state: str, questions: dict) -> dict[str, float]:
         got = answers(state, questions)

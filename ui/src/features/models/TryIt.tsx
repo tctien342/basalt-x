@@ -3,6 +3,7 @@ import { IconPlayerStopFilled, IconSend2 } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { Button } from "@/components/ui/button"
 import { Input, Switch, Textarea } from "@/components/ui/fields"
 import { ErrorNote, Panel } from "@/components/ui/panel"
@@ -51,7 +52,7 @@ export function TryIt({ name, base, note, disabled }: { name: string; base: stri
     try {
       const got = (await api.lora.testPrompts({ name, n: 5 })) as { prompts?: string[] }
       setPrompts(got.prompts ?? [])
-      if (!got.prompts?.length) setError("The base model returned no prompts. Try again.")
+      if (!got.prompts?.length) setError("No prompts came back. Try again.")
     } catch (e) {
       setError(errorText(e))
     } finally {
@@ -92,7 +93,8 @@ export function TryIt({ name, base, note, disabled }: { name: string; base: stri
             </div>
           </form>
           <div className="flex flex-col gap-1.5">
-            <Button variant="ghost" size="sm" className="self-start" disabled={asking} onClick={() => void generate()}>{asking ? "Asking the base model…" : prompts.length ? "New test prompts" : "Suggest test prompts"}</Button>
+            <Button variant="ghost" size="sm" className="self-start" disabled={asking} onClick={() => void generate()}>{asking ? "Asking…" : prompts.length ? "New test prompts" : "Suggest test prompts"}</Button>
+            <WhoDoes jobs={["lora-tests"]} />
             {prompts.length ? (
               <ul className="stagger divide-y divide-line">
                 {prompts.map((p, i) => <li key={i}><button type="button" disabled={busy} onClick={() => run(p)} className="w-full rounded-sm px-2 py-1.5 text-left text-sm text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-45">{p}</button></li>)}

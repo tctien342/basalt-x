@@ -12,6 +12,7 @@ from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
 from serve.caches import Caches
 from serve.engine.lora import LOOPED
+from serve.api.systemone import DECIDERS
 from serve.engine_settings import DECISION_KEY, LOOP_FROM, EngineSettings, loop_level, loop_seats
 from serve.helper import Helper
 from serve.system_tools import Tools
@@ -422,10 +423,12 @@ class ServiceCore:
         reply is computed."""
         return {name: v for name, v in self.variants().items() if not v.loop and v.rope == context_size.profile(self._context_of(v))}
 
-    def decision_choice(self) -> tuple[str | None, str | None]:
+    def decision_choice(self, job: str | None = None) -> tuple[str | None, str | None]:
         """(the arm or alias chosen on the Engine page for decisions that name none, why it cannot decide now); (None, None): the
-        config's default arm."""
-        name = self.engine_settings.stored.get(DECISION_KEY)
+        config's default arm. `job`: of serve/helper.py, whose own choice goes first; for one of DECIDERS there is no other."""
+        name = self.helper.choice(job) if job else None
+        if name is None and job not in DECIDERS:
+            name = self.engine_settings.stored.get(DECISION_KEY)
         if name is None or self.decisions is None:
             return None, None
         aliases = self.decision_aliases()

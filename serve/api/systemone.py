@@ -29,6 +29,7 @@ from serve.engine.flags import QUALITY_MODES
 BACKEND = "qwen4-logprob-v1"            # X-Decision-Backend
 PATHS = ("/v1/systemone", "/v1beta/decisions")
 BUILT_IN = "built-in"                   # `decider`: the config's default arm, whatever the Engine page has chosen
+DECIDERS = ("web-check", "agent-check", "knowledge-rank")      # or a job of serve/helper.py: the alias chosen for it, else the built-in arm
 MAX_QUESTIONS = 32
 MAX_OPTIONS = 255
 MAX_CRITERIA = 256                      # over the whole request (a noul question counts 2)
@@ -271,7 +272,7 @@ class Request:
     model: str | None
     beta: bool                          # /v1beta/decisions: the reference's answer fields
     mode: str | None = None             # `quality_mode`; None: the engine's setting decision-mode
-    built_in: bool = False              # `decider`: the default arm, not the one chosen on the Engine page
+    decider: str | None = None          # BUILT_IN or one of DECIDERS: not the alias chosen for all other decisions
 
 
 def _text(value) -> str:
@@ -410,13 +411,13 @@ def parse_mode(body: dict) -> str | None:
     return mode
 
 
-def parse_built_in(body: dict) -> bool:
-    """`decider`: "built-in", for a caller whose limits were measured with the default arm. A field of its own: a server that does not
+def parse_decider(body: dict) -> str | None:
+    """`decider`: "built-in" or a job, for a caller whose limits were measured with the default arm. A field of its own: a server that does not
     know it ignores it, and would refuse an unknown `model`."""
     who = body.get("decider")
-    if who is not None and (who != BUILT_IN or body.get("model") is not None):
-        raise ValueError(f'decider: "{BUILT_IN}", without a model')
-    return who is not None
+    if who is not None and (who not in (BUILT_IN, *DECIDERS) or body.get("model") is not None):
+        raise ValueError(f"decider: one of {', '.join((BUILT_IN, *DECIDERS))}, without a model")
+    return who
 
 
 def parse_systemone(body: dict) -> Request:
@@ -431,7 +432,7 @@ def parse_systemone(body: dict) -> Request:
             files += body[key]
     if body.get("videos"):
         raise ValueError('"videos" is not supported; send a video as a chat part in "state"')
-    return Request(state_parts(body["state"], files), parse_questions(body), body.get("model"), False, parse_mode(body), parse_built_in(body))
+    return Request(state_parts(body["state"], files), parse_questions(body), body.get("model"), False, parse_mode(body), parse_decider(body))
 
 
 def parse_decisions_request(body: dict) -> Request:
@@ -457,7 +458,7 @@ def parse_decisions_request(body: dict) -> Request:
             raise ValueError(f"input[{i}]: \"type\" must be text or image")
     if sum(1 for p in parts if p["type"] != "text") > MAX_MEDIA:
         raise ValueError(f"at most {MAX_MEDIA} media parts are supported")
-    return Request(parts, parse_questions(body), body.get("model"), True, parse_mode(body), parse_built_in(body))
+    return Request(parts, parse_questions(body), body.get("model"), True, parse_mode(body), parse_decider(body))
 
 
 # ---- prompts and label tokens ----

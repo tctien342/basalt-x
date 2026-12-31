@@ -66,13 +66,11 @@ class Caller:
     def __init__(self, runner, host: str, port: int, key=lambda: None):
         self.runner, self.host, self.port, self.key = runner, host, port, key
 
-    def __call__(self, model: str, messages: list[dict], cancel: threading.Event, *, max_tokens: int = ANSWER_TOKENS,
-                 effort: str = "none", temperature: float | None = 0.0, schema: dict | None = None, tools: list | None = None,
+    def __call__(self, model: str, messages: list[dict], cancel: threading.Event, *, max_tokens: int | None = ANSWER_TOKENS,
+                 effort: str | None = "none", temperature: float | None = 0.0, schema: dict | None = None, tools: list | None = None,
                  extra: dict | None = None, places=None) -> dict:
-        """`temperature` None: the alias's own sampling. `extra`: more fields of the request. `places`: see `Background.call`."""
-        body = {"model": model, "messages": messages, "max_tokens": max_tokens, "reasoning_effort": effort, **(extra or {})}
-        if temperature is not None:
-            body["temperature"] = temperature
+        """`temperature`, `effort` or `max_tokens` None: the alias's own. `extra`: more fields of the request. `places`: see `Background.call`."""
+        body = {"model": model, "messages": messages, **{k: v for k, v in (("max_tokens", max_tokens), ("reasoning_effort", effort), ("temperature", temperature)) if v is not None}, **(extra or {})}
         if schema is not None:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}
         if tools:
@@ -273,9 +271,9 @@ def recommend(judge: dict | None, regression: list[dict], what: tuple = ADAPTER,
     return f"Not proven: better on {judge['win']}, worse on {judge['loss']} of {judge['n']} prompts, which can be chance. " + (f"{no.removesuffix(' it')} it as it is." if judge["loss"] > judge["win"] else "More data, or more test prompts, may tell.")
 
 
-def run(call, cancel, partial, *, about: str, prompts: list[dict], base: str, adapter: str, judge: str, what: tuple = ADAPTER) -> dict:
+def run(call, cancel, partial, *, about: str, prompts: list[dict], base: str, adapter: str, judge: str, judging=None, what: tuple = ADAPTER) -> dict:
     """{"judge", "regression", "samples", "recommendation"}, for an expert list (`what`) also "faults". Every answer and verdict is kept in the file `partial` as
-    it comes, so a run dropped by a request of the owner goes on where it was."""
+    it comes, so a run dropped by a request of the owner goes on where it was. `judging`: asks `judge`, None: as `call`."""
     done = read_json(partial, {}) or {}
 
     def keep(key: str, make):
@@ -305,7 +303,7 @@ def run(call, cancel, partial, *, about: str, prompts: list[dict], base: str, ad
         key = f"p.{i}.{len(prompt)}"
         asked.append((prompt, keep(f"{key}.base", lambda: answer(base, prompt)), keep(f"{key}.adapter", lambda: answer(adapter, prompt))))
         a, b = (said["content"] for said in asked[-1][1:])
-        verdict = keep(f"{key}.verdict", lambda: judge_pair(call, judge, cancel, about, prompt, item.get("rubric", ""), a, b))
+        verdict = keep(f"{key}.verdict", lambda: judge_pair(judging or call, judge, cancel, about, prompt, item.get("rubric", ""), a, b))
         pairs.append({"prompt": prompt, "base": a, "adapter": b, "verdict": {1: "win", -1: "loss", 0: "tie"}[verdict]})
     count = {k: sum(1 for p in pairs if p["verdict"] == k) for k in ("win", "tie", "loss")}
     judged = {**count, "n": len(pairs), "ci": interval(count["win"], count["tie"], len(pairs))} if pairs else None

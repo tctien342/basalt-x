@@ -3,6 +3,7 @@ import { useState } from "react"
 import { IconChevronRight, IconPlus, IconTrash } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, Textarea } from "@/components/ui/fields"
@@ -46,6 +47,7 @@ export function TestStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             After training, the model without and with the adapter answers each of these, and the model judges the pairs without knowing which is which.
             A fixed set of general, code and tool-call checks runs beside them.
           </p>
+          <WhoDoes jobs={["train-prompts", "train-judge"]} />
           {writing ? <p role="status" className="text-sm text-fg-2">{job.why || "The model is writing. It gives way to your requests; you can leave this page."}</p> : null}
           {list.length ? (
             <>

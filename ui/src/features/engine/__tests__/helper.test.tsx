@@ -4,6 +4,7 @@ import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { kept } from "@/lib/find"
 import { runTool } from "@/features/chat/tools"
 import { fieldsOf, specOf, wrongNumbers, type Endpoint, type HelperState } from "../helper"
 import { HelperPanel, WhoDoes } from "../helper-panel"
@@ -20,7 +21,7 @@ let writes: { path: string; body: any }[] = [], now: HelperState | null = null, 
 const realFetch = globalThis.fetch
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } })
 beforeEach(() => {
-  writes = []; answers = {}; now = state()
+  writes = []; answers = {}; now = state(); kept.clear()
   globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
     if (init.method !== "POST") return now && path === "/v1/helper" ? json(now) : json({ error: { message: "not found" } }, 404)
     writes.push({ path, body: JSON.parse(String(init.body)) })
@@ -96,6 +97,33 @@ describe("who does which job", () => {
     await pickOption(pick, "qwen")
     expect(writes[0].body).toEqual({ jobs: { "notes-curator": "qwen" } })
   })
+  const job = (label: string, over: object = {}) => ({ key: label.toLowerCase().replace(/\W+/g, "-"), label, does: `Does ${label}.`, choice: null, default: "qwen", now: "qwen", trouble: null, ...over })
+  it("says who does a job without a name of its own, what holds, and offers only who can", async () => {
+    now = state({ helper: FAR, deciders: ["qwen"] })
+    now.jobs = [job("Chat: Infinity", { default: null, now: null, plain: "the alias of the chat", outside: false, own: ["effort", "temperature", "max_tokens"] }),
+      job("Web pages: check", { default: "built-in", now: "built-in", outside: false, quick: true, own: [] }), job("Training: judge", { outside: false, own: ["temperature"] })]
+    open()
+    const options = async (name: string) => (await optionsOf(await screen.findByLabelText(`Who does ${name}`))).map((o) => o.text)
+    expect(await options("Chat: Infinity")).toEqual(["Default: the alias of the chat", "qwen", "qwen-uncen"])
+    expect(await options("Web pages: check")).toEqual(["Default: built-in", "qwen"])
+    for (const said of [/never thinks and keeps it short/, /adapters and experts, nothing else/, /Always with a low temperature/]) screen.getByText(said)
+    expect(screen.queryByLabelText("Search the jobs")).toBeNull()
+  })
+  it("can be searched when there are many, and a page's link leads to its own", async () => {
+    now = state()
+    now.jobs = ["Notes: curator", "Notes: nightly dream", ...Array.from({ length: 8 }, (_, i) => `Training: part ${i}`)].map((l) => job(l))
+    const page = <><WhoDoes jobs={["notes-curator"]} /><HelperPanel /></>
+    open(page)
+    await screen.findByLabelText("Who does Notes: curator")
+    expect(screen.getAllByRole("region").map((r) => r.getAttribute("aria-label")).filter((n) => ["Notes", "Training"].includes(n!))).toEqual(["Notes", "Training"])
+    await act(async () => { fireEvent.change(screen.getByLabelText("Search the jobs"), { target: { value: "part 3" } }) })
+    expect([screen.queryByLabelText("Who does Notes: curator"), screen.getByText("1 of 10").textContent]).toEqual([null, "1 of 10"])
+    await act(async () => { fireEvent.click(screen.getByRole("link", { name: "Change it on the Engine page" })) })
+    cleanup(); open()
+    await screen.findByLabelText("Who does Notes: curator")
+    expect((screen.getByLabelText("Search the jobs") as HTMLInputElement).value).toBe("Notes")
+    expect(screen.queryByLabelText("Who does Training: part 3")).toBeNull()
+  })
   it("says that the helper is away, why, and that the address is public", async () => {
     now = state({ helper: { ...FAR, public: true }, away: true })
     // not on the minute: the panel's clock moves in steps of 10 s
@@ -103,7 +131,7 @@ describe("who does which job", () => {
     open()
     await screen.findByText("It did not answer. This engine does its jobs until it is back.")
     screen.getByText(/address is public: the notes and documents/)
-    within(screen.getByRole("list", { name: "Who does which job" })).getByText("qwen-uncen did it 2 min ago: it does not answer")
+    within(screen.getByRole("region", { name: "Notes" })).getByText("qwen-uncen did it 2 min ago: it does not answer")
   })
   it("is named on the pages of the jobs, and not by an older server", async () => {
     now = state({ helper: FAR })
@@ -120,5 +148,9 @@ describe("who does which job", () => {
     expect([writes.length, cards]).toEqual([0, ["Let small at 192.168.1.20:8080 do this job: Notes: nightly dream.", "Tidies the notes at night.", "What it works on is sent to 192.168.1.20:8080", "While it is away the default does it"]])
     expect(await ask({ job: "notes-dream", by: "helper" })).toMatchObject({ ok: true })
     expect(writes[0].body).toEqual({ jobs: { "notes-dream": "@helper" } })
+    now.jobs = [job("Web pages: check", { key: "web-check", quick: true, outside: false }), job("Training: judge", { key: "train-judge", outside: false })]
+    expect((await ask({ job: "web-check", by: "qwen" })).error).toContain("chosen by the user")      // it does not pick who checks it
+    expect((await ask({ job: "train-judge", by: "helper" })).error).toContain("cannot do this job")
+    expect(writes.length).toBe(1)
   })
 })

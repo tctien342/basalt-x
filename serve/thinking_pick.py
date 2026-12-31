@@ -174,8 +174,10 @@ class Choice:
         decisions = svc.decisions
         if decisions is None:
             raise RuntimeError("this model has no decisions (its `decisions` in the config)")
-        chosen, gone = svc.decision_choice()
+        chosen, gone = svc.decision_choice("thinking-pick")
         decisions.fell_back(chosen, gone)
+        if (job := svc.helper.jobs.get("thinking-pick")) is not None:
+            job.ran(None if gone else chosen or systemone.BUILT_IN)
         arm = decisions.arm(None if gone else chosen, svc.decision_aliases())
         asked = [*([_level_question(self.levels)] if self.levels else []), *([_question(self.templates)] if self.templates else [])]
         ctx, path = svc.request_ctx, systemone.PATHS[0]

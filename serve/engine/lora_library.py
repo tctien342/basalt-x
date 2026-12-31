@@ -509,14 +509,15 @@ def hf_json(url: str, timeout: float = 15.0):
 
 
 def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
-    """`ask(model, prompt, max_tokens=CANARY_TOKENS)`: one greedy, thinking-off chat completion to this server's own port; its text."""
+    """`ask(model, prompt, max_tokens=CANARY_TOKENS)`: one greedy, thinking-off chat completion to this server's own port; its text. `own`: helper.Job.own."""
     import http.client
 
     from serve.background import HEADER, ONCE
 
-    def ask(model: str, prompt: str, max_tokens: int = CANARY_TOKENS) -> str:
-        body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0,
-                           "max_tokens": int(max_tokens), "reasoning_effort": "none",
+    def ask(model: str, prompt: str, max_tokens: int = CANARY_TOKENS, own=lambda alias, says: says) -> str:
+        says = own(model, {"temperature": 0, "max_tokens": int(max_tokens), "effort": "none"})
+        body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}],
+                           **{"reasoning_effort" if k == "effort" else k: v for k, v in says.items() if v is not None},
                            "tool_choice": "none"})        # without the owner's preferences (Service.takes_notes)
         headers = {"Content-Type": "application/json", "x-session-id": "basalt-canary", HEADER: ONCE,      # not the owner's traffic
                    **({"Authorization": f"Bearer {key()}"} if key() else {})}
@@ -562,6 +563,7 @@ class LoraLibrary(Edits, Trained):
         self.skills = skills
         self._replan, self._plan, self._kv = replan, plan or (lambda: None), kv or (lambda: {})
         self._ask, self._geometry, self.cache = ask, geometry, cache
+        self.tests_by = None                # the job (serve/helper.py) that suggests test prompts; None: the base alias does
         self._fetch, self._audit, self._gguf, self._pack, self._http, self._convert, self._clock = fetch, audit, gguf, pack, http, convert, clock
         self._quality = quality
         self._experts: dict[str, bool] = {}       # engine file -> it has routed-expert modules
@@ -1249,7 +1251,7 @@ class LoraLibrary(Edits, Trained):
             return {"name": name, "deleted": True}
 
     def test_prompts(self, spec: dict, n: int = 5) -> dict:
-        """Ask the base alias (greedy, thinking off) for n short test prompts for an alias, from its and its adapters' text."""
+        """Ask the base alias (greedy, thinking off), or the one chosen for it, for n short test prompts for an alias, from its and its adapters' text."""
         if not isinstance(spec, dict):
             raise Refused("send a JSON object")
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 20:
@@ -1291,15 +1293,16 @@ class LoraLibrary(Edits, Trained):
             raise Refused("the registry has no base alias to ask")
         if self._ask is None:
             raise RuntimeError("no ask: the library has no way to ask the model")
+        job = self.tests_by
         try:
-            text = self._ask(base, prompt, max_tokens=max(256, 96 * n))
+            text = self._ask(job.turn(), prompt, max_tokens=max(256, 96 * n), own=job.own) if job else self._ask(base, prompt, max_tokens=max(256, 96 * n))
         except TypeError as e:
             if "max_tokens" not in str(e):
                 raise
             text = self._ask(base, prompt)
         prompts = parse_prompts(text, n)
         if not prompts:
-            raise RuntimeError("the base model returned no test prompts")
+            raise RuntimeError("the model returned no test prompts")
         return {"alias": name, "base": base, "prompts": prompts}
 
     # -- one operation at a time --

@@ -1,9 +1,11 @@
 """The helper's HTTP API (serve/helper.py), guarded like /v1/train. `get` and `post` take the shown Service and return (status, JSON).
 
-    GET  /v1/helper         {helper, advisor, away, jobs: [{key, label, does, outside, choice, default, now, trouble}], aliases}
+    GET  /v1/helper         {helper, advisor, away, jobs: [{key, label, does, outside, own, quick, plain, choice, default, now, trouble}], aliases, deciders}
                             helper, advisor: null or {url, model, calls, key, thinking, temperature, top_p, top_k, max_tokens, seconds, public, away},
                             `key` only as true or false; choice: null (as before), "@helper", "@advisor" (train-advisor only) or an alias; now: who does it at present;
-                            outside: false: only an alias of this server can;
+                            outside: false: only an alias of this server can; own: what the job says itself also to an alias that was chosen, of effort, temperature and
+                            max_tokens (all else, and all of the rest, is the alias's); quick: one token is read, only aliases of `deciders` can;
+                            plain: who does it when `now` is null, "": nobody;
                             trouble: null or {at, why}, why the helper did not do the job's last call
     POST /v1/helper         {helper?, advisor?: null or the fields above but `public` and `away`, jobs?: {key: choice}} -> the same; at once and kept
     POST /v1/helper/look    {url, key?} -> {url, models: [{id, owner, refused}], slots, calls, public, switch}

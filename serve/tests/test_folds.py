@@ -20,6 +20,7 @@ from serve.engine import lora
 from serve.engine.process import ProcessEngine
 from serve.engine.mock import MockEngine
 from serve.handler import serve
+from serve.helper import Helper
 from serve.infinity import NOTE, TOOLS, Infinity, Lost, Store
 from serve.infinity.core import LEASE
 from serve.models.qwen import Qwen
@@ -284,6 +285,36 @@ class Ahead(Base):
         self.assertIn("read_file", head)
 
 
+class Chosen(Base):
+    def test_who_writes_the_notes(self):
+        job = self.svc.helper.job("chat-folds", lambda: None)
+        variants = {n: SimpleNamespace(refused=why, room=room) for n, why, room in (("chat", None, 200), ("wide", None, 200), ("small", None, 100), ("broken", "no file", 200))}
+        svc = SimpleNamespace(variants=lambda: variants, alias_context=lambda v: v.room)
+        self.folds.job, asked = job, SimpleNamespace(svc=svc, alias="chat")
+        for who, does in ((None, None), ("wide", "wide"), ("small", None), ("broken", None), ("gone", None), ("chat", None)):
+            job.helper.saved = {"jobs": {"chat-folds": who}}
+            self.assertEqual(self.folds._writer(asked), does, who)
+
+    def test_another_alias_reads_only_its_part_and_the_chat_stays_in_its_cache(self):
+        self.folds.job = job = self.svc.helper.job("chat-folds", lambda: None)
+        self.addCleanup(setattr, self.folds, "job", None)
+        job.helper.saved = {"jobs": {"chat-folds": "thinks"}}
+        messages = [LEAD, *talk(150_000)[:-1]]
+        self.assertEqual(self.ask(messages, console=True)[0], 200)
+        self.wait(lambda: self.states() == ["ready"])
+        chat, asked = self.asked()[0], [p for p, _ in self.runs() if ASKED in p]
+        for p in asked:
+            self.assertNotIn("You are the application.", p)                 # not the conversation: its instructions stay with its alias
+            self.assertFalse(p.startswith(chat[:chat.rindex("<|im_start|>assistant")][:2000]))
+        self.assertIn("question 0:", "".join(asked))                        # the messages stand in the question itself
+        warm = self.wait(lambda: [p for p, n in self.runs() if n == 1])[-1]
+        self.assertIn("You are the application.", warm)                     # read ahead for the chat's own alias
+        self.ask([*messages, A("ok, done."), U("and now?")])
+        self.assertTrue(self.asked()[-1].startswith(warm[:warm.rindex("<|im_start|>assistant")]))
+        self.assertIn("leak found", self.asked()[-1])
+        self.assertEqual(job.helper.last["chat-folds"]["by"], "thinks")
+
+
 class Waits(Base):
     def test_a_request_that_does_not_fit_waits_for_its_fold(self):
         messages = [LEAD, *talk(320_000)[:-1]]
@@ -532,7 +563,7 @@ class Small(unittest.TestCase):
     def test_the_file_lies_beside_the_notes_and_without_notes_nothing_folds(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = lambda notes, mock_engine=False: SimpleNamespace(mock_engine=mock_engine, mini_tools_notes=notes)
-            notes, svc = {"path": str(Path(tmp) / "notes.sqlite")}, SimpleNamespace(system_tools=SimpleNamespace(hide=str, calls=None))
+            notes, svc = {"path": str(Path(tmp) / "notes.sqlite")}, SimpleNamespace(system_tools=SimpleNamespace(hide=str, calls=None), helper=Helper())
             self.assertIsNone(server.folds_of(args(None), svc))
             self.assertIsNone(server.folds_of(args(notes, True), svc))
             made = server.folds_of(args(notes), svc)

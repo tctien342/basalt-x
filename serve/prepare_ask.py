@@ -229,7 +229,7 @@ class Asking:
                     if not why and not cancel.is_set():
                         began = time.monotonic()
                         try:
-                            return self._shaped(train.call(alias, messages, cancel, max_tokens=most, temperature=0.0, schema=schema), schema, alias, HERE, began)
+                            return self._shaped(self.asker.job.through(train.call)(alias, messages, cancel, max_tokens=most, temperature=0.0, schema=schema), schema, alias, HERE, began)
                         except Cancelled:
                             pass
             self.stop.wait(WAIT_S)

@@ -370,8 +370,8 @@ export const TOOLS = [
       columns: { type: "object", description: "the name of the column for each: question and answer, or subject, relation and answer; or messages; or text and title", properties: Object.fromEntries(["question", "answer", "subject", "relation", "messages", "text", "title"].map((k) => [k, { type: "string" }])) } } },
   }, ["link"]),
   fn("check_knowledge_source", "Read a knowledge source again now, at once: only what changed is taken over. Returns before it ends; list_knowledge says what it found.", { id: S("source id, as list_knowledge names it") }, ["id"]),
-  fn("set_job_model", "Ask the user to approve who does one of the server's small jobs (get_stats section helper lists them with who does each: knowledge reader, writer and checker, training rows and questions, " +
-    "adapter texts, notes curator, dream): default, helper (the second model the user set up on the Engine page, with its address and token; never take those here), advisor (the same, only for train-advisor) or an alias of this engine.", {
+  fn("set_job_model", "Ask the user to approve who does one of the server's small jobs (get_stats section helper lists them with who does each: knowledge reader, writer and checker, training rows, questions and judge, " +
+    "adapter texts, notes curator, dream and facts, notes of long chats, comparison backgrounds): default, helper (the second model the user set up on the Engine page, with its address and token; never take those here), advisor (the same, only for train-advisor) or an alias of this engine.", {
     job: S("the job's key, such as notes-curator"), by: S("default, helper, advisor or an alias"),
   }, ["job", "by"]),
   fn("write_learning_text", "Ask the user to approve that the writer that is set (list_knowledge, who; the engine here by default) writes the learning text of a source: facts with their quotes, put into sentences and questions, " +
@@ -1726,11 +1726,15 @@ const checkKnowledgeSource: Run = async (a, { signal }) => {
   const r = await http(url.knowledge.act(String(a.id), "check"), {}, signal)
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : bad(r)
 }
+/** The jobs that look at what the assistant itself reads and changes. */
+const GUARDS = ["web-guard", "web-check", "agent-check"]
 const setJobModel: Run = async (a, { signal, approve }) => {
   const r = await http(url.helper(), undefined, signal)
   if (!r.ok) return r.status === 404 ? { error: "this server cannot change who does its jobs" } : bad(r)
   const state = r.data as HelperState, job = state.jobs.find((j) => j.key === a.job), by = String(a.by)
   if (!job) return { error: "job: no such job here", jobs: state.jobs.map((j) => j.key) }
+  if (GUARDS.includes(job.key)) return { error: "who checks you is chosen by the user, on the Engine page" }
+  if (job.outside === false && by === "helper" || job.quick && !["default", "helper", "advisor"].includes(by) && !state.deciders?.includes(by)) return { error: "that one cannot do this job", aliases: job.quick ? state.deciders : state.aliases }
   if (by === "helper" && !state.helper) return { error: "no helper is set up: the user does that on the Engine page" }
   if (by === "advisor" && (!state.advisor || job?.key !== ADVISES)) return { error: state.advisor ? "the advisor does train-advisor only" : "no advisor is set up: the user does that on the Engine page" }
   if (by !== "helper" && by !== "advisor" && by !== "default" && !state.aliases.includes(by)) return { error: "by: default, helper, advisor or an alias", aliases: state.aliases }

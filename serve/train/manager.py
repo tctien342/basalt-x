@@ -68,7 +68,7 @@ class TrainCenter:
                              evaluate=self._evaluate, answer=self._answer, trainer=self._trainer, clock=clock, **runner)
         self.call = ev.Caller(self.runner, host, port, key)
         helper = helper or Helper()
-        self.jobs = {key: helper.job(key, self.writer_alias) for key in ("train-rows", "train-prompts")}
+        self.jobs = {key: helper.job(key, self.writer_alias) for key in ("train-rows", "train-prompts", "train-judge")}
         self.sent = set()                       # the cancel events of the writer's and the scripts' calls that are at the engine
         self.scripts = prepare.Scripts(os.path.join(cfg["path"], "scripts"), sandbox, clock)     # the owner's, for these rows and the knowledge sources'
         self.scripts.takers["lora"], self.scripts.asker = self, Asker(self, helper, os.path.join(cfg["path"], "scripts", "answers.sqlite"))
@@ -865,16 +865,20 @@ class TrainCenter:
                 self.sent.discard(cancel)
 
     def writer_alias(self) -> str:
-        """The alias that judges, and that writes the tests and rows unless another was chosen: `<model>-uncen`, else the model itself."""
+        """The alias that judges and writes the tests and rows, unless another was chosen (serve/helper.py): `<model>-uncen`, else the model itself."""
         name = f"{self.svc.model}-uncen"
         variant = self.svc.variants().get(name)
         return name if variant is not None and variant.refused is None else self.svc.model
+
+    def _judge(self) -> dict:
+        who = self.jobs["train-judge"]
+        return {"judge": who.turn(), "judging": who.through(self.call)}
 
     def _written(self, kind: str, job: dict, samples: list[dict], count: int) -> tuple[list[dict], str]:
         """(training rows or test prompts, the model that wrote them): the helper or the alias that was chosen for it."""
         who = self.jobs[f"train-{kind}"]
         make = lambda call, model, cancel: (ev.make_list(call, model, cancel, kind, job["name"], job["about"], samples, count), model)
-        return who.do(lambda e: make(e.call, e.model, threading.Event()), lambda: self._ask_patiently(lambda cancel: make(self.call, who.turn(), cancel)))
+        return who.do(lambda e: make(e.call, e.model, threading.Event()), lambda: self._ask_patiently(lambda cancel: make(who.through(self.call), who.turn(), cancel)))
 
     def _ask_patiently(self, make):
         """`make(cancel)` once no request runs, again when one of the owner's drops it."""
@@ -1084,7 +1088,7 @@ class TrainCenter:
             if model in ("all experts", "the list"):
                 return self.call(alias, *args, **kw, extra={**answers_mod.WHOLE, **({"expert_mode": name} if model == "the list" else {})})
             return self.call(model, *args, **kw)
-        return ev.run(call, cancel, folder / "eval.partial.json", about=job["about"], prompts=prompts, base="all experts", adapter="the list", judge=self.writer_alias(), what=ev.LIST)
+        return ev.run(call, cancel, folder / "eval.partial.json", about=job["about"], prompts=prompts, base="all experts", adapter="the list", **self._judge(), what=ev.LIST)
 
     def version(self, ident: str, v: int, verb: str, spec: dict | None = None) -> dict:
         job = self._job(ident)
@@ -1197,7 +1201,7 @@ class TrainCenter:
         alias = next(n for n, a in lib.registry()["aliases"].items() if name in a.get("adapters", []))
         try:
             got = ev.run(self.call, cancel, folder / "eval.partial.json", about=job["about"], prompts=prompts,
-                         base=base, adapter=alias, judge=self.writer_alias())
+                         base=base, adapter=alias, **self._judge())
         except Cancelled:
             raise
         except Exception:

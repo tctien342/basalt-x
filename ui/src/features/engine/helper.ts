@@ -8,10 +8,11 @@ export interface Endpoint {
   url: string; model: string; calls: number; key: boolean; public: boolean; thinking: boolean | null; temperature: number | null
   top_p: number | null; top_k: number | null; max_tokens: number | null; seconds: number; away?: boolean
 }
-/** `choice`: null (as before), HELPER, ADVISOR or an alias. `now`: who does it at present, null: nobody. */
-export interface Job { key: string; label: string; does: string; choice: string | null; default: string | null; now: string | null; trouble: { at: number; why: string } | null; last?: { at: number; by: string } | null }
+/** `choice`: null (as before), HELPER, ADVISOR or an alias. `now`: who does it at present, null: `plain`, or nobody. `outside` false: only an alias can. `own`: what the job says itself
+ *  to whoever does it (effort, temperature, max_tokens). `quick`: one token is read, only `deciders` can. The last four are absent from older servers. */
+export interface Job { key: string; label: string; does: string; outside?: boolean; own?: string[]; quick?: boolean; plain?: string; choice: string | null; default: string | null; now: string | null; trouble: { at: number; why: string } | null; last?: { at: number; by: string } | null }
 /** `advisor`: absent from servers before it had an endpoint of its own. */
-export interface HelperState { helper: Endpoint | null; advisor?: Endpoint | null; away: boolean; jobs: Job[]; aliases: string[] }
+export interface HelperState { helper: Endpoint | null; advisor?: Endpoint | null; away: boolean; jobs: Job[]; aliases: string[]; deciders?: string[] }
 export interface Look { url: string; models: { id: string; owner: string; refused: boolean }[]; slots: number | null; calls: number; public: boolean; switch: boolean | null }
 export interface Tried { seconds: number; tok_s: number | null; thought: boolean | null; problem: string | null }
 
@@ -19,7 +20,14 @@ export const place = (url: string) => url.replace(/^https?:\/\//, "").replace(/\
 export const helperText = (h: Endpoint) => `${h.model} at ${place(h.url)}`
 
 /** Who does a job now: "nemotron at 192.168.1.20:8080", "qwen". */
-export const doer = (s: HelperState, j: Job) => (j.now === HELPER && s.helper ? helperText(s.helper) : j.now === ADVISOR && s.advisor ? helperText(s.advisor) : j.now ?? "nobody")
+export const doer = (s: HelperState, j: Job) => (j.now === HELPER && s.helper ? helperText(s.helper) : j.now === ADVISOR && s.advisor ? helperText(s.advisor) : j.now ?? (j.plain || "nobody"))
+
+/** "Notes: nightly dream" -> "Notes", "Nightly dream". */
+export const areaOf = (j: Job) => j.label.split(": ")[0]
+export const nameOf = (j: Job) => j.label.slice(areaOf(j).length + 2).replace(/^\w+(?!\w*\()/, (w) => w[0].toUpperCase() + w.slice(1)) || j.label
+/** What an alias does not bring along to this job, null: all of it holds. */
+export const ownText = (j: Job): string | null =>
+  j.quick ? "One quick decision: an alias brings its adapters and experts, nothing else." : j.own?.includes("effort") ? "A reply waits for it, so it never thinks and keeps it short." : j.own?.length ? "Always with a low temperature." : null
 
 /** Why the helper did not do the last call of a job, null when all is well. */
 export function troubleText(j: Job, now?: number): string | null {

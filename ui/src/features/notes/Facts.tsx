@@ -19,6 +19,7 @@ import type { Tool } from "@/features/tools/domain"
 import { int } from "@/lib/format"
 import { message, useLoad } from "./data"
 import { Pager } from "./List"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { FACTS, FACTS_WHO, factChange, factForm, factsWho, plural, type FactForm } from "./model"
 import { useNotes } from "./space"
 
@@ -98,6 +99,7 @@ function Who({ tool, onSaved }: { tool: Tool; onSaved(t: Tool): void }) {
       <h3 className="mb-1.5 font-medium">Who gets them</h3>
       <Segmented label="Who gets them" value={who} onChange={(v) => void pick(v as keyof typeof FACTS_WHO)} options={Object.entries(FACTS_WHO).map(([value, w]) => ({ value, label: w.label }))} />
       <p className="mt-1.5 text-sm text-pretty text-fg-3">{FACTS_WHO[who].about}{who === "off" ? "" : on.length ? ` On now for ${on.length > 4 ? `${on.length} aliases` : on.join(", ")}.` : " No alias has them yet."}</p>
+      {who === "off" ? null : <WhoDoes jobs={["notes-facts"]} />}
     </div>
   )
 }
