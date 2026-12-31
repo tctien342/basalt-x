@@ -1,5 +1,5 @@
 /** "Share report": one run of the benchmark, or up to eight side by side, as a picture or as text. */
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { IconMarkdown } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
@@ -26,22 +26,21 @@ async function facesOf(names: string[]): Promise<Face[]> {
 }
 
 export function ReportDialog({ run, runs, base, onClose }: { /** The one that is open. */ run: Result; /** Every kept one, the newest first. */ runs: readonly Result[]; base?: string | null; onClose(): void }) {
-  const [wanted, setWanted] = useState([keyOf(run)]), [faces, setFaces] = useState<{ of: string; all: Face[] } | null>(null)
-  const chosen = runs.filter((r) => wanted.includes(keyOf(r))), report = reportOf(chosen.length ? chosen : [run], base), names = report.entries.map((e) => e.run.model).join("\n")
-  useEffect(() => { let gone = false; void facesOf(names.split("\n")).then((all) => { if (!gone) setFaces({ of: names, all }) }); return () => { gone = true } }, [names])
+  const [wanted, setWanted] = useState([keyOf(run)])
+  const chosen = runs.filter((r) => wanted.includes(keyOf(r))), report = reportOf(chosen.length ? chosen : [run], base), names = report.entries.map((e) => e.run.model)
 
   const make = async ({ shape, ground, canvas, signal }: Making) => {
-    await Promise.all([400, 500, 600].map((w) => document.fonts.load(`${w} 40px Geist`)))
+    const [faces] = await Promise.all([facesOf(names), ...[400, 500, 600].map((w) => document.fonts.load(`${w} 40px Geist`))])
     signal.throwIfAborted()
-    const p = plan(canvas.getContext("2d")!, report, shape), { picture, style } = await paint(ground, specOf(p, hash(names), 2), signal), tone = style.theme === "dark" ? "#141210" : "#f0ebe3"
-    if (!signal.aborted) draw(canvas, report, p, faces?.of === names ? faces.all : report.entries.map(() => ({ colour: "" })), picture, style, tone, 2)
-    picture.close(); signal.throwIfAborted()
+    const p = plan(canvas.getContext("2d")!, report, shape), { picture, style, tone } = await paint(ground, specOf(p, hash(names.join("\n")), 2), signal)
+    signal.throwIfAborted()
+    draw(canvas, report, p, faces, picture, style, tone, 2)
   }
   const several = report.entries.length > 1
   return (
     <PictureDialog title="Share report" alt={saidAloud(report)} file={`basalt-benchmark-${(several ? `${report.entries.length}-runs` : report.entries[0].name).toLowerCase().replace(/[^a-z0-9]+/g, "-")}.png`}
       shapes={[{ value: "wide", label: "Wide" }, { value: "tall", label: "Tall" }, ...(several ? [{ value: "full" as const, label: "Every figure" }] : [])]}
-      of={`${wanted.join(" ")} ${faces?.of === names}`} make={make} onClose={onClose}
+      of={wanted.join(" ")} make={make} onClose={onClose}
       more={<Button onClick={() => void copyText(markdown(report), "Table copied")}><IconMarkdown />Copy as text</Button>}
       above={runs.length > 1 ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">

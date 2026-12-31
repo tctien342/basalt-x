@@ -81,9 +81,12 @@ export function plan(x: Ctx, r: Report, shape: Shape): Plan {
     // in columns, so that the eye goes down one prompt
     const widest = WRITING.map((id) => { font(x, "", small * 0.94, 600); return Math.max(...r.entries.map((e) => x.measureText(`${NAMES[id]} ${figure(e.run.rows[id].tps, 0, e.run.rows[id].est)}`).width)) + 6 * u }), between = Math.min(26 * u, (room[0] - widest.reduce((a, v) => a + v, 0)) / 2), parted = widest.map((v) => v + between)
     r.entries.forEach((e, i) => {
-      const face = 30 * u * Math.min(k, 1.45), name = 23 * u * Math.min(k, 1.45), text = listed([...e.mind, ...e.differs]), all = text ? lines(text, small, names) : [], most = full ? 9 : n > 4 ? 2 : 4
+      const face = 30 * u * Math.min(k, 1.45), name = 23 * u * Math.min(k, 1.45), text = listed([...e.mind, ...e.differs]), all = text ? lines(text, small, names) : [], most = full ? 9 : n > 4 ? (tall ? 3 : 2) : 4
       marks.push({ kind: "face", x: left - face * 0.1, y: y + 6 * u, w: face, h: face, of: i })
-      put(e.name, left + face * 1.16, y + 6 * u + face * 0.78, name, 600, "ink", names - face * 1.16)
+      // a long one gets smaller before it is cut
+      font(x, e.name, name, 600)
+      const free = names - face * 1.16
+      put(e.name, left + face * 1.16, y + 6 * u + face * 0.78, name * Math.max(0.74, Math.min(1, (free / x.measureText(e.name).width) * 0.99)), 600, "ink", free)
       const under = all.length <= most ? all : [...all.slice(0, most - 1), short(x, all.slice(most - 1).join(" "), names)]
       under.forEach((t, j) => put(t, left, y + 12 * u + face + (j + 0.9) * small * 1.32, small, 400, "quiet"))
       let low = y + 12 * u + face + under.length * small * 1.32
@@ -137,7 +140,7 @@ export function plan(x: Ctx, r: Report, shape: Shape): Plan {
   return { w: W, h: H, left, words, marks, calm }
 }
 /** What the ground is told: only words, no cards. */
-export const specOf = (p: Plan, seed: number, scale: number): Spec => ({ w: p.w, h: p.h, scale, seed, title: { x: 0, y: 0, w: 0, h: 0 }, foot: p.calm, cards: [] })
+export const specOf = (p: Plan, seed: number, scale: number): Spec => ({ w: p.w, h: p.h, scale, seed, foot: p.calm, cards: [] })
 
 const part = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
 /** A colour moved toward the ink until it is seen on the tone it stands on (3 to 1). */
