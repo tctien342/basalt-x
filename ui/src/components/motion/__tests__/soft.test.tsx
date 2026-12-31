@@ -56,10 +56,12 @@ test("a dialog that is no longer drawn leaves a fading copy, and the focus is ba
   expect(document.activeElement!.closest("[role=dialog]")).not.toBeNull()
   document.querySelectorAll<HTMLElement>("[data-comes]").forEach((e) => { e.style.opacity = "0.4" })   // on its way in
   rerender(at(false)); await settle()
-  const ghost = document.querySelector<HTMLElement>("[data-ghost][role=dialog]")!
-  expect(ghost.inert).toBe(true); expect(ghost.style.getPropertyValue("--from-o")).toBe("0.4")
-  expect(document.querySelector("[role=dialog]:not([data-ghost])")).toBeNull()
+  const ghost = document.querySelector<HTMLElement>("[data-ghost][data-comes=dialog]")!
+  expect(ghost.inert).toBe(true); expect(ghost.getAttribute("aria-hidden")).toBe("true")
+  expect(ghost.outerHTML).not.toMatch(/ (role|id)=/)     // nothing that looks for the dialog finds its copy
+  expect(document.querySelector("[role=dialog]")).toBeNull()
+  expect(ghost.style.getPropertyValue("--from-o")).toBe("0.4")
   expect(document.activeElement).toBe(opener)
   fireEvent(ghost, new Event("animationend"))
-  expect(document.querySelector("[data-ghost][role=dialog]")).toBeNull()
+  expect(document.querySelector("[data-ghost][data-comes=dialog]")).toBeNull()
 })

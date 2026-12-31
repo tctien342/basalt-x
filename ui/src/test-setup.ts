@@ -16,3 +16,7 @@ console.error = (...what: unknown[]) => {
   if (String(what[0]).includes("two children with the same key")) throw new Error(`Two rows of one list have the key ${String(what[1])}`)
   say(...what)
 }
+
+// Nothing is laid out or painted here, so nothing is to move either: without `animate` the motion kit leaves no fading copies behind,
+// which a test would find beside the real thing. The tests of the kit bring one of their own.
+delete (Element.prototype as { animate?: unknown }).animate
