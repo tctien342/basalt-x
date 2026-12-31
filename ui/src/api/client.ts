@@ -283,6 +283,17 @@ export interface Api {
     remove(id: string): Promise<unknown>
     answer(id: string, n: number, verb: "stop" | "again"): Promise<unknown>
   }
+  /** Backgrounds for the shared picture; the shapes are in features/compare/poster/own.ts. */
+  grounds: {
+    list(): Promise<unknown>
+    get(id: string): Promise<unknown>
+    version(id: string, n: number): Promise<unknown>
+    write(asked: { prompt: string; alias: string | null; name?: string; tries?: number }): Promise<unknown>
+    /** Who writes those that name nobody, and how often a fault is mended; `alias` is the same value as in `helper`. */
+    setting(body: { alias?: string | null; tries?: number }): Promise<unknown>
+    /** 409 when it cannot be done now. */
+    act(id: string, verb: "change" | "mend" | "save" | "back" | "seen" | "stop" | "delete", body?: object): Promise<unknown>
+  }
   helper: {
     /** GET /v1/helper; 404 from an older server. */
     state(): Promise<unknown>
@@ -724,6 +735,14 @@ export function createApi(options: ApiClientOptions = {}): Api {
       setting: (change) => (change ? post(url.comparisons.setting(), change) : get(url.comparisons.setting())),
       remove: (id) => post(url.comparisons.one(id, "delete"), {}),
       answer: (id, n, verb) => post(url.comparisons.answer(id, n, verb), {}),
+    },
+    grounds: {
+      list: () => get(url.grounds.list()),
+      get: (id) => get(url.grounds.one(id)),
+      version: (id, n) => get(url.grounds.version(id, n)),
+      write: (asked) => post(url.grounds.list(), asked),
+      setting: (body) => post(url.grounds.setting(), body),
+      act: (id, verb, body = {}) => post(url.grounds.one(id, verb), body),
     },
 
     webSearch: {

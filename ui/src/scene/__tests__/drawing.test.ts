@@ -24,7 +24,7 @@ function show(training: Training | null, more = {}) {
   document.createElement = (() => ({ getContext: () => ink })) as never
   try {
     const data: SceneData = { tier: [0, 1, 1, 2], heat: [1, 0, 0, 1], streams: [{ mode: "write", rate: 1 }], live: true, training, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null }
-    const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }), true)!   // still: every update draws at once
+    const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, snap: false }), true)!   // still: every update draws at once
     const frame = (d: SceneData) => { drawn.length = 0; scene.update(d); return [...drawn] }
     const first = frame(data)
     wide = 1000
@@ -60,7 +60,7 @@ test("the lightning of a slot whose words use what they need is drawn on top, an
   Object.defineProperties(canvas, { clientWidth: { value: 1200 }, clientHeight: { value: 800 }, getContext: { value: () => gl } })
   document.createElement = (() => ({ getContext: () => ({ canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }) })) as never
   try {
-    const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }), true)!
+    const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, snap: false }), true)!
     const count = (stream: SceneData["streams"][number]) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [stream], live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null }); return drawn.length }
     const plain = count({ mode: "write", rate: 1 }), k = { least: 7, most: 16 }
     expect(count({ mode: "write", rate: 1, keep: 0.25, k })).toBe(plain + 1)
@@ -72,7 +72,7 @@ test("the shell of 2-bit copies is drawn once behind the blocks and once before 
   Object.defineProperties(canvas, { clientWidth: { value: 1200 }, clientHeight: { value: 800 }, getContext: { value: () => gl } })
   document.createElement = (() => ({ getContext: () => ({ canvas: {}, fillRect() {}, getImageData: () => ({ data: [90, 90, 90, 255] }) }) })) as never
   try {
-    const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }), true)!
+    const scene = createScene(canvas, () => ({ x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, snap: false }), true)!
     const count = (copies: SceneData["copies"], live = true) => { drawn.length = 0; scene.update({ tier: Array(576).fill(0), heat: [], streams: [{ mode: "write", rate: 1 }], live, training: null, asleep: false, filled: 1, waking: false, table: null, copies, index: null }); return drawn.length }
     const none = count(null), layers = Array(16).fill(1 / 16)
     expect([count({ room: 0.9, held: 0.4, used: 0, layers }), count({ room: 0.9, held: 0.4, used: 3000, layers }), count({ room: 0, held: 0, used: 0, layers }), count(null)]).toEqual([none + 2, none + 2, none, none])
@@ -91,7 +91,7 @@ test("behind a page it is drawn a third as often, at rest half as often, unseen 
   performance.now = () => now
   const pass = (ms: number) => { const end = now + ms; let frames = 0; for (;;) { const next = due.filter((d) => d.at <= end).sort((a, b) => a.at - b.at)[0]; if (!next) break; drop(next.id); now = next.at; drawn.length = 0; next.run(); if (drawn.length) frames++ } now = end; return frames }
   try {
-    const at = { x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, off: false, snap: false }, scene = createScene(canvas, () => ({ ...at }), false)!
+    const at = { x: 0, y: 0, w: 800, h: 600, calm: false, dim: false, snap: false }, scene = createScene(canvas, () => ({ ...at }), false)!
     const show = (streams: SceneData["streams"]) => scene.update({ tier: Array(576).fill(0), heat: [], streams, live: true, training: null, asleep: false, filled: 1, waking: false, table: null, copies: null, index: null })
     show([{ mode: "write", rate: 1 }])
     expect(pass(1000)).toBeGreaterThan(55)
@@ -102,10 +102,9 @@ test("behind a page it is drawn a third as often, at rest half as often, unseen 
     const rest = pass(1000); expect(rest).toBeGreaterThan(7); expect(rest).toBeLessThan(12)
     at.dim = false; pass(200); const calm = pass(1000); expect(calm).toBeGreaterThan(26); expect(calm).toBeLessThan(32)
     show([{ mode: "write", rate: 1 }]); pass(100); expect(pass(500)).toBeGreaterThan(26)   // and at once in full again
-    at.dim = false; at.off = true; pass(300); expect(pass(1000)).toBe(0)
-    at.off = false; scene.yield(); expect(pass(150)).toBe(0); expect(pass(200)).toBeGreaterThan(8)
+    at.dim = false; pass(300); scene.yield(); expect(pass(150)).toBe(0); expect(pass(200)).toBeGreaterThan(8)
     done = "UNSIGNALED"; pass(100); expect(pass(500)).toBe(0)        // a card that is not done with the last one gets no more
     done = "SIGNALED"; expect(pass(200)).toBeGreaterThan(8)
-    scene.destroy(); expect(due).toEqual([])
+    scene.destroy(); expect(due.length).toBe(1); pass(500); expect(due).toEqual([])          // only its memory is still to be given back
   } finally { document.createElement = make; performance.now = was.now; Object.assign(globalThis, { requestAnimationFrame: was.raf, cancelAnimationFrame: was.stop, setTimeout: was.set, clearTimeout: was.clear }) }
 })

@@ -8,7 +8,7 @@ import { Pop } from "@/features/chat/send-while"
 import { Badge, Status, type Tone } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { copy } from "@/features/chat/copy"
-import type { Width } from "@/features/chat/live-view"
+import type { Width } from "@/features/chat/live-page"
 import { int } from "@/lib/format"
 import { atTry, codeOf, interruptedSaid, isOver, letter, placesSaid, rateSaid, spread, tallyOf, verdictOf, withFile, type Kind, type Side, type Speeds, type State } from "./domain"
 import { Output, type View } from "./Output"
@@ -59,7 +59,7 @@ export const Column = memo(function Column({ kind, side, who, round, retries, sc
         </span>
       </header>
       {who.hidden || !shown.thinking ? null : <Thinking side={shown} />}
-      <div className="relative min-h-0 flex-1">{has ? <Output kind={kind} side={shown} view={view} width={width} title={title} /> : <Before side={side} hidden={who.hidden} />}</div>
+      <div data-still className="relative min-h-0 flex-1">{has ? <Output kind={kind} side={shown} view={view} width={width} title={title} /> : <Before side={side} hidden={who.hidden} />}</div>
       {kind === "text" ? null : <Verdict side={side} at={at} onAt={(k) => setLook(k === side.earlier.length ? null : k)} />}
       {side.why && has && !side.faulty ? <p role="status" className={cn("border-t border-line px-3 py-1.5 text-sm text-pretty", side.state === "failed" ? "text-err" : side.cut ? "text-warn" : "text-fg-2")}>{who.hidden ? "It was not finished. Why is said with the names." : side.why}</p> : null}
       {side.held && has && (side.state === "paused" || side.held === "limit") ? <p role="status" className="border-t border-line px-3 py-1.5 text-sm text-fg-2">{HELD[side.held]}</p> : null}
@@ -137,9 +137,9 @@ export function Head({ kind, sides, who, scale, speeds, onStop, onAgain }: { kin
 function Thinking({ side }: { side: Side }) {
   const now = side.state === "thinks"
   return (
-    <details className="group shrink-0 border-b border-line [&[open]>.unfold]:max-h-56">
+    <details className="group shrink-0 border-b border-line">
       <summary className="flex h-8 list-none items-center gap-2 px-3 text-sm text-fg-3 select-none hover:text-fg [&::-webkit-details-marker]:hidden"><span aria-hidden="true" className="transition-transform group-open:rotate-90">›</span>{now ? "Thinking" : "Thought"}</summary>
-      <div className="unfold overflow-y-auto border-t border-line"><p className="px-3 py-2 text-sm whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{side.thinking.trim()}</p></div>
+      <div className="max-h-56 overflow-y-auto border-t border-line"><p className="px-3 py-2 text-sm whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{side.thinking.trim()}</p></div>
     </details>
   )
 }

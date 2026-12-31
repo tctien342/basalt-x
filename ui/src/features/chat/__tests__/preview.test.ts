@@ -25,15 +25,21 @@ test("which hosts a page wants, and what is a page", () => {
   expect(hosts(`<script src="https://cdn.x.com/a.js"></script><a href="https://no.com">l</a><style>@import url(//fonts.y.com/c)</style><script>fetch('https://api.z.com/1')</script>`)).toEqual(["cdn.x.com", "fonts.y.com", "api.z.com"])
   expect([isPage("<!doctype html><p>"), isPage("<svg/>"), isPage("<div>hi</div>")]).toEqual([true, true, false])
 })
-test("a page that is still written, and the whole one in its place, have the same rules as the chat's", () => {
-  const of = (doc: string) => [...doc.matchAll(/Content-Security-Policy\\?" content=\\?"([^"\\]*)/g)].map((m) => m[1])
-  // the growing one says them for its own document and again in front of the first piece
-  expect(of(growingDoc(false))).toEqual([rules(false), rules(false)])
-  expect(of(growingDoc(true))).toEqual([rules(false), rules(false)])
+const of = (doc: string) => [...doc.matchAll(/Content-Security-Policy\\?" content=\\?"([^"\\]*)/g)].map((m) => m[1])
+test("a whole page has the same rules as the chat's", () => {
   expect([of(wholeDoc("<p>x", false, false)), of(wholeDoc("<p>x", true, false))]).toEqual([[rules(false)], [rules(true)]])
-  // inside its script nothing may end that script
-  expect(growingDoc(true).match(/<\/script>/g)!.length).toBe(1)
   expect(wholeDoc('<?xml version="1.0"?>\n<!DOCTYPE svg PUBLIC "a" "b"><svg/>', false, true).endsWith("</style><svg/>")).toBe(true)
+})
+test("of a page that is still written only our own script may run, and it has no network", () => {
+  for (const picture of [false, true]) {
+    const doc = growingDoc(picture), [own, again] = of(doc), word = /<script nonce="([0-9a-f]{24})">/.exec(doc)![1]
+    // for its own document, and once more in front of the first piece
+    expect(again).toBe(own)
+    expect([own.startsWith("default-src 'none'"), /script-src ([^;]*)/.exec(own)![1], /https?:|\*|connect-src|media-src/.test(own)]).toEqual([true, `'nonce-${word}'`, false])
+    // inside its script nothing may end that script
+    expect(doc.match(/<\/script>/g)!.length).toBe(1)
+  }
+  expect(of(growingDoc(false))[0]).not.toBe(of(growingDoc(false))[0])
 })
 test("the script that describes a page for a picture ends no script and holds the rules back by nothing", async () => {
   const { still } = await import("../still"), doc = wholeDoc("<p>x", false, false, `const a="</script><!--";(${still.toString()})`)

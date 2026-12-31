@@ -1,9 +1,10 @@
 // The picture of a comparison to share: where everything stands, and how it is drawn. No React and no reading of the page: what it shows is given to it.
 import { MARK_AT, MARK_BLOCK, MARK_BOX, MARK_TONES } from "@/lib/mark"
-import { away, dice, inset, stones, trace, type Box, type Stone } from "./stone"
+import { brightOf, contrast, INKS, type Spec } from "./ground"
+import { tint } from "./grounds/tools"
+import type { Box } from "./stone"
 import type { Kind, Verdict } from "../domain"
 
-export type Look = "ember" | "stone" | "blueprint"
 /** `full`: every output from its beginning to its end. */
 export type Shape = "wide" | "tall" | "full"
 
@@ -115,90 +116,23 @@ export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind" | "scale" |
 }
 
 interface Paint { ink: string; quiet: string; slab: string; slabInk: string; slabQuiet: string; edge: string; accent: string; /** Theme of a text in a slab. */ theme: "dark" | "light"; ok: string; warn: string; err: string }
-export const PAINT: Record<Look, Paint> = {
-  ember: { ink: "#f4ede4", quiet: "#b5a99c", slab: "#1b1715", slabInk: "#f1e9df", slabQuiet: "#a2968a", edge: "#3a322c", accent: "#ff8a45", theme: "dark", ok: "#7fc58c", warn: "#e8bd5a", err: "#ff7d6e" },
-  stone: { ink: "#1e1a17", quiet: "#6b6259", slab: "#fffdf9", slabInk: "#1e1a17", slabQuiet: "#756b61", edge: "#1e1a17", accent: "#c4501f", theme: "light", ok: "#2c7a44", warn: "#8a6100", err: "#b3261e" },
-  blueprint: { ink: "#e6eef5", quiet: "#8fa9bf", slab: "#0d2134", slabInk: "#e6eef5", slabQuiet: "#8fa9bf", edge: "#9dbdd6", accent: "#ffb46b", theme: "dark", ok: "#8fd6a0", warn: "#ecd07a", err: "#ff9a8a" },
+/** How the cards stand on the ground: dark ones lit at their edge, or as a sheet, a print with a second plate, a plan. */
+type Slab = "lit" | "sheet" | "print" | "plan"
+export interface Style extends Paint { cards: Slab }
+const DARK = { slab: "#1b1715", slabInk: "#f1e9df", slabQuiet: "#a2968a", edge: "#3a322c", accent: "#ff8a45", theme: "dark", ok: "#7fc58c", warn: "#e8bd5a", err: "#ff7d6e" } as const
+const LIGHT = { slab: "#fffdf9", slabInk: "#1e1a17", slabQuiet: "#756b61", edge: "#1e1a17", accent: "#c4501f", theme: "light", ok: "#2c7a44", warn: "#8a6100", err: "#b3261e" } as const
+/** The colours of all that stands on a ground. `dark`: what ground.ts saw. An accent that could not be read on a card is not taken. */
+export function styleOf(dark: boolean, cards?: Slab, accent?: string): Style {
+  const own = dark ? DARK : LIGHT, fits = accent && contrast(brightOf(accent), brightOf(own.slab)) >= 3 ? accent : own.accent
+  if (cards === "plan") return { ink: "#e6eef5", quiet: "#8fa9bf", slab: "#0d2134", slabInk: "#e6eef5", slabQuiet: "#8fa9bf", edge: "#9dbdd6", accent: fits, theme: "dark", ok: "#8fd6a0", warn: "#ecd07a", err: "#ff9a8a", cards }
+  // a ground of many colours needs more of an ink than the plain stone
+  return { ...own, ink: dark ? INKS.dark : INKS.light, quiet: dark ? (cards ? "#b5a99c" : "#d3c9bd") : cards ? "#6b6259" : "#423a33", accent: fits, cards: cards ?? (dark ? "lit" : "sheet") }
 }
-const tint = (hex: string, a: number) => `${hex}${Math.round(Math.min(1, Math.max(0, a)) * 255).toString(16).padStart(2, "0")}`
-
-/** Dark stone, and light that comes up through the cracks from under each output. */
-function ember(x: Ctx, d: Poster, p: Plan) {
-  x.fillStyle = "#0b0807"
-  x.fillRect(0, 0, p.w, p.h)
-  // the light below: it is seen only where the columns leave a crack
-  const field = stones(p.w, p.h, 82, d.seed), roll = dice(d.seed ^ 77), nearest = (s: Stone) => p.places.reduce((a, q, k) => (away(s.at, q.slab) < away(s.at, p.places[a].slab) ? k : a), 0)
-  x.globalCompositeOperation = "lighten"
-  const pools = dice(d.seed ^ 9)
-  for (let i = 0; i < 4; i++) { const px = pools() * p.w, py = pools() * p.h, r = 170 + pools() * 190, g = x.createRadialGradient(px, py, 0, px, py, r); g.addColorStop(0, "#8a3a14"); g.addColorStop(1, "#8a3a1400"); x.fillStyle = g; x.fillRect(px - r, py - r, 2 * r, 2 * r) }
-  p.places.forEach(({ slab: s }, i) => {
-    const hue = d.plates[i].colour || "#ff7a35"
-    // each light has its own stones, and two meet in a crack: mixed, blue and orange would be violet
-    x.save(); x.beginPath()
-    for (const t of field) if (nearest(t) === i) t.edge.forEach((q, k) => (k ? x.lineTo(...q) : x.moveTo(...q)))
-    x.clip()
-    for (const [far, a] of [[190, 0.3], [90, 0.6], [30, 1]] as const) { x.save(); x.filter = `blur(${far * 0.55}px)`; x.fillStyle = tint(hue, a); x.fillRect(s.x - far * 0.4, s.y - far * 0.4, s.w + far * 0.8, s.h + far * 0.8); x.restore() }
-    x.restore()
-  })
-  x.globalCompositeOperation = "source-over"
-  for (const s of field) {
-    const top = inset(s.edge, 1.1 + (1 - s.high) * 2.4 + s.luck * 1.1), near = Math.min(...p.places.map((q) => away(s.at, q.slab))), v = 17 + s.high * 17 + s.luck * 5
-    trace(x, top, 5)
-    const g = x.createLinearGradient(s.at[0] - 40, s.at[1] - 46, s.at[0] + 40, s.at[1] + 46)
-    g.addColorStop(0, `rgb(${v + 9} ${v + 6} ${v + 4})`); g.addColorStop(1, `rgb(${v - 4} ${v - 6} ${v - 7})`)
-    x.fillStyle = g
-    x.fill()
-    // its upper rim catches a little light
-    x.save(); x.clip()
-    x.translate(1.2, 1.4); trace(x, top, 5); x.strokeStyle = `rgb(255 240 225 / ${0.05 + s.high * 0.07})`; x.lineWidth = 1.6; x.stroke()
-    x.translate(-1.2, -1.4)
-    for (let i = 0; i < 7; i++) { x.fillStyle = roll() < 0.6 ? "rgb(0 0 0 / 0.3)" : "rgb(255 235 215 / 0.07)"; x.beginPath(); x.arc(s.at[0] + (roll() - 0.5) * 76, s.at[1] + (roll() - 0.5) * 76, 0.5 + roll() * 1.1, 0, 7); x.fill() }
-    if (near < 150) {
-      trace(x, top, 5); x.strokeStyle = tint(d.plates[nearest(s)].colour || "#ff7a35", 0.34 * (1 - near / 150)); x.lineWidth = 5; x.stroke()
-    }
-    x.restore()
-  }
-}
-
-/** A print: pale stone, joints in ink, and beside each output some columns in its colour, set a hair beside their lines as a second plate would be. */
-function stone(x: Ctx, d: Poster, p: Plan) {
-  x.fillStyle = "#f1ece3"
-  x.fillRect(0, 0, p.w, p.h)
-  const field = stones(p.w, p.h, 82, d.seed), quiet = (s: Stone) => p.calm.some((b) => away(s.at, b) < 44)
-  for (const s of field) { trace(x, s.edge); x.fillStyle = quiet(s) ? "#f1ece3" : ["#f4f0e8", "#efe9df", "#e9e2d6", "#e2dace"][Math.min(3, Math.floor((1 - s.high) * 4))]; x.fill() }
-  p.places.forEach(({ slab }, i) => {
-    const hue = d.plates[i].colour || "#c4501f"
-    for (const s of field) {
-      const far = away(s.at, slab)
-      if (far > 66 || quiet(s) || s.luck > 0.42 - far / 260 || p.places.some((q, k) => k !== i && away(s.at, q.slab) < far)) continue
-      x.save(); x.translate(3, 2.5); trace(x, inset(s.edge, 1)); x.fillStyle = tint(hue, 0.86); x.fill(); x.restore()
-    }
-  })
-  for (const s of field) {
-    // the low ones lie in shade, drawn with the pen
-    if (s.high < 0.34 && !quiet(s)) {
-      x.save(); trace(x, inset(s.edge, 4)); x.clip(); x.strokeStyle = "rgb(30 26 23 / 0.42)"; x.lineWidth = 0.7
-      for (let k = -60; k < 60; k += 4.6) { x.beginPath(); x.moveTo(s.at[0] + k - 50, s.at[1] + 60); x.lineTo(s.at[0] + k + 50, s.at[1] - 60); x.stroke() }
-      x.restore()
-    }
-    trace(x, inset(s.edge, 0.4)); x.strokeStyle = `rgb(30 26 23 / ${quiet(s) ? 0.07 : 0.62})`; x.lineWidth = 0.6 + (1 - s.high) * 1.3; x.stroke()
-  }
-}
-
-/** The same field as its builder would draw it: each column with its height in contour lines. */
-function blueprint(x: Ctx, d: Poster, p: Plan) {
-  x.fillStyle = "#0b1c2d"
-  x.fillRect(0, 0, p.w, p.h)
-  for (const s of stones(p.w, p.h, 82, d.seed, 0.4)) {
-    const calm = p.calm.some((b) => away(s.at, b) < 44) ? 0.3 : 1, rings = Math.round(s.high * 5)
-    for (let k = 0; k <= rings; k++) { const e = inset(s.edge, 1.5 + k * 6.2); if (e.length < 3) break; trace(x, e); x.strokeStyle = `rgb(150 192 222 / ${(k ? 0.17 : 0.4) * calm})`; x.lineWidth = k ? 0.7 : 1; x.stroke() }
-    if (calm === 1 && s.luck < 0.12) { x.strokeStyle = "rgb(150 192 222 / 0.55)"; x.lineWidth = 0.8; x.beginPath(); x.moveTo(s.at[0] - 5, s.at[1]); x.lineTo(s.at[0] + 5, s.at[1]); x.moveTo(s.at[0], s.at[1] - 5); x.lineTo(s.at[0], s.at[1] + 5); x.stroke() }
-  }
-}
+/** What the ground is told of a plan. `hues`: the colour of each alias. */
+export const specOf = (p: Plan, seed: number, hues: string[], scale: number): Spec => ({ w: p.w, h: p.h, scale, seed, title: p.calm[0], foot: p.calm.slice(1), cards: p.places.map((q, i) => ({ ...q.slab, hue: hues[i] ?? "" })) })
 
 /** The output, as it is: nothing lies over it but the end of a text that goes on. */
-function answer(x: Ctx, d: Poster, look: Look, o: Box, q: Out) {
-  const c = PAINT[look]
+function answer(x: Ctx, d: Poster, c: Style, o: Box, q: Out) {
   x.save()
   x.beginPath(); x.rect(o.x, o.y, o.w, o.h); x.clip()
   if (q.shown) {
@@ -221,7 +155,7 @@ function answer(x: Ctx, d: Poster, look: Look, o: Box, q: Out) {
     wrap(x, q.why, o.w - 40).slice(0, 3).forEach((t, k) => x.fillText(t, o.x + o.w / 2, o.y + o.h / 2 + 16 + k * 19)); x.textAlign = "left"
   }
   x.restore()
-  if (look === "stone") { x.strokeStyle = "rgb(30 26 23 / 0.2)"; x.lineWidth = 1; x.strokeRect(o.x - 0.5, o.y - 0.5, o.w + 1, o.h + 1) }
+  if (c.theme === "light") { x.strokeStyle = "rgb(30 26 23 / 0.2)"; x.lineWidth = 1; x.strokeRect(o.x - 0.5, o.y - 0.5, o.w + 1, o.h + 1) }
 }
 
 const int = (n: number) => Math.round(n).toLocaleString("en-US")
@@ -259,12 +193,12 @@ function counted(x: Ctx, d: Poster, c: Paint, o: Box, { tokens: t }: Out) {
   x.fillStyle = c.slabQuiet; x.fillText(said, o.x, y + 17)
 }
 
-function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
-  const { slab: s, outs } = p.places[i], c = PAINT[look], q = d.plates[i], hue = q.colour || c.accent
-  if (look === "ember") {
-    x.save(); x.shadowColor = "rgb(0 0 0 / 0.55)"; x.shadowBlur = 18; x.shadowOffsetY = 6; x.fillStyle = c.slab; x.beginPath(); x.roundRect(s.x, s.y, s.w, s.h, 5); x.fill(); x.restore()
+function slab(x: Ctx, d: Poster, p: Plan, c: Style, i: number) {
+  const { slab: s, outs } = p.places[i], q = d.plates[i], hue = q.colour || c.accent
+  if (c.cards === "lit" || c.cards === "sheet") {
+    x.save(); x.shadowColor = `rgb(${c.cards === "lit" ? "0 0 0 / 0.55" : "50 34 20 / 0.34"})`; x.shadowBlur = 18; x.shadowOffsetY = 6; x.fillStyle = c.slab; x.beginPath(); x.roundRect(s.x, s.y, s.w, s.h, 5); x.fill(); x.restore()
     x.strokeStyle = tint(hue, 0.8); x.lineWidth = 1.5; x.beginPath(); x.roundRect(s.x, s.y, s.w, s.h, 5); x.stroke()
-  } else if (look === "stone") {
+  } else if (c.cards === "print") {
     x.fillStyle = hue; x.fillRect(s.x + 7, s.y + 7, s.w, s.h)
     x.fillStyle = c.slab; x.fillRect(s.x, s.y, s.w, s.h)
     x.strokeStyle = c.edge; x.lineWidth = 1.6; x.strokeRect(s.x, s.y, s.w, s.h)
@@ -286,12 +220,12 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
   }
 
   outs.forEach((o, k) => {
-    answer(x, d, look, o, q.outs[k])
+    answer(x, d, c, o, q.outs[k])
     // texts under each other have no edge of their own on a dark slab
     if (d.checked) found(x, c, o, q.outs[k])
     if (d.measured) paced(x, d, c, within(d, o), q.outs[k])
     if (d.scale) counted(x, d, c, within(d, o), q.outs[k])
-    if (k && d.kind === "text" && look !== "stone") { x.fillStyle = tint(c.slabQuiet, 0.4); if (o.y > outs[0].y) x.fillRect(o.x, o.y - PAD / 2 - 0.5, o.w, 1); else x.fillRect(o.x - PAD / 2 - 0.5, o.y, 1, o.h) }
+    if (k && d.kind === "text" && c.theme === "dark") { x.fillStyle = tint(c.slabQuiet, 0.4); if (o.y > outs[0].y) x.fillRect(o.x, o.y - PAD / 2 - 0.5, o.w, 1); else x.fillRect(o.x - PAD / 2 - 0.5, o.y, 1, o.h) }
   })
 
   // whose it is
@@ -314,14 +248,14 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
   x.textBaseline = "alphabetic"
 }
 
-/** Draws all of it at `scale` times its size. */
-export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, look: Look, scale: number): void {
+/** Draws all of it at `scale` times its size, on a ground that was drawn for this plan. */
+export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, ground: CanvasImageSource, c: Style, scale: number): void {
   canvas.width = Math.round(p.w * scale); canvas.height = Math.round(p.h * scale)
-  const x = canvas.getContext("2d")!, c = PAINT[look]
+  const x = canvas.getContext("2d")!
   x.scale(scale, scale)
   x.imageSmoothingQuality = "high"
-  ;({ ember, stone, blueprint })[look](x, d, p)
-  p.places.forEach((_, i) => slab(x, d, p, look, i))
+  x.drawImage(ground, 0, 0, p.w, p.h)
+  p.places.forEach((_, i) => slab(x, d, p, c, i))
 
   font(x, d.about, 16, 500); x.fillStyle = c.accent; x.fillText(d.about, p.head.x, p.head.y + 14)
   font(x, d.prompt, p.size, 600, -0.022); x.fillStyle = c.ink
@@ -341,7 +275,7 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, look: Look, 
       x.fillStyle = c.quiet; x.fillText(said, at, y - 3); at += x.measureText(said).width + 14
     }
   }
-  const tone = MARK_TONES[look === "stone" ? "light" : "dark"], k = 26 / MARK_BOX
+  const tone = MARK_TONES[c.theme], k = 26 / MARK_BOX
   MARK_AT.forEach((top, r) => MARK_AT.forEach((left, col) => {
     x.fillStyle = r === 1 && col === 1 ? tone.middle : r !== 1 && col !== 1 ? tone.corners[r ? (col ? 2 : 3) : col ? 1 : 0] : tone.empty
     x.fillRect(p.margin + left * k, y - 23 + top * k, MARK_BLOCK * k, MARK_BLOCK * k)
