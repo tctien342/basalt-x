@@ -163,5 +163,4 @@
 .sideways[data-right] { --gone-r: 1.375rem; --fade-r: 1.375rem; }
 .sideways:is([data-left], [data-right]) { mask-image: linear-gradient(90deg, #0000 var(--gone-l), #000 calc(var(--gone-l) + var(--fade-l)), #000 calc(100% - var(--gone-r) - var(--fade-r)), #0000 calc(100% - var(--gone-r))); }
 .sideways :focus-visible { outline-offset: -2px; }   /* the box would cut it off */
-@media (pointer: coarse) { .sideways:is([data-left], [data-right]) { --gone-l: 0px; --gone-r: 0px; } }   /* no arrows there */
 @media (prefers-reduced-motion: reduce) { .sideways { transition: none; } }
