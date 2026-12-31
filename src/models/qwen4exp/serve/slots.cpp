@@ -64,20 +64,7 @@ std::vector<Engine::Shard> Engine::slot_shards(int b) {
 void Engine::loop_flags(int b) {
     const LoopSet ls = loop_of(b);
     for (int i = 0; i < ls.n; ++i)
-        for (size_t k = 0; k <= stages.size(); ++k) {
-            const basalt::core::SessionState& r = stage_state(k, b);
-            basalt::core::SessionState& l = stage_state(k, ls.v[i]);
-            l.ucen = r.ucen;
-            l.lora = r.lora;
-            l.lora_w = r.lora_w;
-            l.wide = r.wide;
-            l.quality = r.quality;
-            l.adapt = r.adapt;
-            l.q2miss = r.q2miss;
-            l.experts = r.experts;
-            l.rope_prof = r.rope_prof;
-            l.ple.packs = r.ple.packs;
-        }
+        for (size_t k = 0; k <= stages.size(); ++k) stage_state(k, ls.v[i]).take_request(stage_state(k, b));
 }
 
 // on: slot b holds a seat (its own, else a free one: the program layer freed one beforehand); off: it gives its seat back
@@ -162,14 +149,7 @@ void Engine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
     // here hands the stage value-initialised states (no cells, no pools) for every layer it owns.
     const basalt::core::SessionState& t = stage_state(stage, b);
     v = stage == 0 ? ss : stages[stage - 1]->ss;
-    v.ucen = t.ucen;
-    v.lora = t.lora;
-    v.lora_w = t.lora_w;
-    v.wide = t.wide;
-    v.quality = t.quality;
-    v.experts = t.experts;
-    v.rope_prof = t.rope_prof;
-    v.ple.packs = t.ple.packs;
+    v.take_request(t);
     if (stage == 0) v.host_lease = t.host_lease;   // the slot's own pages (`ss`'s are the solo session's)
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;

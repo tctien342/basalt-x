@@ -121,6 +121,21 @@ struct SessionState {
     /// `ready()` is false is skipped, which is the behaviour without the PLE.
     PleRun ple;
     int adapter = -1;               ///< the adapter its solo windows run with (an index into the bank), -1: the base model
+
+    /// What the request of slot session `r` asks of its rows, whole: for the slot's solo view and its loop sessions, which start from another
+    /// session (slot 0's own on one card) and must keep none of that one's.
+    void take_request(const SessionState& r) {
+        ucen = r.ucen;
+        lora = r.lora;
+        lora_w = r.lora_w;
+        wide = r.wide;
+        adapt = r.adapt;
+        quality = r.quality;
+        q2miss = r.q2miss;
+        experts = r.experts;
+        rope_prof = r.rope_prof;
+        ple.packs = r.ple.packs;
+    }
 };
 
 /// Bytes for a whole session at `max_cells` of context.  Every layer's state is sized at once, because the token path
