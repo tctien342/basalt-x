@@ -30,6 +30,7 @@ from serve.api import tools as tools_api
 from serve.api import alias_check as alias_check_api
 from serve.api import chat_templates as chat_templates_api
 from serve.api import benchmarks as benchmarks_api
+from serve.api import comparisons as comparisons_api
 from serve.api import model_choice as model_choice_api
 from serve.api import chats as chats_api
 from serve.api import knowledge as knowledge_api
@@ -150,7 +151,7 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/caches", "/v1/caches/reset", "/v1/engine/settings", "/v1/engine/guard", "/v1/engine/experts", "/v1/engine/profile",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, chat_templates_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, benchmarks_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, chat_templates_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, benchmarks_api.PREFIX, comparisons_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -609,6 +610,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*benchmarks_api.get(router.shown(), path))
                 return
+            if comparisons_api.owns(path):                  # the comparisons: a key is needed
+                if self._authorized():
+                    self._comparisons(path)
+                return
             if model_choice_api.owns(path):                 # the model in use and the others: a key is needed, no model
                 if self._authorized():
                     self._json(*model_choice_api.get(router))
@@ -754,6 +759,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         web_api.OWN_WHAT if web_api.owns(path) else
                         chats_api.OWN_WHAT if chats_api.owns(path) else
                         benchmarks_api.OWN_WHAT if benchmarks_api.owns(path) else
+                        comparisons_api.OWN_WHAT if comparisons_api.owns(path) else
                         alias_check_api.OWN_WHAT if alias_check_api.owns(path) else
                         model_choice_api.OWN_WHAT if model_choice_api.owns(path) else
                         lora_api.OWN_WHAT if lora_api.owns(path) else
@@ -798,7 +804,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._end_request()
                 return
             try:
-                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else chats_api.BODY_MAX if chats_api.owns(path) else tools_api.BODY_MAX if tools_api.owns(path) else chat_templates_api.BODY_MAX if chat_templates_api.owns(path) else skills_api.BODY_MAX if skills_api.owns(path) else CONTROL_BODY_MAX
+                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else chats_api.BODY_MAX if chats_api.owns(path) else comparisons_api.BODY_MAX if comparisons_api.owns(path) else tools_api.BODY_MAX if tools_api.owns(path) else chat_templates_api.BODY_MAX if chat_templates_api.owns(path) else skills_api.BODY_MAX if skills_api.owns(path) else CONTROL_BODY_MAX
                 if path == "/v1/completions/stream":
                     req, stream_lines = stream_request(self)     # the first NDJSON line; the rest streams in
                 else:
@@ -840,6 +846,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*chats_api.post(router.shown(), path, req))
                 if benchmarks_api.owns(path):
                     return self._json(*benchmarks_api.post(router.shown(), path, req))
+                if comparisons_api.owns(path):
+                    return self._json(*comparisons_api.post(router.shown(), path, req))
                 if model_choice_api.owns(path):
                     return self._json(*model_choice_api.post(router, req))
                 if alias_check_api.owns(path):
@@ -1160,6 +1168,34 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             except BadBody as e:
                 status, body = e.status, {"error": {"message": str(e)}}
             self._json(status, body)
+
+        def _comparisons(self, path):
+            """GET /v1/comparisons...: JSON, the bytes of a file, or the live events of one until the page leaves or it is deleted."""
+            svc = router.shown()
+            if (got := comparisons_api.file(svc, path)) is not None:
+                data, refused = got
+                if refused:
+                    return self._json(*refused)
+                self.send_response(200)
+                for k, v in (("Content-Type", "application/octet-stream"), ("Content-Disposition", "attachment"), ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"), ("Content-Length", str(len(data)))):
+                    self.send_header(k, v)
+                self._cors()
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if (got := comparisons_api.events(svc, path)) is None:
+                return self._json(*comparisons_api.get(svc, path, parse_qs(urlsplit(self.path).query, keep_blank_values=True)), packed=True)
+            events, refused = got
+            if refused:
+                return self._json(*refused)
+            self._sse()
+            self.close_connection = True
+            try:
+                for e in events:
+                    self.wfile.write(b": keep-alive\n\n" if e is None else f"event: {e[1]}\nid: {e[0]}\ndata: {json.dumps({'seq': e[0], **e[2]}, ensure_ascii=False)}\n\n".encode("utf-8", "replace"))
+                    self.wfile.flush()
+            except OSError:                                 # the page was left
+                pass
 
         def _stored_file(self, link):
             """POST /v1/tools/storage/file: a file of the owner's storage, passed on as it comes. Never as a page or a picture of this server: only what asked for it makes something of it."""
