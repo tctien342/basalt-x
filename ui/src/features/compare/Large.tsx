@@ -1,0 +1,63 @@
+// One output with the whole window; the arrow keys go through all of them, left and right to the other aliases, up and down to the other answers of the same one. A page that was looked at stays, so going back to it shows it as it was left.
+import { useState, type KeyboardEvent } from "react"
+import { IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, IconCopy, IconX, IconZoomIn, IconZoomOut } from "@tabler/icons-react"
+import { cn } from "cn"
+import { Dialog } from "radix-ui"
+
+import { IconButton } from "@/components/ui/button"
+import { copy } from "@/features/chat/copy"
+import type { Width } from "@/features/chat/live-view"
+import { codeOf, isOver, letter, sideAt, timesOf, type Run } from "./domain"
+import { Doing, Name, type Who } from "./Column"
+import { Output, type View } from "./Output"
+import { ViewChoice, WidthChoice } from "./choices"
+
+/** A column and which of its answers. */
+export interface At { place: number; round: number }
+const ZOOMS = [1, 1.5, 2, 3, 4, 6, 8]
+
+export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClose }: { run: Run; whos: Who[]; at: At; onAt(at: At): void; view: View; onView(v: View): void; width: Width; onWidth(w: Width): void; onClose(): void }) {
+  const [been, setBeen] = useState<At[]>([at]), [zoom, setZoom] = useState(0), n = run.order.length, times = timesOf(run), side = run.sides[sideAt(run, at.place, at.round)]
+  const go = (x: number, y: number) => {
+    const next = { place: (at.place + x + n) % n, round: (at.round + y + times) % times }
+    setBeen((b) => (b.some((a) => a.place === next.place && a.round === next.round) ? b : [...b, next]))
+    onAt(next)
+  }
+  const keys = (e: KeyboardEvent) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); go(e.key === "ArrowRight" ? 1 : -1, 0) }
+    if (times > 1 && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); go(0, e.key === "ArrowDown" ? 1 : -1) }
+  }
+  if (!side) return null
+  const code = run.kind === "text" ? side.text : codeOf(side.text, run.kind, !isOver(side.state)) || side.text
+  return (
+    <Dialog.Root open onOpenChange={(o) => { if (!o) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] duration-150 animate-in fade-in-0" />
+        <Dialog.Content aria-describedby={undefined} onKeyDown={keys} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }} className="fixed inset-0 z-50 flex flex-col hud hud-solid shadow-float outline-none duration-150 animate-in fade-in-0 zoom-in-98 sm:inset-3">
+          <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 py-1.5">
+            <Dialog.Title asChild><h2 className="flex min-w-0 items-center"><Name who={whos[at.place]} /></h2></Dialog.Title>
+            <Doing side={side} hidden={run.hidden} />
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={onView} />}
+              {run.kind === "html" && view === "shown" ? <WidthChoice value={width} onChange={onWidth} /> : null}
+              {run.kind === "svg" && view === "shown" ? (
+                <span className="flex items-center"><IconButton label="Smaller" size="sm" disabled={!zoom} onClick={() => setZoom(zoom - 1)}><IconZoomOut /></IconButton><span className="num w-11 text-center text-sm text-fg-2">{ZOOMS[zoom] * 100}%</span><IconButton label="Larger" size="sm" disabled={zoom === ZOOMS.length - 1} onClick={() => setZoom(zoom + 1)}><IconZoomIn /></IconButton></span>
+              ) : null}
+              <IconButton label={run.kind === "text" ? "Copy text" : "Copy code"} size="sm" onClick={() => void copy(code)}><IconCopy /></IconButton>
+              {times > 1 ? <span className="flex items-center"><IconButton label="The answer before (up arrow)" size="sm" onClick={() => go(0, -1)}><IconChevronUp /></IconButton><span className="num text-sm text-fg-2" aria-live="polite">Answer {at.round + 1} of {times}</span><IconButton label="The next answer (down arrow)" size="sm" onClick={() => go(0, 1)}><IconChevronDown /></IconButton></span> : null}
+              <span className="flex items-center"><IconButton label="The one before (left arrow)" size="sm" onClick={() => go(-1, 0)}><IconChevronLeft /></IconButton><span className="num text-sm text-fg-2" aria-live="polite">{at.place + 1} of {n}</span><IconButton label="The next one (right arrow)" size="sm" onClick={() => go(1, 0)}><IconChevronRight /></IconButton></span>
+              <Dialog.Close asChild><IconButton label="Close" size="sm"><IconX /></IconButton></Dialog.Close>
+            </div>
+          </header>
+          <div className="relative min-h-0 flex-1">
+            {been.map((p) => {
+              const k = sideAt(run, p.place, p.round), s = run.sides[k], on = p.place === at.place && p.round === at.round
+              return s ? <div key={k} aria-hidden={!on || undefined} className={cn("absolute inset-0", !on && "invisible")}><Output kind={run.kind} side={s} view={view} width={width} title={`Output ${letter(p.place)}${p.round ? `, answer ${p.round + 1}` : ""}, large`} zoom={ZOOMS[zoom]} roomy /></div> : null
+            })}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}

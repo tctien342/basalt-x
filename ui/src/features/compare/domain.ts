@@ -1,0 +1,162 @@
+// What a comparison is made of, and how the code is found in a reply. No React.
+import type { Model } from "@/features/chat/store"
+
+export type Kind = "text" | "html" | "svg"
+export const KINDS: { value: Kind; label: string }[] = [{ value: "text", label: "Text" }, { value: "html", label: "HTML" }, { value: "svg", label: "SVG" }]
+
+/** `effort` "": as the alias has it. */
+export interface Pick { model: string; effort: string }
+export const FEWEST = 2, MOST = 6
+/** How often each alias answers the same prompt. */
+export const TIMES = [1, 2, 3]
+
+/** `queued`: this page has not asked yet; `waits`: the engine has not begun. */
+export type State = "queued" | "waits" | "reads" | "thinks" | "writes" | "done" | "stopped" | "failed"
+export const isOver = (s: State): boolean => s === "done" || s === "stopped" || s === "failed"
+
+export interface Figures {
+  tokens?: number; /** Tokens a second while it wrote. */ speed?: number; /** Seconds until the first word of the answer. */ first?: number
+  /** Tokens of thinking. */ thought?: number; /** Seconds from the question to the end. */ time?: number
+}
+export interface Side extends Pick { state: State; text: string; thinking: string; figures: Figures; /** Why it failed, or was cut off. */ why?: string; /** Of the prompt, 0..1. */ read?: number; /** When it was asked, ms. */ asked?: number; /** Counts its beginnings, so that a page is drawn anew. */ go: number }
+export interface Run {
+  id: string; /** Seconds. */ at: number; kind: Kind; prompt: string; /** What went behind the prompt. */ note: string
+  oneByOne: boolean; temperature: number | null; seed: number | null; /** The model that was served, for the signature of its picture. */ model?: string
+  /** Round after round: the first answer of every alias, then the second ones. */ sides: Side[]
+  /** The columns from left to right, by the place of their alias in a round. */ order: number[]; hidden: boolean
+}
+/** How often each alias was asked, and where in `sides` the answer of a column in a round stands. */
+export const timesOf = (run: Run): number => run.sides.length / run.order.length
+export const sideAt = (run: Run, place: number, round: number): number => round * run.order.length + run.order[place]
+/** The middle of some figures and how far they lie apart; null when there is none. */
+export function spread(all: (number | undefined)[]): { mean: number; low: number; high: number } | null {
+  const v = all.filter((x) => x !== undefined)
+  return v.length ? { mean: v.reduce((a, b) => a + b) / v.length, low: Math.min(...v), high: Math.max(...v) } : null
+}
+
+/** Goes behind the prompt, shown on the page and changed there. */
+export const NOTES: Record<Kind, string> = {
+  text: "",
+  html: "Answer with one complete, self-contained HTML file: its CSS and JavaScript inside, nothing loaded from the internet. Give only the code.",
+  svg: "Answer with one self-contained SVG with a viewBox, nothing loaded from the internet. Give only the code.",
+}
+/** What is asked: the prompt and what goes with it. */
+export const asked = (run: { prompt: string; note: string }): string => [run.prompt.trim(), run.note.trim()].filter(Boolean).join("\n\n")
+
+export const EXAMPLES: Record<Kind, { title: string; about: string; prompt: string }[]> = {
+  text: [
+    { title: "Explain it to a child", about: "Tiếng Việt, plain words", prompt: "Giải thích cho một em bé 8 tuổi vì sao trời xanh mà hoàng hôn lại đỏ. Dùng một ví dụ trong nhà, dưới 150 chữ." },
+    { title: "A riddle with a catch", about: "Reasoning", prompt: "Three switches outside a closed room, three lamps inside. You may enter the room once. How do you find out which switch belongs to which lamp? Then say what changes if the lamps are LEDs that stay cold." },
+    { title: "Write a hard email", about: "Tiếng Việt, tone", prompt: "Viết email cho khách hàng báo dự án trễ hai tuần vì lỗi của bên mình. Nhận lỗi rõ ràng, không đổ lỗi, đưa ra kế hoạch mới có mốc ngày, tối đa 180 chữ." },
+    { title: "Review this function", about: "Code", prompt: "Find every bug in this Python function and give a corrected version with a short reason for each change:\n\ndef merge(intervals):\n    out = []\n    for s, e in intervals:\n        if out and s < out[-1][1]:\n            out[-1][1] = e\n        else:\n            out.append((s, e))\n    return out" },
+  ],
+  html: [
+    { title: "A coffee shop's page", about: "Tiếng Việt, layout and type", prompt: "Trang giới thiệu một quán cà phê nhỏ ở Đà Lạt: ảnh bìa vẽ bằng CSS, câu chuyện của quán, thực đơn có giá, giờ mở cửa. Phong cách ấm, chữ đẹp, xem tốt trên điện thoại." },
+    { title: "Solar system", about: "Canvas and motion", prompt: "An animated solar system on a canvas: the eight planets on their orbits with believable relative speeds, a slider for the pace, and the planet's name when the pointer is over it." },
+    { title: "Pomodoro timer", about: "A tool that works", prompt: "A pomodoro timer with start, pause and reset, a ring that empties, a list of tasks one can add and tick off, and a count of the rounds done today." },
+    { title: "Dashboard", about: "Dense data", prompt: "Bảng điều khiển bán hàng một ngày của chuỗi trà sữa 5 chi nhánh: 4 số chính, biểu đồ theo giờ vẽ bằng SVG, bảng món bán chạy, bộ lọc theo chi nhánh hoạt động được. Dữ liệu giả hợp lý." },
+  ],
+  svg: [
+    { title: "A pelican on a bicycle", about: "The classic", prompt: "A pelican riding a bicycle." },
+    { title: "Lantern street in Hội An", about: "Tiếng Việt, a scene", prompt: "Phố cổ Hội An buổi tối: dãy nhà mái ngói, đèn lồng nhiều màu soi xuống mặt sông, một chiếc thuyền nhỏ." },
+    { title: "A set of icons", about: "Precision", prompt: "Six line icons in a 3 by 2 grid with the same stroke and corner style: calendar, cloud upload, lock, bell, chart, paper plane." },
+    { title: "How a heat pump works", about: "A diagram with labels", prompt: "A labelled diagram of how a heat pump works in winter: the loop with evaporator, compressor, condenser and expansion valve, arrows for the flow, warm and cold in two colours." },
+  ],
+}
+
+/** "A", "B", ... for the column at this place while the names are hidden. */
+export const letter = (place: number): string => String.fromCharCode(65 + place)
+/** The numbers 0..n-1 in a random order, never the one it was. */
+export function shuffled(was: readonly number[], random: () => number = Math.random): number[] {
+  if (was.length < 2) return [...was]
+  for (;;) {
+    const out = [...was]
+    for (let i = out.length - 1; i > 0; i--) { const k = Math.floor(random() * (i + 1)); [out[i], out[k]] = [out[k], out[i]] }
+    if (out.some((v, i) => v !== was[i])) return out
+    random = Math.random
+  }
+}
+
+/** The first two worth a comparison: the model's own alias and the next one that is served; the same one with and without thinking when it is alone. */
+export function firstPicks(models: readonly Model[]): Pick[] {
+  const [one, two] = models
+  if (!one) return []
+  return [{ model: one.id, effort: "" }, two ? { model: two.id, effort: "" } : { model: one.id, effort: "none" }]
+}
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*([\w+.-]*)[^\n]*$/
+const MARKUP = new Set(["", "html", "htm", "xhtml", "xml", "svg", "text", "txt"])
+const WHOLE = /<(?:!doctype\s+html|html)\b/i
+
+/** Every page in the text, in its order. `open`: the end has not come yet. */
+function pages(text: string, writing: boolean): { code: string; open: boolean }[] {
+  const out: { code: string; open: boolean }[] = []
+  let at = 0
+  while (at < text.length) {
+    const end = text.indexOf("\n", at), stop = end < 0 ? text.length : end, line = text.slice(at, stop), fence = FENCE.exec(line)
+    if (fence) {
+      if (end < 0) break                                    // the line of the fence itself is not whole
+      const from = end + 1, close = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}[ \\t]*$`, "gm")
+      close.lastIndex = from
+      let shut = close.exec(text)
+      const body = text.slice(from), whole = WHOLE.test(body.slice(0, 400))
+      // a fence inside a page (in a script, say) is no end of it: that comes after </html>
+      if (whole && shut) {
+        const last = text.toLowerCase().indexOf("</html>", from), first = shut
+        while (shut && (last < 0 || shut.index < last)) shut = close.exec(text)
+        if (!shut && !writing) shut = first
+      }
+      // what may become the closing fence is not part of the page yet
+      const code = shut ? text.slice(from, shut.index) : writing ? body.replace(/(?:^|\n)[ \t]*(?:`+|~+)[ \t]*$/, "") : body
+      if (MARKUP.has(fence[2].toLowerCase()) && /^\s*</.test(code)) out.push({ code: code.trimEnd(), open: !shut })
+      if (!shut) break
+      at = shut.index + shut[0].length + 1
+    } else if (/^\s*<(?:!doctype\s+html|html)\b/i.test(line)) {
+      const last = text.toLowerCase().indexOf("</html>", at)
+      out.push({ code: last < 0 ? text.slice(at) : text.slice(at, last + 7), open: last < 0 })
+      if (last < 0) break
+      at = last + 7
+    } else at = stop + 1
+  }
+  return out
+}
+
+/** The drawings in the text; a mention such as `<svg>` in a sentence is none. */
+function drawings(text: string): { code: string; open: boolean }[] {
+  const out: { code: string; open: boolean }[] = [], begin = /(?:^|\n)[ \t]*<svg[\s>]|<svg\s+[a-z:-]+\s*=/gi, tag = /<(\/?)svg\b[^>]*?(\/?)>/gi
+  for (let m = begin.exec(text); m; m = begin.exec(text)) {
+    const from = text.indexOf("<", m.index)
+    let deep = 0, end = -1
+    tag.lastIndex = from
+    for (let t = tag.exec(text); t; t = tag.exec(text)) {
+      if (t[1]) deep--
+      else if (!t[2]) deep++
+      if (deep <= 0) { end = t.index + t[0].length; break }
+    }
+    out.push({ code: end < 0 ? text.slice(from).replace(/\n[ \t]*(?:`+|~+)[ \t]*$/, "") : text.slice(from, end), open: end < 0 })
+    if (end < 0) break
+    begin.lastIndex = end
+  }
+  return out
+}
+
+/**
+ * The page or drawing in a reply, "" for none. While it is written this is the first one, and each answer goes on from the one before, so it can be drawn as it comes.
+ * Of a finished reply it is the longest: some models write a sketch first.
+ */
+export function codeOf(text: string, kind: Kind, writing: boolean): string {
+  const found = kind === "svg" ? drawings(text) : kind === "html" ? pages(text, writing) : []
+  if (writing) return found[0]?.code ?? ""
+  return found.reduce((best, f) => (f.code.length > best.length ? f.code : best), "")
+}
+
+/** Browsers draw a careless SVG inside a page, but not as a file of its own: what they would say then. */
+export function fileFault(svg: string): string {
+  if (typeof DOMParser === "undefined") return ""
+  const named = /^<svg\b[^>]*\sxmlns\s*=/i.test(svg) ? svg : svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"')
+  const bad = new DOMParser().parseFromString(named, "image/svg+xml").querySelector("parsererror")
+  return bad ? /error on line[^\n]*/i.exec(bad.textContent ?? "")?.[0] ?? "it is not well-formed" : ""
+}
+
+/** The level as it is written on the page. */
+export const levelName = (effort: string): string => (effort === "none" ? "No thinking" : effort === "xhigh" ? "XHigh" : effort.charAt(0).toUpperCase() + effort.slice(1))
