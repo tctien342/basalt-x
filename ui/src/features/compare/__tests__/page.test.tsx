@@ -277,3 +277,36 @@ test("what the check saw but does not count as a fault can be read, beside a sou
   await shows("What was wrong")
   screen.getByText(font)
 })
+test("a retry that writes changes: the page before stays, the changes can be read as they come and afterwards, copied is the whole file", async () => {
+  const { s, id } = await open({ kind: "html", names: ["m-base", "m-coder"] }), file = (t: string) => `<!doctype html>\n<html><body>\n<p>one</p>\n<p>${t}</p>\n</body></html>`
+  await ask("A page")
+  const one = () => within(screen.getByRole("region", { name: "base" }))
+  s.say(id(), 0, file("bad")); s.end(id(), 0, { thinking: 100, answer: 200 }); s.check(id(), 0, [{ kind: "script", text: "x is null" }])
+  await shows("Mending, 1 of 2")
+  s.patch(id(), 0, "<<<<<<< SEARCH\n<p>bad</p>\n=======\n<p>go")
+  await holds(() => expect(now.get().run!.sides[0]).toMatchObject({ state: "writes", text: "", by: "patch" }))
+  one().getByText("Mending, 1 of 2")
+  expect(one().queryByText(/SEARCH|No HTML/)).toBeNull()                          // it does not run into the page
+  fireEvent.click(screen.getByRole("button", { name: "Code" }))
+  await holds(() => expect(one().getByLabelText("The changes as they are written").textContent).toBe("- <p>bad</p>+ <p>go"))
+  s.patch(id(), 0, "od</p>\n>>>>>>> REPLACE"); s.patched(id(), 0, file("good"), 1); s.end(id(), 0, { thinking: 5, answer: 25 }); s.check(id(), 0)
+  await shows("Sound after 1 retry", "1 place changed", "330 tokens", "30 retries")
+  expect(one().getByRole("group", { name: "Output" }).textContent).toBe(file("good"))
+  fireEvent.click(one().getByRole("button", { name: "1 place changed" }))
+  expect(one().getByLabelText("What was changed").textContent).toBe("  <!doctype html>  <html><body>  <p>one</p>- <p>bad</p>+ <p>good</p>  </body></html>")
+})
+test("changes that were none: written again in full, with the page before under it; stopped while it writes changes, the page before is what there is", async () => {
+  const { s, id } = await open({ kind: "html", names: ["m-base", "m-coder"] }), file = (t: string) => `<!doctype html><html><body><p>${t}</p></body></html>`, sides = () => now.get().run!.sides
+  await ask("A page")
+  for (const n of [0, 1]) { s.say(id(), n, file(`first ${n}`)); s.end(id(), n); s.check(id(), n, [{ kind: "script", text: "x is null" }]); s.patch(id(), n, "<!doctype html>") }
+  await holds(() => expect(sides().map((x) => x.patch)).toEqual(["<!doctype html>", "<!doctype html>"]))
+  s.instead(id(), 0)
+  await holds(() => expect(sides()[0]).toMatchObject({ by: "file", patch: "", go: 0, earlier: [{ text: file("first 0") }] }))
+  s.say(id(), 0, file("second")); s.end(id(), 0); s.check(id(), 0)
+  await shows("Sound after 1 retry", "Written again in full")
+  fireEvent.click(within(screen.getByRole("region", { name: "coder" })).getByRole("button", { name: "Stop" }))
+  await holds(() => expect(sides()[1]).toMatchObject({ state: "stopped", text: "" }))
+  fireEvent.click(screen.getByRole("button", { name: "Code" }))
+  await holds(() => expect(within(screen.getByRole("region", { name: "coder" })).getByRole("group", { name: "Output" }).textContent).toBe(file("first 1")))
+  expect(document.body.textContent).not.toContain("No HTML in this reply")
+})

@@ -10,7 +10,7 @@ import { Button, IconButton } from "@/components/ui/button"
 import { copy } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-view"
 import { int } from "@/lib/format"
-import { atTry, codeOf, isOver, letter, spread, tallyOf, verdictOf, type Kind, type Side, type State } from "./domain"
+import { atTry, codeOf, isOver, letter, placesSaid, spread, tallyOf, verdictOf, withFile, type Kind, type Side, type State } from "./domain"
 import { Output, type View } from "./Output"
 import type { Fault } from "./wire"
 
@@ -53,7 +53,7 @@ export const Column = memo(function Column({ kind, side, who, round, retries, sc
         {bare ? <span className="num font-semibold text-fg-2">{round + 1}</span> : <Name who={who} />}
         <span className="ml-auto flex shrink-0 items-center pl-1"><span className="mr-1.5"><Doing side={side} hidden={who.hidden} retries={retries} /></span>
           {over ? <IconButton label="Run again" size="sm" onClick={() => onAgain(who.place, round)}><IconReload /></IconButton> : <IconButton label="Stop" size="sm" onClick={() => onStop(who.place, round)}><IconPlayerStopFilled /></IconButton>}
-          <IconButton label={kind === "text" ? "Copy text" : "Copy code"} size="sm" disabled={!has} onClick={() => void copy(kind === "text" ? side.text : codeOf(shown.text, kind, !over) || shown.text)}><IconCopy /></IconButton>
+          <IconButton label={kind === "text" ? "Copy text" : "Copy code"} size="sm" disabled={!has} onClick={() => void copy(kind === "text" ? side.text : codeOf(withFile(shown).text, kind, !over) || shown.text)}><IconCopy /></IconButton>
           <IconButton label="Open large" size="sm" disabled={!has} onClick={() => onLarge(who.place, round)}><IconArrowsMaximize /></IconButton>
         </span>
       </header>
@@ -73,13 +73,14 @@ const FAULTS: Record<Fault["kind"], string> = { none: "There is nothing to show 
 const TONE = { once: "ok", mended: "warn", partly: "neutral", faulty: "err" } as const
 /** What the check of a page or drawing found, and its tries to look at. Facts only: whether it is good is for the reader to say. */
 export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: number): void }) {
-  const verdict = verdictOf(side), n = side.earlier.length, check = atTry(side, at).check, faults = check?.errors ?? [], notes = check?.notes ?? [], count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+  const verdict = verdictOf(side), n = side.earlier.length, { check, by, places } = atTry(side, at), faults = check?.errors ?? [], notes = check?.notes ?? [], count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
   if (!verdict && !n) return null
   return (
     <div className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-line py-1 pr-1.5 pl-3 text-sm">
       {verdict ? <Status tone={TONE[verdict.end]} className="font-medium">{verdict.said}</Status> : <span className="text-fg-3">The try before was faulty</span>}
       {verdict?.because ? <span className="text-fg-2">It {verdict.because}</span> : null}
       {check && !check.browser ? <span className="text-fg-3">Not checked in a browser</span> : null}
+      {places ? <span className="num text-fg-3">{placesSaid(places)}</span> : by === "file" && check ? <span className="text-fg-3">Written again in full</span> : null}
       <span className="ml-auto flex items-center gap-1.5">
         {faults.length || notes.length ? (
           <Pop className="max-h-96 w-96 overflow-y-auto p-3.5" trigger={<Button size="sm" variant="ghost" className={cn(faults.length && "text-err")}>{faults.length ? count(faults.length, "error") : count(notes.length, "note")}</Button>}>
@@ -103,7 +104,7 @@ export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: nu
 export function Head({ kind, sides, who, scale, onStop, onAgain }: { kind: Kind; sides: Side[]; who: Who; scale: number; onStop(place: number): void; onAgain(place: number): void }) {
   const over = sides.every((s) => isOver(s.state))
   // read out of the replies only when it is asked for: this is drawn with every piece that comes
-  const all = () => sides.map((s) => (kind === "text" ? s.text : codeOf(s.text, kind, !isOver(s.state)) || s.text).trim()).filter(Boolean).join("\n\n")
+  const all = () => sides.map(withFile).map((s) => (kind === "text" ? s.text : codeOf(s.text, kind, !isOver(s.state)) || s.text).trim()).filter(Boolean).join("\n\n")
   // all figures come from the same answers: one that is being mended has those of its first try, but no sum yet
   const known = sides.filter((s) => s.figures.tokens !== undefined), mean = (of: (s: Side) => number | undefined) => spread(known.map(of))
   const tokens = mean((s) => s.figures.tokens), thought = mean((s) => s.figures.thought), answer = mean((s) => s.figures.answer), more = mean((s) => s.figures.more ?? 0), sound = tallyOf(sides), cut = known.filter((s) => s.cut).length
@@ -113,7 +114,7 @@ export function Head({ kind, sides, who, scale, onStop, onAgain }: { kind: Kind;
         <Name who={who} />
         <span className="ml-auto flex shrink-0 items-center pl-1">
           {over ? <IconButton label="Run all of them again" size="sm" onClick={() => onAgain(who.place)}><IconReload /></IconButton> : <IconButton label="Stop all of them" size="sm" onClick={() => onStop(who.place)}><IconPlayerStopFilled /></IconButton>}
-          <IconButton label="Copy all of them" size="sm" disabled={!sides.some((s) => s.text.trim())} onClick={() => void copy(all())}><IconCopy /></IconButton>
+          <IconButton label="Copy all of them" size="sm" disabled={!sides.some((s) => withFile(s).text.trim())} onClick={() => void copy(all())}><IconCopy /></IconButton>
         </span>
       </div>
       {sound ? <p className="num border-t border-line px-3 py-1.5 text-sm font-medium">{sound}</p> : null}

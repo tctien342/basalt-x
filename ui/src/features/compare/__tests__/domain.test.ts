@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { made } from "../../../../dev/compare-outputs"
-import { codeOf, firstPicks, shuffled } from "../domain"
+import { changesOf, codeOf, firstPicks, shuffled } from "../domain"
 
 const PAGE = "<!DOCTYPE html>\n<html><body><p>a</p></body></html>"
 
@@ -41,4 +41,9 @@ test("columns are mixed, never left as they were", () => {
 test("one alias alone is compared with and without thinking", () => {
   expect(firstPicks([{ id: "a" }, { id: "b" }, { id: "c" }])).toEqual([{ model: "a", effort: "" }, { model: "b", effort: "" }])
   expect(firstPicks([{ id: "a" }])).toEqual([{ model: "a", effort: "" }, { model: "a", effort: "none" }])
+})
+test("changes read while they are written: what goes and what comes, several places, a line of ======= in the new text, a mark that is only half there", () => {
+  const all = "Here:\n<<<<<<< SEARCH\na\n=======\nb\n=======\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nc\n=======\n>>>>>>> REPLACE", said = (t: string) => changesOf(t).map((l) => l.mark + l.text)
+  expect(said(all)).toEqual(["-a", "+b", "+=======", " …", "-c"])
+  expect(["<<<<<<< SEARCH\na\n===", "<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REP", "<<<<<<< SEA", ""].map(said)).toEqual([["-a"], ["-a", "+b"], [], []])
 })

@@ -1,5 +1,5 @@
 // What the server says about comparisons (serve/comparisons.py), and how the page's `Run` is made of it and goes on with each event. No React.
-import type { Figures, Kept, Run, Side, State, Try } from "./domain"
+import type { Figures, Kept, Mended, Run, Side, State, Try } from "./domain"
 import type { Kind } from "./kinds"
 
 /** What the comparison does when a request comes: `share` gives its places in the engine to those that need them, `pause` stands still. */
@@ -16,7 +16,7 @@ export interface By { who: "hand" | "agent"; chat: string | null }
 interface Was { display?: string | null; avatar?: string | null }
 interface Head { id: string; title: string; kind: Kind; state: RunState; why: Why; place: number | null; by: By; at: number; started: number | null; ended: number | null; base?: string | null }
 /** One in the history. */
-export interface Row extends Head { prompt: string; repeats: number; /** Set by hand for all; null: each alias kept its own. A server without it sends none. */ temperature?: number | null; when_busy: WhenBusy; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null }[]; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
+export interface Row extends Head { prompt: string; repeats: number; /** Set by hand for all; null: each alias kept its own. */ temperature: number | null; when_busy: WhenBusy; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null }[]; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
 /** One runs, the others wait in this order. */
 export interface Queue { paused: boolean; running: Row | null; waiting: Row[] }
 /** Its answers that are over. */
@@ -26,10 +26,12 @@ export interface Fault { kind: "none" | "cut" | "form" | "script" | "outside" | 
 /** `browser`: it was run in one; else only its text was looked at. */
 export interface Check { /** Null: nothing was found, but not all of it could be tried. */ sound: boolean | null; browser: boolean; /** What it uses that the checker cannot try, "WebGL"; no fault of the answer. */ gaps: string[]; errors: Fault[]; /** Seen, but no faults: "asks for a font from the internet; ..." */ notes: string[] }
 interface Counts { prompt_tokens: number | null; /** thinking and answer together. */ tokens: number | null; thinking_tokens: number | null; answer_tokens: number | null }
-export interface Tried { try: number; seed: number | null; thinking: string; text: string; finish: string | null; figures: Counts; check: Check | null }
+/** How a retry was made; an older server says nothing of it. */
+interface How { by?: Mended["by"]; patch?: string; places?: number | null }
+export interface Tried extends How { try: number; seed: number | null; thinking: string; text: string; finish: string | null; figures: Counts; check: Check | null }
 /** An event brings no texts, neither its own nor those of the earlier tries. */
-type Head_ = Omit<Answer, "text" | "thinking" | "earlier"> & { earlier: Omit<Tried, "text" | "thinking">[] }
-export interface Answer {
+type Head_ = Omit<Answer, "text" | "thinking" | "patch" | "earlier"> & { earlier: Omit<Tried, "text" | "thinking" | "patch">[] }
+export interface Answer extends How {
   /** 1: the first one, 2: the first retry. */ try: number; check: Check | null; earlier: Tried[]; /** Of all tries together, once it is over. */ total: Omit<Counts, "prompt_tokens"> | null
   n: number; column: number; repeat: number; seed: number | null; state: "waiting" | "reading" | "writing" | "checking" | "paused" | "done" | "stopped" | "failed"; why: Why | "faulty"
   thinking: string; text: string; finish: string | null; error: string | null; /** It was cut and asked again from its start. */ anew: { why: "restart" | "dropped" | "skipped"; at: number; times: number } | null; /** What of its alias was not any more as in `was`. */ changed?: string[]
@@ -41,16 +43,20 @@ const STATE: Record<Answer["state"], State> = { waiting: "waits", reading: "read
 const known = (v: number | null | undefined) => v ?? undefined
 
 const figuresOf = (f: Counts): Figures => ({ tokens: known(f.tokens), thought: known(f.thinking_tokens), answer: known(f.answer_tokens), prompt: known(f.prompt_tokens) })
+/** What an answer consists of; it comes in pieces. */
+type Words = globalThis.Pick<Side, "text" | "thinking" | "patch">
+const NOTHING: Words = { text: "", thinking: "", patch: "" }
+const triedOf = (t: Omit<Tried, "text" | "thinking" | "patch">, had: Words = NOTHING): Try => ({ text: had.text, thinking: had.thinking, patch: had.patch, by: t.by ?? null, places: t.places ?? null, figures: figuresOf(t.figures), check: t.check })
 /** An answer as the page has it, with its texts. */
-export function sideOf(a: Head_, text: string, thinking: string, earlier: Try[], go: number): Side {
+export function sideOf(a: Head_, { text, thinking, patch }: Words, earlier: Try[], go: number): Side {
   const said = !!text.trim(), own = figuresOf(a.figures), first = earlier[0]?.figures ?? own, faulty = a.state === "failed" && a.why === "faulty"
   let state = STATE[a.state], why = a.error ?? undefined
-  if (state === "writes" && !said) state = "thinks"
+  if (state === "writes" && !said && !patch) state = "thinks"
   if (state === "done" && !said) { state = "failed"; why ??= a.finish === "length" ? "It reached its token limit before it answered." : "It ended without an answer." }
   else if (state === "done" && a.finish === "length") why = "Cut off at its token limit: its count is no fair one."
   const tokens = known(a.total?.tokens) ?? (earlier.length ? undefined : own.tokens)
   return {
-    n: a.n, state, text, thinking, why, go, own, earlier, faulty: faulty || undefined, check: a.check ?? null, cut: a.finish === "length" || undefined, held: a.state === "paused" ? (a.why === "hand" ? "hand" : "request") : undefined, anew: a.anew?.why, changed: a.changed?.length ? a.changed : undefined,
+    n: a.n, state, text, thinking, patch, by: a.by ?? null, places: a.places ?? null, why, go, own, earlier, faulty: faulty || undefined, check: a.check ?? null, cut: a.finish === "length" || undefined, held: a.state === "paused" ? (a.why === "hand" ? "hand" : "request") : undefined, anew: a.anew?.why, changed: a.changed?.length ? a.changed : undefined,
     figures: { tokens, thought: first.thought, answer: first.answer, prompt: first.prompt, more: earlier.length && tokens !== undefined && first.tokens !== undefined ? tokens - first.tokens : undefined },
   }
 }
@@ -66,15 +72,15 @@ export function toldOf(w: Whole, had?: Told | null): Told {
   return {
     ...head(w), columns: same?.columns ?? w.columns.map((c) => ({ model: c.model, effort: c.effort ?? "", avatar: c.was?.avatar ?? undefined })),
     sides: w.answers.map((a, i) => {
-      const was = same?.sides[i], earlier = a.earlier.map((t): Try => ({ text: t.text, thinking: t.thinking, figures: figuresOf(t.figures), check: t.check })), first = a.earlier[0]?.text ?? a.text
-      return sideOf(a, a.text, a.thinking, earlier, !was ? 0 : first.startsWith(was.earlier[0]?.text ?? was.text) ? was.go : was.go + 1)
+      const was = same?.sides[i], earlier = a.earlier.map((t) => triedOf(t, { ...t, patch: t.patch ?? "" })), first = a.earlier[0]?.text ?? a.text
+      return sideOf(a, { ...a, patch: a.patch ?? "" }, earlier, !was ? 0 : first.startsWith(was.earlier[0]?.text ?? was.text) ? was.go : was.go + 1)
     }),
   }
 }
 
 export type Event =
   | { event: "snapshot"; data: { comparison: Whole } } | { event: "comparison"; data: { comparison: Omit<Whole, "answers"> } }
-  | { event: "answer"; data: { answer: Head_; cleared?: boolean } } | { event: "text"; data: { n: number; thinking: string; text: string } }
+  | { event: "answer"; data: { answer: Head_; cleared?: boolean } } | { event: "text"; data: { n: number; thinking: string; text: string; patch?: string } }
 /** The next state; answers without news stay the same objects, so that only a column with news is drawn anew. */
 export function after(run: Told | null, e: Event): Told | null {
   if (e.event === "snapshot") return toldOf(e.data.comparison, run)
@@ -85,13 +91,14 @@ export function after(run: Told | null, e: Event): Told | null {
     const { answer: a, cleared } = e.data
     return put(a.n, (s) => {
       // the text that is there becomes the last of the earlier tries when a retry begins; asked anew it is void
-      const retry = a.earlier.length > s.earlier.length, had = retry ? [...s.earlier, s] : s.earlier, earlier = a.earlier.map((t, k): Try => ({ text: had[k]?.text ?? "", thinking: had[k]?.thinking ?? "", figures: figuresOf(t.figures), check: t.check }))
-      return cleared ? sideOf(a, "", "", earlier, s.go + (retry ? 0 : 1)) : sideOf(a, s.text, s.thinking, earlier, s.go)
+      const retry = a.earlier.length > s.earlier.length, had = retry ? [...s.earlier, s] : s.earlier, earlier = a.earlier.map((t, k) => triedOf(t, had[k]))
+      // what was drawn is drawn from its beginning; where nothing was, as after changes that were none, the try before stays as it stands
+      return cleared ? sideOf(a, NOTHING, earlier, s.go + (retry || !s.text ? 0 : 1)) : sideOf(a, s, earlier, s.go)
     })
   }
   if (e.event === "text") {
-    const { n, text, thinking } = e.data
-    return put(n, (s) => { const all = s.text + text; return { ...s, text: all, thinking: s.thinking + thinking, state: isAtWork(s.state) ? (all.trim() ? "writes" : "thinks") : s.state } })
+    const { n, text, thinking, patch = "" } = e.data
+    return put(n, (s) => { const all = s.text + text, changes = s.patch + patch; return { ...s, text: all, thinking: s.thinking + thinking, patch: changes, state: isAtWork(s.state) ? (all.trim() || changes ? "writes" : "thinks") : s.state } })
   }
   return run
 }
