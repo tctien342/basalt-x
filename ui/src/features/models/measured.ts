@@ -15,8 +15,8 @@ export const MEASURED: Record<Optimisation, string | null> = {
   fast: "about 11% faster, with one chat as with four. Answers stay close to the full model.",
   faster: "11 to 27% faster with one chat, 23% with four. Answers change noticeably, most in Vietnamese.",
   "copies-drafts": null,
-  "copies-all": null,
-  "copies-prompt": null,
+  "copies-all": "no gain in speed found with one chat. Answers stay close to the full model.",
+  "copies-prompt": "a new prompt of up to about 900 tokens is read in 12 to 26% less time. No gain found at 2,600 tokens.",
   performance: "19% faster with four chats. With one chat 13% in code, elsewhere no sure gain. Answers change about as much as with Fast.",
   looped: null,
 }

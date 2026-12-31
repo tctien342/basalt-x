@@ -327,7 +327,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               {data.expert_modes?.length ? (
                 <div className="grid gap-3">
                   <Explained art={<MissedArt use={data.missed_q2 ? missed : "off"} />}>
-                    The CPU computes the experts that no graphics card holds. From a thin 2-bit copy that is faster and slightly less exact. The copies have two switches, for writing here and for reading a prompt below: only with both off does the alias use none.
+                    The CPU computes the experts that no graphics card holds. From a thin 2-bit copy that is less work and slightly less exact. They act at max thinking too, but not in JSON and forced tool calls. The copies have two switches, for writing here and for reading a prompt below: only with both off does the alias use none.
                   </Explained>
                   <MissedExperts value={missed} there={!!data.missed_q2} onChange={(v) => {
                     const { missed_q2: _, ...rest } = draft.defaults
