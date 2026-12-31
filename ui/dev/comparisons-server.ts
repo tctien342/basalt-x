@@ -12,7 +12,7 @@ export function comparisonsServer(answerOf: (model: string, repeat: number, kind
   const counts = (c: Any) => Object.fromEntries([["all", c.answers.length], ...["waiting", "reading", "writing", "checking", "paused", "done", "stopped", "failed"].map((s) => [s, c.answers.filter((a: Any) => a.state === s).length])])
   const checked = (c: Any) => {
     const over = c.answers.filter((a: Any) => a.check), of = (f: (a: Any) => boolean) => over.filter(f).length
-    return c.kind === "text" ? null : { at_once: of((a) => a.state === "done" && a.try === 1), mended: of((a) => a.state === "done" && a.try > 1), faulty: of((a) => a.why === "faulty"), no_browser: of((a) => !a.check.browser), retries: over.reduce((n: number, a: Any) => n + a.try - 1, 0) }
+    return c.kind === "text" ? null : { at_once: of((a) => a.check.sound && a.try === 1), mended: of((a) => a.check.sound && a.try > 1), faulty: of((a) => a.why === "faulty"), partly: of((a) => a.check.sound === null), no_browser: of((a) => !a.check.browser), retries: over.reduce((n: number, a: Any) => n + a.try - 1, 0) }
   }
   const row = (c: Any): Any => ({ ...Object.fromEntries(["id", "title", "kind", "state", "why", "place", "at", "by", "when_busy"].map((k) => [k, c[k]])), repeats: c.asked.repeats, files: c.asked.files?.length ?? 0, prompt: c.asked.prompt.slice(0, 300),
     columns: c.columns, counts: counts(c), error: c.answers.find((a: Any) => a.error)?.error ?? null, retries: c.asked.retries ?? 2, checked: checked(c) })

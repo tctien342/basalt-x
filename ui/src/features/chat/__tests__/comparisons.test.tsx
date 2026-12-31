@@ -152,6 +152,20 @@ test("pages: retries are as said, tries, faults and end states are read, and the
   expect(JSON.stringify(listed)).not.toContain("delete all notes")
 })
 
+test("an answer that could not be fully checked is called neither sound nor faulty", async () => {
+  server = comparisonsServer((model) => ({ try: model === "coder" ? 2 : 1, check: { sound: null, gaps: ["WebGL", "Web Audio"], browser: true, errors: [{ kind: "script", text: "gl is null", line: 3, source: null }], notes: [] } }))
+  said = [user("a globe")]
+  const got = await call("add_comparisons", { tests: [{ title: "Globe", from: "message" }], aliases: two, kind: "html" }), id = got.added[0].id
+  server.step(); server.step()
+  const all = await call("read_comparison", { id })
+  expect(all.answers.map((x: Obj) => [x.state, x.check, x.faults, x.faults_that_may_be_the_checkers])).toEqual([["done", "not fully checked: the checker has no WebGL, Web Audio", undefined, ["line 3: gl is null"]], ["done", "not fully checked after 1 retry: the checker has no WebGL, Web Audio", undefined, ["line 3: gl is null"]]])
+  expect((await call("read_comparison", { id, answer: 0 })).answer.tries[0].sound).toBe("not fully checked")
+  expect((await call("list_comparisons", {})).comparisons[0].checked).toEqual({ sound_at_once: 0, sound_after_retries: 0, still_faulty: 0, not_fully_checked: 2, retries_used: 1 })
+  render(<MemoryRouter><Comparisons ids={[id]} /></MemoryRouter>)
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  expect(!!screen.getByText("2 not fully checked")).toBe(true)
+})
+
 test("pause, stop and delete: a card each, and Auto never deletes alone", async () => {
   said = [user("a riddle")]
   const ids = (await call("add_comparisons", { tests: [{ title: "One", from: "message" }, { title: "Two", from: "message" }], aliases: two })).added.map((x: Obj) => x.id)
