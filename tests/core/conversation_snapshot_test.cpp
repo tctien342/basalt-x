@@ -54,11 +54,11 @@ struct Fixture {
             cuda_check(cudaMalloc(&raw, n)); device.push_back(raw); p = static_cast<T*>(raw);
         }
     }
-    Fixture(int fmt, int mode) {
+    Fixture(int fmt, int mode, int pages = 24) {
         auto& st = state;
         st.kv_mode = mode; st.kv_int8 = fmt==kKvInt8; st.kv_q4 = fmt==kKvQ4; st.kv_fp4 = fmt==kKvQ4; st.kv_hybrid = fmt==3;
         st.kv_k8v5 = fmt==5;
-        st.n_pages = 24; st.n_slots = mode ? 4 : st.n_pages;
+        st.n_pages = pages; st.n_slots = mode ? 4 : st.n_pages;
         st.max_cells = st.n_pages * 4; st.idx_pooled_rows = mode==2 ? 2 : st.max_cells/4+2;
         const size_t per = fmt==kKvQ4 ? kv_q4_bytes_per_head((int)g.head_dim) : g.head_dim*((st.kv_int8 || st.kv_hybrid) ? 1:2);
         const size_t rows = st.max_cells*g.n_head_kv, slot_rows = st.n_slots*4*g.n_head_kv;
@@ -602,6 +602,56 @@ void mapped_host_snapshot(int fmt) {
     }
 }
 
+// Planes of several huge pages, which several threads copy in parts: random bytes, the leased pages in random order, the last cells
+// in the middle of a page. Saved, and saved again after a restore into other pages, against the pool's own bytes.
+void wide_host_snapshot() {
+    constexpr int kPages = 4096;
+    Fixture src(kKvInt8,1,kPages), dst(kKvInt8,1,kPages);
+    auto& g = src.g;
+    const int64_t end = int64_t(kPages - 1) * 4 - 3;   // one live cell in its last page
+    std::mt19937 rng(48);
+    const size_t table_bytes = size_t(kPages) * sizeof(int32_t);
+    std::array<std::vector<int32_t>,2> order;
+    std::array<Fixture*,2> both{&src,&dst};
+    for (size_t f = 0; f < 2; ++f) {
+        order[f].resize(kPages);
+        for (int i = 0; i < kPages; ++i) order[f][size_t(i)] = i;
+        std::shuffle(order[f].begin(), order[f].end(), rng);
+        int32_t* pages = nullptr;
+        both[f]->alloc(pages, table_bytes);
+        cuda_check(cudaMemcpy(pages, order[f].data(), table_bytes, cudaMemcpyHostToDevice));
+        both[f]->state.host.host_pages = pages;
+        both[f]->state.host_n_pages = kPages;
+        both[f]->fill(uint8_t(31 + f));
+    }
+    std::array<std::vector<uint8_t>,4> pool;
+    for (size_t i = 0; i < 4; ++i) {
+        pool[i].resize(src.sizes[i]);
+        for (uint8_t& b : pool[i]) b = uint8_t(rng());
+        cuda_check(cudaMemcpy(src.sources[i], pool[i].data(), pool[i].size(), cudaMemcpyDefault));
+    }
+    cuda_check(cudaDeviceSynchronize());
+    std::string err;
+    ConversationKv image, back;
+    check(conversation_kv_save(image,src.state,g,end,true,err),"save wide mapped planes");
+    const std::array<const ConversationBuffer*,4> saved = {&image.k, &image.v, &image.k_scale, &image.v_scale};
+    check(image.k.size() > (size_t(4) << 20),"the wide planes span several huge pages");
+    const size_t last = size_t((end - 1) / 4), heads = size_t(g.n_head_kv);
+    for (size_t i = 0; i < 4; ++i) {
+        const size_t page = src.sizes[i] / size_t(kPages), row = page / heads / 4;
+        std::vector<uint8_t> want((last + 1) * page), got(want.size());
+        for (size_t p = 0; p <= last; ++p)
+            std::copy_n(pool[i].begin() + ptrdiff_t(size_t(order[0][p]) * page), page, want.begin() + ptrdiff_t(p * page));
+        for (size_t h = 0; h < heads; ++h)
+            std::fill_n(want.begin() + ptrdiff_t(last * page + h * 4 * row + row), 3 * row, uint8_t(0));
+        check(saved[i]->size() == want.size() && saved[i]->read(got.data(), 0, got.size()) && got == want,
+              "every part of a wide plane is copied to its place");
+    }
+    check(conversation_kv_restore(image,dst.state,g,end,true,err),"restore wide mapped planes");
+    cuda_check(cudaDeviceSynchronize());
+    check(conversation_kv_save(back,dst.state,g,end,true,err) && equal(image,back),"wide planes come back from other pages");
+}
+
 // The prompt split's stage copies cells between its own state and a slot's leased pool pages (qsa_state_copy_cells with the lease's
 // page ids): leased pages a -> plain host planes, then plain -> leased pages b, each compared by the logical image.
 void leased_cell_copy(int fmt) {
@@ -684,6 +734,7 @@ int main() {
     elastic_backing();
     mapped_host_snapshot(kKvF16);
     mapped_host_snapshot(kKvInt8);
+    wide_host_snapshot();
     leased_cell_copy(kKvF16);
     leased_cell_copy(kKvInt8);
     ring_pages();

@@ -8,9 +8,14 @@
 #include "conversation_checked.hpp"
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
+#include <functional>
 #include <limits>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 namespace basalt::core {
@@ -27,6 +32,7 @@ struct Layout {
 struct Mapped {
     const std::vector<int32_t>* pages = nullptr;
     size_t tail_head_bytes = 0, tail_live_bytes = 0;
+    bool host = false;   // the array is page-locked host memory at this address: the CPU copies it (HostCopies)
 };
 Mapped mapped_of(const Layout& l, size_t i) {
     if (i >= 4 || l.host_pages.empty()) return {};
@@ -184,6 +190,52 @@ bool transfer(void* dst, const void* src, size_t n, std::string& error) {
     return false;
 }
 
+// Whether the CPU reads and writes the pool array at the address the card uses.
+bool host_array(const void* p) {
+    cudaPointerAttributes a{};
+    if (p == nullptr || cudaPointerGetAttributes(&a, p) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    return a.type == cudaMemoryTypeHost && a.hostPointer == p;
+}
+
+// The copies between a pool in host memory and an image, on several threads. One thread spends most of a park in the page faults
+// of the image's new memory (3 GiB: 5.0 s on one thread, 0.55 s on 16; into memory that has its pages 0.46 s and 0.25 s).
+class HostCopies {
+public:
+    // fn(p, n, at) copies n bytes of the image at p, `at` in its array; it runs in run(), on parts of one huge page
+    template <class Byte, class Fn> void add(Byte* p, size_t bytes, size_t at, Fn fn) {
+        for (size_t o = 0; o < bytes; o += kPart)
+            parts_.emplace_back([=] { return fn(p + o, std::min(kPart, bytes - o), at + o); });
+        bytes_ += bytes;
+    }
+    bool run(std::string& error) {
+        const size_t most = std::clamp<size_t>(std::thread::hardware_concurrency() / 3, 1, 16);
+        const size_t n = std::min({most, parts_.size(), bytes_ / kLeast + 1});
+        std::atomic<size_t> next{0};
+        std::atomic<bool> ok{true};
+        const auto work = [&] {
+            for (size_t i; ok && (i = next++) < parts_.size();)
+                if (!parts_[i]()) ok = false;
+        };
+        std::vector<std::thread> threads;
+        try {
+            for (size_t t = 1; t < n; ++t) threads.emplace_back(work);
+        } catch (const std::system_error&) {}   // fewer threads
+        work();
+        for (std::thread& t : threads) t.join();
+        if (!ok) error = "conversation snapshot: a leased page's part has no buffer";
+        return ok;
+    }
+
+private:
+    static constexpr size_t kPart = 2u << 20;    // the image's segments begin on a huge page
+    static constexpr size_t kLeast = 4u << 20;   // bytes worth a thread
+    std::vector<std::function<bool()>> parts_;
+    size_t bytes_ = 0;
+};
+
 // The slot owner fences the table and holds its lease for the entire operation. Read once before any payload copy.
 bool read_host_pages(const QsaState& st, Layout& l, std::string& error) {
     if (!st.host.host_pages || !l.cells) return true;
@@ -235,7 +287,8 @@ bool paged_transfer(bool to_dev, void* dev, size_t page, size_t stride, void* im
                     chunk += std::min(page, n - done - chunk);
             }
             auto* d = static_cast<uint8_t*>(dev) + size_t(pages[pg]) * page + off;
-            if (!(to_dev ? transfer(d, h, chunk, error) : transfer(h, d, chunk, error))) return false;
+            if (mapped->host) std::memcpy(to_dev ? d : h, to_dev ? h : d, chunk);
+            else if (!(to_dev ? transfer(d, h, chunk, error) : transfer(h, d, chunk, error))) return false;
             done += chunk;
         }
         return true;
@@ -337,6 +390,8 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
     const auto src = pools(st);
     const std::array<size_t,5> sizes = {l.data, l.value_data, l.scales, l.value_scales, l.pooled};
     const std::array<ConversationBuffer*,5> dst = {&image.k, &image.v, &image.k_scale, &image.v_scale, &image.pooled};
+    std::array<Mapped, 5> tables;
+    HostCopies copies;
     for (size_t i = 0; i < dst.size(); ++i) {
         // Recopy the partial page and the indexer's moving spare row. Completed
         // pages/rows strictly before the first rewritten token remain identical.
@@ -346,15 +401,25 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
         dst[i]->resize_for_overwrite(sizes[i], pool, compact_growth);   // every new byte is copied in below
         size_t page = 0, stride = 0;
         page_span(st, l, sizes[i], i, page, stride);
-        const Mapped table = mapped_of(l, i);
-        const Mapped* mapped = table.pages ? &table : nullptr;
+        tables[i] = mapped_of(l, i);
+        const Mapped* mapped = tables[i].pages ? &tables[i] : nullptr;
+        tables[i].host = mapped != nullptr && host_array(src[i]);
         if (!dst[i]->visit(keep, sizes[i] - keep, [&](uint8_t* p, size_t n, size_t at) {
+                if (tables[i].host) {
+                    copies.add(p, n, at, [=, from = src[i]](uint8_t* q, size_t m, size_t a) {
+                        std::string none;   // a copy between host buffers has no error of its own
+                        return paged_transfer(false, from, page, stride, q, m, a, none, mapped, true);
+                    });
+                    return true;
+                }
                 if (!paged_transfer(false, src[i], page, stride, p, n, at, error, mapped, true)) return false;
                 progress_beat();   // a long conversation can take longer than the watchdog interval to park
                 return true;
             })) return false;
         if (reused_bytes) *reused_bytes += keep;
     }
+    if (!copies.run(error)) return false;
+    progress_beat();
     return true;
 }
 
@@ -461,17 +526,29 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
     if (!layout(st, g, upto, index, l, error) || !backed(st, l, error) || !read_host_pages(st, l, error)) return false;
     const std::array<const ConversationBuffer*,5> src = {&image.k, &image.v, &image.k_scale, &image.v_scale, &image.pooled};
     const auto dst = pools(st);
+    std::array<Mapped, 5> tables;
+    HostCopies copies;
     for (size_t i = 0; i < src.size(); ++i) {
         size_t page = 0, stride = 0;
         page_span(st, l, src[i]->size(), i, page, stride);
-        const Mapped table = mapped_of(l, i);
-        const Mapped* mapped = table.pages ? &table : nullptr;
+        tables[i] = mapped_of(l, i);
+        const Mapped* mapped = tables[i].pages ? &tables[i] : nullptr;
+        tables[i].host = mapped != nullptr && host_array(dst[i]);
         if (!src[i]->visit(0, src[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
+                if (tables[i].host) {
+                    copies.add(p, n, at, [=, to = dst[i]](const uint8_t* q, size_t m, size_t a) {
+                        std::string none;
+                        return paged_transfer(true, to, page, stride, const_cast<uint8_t*>(q), m, a, none, mapped);
+                    });
+                    return true;
+                }
                 if (!paged_transfer(true, dst[i], page, stride, const_cast<uint8_t*>(p), n, at, error, mapped)) return false;
                 progress_beat();
                 return true;
             })) return false;
     }
+    if (!copies.run(error)) return false;
+    progress_beat();
     return settle_resident(st, g, upto, error);
 }
 
