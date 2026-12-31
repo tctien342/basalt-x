@@ -283,6 +283,7 @@ struct ConversationStore::Job {
     uint64_t key = 0, bytes = 0, content = 0;  ///< content: the profile's digest when the caller handed it over
     std::vector<std::string> held;            ///< part files it refers to, counted while it is written
     std::vector<uint64_t> blocks, check_keys;
+    std::vector<uint64_t> replaces;           ///< ids of the entries on disk that go once it is in place
 };
 
 struct ConversationStore::Entry {

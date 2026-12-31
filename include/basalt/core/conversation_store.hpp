@@ -140,10 +140,10 @@ public:
               std::unique_ptr<ConversationKvRead>* kv = nullptr);
 
     /// Queues `image` for writing; the writer thread owns it from here.  Files it supersedes (the same conversation
-    /// a turn back) are dropped.  A projected total over the budget makes room least recently used first.  False,
-    /// with nothing queued and a line that says why, when the image is larger than the budget or than `queue_cap`,
-    /// the queue does not take it now (conversation_queue_takes), or the budget cannot hold it once the least
-    /// recently used conversations are evicted.
+    /// a turn back) are dropped once it is in place: a write that fails or is cut off leaves them.  A projected total
+    /// over the budget makes room least recently used first.  False, with nothing queued and a line that says why,
+    /// when the image is larger than the budget or than `queue_cap`, the queue does not take it now
+    /// (conversation_queue_takes), or the budget cannot hold it once the least recently used conversations are evicted.
     bool put(SavedConversation&& image, uint64_t queue_cap);
     /// Whether the queue takes an image of `bytes` now (conversation_queue_takes): one that fits() may still wait for
     /// the images ahead of it.  A caller asks before it copies a conversation off the card.
@@ -258,11 +258,11 @@ private:
     std::unique_ptr<Entry> entry_of(const ConversationSource& c, uint64_t bytes, uint64_t content) const;
     std::vector<const Entry*> superseded_locked(const Entry& e) const;
     Entry& place_locked(std::unique_ptr<Entry> e);
-    void supersede_locked(std::vector<const Entry*>& superseded, const Entry& e, bool own_file);
+    void supersede_locked(std::vector<const Entry*>& superseded, const Entry& e);
     bool write_now(Job& job, const ConversationSource& src, uint64_t& wrote, uint64_t& whole, std::string& why,
-                   std::string* staged);
+                   std::string& staged);
     bool write_job(Job& job, const ConversationSource& src, uint64_t& wrote, uint64_t& whole, std::string& error,
-                   std::string* staged);
+                   std::string& staged);
     Entry* find_entry_locked(const Match& m) const;
     void evict_locked(uint64_t need = 0);   ///< evicts least recently used jobless entries until counted bytes plus `need` fit `budget_`
     size_t expire_locked(size_t most);

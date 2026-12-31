@@ -9,7 +9,7 @@
 // buffer at a time (as from a session's device buffers) leaves the same files as the queued write of its image, and a
 // write that fails leaves the files and the index as they were; one the budget does not hold is refused or reported,
 // and the budget counts what a read still holds open and what a write has queued; one that fails before its entry is
-// indexed leaves the copy it would replace. A match reads the entry it matched or none, and one touched is evicted
+// indexed leaves the copy it would replace, and so does a queued one. A match reads the entry it matched or none, and one touched is evicted
 // last. A read buffer that could not be allocated is allocated again by the next read, and the conversation stays. A
 // write asked from within a write on the same thread is refused instead of waiting for itself. A conversation is met
 // only by the ucen table and adapter files it was computed with (content_cases).
@@ -677,6 +677,89 @@ int main() {
         qb.push_back(-9);
         CHECK(st2.best(qb.data(), qb.size(), {}, true).tokens == 0);
         remove_dir(dir7);
+    }
+    {
+        // a turn on, queued: the copy on disk stays whole until the new one is in place
+        const std::string d = dir + "-replace", other = dir + "-names", before = dir + "-before";
+        const auto turn = [&](size_t n, const std::vector<size_t>& at, int32_t last) {
+            std::vector<int32_t> t(ids.begin(), ids.begin() + (std::ptrdiff_t) n);
+            t.back() = last;
+            return image(t, at);
+        };
+        const SavedConversation v1 = turn(5000, {2048, 4096}, -1), v2 = turn(9000, {2048, 4096, 8000}, -2),
+                                v3 = turn(6000, {2048, 4096}, -3), v4 = turn(9900, {2048, 8000, 9500}, -4);
+        const auto whole = [&](ConversationStore& st, const SavedConversation& c) {
+            std::vector<int32_t> p = c.live.ids;
+            p.push_back(1);
+            const auto m = st.best(p.data(), p.size(), {}, true);
+            SavedConversation got;
+            std::string err;
+            if (m.tokens != (int64_t) c.live.ids.size() || !st.load(m, got, err)) return false;
+            check_cut(got, c, m.tokens, c.live);
+            return true;
+        };
+        const auto files = [](const std::string& where) {   // the conversations' own, `<16 hex>-<16 hex>.bcs`
+            std::vector<std::filesystem::path> out;
+            for (const auto& f : std::filesystem::directory_iterator(where))
+                if (f.path().extension() == ".bcs" && f.path().stem().string().size() == 33) out.push_back(f.path());
+            return out;
+        };
+        const auto fresh = [&](ConversationStore& st, const std::string& where) {
+            std::string err;
+            st.set_row_cells(4);
+            CHECK(st.open(where, id, 1ull << 30, err));
+        };
+        std::filesystem::path blocked;   // where v2's file is written first
+        {
+            ConversationStore st;
+            fresh(st, other);
+            CHECK(st.put(SavedConversation(v2), 1ull << 30));
+            st.flush();
+            const auto names = files(other);
+            CHECK(names.size() == 1);
+            blocked = std::filesystem::path(d) / (names.at(0).filename().string() + "." + std::to_string((long long) basalt::platform::process_id()) + ".tmp");
+        }
+        {
+            ConversationStore st;
+            fresh(st, d);
+            CHECK(st.put(SavedConversation(v1), 1ull << 30));
+            st.flush();
+            std::filesystem::copy(d, before);
+            // its write fails
+            std::filesystem::create_directory(blocked);
+            CHECK(st.put(SavedConversation(v2), 1ull << 30));
+            st.flush();
+            CHECK(st.stats().written == 1 && st.stats().files == 1);
+            CHECK(whole(st, v1));
+            std::filesystem::remove(blocked);
+            // it succeeds; the same tokens once more, and a turn back put behind a longer one: that is not the older copy
+            CHECK(st.put(SavedConversation(v2), 1ull << 30));
+            CHECK(st.put(SavedConversation(v3), 1ull << 30));
+            st.flush();
+            CHECK(st.stats().files == 2 && whole(st, v2) && whole(st, v3));
+            CHECK(st.put(SavedConversation(v2), 1ull << 30));
+            CHECK(whole(st, v2));
+            st.flush();
+            CHECK(files(d).size() == 1 && whole(st, v2));   // it is the longer of the two, and the later
+        }
+        {
+            // as a kill between the new file's name and the old one's end leaves it: both there, the longer one is met
+            std::filesystem::copy(before, d, std::filesystem::copy_options::skip_existing);
+            ConversationStore st;
+            fresh(st, d);
+            CHECK(st.stats().files == 2 && whole(st, v1) && whole(st, v2));
+            // a turn that replaces a queued one takes what that one would have replaced
+            CHECK(st.clear(ConversationStore::Which::kAll).conversations == 2);
+            CHECK(st.put(SavedConversation(v1), 1ull << 30));
+            st.flush();
+            CHECK(st.put(SavedConversation(v2), 1ull << 30));
+            CHECK(st.put(SavedConversation(v4), 1ull << 30));
+            st.flush();
+            CHECK(st.stats().files == 1 && files(d).size() == 1 && whole(st, v4));
+        }
+        std::filesystem::remove_all(d);
+        std::filesystem::remove_all(other);
+        std::filesystem::remove_all(before);
     }
     std::vector<basalt::platform::DirFile> left;
     if (basalt::platform::list_files(dir, left))
