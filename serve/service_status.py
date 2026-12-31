@@ -28,17 +28,30 @@ class ServiceStatus:
 
     def _tok_s(self):
         """tok/s over the last RATE_WINDOW_S (summed over parallel requests); 0.0 when idle."""
+        calls = self.background.threads()
         with self.status_lock:
             many = [(dict(st), list(rt)) for st, rt in self.live_reqs.values()]
         if many:
-            return sum(self._rate_of(st, rt) for st, rt in many)
+            return sum(self._rate_of(st, rt, stood=self._stood(st, calls)) for st, rt in many if not self._stands(st, calls))
         with self.status_lock:
             s = dict(self.status)
             rate = list(self.rate)
         return self._rate_of(s, rate)
 
     @staticmethod
-    def _rate_of(s, rate, now=None):
+    def _stands(st, calls) -> str | None:
+        """Why this request stands still (Call.stands): it writes and reads nothing now. `calls`: Background.threads."""
+        call = calls.get(st.get("thread"))
+        return call.stands if call is not None else None
+
+    @staticmethod
+    def _stood(st, calls) -> float:
+        """Seconds it stood still since its first token."""
+        call = calls.get(st.get("thread"))
+        return max(0.0, call.stood_s() - st.get("stood", 0.0)) if call is not None else 0.0
+
+    @staticmethod
+    def _rate_of(s, rate, now=None, stood=0.0):
         if not s.get("busy") or not s.get("first_token"):
             return 0.0
         now = time.time() if now is None else now
@@ -46,34 +59,38 @@ class ServiceStatus:
         oldest = next(((t, g) for t, g in rate if now - t <= RATE_WINDOW_S), None)
         if newest and oldest and newest[0] - oldest[0] >= RATE_MIN_SPAN_S:
             return max(0.0, (newest[1] - oldest[1]) / (newest[0] - oldest[0]))
-        return s["generated"] / max(RATE_MIN_SPAN_S, now - s["first_token"])
+        return s["generated"] / max(RATE_MIN_SPAN_S, now - s["first_token"] - stood)
 
     def _tok_s_mean(self):
         """Mean tok/s since the first token."""
+        calls = self.background.threads()
         with self.status_lock:
             many = [dict(st) for st, _ in self.live_reqs.values()] or [dict(self.status)]
-        return sum(s["generated"] / max(1e-6, time.time() - s["first_token"]) for s in many
-                   if s.get("busy") and s.get("first_token"))
+        return sum(s["generated"] / max(1e-6, time.time() - s["first_token"] - self._stood(s, calls)) for s in many
+                   if s.get("busy") and s.get("first_token") and not self._stands(s, calls))
 
     def _prefill_tok_s_mean(self):
         """Engine-reported mean over newly read tokens, excluding the cached prefix."""
+        calls = self.background.threads()
         with self.status_lock:
             many = [st for st, _ in self.live_reqs.values()] or [self.status]
-            reading = any(s.get("busy") and s.get("first_token") is None for s in many)
+            reading = any(s.get("busy") and s.get("first_token") is None and not self._stands(s, calls) for s in many)
         return getattr(self.engine, "prefill_tok_s_mean", None) if reading else 0.0
 
     def slot_stats(self) -> dict:
-        """Request slots: how many exist, how many requests run in them, and how many wait for one."""
+        """Request slots: how many exist, how many requests run in them, and how many wait for one. `aside`: the server's own calls that stand still
+        without a slot. Of these the ones that a request holds are in the queue, for they go on by themselves; the `paused` ones, by hand, are not."""
         total = int(getattr(self.engine, "batch", 0) or 0)
         with self.status_lock:
             running = len(self.live_reqs) if total else int(bool(self.status.get("busy")))
             queued = int(self.status.get("queued") or 0)
         depth = getattr(self.engine, "queue_depth", None)
         waiting = (depth() if total and depth else 0) + (self.lora_room.depth() if total else 0)
-        aside = min(self.background.aside(self), queued + waiting)
-        return {"total": max(1, total), "system": int(self._system_slot() is not None), "aside": aside,          # of the queue: the server's own calls that stand still for a request
-                "active": max(0, min(max(1, total), running - waiting)),
-                "queue_depth": queued + waiting}
+        aside = min(self.background.aside(self), running)
+        paused, waiting = min(self.background.aside(self, by_hand=True), aside), max(0, waiting - aside)      # one that stands still may or may not be in the engine's line
+        return {"total": max(1, total), "system": int(self._system_slot() is not None), "aside": aside, "paused": paused,
+                "active": max(0, min(max(1, total), running - aside - waiting)),
+                "queue_depth": queued + waiting + aside - paused}
 
     def _system_slot(self) -> int | None:
         """The slot kept for the server's decisions (ProcessEngine.system_slot): no chat runs there."""
@@ -112,6 +129,7 @@ class ServiceStatus:
         now = time.time()
         view = self._engine_slots(total)
         owners = {v["owner"]: b for b, v in enumerate(view or []) if v["owner"] is not None}
+        calls = self.background.threads()
         with self.status_lock:
             dispatch_cutoff = time.time()
             if self.live_reqs:
@@ -127,14 +145,16 @@ class ServiceStatus:
                 for st in running:
                     st["slot"] = owners[st["thread"]]
             else:
-                running, waiting = live[:active], live[active:]
+                running = [st for st in live if not self._stands(st, calls)][:active]
+                there = {id(st) for st in running}
+                waiting = [st for st in live if id(st) not in there]
             taken = {st["slot"] for st in running if st.get("slot") is not None and st["slot"] < total}
             for st in running:
                 if st.get("slot") is None or st["slot"] >= total:
                     st["slot"] = next((i for i in range(total) if i not in taken), None)
                     taken.add(st["slot"])
             by_slot = {st["slot"]: (dict(st), rates.get(id(st), [])) for st in running}
-            queue = [{"api": st.get("api"), "background": st.get("background"), "model": st.get("model"), "prompt_tokens": st.get("prompt_tokens"),
+            queue = [{"api": st.get("api"), "background": st.get("background"), "model": st.get("model"), "prompt_tokens": st.get("prompt_tokens"), "paused": self._stands(st, calls),
                       "waited_s": round(now - (st.get("started") or now), 1)}
                      for st in waiting + sorted(self.waiting.values(), key=lambda w: w["started"])]
             last = {k: dict(v) for k, v in self.slot_last.items()}
@@ -198,7 +218,7 @@ class ServiceStatus:
                 row.update(state="decoding" if decoding else "prefill", n_ctx=st.get("n_ctx") or row["n_ctx"], background=st.get("background"), api=st.get("api"), model=st.get("model"),
                            reasoning_effort=st.get("reasoning_effort"), quality_mode=st.get("quality_mode"), expert_mode=st.get("expert_mode"), missed_q2=st.get("missed_q2"), loop=st.get("loop"), prompt_mode=st.get("prompt_mode"), experts=expert_modes.shown(st.get("expert_mode"), st.get("adaptive_k"), moving.get("experts_slot%d" % i)), left_out=expert_modes.left_out(moving.get("left_slot%d" % i)), loras=list(st.get("loras") or ()), thinking_template=st["steer"].now() if st.get("steer") else None, thinking_mode=st["ran"].row() if st.get("ran") else None, vision_route=st.get("vision_route"),
                            vision_encode_ms=st.get("vision_encode_ms"),
-                           tok_s=round(self._rate_of(st, rate), 1), generated=gen, max_tokens=st.get("max_tokens"),
+                           tok_s=0.0 if self._stands(st, calls) else round(self._rate_of(st, rate, stood=self._stood(st, calls)), 1), generated=gen, max_tokens=st.get("max_tokens"),
                            prompt_tokens=prompt, prefill_done=done, ctx_used=prompt + gen, reused=st.get("reused"),
                            ttft_s=round(st["first_token"] - st["started"], 2) if decoding and st.get("started")
                            else None,
@@ -245,13 +265,15 @@ class ServiceStatus:
 
     def run_state(self) -> dict:
         """What the model does now: its state and, while busy, the newest request's tokens and time and the model's rate."""
+        calls = self.background.threads()
         with self.status_lock:
             s = dict(self.status)
-            if self.live_reqs:                          # parallel: the newest request
-                s = {**s, **dict(list(self.live_reqs.values())[-1][0])}
+            live = [st for st, _ in self.live_reqs.values() if not self._stands(st, calls)]
+            if live:                                    # parallel: the newest request of those that do not stand still
+                s = {**s, **dict(live[-1])}
             # parallel: generating while any slot decodes, though the newest request may still wait or read
-            decoding = any(st.get("first_token") is not None for st, _ in self.live_reqs.values())
-        busy = bool(s.get("busy"))
+            decoding = any(st.get("first_token") is not None for st in live)
+            busy = bool(s.get("busy")) and (bool(live) or not self.live_reqs)
         if self.loading:
             state = "loading"
         elif busy and s.get("first_token") is None and not decoding:
@@ -295,7 +317,7 @@ class ServiceStatus:
         slots = self.slot_stats()
         rows, queue = self.slot_table()
         info = dict(getattr(self.engine, "info", {}) or {})
-        live = {**run, "load": self.load_progress(), "queued": slots["queue_depth"] - slots["aside"], "slots": slots, "queue": queue,
+        live = {**run, "load": self.load_progress(), "queued": slots["queue_depth"] - slots["aside"] + slots["paused"], "slots": slots, "queue": queue,
                 "kv": self.kv_cells(rows, info), "indexing": self.indexing(),
                 # the batch scheduler's slots preempted now (its INFO running= line); None when it never said
                 "preempted": int(info["preempted"]) if isinstance(info.get("preempted"), int) else None}

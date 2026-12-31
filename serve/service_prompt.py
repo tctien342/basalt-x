@@ -1441,6 +1441,8 @@ class ServicePrompt:
                 s["run_windows"], s["run_tokens"] = run_windows()
             if s.get("first_token") is None:
                 s["first_token"] = time.time()
+                if (call := getattr(getattr(self, "request_ctx", None), "background", None)) is not None:
+                    s["stood"] = call.stood_s()              # what it stands still from here on is no writing time
                 # the read time as the engine's last progress line has it; its DONE line gives the exact one later
                 progress = getattr(self.engine, "prompt_progress", None)
                 pp = (progress() or {}) if callable(progress) else {}
@@ -1471,12 +1473,13 @@ class ServicePrompt:
         return st["slot"]
 
     def live_line(self, now: float) -> str | None:
-        """One line for every request that is generating; None when none is."""
+        """One line for every request that is generating, not for one that stands still; None when none is."""
+        calls = self.background.threads()
         with self.status_lock:
             reqs = list(self.live_reqs.values()) or ([(self.status, list(self.rate))] if self.status.get("busy") else [])
             rows = []
             for st, rate in sorted(reqs, key=lambda x: x[0].get("started") or 0):
-                if not st.get("busy") or st.get("first_token") is None:
+                if not st.get("busy") or st.get("first_token") is None or self._stands(st, calls):
                     continue
                 slot = self._slot_of(st)
                 rows.append((-1 if slot is None else slot, dict(st), list(rate)))
@@ -1485,10 +1488,11 @@ class ServicePrompt:
         parts = []
         total: float | None = 0.0
         for slot, st, rate in sorted(rows, key=lambda r: r[0]):
-            seen = now - st["first_token"]
+            stood = self._stood(st, calls)
+            seen = now - st["first_token"] - stood
             # the same last-RATE_WINDOW_S definition as the header's live.tok_s, not the mean since the
             # first token: too soon after the first token for a rate, until LIVE_MIN_S has passed
-            rate = self._rate_of(st, rate, now) if seen >= LIVE_MIN_S else None
+            rate = self._rate_of(st, rate, now, stood) if seen >= LIVE_MIN_S else None
             # A partial sum would understate throughput while another slot warms up.
             total = total + rate if total is not None and rate is not None else None
             parts.append(f"{slot_tag(None if slot < 0 else slot)} tg={st['generated']}/{st.get('max_tokens')}"

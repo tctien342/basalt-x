@@ -75,7 +75,8 @@ export function engineState({ frame, status }: Pick<EngineValue, "frame" | "stat
   if (!frame) return say("Connecting", "neutral")
   const l = frame.live, active = l.slots?.active ?? 0, total = l.slots?.total ?? 0, queued = waiting(l)
   const own = (frame.slots ?? []).filter((s) => s.background).length
-  const load = `${active} of ${total} slots${own ? `, ${own === active ? "all" : own} background` : ""}${queued ? `, ${queued} waiting` : ""}`
+  const paused = l.slots?.aside ? `, ${l.slots.aside} paused` : ""
+  const load = `${active} of ${total} slots${own ? `, ${own === active ? "all" : own} background` : ""}${queued ? `, ${queued} waiting` : ""}${paused}`
   switch (l.state) {
     case "loading": return say(l.load?.kind === "wake" ? "Waking up" : "Loading", "read", isNum(l.load?.percent) ? `${l.load.percent}%` : "", true)
     case "reading": return say("Reading", "read", load, true)
@@ -84,7 +85,7 @@ export function engineState({ frame, status }: Pick<EngineValue, "frame" | "stat
     case "unloaded": return say("No model", "neutral", "Load one to start")
     default: {
       const x = indexing(frame)
-      return x ? say("Indexing", "index", `${x.name}, ${percent(x.done, x.total)}`, true) : say("Ready", "ok", frame.engine.model ?? "")
+      return x ? say("Indexing", "index", `${x.name}, ${percent(x.done, x.total)}`, true) : say("Ready", "ok", `${frame.engine.model ?? ""}${paused}`)
     }
   }
 }
@@ -100,8 +101,8 @@ export function markState({ frame, status }: Pick<EngineValue, "frame" | "status
   return tones.includes("ember") ? "write" : tones.includes("read") ? "read" : "idle"
 }
 
-/** The requests of the user that wait for a slot. The server counts its own waiting work too. */
-export const waiting = (l: Frame["live"]): number => Math.max(0, (l.queued ?? 0) - (l.queue ?? []).filter((q) => q.background).length)
+/** The requests of the user that wait for a slot. The server counts its own waiting work too, but not what stands still. */
+export const waiting = (l: Frame["live"]): number => Math.max(0, (l.queued ?? 0) - (l.queue ?? []).filter((q) => q.background && !q.paused).length)
 
 /** A slot in words. */
 export function slotState(s: SlotRow): { word: string; tone: Tone; busy: boolean } {

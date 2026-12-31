@@ -46,11 +46,17 @@ const several = (n: number, one: string, more = `${one}s`) => `${int(n)} ${n ===
 /** Whether nothing runs but the server's own work. */
 const onlyOwn = (at: { background?: string | null; is_processing?: boolean }[]) => at.some((s) => s.background) && at.every((s) => s.background || !s.is_processing)
 
+/** The background work that stands still, in a slot or without one. */
+function stillText(f: Frame): string {
+  const n = (f.slots ?? []).filter((s) => s.held).length + (f.live.slots?.aside ?? 0)
+  return n ? `${several(n, "background task stands", "background tasks stand")} still` : ""
+}
+
 /** What the engine does this moment, as one says it: the words to the 3D picture. */
 export function doing(f: Frame, now = Date.now() / 1000): Doing {
   const l = f.live, slots = f.slots ?? [], held = slots.filter((s) => s.held).length, at = slots.filter((s) => !s.held)
   const judging = at.some((s) => s.system && s.is_processing), read = at.filter((s) => s.state === "prefill" && !s.system), write = at.filter((s) => s.state === "decoding").length, queued = waiting(l)
-  const standing = held ? `${several(held, "background task stands", "background tasks stand")} still` : ""
+  const standing = stillText(f)
   const say = (word: string, tone: Tone, busy: boolean, ...detail: string[]): Doing => ({ word, tone, busy, detail: detail.filter(Boolean).join(" · ") })
   if (l.state === "loading") {
     const p = l.load?.percent, gib = l.load?.gib
@@ -70,7 +76,7 @@ export function doing(f: Frame, now = Date.now() / 1000): Doing {
   const x = indexing(f), rests = f.live.indexing
   if (x) return { ...say("Indexing", "index", true, `${x.name}, ${doneText(x)}`, paceText(x.per_s)), part: x.done / x.total }
   const last = clientRequests(f.requests)[0]?.time
-  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : noneListed(f.requests), rests?.waits ? `Indexing ${rests.name} ${waitsFor(rests.waits) ? `waits: ${waitsFor(rests.waits)}` : "goes on in a moment"}` : "")
+  return say("Ready", "ok", false, isNum(last) ? `Last request ${ago(last, now)}` : noneListed(f.requests), standing, rests?.waits ? `Indexing ${rests.name} ${waitsFor(rests.waits) ? `waits: ${waitsFor(rests.waits)}` : "goes on in a moment"}` : "")
 }
 
 /** One thing the engine does. `rate`: 0..1, how fast. */
@@ -84,8 +90,8 @@ export function acts(f: Frame, now = Date.now() / 1000): Act[] {
     if (x) return [{ ...d, figure: int(x.done), unit: [`of ${int(x.total)}`, paceText(x.per_s)].filter(Boolean).join(", "), detail: x.name }]
     return [{ ...d, ...(d.part !== undefined ? { figure: percent(d.part, 1) } : {}) }]
   }
-  const held = (f.slots ?? []).length - all.length, queued = waiting(f.live)
-  const rest = [all.length > at.length && all.some((s) => s.system && s.is_processing) ? "a decision beside it" : "", onlyOwn(at) ? "background work" : "", held ? `${several(held, "background task stands", "background tasks stand")} still` : "", queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
+  const queued = waiting(f.live)
+  const rest = [all.length > at.length && all.some((s) => s.system && s.is_processing) ? "a decision beside it" : "", onlyOwn(at) ? "background work" : "", stillText(f), queued ? `${int(queued)} waiting` : ""], out: Act[] = [], first = read[0]
   if (read.length) {
     const one = read.length === 1 && isNum(first.prompt_tokens) && first.prompt_tokens > 0, speed = readSpeed(f)
     const part = one ? Math.min(1, (first.prefill_done ?? 0) / first.prompt_tokens!) : undefined

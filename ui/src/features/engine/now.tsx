@@ -42,7 +42,7 @@ export function Scheduler({ frame }: { frame: Frame }) {
             <caption className="sr-only">Waiting requests</caption>
             <thead className="text-fg-3"><tr className="border-b border-line"><th className="py-1.5 pr-3 font-normal">Waiting request</th><th className="py-1.5 pr-3 text-right font-normal">Prompt</th><th className="py-1.5 text-right font-normal">Waited</th></tr></thead>
             <Rows as="tbody" className="divide-y divide-line">{queue.map((q, i) => (
-              <tr key={i}><td className="py-1.5 pr-3">{q.model ? aliasName(q.model, e.model) : API[q.api ?? ""] ?? q.api ?? "Request"}</td><td className="num py-1.5 pr-3 text-right">{tokens(q.prompt_tokens)}</td><td className="num py-1.5 text-right">{duration(q.waited_s)}</td></tr>
+              <tr key={i}><td className="py-1.5 pr-3">{q.model ? aliasName(q.model, e.model) : API[q.api ?? ""] ?? q.api ?? "Request"}{q.paused ? <span className="text-fg-3"> · paused</span> : null}</td><td className="num py-1.5 pr-3 text-right">{tokens(q.prompt_tokens)}</td><td className="num py-1.5 text-right">{duration(q.waited_s)}</td></tr>
             ))}</Rows>
           </table>
         </div>

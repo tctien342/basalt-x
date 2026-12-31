@@ -624,6 +624,14 @@ class ServiceLoad:
         except Exception:
             return None
 
+    def _let_go(self, idle_for: float) -> None:
+        """Answers that the owner paused do not keep an idle engine up: they are dropped, and asked anew when they are to go on."""
+        calls = self.background.threads()
+        with self.status_lock:
+            live = [st for st, _ in self.live_reqs.values()]
+        if live and time.time() - (self.last_request_at or self.started_at) >= idle_for and all(self._stands(st, calls) == "hand" for st in live):
+            self.background.drop_held()
+
     def start_idle_sleep(self, announce: bool = True, name: str | None = None):
         """Put the model to sleep after idle_sleep_s; `announce` prints the line, naming `name` when given."""
         if not self.idle_sleep_s or not hasattr(self.engine, "sleep"):
@@ -639,6 +647,7 @@ class ServiceLoad:
             while True:
                 time.sleep(max(1.0, min(30.0, self.idle_sleep_s / 4)))
                 try:
+                    self._let_go(self.idle_sleep_s)
                     self.sleep(idle_for=self.idle_sleep_s)
                 except EngineDied as e:                 # the next request starts it again
                     print(f"[server] warning: idle sleep failed ({e})", flush=True)
@@ -689,6 +698,7 @@ class ServiceLoad:
                 if self.stopping.is_set():
                     return
                 try:
+                    self._let_go(self.idle_unload_s)
                     unload(idle_for=self.idle_unload_s)
                 except EngineStuck as e:                # retried next turn
                     print(f"[server] warning: idle unload failed ({e})", flush=True)

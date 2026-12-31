@@ -56,9 +56,12 @@ def page_routes(router, shared):
 
         def _status(self):
             shown = router.shown()
+            calls = shown.background.threads()
             with shown.status_lock:
                 s = dict(shown.status)
-                live = list(shown.live_reqs.values())
+                live = [x for x in shown.live_reqs.values() if not shown._stands(x[0], calls)]
+                if shown.live_reqs and not live:  # all stand still
+                    s["busy"] = False
                 if live:                          # batch mode: self.status is a start-time copy;
                     st = dict(live[-1][0])        # serve the newest request
                     st.setdefault("started", shown.status.get("started"))

@@ -74,6 +74,7 @@ describe("counts, states and the engine's own records", () => {
     expect(rowState(running, mine).word).toBe("Reading 25%")
     expect(rowState(running, slot({ state: "decoding" })).word).toBe("Generating")
     expect(rowState(running).word).toBe("Waiting")
+    expect(rowState(rec({ state: "generating", paused: "hand" }))).toEqual({ word: "Paused", tone: "warn", busy: false })
   })
 
   it("takes the finish reason from the engine, or from a reply sent as one body", () => {

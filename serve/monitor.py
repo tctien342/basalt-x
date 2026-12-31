@@ -243,7 +243,7 @@ class Monitor:
                   "error": None, "http_status": None, "usage": {}, "timings": {},
                   "wallclock_s": None, "first_token_s": None, "wrote_s": None, "engine": None,
                   "session": "", "fresh": [], "before": 0, "steps": [],
-                  "_clock": time.perf_counter(), "_cleared": False, "_said": None, "_now": None,
+                  "_clock": time.perf_counter(), "_call": call, "_cleared": False, "_said": None, "_now": None,
                   "_raw": raw if cut and log is not None and len(raw) <= KEPT_WHOLE else None, "_saved": False,      # the log keeps the whole request
                   "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
         with self.lock:
@@ -628,6 +628,8 @@ class Monitor:
         for key in ("usage", "timings", "error"):
             if isinstance(out.get(key), dict):
                 out[key] = dict(out[key])
+        if record["finished_at"] is None and record.get("_call") is not None:
+            out["paused"] = getattr(record["_call"], "stands", None)                  # the server's own work that stands still, and why
         if record["finished_at"] is None and (bufs := record.get("_bufs")):
             text = "".join((bufs["output"] if bufs["output"].length else bufs["reasoning"]).chunks[-TAIL:])      # a chunk has a character at least
             out["tail"] = "" if record["background"] else " ".join(text[-TAIL:].split())
@@ -636,6 +638,8 @@ class Monitor:
     @staticmethod
     def _detail(record: dict) -> dict:
         out = {key: value for key, value in record.items() if not key.startswith("_")}
+        if record["finished_at"] is None and record.get("_call") is not None:
+            out["paused"] = getattr(record["_call"], "stands", None)
         read = record.get("_pending_tool")
         if read and record["finished_at"] is None and not record["error"]:
             pending = read(TOOL_PREVIEW)

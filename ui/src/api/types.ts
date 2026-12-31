@@ -45,6 +45,8 @@ export interface QueueRow {
   waited_s?: number | null
   /** The server's own work, by its job's name: it waits for the user, not the other way round. */
   background?: string | null
+  /** Why it stands still (background work only): paused by the user, for a request, or until nothing else runs. */
+  paused?: "hand" | "request" | "busy" | null
   [key: string]: unknown
 }
 
@@ -65,8 +67,10 @@ export interface MetricsSlotCounts {
   queue_depth?: number
   /** How many of them are kept for the engine's own decisions. */
   system?: number
-  /** Of the queue: the server's own work that stands still without a slot. Nobody waits behind it. */
+  /** The server's own work that stands still without a slot. Nobody waits behind it. */
   aside?: number
+  /** How many of these the user paused: they are not in the queue. */
+  paused?: number
 }
 
 export interface MetricsLive {
@@ -441,6 +445,8 @@ export interface MonitorRequestRecord {
   http_status?: number | null
   ok?: boolean
   status?: string | null
+  /** The server's own work that stands still now, and why (as QueueRow). */
+  paused?: string | null
   timings?: { prompt_ms?: number | null; predicted_per_second?: number | null; [key: string]: unknown } | null
   usage?: {
     prompt_tokens?: number | null

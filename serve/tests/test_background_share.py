@@ -6,6 +6,7 @@ import unittest
 
 from serve import background
 from serve.engine.process_batch import goes_on
+from serve.service_status import ServiceStatus
 from serve.tests.test_background import LONG, Held
 from serve.train.runner import Runner
 
@@ -53,6 +54,30 @@ class Books(unittest.TestCase):
             self.assertEqual([e.is_set() for e in events], [False, True, False])
 
 
+class Rate(unittest.TestCase):
+    def test_after_a_pause_it_is_over_the_time_of_writing(self):
+        now = [100.0]
+        hub = background.Background(lambda: now[0])
+        books = types.SimpleNamespace(background=hub, status_lock=threading.Lock(), status={}, rate=[], _stands=ServiceStatus._stands, _stood=ServiceStatus._stood, _rate_of=ServiceStatus._rate_of)
+        with hub.call(threading.Event()) as call:
+            hub.of(call.id, None)
+            call.share, call.by_hand = True, True
+            call.waits()
+            now[0] += 50                            # before its first token
+            call.by_hand = False
+            call.waits()
+            st = {"busy": True, "generated": 200, "first_token": time.time() - 110, "stood": call.stood_s(), "thread": threading.get_ident()}
+            books.live_reqs = {1: (st, [])}
+            call.by_hand = True
+            call.waits()
+            now[0] += 100
+            self.assertEqual((ServiceStatus._tok_s(books), ServiceStatus._tok_s_mean(books)), (0, 0))
+            call.by_hand = False
+            call.waits()
+            self.assertAlmostEqual(ServiceStatus._tok_s(books), 20.0, 0)
+            self.assertAlmostEqual(ServiceStatus._tok_s_mean(books), 20.0, 0)
+
+
 class Counted(unittest.TestCase):
     def test_the_trainer_counts_one_that_runs_beside_a_request(self):
         hub = background.Background(lambda: 100.0)
@@ -65,6 +90,8 @@ class Counted(unittest.TestCase):
             hub.begin(svc)
             self.assertEqual(Runner.at_work(runner), 2)     # the request and the answer; the server's own work stands still
             answer.since = 100.0
+            self.assertEqual(Runner.at_work(runner), 1)
+            answer.by_hand, runner.in_flight = True, lambda: 2     # the owner paused it: it is not in flight
             self.assertEqual(Runner.at_work(runner), 1)
             hub.end()
 
@@ -119,6 +146,62 @@ class Shared(Held):
         thread.join(10)
         self.assertEqual(self.got, [LONG])
         self.assertEqual([x.split()[0] for x in self.lines()], ["BGEN", "BGEN"])       # never held
+
+    def test_paused_by_hand_it_is_not_at_work(self):
+        self.begin(3)
+        threads = [self.compare() for _ in range(2)]
+        self.runs(2)
+        self.until(lambda: all(st.get("first_token") for st, _ in self.svc.live_reqs.values()) and len(self.svc.live_reqs) == 2)
+        self.assertEqual((self.svc.run_state()["state"], self.svc.slot_stats()["active"]), ("generating", 2))
+        for call in self.calls:
+            call.pause(True)
+        self.until(lambda: self.svc.slot_stats()["paused"] == 2)
+        nothing = {"total": 3, "system": 0, "aside": 2, "paused": 2, "active": 0, "queue_depth": 0}
+        run = self.svc.run_state()
+        self.assertEqual((self.svc.slot_stats(), run["state"], run["tok_s"], run["elapsed_s"], self.svc.live_line(time.time()), self.svc._tok_s(), self.svc._tok_s_mean()), (nothing, "idle", None, None, None, 0, 0))
+        self.assertEqual({k: self.svc.scheduler()[k] for k in ("running", "queued", "preempted")}, dict.fromkeys(("running", "queued", "preempted"), 0))
+        rows, queue = self.svc.slot_table()
+        self.assertEqual(([r["state"] for r in rows], [q["paused"] for q in queue], self.svc.metrics()["live"]["queued"]), (["idle"] * 3, ["hand"] * 2, 0))
+        self.assertEqual([r["paused"] for r in self.svc.monitor.snapshot()["requests"]], ["hand"] * 2)
+        owner = self.owners("a LONGREPLY")[0]
+        self.until(lambda: self.svc.run_state()["state"] == "generating")
+        rows, queue = self.svc.slot_table()
+        self.assertEqual((self.svc.slot_stats(), [r["background"] for r in rows if r["is_processing"]], len(queue)), ({**nothing, "active": 1}, [None], 2))
+        self.until(lambda: self.svc.live_line(time.time()))
+        self.assertEqual(self.svc.live_line(time.time()).count(" tg="), 1)
+        owner.join(20)
+        for call in self.calls:
+            call.pause(False)
+        for t in threads:
+            t.join(20)
+        self.assertEqual(self.got, [LONG] * 2)
+
+    def test_one_that_a_request_holds_waits_in_the_queue(self):
+        self.begin(2)
+        thread = self.compare(share=False)
+        self.runs()
+        self.calls[0].give_up()
+        with self.engine.ctl:                       # it cannot go on
+            self.until(lambda: self.svc.slot_stats()["aside"] == 1)
+            stats = self.svc.slot_stats()
+            self.assertEqual((stats["paused"], stats["queue_depth"], stats["active"], [q["paused"] for q in self.svc.slot_table()[1]]), (0, 1, 0, ["request"]))
+            self.assertEqual(self.svc.run_state()["state"], "idle")
+        thread.join(20)
+        self.assertEqual(self.got, [LONG])
+
+    def test_an_idle_engine_lets_go_of_what_was_paused_by_hand(self):
+        self.begin(2)
+        self.compare()
+        self.runs()
+        self.svc.last_request_at = time.time() - 100
+        self.svc._let_go(50)
+        self.assertFalse(self.cancels[0].is_set())  # it is at work
+        self.calls[0].pause(True)
+        self.until(lambda: self.svc.slot_stats()["paused"] == 1)
+        self.svc._let_go(1000)
+        self.assertFalse(self.cancels[0].is_set())  # not idle for so long
+        self.svc._let_go(50)
+        self.until(lambda: not self.svc.live_reqs)
 
     def test_it_gives_its_slot_up_and_goes_on_with_the_same_text(self):
         self.begin(2)

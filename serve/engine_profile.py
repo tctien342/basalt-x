@@ -81,7 +81,7 @@ class EngineProfile:
 
     def _note_request(self, svc) -> bool:
         """Whether a reply is being written; keeps whose it is."""
-        rows = [r for r in svc.slot_table()[0] if r["state"] == "decoding"]
+        rows = [r for r in svc.slot_table()[0] if r["state"] == "decoding" and not r["held"]]
         if rows:
             self.seen = {"model": rows[0]["model"], "expert_mode": rows[0].get("expert_mode"), "adapters": rows[0].get("loras") or []}
         return bool(rows)

@@ -162,6 +162,7 @@ export interface RowState { word: string; tone: Tone; busy: boolean }
 export function rowState(r: Rec, slot?: SlotRow, ended?: MetricsRequest): RowState {
   if (r.state === "error") return { word: "Failed", tone: "err", busy: false }
   if (isLive(r) && slot?.state === "preempted") return { word: "Paused", tone: "warn", busy: false }
+  if (isLive(r) && r.paused) return { word: "Paused", tone: "warn", busy: false }
   // the engine can be writing before the monitor has seen text (thinking that the client gets only as a summary)
   if (r.state === "generating" || (r.state === "queued" && slot?.state === "decoding")) return { word: "Generating", tone: "ember", busy: true }
   if (r.state === "queued") {

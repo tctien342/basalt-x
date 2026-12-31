@@ -143,8 +143,8 @@ class Runner:
 
     def at_work(self) -> int:
         """`in_flight` without the server's own calls that stand still for a request of the owner. A background call counts as any request: one slot.
-        An answer of a comparison may run beside the owner's (`Call.share`): it counts unless it stands still itself."""
-        still = sum(c.svc is not None and (c.share is None or c.since is not None) for c in list(self.background.calls.values())) if self.background.busy() else 0
+        An answer of a comparison may run beside the owner's (`Call.share`): it counts unless it stands still itself. `in_flight` has none that the owner paused."""
+        still = sum(c.svc is not None and not c.by_hand and (c.share is None or c.since is not None) for c in list(self.background.calls.values())) if self.background.busy() else 0
         return max(0, self.in_flight() - still)
 
     # -- the lent card --

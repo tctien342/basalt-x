@@ -38,6 +38,7 @@ class Call:
         self.hub, self.cancel, self.id = hub, cancel, secrets.token_hex(8)
         self.what = what or "Own work"  # for the page, as the jobs of serve/helper.py are called
         self.svc = None                 # the model that answers it, once the request is there
+        self.thread = None              # its request's
         self.since = None               # held since
         self.stood = 0.0                # seconds it was held before that
         self.in_slot = False
@@ -67,6 +68,14 @@ class Call:
         if still and now - self.since >= HELD_S:
             self.cancel.set()
         return still
+
+    @property
+    def stands(self) -> str | None:
+        """Why it stands still, None when it does not: the owner paused it, a request goes first, or it is measured and something else runs."""
+        return None if self.since is None else "hand" if self.by_hand else "busy" if self.alone else "request"
+
+    def stood_s(self) -> float:
+        return self.stood + (self.hub.clock() - since if (since := self.since) is not None else 0.0)
 
     def look(self) -> None:
         with contextlib.suppress(EngineDied):       # the call hears of it by itself
@@ -143,7 +152,7 @@ class Background:
         """The call that a request to `svc` belongs to, None for a request of the owner."""
         call = self.calls.get(ident or "")
         if call is not None:
-            call.svc = svc
+            call.svc, call.thread = svc, threading.get_ident()
         return call
 
     def _all(self) -> list[Call]:
@@ -224,9 +233,13 @@ class Background:
         while held and time.monotonic() < until and any(c.id in self.calls for c in held):
             time.sleep(0.02)
 
-    def aside(self, svc) -> int:
-        """The calls to `svc` that stand still without a slot: they are in nobody's way, and no request waits behind them."""
-        return sum(c.svc is svc and c.since is not None and not c.in_slot for c in self._all())
+    def aside(self, svc, by_hand: bool = False) -> int:
+        """The calls to `svc` that stand still without a slot: they are in nobody's way, and no request waits behind them. `by_hand`: those that the owner paused."""
+        return sum(c.svc is svc and c.since is not None and not c.in_slot and (c.by_hand or not by_hand) for c in self._all())
+
+    def threads(self) -> dict:
+        """{the thread of its request: call}, as the books of a service name theirs (`st["thread"]`)."""
+        return {c.thread: c for c in self._all() if c.thread is not None}
 
     def held(self, cancels) -> bool:
         """Whether a call with one of these `cancel` events stands still."""
