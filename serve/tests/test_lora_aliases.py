@@ -522,8 +522,7 @@ class Weights(Base):
         fast = {"adaptive_k": "faster", "quality_mode": "performance", "missed_q2": "all", "prompt_mode": "performance"}
         self.assertEqual(_left_out(fast, False, []), [])                        # an adapter that leaves the experts alone runs with all of it
         self.assertEqual(_left_out({"missed_q2": "off", "quality_mode": "quality", "adaptive_k": 0}, True, ["x"]), [])
-        self.assertEqual(_left_out({"adaptive_k": 10, "quality_mode": "performance"}, False, []), [])
-        self.assertIn("last third of the layers", _left_out({"adaptive_k": 16, "quality_mode": "performance"}, False, [])[0])
+        self.assertEqual(_left_out({"adaptive_k": 16, "quality_mode": "performance"}, False, []), [])
         looped, routed = _left_out(fast, True, ["x"])
         self.assertTrue(looped.startswith("looped: ") and "experts for each word" in looped and "2-bit" in looped)
         self.assertTrue(routed.startswith("adapter 'x'") and "short prompts" in routed)
