@@ -272,10 +272,9 @@ request is still running. Under systemd use `KillMode=mixed`: the default sends 
 without writing.
 
 The disk budget and the write queue have separate limits. `--conversation-cache-disk-queue-mib` (default 4096)
-caps the RAM held by all queued snapshots, including the one being written. A whole snapshot must fit in the
-queue and in free RAM above the guard. The writer releases that RAM after the write. For example, a million
-Qwen4-35B-A3B tokens with int8 KV take about 12 GiB. A queue of 16384 MiB can hold one such snapshot if enough
-RAM and disk space are available. The limit reserves no memory.
+caps the RAM held by all queued snapshots, including the one being written. A snapshot larger than the cap is
+queued alone, when no other waits. Each must fit in free RAM above the guard. The writer releases that RAM after
+the write. For example, a million Qwen4-35B-A3B tokens with int8 KV take about 12 GiB. The limit reserves no memory.
 
 Zero disables queueing. A supported session can still write directly under memory pressure as described below.
 To disable disk caching, set `--conversation-cache-disk-mib 0`. Check the log for the limit that prevented a save.

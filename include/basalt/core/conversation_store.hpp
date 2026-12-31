@@ -57,10 +57,10 @@ struct ConversationStoreBuffer {
 };
 
 /// Whether the writer's queue takes an image of `bytes` behind `queued` bytes of images (waiting or being written):
-/// while they stay within `cap` together.  The cap is the RAM the images on their way to the disk hold at one time
-/// (--conversation-cache-disk-queue-mib), so an image larger than it is never taken.
+/// while they stay within `cap` together (--conversation-cache-disk-queue-mib; 0: no queue).  An image larger than the
+/// cap goes alone, when nothing waits: refused it would be read again whole, the longest chats first of all.
 inline bool conversation_queue_takes(uint64_t queued, uint64_t bytes, uint64_t cap) {
-    return bytes <= cap && queued <= cap - bytes;
+    return cap > 0 && (queued == 0 || (bytes <= cap && queued <= cap - bytes));
 }
 
 class ConversationStore {
@@ -142,7 +142,7 @@ public:
     /// Queues `image` for writing; the writer thread owns it from here.  Files it supersedes (the same conversation
     /// a turn back) are dropped once it is in place: a write that fails or is cut off leaves them.  A projected total
     /// over the budget makes room least recently used first.  False, with nothing queued and a line that says why,
-    /// when the image is larger than the budget or than `queue_cap`, the queue does not take it now
+    /// when the image is larger than the budget, `queue_cap` is 0, the queue does not take it now
     /// (conversation_queue_takes), or the budget cannot hold it once the least recently used conversations are evicted.
     bool put(SavedConversation&& image, uint64_t queue_cap);
     /// Whether the queue takes an image of `bytes` now (conversation_queue_takes): one that fits() may still wait for
@@ -230,7 +230,7 @@ public:
         Ok,          ///< every check passes: the image would be written
         Closed,      ///< the store is not open
         Budget,      ///< larger than the whole disk budget (--conversation-cache-disk-mib)
-        QueueCap,    ///< larger than the RAM one write may hold (--conversation-cache-disk-queue-mib)
+        QueueOff,    ///< no write may hold RAM (--conversation-cache-disk-queue-mib 0)
         Volume,      ///< its files would leave less than the volume's floor free
         QueueFull,   ///< the images already waiting for the writer fill that RAM
     };
@@ -285,8 +285,8 @@ private:
     /// Whether the budget holds an image of `bytes` at all.  One larger would push every other conversation out and
     /// then itself: it is not written, which is said once until a conversation is written again.
     bool within_budget(uint64_t bytes) const;
-    /// Whether `queue_cap` holds an image of `bytes` at all.  One larger is not written, which is said once until a
-    /// conversation is written again.
+    /// Whether there is a queue at all (`queue_cap` 0: none).  An image of `bytes` is then not written, which is said once
+    /// until a conversation is written again.
     bool within_queue(uint64_t bytes, uint64_t queue_cap) const;
     /// Whether a volume with `free_bytes` free takes an image of `bytes` behind `queued` bytes of images and still
     /// keeps the floor free.  The term fits() counts a refusal at, asked here without the counting.
@@ -295,7 +295,7 @@ private:
     std::string dir_;
     mutable std::atomic<bool> full_said_{false};   ///< fits() said the volume is full, once until it has room again
     mutable std::atomic<bool> over_said_{false};   ///< the budget gate said why once (an image larger than it, or no room for it)
-    mutable std::atomic<bool> queue_said_{false};  ///< within_queue() said an image is larger than the queue's cap
+    mutable std::atomic<bool> queue_said_{false};  ///< within_queue() said there is no queue
     /// The writes each gate refused before a byte was copied, counted every time: the `*_said_` flags above say once,
     /// which is enough for a log line and not enough for a figure.  refused_budget_ counts both of the budget's
     /// reasons: an image larger than it, and no room for it once the least recently used are evicted.

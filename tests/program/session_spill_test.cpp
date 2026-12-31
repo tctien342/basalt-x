@@ -603,15 +603,15 @@ void test_post_capture_vector_capacity_fallback_and_restart(const std::string& b
     CHECK(auto1.reopened_tokens == 1023 && auto1.restore_calls == 1 && auto1.restored_pos == 1023);
     CHECK(auto1.follow_reply == ctrl.follow_reply);
 
-    // Forced image mode at the same post-capture overflow edge never falls back to streaming; disk.put refuses it.
+    // Forced image mode at the same edge never falls back to streaming: with no other waiting the writer takes it alone.
     EngineCfg image1_cfg = base;
     image1_cfg.queue_mib = 1;
     image1_cfg.mode = ParkMode::Image;
     const RunOutcome image1 = run_restart_case(base_dir + "-cap-image1", image1_cfg, prompt1024, extra128);
     CHECK(image1.save_cells == 1 && image1.cells_source == 0);
-    CHECK(image1.written == 0 && image1.streamed == 0 && image1.bcs.empty());
-    CHECK(image1.reopened_tokens == 0 && image1.restore_calls == 0);
-    CHECK(image1.follow_reply == cold.follow_reply);
+    CHECK(image1.written == 1 && image1.streamed == 0 && image1.bcs == ctrl.bcs);
+    CHECK(image1.reopened_tokens == 1023 && image1.restore_calls == 1);
+    CHECK(image1.follow_reply == ctrl.follow_reply);
 }
 
 }  // namespace

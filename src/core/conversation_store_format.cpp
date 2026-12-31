@@ -2,6 +2,7 @@
 #include "conversation_store_format.hpp"
 
 #include "basalt/log.hpp"
+#include "basalt/platform/direct_file.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/system.hpp"
 
@@ -393,6 +394,16 @@ bool place(const std::string& tmp, const std::string& path, std::string& error) 
     return false;
 }
 
+// The SSD's readers go before a write of at most kStage bytes: nothing waits for a conversation to be on disk.  Bounded, so that a write
+// ends under any load.
+void give_way() {
+    using namespace std::chrono;
+    const auto until = steady_clock::now() + milliseconds(50);
+    while ((basalt::platform::urgent_readers.load(std::memory_order_acquire) > 0 ||
+            basalt::platform::expert_readers.load(std::memory_order_acquire) > 0) && steady_clock::now() < until)
+        std::this_thread::sleep_for(microseconds(50));
+}
+
 // Writes `srcs` (numbered) under `h` (kind, identity, keys and counts set) to the temporary file `tmp`, which the
 // caller puts in place.  `hashes`: the block hashes when known, else computed on the way.  The file's size in
 // `file_bytes`.
@@ -440,6 +451,7 @@ bool write_container(const std::string& tmp, Header h, Srcs& srcs, std::vector<u
                 for (uint64_t b = 0; b < n; b += kBlock)
                     hashes[s.s.first_hash + (from + b) / kBlock] =
                         conversation_store_hash(stage.data() + b, std::min(kBlock, n - b), s.s.kind * 131 + s.s.index);
+            give_way();
             ok = basalt::platform::pwrite_all(fd, stage.data(), len, s.s.offset + from);
         }
     }

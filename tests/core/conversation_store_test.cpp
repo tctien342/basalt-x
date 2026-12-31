@@ -3,7 +3,7 @@
 // restart; inside a K/V block, on a block's edge and in the tail), refused when a payload byte of a shared block changed
 // or the identity differs, written again a turn on with only its new state, stored as of its last checkpoint when its
 // live end is a reply past it, the directory kept to its budget (an image larger than the budget not written), an image
-// larger than the writer's queue cap not written, and only a chat's root and last three turn-end states written (a cut
+// larger than the writer's queue cap queued alone, its writes behind the SSD's readers, and only a chat's root and last three turn-end states written (a cut
 // at a state not written goes back to the nearest one before it, refcounts of a shared root kept). A read that leaves
 // the K/V in its files gives the same bytes through its sink as a whole read. A conversation written from its source a
 // buffer at a time (as from a session's device buffers) leaves the same files as the queued write of its image, and a
@@ -14,6 +14,7 @@
 // write asked from within a write on the same thread is refused instead of waiting for itself. A conversation is met
 // only by the ucen table and adapter files it was computed with (content_cases).
 #include "conversation_store_fixture.hpp"
+#include "basalt/platform/direct_file.hpp"
 
 using namespace conversation_store_test;
 
@@ -568,28 +569,38 @@ int main() {
         // Keep only non-pooled K/V so row_cells == 0 (clamped to 1) round-trips cleanly without divide-by-zero.
         sa.kv = {kv_layer((int64_t) a.size(), false)};
 
-        // The queue's cap bounds the images on their way to the disk together, so also each alone (no uint64 wrap at
-        // either end).
+        // The queue's cap bounds the images on their way to the disk together; one larger than it goes alone (no uint64 wrap
+        // at either end). A cap of 0 takes none.
         CHECK(conversation_queue_takes(0, 4ull << 30, 4ull << 30));
-        CHECK(!conversation_queue_takes(0, (4ull << 30) + 1, 4ull << 30));
+        CHECK(conversation_queue_takes(0, (4ull << 30) + 1, 4ull << 30));
+        CHECK(!conversation_queue_takes(1, (4ull << 30) + 1, 4ull << 30));
         CHECK(conversation_queue_takes(1ull << 30, 3ull << 30, 4ull << 30));
         CHECK(!conversation_queue_takes(1ull << 30, (3ull << 30) + 1, 4ull << 30));
         CHECK(!conversation_queue_takes(0, 1, 0));
-        CHECK(!conversation_queue_takes(0, std::numeric_limits<uint64_t>::max(), std::numeric_limits<uint64_t>::max() - 1));
+        CHECK(!conversation_queue_takes(1, std::numeric_limits<uint64_t>::max(), std::numeric_limits<uint64_t>::max() - 1));
         CHECK(!conversation_queue_takes(std::numeric_limits<uint64_t>::max(), std::numeric_limits<uint64_t>::max(),
                                         std::numeric_limits<uint64_t>::max()));
 
-        // An image larger than the cap is not written, whatever the budget and the volume hold.
-        CHECK(!st.fits(sa.bytes(), 16));
-        CHECK(!st.takes(sa.bytes(), 16));
-        CHECK(!st.put(SavedConversation(sa), 16));
+        // Without a queue no image is written, whatever the budget and the volume hold.
+        CHECK(!st.fits(sa.bytes(), 0));
+        CHECK(!st.takes(sa.bytes(), 0));
+        CHECK(!st.put(SavedConversation(sa), 0));
         CHECK(st.queued_bytes() == 0);
         st.flush();
         CHECK(st.stats().files == 0 && st.stats().written == 0);
 
-        // One the cap holds exactly is.
-        CHECK(st.takes(sa.bytes(), sa.bytes()));
-        CHECK(st.put(SavedConversation(sa), sa.bytes()));
+        // One larger than the cap is, when nothing waits; its writes wait while the SSD is read for a window or an expert.
+        CHECK(st.fits(sa.bytes(), 16));
+        CHECK(st.takes(sa.bytes(), 16));
+        ++basalt::platform::urgent_readers;
+        CHECK(st.put(SavedConversation(sa), 16));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(st.stats().written == 0);
+        ++basalt::platform::expert_readers;
+        --basalt::platform::urgent_readers;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(st.stats().written == 0);
+        --basalt::platform::expert_readers;
         st.flush();
         CHECK(st.queued_bytes() == 0);
         CHECK(st.stats().files == 1 && st.stats().written == 1);

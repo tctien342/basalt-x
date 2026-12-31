@@ -109,6 +109,9 @@ private:
 /// begun meanwhile: they share the SSD, and behind them the others take up to twice as long.
 inline std::atomic<int> urgent_readers{0};
 
+/// Reads under way that fill a cache of experts from a file (Q2Experts).  Writes of the conversation store wait for these and the urgent ones.
+inline std::atomic<int> expert_readers{0};
+
 /// Monotonic time in microseconds, for latency accounting.
 double now_us();
 

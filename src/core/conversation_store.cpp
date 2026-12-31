@@ -652,11 +652,10 @@ bool ConversationStore::within_budget(uint64_t bytes) const {
 }
 
 bool ConversationStore::within_queue(uint64_t bytes, uint64_t queue_cap) const {
-    if (bytes <= queue_cap) return true;
+    if (queue_cap > 0) return true;
     if (!queue_said_.exchange(true))
-        basalt::log::warn("basalt serve", "conversation cache: a conversation of %llu MiB is not written to disk: larger "
-                          "than the %llu MiB of RAM a write may hold (--conversation-cache-disk-queue-mib)",
-                          (unsigned long long) (bytes >> 20), (unsigned long long) (queue_cap >> 20));
+        basalt::log::warn("basalt serve", "conversation cache: a conversation of %llu MiB is not written to disk: no "
+                          "write may hold RAM (--conversation-cache-disk-queue-mib 0)", (unsigned long long) (bytes >> 20));
     return false;
 }
 
@@ -701,7 +700,7 @@ bool ConversationStore::fits(uint64_t bytes, uint64_t queue_cap) const {
 ConversationStore::PutRoom ConversationStore::put_room(uint64_t bytes, uint64_t queue_cap) const {
     if (!open_) return PutRoom::Closed;
     if (bytes > budget_) return PutRoom::Budget;
-    if (bytes > queue_cap) return PutRoom::QueueCap;
+    if (queue_cap == 0) return PutRoom::QueueOff;
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (!projected_budget_locked(bytes, counted_bytes_locked())) return PutRoom::Budget;
@@ -717,8 +716,7 @@ const char* ConversationStore::room_text(PutRoom room) {
         case PutRoom::Ok: return "room";
         case PutRoom::Closed: return "the disk tier is not open";
         case PutRoom::Budget: return "it is larger than the disk budget (--conversation-cache-disk-mib)";
-        case PutRoom::QueueCap: return "it is larger than the RAM one write may hold "
-                                       "(--conversation-cache-disk-queue-mib)";
+        case PutRoom::QueueOff: return "no write may hold RAM (--conversation-cache-disk-queue-mib 0)";
         case PutRoom::Volume: return "its files would leave less of the volume free than the floor keeps";
         case PutRoom::QueueFull: return "the conversations waiting for the writer fill that RAM";
     }
