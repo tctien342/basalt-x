@@ -16,8 +16,9 @@ import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
 import { FEWEST, KINDS, isOpen, levelName, MOST, NOTES, RETRIES, TIMES, type Kind, type Run } from "./domain"
 import { KIND_ICON } from "./choices"
+import { Holds } from "./Setting"
 import { compare, FILES_MOST, tried, useCompare } from "./store"
-import type { Order, WhenBusy } from "./wire"
+import type { Order } from "./wire"
 
 const PLACEHOLDER: Record<Kind, string> = { text: "Ask all of them the same", html: "Describe a page to build", svg: "Describe a picture to draw" }
 
@@ -54,8 +55,9 @@ function With({ run }: { run: Run }) {
   return <Pop open={open} onOpenChange={show} className="w-84 p-3.5" trigger={<Button size="sm" variant="ghost"><IconPaperclip /><span className="num">{n}</span><span className="max-sm:sr-only">{n === 1 ? "file" : "files"}</span></Button>}><Files files={files ?? []} reading={files ? 0 : n} className="[&_img]:max-h-40" /></Pop>
 }
 
-/** `small`: results stand below. `onRun`: one was started, with its id. */
-export function Composer({ small, onRun }: { small: boolean; onRun(id: string): void }) {
+/** `small`: results stand below. `onRun`: one was started, with its id. `onSetting`: what all comparisons do beside other requests is to be changed. */
+export function Composer({ small, onRun, onSetting }: { small: boolean; onRun(id: string): void; onSetting(): void }) {
+  const alone = useCompare((s) => s.way === "measured")
   const prompt = useCompare((s) => s.prompt), kind = useCompare((s) => s.kind), files = useCompare((s) => s.files), reading = useCompare((s) => s.reading), starting = useCompare((s) => s.starting), queued = useCompare((s) => !!s.queue && (!!s.queue.running || !!s.queue.waiting.length)), noModels = useCompare((s) => s.noModels), alike = useCompare((s) => (s.temperature === 0 && s.times > 1 ? s.times : 0))
   const ready = useCompare((s) => s.picks.length >= FEWEST && !!s.models?.length && !!s.prompt.trim() && !s.reading && !s.starting)
   const box = useRef<HTMLTextAreaElement>(null)
@@ -90,6 +92,7 @@ export function Composer({ small, onRun }: { small: boolean; onRun(id: string): 
           <Button type="submit" variant="primary" disabled={!ready} aria-busy={starting}><IconPlayerPlayFilled />Run</Button>
         </div>
       </div>
+      {alone ? null : <Holds onChange={onSetting} className="px-3.5 pb-2.5" />}
       {alike ? <p className="px-3.5 pb-2.5 text-sm text-fg-3">At temperature 0 the answers of an alias will be much alike, so {alike}x shows little.</p> : null}
       {noModels ? <p role="alert" className="border-t border-line px-3.5 py-2 text-sm text-err">The list of aliases did not come: {noModels} <button type="button" className="font-medium underline underline-offset-3" onClick={() => void compare.open()}>Ask again</button></p> : null}
       <DropHere take={take} />
@@ -175,21 +178,10 @@ function Level({ model, value, name, onChange }: { model: Model | undefined; val
   )
 }
 
-/** What the comparison does for the chats and agents that use the engine meanwhile. */
-export function Gives({ value, onChange }: { value: WhenBusy; onChange(v: WhenBusy): void }) {
-  return (
-    <div>
-      <p className="mb-1.5 text-sm font-medium text-fg-2">When a request comes in</p>
-      <Segmented<WhenBusy> label="When a request comes in" value={value} onChange={onChange} options={[{ value: "share", label: "Share the engine" }, { value: "pause", label: "Pause" }]} />
-      <p className="mt-1.5 text-sm text-pretty text-fg-3">{value === "share" ? "It goes on beside the request, and gives up a place when the request needs one." : "All of it stands still until the request is done, so the request has the whole engine."}</p>
-    </div>
-  )
-}
-
 /** Where an own temperature begins. */
 const FIRST_OWN = 0.7
 function More() {
-  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), way = useCompare((s) => s.way), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), whenBusy = useCompare((s) => s.whenBusy), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), way === "one" && "one by one", way === "measured" ? "measures speed" : whenBusy === "pause" && "pauses for requests", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
+  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), way = useCompare((s) => s.way), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), way === "one" && "one by one", way === "measured" && "measures speed", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
   const warmth = temperature === null ? "alias" : temperature === 0 ? "zero" : "own"
   const num = (v: string, low: number, high: number) => (v.trim() && Number.isFinite(Number(v)) ? Math.min(high, Math.max(low, Number(v))) : null)
   return (
@@ -214,7 +206,6 @@ function More() {
           <p className="mt-1.5 text-sm text-pretty text-fg-3">{retries ? "Each answer is checked for errors. A faulty one goes back to its alias with what is wrong, so many times at most." : "Each answer is checked for errors, and stays as it is."}</p>
         </div>
       )}
-      {way === "measured" ? null : <Gives value={whenBusy} onChange={(v) => compare.choose({ whenBusy: v })} />}
       <div>
         <Field label="Seed">{(c) => <Input {...c} key={seed} type="number" step={1} placeholder="Random" defaultValue={seed ?? ""} className="num" onBlur={(e) => { const v = num(e.target.value, 0, Number.MAX_SAFE_INTEGER); compare.choose({ seed: v === null ? null : Math.round(v) }) }} />}</Field>
         <p className="mt-1.5 text-sm text-pretty text-fg-3">With 2x or 3x the second and third answers take the next seeds. A seed does not promise the same answer twice.</p>

@@ -17,18 +17,19 @@ import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
 import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
 import { Column, Head, type Who } from "./Column"
-import { Composer, Gives, Strip } from "./Composer"
+import { Composer, Strip } from "./Composer"
 import { EXAMPLES, isOpen, isOver, letter, levelName, measuredOn, scaleOf, sideAt, tallyOf, type Run } from "./domain"
 import { Large, type At } from "./Large"
 import { createTogether, Together, type View } from "./Output"
 import { Line, Lists, QueueList } from "./Lists"
+import { Holds } from "./Setting"
 import { Share } from "./poster/Share"
 import { compare, tried, useCompare } from "./store"
 
 const READS_MS = 4000
 
 export default function ComparePage() {
-  const { id = "" } = useParams(), go = useNavigate(), run = useCompare((s) => (s.run?.id === id ? s.run : null)), link = useCompare((s) => s.link), [list, setList] = useState(false), [asks, setAsks] = useState("")
+  const { id = "" } = useParams(), go = useNavigate(), run = useCompare((s) => (s.run?.id === id ? s.run : null)), link = useCompare((s) => s.link), [list, setList] = useState<"top" | "setting" | null>(null), [asks, setAsks] = useState("")
   const open = useCompare((s) => (s.queue ? (s.queue.running ? 1 : 0) + s.queue.waiting.length : 0))
   useEffect(() => { void compare.open(); void compare.rows() }, [])
   useEffect(() => compare.watch(id), [id])
@@ -41,25 +42,28 @@ export default function ComparePage() {
   const show = (to: string) => void go(`/compare/${to}`), form = !id || asks === id
   return (
     <Page fill title="Comparison" note={id ? run && !run.prompt.startsWith(run.title.replace(/\s*…$/, "")) ? run.title : null : "One prompt, several aliases, side by side"} className="flex flex-col gap-3"
-      actions={<>{id ? <Button variant="ghost" onClick={() => void go("/compare")}><IconPlus /><span className="max-sm:sr-only">New</span></Button> : null}<Button variant="ghost" onClick={() => setList(true)}><IconHistory /><span className="max-sm:sr-only">Queue and history</span>{open ? <span className="num rounded-full bg-raised px-1.5 text-sm text-fg-2">{open}</span> : null}</Button></>}>
-      {run && !form ? <Strip run={run} onOpen={() => { compare.reuse(run); setAsks(id) }} onRepeat={() => tried(compare.repeat().then((to) => { if (to) show(to) }))} /> : form ? <Composer small={!!id} onRun={(to) => { setAsks(""); show(to) }} /> : null}
-      {!id ? <Welcome onAll={() => setList(true)} /> : run ? <Results key={id} run={run} /> : link === "missing"
+      actions={<>{id ? <Button variant="ghost" onClick={() => void go("/compare")}><IconPlus /><span className="max-sm:sr-only">New</span></Button> : null}<Button variant="ghost" onClick={() => setList("top")}><IconHistory /><span className="max-sm:sr-only">Queue and history</span>{open ? <span className="num rounded-full bg-raised px-1.5 text-sm text-fg-2">{open}</span> : null}</Button></>}>
+      {run && !form ? <Strip run={run} onOpen={() => { compare.reuse(run); setAsks(id) }} onRepeat={() => tried(compare.repeat().then((to) => { if (to) show(to) }))} /> : form ? <Composer small={!!id} onSetting={() => setList("setting")} onRun={(to) => { setAsks(""); show(to) }} /> : null}
+      {!id ? <Welcome onAll={() => setList("top")} /> : run ? <Results key={id} run={run} onSetting={() => setList("setting")} /> : link === "missing"
         ? <Empty title="This comparison is not there" action={<Button onClick={() => void go("/compare")}>Make a new one</Button>}>It was deleted, or its address is not whole.</Empty>
         : <><Skeleton className="h-12 shrink-0" /><div className="grid min-h-0 flex-1 gap-3 md:grid-cols-2"><Skeleton className="min-h-40" /><Skeleton className="min-h-40 max-md:hidden" /></div>{link === "away" ? <p role="status" className="text-sm text-warn">The server does not answer. It is asked again.</p> : null}</>}
-      <Lists open={list} onOpenChange={setList} shown={id} />
+      <Lists open={list} onClose={() => setList(null)} shown={id} />
     </Page>
   )
 }
 
 /** How it goes on, in one line. */
-function Course({ run }: { run: Run }) {
+function Course({ run, onSetting }: { run: Run; onSetting(): void }) {
   const away = useCompare((s) => s.link === "away"), over = run.sides.filter((s) => isOver(s.state)).length, all = run.sides.length, failed = run.sides.filter((s) => s.state === "failed").length, lost = run.sides.filter((s) => s.state === "failed" && !s.faulty).length, sound = tallyOf(run.sides), done = `${over} of ${all} done`
   const said = run.state === "queued" ? run.why === "hand" ? `The queue is paused. Place ${run.place ?? 1}` : run.why === "model" ? `Waits until ${run.model ?? "its model"} is in use again` : run.why === "engine" ? "The engine takes no requests now. It goes on by itself" : `In the queue, place ${run.place ?? 1}`
-    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : run.why === "busy" ? `Waits until the engine is free. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}${lost ? `, ${lost} without an answer` : ""}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
+    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : run.why === "busy" ? `Waits until the engine is free. ${done}` : run.why === "limit" ? `Rests to keep to the limit. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}${lost ? `, ${lost} without an answer` : ""}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
   return (
-    <p role="status" className="flex min-w-0 flex-1 items-center gap-x-2.5 text-sm text-fg-2 max-md:basis-full md:basis-72">
-      {away ? <span className="text-warn">The server does not answer. What is here stays, and it is asked again.</span> : <><span className="num max-w-full shrink-0">{said}{run.temperature === null ? null : <span className="ml-2.5 whitespace-nowrap text-fg-3">Temperature {run.temperature}</span>}</span>{isOpen(run.state) ? <span className="truncate text-fg-3 max-xl:hidden">You may close this page, it goes on.</span> : null}</>}
-    </p>
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 max-lg:basis-full lg:basis-72">
+      <p role="status" className="flex min-w-0 items-center gap-x-2.5 text-sm text-fg-2">
+        {away ? <span className="text-warn">The server does not answer. What is here stays, and it is asked again.</span> : <><span className="num max-w-full shrink-0">{said}{run.temperature === null ? null : <span className="ml-2.5 whitespace-nowrap text-fg-3">Temperature {run.temperature}</span>}</span>{isOpen(run.state) ? <span className="truncate text-fg-3 max-2xl:hidden">You may close this page, it goes on.</span> : null}</>}
+      </p>
+      {isOpen(run.state) && run.way !== "measured" ? <Holds onChange={onSetting} /> : null}
+    </div>
   )
 }
 
@@ -72,7 +76,7 @@ const GRID: Record<number, string> = {
 /** The round button of the chat stands over the last corner: the figures there keep clear of it. */
 const CORNER = "[&>:last-child_[data-foot]]:pr-16"
 
-function Results({ run }: { run: Run }) {
+function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
   const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [large, setLarge] = useState<At | null>(null), [shares, setShares] = useState(false), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
   useEffect(() => { scrolls.turn(together) }, [scrolls, together])
   const whos = useMemo<Who[]>(() => {
@@ -90,8 +94,8 @@ function Results({ run }: { run: Run }) {
   return (
     <>
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <Course run={run} />
-        {run.way === "measured" ? <Alone run={run} /> : isOpen(run.state) ? <Pop className="w-84 p-3.5" trigger={<Button size="sm" variant="ghost">{run.whenBusy === "share" ? "Shares the engine" : "Pauses for requests"}</Button>}><Gives value={run.whenBusy} onChange={(v) => tried(compare.whenBusy(run.id, v))} /></Pop> : null}
+        <Course run={run} onSetting={onSetting} />
+        {run.way === "measured" ? <Alone run={run} /> : null}
         {times > 1 ? <Segmented<string> label="Which answers" value={String(round)} onChange={(v) => setRound(v === "all" ? v : Number(v))} options={[...Array.from({ length: times }, (_, i) => ({ value: String(i), label: i ? String(i + 1) : "Answer 1" })), { value: "all", label: "All" }]} /> : null}
         {scrolling ? <label className="flex items-center gap-2 text-sm text-fg-2"><Switch label="Scroll together" checked={together} onCheckedChange={setTogether} />Scroll together</label> : null}
         {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={setView} />}

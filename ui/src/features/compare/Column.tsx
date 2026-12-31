@@ -24,6 +24,7 @@ export interface Who { name: string; look?: string; level: string; /** The names
 /** What it does now. With the names hidden, reading and thinking are not told apart: an alias that never thinks would show itself. */
 export function Doing({ side, hidden, retries }: { side: Side; hidden: boolean; retries: number }) {
   const s = SAID[side.state], shy = hidden && !isOver(side.state) && side.state !== "paused" && side.state !== "waits" && side.state !== "checks"
+  if (side.held === "limit") return <Status tone="warn" className="text-sm text-fg-2">Rests</Status>
   // said with the names hidden too: it is what the check found, and tells of no alias
   if (side.earlier.length && !isOver(side.state) && side.state !== "paused" && side.state !== "checks") return <Status tone="warn" live className="num text-sm text-fg-2">Mending, {side.earlier.length} of {retries}</Status>
   return <Status tone={shy ? "ember" : s.tone} live={s.live} className="text-sm text-fg-2">{shy ? "At work" : s.word}</Status>
@@ -39,7 +40,7 @@ export function Name({ who, size = 26 }: { who: Who; size?: number }) {
   )
 }
 
-const HELD = { hand: "Paused by you. It goes on from here.", request: "Stands still while a request has its place. It goes on from here.", busy: "Waits until the engine is free. It goes on from here." }
+const HELD = { hand: "Paused by you. It goes on from here.", request: "Stands still while a request has its place. It goes on from here.", busy: "Waits until the engine is free. It goes on from here.", limit: "Rests to keep to the limit beside other requests. It goes on by itself." }
 const ANEW = { restart: "the server was restarted.", dropped: "it stood still too long, or the model was changed.", skipped: "another comparison went first." }
 
 export const Column = memo(function Column({ kind, side, who, round, retries, scale, speeds, bare = false, view, width, onStop, onAgain, onLarge }: {
@@ -61,7 +62,7 @@ export const Column = memo(function Column({ kind, side, who, round, retries, sc
       <div className="relative min-h-0 flex-1">{has ? <Output kind={kind} side={shown} view={view} width={width} title={title} /> : <Before side={side} hidden={who.hidden} />}</div>
       {kind === "text" ? null : <Verdict side={side} at={at} onAt={(k) => setLook(k === side.earlier.length ? null : k)} />}
       {side.why && has && !side.faulty ? <p role="status" className={cn("border-t border-line px-3 py-1.5 text-sm text-pretty", side.state === "failed" ? "text-err" : side.cut ? "text-warn" : "text-fg-2")}>{who.hidden ? "It was not finished. Why is said with the names." : side.why}</p> : null}
-      {side.held && has && side.state === "paused" ? <p role="status" className="border-t border-line px-3 py-1.5 text-sm text-fg-2">{HELD[side.held]}</p> : null}
+      {side.held && has && (side.state === "paused" || side.held === "limit") ? <p role="status" className="border-t border-line px-3 py-1.5 text-sm text-fg-2">{HELD[side.held]}</p> : null}
       {side.anew ? <p className="border-t border-line px-3 py-1.5 text-sm text-pretty text-fg-3">Asked again from its start: {ANEW[side.anew]}</p> : null}
       {side.changed && !who.hidden ? <p className="border-t border-line px-3 py-1.5 text-sm text-pretty text-fg-3">Changed on the alias after this was added: {side.changed.join(", ").replaceAll("_", " ")}.</p> : null}
       {who.hidden ? null : <Foot side={side} scale={scale} speeds={speeds} bare={bare} />}

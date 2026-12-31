@@ -2,7 +2,7 @@
  * The Comparison page on a made-up server that runs the queue: http://localhost:5180/dev/compare.html#/compare
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `n=4`: so many aliases are chosen; `kind=text|html|svg`; `times=3`; `speed=3`: so many times faster; `go`: one is started at once;
  * `places=2`: the engine has so many places, the others wait; `fail`: the second alias ends with an error; `cut`: the first one ends at its token limit; `endless`: the second page has a script that never ends;
- * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `anew`: the first answer was asked again;
+ * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `limit=10`: percent of the engine's time, `rate=10`: tokens a second, `unable`: the engine cannot keep to one; `rests` with `go`: all rest after a moment; `anew`: the first answer was asked again;
  * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `measured`: the speed is measured, `norate`: one answer has none; `misfit` with `faulty`: a part of each patch does not fit; `away`: the server is lost after a moment, for some seconds.
  */
 import { StrictMode } from "react"
@@ -18,10 +18,12 @@ document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 const NAMES = [["flash-base", "The model as it is."], ["flash-coder", "For work on code: short answers, low temperature."], ["flash-writer", "Vietnamese prose with an adapter of its own."], ["flash-uncen", "Answers without refusing."], ["flash-agent", "For agents with many tools."], ["flash-teacher", "Explains step by step."]]
 const kind = query.get("kind"), n = Number(query.get("n") ?? 0)
-if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, whenBusy: query.get("busy") ?? "share", way: query.has("measured") ? "measured" : "all", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
+if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, way: query.has("measured") ? "measured" : "all", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 const rest = (ms: number) => new Promise((r) => setTimeout(r, ms / speed))
 const server = comparisons({ models: NAMES.map(([id]) => id), slots: places, play: (id, n, go) => void play(id, n, go) })
+
+server.set({ when_busy: query.get("busy") === "pause" ? "pause" : "share", limit: query.has("limit") ? { unit: "percent", value: Number(query.get("limit")) } : query.has("rate") ? { unit: "tokens", value: Number(query.get("rate")) } : null }, !query.has("unable"))
 
 /** One answer: it reads, thinks and writes; it stands still while the server holds it. */
 async function play(id: string, n: number, go: number) {
@@ -96,5 +98,6 @@ if (query.has("go")) {
   if (query.has("anew")) soon(2500, () => server.cut(id, 0, "restart"))
   if (query.has("paused")) soon(6000, () => void compare.act(id, "pause"))
   if (query.has("busy")) { soon(6000, () => server.busy(true)); if (query.has("goes")) soon(9000, () => server.busy(false)) }
+  if (query.has("rests")) soon(6000, () => server.get(id)!.answers.forEach((a) => server.rests(id, a.n, true)))
   if (query.has("away")) { soon(6000, () => server.away(true)); if (query.has("goes")) setTimeout(() => server.away(false), 6000 / speed + 2500) }
 }

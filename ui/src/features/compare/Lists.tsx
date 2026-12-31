@@ -16,6 +16,7 @@ import { lookOf } from "@/lib/avatar"
 import { useNow } from "@/lib/useNow"
 import { KIND_ICON } from "./choices"
 import { isOpen, rateSaid, tally } from "./domain"
+import { AllComparisons } from "./Setting"
 import { compare, tried, useCompare, words } from "./store"
 import { ended, type Row } from "./wire"
 
@@ -103,7 +104,7 @@ export function QueueList({ onOpen }: { onOpen?(): void }) {
             </span>
           </div>
           <div className="mt-1.5 mb-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-fg-3">
-            <Status tone={running.state === "paused" ? "warn" : "ember"} live={running.state === "running"}>{running.state === "paused" ? running.why === "hand" ? "Paused" : "Paused while a request runs" : running.why === "engine" ? "The engine takes no requests now" : running.why === "busy" ? "Waits until the engine is free" : "Runs"}</Status>
+            <Status tone={running.state === "paused" ? "warn" : "ember"} live={running.state === "running"}>{running.state === "paused" ? running.why === "hand" ? "Paused" : "Paused while a request runs" : running.why === "engine" ? "The engine takes no requests now" : running.why === "busy" ? "Waits until the engine is free" : running.why === "limit" ? "Rests to keep to the limit" : "Runs"}</Status>
             <span className="num">{ended(running)} of {running.counts.all} done</span><Whom row={running} />
           </div>
           <Progress value={ended(running) / Math.max(1, running.counts.all)} label={`${ended(running)} of ${running.counts.all} answers done`} live={running.state === "running"} />
@@ -131,14 +132,17 @@ export function QueueList({ onOpen }: { onOpen?(): void }) {
   )
 }
 
-/** The queue and the whole history, beside the page. */
-export function Lists({ open, onOpenChange, shown }: { open: boolean; onOpenChange(o: boolean): void; shown: string }) {
-  const queue = useCompare((s) => s.queue), busy = !!queue && (!!queue.running || !!queue.waiting.length || queue.paused)
+/** The sheet begins here, and not in its first field: that is the limit, which an arrow key would change. */
+const begins = (el: HTMLElement | null) => el?.setAttribute("autofocus", "")
+/** The queue, the setting for all and the whole history, beside the page. */
+export function Lists({ open, onClose, shown }: { /** Where it opens. */ open: "top" | "setting" | null; onClose(): void; shown: string }) {
+  const queue = useCompare((s) => s.queue), busy = !!queue && (!!queue.running || !!queue.waiting.length || queue.paused), set = !!queue?.setting
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Queue and history" description="Kept on the server, the same on every device.">
-      <div className="flex flex-col gap-6">
-        {busy ? <section aria-label="Queue"><h3 className="mb-1 font-semibold">Queue</h3><QueueList onOpen={() => onOpenChange(false)} /></section> : null}
-        <section aria-label="History">{busy ? <h3 className="mb-2 font-semibold">History</h3> : null}<History shown={shown} onOpen={() => onOpenChange(false)} /></section>
+    <Sheet open={!!open} onOpenChange={(o) => { if (!o) onClose() }} title="Queue and history" description="Kept on the server, the same on every device.">
+      <div tabIndex={-1} ref={open === "top" ? begins : undefined} className="flex flex-col gap-6 outline-none">
+        {busy ? <section aria-label="Queue"><h3 className="mb-1 font-semibold">Queue</h3><QueueList onOpen={onClose} /></section> : null}
+        {set ? <section aria-label="All comparisons" tabIndex={-1} ref={open === "setting" ? begins : undefined} className="outline-none"><h3 className="mb-2 font-semibold">All comparisons</h3><AllComparisons /></section> : null}
+        <section aria-label="History">{busy || set ? <h3 className="mb-2 font-semibold">History</h3> : null}<History shown={shown} onOpen={onClose} /></section>
       </div>
     </Sheet>
   )
