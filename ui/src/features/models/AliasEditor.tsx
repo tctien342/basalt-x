@@ -398,11 +398,12 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               }} /> : null}
               <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
               <div className="grid gap-3">
-                <Explained art={<LoopArt on={draft.status === "live" && draft.looped} />}>For harder questions: in the looped form a reply that thinks goes through the middle layers more than once for each word, which is slower. When it loops and how often is set on the Engine page.</Explained>
+                <Explained art={<LoopArt on={draft.status === "live" && draft.looped} />}>For harder questions: in the looped form a reply that thinks goes through the middle layers more than once for each word, which is slower. Of the speed settings above only the list of experts acts there: experts for each word, 2-bit copies and Performance do nothing in a looped reply. When it loops and how often is set on the Engine page.</Explained>
               <label className="flex items-start gap-3">
                 <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
               </label>
+              {measured(draft.status === "live" && draft.looped ? "looped" : "")}
               </div>
             </div>
             {Object.keys(row?.defaults ?? {}).some((k) => !MODEL_DEFAULTS.includes(k)) ? (
