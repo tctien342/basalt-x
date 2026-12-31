@@ -1,4 +1,4 @@
-/** The templates, shared by the Thinking studio, the alias form and whoever else names one. */
+/** The templates, shared by the Thinking page, the alias form and whoever else names one. */
 import { useState } from "react"
 
 import { api } from "@/api/client"

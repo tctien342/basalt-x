@@ -123,7 +123,7 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
       ) : (
         <div className="flex flex-col gap-5">
           <div className="flex flex-wrap items-center gap-2">
-            <ListSearch find={{ ...find, on: find.on || !!origin || !!user }} label="Search skills" shown={found.length} of={skills.length} className="sm:w-96" />
+            <ListSearch find={{ ...find, on: find.on || !!origin || !!user }} label="Search skills" shown={found.length} of={skills.length} className="sm:max-lg:max-w-none lg:w-96" />
             {counts.size > 1 ? <Select aria-label="Where from" className="min-w-0 max-sm:flex-1 sm:w-52" value={origin} onChange={setFrom} options={[{ value: "", title: "From anywhere" }, ...(counts.has("own") ? [{ value: "own", title: `Yours (${counts.get("own")})` }] : []), ...repos.map(([k, n]) => ({ value: k, title: `${k} (${n})` }))]} /> : null}
             {aliases.length ? <Select aria-label="Used by" className="min-w-0 max-sm:flex-1 sm:w-52" value={user} onChange={setBy} options={[{ value: "", title: "Used or not" }, { value: "none", title: "In no alias yet" }, ...aliases.map((a) => ({ value: `@${a}`, title: a }))]} /> : null}
           </div>

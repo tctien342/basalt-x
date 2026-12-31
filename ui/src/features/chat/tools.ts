@@ -286,7 +286,7 @@ export const TOOLS = [
   }),
   fn("script_try", "Run the draft over 20 rows and see what goes in and out of every block, the errors with their block and line, and what the checks say. It keeps nothing and needs no approval. At most five times for a script in one answer.", { place: PLACE }),
   fn("thinking_list", "List the saved thinking templates: name, title, about, target_tokens, headings, used_by (the aliases that think by it) and stats since the server started (replies, median of thinking tokens, inserts, defers, capped). Read-only."),
-  fn("thinking_read", "Read one thinking template: by name a saved one with its figures; without a name the one that the user has open in the Thinking studio, as it stands in the editor.", { name: S("as thinking_list names it") }),
+  fn("thinking_read", "Read one thinking template: by name a saved one with its figures; without a name the one that the user has open on the Thinking page, as it stands in the editor.", { name: S("as thinking_list names it") }),
   fn("thinking_write", "Change the template that is open in the editor. The user sees that it was changed and accepts or undoes it; nothing is saved by this. Give only what changes; phases is the whole list, 1 to 6 (2 to 4 are best), with shares that sum to 1. " +
     "A heading is one short line in the language the model thinks in, and names what to think about, never how to solve it: \"Now the likely cause and the evidence for it:\".", {
     title: S("how the lists show it"), about: S("one line: when to use it; the engine reads it to pick one of several"), target_tokens: TARGET_TOKENS, phases: PHASES,
@@ -296,7 +296,7 @@ export const TOOLS = [
   }, ["name"]),
   fn("thinking_delete", "Ask the user to approve deleting a thinking template. One that aliases use cannot go: take it from them first with update_alias.", { name: S("as thinking_list names it") }, ["name"]),
   fn("thinking_try", "Ask a model the same question without a template and with one, and compare: medians of thinking tokens, answer tokens and seconds, the headings put in, and the answers, shortened. Saves nothing. It takes as long as the replies do: " +
-    "with several runs they go one after another. At most five times in one answer. The user sees the replies in the Thinking studio.", {
+    "with several runs they go one after another. At most five times in one answer. The user sees the replies on the Thinking page.", {
     question: S("one from the work the template is for; it is sent as a real request"), name: S("a saved template; leave out for template, or for the one open in the editor"),
     template: { type: "object", description: "or one that is not saved", properties: { target_tokens: TARGET_TOKENS, phases: PHASES }, required: ["target_tokens", "phases"] },
     model: S("model or alias to ask; default an alias that has the template, else the base model"), effort: { type: "string", enum: THOUGHT, description: "leave out for the model's usual one" },
@@ -1059,7 +1059,7 @@ const toolWrite: Run = async (a) => {
 }
 /* the skill in the Skill studio (features/models): the page's own until it is saved */
 
-const NO_OPEN_SKILL = { error: "no skill is open: the user opens the Skill studio with New skill or Edit under Models, Skills (#/skills/new)" }
+const NO_OPEN_SKILL = { error: "no skill is open: the user opens the Skill studio with New skill or Edit under Tools, Skills (#/skills/new)" }
 const SKILL_CHARS = 24_000
 const skillWrong = (d: SkillDraft, at: OpenSkill): string[] => [...Object.entries(skillProblems(d, at.taken)).map(([k, v]) => `${k}: ${v}`), ...d.files.flatMap((f) => { const why = pathError(f.path, d.files.filter((x) => x !== f).map((x) => x.path)); return why ? [`${f.path}: ${why}`] : [] }),
   ...(d.body.trim() ? [] : ["SKILL.md is empty."]), ...(d.run !== "none" && at.kinds?.[d.run] ? [`run: ${d.run} cannot run here: ${at.kinds[d.run]}`] : [])]
@@ -1147,9 +1147,9 @@ const skillSave: Run = async (_, { approve, signal }) => {
   at.showSaved(d, skill)
   return { ok: true, name: skill.name ?? skill.id, version: skill.rev, on_in: skill.users ?? [], message: skill.users?.length ? undefined : 'No alias has it yet: the user switches it on under "Who has it".' }
 }
-/* thinking templates (features/thinking): the saved ones, and the one in the editor of the Thinking studio */
+/* thinking templates (features/thinking): the saved ones, and the one in the editor of the Thinking page */
 
-const NO_THINKING = { error: "no thinking template is open: the user opens one, or a new one, in the Thinking studio" }
+const NO_THINKING = { error: "no thinking template is open: the user opens one, or a new one, on the Thinking page" }
 async function templates(signal?: AbortSignal): Promise<{ rows: TemplateRow[]; data: ThinkData } | { refused: Obj }> {
   const r = await http(url.thinking(), undefined, signal)
   if (!r.ok) return { refused: r.status === 404 ? { error: "this server has no thinking templates" } : bad(r) }
@@ -1252,7 +1252,7 @@ const thinkingTry: Run = async (a, { signal, tries }) => {
   if (typeof given === "string" || wrong.length) return { ok: false, errors: wrong }
   const model = String(a.model || saved?.used_by[0] || obj(list(obj((await http(url.models(), undefined, signal)).data).data)[0]).id || "")
   if (!model) return { error: "model: name one, the list of models could not be read" }
-  if (isRunning()) return { error: "a comparison is running in the Thinking studio: try again when it is over" }
+  if (isRunning()) return { error: "a comparison is running on the Thinking page: try again when it is over" }
   tries?.set("thinking", n)
   const { rounds } = await startRun({ question, model, effort, template: templateOf(given), times, bare: true }, signal)
   const without = sideOf(rounds, "plain"), led = sideOf(rounds, "led"), short = (r: ThoughtReply) => (r.state === "done" ? (r.answer.length > 900 ? `${r.answer.slice(0, 900)}…` : r.answer) : `(${r.state}${r.error ? `: ${r.error}` : ""})`)

@@ -1,7 +1,7 @@
-# Knowledge view
+# Sources, a view of the Knowledge page
 
-Documentation and files the server keeps up to date, as a view of the Models page beside Adapters: `/models/knowledge` (the sources)
-and `/models/knowledge/:id` (one source; `?page=` opens what was read of a page). The server side is `serve/knowledge`; a server
+Documentation and files the server keeps up to date, beside the Notes (`features/notes`): `/knowledge` (the sources)
+and `/knowledge/:id` (one source; `?page=` opens what was read of a page). The server side is `serve/knowledge`; a server
 without `/v1/knowledge` gets an empty state.
 A source has two uses, each without the other: an alias **looks things up** in it (`knowledge` of the alias, the tool `internal_search_knowledge`), or a **pack** is trained on it. A server that cannot look up sends no `index`, and all of this stays away: the view is then as it was with packs alone. *Train a pack* on a source makes a job of the Training view (`Job.tsx` there shows it).
 

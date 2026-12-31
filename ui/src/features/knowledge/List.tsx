@@ -1,4 +1,4 @@
-/** The sources: the Knowledge view of the Models page. */
+/** The sources: the Sources view of the Knowledge page. */
 import { Link, useNavigate } from "react-router"
 import { IconBook2, IconRefresh } from "@tabler/icons-react"
 import { cn } from "cn"

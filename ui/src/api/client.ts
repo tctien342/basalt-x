@@ -316,7 +316,7 @@ export interface Api {
     runs(query?: { name?: string; limit?: number }): Promise<unknown>
   }
 
-  /** The Template studio; the shapes are in features/templates/domain.ts. */
+  /** The Chat templates view of Prompting; the shapes are in features/templates/domain.ts. */
   chatTemplates: {
     /** GET /v1/chat-templates; 404 from an older server. */
     list(): Promise<unknown>

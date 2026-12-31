@@ -1,4 +1,4 @@
-# Thinking studio
+# Thinking, a view of the Prompting page
 
 `#/thinking`, `#/thinking/new`, `#/thinking/NAME`: templates that lead the thinking of a reply. A template is a list of headings, each with its share of a token budget. The model begins the first phase in its own words, and that heading is only its name. The server puts the next heading in when a phase has used its share and a paragraph ends (`serve/thinking_templates.py`). The model writes everything else.
 

@@ -1,6 +1,6 @@
 # Engine page (`/engine`)
 
-Controls the engine and shows how it is set up. Five views with their own address.
+Controls the engine and shows how it is set up. Six views with their own address; Cache is in `features/cache`.
 
 | Route | File | What |
 | --- | --- | --- |

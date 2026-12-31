@@ -1,6 +1,6 @@
 # Chat templates
 
-A chat template turns a conversation into the one text that the model reads. It is a small program in Jinja. The model comes with one, the original. In the Template studio you can write your own, look at the text it makes, and give it to an alias. The original always stays.
+A chat template turns a conversation into the one text that the model reads. It is a small program in Jinja. The model comes with one, the original. On the console's Chat templates page (under Prompting) you can write your own, look at the text it makes, and give it to an alias. The original always stays.
 
 A template changes what the model reads, not what it has learned. The model was trained on the form of the original, so change the words freely and the markers never.
 
@@ -335,7 +335,7 @@ To mend it: look for a loop inside a loop.
 
 You find that the model thinks too long at the middle level, where the original says nothing at all.
 
-1. Open the original in the Template studio, choose *Make a copy*, and call it `short-effort`.
+1. Open the original on the Chat templates page, choose *Make a copy*, and call it `short-effort`.
 2. Find the sentence for the level `low`:
 
 ```jinja

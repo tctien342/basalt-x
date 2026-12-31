@@ -47,7 +47,7 @@ export const inOrder = (checks: readonly Check[]): Check[] => [...checks].sort((
 export function statusOf(c: Checked): Level { return c.error || c.checks.some((x) => x.level === "stop") ? "stop" : c.checks.some((x) => x.level === "warn") ? "warn" : "ok" }
 export const STATUS: Record<Row["status"], { word: string; tone: "ok" | "warn" | "err" | "neutral" }> = { ok: { word: "Passes", tone: "ok" }, warn: { word: "Warnings", tone: "warn" }, stop: { word: "Cannot be used", tone: "err" }, unchecked: { word: "Not checked", tone: "neutral" } }
 /** Why an alias cannot take it; "" when it can. */
-export const whyNot = (t: Pick<Row, "fits" | "status">): string => (!t.fits ? "It was made for another family of models." : t.status === "stop" ? "A check stops it. Checks, in the Template studio, says how to repair it." : t.status === "unchecked" ? "It was not checked yet: open it in the Template studio." : "")
+export const whyNot = (t: Pick<Row, "fits" | "status">): string => (!t.fits ? "It was made for another family of models." : t.status === "stop" ? "A check stops it. Checks, beside the template, says how to repair it." : t.status === "unchecked" ? "It was not checked yet: open it under Chat templates." : "")
 
 /** Where a line and column of the server's stand in a text of the page's. Past the end of a line it is its end. */
 export function offsetOf(text: string, line: number, column: number): number {

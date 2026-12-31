@@ -1,4 +1,4 @@
-/** The Template studio: the Jinja templates that make the model's prompt out of a conversation, to read, write, check, try and give to aliases. */
+/** The Chat templates view of Prompting: the Jinja templates that make the model's prompt out of a conversation, to read, write, check, try and give to aliases. */
 import { useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { IconArrowLeft, IconPlus, IconTemplate } from "@tabler/icons-react"

@@ -1,4 +1,4 @@
-# Cache Prune (`/cache`)
+# Cache, a view of the Engine page (`/engine/cache`)
 
 What the engine and the server keep to be faster, how much of the graphics cards, the RAM and the SSD each part holds, and a reset for each. Server: `GET /v1/caches` (every 4 s while the page is seen), `POST /v1/caches/reset {key}` (`serve/caches.py`).
 
@@ -8,4 +8,4 @@ What the engine and the server keep to be faster, how much of the graphics cards
 
 Only what is made again by itself may be listed: notes, sources, chats, adapters, packs, expert lists and settings are not caches. "All experts in RAM" has no reset, as the running engine computes from it; Fast restart in the settings says whether it stays after a stop.
 
-Without a server that has it: `/dev/show.html?play=idle&caches=up|unloaded|refused|old#/cache` on the preview (`dev/caches.ts`).
+Without a server that has it: `/dev/show.html?play=idle&caches=up|unloaded|refused|old#/engine/cache` on the preview (`dev/caches.ts`).

@@ -386,7 +386,7 @@ time (it then clears when it reaches the command).
 
 ### Any one cache: `GET /v1/caches`, `POST /v1/caches/reset`
 
-The console's *Cache Prune* page shows every cache with its size, its limit and how often it helped, and can empty each alone. The same by hand:
+The console's *Cache* view (Engine page) shows every cache with its size, its limit and how often it helped, and can empty each alone. The same by hand:
 
 ```bash
 curl http://127.0.0.1:8080/v1/caches

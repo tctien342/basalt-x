@@ -2,7 +2,7 @@
 
 The tools the server runs itself while a model writes (`internal_*`): the built-in ones and those made here in Python. Server: `/v1/tools`; what an alias has is in the alias form (`features/models/AliasTools.tsx`).
 
-Routes: `/tools` (all of them), `/tools/runs` (the last calls, `?name=` for one tool), `/tools/shared` (the state all tools share), `/tools/new`, `/tools/internal_x` (the editor).
+Routes: `/tools` (all of them), `/tools/runs` (the last calls, `?name=` for one tool), `/tools/shared` (the state all tools share), `/tools/new`, `/tools/internal_x` (the editor). Skills stand beside them at `/skills` (`features/models/SkillsPage.tsx`): under `/tools/` a tool could have that name.
 
 - `index.tsx`: the page and its views. `feed.ts`: the catalog (10 s) and the runs (5 s). Whoever reads one feed gives it the same options: a sleeping and a waking reader of one feed start each other for ever.
 - `domain.ts`: types and rules without React: the form (`draftOf`, `bodyOf`), what is wrong with it (`problems`), the limits, the arguments of a try, the line the model reads and the call it writes (`promptLine`, `exampleCall`: as `serve/tool_prompt.py` has them), a draft that is still being written (`soFar`, `coming`), what differs between two versions, and what an alias has (`isOn`, `withTool`: it keeps only its differences from the default). `FINDS_ALL` tells the assistant what is installed; it follows `serve/tools_kit.sh`.

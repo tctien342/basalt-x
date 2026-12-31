@@ -1,4 +1,4 @@
-# Template studio
+# Chat templates, a view of the Prompting page
 
 `#/templates`, `#/templates/original`, `#/templates/ID`; `?side=preview|checks|try|versions|use|docs` is the part beside the text, `?new=1` opens the form of a new one. A chat template is the Jinja text that makes the model's prompt out of a conversation. The server keeps them, renders and checks them (`/v1/chat-templates`, `serve/api/chat_templates.py`).
 

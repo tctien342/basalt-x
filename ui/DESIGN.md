@@ -10,7 +10,7 @@ the kit. Look at both before writing a page.
   links, headings or borders.
 - `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `s0`-`s3` = which slot. `ok`, `warn`, `err` = state.
   `p0`-`p5` = the phases of a thinking template by their place, always with the phase's number or heading beside the colour.
-  In the Template studio they are the kinds of text in a prompt (user, assistant, thinking, tool call, system, tools), always with the name beside the colour; what a tool gave back has the colour of the call and a dashed line.
+  On the Chat templates page they are the kinds of text in a prompt (user, assistant, thinking, tool call, system, tools), always with the name beside the colour; what a tool gave back has the colour of the call and a dashed line.
   In a chart that a reply draws they are its series, in this order, with a legend and a table: six at most, checked for colour-blind eyes on both themes.
   The lanes of a folded conversation (an alias's Context tab, the chat) take `p0` to `p3`, each with its name beside it.
   Code in a reply and in an editor has the `--code-*` tokens and nothing else has them.
@@ -29,7 +29,7 @@ the kit. Look at both before writing a page.
 - Sentence case. No uppercase labels, no letter spacing tricks, no `01 /` numbers, no emoji.
 
 ## Structure
-- `Page` gives the title, one line, the actions. One `primary` button per page at most.
+- `Page` gives the title, one line, the actions. Views of one page stand beside its title (from `AREAS`), and nothing in the head moves when one changes. One `primary` button per page at most.
 - `Panel` is the only frame. Never a box in a box: inside a panel use space, `divide-y divide-line`, or a heading.
 - Space 4, 8, 12, 16, 24. Panels have 16 padding and 16 between them.
 - A list with a reader fills the window (`Page fill`), each column scrolls by itself. Below 768 px the list and the reader are

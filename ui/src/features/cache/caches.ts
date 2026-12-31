@@ -1,4 +1,4 @@
-/** What the Cache Prune page says about each cache: the words, the groups, and the figures of a row. No React. */
+/** What the Cache view of the Engine page says about each cache: the words, the groups, and the figures of a row. No React. */
 import type { CacheRow, CachesResponse } from "@/api/types"
 import { bytes, duration, int, percent, tokens } from "@/lib/format"
 

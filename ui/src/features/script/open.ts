@@ -23,7 +23,7 @@ export interface OpenSkill {
   draft: SkillDraft; saved: OwnSkill | null; taken: string[]; kinds?: Partial<Record<string, string | null>>; user: string; waits: boolean; /** Of the text as it stands. */ tried: { command: string; got: SkillTried } | null
   change(to: SkillDraft): void; showTry(of: SkillDraft, command: string, got: SkillTried): void; showSaved(of: SkillDraft, now: OwnSkill): void
 }
-/** The template in the editor of the Thinking studio. `change` puts a draft there, marked; nothing is saved by it. */
+/** The template in the editor of the Thinking page. `change` puts a draft there, marked; nothing is saved by it. */
 export interface OpenThinking { draft: ThinkingDraft; saved: boolean; problems: string[]; change(to: ThinkingDraft): void }
 /** `name`: what it is, in plain words. `change` makes the change on the page and throws why not; `showScript` opens the editor. */
 export interface OpenPage { /** None for a tool. */ place?: Place; tool?: OpenTool; skill?: OpenSkill; thinking?: OpenThinking; name: string; fields?: Record<string, OpenField>; change?(values: Values): Promise<void>; showScript?(): void }

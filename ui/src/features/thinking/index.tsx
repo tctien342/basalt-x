@@ -1,4 +1,4 @@
-/** The Thinking studio: templates that lead the thinking of a reply, to write, to try and to give to aliases. */
+/** The Thinking view of Prompting: templates that lead the thinking of a reply, to write, to try and to give to aliases. */
 import { useNavigate, useParams } from "react-router"
 import { IconBulb, IconPlus } from "@tabler/icons-react"
 

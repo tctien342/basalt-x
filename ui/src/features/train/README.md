@@ -1,6 +1,6 @@
 # Training view
 
-LoRA training on the machine itself, as a fourth view of the Models page: `/models/training` (jobs and the night queue),
+LoRA training on the machine itself, as the third view of the Models page: `/models/training` (jobs and the night queue),
 `/models/training/new` and `/models/training/:id` (the setup until the first run, `?step=goal|data|test|settings|review`; then
 the run, its loss, versions and reports). The server side is `serve/train`; a server without `/v1/train` gets an empty state.
 

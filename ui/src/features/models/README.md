@@ -1,9 +1,9 @@
 # Models page
 
-Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?from=` starts a copy, `?adapter=` one with that adapter in it: `newAliasWith` in `domain.ts` makes the link), `/models/adapters`,
-`/models/skills`, `/models/skills/:id` (the Skill studio for an own skill, or `new`).
+Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?from=` starts a copy, `?adapter=` one with that adapter in it: `newAliasWith` in `domain.ts` makes the link), `/models/adapters`.
+`SkillsPage.tsx` is a view of the Tools page: `/skills`, `/skills/:id` (the Skill studio for an own skill, or `new`).
 
-- `index.tsx`: the page, its three views and the polls (aliases and skills 10 s, adapters 5 s, 1 s during an operation).
+- `index.tsx`: Aliases and Adapters (Training is `features/train`) and the polls (aliases and skills 10 s, adapters 5 s, 1 s during an operation).
 - `domain.ts`: types and rules without React (grouping, the alias form, server message sections, adapter states, add form).
 - `AutoAlias.tsx`: "Auto generate" (the dialog on the new-alias form and the strip that follows the server's job, polled by `index.tsx`: Open, Make live, Discard).
 - `AliasEditor` has a tab for each part (`PartTabs` in `components/ui`): General, Model, Context, Adapters, Instructions, Skills, Knowledge, Notes, Tools (`?part=knowledge` opens that one). One draft and one save bar for all; a tab shows a dot for a change and a red one for a problem (`sectionOf`, `changedSections`).
@@ -44,6 +44,6 @@ The Context tab (`ContextSize.tsx`, rules in `context.ts`): `defaults.context`, 
 
 `thinking_modes`, `reasoning_effort` and `auto_thinking` (`ThinkingModes.tsx`, the rules in `features/thinking/modes.ts`): the modes the alias has, its default, and Auto with who chooses. What the model can do comes from `reasoning.levels` of `/v1/models`; hidden where that is missing. A change keeps the three together: the default moves to the closest mode that is left, Auto goes with fewer than two, and choosing Auto with no modes picks all but `max`. Auto needs `thinking_switch`: choosing it asks to turn both on, turning the switch off asks to turn Auto off.
 
-`thinking_template` (`ThinkingTemplate.tsx`): which templates of the Thinking studio lead the thinking: None (the default), one, or up to 8 of which the engine picks one for each message (`defaults.thinking_template` is then a list). Hidden on a server without templates; a name that is gone is said to be gone.
+`thinking_template` (`ThinkingTemplate.tsx`): which templates of the Thinking page lead the thinking: None (the default), one, or up to 8 of which the engine picks one for each message (`defaults.thinking_template` is then a list). Hidden on a server without templates; a name that is gone is said to be gone.
 
-`chat_template` (`ChatTemplate.tsx`): the original or one of the Template studio. One that a check stops, or that was made for another family, is greyed with the reason. `chat_template_problem` of the alias (the server uses the original instead) stands under the choice. Hidden on a server without templates and for a model whose prompt is not made by one.
+`chat_template` (`ChatTemplate.tsx`): the original or one from the Chat templates page. One that a check stops, or that was made for another family, is greyed with the reason. `chat_template_problem` of the alias (the server uses the original instead) stands under the choice. Hidden on a server without templates and for a model whose prompt is not made by one.
