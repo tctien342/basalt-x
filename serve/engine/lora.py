@@ -553,6 +553,19 @@ def pattern_value(pattern: dict, stem: str, default):
     return pattern[max(hits, key=len)] if hits else default
 
 
+# Models of one shape whose layers do not stand for each other (Agnes-3.1-Pro's 24-55 are Flash-Next's 20-23 twice more and its 24-47): the tensors
+# of an adapter fit both, only its base's name tells them apart.
+MODEL_LAYERS = {"qwen3.8-flash-next": 48, "agnes-3.1-pro": 56}
+
+
+def check_base(src: Path, cfg: dict, g: Geometry) -> None:
+    """AdapterError for an adapter that names one of MODEL_LAYERS while the model here is another of them."""
+    base = str(cfg.get("base_model_name_or_path") or "").rstrip("/")
+    theirs = next((n for m, n in MODEL_LAYERS.items() if base.rpartition("/")[2].lower().startswith(m)), None)
+    if theirs is not None and theirs != g.n_layers and g.n_layers in MODEL_LAYERS.values():
+        raise AdapterError(f"{src.name}: made for {base} ({theirs} layers), the model here has {g.n_layers}: its layers would land on others")
+
+
 def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
     """The modules of a PEFT adapter directory in the pack's order; AdapterError for what the engine cannot apply."""
     try:
@@ -561,6 +574,7 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         raise AdapterError(f"{src}: adapter_config.json: {e}") from None
     if not isinstance(cfg, dict) or cfg.get("peft_type", "LORA") != "LORA":
         raise AdapterError(f"{src}: not a LoRA adapter")
+    check_base(src, cfg, g)
     for key in ("use_dora", "fan_in_fan_out", "modules_to_save", "layers_to_transform"):
         if cfg.get(key):
             raise AdapterError(f"{src}: {key} is not supported")

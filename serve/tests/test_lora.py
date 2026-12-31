@@ -270,6 +270,29 @@ class Convert(unittest.TestCase):
         self.assertNotEqual(lora.converted(ad, G, self.tmp / "c")[0], one)
 
 
+
+class OtherModelTest(unittest.TestCase):
+    """Flash-Next and Agnes-3.1-Pro have one shape and other layers: only the base's name tells their adapters apart."""
+
+    def test_an_adapter_of_the_other_model_is_refused(self):
+        here = {n: lora.Geometry(n_embd=8, n_vocab=12, n_layers=n, attn_every=4, v_heads=4, k_heads=2, head=2) for n in (4, 48, 56)}
+        fn, agnes = "Qwen/Qwen3.8-Flash-Next", "Agnes-AI/Agnes-3.1-Pro"
+        for base, layers, fits in ((fn, 48, True), (fn, 56, False), ("unsloth/qwen3.8-flash-next-FP8", 56, False), (agnes, 56, True), (agnes, 48, False),
+                                   (fn, 4, True), ("My own adapter", 56, True), (None, 56, True)):
+            with self.subTest(base=base, layers=layers):
+                if fits:
+                    lora.check_base(Path("a"), {"base_model_name_or_path": base}, here[layers])
+                else:
+                    with self.assertRaisesRegex(lora.AdapterError, rf"made for {base} \(\d+ layers\), the model here has {layers}"):
+                        lora.check_base(Path("a"), {"base_model_name_or_path": base}, here[layers])
+
+    def test_reading_the_adapter_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = write_peft(Path(tmp) / "fn", {}, base_model_name_or_path="Qwen/Qwen3.8-Flash-Next")
+            with self.assertRaisesRegex(lora.AdapterError, "the model here has 56"):
+                lora.peft_modules(src, 1.0, lora.Geometry(n_embd=8, n_vocab=12, n_layers=56, attn_every=4, v_heads=4, k_heads=2, head=2))
+
+
 class Bits8(unittest.TestCase):
     """8-bit tables: the file's version 3 (lora_file.hpp), its sizes, cache names and the error they cost."""
     WIDE = lora.Geometry(n_embd=64, n_vocab=96, n_layers=4, attn_every=4, v_heads=4, k_heads=2, head=2)

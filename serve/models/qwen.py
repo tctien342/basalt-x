@@ -2,6 +2,7 @@
 `<tool_call><function=...>` calls."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from serve import frontend, mini_batch
@@ -9,6 +10,22 @@ from serve.models import Dialect
 from serve.util.text import IM_END
 
 BUNDLED = Path(__file__).resolve().parents[1] / "chat_template.jinja"
+IDENTITY = re.compile(r'\{%-? set forced_system = ("(?:[^"\\]|\\.)*") -?%\}')      # the text Agnes-3.1-Pro's own template puts into every system turn
+
+
+def with_identity(source: str, text: str) -> str:
+    """The server's template `source` with the identity text (a Jinja string literal) where Agnes's own has it: without tools before the reasoning
+    line, with tools behind them, the caller's system text always after it. It is the first line of what the Templates page shows as the original:
+    an alias whose own template says "" there goes without it."""
+    cut = source.index("    {%- if merged_system %}\n        {{- '\\n\\n' + merged_system }}")
+    plain = source.index("{%- else %}\n    {%- if merged_system %}", cut)
+    after = source.index("{%- set ns = namespace(multi_step_tool=true", plain)
+    return ("{#- The model's own words about itself. For an alias without them: a template of its own with \"\" here. #}\n"
+            f"{{%- set forced_system = {text} %}}\n" + source[:cut]
+            + "    {%- if forced_system %}\n        {{- '\\n\\n' + forced_system }}\n    {%- endif %}\n" + source[cut:plain]
+            + "{%- else %}\n    {%- set system_parts = [forced_system, reasoning_instructions, merged_system]|select|list %}\n"
+              "    {%- if system_parts %}\n        {{- '<|im_start|>system\\n' + system_parts|join('\\n\\n') + '<|im_end|>\\n' }}\n    {%- endif %}\n{%- endif %}\n"
+            + source[after:])
 
 
 class _Renderer(frontend.ChatTemplate):
@@ -72,12 +89,14 @@ class Qwen(Dialect):
 
     def template(self, source):
         """The pack's own template. Packs of Qwen3.8 differ in it: Qwen's original refuses a second system message, which this server sends (the notes, a
-        client's own), and has no effort `high`. For such a one the template shipped here stands in, so that every pack of the model reads the same prompts."""
+        client's own), and has no effort `high`. For such a one the template shipped here stands in, so that every pack of the model reads the same prompts.
+        Agnes-3.1-Pro's is that one with a text about the model in every system turn: the text goes along (`with_identity`)."""
         made = _Renderer(source)
         late = _late_system(made, reasoning_effort="high") if "resolved_reasoning_effort" in source else _late_system(made)
         if not late and "resolved_reasoning_effort" in source:
             print("[server] the pack's chat template takes one system message only: the server's own is used", flush=True)
-            made, late = _Renderer(BUNDLED.read_text(encoding="utf-8")), True
+            ours, own = BUNDLED.read_text(encoding="utf-8"), IDENTITY.search(source)
+            made, late = _Renderer(with_identity(ours, own[1]) if own else ours), True
         self.late_system = late
         return made
 
