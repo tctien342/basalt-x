@@ -12,7 +12,7 @@ const ABOUT: Record<Size, string> = {
   131072: "For a long document or a small project.",
   262144: "As far as the model was made for.",
   524288: "The default. Twice what the model was made for.",
-  1048576: "Four times what the model was made for. A first question about 1M tokens takes about 8 minutes to read, the next ones start at once.",
+  1048576: "Four times what the model was made for. A first question with about 1M tokens takes about 8 minutes to read, the next ones start at once.",
   infinity: "A conversation of any length. Its old part is folded, and looked up when it is needed.",
 }
 

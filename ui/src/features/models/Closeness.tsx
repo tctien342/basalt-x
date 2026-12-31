@@ -36,7 +36,7 @@ const KINDS: Record<string, string> = { vi: "Multilingual", code: "Code", en: "E
 const SAID: Record<string, [Tone, string, string]> = {
   noise: ["ok", "Within the noise", "These settings move the model no further than running the full model a second time does."],
   small: ["neutral", "Small", "These settings move the model a little: more than the noise, less than the settings that were turned down before."],
-  large: ["warn", "Large", "These settings change what the model expects next clearly. Try the answers before you rely on them."],
+  large: ["warn", "Large", "These settings clearly change what the model expects next. Try the answers before you rely on them."],
   unclear: ["neutral", "Unclear", "The texts differ too much from each other to tell. Another run says more only if other work was going on."],
 }
 const DOING: Record<string, string> = { reading: "Reading alone", writing: "Writing alone", alias: "Both, as the alias runs" }

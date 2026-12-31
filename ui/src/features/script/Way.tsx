@@ -52,7 +52,7 @@ export function SmallWay({ stages }: { stages: Pick<Stage, "id" | "name" | "tone
   const on = stages.findIndex((s) => s.live), at = on >= 0 ? on : stages.findLastIndex((s) => s.tone !== "neutral"), name = stages[at]?.name ?? "Not begun"
   return (
     <span className="flex items-center gap-2 text-sm text-fg-3">
-      <span role="img" aria-label={at < 0 ? `Nothing of ${stages.length} stages done` : `Stage ${at + 1} of ${stages.length}`} className="flex items-center">
+      <span role="img" aria-label={at < 0 ? `None of ${stages.length} stages done` : `Stage ${at + 1} of ${stages.length}`} className="flex items-center">
         {stages.map((s, n) => (
           <span key={s.id} title={s.name} className="flex items-center">
             {n ? <i className={cn("h-0.5 w-3", n <= at ? "bg-read/60" : "bg-line-strong")} /> : null}

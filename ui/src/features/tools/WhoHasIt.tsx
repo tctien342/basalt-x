@@ -38,7 +38,7 @@ export function WhoHasIt({ tool, put, fresh }: { tool: Tool; put: Put; /** It wa
           ))}
         </ul>
       )}
-      {fresh ? <p className="mt-3 text-sm text-pretty text-fg-3">Its next request can use the tool. Or later, on an <Link to="/models" className="rounded-sm underline underline-offset-3 hover:text-fg">alias</Link>.</p> : null}
+      {fresh ? <p className="mt-3 text-sm text-pretty text-fg-3">Its next request can use the tool. Or set it later, on an <Link to="/models" className="rounded-sm underline underline-offset-3 hover:text-fg">alias</Link>.</p> : null}
     </Panel></div>
   )
 }

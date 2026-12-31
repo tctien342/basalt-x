@@ -91,7 +91,7 @@ describe("training a pack", () => {
   it("trains it again by night only when the owner says so", async () => {
     const learn = { languages: ["en"], facts: 40, night: true, subject: "Next.js" }, pack = { seconds: null, job: null, why: null }
     open("/knowledge/next", [source({ learn, learnt, pack, retrain: false })])
-    const turn = await screen.findByRole("switch", { name: "Train the pack again when its text changed" })
+    const turn = await screen.findByRole("switch", { name: "Train the pack again when its text changes" })
     expect(turn.getAttribute("aria-checked")).toBe("false")
     await click(turn)
     expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/edit", body: { retrain: true } }])

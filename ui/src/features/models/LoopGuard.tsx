@@ -18,7 +18,7 @@ export function LoopGuard({ value, engine, onChange }: { value: LoopGuardMode | 
       <Field label="Loop guard" hint={value && now !== value ? `The engine's loop guard is set to ${LOOP_GUARD[engine]}, which is lower, so that counts for this alias too.` : "An alias can only lower what the Engine page says. A mode that a request names comes first."}>
         {(c) => (
           <Select {...c} className="w-full" value={value ?? ""} onChange={(mode) => onChange((mode || undefined) as LoopGuardMode | undefined)} options={[
-            { value: "", title: "As the engine", about: `Now ${LOOP_GUARD[engine]}. Follows the Engine page, also when that changes.` },
+            { value: "", title: "As the engine is set", about: `Now ${LOOP_GUARD[engine]}. Follows the Engine page, also when that changes.` },
             { value: "observe", title: LOOP_GUARD.observe, about: "Repeats are written to the log, the reply is left alone." },
             { value: "off", title: LOOP_GUARD.off, about: "For work where repeats are wanted, such as long tables or test data." },
           ]} />

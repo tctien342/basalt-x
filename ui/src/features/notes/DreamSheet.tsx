@@ -64,7 +64,7 @@ export function DreamSheet({ open, onOpenChange, dream, runs, runsError, onChang
         <ul className="divide-y divide-line border-t border-line">{runs.map((r) => <Run key={r.run} run={r} onUndo={() => setUndoing(r)} />)}</ul>
       )}
       <Confirm open={undoing !== null} onOpenChange={(o) => { if (!o) setUndoing(null) }} title="Undo this dream run" action="Undo run"
-        description={undoing ? `The ${plural(total(undoing.applied), "change")} of ${dateTime(runEpoch(undoing.run))} are taken back.` : ""}
+        description={undoing ? `Takes back ${plural(total(undoing.applied), "change")} from ${dateTime(runEpoch(undoing.run))}.` : ""}
         onConfirm={async () => {
           const out = await notes.undo({ batch: undoing!.run })
           setSaid({ text: `Run undone: ${plural(out.reverted ?? 0, "change")} taken back.` })

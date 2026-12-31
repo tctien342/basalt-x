@@ -66,7 +66,7 @@ describe("the loop guard of an alias", () => {
   it("is saved as a default, and left out as the engine has it", async () => {
     await openWith("full", { top_k: 5 })
     const pick = screen.getByLabelText("Loop guard")
-    expect(pick.textContent).toBe("As the engine")
+    expect(pick.textContent).toBe("As the engine is set")
     await pickOption(pick, "observe")
     await click(button("Save alias"))
     expect(writes[0].body.defaults).toEqual({ top_k: 5, loop_guard: "observe" })

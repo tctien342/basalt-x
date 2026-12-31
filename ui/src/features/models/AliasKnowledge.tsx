@@ -31,21 +31,21 @@ export function AliasKnowledge({ alias, look, setLook, edits, setEdits, children
   const packsOn = Object.values(places).some((p) => p.on && p.strength > 0)
   const unread = !!packs.error && !data && !isMissing(packs.error)
   return (
-    <Panel title="Knowledge" note="Sets it can use, each in one way or both">
+    <Panel title="Knowledge" note="Sources it can use, each in one way or both">
       <div className="mb-4"><Explained art={<KnowledgeArt lookUp={look.length > 0} pack={packsOn} />}>
-        <p><span className="font-medium text-fg">Look up</span>: the model searches the set while it answers and reads the passages. Good for exact answers with their place, on anything the set says. It takes one more step.</p>
+        <p><span className="font-medium text-fg">Look up</span>: the model searches the source while it answers and reads the passages. Good for exact answers with their place, on anything the source says. It takes one more step.</p>
         <p className="mt-1.5"><span className="font-medium text-fg">Pack</span>: short facts trained into the model’s table. Good for names and values that should come at once, when the question says the name.</p>
       </Explained></div>
-      {many ? <ListSearch find={find} label="Search sets" shown={shown.length} of={rows.length} className="mb-3" /> : null}
-      {!feed.data ? feed.error && !isMissing(feed.error) ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the sets: {errorText(feed.error)}</ErrorNote> : <div aria-busy="true" className="grid gap-2"><Skeleton className="h-14" /><Skeleton className="h-14" /></div>
-        : rows.length && !shown.length ? <NothingFound find={find} what="set" /> : rows.length ? (
-          <ul aria-label="Knowledge sets" className="divide-y divide-line border-y border-line">
+      {many ? <ListSearch find={find} label="Search sources" shown={shown.length} of={rows.length} className="mb-3" /> : null}
+      {!feed.data ? feed.error && !isMissing(feed.error) ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the sources: {errorText(feed.error)}</ErrorNote> : <div aria-busy="true" className="grid gap-2"><Skeleton className="h-14" /><Skeleton className="h-14" /></div>
+        : rows.length && !shown.length ? <NothingFound find={find} what="source" /> : rows.length ? (
+          <ul aria-label="Knowledge sources" className="divide-y divide-line border-y border-line">
             {shown.map((r) => <SetRow key={r.key} r={r} on={look.includes(r.key)} setOn={(on) => toggle(r.key, on)} place={r.pack && places[r.pack[0]]} setPack={(to) => data && r.pack && setEdits(edited(data, alias, edits, r.pack[0], to))} />)}
           </ul>
-        ) : <p className="text-sm text-fg-3">There are no sets yet.</p>}
+        ) : <p className="text-sm text-fg-3">There are no sources yet.</p>}
       {unread ? <p className="mt-2 text-sm text-warn">The packs did not load: {errorText(packs.error)}</p> : null}
       {children}
-      <p className="mt-3 text-sm text-fg-3">Sets are added, and searches tried, on the <Link to="/knowledge" className="rounded-sm underline underline-offset-3 hover:text-fg">Knowledge page</Link>.</p>
+      <p className="mt-3 text-sm text-fg-3">Sources are added, and searches tried, on the <Link to="/knowledge" className="rounded-sm underline underline-offset-3 hover:text-fg">Sources page</Link>.</p>
     </Panel>
   )
 }
@@ -57,7 +57,7 @@ function SetRow({ r, on, setOn, place, setPack }: { r: Row; on: boolean; setOn(o
       <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
           <p className="font-medium [overflow-wrap:anywhere]">{s ? <Link to={`/knowledge/${encodeURIComponent(s.id)}`} className="rounded-sm underline-offset-3 hover:underline">{r.name}</Link> : r.name}</p>
-          <p className="text-sm text-pretty text-fg-3 [overflow-wrap:anywhere]">{r.gone ? "This set is not there any more." : !s ? pack?.[1].about || "A pack without a source here." : s.about || (state ? state.note : "")}</p>
+          <p className="text-sm text-pretty text-fg-3 [overflow-wrap:anywhere]">{r.gone ? "This source is not there any more." : !s ? pack?.[1].about || "A pack without a source here." : s.about || (state ? state.note : "")}</p>
           {state && !state.ready ? <Status tone={state.tone} live={state.live} className="text-sm">{state.text}</Status> : null}
         </div>
         <div className="grid shrink-0 grid-cols-[7rem_8rem] items-center gap-x-3 text-sm">

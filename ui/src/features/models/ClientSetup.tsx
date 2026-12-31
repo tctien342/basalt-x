@@ -12,7 +12,7 @@ export function ClientSetup({ model }: { model: string }) {
       <Line label="Claude Code, when you start it" text={`CLAUDE_CODE_MAX_CONTEXT_TOKENS=${ENDLESS} DISABLE_AUTO_COMPACT=1 claude --model ${model || "NAME"}`} done="Command copied" />
       <Line label="pi, in the entry of this model in ~/.pi/agent/models.json" text={`"contextWindow": ${ENDLESS}`} done="Setting copied" />
       <Line label="pi, in ~/.pi/agent/settings.json" text={'"compaction": { "enabled": false }'} done="Setting copied" />
-      <p className="text-sm text-pretty text-fg-3">Codex cannot be set so: for a model it does not know it counts with 272K at most and compacts at nine tenths of that, whatever its config.toml says. It works, but the client's own summary then stands for the older messages.</p>
+      <p className="text-sm text-pretty text-fg-3">Codex cannot be set this way: for a model it does not know it assumes 272K at most and compacts at nine tenths of that, whatever its config.toml says. It works, but the client's own summary then stands for the older messages.</p>
     </section>
   )
 }

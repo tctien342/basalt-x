@@ -27,7 +27,7 @@ const KINDS: [RegExp, ReactNode, string, string][] = [
   [/^web_search$/, <IconWorld />, "Searching the web for", "Searched the web for"],
   [/^web_/, <IconWorld />, "Reading", "Read"],
   [/^load_skill$/, <IconBook2 />, "Loading the skill", "Loaded the skill"],
-  [/^read_skill_file$/, <IconBook2 />, "Reading of the skill", "Read of the skill"],
+  [/^read_skill_file$/, <IconBook2 />, "Reading from the skill", "Read from the skill"],
   [/^search_(?:knowledge|notes)$/, <IconSearch />, "Looking up", "Looked up"],
   [/note|find_project/, <IconNotebook />, "Working on the notes", "Worked on the notes"],
   [/^calculate$/, <IconCalculator />, "Calculating", "Calculated"],

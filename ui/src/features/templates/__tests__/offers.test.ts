@@ -49,7 +49,7 @@ test("names the template sets come first, only where they hold", () => {
 test("a closing tag is offered for what is open, the innermost first, and none that nothing waits for", () => {
   const got = at("{% for m in messages %}\n  {% if m %}\n  {% ^ %}")!.options
   expect(got.slice(0, 2).map((o) => o.name)).toEqual(["endif", "endfor"])
-  expect(got[0].doc).toBe("Closes the if of line 2.")
+  expect(got[0].doc).toBe("Closes the if on line 2.")
   expect(got.find((o) => o.name === "else")?.closes?.open.word).toBe("if")
   expect(names("{% if a %}{% endif %}{% ^ %}")!.some((n) => n.startsWith("end"))).toBe(false)
 })

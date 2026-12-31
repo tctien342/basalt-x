@@ -30,7 +30,7 @@ export function WhichOne({ rows }: { rows: Row[] }) {
         <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); void ask() }}>
           <Field label="A message">{(c) => <Textarea {...c} rows={3} className="field-sizing-content max-h-60 min-h-20 resize-none py-1.5" placeholder="As a user would write it" value={message} onChange={(e) => setMessage(e.target.value)} />}</Field>
           {aliases.length ? <Field label="Pick from">{(c) => <Select {...c} className="w-full" value={from?.name ?? ""} onChange={setAlias} options={[{ value: "", title: "Templates I choose" }, ...aliases.map((a) => ({ value: a.name, title: a.name, about: namesOf(a.defaults?.thinking_template).map(title).join(", "), group: "What an alias has" }))]} />}</Field> : null}
-          {from ? null : <Field label="Templates" error={chosen.length < 2 ? "Choose two at least: there is nothing to pick from one." : undefined}>{(c) => <SelectMany {...c} className="w-full" most={AMONG} value={chosen} onChange={setOwn} placeholder="Choose two or more" options={rows.map((t) => ({ value: t.name, title: t.title || t.name, about: t.about }))} />}</Field>}
+          {from ? null : <Field label="Templates" error={chosen.length < 2 ? "Choose at least two: with only one there is nothing to pick." : undefined}>{(c) => <SelectMany {...c} className="w-full" most={AMONG} value={chosen} onChange={setOwn} placeholder="Choose two or more" options={rows.map((t) => ({ value: t.name, title: t.title || t.name, about: t.about }))} />}</Field>}
           <Button type="submit" className="justify-self-start" disabled={asking || !message.trim() || names.length < 2}>{asking ? "Asking…" : "Ask"}</Button>
         </form>
         <div aria-live="polite" className="min-w-0">

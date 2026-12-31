@@ -48,7 +48,7 @@ export function Preview({ source, view, setView, spaces, setSpaces, line, show, 
         <Segmented label="Show as" value={view.as} onChange={(as) => setView({ as })} options={[{ value: "prompt", label: "Prompt" }, { value: "tokens", label: "Tokens", count: r?.count }, { value: "original", label: "Against the original" }]} />
         <label className="flex min-h-7 items-center gap-2 text-sm text-fg-2"><Switch label="Show spaces and line ends" checked={spaces} onCheckedChange={setSpaces} />Spaces</label>
       </div>
-      <p role="status" className="num mt-2 min-h-5 text-sm text-fg-3">{r ? <>{int(r.count)} tokens. {r.versus_original.same ? "The same as the original's prompt." : `The original has ${int(r.versus_original.count)}. They part at sign ${int((r.versus_original.first ?? 0) + 1)}.`}</> : null}{got.busy && r ? " Reading the change…" : ""}</p>
+      <p role="status" className="num mt-2 min-h-5 text-sm text-fg-3">{r ? <>{int(r.count)} tokens. {r.versus_original.same ? "The same as the original's prompt." : `The original has ${int(r.versus_original.count)}. They differ from character ${int((r.versus_original.first ?? 0) + 1)}.`}</> : null}{got.busy && r ? " Reading the change…" : ""}</p>
       {fault ? <div className="my-2"><ErrorNote action={fault.line ? <Button size="sm" onClick={() => goTo(fault.line!, fault.column ?? 1)}>Go to line {fault.line}</Button> : undefined}>No prompt: {fault.message}{r ? " Below is the last one that worked." : ""}</ErrorNote></div> : null}
       <div className={cn("mt-1 min-h-0 flex-1 overflow-y-auto pr-1 max-lg:overflow-visible", (fault || got.busy) && r && "opacity-60")} tabIndex={0} role="region" aria-label="What comes out">
         {r ? view.as === "tokens" ? <Tokens r={r} /> : view.as === "original" ? <Against r={r} body={got.of} spaces={spaces} /> : <Prompt got={r} spaces={spaces} line={line} show={show} goTo={goTo} />
@@ -145,8 +145,8 @@ function Tokens({ r }: { r: Rendered }) {
 /** `body`: the request that gave `r`. */
 function Against({ r, body, spaces }: { r: Rendered; body: string; spaces: boolean }) {
   const { source: _, ...rest } = JSON.parse(body) as Record<string, unknown>, theirs = useLatest(r.versus_original.same ? null : JSON.stringify({ id: ORIGINAL, ...rest }), async (q, signal) => (await api.chatTemplates.render(JSON.parse(q) as Record<string, unknown>, signal)) as Rendered, "")
-  if (r.versus_original.same) return <Empty className="py-8" title="No difference here">For this conversation both give the same prompt, sign for sign. Try another sample, one with tools or with several turns.</Empty>
-  if (theirs.error) return <ErrorNote>The original's prompt did not come: {errorText(theirs.error)}</ErrorNote>
+  if (r.versus_original.same) return <Empty className="py-8" title="No difference here">For this conversation both give the same prompt, character for character. Try another sample, one with tools or with several turns.</Empty>
+  if (theirs.error) return <ErrorNote>The original's prompt did not load: {errorText(theirs.error)}</ErrorNote>
   if (!theirs.value) return <Skeleton className="h-32" />
   const as = (s: string) => (spaces ? visible(s) : s)
   return <><p className="mb-2 text-sm text-fg-3">Lines with − are the original's, lines with + come from this template.</p><Diff from={as(theirs.value.prompt)} to={as(r.prompt)} label="Difference from the original's prompt" /></>

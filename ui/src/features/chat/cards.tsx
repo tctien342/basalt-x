@@ -72,7 +72,7 @@ function Several({ cards }: { cards: Card[] }) {
   return (
     <section aria-label="Approval needed" className={frame}>
       <p role="alert" className="flex items-center gap-2.5 font-medium text-warn"><Orb state="approval" size={26} />{cards.length} changes wait for your approval</p>
-      {final ? <p className="mt-1.5 text-sm text-pretty text-fg-3">Tick what is not ticked yourself: it cannot be undone, or needs a closer look.</p> : null}
+      {final ? <p className="mt-1.5 text-sm text-pretty text-fg-3">Tick the rest yourself: they cannot be undone, or need a closer look.</p> : null}
       <ul className="mt-2 divide-y divide-line">{cards.map(({ id: k, change, doubt }) => (
         <li key={k} className="flex items-start gap-3 py-2.5">
           <input id={id + k} type="checkbox" checked={on.has(k)} onChange={() => flip(k)} className="mt-1 size-4 shrink-0 accent-(--fg)" />

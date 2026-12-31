@@ -26,7 +26,7 @@ export function RunsView({ tools }: { tools: Tool[] | undefined }) {
       {feed.data?.length ? <ListSearch find={find} label="Search runs" shown={rows.length} of={feed.data.length} className="mb-3" /> : null}
       {feed.error ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>{feed.data ? "Cannot reach the engine, so this is the last reading." : "The runs did not load:"} {errorText(feed.error)}</ErrorNote></div> : null}
       {!feed.data ? feed.error ? null : <div className="grid gap-2">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-12" />)}</div>
-        : !feed.data.length ? <Empty title="No runs in the list">{of ? `${label(of)} was not called lately.` : "A call appears here when a model uses a tool while it writes."}</Empty>
+        : !feed.data.length ? <Empty title="No runs in the list">{of ? `${label(of)} has not been called lately.` : "A call appears here when a model uses a tool while it writes."}</Empty>
         : !rows.length ? <NothingFound find={find} what="run">Tools, aliases, parameters and what came out are searched.</NothingFound>
         : <Rows className="divide-y divide-line" label="Runs, newest first">{rows.map(({ r, key }) => <li key={key}><Row r={r} label={label(r.name)} /></li>)}</Rows>}
     </Panel>

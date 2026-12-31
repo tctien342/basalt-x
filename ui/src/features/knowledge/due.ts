@@ -27,7 +27,7 @@ export const byAlias = (p: Pack): string => `on for ${onFor(p).join(", ")}`
 export function writeTime(s: SourceDetail, o: Overview, most: number): string {
   if (s.learnt?.v && s.learnt.seconds) return `The last one took ${duration(s.learnt.seconds)}. What did not change is not written again.`
   const rates = o.sources.map((x) => x.learnt).filter((l) => l?.facts && l.seconds).map((l) => l!.seconds! / l!.facts!).sort((a, b) => a - b), facts = isRows(s) ? Math.min(most, s.pages) : most
-  if (!rates.length) return "Not measured here yet. How far it is stands here while it goes on."
+  if (!rates.length) return "Not measured here yet. How far it has got is shown here while it goes on."
   return `At most about ${duration(rates[Math.floor(rates.length / 2)] * facts)}, going by the ${count(rates.length, "text")} written here before.`
 }
 
@@ -37,7 +37,7 @@ export function trainSays(s: SourceDetail): [string, string][] {
   return [
     ["Facts", `${weak === undefined ? "At most " : ""}${int(n)}, each found by its own name.${weak === undefined ? " This text was written before facts with weak names were left out; that happens now, when it is trained." : weak ? ` ${int(weak)} more are left out because a pack would not find them reliably: see "Weak name" under Facts.` : ""}`],
     ["Time", seconds != null ? `About ${duration(seconds)}, longer when chats interrupt it.` : "Not known yet: this way of training has not been measured here."],
-    ["Meanwhile", s.pack?.beside ? "The engine goes on answering. It lends one of the two cards to the training, so answers are slower until it is done." : "The engine is off. A request wakes it, which took 23 to 93 seconds when measured: the training pauses, and goes on once the engine has been idle again."],
+    ["Meanwhile", s.pack?.beside ? "The engine goes on answering. It lends one of the two cards to the training, so answers are slower until it is done." : "The engine is off. A request wakes it, which took 23 to 93 seconds when measured: the training pauses, and goes on once the engine is idle again."],
     ...(night ? [["Tonight", `Between ${toOwn(night.start, night.tz)} and ${toOwn(night.end, night.tz)} your time, before the adapters. What is not done by then goes on the next night.${night.enabled ? "" : " The night queue is off at the moment, so nothing starts until you turn it on."}`] as [string, string]] : []),
     ["After it", "The pack is in the library, switched off everywhere, and nothing has tested it. Switch it on for an alias and ask about some of the names."],
   ]

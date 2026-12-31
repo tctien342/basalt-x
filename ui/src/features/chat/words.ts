@@ -12,8 +12,8 @@ const SETTING_WORDS: Record<string, [asked: string, done: string]> = {
   unload: ["unload the model", "Unloaded the model"],
   load: ["load the model", "Loaded the model"],
   monitor_clear: ["clear the request list", "Cleared the request list"],
-  dream_run: ["start a notes clean-up", "Started a notes clean-up"],
-  dream_cancel: ["cancel the notes clean-up", "Cancelled the notes clean-up"],
+  dream_run: ["start a dream", "Started a dream"],
+  dream_cancel: ["cancel the dream", "Cancelled the dream"],
 }
 
 const TRAIN_WORDS: Record<string, [waiting: string, asked: string, done: string]> = {
@@ -131,7 +131,7 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "thinking_delete": return ["Waiting to delete a thinking template", `delete the thinking template ${who}`, `Deleted the thinking template ${who}`]
     case "thinking_try": {
       const moved = isObj(r.change) ? String(r.change.thinking_tokens || "") : ""
-      return ["Trying a thinking template beside none", "try the thinking template", `Tried the thinking template ${String(r.template ?? "")}${moved ? `, thinking tokens ${moved}` : ""}`]
+      return ["Trying a thinking template against none", "try the thinking template", `Tried the thinking template ${String(r.template ?? "")}${moved ? `, thinking tokens ${moved}` : ""}`]
     }
     case "thinking_write": return ["Changing the template in the editor", "change the thinking template in the editor", "Changed the thinking template in the editor, not saved yet"]
     case "skill_read": return ["Reading the open skill", "read the open skill", `Read the skill ${String(r.name ?? "")}`]

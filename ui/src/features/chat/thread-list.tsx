@@ -61,7 +61,7 @@ function List({ then }: { then?(): void }) {
     <>
       {many ? <ListSearch find={find} label="Search chats" shown={found.length} of={all.length} className="mb-2" /> : null}
       {rows.length && !found.length ? <NothingFound find={find} what="chat" className="px-2 py-6" /> : rows.length ? <ul className="min-h-0 flex-1 overflow-y-auto">{found.map((f) => <Family key={f.row.id} {...f} current={current} then={then} />)}</ul> : <p className="px-2.5 py-2 text-sm text-fg-3">No chats yet.</p>}
-      {unsaved ? <p role="status" className="px-2.5 pt-2 text-sm text-pretty text-warn">Not all is saved: the server does not answer. It is tried again.</p>
+      {unsaved ? <p role="status" className="px-2.5 pt-2 text-sm text-pretty text-warn">Not everything is saved: the server does not answer. It is tried again.</p>
         : none ? <p className="px-2.5 pt-2 text-sm text-pretty text-fg-3">This server keeps no chats: only the open one stays, in this browser.</p> : null}
     </>
   )

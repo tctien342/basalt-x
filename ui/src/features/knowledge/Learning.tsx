@@ -45,10 +45,10 @@ export function Learning({ source: s, overview, step, run, change }: { source: S
       {s.retrain !== undefined && s.learn && s.pack && !s.pack.why ? (
         <div className="mt-3 border-t border-line pt-3">
           <div className="flex items-center justify-between gap-3 text-sm">
-            <span aria-hidden="true">Train the pack again when its text changed</span>
-            <Switch label="Train the pack again when its text changed" checked={s.retrain} onCheckedChange={(retrain) => void run("change it", () => api.knowledge.act(s.id, "edit", { retrain }))} />
+            <span aria-hidden="true">Train the pack again when its text changes</span>
+            <Switch label="Train the pack again when its text changes" checked={s.retrain} onCheckedChange={(retrain) => void run("change it", () => api.knowledge.act(s.id, "edit", { retrain }))} />
           </div>
-          <p className="mt-1 text-sm text-pretty text-fg-3">{s.learn.night ? "In the next night, after the text was written anew. An alias that has the pack on keeps its version until you take the new one." : "Its text is not written again by itself, so nothing starts by itself. Turn that on under Write again."}</p>
+          <p className="mt-1 text-sm text-pretty text-fg-3">{s.learn.night ? "The next night, after the text has been written anew. An alias that has the pack on keeps its version until you take the new one." : "Its text is not written again by itself, so nothing starts by itself. Turn that on under Write again."}</p>
         </div>
       ) : null}
       {training ? <TrainDialog source={s} onClose={() => setTraining(false)} send={(night) => run(night ? "queue the training" : "start the training", () => api.knowledge.act(s.id, "train", { night }), night ? "In the night queue" : "The training starts when the engine is idle")} /> : null}

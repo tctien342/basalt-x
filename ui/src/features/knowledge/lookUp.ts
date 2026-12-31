@@ -36,7 +36,7 @@ export function indexText(s: Pick<Source, "index" | "state">, making: Making | n
   const x = s.index!, all = count(x.passages, "passage")
   if (x.state === "failed") return { text: x.passages ? "Not up to date" : "Failed", tone: x.passages ? "warn" : "err", note: `${x.error ?? "The server does not say why"}.${x.passages ? ` ${all} from before can be found.` : ""}` }
   if (x.state === "building") return { text: "Being prepared", tone: "read", live: true, note: x.passages ? `${all} can be found by their words already${x.vectors ? `, ${int(x.vectors)} by their meaning too` : ""}.` : "The first passages can be found in a moment." }
-  if (x.state === "none" || !x.passages) return { text: "Nothing to look up", tone: "neutral", note: s.state === "idle" ? "It holds no text yet." : "It is ready soon after the source was read." }
+  if (x.state === "none" || !x.passages) return { text: "Nothing to look up", tone: "neutral", note: s.state === "idle" ? "It holds no text yet." : "It is ready soon after the source has been read." }
   if (making) return { text: making.word, tone: making.live ? "index" : "neutral", live: making.live, ready: true, note: `${all}, found by ${x.passages === 1 ? "its" : "their"} words from the first moment.` }
   return { text: "Ready", tone: "ok", ready: true, note: `${all}, found by ${x.passages === 1 ? "its" : "their"} words${x.vectors >= x.passages ? ` and ${x.passages === 1 ? "its" : "their"} meaning` : x.vectors ? `, ${int(x.vectors)} of them by their meaning too` : ""}.` }
 }

@@ -39,7 +39,7 @@ export const STARTS: Start[] = [
     },
   },
   {
-    id: "command", title: "Run a command", does: "Gives what a command of this machine prints; here the free disk space.", values: {},
+    id: "command", title: "Run a command", does: "Gives what a command on this machine prints; here the free disk space.", values: {},
     tool: {
       name: "disk_space", label: "Free disk space", kind: "system", params: [],
       description: "How full the disks of the server are. Use it when the user asks about disk space.",

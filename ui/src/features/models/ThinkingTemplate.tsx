@@ -18,7 +18,7 @@ export function ThinkingTemplate({ value, onChange }: { value: string[]; onChang
         {value.length > 1 ? "The engine picks one for each message, or none. It goes by the message, by what was said before, and by when each template says it should be used. The reply does not wait for the choice."
           : now ? `The thinking goes through ${now.phases.length === 1 ? "one heading" : `${now.phases.length} headings`} and aims for about ${int(now.target_tokens)} tokens. The model may take longer.` : "The model thinks as it likes, for as long as it likes."}
       </Explained>
-      <Field label="Thinking template" hint={<>None, one, or up to {AMONG}. For requests that name none. <Link to={now ? `/thinking/${encodeURIComponent(now.name)}` : "/thinking"} className="rounded-sm underline underline-offset-3 hover:text-fg">{now ? "Look at it" : value.length ? "See which one would be picked in the Thinking page" : "Make and try them in the Thinking page"}</Link></>}
+      <Field label="Thinking template" hint={<>None, one, or up to {AMONG}. For requests that name none. <Link to={now ? `/thinking/${encodeURIComponent(now.name)}` : "/thinking"} className="rounded-sm underline underline-offset-3 hover:text-fg">{now ? "Look at it" : value.length ? "See which one would be picked on the Thinking page" : "Make and try them on the Thinking page"}</Link></>}
         error={gone.length ? `${gone.map((n) => `“${n}”`).join(", ")} ${gone.length === 1 ? "is" : "are"} not there any more. Take ${gone.length === 1 ? "it" : "them"} out of the choice.` : undefined}>
         {(c) => <SelectMany {...c} className="w-full" most={AMONG} value={value} onChange={onChange} options={[
           { value: "", title: "None", about: "The model thinks in its own way." },

@@ -80,7 +80,7 @@ export function SideBySide({ name, speed, disabled, onBusy }: { name: string; sp
       {run ? (
         <div className="@container grid gap-3">
           <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
-            <p role="status" className="text-sm text-pretty text-fg-2">{busy ? (run.full.state !== "done" ? "The full model answers" : "These settings answer") : !both ? "Not both answers are whole." : same ? "Both answers are the same, word for word." : "The answers differ where the words are marked."}</p>
+            <p role="status" className="text-sm text-pretty text-fg-2">{busy ? (run.full.state !== "done" ? "The full model answers" : "These settings answer") : !both ? "At least one answer is not whole." : same ? "Both answers are the same, word for word." : "The answers differ where the words are marked."}</p>
             {both && !same ? <Segmented<"marks" | "text"> label="Show" value={marks} onChange={setMarks} options={[{ value: "marks", label: "Differences" }, { value: "text", label: "Formatted" }]} /> : null}
           </div>
           <div className="grid gap-4 @2xl:grid-cols-2 @2xl:gap-0 @2xl:divide-x @2xl:divide-line">

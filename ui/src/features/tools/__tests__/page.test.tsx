@@ -335,7 +335,7 @@ test("the search in knowledge has no switch: its card says what gives it to an a
   open("/tools")
   await screen.findByText("Search knowledge")
   expect(screen.queryByRole("switch", { name: /^Search knowledge/ })).toBeNull()
-  expect(screen.getByText(/Choose the sets under Knowledge/)).toBeTruthy()
+  expect(screen.getByText(/Choose the sources under Knowledge/)).toBeTruthy()
   expect(screen.getAllByRole("switch", { name: /^Date and time/ })).toHaveLength(2)
   expect(screen.getAllByRole("link").some((a) => a.getAttribute("href") === "/models/aliases/m-base?part=knowledge")).toBe(true)
   expect(argsText({ queries: ["stop on a change", "watch"], source: "gdb" })).toBe("queries: “stop on a change”, “watch”, source: gdb")

@@ -140,7 +140,7 @@ export function SharedView({ data }: { data: ToolsData | undefined }) {
         <div className="mb-3 flex flex-col gap-1 text-fg-2">
           {write.length ? <p><Names tools={write} /> {write.length === 1 ? "reads and changes" : "read and change"} it.</p> : null}
           {read.length ? <p><Names tools={read} /> {read.length === 1 ? "reads" : "read"} it.</p> : null}
-          {data && !write.length && !read.length ? <p className="text-pretty">No tool uses it. One that should says so in its editor, under Code, Shared state.</p> : null}
+          {data && !write.length && !read.length ? <p className="text-pretty">No tool uses it. To let a tool use it, say so in the tool’s editor, under Code, Shared state.</p> : null}
         </div>
       </StatePanel>
       {unsaved.dialog}

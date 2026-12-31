@@ -25,7 +25,7 @@ export function Next({ source: s, overview, step, pack, run, busy }: { source: S
   const again = !!s.learnt?.v, tonight = s.pack?.night, next = nextText(s, useNow(10))
   const shown: { title: string; about?: string; says?: [string, string][]; buttons?: React.ReactNode; more?: React.ReactNode } =
     step === "read" ? { title: "The source is being read", more: <Progress label="Read" done={s.progress?.done ?? 0} total={s.progress?.total ?? 0} />, about: "What comes next is offered as soon as it is here." }
-    : step === "empty" ? { title: s.kind === "upload" ? "Add the first file" : "Nothing could be read yet", about: s.kind === "upload" ? canLookUp(s) ? "On the right. Things can be looked up in it soon after." : "On the right. A model picks the facts from it." : `The reason stands on the right. ${upper(next || "check it again when the link is right")}.` }
+    : step === "empty" ? { title: s.kind === "upload" ? "Add the first file" : "Nothing could be read yet", about: s.kind === "upload" ? canLookUp(s) ? "On the right. Things can be looked up in it soon after." : "On the right. A model picks the facts from it." : `The reason is on the right. ${upper(next || "check it again when the link is right")}.` }
     : step === "writing" ? {
       title: "The learning text is being written", more: <><p role="status" className="num text-pretty">{upper(learntText(s))}.</p>{w!.total ? <Progress label={w!.step} done={w!.done} total={w!.total} quiet /> : null}</>,
       buttons: <><Button onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop writing</Button>{w!.auto ? <Button variant="ghost" onClick={() => setOpen(true)}>Change</Button> : null}</>,

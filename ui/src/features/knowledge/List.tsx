@@ -40,7 +40,7 @@ export function KnowledgeList() {
       ) : (
         <Panel>
           <Empty icon={<IconBook2 />} title="No sources yet">
-            Add a link to documentation, such as https://nextjs.org/docs, or your own files. A link is read again by itself and only what changed is taken over.
+            Add a link to documentation, such as https://nextjs.org/docs, or your own files. A link is read again by itself and only what changed is taken in.
           </Empty>
         </Panel>
       )}

@@ -539,7 +539,7 @@ function SkillsSection({ draft, saved, skills, set, setDraft, onLibrary, errors,
       {forced ? <p className={cn("num mt-2 text-sm", forced > MAX_FORCED_BYTES ? "text-err" : "text-fg-3")}>Always in the prompt: {int(tokens)} tokens on every request ({bytes(forced)} of {bytes(MAX_FORCED_BYTES)} allowed).</p> : null}
       <div className="mt-3 flex flex-wrap gap-2">
         <Select aria-label="Attach a skill" className="min-w-0 max-sm:w-full sm:max-w-88 sm:min-w-64" disabled={!rest.length} value="" onChange={(id) => set({ skills: [...attached, { id, force: false }] })}
-          placeholder={!skills ? "Reading the skills library…" : rest.length ? "Attach a skill…" : "No other skill in the library"}
+          placeholder={!skills ? "Reading the skill library…" : rest.length ? "Attach a skill…" : "No other skill in the library"}
           options={rest.map((s) => ({ value: s.id, title: s.name || s.id, about: s.description }))} />
         <Button variant="ghost" onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button>
       </div>

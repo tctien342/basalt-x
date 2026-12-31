@@ -52,7 +52,7 @@ export function offersAt(r: Read, pos: number, words: Words, asked: boolean): Of
     return give(p.word.startsWith("<") || p.quoted ? as("marker", words.markers) : [...as("snippet", words.snippets), ...(p.word ? [] : as("marker", words.markers))])
   }
   if (p.in === "statement") {
-    const open = unclosed(r, pos), inner = open[0], ends = open.map((b, i): Offer => ({ kind: "end", closes: b, first: 90 - i, name: PAIRS[b.open.word], doc: `Closes the ${b.open.word} of line ${line(r, b.open.from)}.`, example: r.text.slice(b.open.from, b.open.to) }))
+    const open = unclosed(r, pos), inner = open[0], ends = open.map((b, i): Offer => ({ kind: "end", closes: b, first: 90 - i, name: PAIRS[b.open.word], doc: `Closes the ${b.open.word} on line ${line(r, b.open.from)}.`, example: r.text.slice(b.open.from, b.open.to) }))
     const names = new Set(ends.map((e) => e.name)), mids = inner ? { if: ["else", "elif"], for: ["else"] }[inner.open.word] ?? [] : []
     // a closing tag that nothing waits for would only be a mistake
     const rest = words.statements.filter((w) => !names.has(w.name) && !/^end/.test(w.name))
