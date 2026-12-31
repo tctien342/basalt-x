@@ -472,9 +472,11 @@ export interface ContextView { budget: ContextLoad; used: ContextLoad; nodes: Co
 export interface PrivateStep { at_s: number; ms: number | null; from: number | null; to: number | null; calls: PrivateCall[]; /** No tool: here the user said this while the reply ran (features/chat/steer.ts). Only the chat has it. */ user?: string[] }
 
 /** The client that sent a request (serve/clients.py): what its headers or its text say. `kind`: harness, web, sdk, console (this page), own (the server itself) or unknown. */
-export interface Who { id: string; name: string; kind: string; version?: string }
+export interface Who { id: string; name: string; kind: string; version?: string; /** It said only its library: "words", known by a request that only this client writes, or "hand", named by the owner. */ how?: "words" | "hand" }
+/** Where a request came from whose client says only its library: `key` names it to the server, `place` says it to people ("this machine"). */
+export interface Origin { key: string; place: string }
 /** A conversation: `own` and `client` count tool calls, `now` is the private tool that runs. */
-export interface Session { id: string; title: string; models: string[]; first: number; last: number; requests: number; failed: number; busy_s: number; out: number; own: number; client: number; running: number; now?: string; tail?: string; /** Absent from older servers. */ who?: Who }
+export interface Session { id: string; title: string; models: string[]; first: number; last: number; requests: number; failed: number; busy_s: number; out: number; own: number; client: number; running: number; now?: string; tail?: string; /** Absent from older servers. */ who?: Who; from?: Origin | null }
 export interface SessionTurn extends MonitorRequestRecord {
   id: string; model: string; path: string; state: string; started_at: number; finished_at?: number | null
   first_token_s?: number | null; wrote_s?: number | null; error?: { message?: string } | null

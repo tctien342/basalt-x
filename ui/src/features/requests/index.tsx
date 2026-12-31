@@ -188,7 +188,7 @@ function Requests() {
             {got?.rec ? (
               <>
                 {detail.stale ? <div className="px-4 pt-3"><ErrorNote>Connection lost. This is the last copy of the request.</ErrorNote></div> : null}
-                <Reader key={id} d={got.rec} base={base} slot={slotOf(got.rec, slots)} seen={got.seen} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} />
+                <Reader key={id} d={got.rec} base={base} slot={slotOf(got.rec, slots)} seen={got.seen} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} onNamed={() => { feed.refresh(); detail.refresh() }} />
               </>
             ) : got ? (
               <Empty title="This request is no longer kept" action={newest && newest !== id ? <Button size="sm" onClick={() => void navigate(to(newest), { replace: true })}>Show the newest request</Button> : undefined}>

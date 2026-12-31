@@ -16,11 +16,11 @@ localStorage.setItem("basalt.theme", theme)
 
 const server = requestsServer({ requests: Number(query.get("requests") ?? 5000), steps: Number(query.get("steps") ?? 1000), running: query.has("running") })
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
-window.fetch = (async (input: RequestInfo | URL) => {
+window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname: path, search } = new URL(input instanceof Request ? input.url : String(input), location.href)
   if (path === "/api/state/stream") return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(world("idle", "run", 0).frame)}\n\n`)) } }), { headers: { "Content-Type": "text/event-stream" } })
   if (slow) await new Promise((r) => setTimeout(r, slow))
-  const got = server(path + search)
+  const got = server(path + search, init?.method === "POST" ? JSON.parse(String(init.body)) : undefined)
   return got ? json(got.body, got.status) : json({}, 404)
 }) as typeof fetch
 

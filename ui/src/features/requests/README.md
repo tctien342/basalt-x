@@ -13,7 +13,7 @@ What the engine was asked and what it answered: the list of recent requests and 
 - Data: `GET /api/monitor` every 0.7 s while something runs, else 2 s; `?id=` for the open request, once when it is over.
   The engine stream (`useEngine`) adds what the monitor lacks: tokens and speed of a running request (its slot) and
   the finish reason of a recent one that has no `engine`. Both are matched by model, path and start time within 1 s.
-- Writes: `POST /api/monitor/clear`, behind a confirmation.
+- Writes: `POST /api/monitor/clear`, behind a confirmation, and `POST /api/monitor/clients`.
 - Kinds (`kindOf`): chats, raw completions, the server's own background work (named after its task) and decisions. Without a log the server keeps the last 100 of each kind,
   so many decisions push out no chat. The list is filtered by state, kind and alias (`?show= &kind= &model=`) and by text. A decision shows its questions and how sure
   the model is of yes. The reads ahead of the next chat's prompt (`serve/warm.py`) are not requests and are not listed.
@@ -33,7 +33,8 @@ What the engine was asked and what it answered: the list of recent requests and 
   Over the steps stays a strip (`Strip.tsx`, `marksOf`): a square for each step, one row each for the user, the model (its left part blue where a prompt was read) and the tools (on the engine bright, on the client dark, failed red). It marks where one reads; a click or the arrow keys go to a step.
   The server puts requests together (`serve/talks.py`) by the client's session header, else by what was said. Requests from before that are in no conversation.
 - **Who asked** (`who: {id, name, kind, version}` of a request and a session, worked out by `serve/clients.py`): `Logo.tsx` shows the logo in the colour of the text, `logos/` has the files, where they are from and their licences (`LICENSES.md`).
-  A client without a logo has ours when it is a web page, else a terminal, and in the filter its name beside it. A new client: a rule there with its source, and here a file and its id in `logos/index.ts`.
+  A client without a logo has ours when it is a web page, else a terminal. In the filter each one whose sign is not its own has its name beside it; with more than six the five largest stand there, the others behind "More". A new client: a rule there with its source, and here a file and its id in `logos/index.ts`.
+- **Naming a client** (`Client.tsx`, both readers): one that says only its library has `from: {key, place}`, and "Name this client" (`POST /api/monitor/clients`) gives all that comes from there a known client or a name of one's own (id `name:…`). It can be taken back.
 - **Filters** (`Filters.tsx`, both tabs): client, state, alias, words, and kind for requests (`?who= &show= &model= &find= &kind=`). They stand in the address; who goes back to a tab by a link that names nothing finds the filters and the opened one again,
   but the newest if that had opened by itself. While another answer is on its way the old rows stay, dimmed after 150 ms (`List.tsx`, class `late`); an answer to an older question is dropped by `usePoll`.
 - **Long lists**: `components/ui/long-list.tsx` draws only the rows near the view, of any height, and keeps what one reads in its place when rows come, go or grow above it (`lib/long-list.ts` has the arithmetic). What was opened in a row is kept by `useStay`, not `useState`, for the row goes when it is out of sight.

@@ -33,6 +33,7 @@ export const url = {
   sessions: (query: { limit?: number; who?: string; model?: string; state?: string; find?: string; before?: number } = {}) => withQuery("/api/monitor", { sessions: 1, ...query }),
   session: (session: string, query: { after?: number; before?: number } = {}) => withQuery("/api/monitor", { session, ...query }),
   monitorClear: () => "/api/monitor/clear",
+  clients: () => "/api/monitor/clients",
   stateStream: () => "/api/state/stream",
   logsStream: (query: { after?: number; instance?: string | number } = {}) =>
     withQuery("/api/logs/stream", query),
@@ -118,6 +119,7 @@ export const url = {
     caches: () => "/v1/caches",
     cacheReset: () => "/v1/caches/reset",
     monitorClear: () => "/api/monitor/clear",
+    nameClient: () => "/api/monitor/clients",
     trace: () => "/v1/trace",
     vram: () => "/v1/vram",
     answerNow: () => "/v1/answer_now",

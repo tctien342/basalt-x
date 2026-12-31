@@ -25,6 +25,6 @@ import vercel from "./vercel.svg"
 
 /** By the ids of serve/clients.py. */
 const LOGOS: Record<string, string> = { anthropic, "claude-code": claudeCode, cline, codex, copilot, goose, grok, kilo, kimi, librechat, lobechat, omp, "open-webui": openWebui, openai, opencode, pi, qwen, roo, sillytavern, vercel, "claude-agent-sdk": anthropic }
-/** Whether its logo tells it from all others. */
-export const hasLogo = (who: Who): boolean => who.id in LOGOS || who.kind === "console"
+/** Whether its logo tells it from all others: two of one maker have the same, and our mark stands for several. */
+export const hasLogo = (who: Who): boolean => Object.values(LOGOS).filter((x) => x === LOGOS[who.id]).length === 1
 export const logoOf = (who: Who): string => LOGOS[who.id] ?? (who.kind === "web" || who.kind === "console" || who.kind === "own" ? basalt : terminal)

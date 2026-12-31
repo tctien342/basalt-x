@@ -14,7 +14,7 @@ const rec = (id: string, extra: object = {}) => ({
 
 let records = [rec("r1"), rec("r2"), rec("run", { state: "generating", wallclock_s: null, output: "so far" })]
 let frame: object | null = null, log: object = {}, hold: ((url: string) => Promise<void>) | null = null
-const calls: string[] = []
+const calls: string[] = [], named: unknown[] = []
 const real = globalThis.fetch
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
 globalThis.fetch = ((input: string, init?: RequestInit) => {
@@ -22,6 +22,7 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   if (url.includes("/api/state/stream")) return frame ? Promise.resolve(new Response(`event: state\ndata: ${JSON.stringify(frame)}\n\n`)) : new Promise<Response>(() => {})
   calls.push(`${init?.method ?? "GET"} ${url}`)
   if (url === "/api/monitor/clear") { records = records.filter((r) => r.state === "generating"); return json({ remaining: 1 }) }
+  if (url === "/api/monitor/clients") { if (init?.method === "POST") named.push(JSON.parse(String(init.body))); return json({ clients: [{ id: "open-webui", name: "Open WebUI", kind: "web" }] }) }
   if (url.startsWith("/api/monitor?limit=")) {
     const q = new URL(url, "http://x").searchParams, got = { requests: records.filter((r) => (!q.get("who") || (r as { who?: { id: string } }).who?.id === q.get("who")) && r.started_at < Number(q.get("before") ?? Infinity)), in_flight: 1, capacity: 100, ...log }
     return (hold?.(url) ?? Promise.resolve()).then(() => json(got))
@@ -153,6 +154,44 @@ it("filters by client in the address; the old rows stay dimmed until the answer,
   await press(/^Pi/)
   expect(router.state.location.search).toBe("")
   cleanup(); records = kept; log = {}
+})
+
+it("names each client whose sign is not its own, and puts all but the largest few behind More", async () => {
+  const kept = records, many = [["codex", "Codex", "harness"], ["crush", "Crush", "harness"], ["curl", "curl", "sdk"], ["claude-agent-sdk", "Claude Agent SDK", "harness"], ["console", "Basalt-X", "console"], ["python", "Python", "sdk"], ["name:Kitchen", "Kitchen", "named"]].map(([id, name, kind]) => ({ id, name, kind }))
+  records = [rec("m1", { kind: "chat", who: many[0] })]
+  log = { days: 7, more: false, whos: many, groups: many.map((w, i) => ({ kind: "chat", model: "m", state: "completed", who: w.id, count: 70 - i })) }
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/m1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  const group = await screen.findByRole("group", { name: "Client" }, { timeout: 4000 }), seen = () => [...group.querySelectorAll("button")].map((b) => [...b.children].filter((c) => !c.className.includes("sr-only")).map((c) => c.textContent).join(" ").trim())
+  await waitFor(() => expect(group.querySelectorAll("button").length).toBe(6), { timeout: 4000 })
+  expect(seen()).toEqual(["70", "Crush 69", "curl 68", "Claude Agent SDK 67", "Basalt-X 66", "2"])
+  fireEvent.keyDown(screen.getByRole("button", { name: /^More/ }), { key: "Enter" }); await settle()
+  fireEvent.click(screen.getByRole("menuitem", { name: /Kitchen/ })); await settle()
+  expect(router.state.location.search).toBe("?who=name%3AKitchen")
+  expect(screen.getByRole("button", { name: /^Kitchen/ }).getAttribute("aria-pressed")).toBe("true")
+  cleanup(); records = kept; log = {}
+})
+
+it("names a client that says only its library, and takes the name back", async () => {
+  const kept = records, python = { id: "python", name: "Python", kind: "sdk", version: "3.11" }, from = { key: "0".repeat(24), place: "an address that ends in .57" }
+  records = [rec("n1", { kind: "chat", who: python, from }), rec("n2", { kind: "chat", who: { id: "pi", name: "Pi", kind: "harness" } })]
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/n1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  expect((await screen.findByText(/^Python 3.11, from an address that ends in .57/, undefined, { timeout: 4000 })).textContent).toContain("Name this client")
+  fireEvent.click(screen.getByRole("button", { name: "Name this client" })); await settle()
+  await pickOption(screen.getByRole("combobox", { name: "Client" }), "open-webui"); await settle()
+  fireEvent.click(screen.getByRole("button", { name: "Save" })); await settle()
+  expect(named).toEqual([{ key: from.key, client: "open-webui" }])
+  records = [{ ...records[0], who: { id: "name:Kitchen", name: "Kitchen", kind: "named", how: "hand" } } as never, records[1]]
+  await act(async () => { await router.navigate("/requests/n2") }); await settle()
+  expect(screen.queryByRole("button", { name: /this client|the name/ })).toBeNull()      // it said who it is
+  await act(async () => { await router.navigate("/requests/n1") })
+  fireEvent.click(await screen.findByRole("button", { name: "Change the name" }, { timeout: 4000 })); await settle()
+  expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Kitchen")
+  fireEvent.click(screen.getByRole("button", { name: "Take the name back" })); await settle()
+  expect(named.at(-1)).toEqual({ key: from.key, client: null })
+  expect(screen.queryByRole("dialog")).toBeNull()
+  cleanup(); records = kept
 })
 
 it("is as it was left when one comes back: its filter and the opened request, but the newest again if that had opened by itself", async () => {

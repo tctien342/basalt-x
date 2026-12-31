@@ -4,9 +4,10 @@ import type { MonitorRequestRecord, Session, SessionTurn, Who } from "../src/api
 export const WHO: Record<string, Who> = {
   "claude-code": { id: "claude-code", name: "Claude Code", kind: "harness", version: "2.1.358" }, codex: { id: "codex", name: "Codex", kind: "harness" }, opencode: { id: "opencode", name: "OpenCode", kind: "harness" },
   "open-webui": { id: "open-webui", name: "Open WebUI", kind: "web" }, console: { id: "console", name: "Basalt-X", kind: "console" }, own: { id: "own", name: "The engine", kind: "own" },
+  python: { id: "python", name: "Python", kind: "sdk", version: "3.11" }, "claude-agent-sdk": { id: "claude-agent-sdk", name: "Claude Agent SDK", kind: "harness" }, crush: { id: "crush", name: "Crush", kind: "harness" },
   openai: { id: "openai", name: "OpenAI SDK", kind: "sdk" }, curl: { id: "curl", name: "curl", kind: "sdk" }, unknown: { id: "unknown", name: "Unknown client", kind: "unknown" },
 }
-const IDS = ["claude-code", "claude-code", "opencode", "codex", "console", "open-webui", "claude-code", "openai", "own", "curl", "unknown"], MODELS = ["code-lead", "m-base", "story-teller"]
+const IDS = ["claude-code", "claude-code", "opencode", "codex", "console", "open-webui", "claude-code", "openai", "own", "curl", "unknown", "python", "claude-agent-sdk", "crush"], MODELS = ["code-lead", "m-base", "story-teller"]
 const ASKS = ["Why does the queue stop when two workers finish at once?", "Draw the parts of a tide clock", "Rename the settings of the lamp", "Write a test for the calendar", "What did the last run change?", "Make the list of bakeries shorter"]
 const at = <T,>(list: readonly T[], i: number): T => list[i % list.length]
 
@@ -59,13 +60,25 @@ export function requestsServer({ requests = 5000, steps = 1000, running = false 
     input: JSON.stringify({ model: r.model, system: "You are Claude Code, made up for a test.\n\n# Rules\n\n- Say what you did.", messages: turns.slice(-60).flatMap((t) => [...t.fresh.map((f) => ({ role: f.role === "tool" ? "user" : f.role, content: f.role === "tool" ? [{ type: "tool_result", tool_use_id: f.id, content: f.text }] : f.text })), { role: "assistant", content: [...(t.output ? [{ type: "text", text: t.output }] : []), ...(t.tool_calls ?? []).map((c) => ({ type: "tool_use", id: c.id, name: c.name, input: JSON.parse(c.arguments ?? "{}") }))] }]) }, null, 2) })
   const count = <T,>(list: T[], key: (x: T) => object) => { const all = new Map<string, { count: number }>(); for (const x of list) { const k = key(x), id = JSON.stringify(k), had = all.get(id); if (had) had.count++; else all.set(id, { ...k, count: 1 }) } return [...all.values()] }
 
-  return function answer(path: string): { status: number; body: unknown } | null {
+  // two programs that say only their library, one on this machine: naming one names all that comes from there
+  const hands = new Map<string, Who>(), from = (r: { who: Who }, i: number) => (r.who.kind === "sdk" || r.who.id === "unknown" ? { from: { key: String(i % 2).repeat(24), place: i % 2 ? "this machine" : "an address that ends in .57" } } : {})
+  const called = <T extends { who: Who }>(list: T[]) => { const was = list.map((r, i) => ({ who: r.who, ...from(r, i) })); return () => list.forEach((r, i) => Object.assign(r, was[i], was[i].from && hands.has(was[i].from.key) ? { who: hands.get(was[i].from.key) } : {})) }
+  const again = [called(rows), called(sessions)], whos = () => [...Object.values(WHO), ...hands.values()], known = Object.values(WHO).filter((w) => w.kind === "harness" || w.kind === "web")
+  again.forEach((f) => f())
+
+  return function answer(path: string, body?: { key: string; client: string | null }): { status: number; body: unknown } | null {
     const url = new URL(path, "http://made.up"), q = (k: string) => url.searchParams.get(k) ?? "", has = (text: string) => text.toLowerCase().includes(q("find").toLowerCase())
+    if (url.pathname === "/api/monitor/clients") {
+      if (!body) return { status: 200, body: { clients: known } }
+      if (body.client) hands.set(body.key, { ...(known.find((w) => w.id === body.client) ?? { id: body.client, name: body.client.slice(5), kind: "named" }), how: "hand" }); else hands.delete(body.key)
+      again.forEach((f) => f())
+      return { status: 200, body: { client: body.client } }
+    }
     if (url.pathname !== "/api/monitor") return null
-    const ok = (body: unknown) => ({ status: 200, body }), before = Number(q("before")) || Infinity
+    const ok = (answer: unknown) => ({ status: 200, body: answer }), before = Number(q("before")) || Infinity
     if (url.searchParams.has("sessions")) {
       const limit = Number(q("limit")) || 60, fit = sessions.filter((s) => has([s.title, ...s.models, s.id].join(" ")) && (!q("who") || s.who.id === q("who")) && (!q("model") || s.models.includes(q("model"))) && (!q("state") || (q("state") === "running" ? s.running > 0 : s.failed > 0)) && s.last < before)
-      return ok({ sessions: fit.slice(0, limit), kept: true, days: 7, more: fit.length > limit, whos: Object.values(WHO), groups: count(sessions, (s) => ({ who: s.who.id, models: s.models, state: s.running ? "running" : s.failed ? "failed" : "" })) })
+      return ok({ sessions: fit.slice(0, limit), kept: true, days: 7, more: fit.length > limit, whos: whos(), groups: count(sessions, (s) => ({ who: s.who.id, models: s.models, state: s.running ? "running" : s.failed ? "failed" : "" })) })
     }
     if (q("session")) {
       const s = sessions.find((x) => x.id === q("session"))
@@ -83,6 +96,6 @@ export function requestsServer({ requests = 5000, steps = 1000, running = false 
     }
     const limit = Math.min(1000, Number(q("limit")) || 100)
     const fit = rows.filter((r) => (!q("kind") || r.kind === q("kind")) && (!q("model") || r.model === q("model")) && (!q("who") || r.who.id === q("who")) && (!q("state") || (q("state") === "running" ? r.finished_at === null : r.state === q("state"))) && has([r.asked, r.model, r.id].join(" ")) && r.started_at < before)
-    return ok({ requests: fit.slice(0, limit), in_flight: 0, days: 7, more: fit.length > limit, whos: Object.values(WHO), groups: count(rows, (r) => ({ kind: r.kind, model: r.model, state: r.state, who: r.who.id })) })
+    return ok({ requests: fit.slice(0, limit), in_flight: 0, days: 7, more: fit.length > limit, whos: whos(), groups: count(rows, (r) => ({ kind: r.kind, model: r.model, state: r.state, who: r.who.id })) })
   }
 }

@@ -24,6 +24,7 @@ import { waitingOf } from "@/lib/waiting"
 import { counts, endOf, isLive, named, sessionFacets, when, type Filter } from "./model"
 import { Given, Output, Prose, SourceSwitch } from "./Content"
 import { givesBack } from "./kinds"
+import { Client } from "./Client"
 import { Clients, FindBox, Restored, useFilters } from "./Filters"
 import { ListBox, Older, useInSight, useOlder } from "./List"
 import { MOST, newest as latest } from "./listed"
@@ -119,7 +120,7 @@ function Sessions() {
         {wide || id ? (
           <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
             {!wide ? <div className="border-b border-line py-1 pl-2"><Button variant="ghost" onClick={back}><IconArrowLeft />All conversations</Button></div> : null}
-            {got?.session ? <Reader key={id} d={{ ...got, session: got.session }} base={base} stale={detail.stale} onEarlier={before} />
+            {got?.session ? <Reader key={id} d={{ ...got, session: got.session }} base={base} stale={detail.stale} onEarlier={before} onNamed={() => { feed.refresh(); detail.refresh() }} />
               : got ? <Empty title="This conversation is no longer kept">Conversations are kept as long as their requests: {feed.data?.days ?? 7} days, or until the list is cleared.</Empty>
               : id && detail.error ? <div className="p-4"><ErrorNote action={<Button size="sm" onClick={detail.refresh}>Try again</Button>}>The conversation did not load.</ErrorNote></div>
               : id || (!feed.data && !problem) ? <div className="grid gap-4 p-4"><Skeleton className="h-6 w-60" /><Skeleton className="h-16" /><Skeleton className="h-64" /></div>
@@ -150,7 +151,7 @@ const Item = memo(function Item({ s, on, base, wide, search, last }: { s: Sessio
 
 /* ---------- one conversation ---------- */
 
-function Reader({ d, base, stale, onEarlier }: { d: Detail & { session: Session }; base?: string | null; stale: boolean; onEarlier(): Promise<void> }) {
+function Reader({ d, base, stale, onEarlier, onNamed }: { d: Detail & { session: Session }; base?: string | null; stale: boolean; onEarlier(): Promise<void>; onNamed(): void }) {
   const [view, setView] = useState<View>("all"), [open, setOpen] = useState<boolean | undefined>(undefined), [asks, setAsks] = useState(false), [failed, setFailed] = useState(false)
   const { turns, session: s } = d, steps = useMemo(() => stepsOf(turns), [turns]), shown = steps.filter((x) => inView(x, view)), live = turns.some(isLive)
   const earlier = async () => { setAsks(true); setFailed(false); try { await onEarlier() } catch { setFailed(true) } finally { setAsks(false) } }
@@ -159,7 +160,7 @@ function Reader({ d, base, stale, onEarlier }: { d: Detail & { session: Session 
   const go = useCallback((id: string) => { setView((v) => { const s = steps.find((x) => x.id === id); return s && !inView(s, v) ? "all" : v }); setGoal({ id }) }, [steps])
   useEffect(() => { if (goal) rows.current?.go(goal.id) }, [goal])
   // with room for it the head stays, and only the steps below it scroll
-  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), head = <Head s={s} turns={turns} whole={!d.more} base={base} live={live} />
+  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), head = <Head s={s} turns={turns} whole={!d.more} base={base} live={live} onNamed={onNamed} />
   const own = steps.filter((x) => x.kind === "own").length, client = steps.filter((x) => x.kind === "client").length
   return (
     <article data-still aria-label="Conversation" className="arrive flex min-h-0 flex-1 flex-col">
@@ -191,7 +192,7 @@ function Reader({ d, base, stale, onEarlier }: { d: Detail & { session: Session 
 
 const PARTS = [["read", "Reading prompts", "bg-read"], ["wrote", "Model", "bg-ember"], ["own", "Engine's tools", "bg-fg-2"], ["client", "Client's tools", "bg-line-strong"], ["waited", "Waiting for a slot", "bg-warn"]] as const
 
-function Head({ s, turns, whole, base, live }: { s: Session; turns: readonly SessionTurn[]; whole: boolean; base?: string | null; live: boolean }) {
+function Head({ s, turns, whole, base, live, onNamed }: { s: Session; turns: readonly SessionTurn[]; whole: boolean; base?: string | null; live: boolean; onNamed(): void }) {
   const now = useNow(live ? 1 : 3600), time = useMemo(() => spent(turns, now), [turns, now]), total = Object.values(time).reduce((a, b) => a + b, 0), parts = PARTS.filter(([k]) => time[k] >= 0.05)
   return (
     <div className="px-4 pt-3 pb-3.5">
@@ -201,7 +202,7 @@ function Head({ s, turns, whole, base, live }: { s: Session; turns: readonly Ses
         {live ? <Status tone="ember" live className="font-medium text-ember">{s.now ? `Running ${toolName(s.now)}` : "Working"}</Status> : null}
       </div>
       <p className="num mt-0.5 flex flex-wrap gap-x-4 text-sm text-fg-3">
-        {s.who ? <span>{s.who.name}{s.who.version ? ` ${s.who.version}` : ""}</span> : null}<span>{s.models.map((m) => aliasName(m, base)).join(", ")}</span><span>Began {when(s.first, false)}</span><span>{many(s.requests, "request")}</span>
+        <Client who={s.who} from={s.from} onNamed={onNamed} /><span>{s.models.map((m) => aliasName(m, base)).join(", ")}</span><span>Began {when(s.first, false)}</span><span>{many(s.requests, "request")}</span>
         {s.out ? <span>{tokens(s.out)} tokens written</span> : null}<span>id <span className="font-mono select-all">{s.id}</span></span>
       </p>
       {total > 0.1 ? (

@@ -19,6 +19,7 @@ import { Odds } from "@/features/thinking/Odds"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { useNow } from "@/lib/useNow"
+import { Client } from "./Client"
 import { Given, Output, Prose, Sheets, SourceSwitch } from "./Content"
 import { givesBack } from "./kinds"
 import { Journey } from "./Journey"
@@ -29,7 +30,7 @@ import { conversation, copyable, counts, decision, isLive, kindOf, KINDS, ledOf,
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
-export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; view: View; onView(v: View): void; onCopy(): void }) {
+export function Reader({ d, base, slot, seen, ended, view, onView, onCopy, onNamed }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; view: View; onView(v: View): void; onCopy(): void; onNamed(): void }) {
   const state = rowState(d, slot, ended), tools = d.tools?.length ?? 0
   const { what, text } = copyable(d, view)
   // a phone has no room for the actions in the bar that stays: they scroll with the text there
@@ -43,7 +44,7 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
     </div>
   ) : null
   // with room for it the summary stays, and only the text below it scrolls
-  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), summary = <Summary d={d} base={base} slot={slot} seen={seen} ended={ended} state={state} />
+  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), summary = <Summary d={d} base={base} slot={slot} seen={seen} ended={ended} state={state} onNamed={onNamed} />
   return (
     <article data-still aria-label="Request" className="arrive flex min-h-0 flex-1 flex-col">
       {tall ? summary : null}
@@ -77,7 +78,7 @@ function Stat({ label, value, note, tone }: { label: string; value: ReactNode; n
   )
 }
 
-function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; state: ReturnType<typeof rowState> }) {
+function Summary({ d, base, slot, seen, ended, state, onNamed }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; state: ReturnType<typeof rowState>; onNamed(): void }) {
   const c = counts(d), live = isLive(d), now = useNow(d.wallclock_s == null ? 1 : 3600), elapsed = took(d, now)
   const prompt = c.prompt ?? slot?.prompt_tokens ?? null
   const cached = c.prompt !== null ? c.cached : slot?.reused ?? null
@@ -93,7 +94,7 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
         <Status tone={state.tone} live={state.busy} className="font-medium">{state.word}</Status>
       </div>
       <p className="mt-0.5 flex flex-wrap gap-x-4 text-sm text-fg-3">
-        {d.who ? <span>{d.who.name}{d.who.version ? ` ${d.who.version}` : ""}</span> : null}
+        <Client who={d.who} from={d.from} onNamed={onNamed} />
         <span>Started {when(d.started_at)}</span>
         <span className="font-mono break-all">POST {d.path}</span>
         <span>{[isNum(d.http_status) ? `HTTP ${d.http_status}` : "", d.stream ? "streamed" : "one reply"].filter(Boolean).join(", ")}</span>

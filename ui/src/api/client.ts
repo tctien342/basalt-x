@@ -53,6 +53,7 @@ import type {
   SkillsResponse,
   SlotRow,
   SseEvent,
+  Who,
 } from "./types"
 import { url } from "./endpoints"
 
@@ -133,6 +134,8 @@ export interface Api {
   monitorDetail(id: string): Promise<MonitorRequestRecord | null>
   /** The same without the request itself, its two texts from these offsets on. An older server sends the whole record. */
   monitorMore(id: string, output: number, reasoning: number, steps?: number): Promise<MonitorRequestRecord | null>
+  /** GET /api/monitor/clients — those a request can be named as by hand. */
+  clients(): Promise<{ clients: Who[] }>
   /** GET /api/monitor?sessions= — the conversations, the latest first. */
   sessions(query?: { limit?: number; who?: string; model?: string; state?: string; find?: string; /** Those whose last request ended earlier. */ before?: number }): Promise<SessionsResponse>
   /** GET /api/monitor?session= — one conversation with its newest requests, or those between two times. */
@@ -209,6 +212,8 @@ export interface Api {
     vram(body: Record<string, unknown>): Promise<unknown>
     answerNow(body?: Record<string, unknown>): Promise<unknown>
     monitorClear(): Promise<unknown>
+    /** Which client asks from there (`from.key` of a request); null takes it back. A name of one's own begins with "name:". */
+    nameClient(key: string, client: string | null): Promise<unknown>
     /** GET /v1/engine/settings; a server without it answers 404. */
     settings(): Promise<EngineSettingsResponse>
     /** GET /v1/engine/guard: the device guard; 404 from an older server. */
@@ -608,6 +613,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
     monitor: (query) => get<MonitorResponse>(url.monitor(query)),
     monitorDetail: (id) => get<MonitorRequestRecord | null>(url.monitor({ id })),
     monitorMore: (id, output, reasoning, steps) => get<MonitorRequestRecord | null>(url.monitor({ id, output, reasoning, steps })),
+    clients: () => get<{ clients: Who[] }>(url.clients()),
     sessions: (query) => get<SessionsResponse>(url.sessions(query)),
     session: (id, query) => get<{ session: Session; turns: SessionTurn[]; more: boolean }>(url.session(id, query)),
     logsStream: (query, signal) => events(url.logsStream(query), signal),
@@ -662,6 +668,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       vram: (body) => post(url.control.vram(), body),
       answerNow: (body) => post(url.control.answerNow(), body),
       monitorClear: () => post(url.control.monitorClear()),
+      nameClient: (key, client) => post(url.control.nameClient(), { key, client }),
       settings: () => get<EngineSettingsResponse>(url.control.settings()),
       guard: () => get<GuardResponse>(url.control.guard()),
       setGuard: (set) => post<GuardResponse>(url.control.guard(), { set }),

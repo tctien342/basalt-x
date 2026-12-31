@@ -2,7 +2,7 @@
  * The request monitor's data as the page shows it: states in words, token counts under either API's names, the
  * conversation read out of a request body (whole or cut short) and the match of a running request to its slot.
  */
-import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, PrivateStep, Session, SessionsResponse, SlotRow, Who } from "@/api/types"
+import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, PrivateStep, Session, SessionsResponse, SlotRow, Who, Origin } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
 import { ledName, type Led } from "@/features/thinking/domain"
 import type { RanIn } from "@/features/thinking/modes"
@@ -48,6 +48,7 @@ export type Rec = MonitorRequestRecord & {
   session?: string
   /** The client that sent it; absent from older servers. */
   who?: Who
+  from?: Origin | null
 }
 
 export type Kind = "chat" | "completion" | "background" | "decision"
