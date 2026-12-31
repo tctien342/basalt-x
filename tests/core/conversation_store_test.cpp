@@ -682,12 +682,14 @@ int main() {
         // a turn on, queued: the copy on disk stays whole until the new one is in place
         const std::string d = dir + "-replace", other = dir + "-names", before = dir + "-before";
         const auto turn = [&](size_t n, const std::vector<size_t>& at, int32_t last) {
-            std::vector<int32_t> t(ids.begin(), ids.begin() + (std::ptrdiff_t) n);
+            std::vector<int32_t> t(n);
+            for (size_t i = 0; i < n; ++i) t[i] = (int32_t) (i * 7 + 3);
             t.back() = last;
             return image(t, at);
         };
-        const SavedConversation v1 = turn(5000, {2048, 4096}, -1), v2 = turn(9000, {2048, 4096, 8000}, -2),
-                                v3 = turn(6000, {2048, 4096}, -3), v4 = turn(9900, {2048, 8000, 9500}, -4);
+        // each end far enough past its last checkpoint to be stored itself
+        const SavedConversation v1 = turn(8300, {2048, 4096}, -1), v2 = turn(13000, {2048, 4096, 8000}, -2),
+                                v3 = turn(8400, {2048, 4096}, -3), v4 = turn(13900, {2048, 8000, 9500}, -4);
         const auto whole = [&](ConversationStore& st, const SavedConversation& c) {
             std::vector<int32_t> p = c.live.ids;
             p.push_back(1);
