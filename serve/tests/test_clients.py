@@ -84,6 +84,36 @@ class Clients(unittest.TestCase):
         self.assertEqual(clients.by_text({"input": '{"messages": [{"role": "us', "tools": [{"name": n} for n in ("exec_command", "write_stdin", "update_plan")]}), "codex")
         self.assertEqual((clients.by_text({"input": "[1]"}), clients.by_text(None)), ("unknown", "unknown"))
 
+    def test_what_only_one_client_asks_for(self):
+        aio, js, title = {"User-Agent": "Python/3.11 aiohttp/3.12.15"}, {"User-Agent": "langchainjs-openai/1.0.0 (node/v24.0.0)"}, "### Task:\nGenerate a concise, 3-5 word title with an emoji summarizing the chat history.\n### Guidelines:\n- Made up"
+        user = lambda text: {"messages": [{"role": "user", "content": text}]}
+        for text in (title, "### Task:\nGenerate a concise title summarizing the chat history.\n", "### Task:\nPredict 3-5 useful messages this user might naturally send next to advance their current objective.\n",
+                     "### Task:\nSuggest 3-5 relevant follow-up questions or prompts in the chat's primary language that", "### Task:\nGenerate 1-3 broad tags categorizing the main themes of the chat history, along with",
+                     "### Task:\nAnalyze the chat history to determine the necessity of generating search queries, in the given language."):
+            self.assertEqual(clients.proof(aio, user(text)), "open-webui", text)
+        self.assertEqual(clients.proof(js, user("Provide a concise, 5-word-or-less title for the conversation, using title case conventions. Only return the title itself.\n\nConversation:\nUser: a")), "librechat")
+        self.assertEqual(clients.proof(js, user("Analyze this conversation and provide:\n1. The detected language of the conversation\n2. A concise title in the detected language (5 words or less, no punctuation or quotation)\n\nUser: a")), "librechat")
+        # other libraries with the same words, words in the middle, a talk about them, other tasks
+        for headers, req in ((js, user(title)), ({}, user(title)), (aio, user("What does this do? " + title)), (aio, {"messages": [{"role": "system", "content": "Be short."}, *user(title)["messages"]]}),
+                             (aio, user("### Task:\nRespond to the user query using the provided context")), (aio, {}), (aio, {"messages": [None]})):
+            self.assertIsNone(clients.proof(headers, req))
+
+    def test_where_from_says_little_of_the_address(self):
+        agent, python = {"User-Agent": "Python/3.11 aiohttp/3.12.15"}, clients.named("python")
+        there = clients.origin(b"salt", ("192.0.2.57", 4000), agent, python)
+        self.assertEqual((there["place"], len(there["key"]), "192.0" in json.dumps(there)), ("an address that ends in .57", 24, False))
+        self.assertEqual(clients.origin(b"salt", ("192.0.2.57", 4001), agent, python), there)                 # another connection
+        for salt, address, headers in ((b"other", "192.0.2.57", agent), (b"salt", "192.0.2.58", agent), (b"salt", "192.0.2.57", {"User-Agent": "Python/3.12 aiohttp/3.12.15"}), (b"salt", "192.0.2.57", {**agent, "X-Forwarded-For": "198.51.100.7"})):
+            self.assertNotEqual(clients.origin(salt, (address, 1), headers, python)["key"], there["key"])
+        self.assertEqual([clients.origin(b"s", (a, 1), h, python)["place"] for a, h in (("127.0.0.1", {}), ("::1", {}), ("2001:db8::ab12", {}), ("127.0.0.1", {"X-Forwarded-For": "198.51.100.7"}))],
+                         ["this machine", "this machine", "an address that ends in :ab12", "a proxy"])
+        self.assertIsNone(clients.origin(b"s", ("192.0.2.57", 1), {}, clients.named("codex")))                # it said who it is
+        self.assertIsNone(clients.origin(b"s", None, {}, python))
+
+    def test_a_name_given_by_hand(self):
+        self.assertEqual([clients.given(x) for x in ("open-webui", "name:  Weather \n bot ", "name:", "name:" + "x" * 41, "name:a\x00b", "python", "nobody", None, 3)], ["open-webui", "name:Weather bot"] + [None] * 7)
+        self.assertEqual(clients.named("name:Weather bot"), {"id": "name:Weather bot", "name": "Weather bot", "kind": "named"})
+
 
 if __name__ == "__main__":
     unittest.main()

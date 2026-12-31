@@ -23,8 +23,8 @@ class Talk(unittest.TestCase):
                                          request_ctx=types.SimpleNamespace(background=None))
         self.mon = self.svc.monitor = monitor.Monitor(self.svc)
 
-    def ask(self, messages, answer="fine", think="", session=None, calls=(), private=(), end=True):
-        rec = self.mon.begin("/v1/chat/completions", {"model": "m", "messages": messages})
+    def ask(self, messages, answer="fine", think="", session=None, calls=(), private=(), end=True, headers=None):
+        rec = self.mon.begin("/v1/chat/completions", {"model": "m", "messages": messages}, headers=headers, peer=("192.0.2.57", 1))
         self.mon.talk(messages, session)
         chunks = [{"choices": [{"delta": {"reasoning_content": think}}]}]
         for body, rows, shown in private:
@@ -42,6 +42,16 @@ class Talk(unittest.TestCase):
 
     def rows(self, **kw):
         return monitor.conversations([self.svc], **kw)["sessions"]
+
+    def test_a_conversation_has_the_client_that_its_address_is_known_for(self):
+        python = {"User-Agent": "Python/3.11 aiohttp/3.12.15"}
+        self.ask([U("a tide clock")], headers=python)
+        self.assertEqual([s["who"]["id"] for s in self.rows()], ["python"])
+        self.ask([U("### Task:\nGenerate a concise title summarizing the chat history.\n")], headers=python)
+        self.ask([U("one that runs")], headers=python, end=False)
+        got = monitor.conversations([self.svc], who="open-webui")
+        self.assertEqual(({s["who"]["id"] for s in got["sessions"]}, len(got["sessions"]), {g["who"] for g in got["groups"]}), ({"open-webui"}, 3, {"open-webui"}))
+        self.assertEqual(monitor.conversation([self.svc], got["sessions"][0]["id"])["session"]["who"]["id"], "open-webui")
 
     def test_a_conversation_is_found_by_what_was_said_also_after_a_restart(self):
         one = [U("Make a page")]

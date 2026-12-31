@@ -216,8 +216,8 @@ class Monitor:
         self._benches: dict[str, dict] = {}             # conversation -> {"at", "running", "tool", "ran"}: where private tools ran lately
 
     # ------------------------------------------------------------------ lifecycle
-    def begin(self, path: str, req: dict, model: str | None = None, headers=None):
-        """`model`: the alias that answers, when the request does not name it that way. `headers`: they say which client asks (serve/clients.py)."""
+    def begin(self, path: str, req: dict, model: str | None = None, headers=None, peer=None):
+        """`model`: the alias that answers, when the request does not name it that way. `headers`, `peer` (the socket's address): they say which client asks (serve/clients.py)."""
         log = getattr(self.svc, "request_log", None)
         try:
             raw = json.dumps(text_only(req), ensure_ascii=False, indent=2)       # a picture's bytes would push the text out
@@ -229,8 +229,12 @@ class Monitor:
         own = call is not None                           # the server's own work: not its text
         kind = _kind(path, own)
         asked = "" if own else _decided(req) if kind == "decision" else _line(req["prompt"][:20 * ASKED], ASKED) if isinstance(req.get("prompt"), str) else _asked(req)
+        who = clients.named("own") if own else clients.of(headers or {}, req)
+        origin = clients.origin(log.salt, peer, headers, who) if log is not None and headers is not None and not own else None
+        if origin and (client := clients.proof(headers, req)):
+            log.proven(origin["key"], client)
         record = {"id": uuid.uuid4().hex[:12], "path": path, "model": model or req.get("model") or self.svc.model, "kind": kind,
-                  "task": getattr(call, "what", "") if own else "", "who": clients.named("own") if own else clients.of(headers or {}, req),
+                  "task": getattr(call, "what", "") if own else "", "who": who, "from": origin,
                   "started_at": time.time(), "finished_at": None, "state": "queued",
                   "stream": bool(req.get("stream")),
                   "response_format": fmt.get("type") if isinstance(fmt, dict) else None,
@@ -715,7 +719,8 @@ def _log(services):
 
 
 def more(services, request_id: str, output: int, reasoning: int, steps: int = 0):
-    return next((r for svc in services if (r := svc.monitor.more(request_id, output, reasoning, steps)) is not None), None)
+    found, log = next((r for svc in services if (r := svc.monitor.more(request_id, output, reasoning, steps)) is not None), None), _log(services)
+    return log.named(found) if found and log is not None else found
 
 
 TURNS = 40                      # requests of a conversation at a time
@@ -727,7 +732,8 @@ def _alive(services) -> list[tuple[dict, dict]]:
     for svc in services:
         with svc.monitor.lock:
             rows += [(Monitor._summary(r), Monitor._detail(r)) for r in svc.monitor.records if r["session"] and not r["_saved"]]
-    return sorted(rows, key=lambda x: x[0]["started_at"])
+    log = _log(services)
+    return sorted(((log.named(summary), detail) for summary, detail in rows), key=lambda x: x[0]["started_at"])
 
 
 def conversations(services, limit: int = 60, find: str = "", who: str = "", model: str = "", state: str = "", before: float = float("inf")) -> dict:
@@ -770,6 +776,17 @@ def conversation(services, ident: str, after: float = 0.0, before: float = float
     return {"session": row, "turns": turns, "more": more}
 
 
+def name_client(services, req: dict) -> tuple[int, dict]:
+    """POST /api/monitor/clients: which client asks from there. `key` as a request's `from` has it; `client`: a known id, "name:" and an own name, or null to take it back."""
+    log, key, client = _log(services), req.get("key"), clients.given(req.get("client"))
+    if log is None:
+        return 503, {"error": {"message": "the requests are not kept on this server"}}
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{24}", key) or client is None and req.get("client", "") is not None:
+        return 400, {"error": {"message": "send key, the one of a request, and client: a known one, name: and a name of up to 40 characters, or null"}}
+    log.call(key, client)
+    return 200, {"client": client}
+
+
 LISTED = (100, 1000)            # rows of the log in the list: when not asked otherwise, and at most
 
 
@@ -783,11 +800,13 @@ def gather(services, request_id: str | None = None, limit: int = LISTED[0], kind
         for svc in services:
             found = svc.monitor.snapshot(request_id)
             if found is not None:
-                return found
+                return log.named(found) if log is not None else found
         return None
     parts = [svc.monitor.snapshot() for svc in services]
     requests = sorted((r for part in parts for r in part["requests"]), key=lambda r: r["started_at"], reverse=True)
     if log is not None:
+        requests = [log.named(r) for r in requests]
+
         def fits(r):
             return r["started_at"] < before and (not kind or r["kind"] == kind) and (not model or r["model"] == model) and (not who or r["who"]["id"] == who) and (not state or (r["finished_at"] is None if state == "running" else r["state"] == state)) \
                 and find.casefold() in " ".join(str(r[k]) for k in ("asked", "task", "model", "path", "id")).casefold()

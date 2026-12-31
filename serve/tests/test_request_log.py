@@ -30,9 +30,9 @@ class Kept(unittest.TestCase):
         svc.monitor = monitor.Monitor(svc)
         return svc
 
-    def ask(self, text, model="m", think="", answer="fine", fail=False, path="/v1/chat/completions", **req):
+    def ask(self, text, model="m", think="", answer="fine", fail=False, path="/v1/chat/completions", headers=None, peer=None, **req):
         mon = self.svc.monitor
-        rec = mon.begin(path, {"model": model, "messages": [{"role": "user", "content": text}], **req})
+        rec = mon.begin(path, {"model": model, "messages": [{"role": "user", "content": text}], **req}, headers=headers, peer=peer)
         if fail:
             mon.json(500, {"error": {"message": "broke"}})
         else:
@@ -127,6 +127,37 @@ class Kept(unittest.TestCase):
         self.assertEqual({g["who"]: g["count"] for g in got["groups"]}, {"opencode": 2, "claude-code": 1})
         self.assertEqual([w["name"] for w in got["whos"]], ["Claude Code", "OpenCode"])
         self.assertNotIn("secret", json.dumps(monitor.gather([self.svc], got["requests"][0]["id"])))
+
+    def _from(self, peer, text):
+        """A finished chat of a program that says only its library."""
+        return self.ask(text, headers={"User-Agent": "Python/3.11 aiohttp/3.12.15"}, peer=(peer, 1))["id"]
+
+    def test_a_client_is_known_by_what_only_it_asks_or_by_its_owner(self):
+        title = "### Task:\nGenerate a concise title summarizing the chat history.\n### Guidelines:"
+        first, other = self._from("192.0.2.57", "a tide clock"), self._from("192.0.2.58", "a script")
+        ids = lambda: {r["asked"]: r["who"]["id"] for r in monitor.gather([self.svc])["requests"] if not r["asked"].startswith("###")}
+        self.assertEqual(ids(), {"a tide clock": "python", "a script": "python"})
+        self._from("192.0.2.57", title)
+        self.assertEqual(ids(), {"a tide clock": "open-webui", "a script": "python"})                          # an earlier one too, and nobody else
+        self.assertEqual(monitor.gather([self.svc], first)["who"]["how"], "words")
+        self.assertEqual({g["who"]: g["count"] for g in monitor.gather([self.svc])["groups"]}, {"open-webui": 2, "python": 1})
+        self.assertEqual([r["id"] for r in monitor.gather([self.svc], who="python")["requests"]], [other])
+
+        key = monitor.gather([self.svc], first)["from"]["key"]
+        self.assertEqual(monitor.name_client([self.svc], {"key": key, "client": "name:Kitchen tablet"})[0], 200)
+        self.assertEqual(ids()["a tide clock"], "name:Kitchen tablet")                                         # the owner's word goes first
+        self.assertIn({"id": "name:Kitchen tablet", "name": "Kitchen tablet", "kind": "named"}, monitor.gather([self.svc])["whos"])
+        self.svc = self.start()                                                                                # kept over a restart, with the same key
+        self.assertEqual(ids()["a tide clock"], "name:Kitchen tablet")
+        self.assertEqual(monitor.gather([self.svc], self._from("192.0.2.57", "after the restart"))["who"]["name"], "Kitchen tablet")
+        self.assertEqual(monitor.name_client([self.svc], {"key": key, "client": None}), (200, {"client": None}))
+        self.assertEqual(ids()["a tide clock"], "open-webui")                                                  # taken back: what the words showed
+        for bad in ({}, {"key": key}, {"key": "x", "client": "pi"}, {"key": key, "client": "nobody"}):
+            self.assertEqual(monitor.name_client([self.svc], bad)[0], 400)
+        monitor.name_client([self.svc], {"key": key, "client": "librechat"})
+        self.svc.request_log.clear()                                                                           # forgets what the words showed, not what the owner said
+        self.assertEqual(set(self.svc.request_log.called.values()), {("librechat", "hand")})
+        self.assertFalse([f for f in os.listdir(os.path.dirname(self.path)) if b"192.0.2.57" in open(os.path.join(os.path.dirname(self.path), f), "rb").read()])
 
     def test_who_asked_of_requests_from_before_it_was_kept_comes_from_their_text(self):
         old = self.ask("older", system="You are Claude Code, Anthropic's official CLI for Claude.")

@@ -1,9 +1,15 @@
 """Which client sent a request: a header that names it, else the first words of its system prompt or its tools, else what its HTTP library says of itself.
 
-Every rule is from the client's own source, named beside it, read on 2026-12-31. Order matters: forks before what they come from, and some pose as another one. Only the id, name, kind and a plain version are kept, never a header. Stdlib only."""
+Every rule is from the client's own source, named beside it, read on 2026-12-31. Order matters: forks before what they come from, and some pose as another one. Only the id, name, kind and a plain version are kept, never a header.
+Some say only the name of their library. What they are is then known of the address and user-agent they come from (`origin`): by a request that only one
+client writes (`proof`), or because the owner named it; serve/request_log.py keeps that. Stdlib only."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import re
+
+from serve.security import loopback_peer, peer_of
 
 # id: (name, kind). The page has a logo for these ids (ui/src/features/requests/logos)
 NAMES = {
@@ -62,6 +68,15 @@ _WORDS = (
     ("cline", "You are Cline, a"), ("roo", "You are Roo, "), ("copilot", "You are an expert AI programming assistant, working with a user in the VS Code editor."), ("copilot", "You are the GitHub Copilot CLI, "),
     ("kimi", "You are Kimi Code CLI, "), ("grok", "You are Grok released by xAI."), ("grok", "You are Grok CLI in Agent mode"), ("lobechat", "You are Lobe, an AI Agent"),
 )
+# What a client asks for by itself, as the only message, by default: (id, its library's user-agent, how the message begins). Both have to fit: others have copied some of the words (IsaacThoman/pulpo).
+_ASKS = (
+    # open-webui backend config.py DEFAULT_*_GENERATION_PROMPT_TEMPLATE for titles, tags, follow-ups and searches, the same from v0.5.20 to v0.14.3 but for the variants here; routers/openai.py asks with aiohttp and adds no user-agent
+    ("open-webui", re.compile(r"\baiohttp/", re.I), re.compile(r"### Task:\s+(Generate a concise(, 3-5 word)? title (with an emoji )?summarizing the chat history\.|Generate 1-3 broad tags categorizing the main themes of the chat history,"
+                                                               r"|Suggest 3-5 relevant follow-up questions or prompts |Predict 3-5 useful messages this user might naturally send next |Analyze the chat history to determine the necessity of generating search queries,)")),
+    # LibreChat-AI/agents src/utils/title.ts, both ways of asking; only where the admin has turned titles on (titleConvo)
+    ("librechat", re.compile(r"\blangchainjs|\bOpenAI/JS ", re.I), re.compile(r"Provide a concise, 5-word-or-less title for the conversation, using title case conventions\. Only return the title itself\.|Analyze this conversation and provide:\s+1\. The detected language of the conversation\s+2\. A concise title in the detected language")),
+)
+OWN_NAME = "name:"              # an id that begins so is a name the owner gave
 _NEAR = 6000                    # characters of the system prompt that are looked at
 # tools that only one client has together
 _TOOLS = (("codex", {"exec_command", "write_stdin", "update_plan"}), ("cline", {"run_commands", "submit_and_exit", "search_codebase"}), ("cline", {"replace_in_file", "plan_mode_respond"}),
@@ -70,7 +85,7 @@ _TOOLS = (("codex", {"exec_command", "write_stdin", "update_plan"}), ("cline", {
 
 
 def named(ident: str, version: str | None = None) -> dict:
-    name, kind = NAMES.get(ident, (ident, "unknown"))
+    name, kind = (ident[len(OWN_NAME):], "named") if ident.startswith(OWN_NAME) else NAMES.get(ident, (ident, "unknown"))
     return {"id": ident, "name": name, "kind": kind, **({"version": version[:24]} if version else {})}
 
 
@@ -122,6 +137,39 @@ def of(headers, req: dict) -> dict:
         return named(who) if who else _by_headers(_LIBRARIES, said) or named("web" if "origin" in said or "http-referer" in said else "unknown")
     except (AttributeError, TypeError, ValueError):                     # a strange request is answered or refused by others
         return named("unknown")
+
+
+def origin(salt: bytes, peer, headers, who: dict) -> dict | None:
+    """Where a request came from whose client says only its library, or nothing: {key, place}. `key`: a keyed digest of the address and the user-agent; `place`: what the page may say of the address."""
+    if who["kind"] not in ("sdk", "unknown") and who["id"] != "web" or not (address := peer_of(peer)):
+        return None
+    passed = (headers.get("X-Forwarded-For") or "").strip()
+    place = "a proxy" if passed else "this machine" if loopback_peer(address) else "an address that ends in " + re.search(r"[.:]?[^.:]*$", address)[0]
+    return {"key": hmac.new(salt, "\n".join((address, passed, headers.get("User-Agent") or "")).encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:24], "place": place}
+
+
+def proof(headers, req: dict) -> str | None:
+    """The client that alone writes such a request, else None."""
+    messages = next((x for x in (req.get("messages"), req.get("input")) if isinstance(x, list)), [])
+    if len(messages) != 1 or not isinstance(messages[0], dict) or messages[0].get("role") != "user":
+        return None
+    agent, text = headers.get("User-Agent") or "", _words(messages[0].get("content")).lstrip()
+    return next((who for who, library, words in _ASKS if library.search(agent) and words.match(text)), None)
+
+
+def choices() -> list[dict]:
+    """The clients that a request can be named as by hand."""
+    return sorted((named(i) for i, (_, kind) in NAMES.items() if kind in ("harness", "web") and i != "web"), key=lambda w: w["name"].casefold())
+
+
+def given(client) -> str | None:
+    """The id for a name given by hand: a known client's, or `name:` and one of the owner's own; None when it is neither."""
+    if not isinstance(client, str):
+        return None
+    if client in {w["id"] for w in choices()}:
+        return client
+    name = " ".join(client[len(OWN_NAME):].split()) if client.startswith(OWN_NAME) else ""
+    return OWN_NAME + name if 0 < len(name) <= 40 and name.isprintable() else None
 
 
 def by_text(record: dict | None) -> str:

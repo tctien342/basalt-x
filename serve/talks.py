@@ -11,7 +11,6 @@ import threading
 import zlib
 from collections import OrderedDict
 
-from serve import clients
 
 KNOWN = 20_000                  # digests in memory; the file has the others
 NEW, TEXT = 20_000, 16_000      # characters kept of a new message, and of a call's arguments or result
@@ -114,16 +113,13 @@ class Talks:
         seen = self.log.changed
         if self.read[0] != seen:
             with self.log._db() as db:
-                self.read = (seen, [self._named(json.loads(r[0])) for r in db.execute("SELECT doc FROM talks")])
+                self.read = (seen, [self.log.named(json.loads(r[0])) for r in db.execute("SELECT doc FROM talks")])
         return self.read[1]
 
     def get(self, talk: str) -> dict | None:
         with self.log._db() as db:
             row = db.execute("SELECT doc FROM talks WHERE id = ?", (talk,)).fetchone()
-        return self._named(json.loads(row[0])) if row else None
-
-    def _named(self, doc: dict) -> dict:
-        return doc if doc.get("who") else {**doc, "who": clients.named(self.log.whose.get(doc["id"], "unknown"))}
+        return self.log.named(json.loads(row[0])) if row else None
 
     def turns(self, talk: str, after: float, before: float, limit: int) -> tuple[list[dict], bool]:
         """(the newest that started after and before these times, the oldest first; whether there are more of them)."""
@@ -140,7 +136,7 @@ def add(doc: dict | None, summary: dict, detail: dict) -> dict:
     if summary["model"] not in doc["models"]:
         doc["models"] = [*doc["models"], str(summary["model"])]
     if (who := summary.get("who")) and (who["id"] != "unknown" or not doc.get("who")):
-        doc["who"] = who
+        doc["who"], doc["from"] = who, summary.get("from")
     if not doc["title"] or summary["started_at"] < doc["first"]:
         doc["title"] = summary.get("asked") or doc["title"]
     doc.update(first=min(doc["first"], summary["started_at"]), last=max(doc["last"], end), requests=doc["requests"] + 1, failed=doc["failed"] + (summary["state"] == "error"),
